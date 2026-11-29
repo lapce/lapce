@@ -13,6 +13,7 @@
 ### Bug Fixes
 
 - Fix incorrect syntax property lookup for Fish, Fluent, Forth, Fortran and F#
+- Fix typing after disabling modal editing in Normal mode (<https://github.com/lapce/lapce/issues/3811>)
 - Fix crash on Save All after closing settings (<https://github.com/lapce/lapce/issues/3867>)
 
 ## 0.4.6
