@@ -39,7 +39,7 @@ impl Remote for SshRemote {
 
         let output = cmd
             .arg(local.as_ref())
-            .arg(dbg!(format!("{}:{remote}", self.ssh.user_host())))
+            .arg(dbg!(format!("{}:{remote}", self.ssh.scp_user_host())))
             .output()?;
 
         debug!("{}", String::from_utf8_lossy(&output.stderr));
