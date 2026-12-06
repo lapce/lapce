@@ -1,10 +1,10 @@
 use std::{sync::Arc, time::SystemTime};
 
 use alacritty_terminal::{
-    grid::Dimensions,
+    grid::{Dimensions, Scroll},
     index::Side,
     selection::{Selection, SelectionType},
-    term::{RenderableContent, cell::Flags, test::TermSize},
+    term::{RenderableContent, TermMode, cell::Flags, test::TermSize},
 };
 use floem::{
     Renderer, View, ViewId,
@@ -211,6 +211,29 @@ impl TerminalView {
             }
         }
         None
+    }
+
+    fn paste_clipboard(&self) {
+        if self.mode.get_untracked() != Mode::Terminal {
+            return;
+        }
+        let mut clipboard = SystemClipboard::new();
+        let Some(content) = clipboard.get_string() else {
+            return;
+        };
+        let bracketed_paste = self
+            .raw
+            .read()
+            .term
+            .mode()
+            .contains(TermMode::BRACKETED_PASTE);
+        let content = if bracketed_paste {
+            format!("\x1b[200~{}\x1b[201~", content.replace('\x1b', ""))
+        } else {
+            content
+        };
+        self.proxy.terminal_write(self.term_id, content);
+        self.raw.write().term.scroll_display(Scroll::Bottom);
     }
 
     fn update_mouse_action_by_down(&mut self, mouse: &PointerInputEvent) {
@@ -508,6 +531,7 @@ impl View for TerminalView {
             Event::PointerUp(e) => {
                 self.update_mouse_action_by_up(e);
                 let mut clear_selection = false;
+                let mut paste = false;
                 match self.current_mouse_action {
                     MouseAction::LeftOnce { pos, .. } => {
                         clear_selection = true;
@@ -546,6 +570,7 @@ impl View for TerminalView {
                     MouseAction::RightOnce { pos } => {
                         let position = self.get_terminal_point(pos);
                         let raw = self.raw.read();
+                        let mut copied = false;
                         if let Some(selection) = &raw
                             .term
                             .selection
@@ -553,6 +578,7 @@ impl View for TerminalView {
                             .and_then(|x| x.to_range(&raw.term))
                         {
                             if selection.contains(position) {
+                                copied = true;
                                 let mut clipboard = SystemClipboard::new();
                                 let content = raw.term.bounds_to_string(
                                     selection.start,
@@ -564,10 +590,14 @@ impl View for TerminalView {
                             }
                             clear_selection = true;
                         }
+                        paste = !copied;
                     }
                     _ => {
                         clear_selection = true;
                     }
+                }
+                if paste {
+                    self.paste_clipboard();
                 }
                 if clear_selection {
                     self.raw.write().term.selection = None;
