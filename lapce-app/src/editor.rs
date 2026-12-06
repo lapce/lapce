@@ -3716,7 +3716,7 @@ pub(crate) fn compute_screen_lines(
                         });
 
                         let initial_y_idx = y_idx;
-                        // Mopve forward by the count given.
+                        // Move forward by the count given.
                         y_idx += height;
 
                         if y_idx < min_vline.get() {

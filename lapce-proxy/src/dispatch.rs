@@ -105,7 +105,7 @@ impl ProxyHandler for Dispatcher {
                     status: lapce_rpc::proxy::ProxyStatus::Connected,
                 });
 
-                // send home directory for initinal filepicker dir
+                // send home directory for initial filepicker dir
                 let dirs = directories::UserDirs::new();
 
                 if let Some(dirs) = dirs {
