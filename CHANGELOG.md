@@ -14,6 +14,7 @@
 
 - Fix incorrect syntax property lookup for Fish, Fluent, Forth, Fortran and F#
 - Fix crash on Save All after closing settings (<https://github.com/lapce/lapce/issues/3867>)
+- Fix Git changes not working when the workspace is a subdirectory of the repository (<https://github.com/lapce/lapce/issues/2323>)
 
 ## 0.4.6
 
