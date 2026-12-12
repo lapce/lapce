@@ -837,10 +837,10 @@ const LANGUAGES: &[SyntaxProperties] = &[
     },
     SyntaxProperties {
         id: LapceLanguage::Gleam,
-        indent: Indent::tab(),
+        indent: Indent::space(2),
         files: &[],
-        extensions: &[],
-        comment: comment_properties!(),
+        extensions: &["gleam"],
+        comment: comment_properties!("//"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
     SyntaxProperties {
@@ -2121,6 +2121,15 @@ mod tests {
         let language = LapceLanguage::from_path(&PathBuf::from("config.fish"));
         assert_eq!(language, LapceLanguage::Fish);
         assert_eq!(language.grammar_name(), "fish");
+    }
+
+    #[test]
+    fn test_gleam_grammar_from_path() {
+        let language = LapceLanguage::from_path(&PathBuf::from("main.gleam"));
+        assert_eq!(language, LapceLanguage::Gleam);
+        assert_eq!(language.grammar_name(), "gleam");
+        assert_eq!(language.query_name(), "gleam");
+        assert_eq!(language.comment_token(), "//");
     }
 
     #[test]
