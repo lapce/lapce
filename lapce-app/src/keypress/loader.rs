@@ -137,10 +137,66 @@ fn get_modes(toml_keymap: &toml_edit::Table) -> Modes {
 
 #[cfg(test)]
 mod tests {
+    use std::fmt::Write as _;
+
     use floem::keyboard::Key;
+    use itertools::Itertools;
 
     use super::*;
     use crate::keypress::keymap::KeyMapKey;
+
+    /// Every binding in the three default keymap files, in file order: key, command, `when` and
+    /// modes.
+    fn default_bindings() -> String {
+        let mut out = String::new();
+        for (name, file) in [
+            (
+                "common",
+                include_str!("../../../defaults/keymaps-common.toml"),
+            ),
+            (
+                "macos",
+                include_str!("../../../defaults/keymaps-macos.toml"),
+            ),
+            (
+                "nonmacos",
+                include_str!("../../../defaults/keymaps-nonmacos.toml"),
+            ),
+        ] {
+            let doc: toml_edit::Document = file.parse().unwrap();
+            let tables = doc["keymaps"].as_array_of_tables().unwrap();
+            for table in tables {
+                let keymap = KeyMapLoader::get_keymap(table, true)
+                    .unwrap()
+                    .expect("modal loading keeps every binding");
+                let _ = writeln!(
+                    out,
+                    "{name}\t{}\t{}\t{:?}\t{}",
+                    keymap.key.iter().join(" "),
+                    keymap.command,
+                    keymap.when,
+                    keymap.modes.bits(),
+                );
+            }
+        }
+        out
+    }
+
+    /// The bindings as Lapce on its earlier floem parsed them, in `default_keymaps.txt`. Set
+    /// `LAPCE_RECORD_KEYMAPS=1` to write them again.
+    #[test]
+    fn default_keymaps_parse_as_recorded() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/src/keypress/default_keymaps.txt"
+        );
+        let got = default_bindings();
+        if std::env::var_os("LAPCE_RECORD_KEYMAPS").is_some() {
+            std::fs::write(path, &got).unwrap();
+        }
+        let want = std::fs::read_to_string(path).unwrap();
+        assert_eq!(got, want);
+    }
 
     #[test]
     fn test_keymap() {

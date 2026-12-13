@@ -297,6 +297,15 @@ impl KeyPressData {
             }
         };
 
+        self.key_press_down(keypress, focus)
+    }
+
+    /// Resolves one key or button press against the keymaps and the focus.
+    fn key_press_down<T: KeyPressFocus + ?Sized>(
+        &self,
+        keypress: KeyPress,
+        focus: &T,
+    ) -> KeyPressHandle {
         if self.handle_count(focus, &keypress) {
             return KeyPressHandle {
                 handled: true,
@@ -698,4 +707,273 @@ fn get_modes(toml_keymap: &toml_edit::Table) -> Modes {
         .and_then(|v| v.as_str())
         .map(Modes::parse)
         .unwrap_or_else(Modes::empty)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::RefCell, fmt::Write as _};
+
+    use floem::{
+        keyboard::{Key, KeyCode, KeyLocation, Modifiers, NamedKey, PhysicalKey},
+        pointer::{MouseButton, PointerButton},
+        reactive::{RwSignal, Scope},
+    };
+    use lapce_core::mode::Mode;
+
+    use super::{
+        DEFAULT_KEYMAPS_COMMON, DEFAULT_KEYMAPS_NONMACOS, KeyPress, KeyPressData,
+        KeyPressFocus, key::KeyInput, loader::KeyMapLoader,
+    };
+    use crate::{
+        command::{CommandExecuted, LapceCommand, lapce_internal_commands},
+        keypress::condition::Condition,
+    };
+
+    /// Bindings the default keymaps lack, so these presses have something to match.
+    const TEST_KEYMAPS: &str = r#"
+[[keymaps]]
+key = "ctrl+shift+2"
+command = "toggle_line_comment"
+
+[[keymaps]]
+key = "MouseForward"
+command = "jump_location_forward"
+
+[[keymaps]]
+key = "MouseBackward"
+command = "jump_location_backward"
+
+[[keymaps]]
+key = "Ctrl+MouseMiddle"
+command = "goto_definition"
+"#;
+
+    /// Records what a press did: the commands it ran and the text it received.
+    #[derive(Debug)]
+    struct Focus {
+        mode: Mode,
+        ran: RefCell<Vec<String>>,
+        text: RefCell<String>,
+    }
+
+    impl KeyPressFocus for Focus {
+        fn get_mode(&self) -> Mode {
+            self.mode
+        }
+
+        fn check_condition(&self, _condition: Condition) -> bool {
+            false
+        }
+
+        fn run_command(
+            &self,
+            command: &LapceCommand,
+            _count: Option<usize>,
+            _mods: Modifiers,
+        ) -> CommandExecuted {
+            self.ran.borrow_mut().push(command.kind.str().to_string());
+            CommandExecuted::Yes
+        }
+
+        fn receive_char(&self, c: &str) {
+            self.text.borrow_mut().push_str(c);
+        }
+    }
+
+    fn key(
+        logical: Key,
+        code: KeyCode,
+        location: KeyLocation,
+        key_without_modifiers: Key,
+        repeat: bool,
+    ) -> KeyInput {
+        KeyInput::Keyboard {
+            physical: PhysicalKey::Code(code),
+            logical,
+            location,
+            key_without_modifiers,
+            repeat,
+        }
+    }
+
+    fn character(c: &str) -> Key {
+        Key::Character(c.into())
+    }
+
+    /// Each press: a name, the focus's mode, the input and its modifiers.
+    fn presses() -> Vec<(&'static str, Mode, KeyInput, Modifiers)> {
+        use KeyLocation::{Left, Numpad, Standard};
+        vec![
+            (
+                "ctrl_shift_2_typing_at",
+                Mode::Insert,
+                key(
+                    character("@"),
+                    KeyCode::Digit2,
+                    Standard,
+                    character("2"),
+                    false,
+                ),
+                Modifiers::CONTROL | Modifiers::SHIFT,
+            ),
+            (
+                "dead_circumflex",
+                Mode::Insert,
+                key(
+                    Key::Dead(Some('^')),
+                    KeyCode::BracketLeft,
+                    Standard,
+                    character("^"),
+                    false,
+                ),
+                Modifiers::empty(),
+            ),
+            (
+                "numpad_1",
+                Mode::Insert,
+                key(
+                    character("1"),
+                    KeyCode::Numpad1,
+                    Numpad,
+                    character("1"),
+                    false,
+                ),
+                Modifiers::empty(),
+            ),
+            (
+                "repeated_shift",
+                Mode::Insert,
+                key(
+                    Key::Named(NamedKey::Shift),
+                    KeyCode::ShiftLeft,
+                    Left,
+                    Key::Named(NamedKey::Shift),
+                    true,
+                ),
+                Modifiers::SHIFT,
+            ),
+            (
+                "mouse_forward",
+                Mode::Normal,
+                KeyInput::Pointer(PointerButton::Mouse(MouseButton::X2)),
+                Modifiers::empty(),
+            ),
+            (
+                "mouse_back",
+                Mode::Normal,
+                KeyInput::Pointer(PointerButton::Mouse(MouseButton::X1)),
+                Modifiers::empty(),
+            ),
+            (
+                "ctrl_mouse_middle",
+                Mode::Normal,
+                KeyInput::Pointer(PointerButton::Mouse(MouseButton::Auxiliary)),
+                Modifiers::CONTROL,
+            ),
+            (
+                "shift_end_in_insert",
+                Mode::Insert,
+                key(
+                    Key::Named(NamedKey::End),
+                    KeyCode::End,
+                    Standard,
+                    Key::Named(NamedKey::End),
+                    false,
+                ),
+                Modifiers::SHIFT,
+            ),
+            (
+                "altgr_q_typing_at",
+                Mode::Insert,
+                key(
+                    character("@"),
+                    KeyCode::KeyQ,
+                    Standard,
+                    character("q"),
+                    false,
+                ),
+                Modifiers::ALTGR,
+            ),
+            (
+                "plain_a",
+                Mode::Insert,
+                key(
+                    character("a"),
+                    KeyCode::KeyA,
+                    Standard,
+                    character("a"),
+                    false,
+                ),
+                Modifiers::empty(),
+            ),
+            (
+                "ctrl_s",
+                Mode::Insert,
+                key(
+                    character("s"),
+                    KeyCode::KeyS,
+                    Standard,
+                    character("s"),
+                    false,
+                ),
+                Modifiers::CONTROL,
+            ),
+        ]
+    }
+
+    fn resolve_all() -> String {
+        let mut loader = KeyMapLoader::new();
+        for keymaps in [
+            DEFAULT_KEYMAPS_COMMON,
+            DEFAULT_KEYMAPS_NONMACOS,
+            TEST_KEYMAPS,
+        ] {
+            loader.load_from_str(keymaps, false).unwrap();
+        }
+        let (keymaps, command_keymaps) = loader.finalize();
+        let cx = Scope::new();
+        let data = KeyPressData {
+            count: RwSignal::new(None),
+            pending_keypress: RwSignal::new((Vec::new(), None)),
+            commands: std::rc::Rc::new(lapce_internal_commands()),
+            keymaps: std::rc::Rc::new(keymaps),
+            command_keymaps: std::rc::Rc::new(command_keymaps),
+            commands_with_keymap: Default::default(),
+            commands_without_keymap: Default::default(),
+        };
+        let mut out = String::new();
+        for (name, mode, key, mods) in presses() {
+            let focus = Focus {
+                mode,
+                ran: Default::default(),
+                text: Default::default(),
+            };
+            let handle = data.key_press_down(KeyPress { key, mods }, &focus);
+            let _ = writeln!(
+                out,
+                "{name}\thandled={}\tran={:?}\ttext={:?}",
+                handle.handled,
+                focus.ran.borrow(),
+                focus.text.borrow()
+            );
+        }
+        cx.dispose();
+        out
+    }
+
+    /// The outcomes Lapce on its earlier floem gave for the same presses, in
+    /// `key_resolution.txt`. Set `LAPCE_RECORD_KEY_RESOLUTION=1` to write them again.
+    #[test]
+    fn presses_resolve_as_recorded() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/src/keypress/key_resolution.txt"
+        );
+        let got = resolve_all();
+        if std::env::var_os("LAPCE_RECORD_KEY_RESOLUTION").is_some() {
+            std::fs::write(path, &got).unwrap();
+        }
+        let want = std::fs::read_to_string(path).unwrap();
+        assert_eq!(got, want);
+    }
 }
