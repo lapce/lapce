@@ -9,7 +9,7 @@ use floem::{
         ReadSignal, RwSignal, SignalGet, SignalUpdate, SignalWith, create_rw_signal,
     },
     style::CursorStyle,
-    text::Style as FontStyle,
+    text::FontStyle,
     views::{
         Decorators, container, dyn_stack, label, Scroll, stack, svg, text,
         virtual_stack,

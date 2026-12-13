@@ -43,7 +43,7 @@ use floem::{
         Line,
         style_helpers::{self, auto, fr},
     },
-    text::{Style as FontStyle, Weight},
+    text::{FontStyle, FontWeight},
     unit::PxPctAuto,
     views::{
         Decorators, VirtualVector, clip, container, drag_resize_window_area,
@@ -2946,7 +2946,7 @@ fn window_message_view(
                 }),
                 stack((
                     text(title.clone()).style(|s| {
-                        s.min_width(0.0).line_height(1.8).font_weight(Weight::BOLD)
+                        s.min_width(0.0).line_height(1.8).font_weight(FontWeight::BOLD)
                     }),
                     text(message.message.clone()).style(|s| {
                         s.min_width(0.0).line_height(1.8).margin_top(5.0)
@@ -3163,7 +3163,7 @@ fn completion(window_tab_data: Rc<WindowTabData>) -> impl View {
                             .min_width(width)
                             .height_full()
                             .align_items(AlignItems::CENTER)
-                            .font_weight(Weight::BOLD)
+                            .font_weight(FontWeight::BOLD)
                             .apply_opt(
                                 config.completion_color(item.item.kind),
                                 |s, c| s.color(c).background(c.multiply_alpha(0.3)),
@@ -3824,7 +3824,7 @@ pub fn launch() {
 
     #[cfg(feature = "vendored-fonts")]
     {
-        use floem::text::{FONT_SYSTEM, fontdb::Source};
+        use floem::text::FONT_CONTEXT;
 
         const FONT_DEJAVU_SANS_REGULAR: &[u8] = include_bytes!(concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -3835,16 +3835,13 @@ pub fn launch() {
             "/../extra/fonts/DejaVu/DejaVuSansMono.ttf"
         ));
 
-        FONT_SYSTEM
-            .lock()
-            .db_mut()
-            .load_font_source(Source::Binary(Arc::new(FONT_DEJAVU_SANS_REGULAR)));
-        FONT_SYSTEM
-            .lock()
-            .db_mut()
-            .load_font_source(Source::Binary(Arc::new(
-                FONT_DEJAVU_SANS_MONO_REGULAR,
-            )));
+        let mut font_cx = FONT_CONTEXT.lock();
+        font_cx
+            .collection
+            .register_fonts(FONT_DEJAVU_SANS_REGULAR.to_vec().into(), None);
+        font_cx
+            .collection
+            .register_fonts(FONT_DEJAVU_SANS_MONO_REGULAR.to_vec().into(), None);
     }
 
     let stdin = std::io::stdin();
