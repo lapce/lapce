@@ -1,6 +1,6 @@
+use crate::viewport::OnViewport;
 use floem::context::{LayoutChangedListener, VisualChangedListener};
 use floem::style::CustomStylable;
-use crate::viewport::OnViewport;
 use std::{
     cmp, collections::BTreeMap, ops::DerefMut, path::PathBuf, rc::Rc, sync::Arc,
 };
@@ -9,8 +9,7 @@ use floem::{
     Renderer, View, ViewId,
     action::{set_ime_allowed, set_ime_cursor_area},
     context::{PaintCx, StyleCx},
-    event::{Event, listener, EventPropagation},
-    ui_events::keyboard::Modifiers,
+    event::{EventPropagation, ImeEvent, listener},
     kurbo::Stroke,
     peniko::{
         Color,
@@ -21,8 +20,9 @@ use floem::{
         Memo, ReadSignal, RwSignal, SignalGet, SignalUpdate, SignalWith,
         create_effect, create_memo, create_rw_signal,
     },
-    style::{CursorColor, CursorStyle, Style, TextColor},
-    taffy::prelude::NodeId,
+    style::{CursorColor, CursorStyle, PropExtractorExt, Style, TextColor},
+    taffy,
+    ui_events::keyboard::Modifiers,
     views::{
         Decorators, clip, container, dyn_stack,
         editor::{
@@ -143,7 +143,6 @@ pub struct EditorView {
     id: ViewId,
     editor: EditorData,
     is_active: Memo<bool>,
-    inner_node: Option<NodeId>,
     viewport: RwSignal<Rect>,
     debug_breakline: Memo<Option<(usize, PathBuf)>>,
 }
@@ -259,7 +258,7 @@ pub fn editor_view(
                     ime_allowed.set(true);
                     set_ime_allowed(true);
                 }
-                let (offset, affinity) = cursor.with(|c| (c.offset(), c.affinity));
+                let (offset, affinity) = cursor.with(|c| (c.offset(), c.affinity()));
                 let (_, point_below) = ed1.points_of_offset(offset, affinity);
                 let window_origin = editor_window_origin.get();
                 let viewport = editor_viewport.get();
@@ -270,12 +269,26 @@ pub fn editor_view(
         }
     });
 
+    {
+        let e_data = e_data.clone();
+        crate::measure::set_measure(
+            id,
+            move |known, _| {
+                let (width, height) = editor_content_size(&e_data, viewport);
+                taffy::Size {
+                    width: known.width.unwrap_or(width as f32),
+                    height: known.height.unwrap_or(height as f32),
+                }
+            },
+            |_, _| {},
+        );
+    }
+
     let doc = e_data.doc_signal();
     EditorView {
         id,
         editor: e_data,
         is_active,
-        inner_node: None,
         viewport,
         debug_breakline,
     }
@@ -284,7 +297,7 @@ pub fn editor_view(
             return EventPropagation::Continue;
         }
 
-        if let Event::ImePreedit { text, cursor } = event {
+        if let ImeEvent::Preedit { text, cursor } = event {
             if text.is_empty() {
                 ed2.clear_preedit();
             } else {
@@ -300,7 +313,7 @@ pub fn editor_view(
         }
 
         {
- let text = event;
+            let text = event;
             ed3.clear_preedit();
             ed3.receive_char(text);
         }
@@ -468,16 +481,16 @@ impl EditorView {
 
         cursor.with_untracked(|cursor| {
             let highlight_current_line = match cursor.mode {
-                CursorMode::Normal(_) | CursorMode::Insert(_) => true,
+                CursorMode::Normal { .. } | CursorMode::Insert(_) => true,
                 CursorMode::Visual { .. } => false,
             };
 
             if let Some(current_line_color) = current_line_color {
                 // Highlight the current line
                 if !is_local && highlight_current_line {
-                    for (_, end) in cursor.regions_iter() {
+                    for (_, end, affinity) in cursor.regions_iter() {
                         // TODO: unsure if this is correct for wrapping lines
-                        let rvline = ed.rvline_of_offset(end, cursor.affinity);
+                        let rvline = ed.rvline_of_offset(end, affinity);
 
                         if let Some(info) = screen_lines
                             .info(rvline)
@@ -748,8 +761,6 @@ impl EditorView {
             let text_height = (text_layout.line_count() * line_height) as f64;
             let height = text_height - y_diff;
 
-            cx.save();
-
             let line_area_rect = Size::new(viewport.width(), height)
                 .to_rect()
                 .with_origin(Point::new(viewport.x0, viewport.y0 + y_accum));
@@ -757,11 +768,11 @@ impl EditorView {
             cx.clip(&line_area_rect);
 
             let y = viewport.y0 - y_diff + y_accum;
-            cx.draw_text(&text_layout.text, Point::new(viewport.x0, y));
+            text_layout.text.draw(cx, Point::new(viewport.x0, y));
 
             y_accum += text_height;
 
-            cx.restore();
+            cx.clear_clip();
         }
     }
 
@@ -1067,6 +1078,52 @@ impl EditorView {
     }
 }
 
+/// The size of the editor's content: its widest line and its visual lines, with
+/// room to scroll past the last line when the style asks for it.
+fn editor_content_size(e_data: &EditorData, viewport: RwSignal<Rect>) -> (f64, f64) {
+    let editor = &e_data.editor;
+    let viewport_size = viewport.get_untracked().size();
+
+    let screen_lines = e_data.screen_lines().get_untracked();
+    for (line, _) in screen_lines.iter_lines_y() {
+        // fill in text layout cache so that max width is correct.
+        editor.text_layout(line);
+    }
+
+    let config = e_data.common.config.get_untracked();
+    let line_height = config.editor.line_height() as f64;
+
+    let is_local = e_data.doc().content.with_untracked(|c| c.is_local());
+
+    let width = editor.max_line_width() + 10.0;
+    let width = if !is_local {
+        width.max(viewport_size.width)
+    } else {
+        width
+    };
+    let last_vline = editor.last_vline().get();
+    let last_vline = e_data.visual_line(last_vline);
+    let last_line_height = line_height * (last_vline + 1) as f64;
+    let height = last_line_height.max(line_height);
+    let height = if !is_local {
+        height.max(viewport_size.height)
+    } else {
+        height
+    };
+
+    let margin_bottom = if !is_local
+        && editor
+            .es
+            .with_untracked(EditorStyle::scroll_beyond_last_line)
+    {
+        viewport_size.height.min(last_line_height) - line_height
+    } else {
+        0.0
+    };
+
+    (width, height + margin_bottom.max(0.0))
+}
+
 impl View for EditorView {
     fn id(&self) -> ViewId {
         self.id
@@ -1076,7 +1133,7 @@ impl View for EditorView {
         let editor = &self.editor.editor;
         if editor.es.try_update(|s| s.read(cx)).unwrap() {
             editor.floem_style_id.update(|val| *val += 1);
-            cx.app_state_mut().request_paint(self.id());
+            self.id.request_paint();
         }
     }
 
@@ -1093,81 +1150,6 @@ impl View for EditorView {
             self.editor.sticky_header_info.set(*state);
             self.id.request_layout();
         }
-    }
-
-    fn layout(
-        &mut self,
-        cx: &mut floem::context::LayoutCx,
-    ) -> floem::taffy::prelude::NodeId {
-        cx.layout_node(self.id, true, |_cx| {
-            if self.inner_node.is_none() {
-                self.inner_node = Some(self.id.new_taffy_node());
-            }
-
-            let e_data = &self.editor;
-            let editor = &e_data.editor;
-
-            let viewport_size = self.viewport.get_untracked().size();
-
-            let screen_lines = e_data.screen_lines().get_untracked();
-            for (line, _) in screen_lines.iter_lines_y() {
-                // fill in text layout cache so that max width is correct.
-                editor.text_layout(line);
-            }
-
-            let inner_node = self.inner_node.unwrap();
-
-            let config = self.editor.common.config.get_untracked();
-            let line_height = config.editor.line_height() as f64;
-
-            let is_local = e_data.doc().content.with_untracked(|c| c.is_local());
-
-            let width = editor.max_line_width() + 10.0;
-            let width = if !is_local {
-                width.max(viewport_size.width)
-            } else {
-                width
-            };
-            let last_vline = editor.last_vline().get();
-            let last_vline = e_data.visual_line(last_vline);
-            let last_line_height = line_height * (last_vline + 1) as f64;
-            let height = last_line_height.max(line_height);
-            let height = if !is_local {
-                height.max(viewport_size.height)
-            } else {
-                height
-            };
-
-            let margin_bottom = if !is_local
-                && editor
-                    .es
-                    .with_untracked(EditorStyle::scroll_beyond_last_line)
-            {
-                viewport_size.height.min(last_line_height) - line_height
-            } else {
-                0.0
-            };
-
-            let style = Style::new()
-                .width(width)
-                .height(height)
-                .margin_bottom(margin_bottom)
-                .to_taffy_style();
-            self.id.set_taffy_style(inner_node, style);
-
-            vec![inner_node]
-        })
-    }
-
-    fn compute_layout(
-        &mut self,
-        cx: &mut floem::context::ComputeLayoutCx,
-    ) -> Option<Rect> {
-        let viewport = cx.current_viewport();
-        if self.viewport.with_untracked(|v| v != &viewport) {
-            self.viewport.set(viewport);
-        }
-        None
     }
 
     fn paint(&mut self, cx: &mut PaintCx) {
@@ -1859,7 +1841,7 @@ fn editor_gutter_code_actions(
     let code_action_vline = create_memo(move |_| {
         let doc = doc.get();
         let (offset, affinity) =
-            cursor.with(|cursor| (cursor.offset(), cursor.affinity));
+            cursor.with(|cursor| (cursor.offset(), cursor.affinity()));
         let has_code_actions = doc
             .code_actions()
             .with(|c| c.get(&offset).map(|c| !c.1.is_empty()).unwrap_or(false));
@@ -1971,14 +1953,12 @@ fn editor_gutter(
                 ),
                 editor_gutter_view(e_data.get_untracked(), gutter_padding_right)
                     .on_event_stop(LayoutChangedListener, move |_, e| {
- let rect = e.new_box;
+                        let rect = e.new_box;
                         gutter_rect.set(rect);
                     })
                     .on_event_stop(listener::PointerWheel, move |_, event| {
-                        {
- let pointer_event = event;
-                            scroll_delta.set(pointer_event.delta);
-                        }
+                        let pointer_event = event;
+                        scroll_delta.set(crate::pointer::wheel_delta(pointer_event));
                     })
                     .style(|s| s.size_pct(100.0, 100.0)),
                 editor_gutter_code_actions(e_data, gutter_width, icon_padding),
@@ -2167,36 +2147,38 @@ fn editor_content(
             .on_event_cont(listener::FocusLost, move |_, _| {
                 editor2.editor_view_focus_lost.notify();
             })
-            .on_event_cont(listener::PointerDown, move |_, event| {
-                {
- let pointer_event = event;
-                    id.request_active();
-                    e_data.get_untracked().pointer_down(pointer_event);
-                }
+            .on_event_cont(listener::PointerDown, move |cx, event| {
+                crate::pointer::capture_pointer(cx, event);
+                e_data.get_untracked().pointer_down(event);
             })
             .on_event_stop(listener::PointerMove, move |_, event| {
-                {
- let pointer_event = event;
-                    e_data.get_untracked().pointer_move(pointer_event);
-                }
+                e_data.get_untracked().pointer_move(event);
             })
             .on_event_stop(listener::PointerUp, move |_, event| {
-                {
- let pointer_event = event;
-                    e_data.get_untracked().pointer_up(pointer_event);
-                }
+                e_data.get_untracked().pointer_up(event);
             })
-            .on_event_stop(listener::PointerLeave, move |_, event| {
-                if let Event::PointerLeave = event {
-                    e_data.get_untracked().pointer_leave();
-                }
+            .on_event_stop(listener::PointerLeave, move |_, _| {
+                e_data.get_untracked().pointer_leave();
             })
     })
     .on_event_stop(VisualChangedListener, move |_, e| {
- let point = e.visual_window_origin();
+        let point = e.visual_window_origin();
         window_origin.set(point);
     })
     .on_viewport(move |rect| {
+        let editor_viewport = e_data
+            .with_untracked(|e| e.editor.editor_view_id.get_untracked())
+            .and_then(|id| id.get_layout())
+            .map(|layout| {
+                rect - floem::kurbo::Vec2::new(
+                    layout.location.x as f64,
+                    layout.location.y as f64,
+                )
+            })
+            .unwrap_or(rect);
+        if viewport.get_untracked() != editor_viewport {
+            viewport.set(editor_viewport);
+        }
         if rect.y0 != current_scroll.get_untracked().y0 {
             // only cancel completion if scrolled vertically
             let e_data = e_data.get_untracked();
@@ -2218,7 +2200,7 @@ fn editor_content(
             &e_data.editor,
             offset,
             !cursor.is_insert(),
-            cursor.affinity,
+            cursor.affinity(),
         );
         let config = config.get_untracked();
         let line_height = config.editor.line_height();

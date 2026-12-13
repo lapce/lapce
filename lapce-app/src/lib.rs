@@ -25,6 +25,7 @@ pub mod listener;
 pub mod lsp;
 pub mod main_split;
 pub mod markdown;
+pub mod measure;
 pub mod palette;
 pub mod panel;
 pub mod plugin;
