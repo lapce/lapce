@@ -139,7 +139,7 @@ fn get_modes(toml_keymap: &toml_edit::Table) -> Modes {
 mod tests {
     use std::fmt::Write as _;
 
-    use floem::keyboard::Key;
+    use floem::ui_events::keyboard::Key;
     use itertools::Itertools;
 
     use super::*;

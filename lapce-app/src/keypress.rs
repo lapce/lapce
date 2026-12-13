@@ -8,9 +8,12 @@ use std::{path::PathBuf, rc::Rc, str::FromStr, time::SystemTime};
 
 use anyhow::Result;
 use floem::{
-    keyboard::{Key, KeyEvent, KeyEventExtModifierSupplement, Modifiers, NamedKey},
-    pointer::{MouseButton, PointerButton, PointerInputEvent},
+    event::KeyEvent,
     reactive::{RwSignal, Scope, SignalUpdate, SignalWith},
+    ui_events::{
+        keyboard::{Key, Modifiers, NamedKey},
+        pointer::{PointerButton, PointerButtonEvent},
+    },
 };
 use indexmap::IndexMap;
 use itertools::Itertools;
@@ -122,8 +125,8 @@ impl KeyPressFocus for Box<dyn KeyPressFocus> {
 
 #[derive(Clone, Copy, Debug)]
 pub enum EventRef<'a> {
-    Keyboard(&'a floem::keyboard::KeyEvent),
-    Pointer(&'a floem::pointer::PointerInputEvent),
+    Keyboard(&'a KeyEvent),
+    Pointer(&'a PointerButtonEvent),
 }
 
 impl<'a> From<&'a KeyEvent> for EventRef<'a> {
@@ -132,8 +135,8 @@ impl<'a> From<&'a KeyEvent> for EventRef<'a> {
     }
 }
 
-impl<'a> From<&'a PointerInputEvent> for EventRef<'a> {
-    fn from(ev: &'a PointerInputEvent) -> Self {
+impl<'a> From<&'a PointerButtonEvent> for EventRef<'a> {
+    fn from(ev: &'a PointerButtonEvent) -> Self {
         Self::Pointer(ev)
     }
 }
@@ -260,17 +263,17 @@ impl KeyPressData {
         let keypress = match event {
             EventRef::Keyboard(ev) => KeyPress {
                 key: KeyInput::Keyboard {
-                    logical: ev.key.logical_key.to_owned(),
-                    physical: ev.key.physical_key,
-                    key_without_modifiers: ev.key.key_without_modifiers(),
-                    location: ev.key.location,
-                    repeat: ev.key.repeat,
+                    logical: ev.key.clone(),
+                    physical: ev.code,
+                    key_without_modifiers: ev.key_without_modifiers.clone(),
+                    location: ev.location,
+                    repeat: ev.repeat,
                 },
                 mods: Self::get_key_modifiers(ev),
             },
             EventRef::Pointer(ev) => KeyPress {
-                key: KeyInput::Pointer(ev.button),
-                mods: ev.modifiers,
+                key: KeyInput::Pointer(ev.button?),
+                mods: ev.state.modifiers,
             },
         };
         Some(keypress)
@@ -288,9 +291,7 @@ impl KeyPressData {
                     handled: false,
                     keymatch: KeymapMatch::None,
                     keypress: KeyPress {
-                        key: KeyInput::Pointer(PointerButton::Mouse(
-                            MouseButton::Primary,
-                        )),
+                        key: KeyInput::Pointer(PointerButton::Primary),
                         mods: Modifiers::empty(),
                     },
                 };
@@ -433,20 +434,12 @@ impl KeyPressData {
         #[cfg(not(target_os = "macos"))]
         {
             mods.set(Modifiers::SHIFT, false);
-            mods.set(Modifiers::ALTGR, false);
+            mods.set(Modifiers::ALT_GRAPH, false);
         }
         if mods.is_empty() {
             if let KeyInput::Keyboard { logical, .. } = &keypress.key {
                 if let Key::Character(c) = logical {
                     focus.receive_char(c);
-                    self.count.set(None);
-                    return KeyPressHandle {
-                        handled: true,
-                        keymatch,
-                        keypress,
-                    };
-                } else if let Key::Named(NamedKey::Space) = logical {
-                    focus.receive_char(" ");
                     self.count.set(None);
                     return KeyPressHandle {
                         handled: true,
@@ -467,12 +460,14 @@ impl KeyPressData {
     fn get_key_modifiers(key_event: &KeyEvent) -> Modifiers {
         let mut mods = key_event.modifiers;
 
-        match &key_event.key.logical_key {
+        match &key_event.key {
             Key::Named(NamedKey::Shift) => mods.set(Modifiers::SHIFT, false),
             Key::Named(NamedKey::Alt) => mods.set(Modifiers::ALT, false),
             Key::Named(NamedKey::Meta) => mods.set(Modifiers::META, false),
             Key::Named(NamedKey::Control) => mods.set(Modifiers::CONTROL, false),
-            Key::Named(NamedKey::AltGraph) => mods.set(Modifiers::ALTGR, false),
+            Key::Named(NamedKey::AltGraph) => {
+                mods.set(Modifiers::ALT_GRAPH, false)
+            }
             _ => (),
         }
 
@@ -714,15 +709,21 @@ mod tests {
     use std::{cell::RefCell, fmt::Write as _};
 
     use floem::{
-        keyboard::{Key, KeyCode, KeyLocation, Modifiers, NamedKey, PhysicalKey},
-        pointer::{MouseButton, PointerButton},
+        event::KeyEvent,
         reactive::{RwSignal, Scope},
+        ui_events::{
+            keyboard::{Code, Key, KeyboardEvent, Location, Modifiers, NamedKey},
+            pointer::{
+                PointerButton, PointerButtonEvent, PointerInfo, PointerState,
+                PointerType,
+            },
+        },
     };
     use lapce_core::mode::Mode;
 
     use super::{
         DEFAULT_KEYMAPS_COMMON, DEFAULT_KEYMAPS_NONMACOS, KeyPress, KeyPressData,
-        KeyPressFocus, key::KeyInput, loader::KeyMapLoader,
+        KeyPressFocus, loader::KeyMapLoader,
     };
     use crate::{
         command::{CommandExecuted, LapceCommand, lapce_internal_commands},
@@ -781,142 +782,161 @@ command = "goto_definition"
     }
 
     fn key(
-        logical: Key,
-        code: KeyCode,
-        location: KeyLocation,
+        key: Key,
+        code: Code,
+        location: Location,
         key_without_modifiers: Key,
         repeat: bool,
-    ) -> KeyInput {
-        KeyInput::Keyboard {
-            physical: PhysicalKey::Code(code),
-            logical,
-            location,
+        modifiers: Modifiers,
+    ) -> KeyPress {
+        let event = KeyEvent {
+            event: KeyboardEvent {
+                key,
+                code,
+                location,
+                modifiers,
+                repeat,
+                ..Default::default()
+            },
             key_without_modifiers,
-            repeat,
-        }
+        };
+        KeyPressData::keypress(&event).unwrap()
+    }
+
+    fn button(button: PointerButton, modifiers: Modifiers) -> KeyPress {
+        let event = PointerButtonEvent {
+            button: Some(button),
+            pointer: PointerInfo {
+                pointer_id: None,
+                persistent_device_id: None,
+                pointer_type: PointerType::Mouse,
+            },
+            state: PointerState {
+                modifiers,
+                ..Default::default()
+            },
+        };
+        KeyPressData::keypress(&event).unwrap()
     }
 
     fn character(c: &str) -> Key {
         Key::Character(c.into())
     }
 
-    /// Each press: a name, the focus's mode, the input and its modifiers.
-    fn presses() -> Vec<(&'static str, Mode, KeyInput, Modifiers)> {
-        use KeyLocation::{Left, Numpad, Standard};
+    /// Each press: a name, the focus's mode and the press made from a floem event.
+    fn presses() -> Vec<(&'static str, Mode, KeyPress)> {
+        use Location::{Left, Numpad, Standard};
         vec![
             (
                 "ctrl_shift_2_typing_at",
                 Mode::Insert,
                 key(
                     character("@"),
-                    KeyCode::Digit2,
+                    Code::Digit2,
                     Standard,
                     character("2"),
                     false,
+                    Modifiers::CONTROL | Modifiers::SHIFT,
                 ),
-                Modifiers::CONTROL | Modifiers::SHIFT,
             ),
             (
                 "dead_circumflex",
                 Mode::Insert,
                 key(
-                    Key::Dead(Some('^')),
-                    KeyCode::BracketLeft,
+                    Key::Named(NamedKey::Dead),
+                    Code::BracketLeft,
                     Standard,
                     character("^"),
                     false,
+                    Modifiers::empty(),
                 ),
-                Modifiers::empty(),
             ),
             (
                 "numpad_1",
                 Mode::Insert,
                 key(
                     character("1"),
-                    KeyCode::Numpad1,
+                    Code::Numpad1,
                     Numpad,
                     character("1"),
                     false,
+                    Modifiers::empty(),
                 ),
-                Modifiers::empty(),
             ),
             (
                 "repeated_shift",
                 Mode::Insert,
                 key(
                     Key::Named(NamedKey::Shift),
-                    KeyCode::ShiftLeft,
+                    Code::ShiftLeft,
                     Left,
                     Key::Named(NamedKey::Shift),
                     true,
+                    Modifiers::SHIFT,
                 ),
-                Modifiers::SHIFT,
             ),
             (
                 "mouse_forward",
                 Mode::Normal,
-                KeyInput::Pointer(PointerButton::Mouse(MouseButton::X2)),
-                Modifiers::empty(),
+                button(PointerButton::X2, Modifiers::empty()),
             ),
             (
                 "mouse_back",
                 Mode::Normal,
-                KeyInput::Pointer(PointerButton::Mouse(MouseButton::X1)),
-                Modifiers::empty(),
+                button(PointerButton::X1, Modifiers::empty()),
             ),
             (
                 "ctrl_mouse_middle",
                 Mode::Normal,
-                KeyInput::Pointer(PointerButton::Mouse(MouseButton::Auxiliary)),
-                Modifiers::CONTROL,
+                button(PointerButton::Auxiliary, Modifiers::CONTROL),
             ),
             (
                 "shift_end_in_insert",
                 Mode::Insert,
                 key(
                     Key::Named(NamedKey::End),
-                    KeyCode::End,
+                    Code::End,
                     Standard,
                     Key::Named(NamedKey::End),
                     false,
+                    Modifiers::SHIFT,
                 ),
-                Modifiers::SHIFT,
             ),
             (
                 "altgr_q_typing_at",
                 Mode::Insert,
                 key(
                     character("@"),
-                    KeyCode::KeyQ,
+                    Code::KeyQ,
                     Standard,
                     character("q"),
                     false,
+                    Modifiers::ALT_GRAPH,
                 ),
-                Modifiers::ALTGR,
             ),
             (
                 "plain_a",
                 Mode::Insert,
                 key(
                     character("a"),
-                    KeyCode::KeyA,
+                    Code::KeyA,
                     Standard,
                     character("a"),
                     false,
+                    Modifiers::empty(),
                 ),
-                Modifiers::empty(),
             ),
             (
                 "ctrl_s",
                 Mode::Insert,
                 key(
                     character("s"),
-                    KeyCode::KeyS,
+                    Code::KeyS,
                     Standard,
                     character("s"),
                     false,
+                    Modifiers::CONTROL,
                 ),
-                Modifiers::CONTROL,
             ),
         ]
     }
@@ -942,13 +962,13 @@ command = "goto_definition"
             commands_without_keymap: Default::default(),
         };
         let mut out = String::new();
-        for (name, mode, key, mods) in presses() {
+        for (name, mode, press) in presses() {
             let focus = Focus {
                 mode,
                 ran: Default::default(),
                 text: Default::default(),
             };
-            let handle = data.key_press_down(KeyPress { key, mods }, &focus);
+            let handle = data.key_press_down(press, &focus);
             let _ = writeln!(
                 out,
                 "{name}\thandled={}\tran={:?}\ttext={:?}",

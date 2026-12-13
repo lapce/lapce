@@ -9,7 +9,8 @@ use alacritty_terminal::{
 };
 use anyhow::anyhow;
 use floem::{
-    keyboard::{Key, KeyEvent, Modifiers, NamedKey},
+    event::KeyEvent,
+    ui_events::keyboard::{Key, Modifiers, NamedKey},
     reactive::{RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
     views::editor::text::SystemClipboard,
 };
@@ -433,9 +434,9 @@ impl TerminalData {
             self.receive_char(command);
             true
         } else if key.modifiers == Modifiers::ALT
-            && matches!(&key.key.logical_key, Key::Character(_))
+            && matches!(&key.key, Key::Character(_))
         {
-            if let Key::Character(c) = &key.key.logical_key {
+            if let Key::Character(c) = &key.key {
                 // In terminal emulators, when the Alt key is combined with another character
                 // (such as Alt+a), a leading ESC (Escape, ASCII code 0x1B) character is usually
                 // sent followed by a sequence of that character. For example,
@@ -535,8 +536,8 @@ impl TerminalData {
             };
         }
 
-        match key.key.logical_key {
-            Key::Character(ref c) => {
+        match &key.key {
+            Key::Character(c) => {
                 if key.modifiers == Modifiers::CONTROL {
                     // Convert the character into its index (into a control character).
                     // In essence, this turns `ctrl+h` into `^h`
@@ -582,7 +583,7 @@ impl TerminalData {
                 }
             }
             Key::Named(NamedKey::Backspace) => {
-                Some(if key.modifiers.control() {
+                Some(if key.modifiers.ctrl() {
                     "\x08" // backspace
                 } else if key.modifiers.alt() {
                     "\x1b\x7f"
