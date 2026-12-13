@@ -1,10 +1,12 @@
+use floem::context::{LayoutChangedListener, VisualChangedListener};
+use crate::viewport::OnViewport;
 use std::{collections::BTreeMap, rc::Rc, sync::Arc, time::Duration};
 
 use floem::{
     IntoView, View,
     action::{TimerToken, add_overlay, exec_after, remove_overlay},
-    event::EventListener,
-    keyboard::Modifiers,
+    event::listener,
+    ui_events::keyboard::Modifiers,
     peniko::kurbo::{Point, Rect, Size},
     reactive::{
         Memo, ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith,
@@ -122,7 +124,7 @@ impl VirtualVector<SettingsItem> for SettingsData {
     }
 
     fn slice(
-        &mut self,
+        &self,
         _range: std::ops::Range<usize>,
     ) -> impl Iterator<Item = SettingsItem> {
         Box::new(self.filtered_items.get().into_iter())
@@ -528,11 +530,12 @@ pub fn settings_view(
                             .max_width(400.0)
                     })
                 })
-                .on_scroll(move |rect| {
+                .on_viewport(move |rect| {
                     scroll_pos.set(rect.origin());
                 })
                 .ensure_visible(move || ensure_visible.get())
-                .on_resize(move |rect| {
+                .on_event_stop(LayoutChangedListener, move |_, e| {
+ let rect = e.new_box;
                     settings_content_size.set(rect.size());
                 })
                 .style(|s| s.absolute().size_pct(100.0, 100.0))
@@ -752,7 +755,8 @@ fn settings_item_view(
         )),
         view().style(move |s| s.apply_if(!item.header, |s| s.margin_top(6.0))),
     ))
-    .on_resize(move |rect| {
+    .on_event_stop(LayoutChangedListener, move |_, e| {
+ let rect = e.new_box;
         if item.header {
             item.pos.set(rect.origin());
         }
@@ -799,7 +803,7 @@ impl VirtualVector<(String, String)> for BTreeMapVirtualList {
     }
 
     fn slice(
-        &mut self,
+        &self,
         range: std::ops::Range<usize>,
     ) -> impl Iterator<Item = (String, String)> {
         Box::new(
@@ -1211,7 +1215,7 @@ fn dropdown_view(
             if expanded.get() {
                 let item = item.clone();
                 let dropdown = dropdown.clone();
-                let id = add_overlay(Point::ZERO, move |_| {
+                let id = add_overlay({
                     dropdown_scroll(
                         &item.clone(),
                         current_value,
@@ -1262,13 +1266,15 @@ fn dropdown_view(
             *expanded = !*expanded;
         });
     })
-    .on_move(move |point| {
+    .on_event_stop(VisualChangedListener, move |_, e| {
+ let point = e.visual_window_origin();
         window_origin.set(point);
         if expanded.get_untracked() {
             expanded.set(false);
         }
     })
-    .on_resize(move |rect| {
+    .on_event_stop(LayoutChangedListener, move |_, e| {
+ let rect = e.new_box;
         size.set(rect.size());
     })
     .style(move |s| {
@@ -1281,10 +1287,10 @@ fn dropdown_view(
             .line_height(1.8)
     })
     .keyboard_navigable()
-    .on_event_stop(EventListener::FocusGained, move |_| {
+    .on_event_stop(listener::FocusGained, move |_, _| {
         dropdown_input_focus.set(true);
     })
-    .on_event_stop(EventListener::FocusLost, move |_| {
+    .on_event_stop(listener::FocusLost, move |_, _| {
         dropdown_input_focus.set(false);
         if expanded.get_untracked() && !dropdown_scroll_focus.get_untracked() {
             expanded.set(false);
@@ -1353,18 +1359,19 @@ fn dropdown_scroll(
     })
     .keyboard_navigable()
     .request_focus(|| {})
-    .on_event_stop(EventListener::FocusGained, move |_| {
+    .on_event_stop(listener::FocusGained, move |_, _| {
         dropdown_scroll_focus.set(true);
     })
-    .on_event_stop(EventListener::FocusLost, move |_| {
+    .on_event_stop(listener::FocusLost, move |_, _| {
         dropdown_scroll_focus.set(false);
         if expanded.get_untracked() && !dropdown_input_focus.get_untracked() {
             expanded.set(false);
         }
     })
-    .on_event_stop(EventListener::PointerMove, move |_| {})
-    .on_event_stop(EventListener::PointerDown, move |_| {})
-    .on_resize(move |rect| {
+    .on_event_stop(listener::PointerMove, move |_, _| {})
+    .on_event_stop(listener::PointerDown, move |_, _| {})
+    .on_event_stop(LayoutChangedListener, move |_, e| {
+ let rect = e.new_box;
         scroll_size.set(rect.size());
     })
     .style(move |s| {

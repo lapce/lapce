@@ -17,7 +17,7 @@ use floem::{
     ViewId,
     action::exec_after,
     ext_event::create_ext_action,
-    keyboard::Modifiers,
+    ui_events::keyboard::Modifiers,
     peniko::Color,
     reactive::{
         ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith, batch,

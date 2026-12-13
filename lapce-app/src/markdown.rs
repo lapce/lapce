@@ -1,5 +1,5 @@
 use floem::text::{
-    Attrs, AttrsList, FamilyOwned, LineHeightValue, Style, TextLayout, Weight,
+    Attrs, AttrsList, FamilyOwned, FontStyle, FontWeight, LineHeightValue,
 };
 use lapce_core::{language::LapceLanguage, syntax::Syntax};
 use lapce_xi_rope::Rope;
@@ -11,7 +11,8 @@ use crate::config::{LapceConfig, color::LapceColor};
 
 #[derive(Clone)]
 pub enum MarkdownContent {
-    Text(TextLayout),
+    /// Text and its attributes.
+    Text(String, AttrsList),
     Image { url: String, title: String },
     Separator,
 }
@@ -114,9 +115,10 @@ pub fn parse_markdown(
                             // image is rendered?
 
                             if builder_dirty {
-                                let mut text_layout = TextLayout::new();
-                                text_layout.set_text(&current_text, attr_list, None);
-                                res.push(MarkdownContent::Text(text_layout));
+                                res.push(MarkdownContent::Text(
+                                    current_text.clone(),
+                                    attr_list,
+                                ));
                                 attr_list = AttrsList::new(default_attrs.clone());
                                 current_text.clear();
                                 pos = 0;
@@ -191,9 +193,7 @@ pub fn parse_markdown(
     }
 
     if builder_dirty {
-        let mut text_layout = TextLayout::new();
-        text_layout.set_text(&current_text, attr_list, None);
-        res.push(MarkdownContent::Text(text_layout));
+        res.push(MarkdownContent::Text(current_text, attr_list));
     }
 
     res
@@ -227,17 +227,17 @@ fn attribute_for_tag<'a>(
             Some(
                 default_attrs
                     .font_size(font_size as f32)
-                    .weight(Weight::BOLD),
+                    .weight(FontWeight::BOLD),
             )
         }
         Tag::BlockQuote(_block_quote) => Some(
             default_attrs
-                .style(Style::Italic)
+                .font_style(FontStyle::Italic)
                 .color(config.color(LapceColor::MARKDOWN_BLOCKQUOTE)),
         ),
         Tag::CodeBlock(_) => Some(default_attrs.family(code_font_family)),
-        Tag::Emphasis => Some(default_attrs.style(Style::Italic)),
-        Tag::Strong => Some(default_attrs.weight(Weight::BOLD)),
+        Tag::Emphasis => Some(default_attrs.font_style(FontStyle::Italic)),
+        Tag::Strong => Some(default_attrs.weight(FontWeight::BOLD)),
         // TODO: Strikethrough support
         Tag::Link {
             link_type: _,
@@ -330,15 +330,12 @@ pub fn from_plaintext(
     line_height: f64,
     config: &LapceConfig,
 ) -> Vec<MarkdownContent> {
-    let mut text_layout = TextLayout::new();
-    text_layout.set_text(
-        text,
+    vec![MarkdownContent::Text(
+        text.to_string(),
         AttrsList::new(
             Attrs::new()
                 .font_size(config.ui.font_size() as f32)
                 .line_height(LineHeightValue::Normal(line_height as f32)),
         ),
-        None,
-    );
-    vec![MarkdownContent::Text(text_layout)]
+    )]
 }

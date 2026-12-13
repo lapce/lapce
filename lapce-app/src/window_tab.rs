@@ -14,9 +14,10 @@ use alacritty_terminal::vte::ansi::Handler;
 use floem::{
     ViewId,
     action::{TimerToken, open_file, remove_overlay},
-    ext_event::{create_ext_action, create_signal_from_channel},
+    ext_event::create_ext_action,
+    receiver_signal::ChannelSignal,
     file::FileDialogOptions,
-    keyboard::Modifiers,
+    ui_events::keyboard::Modifiers,
     kurbo::Size,
     peniko::kurbo::{Point, Rect, Vec2},
     prelude::SignalTrack,
@@ -529,7 +530,7 @@ impl WindowTabData {
         );
 
         {
-            let notification = create_signal_from_channel(term_notification_rx);
+            let notification = ChannelSignal::new(term_notification_rx);
             let terminal = terminal.clone();
             cx.create_effect(move |_| {
                 notification.with(|notification| {

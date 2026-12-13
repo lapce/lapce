@@ -1,8 +1,10 @@
+use floem::context::{LayoutChangedListener};
+use floem::ui_events::pointer::PointerButton;
 use std::{path::Path, rc::Rc, sync::Arc};
 
 use floem::{
     View,
-    event::{Event, EventListener},
+    event::{Event, listener},
     kurbo::Rect,
     peniko::Color,
     reactive::{
@@ -11,7 +13,7 @@ use floem::{
     style::{AlignItems, CursorStyle, Position, Style},
     text::Style as FontStyle,
     views::{
-        Container, Decorators, container, dyn_stack, label, scroll, stack, svg,
+        Container, Decorators, container, dyn_stack, label, Scroll, stack, svg,
         virtual_stack,
     },
 };
@@ -254,7 +256,7 @@ fn file_node_input_view(data: FileExplorerData, err: Option<String>) -> Containe
         .is_focused(is_focused)
         .key_focus(text_input_file_explorer_data)
         .build_editor(naming_editor_data.clone())
-        .on_event_stop(EventListener::FocusLost, move |_| {
+        .on_event_stop(listener::FocusLost, move |_, _| {
             data.finish_naming();
             data.naming.set(Naming::None);
         })
@@ -318,7 +320,7 @@ fn file_explorer_view(
     let scroll_rect = create_rw_signal(Rect::ZERO);
     let focus = data.common.focus;
 
-    scroll(
+    Scroll::new(
         virtual_stack(
             move || FileNodeVirtualList::new(root.get(), data.naming.get()),
             move |node| (node.kind.clone(), node.is_dir, node.open, node.level),
@@ -404,7 +406,7 @@ fn file_explorer_view(
                         s.padding_right(15.0)
                             .min_width_full()
                             .padding_left((level * 10) as f32)
-                            .align_items(AlignItems::Center)
+                            .align_items(AlignItems::CENTER)
                             .hover(|s| {
                                 s.background(
                                     config
@@ -451,10 +453,11 @@ fn file_explorer_view(
                         secondary_click_data.secondary_click(&secondary_click_path);
                     })
                     .on_event_stop(
-                        EventListener::PointerDown,
-                        move |event| {
-                            if let Event::PointerDown(pointer_event) = event {
-                                if pointer_event.button.is_auxiliary() {
+                        listener::PointerDown,
+                        move |_, event| {
+                            {
+ let pointer_event = event;
+                                if pointer_event.button == Some(PointerButton::Auxiliary) {
                                     aux_click_data.middle_click(&aux_click_path);
                                 }
                             }
@@ -476,7 +479,8 @@ fn file_explorer_view(
             }
         }
     })
-    .on_resize(move |rect| {
+    .on_event_stop(LayoutChangedListener, move |_, e| {
+ let rect = e.new_box;
         scroll_rect.set(rect);
     })
     .scroll_to(move || {
@@ -536,13 +540,13 @@ fn open_editors_view(window_tab_data: Rc<WindowTabData>) -> impl View {
                 || "Close",
                 config,
             )
-            .on_event_stop(EventListener::PointerEnter, move |_| {
+            .on_event_stop(listener::PointerEnter, move |_, _| {
                 hovered.set(true);
             })
-            .on_event_stop(EventListener::PointerLeave, move |_| {
+            .on_event_stop(listener::PointerLeave, move |_, _| {
                 hovered.set(false);
             })
-            .on_event_stop(EventListener::PointerDown, |_| {})
+            .on_event_stop(listener::PointerDown, |_, _| {})
             .style(|s| s.margin_left(10.0)),
             container(svg(move || info.with(|info| info.icon.clone())).style(
                 move |s| {
@@ -581,7 +585,7 @@ fn open_editors_view(window_tab_data: Rc<WindowTabData>) -> impl View {
                     s.background(config.color(LapceColor::PANEL_HOVERED_BACKGROUND))
                 })
         })
-        .on_event_cont(EventListener::PointerDown, move |_| {
+        .on_event_cont(listener::PointerDown, move |_, _| {
             editor_tab.update(|editor_tab| {
                 editor_tab.active = child_index.get_untracked();
             });
@@ -589,7 +593,7 @@ fn open_editors_view(window_tab_data: Rc<WindowTabData>) -> impl View {
         })
     };
 
-    scroll(
+    Scroll::new(
         dyn_stack(
             move || editor_tabs.get().into_iter().enumerate(),
             move |(index, (editor_tab_id, _))| (*index, *editor_tab_id),

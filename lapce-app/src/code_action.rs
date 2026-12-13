@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use floem::{
-    keyboard::Modifiers,
+    ui_events::keyboard::Modifiers,
     peniko::kurbo::Rect,
     reactive::{RwSignal, Scope, SignalGet, SignalUpdate},
 };

@@ -14,8 +14,9 @@ use std::{
 
 use anyhow::Result;
 use floem::{
-    ext_event::{create_ext_action, create_signal_from_channel},
-    keyboard::Modifiers,
+    ext_event::create_ext_action,
+    receiver_signal::ChannelSignal,
+    ui_events::keyboard::Modifiers,
     reactive::{
         ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith,
         use_context,
@@ -192,7 +193,7 @@ impl PaletteData {
         let (filtered_items, set_filtered_items) =
             cx.create_signal(im::Vector::new());
         {
-            let resp = create_signal_from_channel(resp_rx);
+            let resp = ChannelSignal::new(resp_rx);
             let run_id = run_id.read_only();
             let input = input.read_only();
             cx.create_effect(move |_| {

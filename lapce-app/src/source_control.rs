@@ -1,7 +1,7 @@
 use std::{path::PathBuf, rc::Rc};
 
 use floem::{
-    keyboard::Modifiers,
+    ui_events::keyboard::Modifiers,
     reactive::{RwSignal, Scope, SignalWith},
 };
 use indexmap::IndexMap;

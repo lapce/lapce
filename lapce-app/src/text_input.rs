@@ -1,10 +1,12 @@
+use floem::context::{VisualChangedListener};
+use floem::ui_events::pointer::PointerButton;
 use std::{rc::Rc, sync::Arc};
 
 use floem::{
     Renderer, View, ViewId,
     action::{set_ime_allowed, set_ime_cursor_area},
     context::EventCx,
-    event::{Event, EventListener, EventPropagation},
+    event::{Event, listener, EventPropagation},
     kurbo::Stroke,
     peniko::{
         Color,
@@ -239,21 +241,23 @@ fn text_input_full<T: KeyPressFocus + 'static>(
             .padding_horiz(10.0)
             .padding_vert(6.0)
     })
-    .on_move(move |pos| {
+    .on_event_stop(VisualChangedListener, move |_, e| {
+ let pos = e.visual_window_origin();
         window_origin.set(pos);
     })
-    .on_event_stop(EventListener::FocusGained, move |_| {
+    .on_event_stop(listener::FocusGained, move |_, _| {
         keyboard_focus.set(true);
         common_keyboard_focus.set(Some(id));
     })
-    .on_event_stop(EventListener::FocusLost, move |_| {
+    .on_event_stop(listener::FocusLost, move |_, _| {
         keyboard_focus.set(false);
         if common_keyboard_focus.get_untracked() == Some(id) {
             common_keyboard_focus.set(None);
         }
     })
-    .on_event(EventListener::KeyDown, move |event| {
-        if let Event::KeyDown(key_event) = event {
+    .on_event(listener::KeyDown, move |_, event| {
+        {
+ let key_event = event;
             let keypress = keypress.get_untracked();
             let key_focus = key_focus
                 .as_ref()
@@ -268,7 +272,7 @@ fn text_input_full<T: KeyPressFocus + 'static>(
             EventPropagation::Continue
         }
     })
-    .on_event(EventListener::ImePreedit, move |event| {
+    .on_event(listener::ImePreedit, move |_, event| {
         if !is_focused.get_untracked() {
             return EventPropagation::Continue;
         }
@@ -287,12 +291,13 @@ fn text_input_full<T: KeyPressFocus + 'static>(
         }
         EventPropagation::Stop
     })
-    .on_event(EventListener::ImeCommit, move |event| {
+    .on_event(listener::ImeCommit, move |_, event| {
         if !is_focused.get_untracked() {
             return EventPropagation::Continue;
         }
 
-        if let Event::ImeCommit(text) = event {
+        {
+ let text = event;
             ed2.clear_preedit();
             ed2.receive_char(text.as_str());
         }
@@ -664,7 +669,7 @@ impl View for TextInput {
                 self.cursor().update(|cursor| {
                     cursor.set_insert(Selection::caret(offset));
                 });
-                if pointer.button.is_primary() && pointer.count == 2 {
+                if pointer.button == Some(PointerButton::Primary) && pointer.count == 2 {
                     let offset = self.hit_index(cx, pointer.pos);
                     let (start, end) = self
                         .doc()
@@ -673,7 +678,7 @@ impl View for TextInput {
                     self.cursor().update(|cursor| {
                         cursor.set_insert(Selection::region(start, end));
                     });
-                } else if pointer.button.is_primary() && pointer.count == 3 {
+                } else if pointer.button == Some(PointerButton::Primary) && pointer.count == 3 {
                     self.cursor().update(|cursor| {
                         cursor.set_insert(Selection::region(0, self.content.len()));
                     });

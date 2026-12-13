@@ -1,10 +1,16 @@
+use floem::context::{LayoutChangedListener, VisualChangedListener};
+use floem::ui_events::pointer::PointerButton;
+use crate::viewport::OnViewport;
+use crate::pointer::{capture_pointer, offset_state};
+use floem::kurbo::Vec2;
+use floem::views::Scroll;
 use std::{path::PathBuf, rc::Rc};
 
 use floem::{
     View,
     action::show_context_menu,
-    event::{Event, EventListener},
-    menu::{Menu, MenuItem},
+    event::{Event, listener},
+    menu::Menu,
     peniko::kurbo::Rect,
     prelude::SignalTrack,
     reactive::{SignalGet, SignalUpdate, SignalWith, create_memo, create_rw_signal},
@@ -61,7 +67,7 @@ pub fn source_control_panel(
     stack((
         stack((
             container({
-                scroll({
+                Scroll::new({
                     let view = stack((
                         editor_view(
                             editor.get_untracked(),
@@ -85,34 +91,28 @@ pub fn source_control_panel(
                             .padding_vert(6.0)
                             .hover(|s| s.cursor(CursorStyle::Text))
                     });
-                    let id = view.id();
-                    view.on_event_cont(EventListener::PointerDown, move |event| {
-                        let event = event.clone().offset((10.0, 6.0));
-                        if let Event::PointerDown(pointer_event) = event {
-                            id.request_active();
-                            editor.get_untracked().pointer_down(&pointer_event);
-                        }
+                    view.on_event_cont(listener::PointerDown, move |cx, event| {
+                        let mut pointer_event = event.clone();
+                        offset_state(&mut pointer_event.state, Vec2::new(10.0, 6.0));
+                        capture_pointer(cx, event);
+                        editor.get_untracked().pointer_down(&pointer_event);
                     })
-                    .on_event_stop(EventListener::PointerMove, move |event| {
-                        let event = event.clone().offset((10.0, 6.0));
-                        if let Event::PointerMove(pointer_event) = event {
-                            editor.get_untracked().pointer_move(&pointer_event);
-                        }
+                    .on_event_stop(listener::PointerMove, move |_, event| {
+                        let mut pointer_event = event.clone();
+                        offset_state(&mut pointer_event.current, Vec2::new(10.0, 6.0));
+                        editor.get_untracked().pointer_move(&pointer_event);
                     })
-                    .on_event_stop(
-                        EventListener::PointerUp,
-                        move |event| {
-                            let event = event.clone().offset((10.0, 6.0));
-                            if let Event::PointerUp(pointer_event) = event {
-                                editor.get_untracked().pointer_up(&pointer_event);
-                            }
-                        },
-                    )
+                    .on_event_stop(listener::PointerUp, move |_, event| {
+                        let mut pointer_event = event.clone();
+                        offset_state(&mut pointer_event.state, Vec2::new(10.0, 6.0));
+                        editor.get_untracked().pointer_up(&pointer_event);
+                    })
                 })
-                .on_move(move |pos| {
+                .on_event_stop(VisualChangedListener, move |_, e| {
+ let pos = e.visual_window_origin();
                     window_origin.set(pos + (10.0, 6.0));
                 })
-                .on_scroll(move |rect| {
+                .on_viewport(move |rect| {
                     viewport.set(rect);
                 })
                 .ensure_visible(move || {
@@ -188,7 +188,7 @@ pub fn source_control_panel(
         )
         .style(|s| s.flex_col().size_pct(100.0, 100.0)),
     ))
-    .on_event_stop(EventListener::PointerDown, move |_| {
+    .on_event_stop(listener::PointerDown, move |_, _| {
         if focus.get_untracked() != Focus::Panel(PanelKind::SourceControl) {
             focus.set(Focus::Panel(PanelKind::SourceControl));
         }
@@ -310,7 +310,7 @@ fn file_diffs_view(source_control: SourceControlData) -> impl View {
                 path: path_for_click.clone(),
             });
         })
-        .on_event_cont(EventListener::PointerDown, move |event| {
+        .on_event_cont(listener::PointerDown, move |_, event| {
             let diff_for_menu = diff_for_menu.clone();
 
             let discard = move || {
@@ -322,10 +322,11 @@ fn file_diffs_view(source_control: SourceControlData) -> impl View {
                 });
             };
 
-            if let Event::PointerDown(pointer_event) = event {
-                if pointer_event.button.is_secondary() {
-                    let menu = Menu::new("")
-                        .entry(MenuItem::new("Discard Changes").action(discard));
+            {
+ let pointer_event = event;
+                if pointer_event.button == Some(PointerButton::Secondary) {
+                    let menu = Menu::new()
+                        .item("Discard Changes", |i| i.action(discard));
                     show_context_menu(menu, None);
                 }
             }
@@ -345,7 +346,7 @@ fn file_diffs_view(source_control: SourceControlData) -> impl View {
     };
 
     container({
-        scroll({
+        Scroll::new({
             dyn_stack(
                 move || file_diffs.get(),
                 |(path, (diff, checked))| {
@@ -357,7 +358,8 @@ fn file_diffs_view(source_control: SourceControlData) -> impl View {
         })
         .style(|s| s.absolute().size_pct(100.0, 100.0))
     })
-    .on_resize(move |rect| {
+    .on_event_stop(LayoutChangedListener, move |_, e| {
+ let rect = e.new_box;
         panel_rect.set(rect);
     })
     .style(|s| s.size_pct(100.0, 100.0))

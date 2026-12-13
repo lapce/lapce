@@ -2,7 +2,7 @@ use std::{ops::Range, path::PathBuf, rc::Rc};
 
 use floem::{
     ext_event::create_ext_action,
-    keyboard::Modifiers,
+    ui_events::keyboard::Modifiers,
     reactive::{Memo, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
     views::VirtualVector,
 };
@@ -97,7 +97,7 @@ impl VirtualVector<(PathBuf, SearchMatchData)> for GlobalSearchData {
     }
 
     fn slice(
-        &mut self,
+        &self,
         _range: Range<usize>,
     ) -> impl Iterator<Item = (PathBuf, SearchMatchData)> {
         self.search_result.get().into_iter()

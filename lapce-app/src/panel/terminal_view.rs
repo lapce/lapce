@@ -1,16 +1,17 @@
+use floem::context::{LayoutChangedListener};
 use std::rc::Rc;
 
 use floem::{
     View, ViewId,
     action::show_context_menu,
-    event::{Event, EventListener, EventPropagation},
+    event::{Event, listener, EventPropagation},
     kurbo::Size,
-    menu::{Menu, MenuItem},
+    menu::Menu,
     reactive::{SignalGet, SignalUpdate, SignalWith, create_rw_signal},
     style::CursorStyle,
     views::{
         Decorators, container, dyn_stack, empty, label,
-        scroll::{Thickness, VerticalScrollAsHorizontal, scroll},
+        scroll::{VerticalScrollAsHorizontal, scroll},
         stack, svg, tab,
     },
 };
@@ -35,7 +36,7 @@ pub fn terminal_panel(window_tab_data: Rc<WindowTabData>) -> impl View {
         terminal_tab_header(window_tab_data.clone()),
         terminal_tab_content(window_tab_data.clone()),
     ))
-    .on_event_cont(EventListener::PointerDown, move |_| {
+    .on_event_cont(listener::PointerDown, move |_, _| {
         if focus.get_untracked() != Focus::Panel(PanelKind::Terminal) {
             focus.set(Focus::Panel(PanelKind::Terminal));
         }
@@ -192,8 +193,8 @@ fn terminal_tab_header(window_tab_data: Rc<WindowTabData>) -> impl View {
                 ))
                 .style(|s| s.cursor(CursorStyle::Pointer))
                 .on_event_cont(
-                    EventListener::PointerDown,
-                    move |_| {
+                    listener::PointerDown,
+                    move |_, _| {
                         if tab_info.with_untracked(|tab| tab.active)
                             != index.get_untracked()
                         {
@@ -206,7 +207,8 @@ fn terminal_tab_header(window_tab_data: Rc<WindowTabData>) -> impl View {
                 )
             },
         ))
-        .on_resize(move |rect| {
+        .on_event_stop(LayoutChangedListener, move |_, e| {
+ let rect = e.new_box;
             if rect.size() != scroll_size.get_untracked() {
                 scroll_size.set(rect.size());
             }
@@ -217,7 +219,7 @@ fn terminal_tab_header(window_tab_data: Rc<WindowTabData>) -> impl View {
             s.set(VerticalScrollAsHorizontal, true)
                 .absolute()
                 .max_width(header_width - icon_width)
-                .set(Thickness, 3)
+                .scrollbar_width(3.0)
         }),
         empty().style(move |s| {
             let size = scroll_size.get();
@@ -233,7 +235,8 @@ fn terminal_tab_header(window_tab_data: Rc<WindowTabData>) -> impl View {
             || "New Terminal",
             config,
         ))
-        .on_resize(move |rect| {
+        .on_event_stop(LayoutChangedListener, move |_, e| {
+ let rect = e.new_box;
             let width = rect.size().width;
             if icon_width.get_untracked() != width {
                 icon_width.set(width);
@@ -241,7 +244,8 @@ fn terminal_tab_header(window_tab_data: Rc<WindowTabData>) -> impl View {
         })
         .style(|s| s.padding_horiz(10)),
     ))
-    .on_resize(move |rect| {
+    .on_event_stop(LayoutChangedListener, move |_, e| {
+ let rect = e.new_box;
         let size = rect.size();
         if header_width.get_untracked() != size.width {
             header_width.set(size.width);
@@ -303,7 +307,7 @@ fn terminal_tab_split(
                 let view_id = terminal_view.id();
                 let have_task = terminal.run_debug.get_untracked().is_some();
                 terminal_view
-                    .on_event_cont(EventListener::PointerDown, move |_| {
+                    .on_event_cont(listener::PointerDown, move |_, _| {
                         active.set(index.get_untracked());
                     })
                     .on_secondary_click_stop(move |_| {
@@ -317,13 +321,10 @@ fn terminal_tab_split(
                             );
                         }
                     })
-                    .on_event(EventListener::PointerWheel, move |event| {
-                        if let Event::PointerWheel(pointer_event) = event {
-                            terminal.clone().wheel_scroll(pointer_event.delta.y);
-                            EventPropagation::Stop
-                        } else {
-                            EventPropagation::Continue
-                        }
+                    .on_event_stop(listener::PointerWheel, move |_, event| {
+                        terminal
+                            .clone()
+                            .wheel_scroll(crate::pointer::wheel_delta(event).y);
                     })
                     .on_cleanup(move || {
                         terminal_scope.dispose();
@@ -351,7 +352,7 @@ fn terminal_tab_split(
 fn terminal_tab_content(window_tab_data: Rc<WindowTabData>) -> impl View {
     let terminal = window_tab_data.terminal.clone();
     tab(
-        move || terminal.tab_info.with(|info| info.active),
+        move || terminal.tab_info.with(|info| Some(info.active)),
         move || terminal.tab_info.with(|info| info.tabs.clone()),
         |(_, tab)| tab.terminal_tab_id,
         move |(tab_index, tab)| {
@@ -368,15 +369,15 @@ fn tab_secondary_click(
     terminal_index: usize,
     term_id: TermId,
 ) {
-    let mut menu = Menu::new("");
+    let mut menu = Menu::new();
     menu = menu
-        .entry(MenuItem::new("Stop").action(move || {
+        .item("Stop", |i| i.action(move || {
             internal_command.send(InternalCommand::StopTerminal { term_id });
         }))
-        .entry(MenuItem::new("Restart").action(move || {
+        .item("Restart", |i| i.action(move || {
             internal_command.send(InternalCommand::RestartTerminal { term_id });
         }))
-        .entry(MenuItem::new("Clear All").action(move || {
+        .item("Clear All", |i| i.action(move || {
             internal_command.send(InternalCommand::ClearTerminalBuffer {
                 view_id,
                 tab_index,

@@ -2,14 +2,14 @@ use std::{rc::Rc, sync::Arc};
 
 use floem::{
     View,
-    event::{Event, EventListener},
+    event::{Event, listener},
     reactive::{
         Memo, ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith,
         create_effect, create_memo, create_rw_signal,
     },
     style::CursorStyle,
     views::{
-        Decorators, container, dyn_stack, label, scroll, stack, text, virtual_stack,
+        Decorators, container, dyn_stack, label, Scroll, stack, text, virtual_stack,
     },
 };
 use lapce_core::mode::Modes;
@@ -102,7 +102,7 @@ pub fn keymap_view(editors: Editors, common: Rc<CommonData>) -> impl View {
         items
             .into_iter()
             .enumerate()
-            .collect::<im::Vector<(usize, (LapceCommand, Option<KeyMap>))>>()
+            .collect::<floem::imbl::Vector<(usize, (LapceCommand, Option<KeyMap>))>>()
     };
 
     let view_fn =
@@ -344,7 +344,7 @@ pub fn keymap_view(editors: Editors, common: Rc<CommonData>) -> impl View {
                 .background(config.color(LapceColor::EDITOR_CURRENT_LINE))
         }),
         container(
-            scroll(
+            Scroll::new(
                 virtual_stack(
                     items,
                     |(i, (cmd, keymap)): &(
@@ -500,7 +500,7 @@ fn keyboard_picker_view(
                     .border_color(config.color(LapceColor::LAPCE_BORDER))
             }),
         ))
-        .on_event_stop(EventListener::PointerDown, |_| {})
+        .on_event_stop(listener::PointerDown, |_, _| {})
         .style(move |s| {
             let config = config.get();
             s.items_center()
@@ -514,8 +514,9 @@ fn keyboard_picker_view(
         }),
     )
     .keyboard_navigable()
-    .on_event_stop(EventListener::KeyDown, move |event| {
-        if let Event::KeyDown(key_event) = event {
+    .on_event_stop(listener::KeyDown, move |_, event| {
+        {
+ let key_event = event;
             if let Some(keypress) = KeyPressData::keypress(key_event) {
                 if let Some(keypress) = keypress.keymap_press() {
                     picker.keys.update(|keys| {
@@ -533,8 +534,9 @@ fn keyboard_picker_view(
             }
         }
     })
-    .on_event_stop(EventListener::KeyUp, move |event| {
-        if let Event::KeyUp(_key_event) = event {
+    .on_event_stop(listener::KeyUp, move |_, event| {
+        {
+ let _key_event = event;
             picker.keys.update(|keys| {
                 if let Some((_last_key, last_key_confirmed)) = keys.last_mut() {
                     *last_key_confirmed = true;

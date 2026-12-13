@@ -1,3 +1,4 @@
+use floem::ui_events::pointer::PointerButton;
 use std::{sync::Arc, time::SystemTime};
 
 use alacritty_terminal::{
@@ -220,9 +221,9 @@ impl TerminalView {
             | MouseAction::LeftDouble { .. }
             | MouseAction::LeftSelect { .. }
             | MouseAction::RightOnce { .. } => {
-                if mouse.button.is_primary() {
+                if mouse.button == Some(PointerButton::Primary) {
                     next_action = MouseAction::LeftDown { pos: mouse.pos };
-                } else if mouse.button.is_secondary() {
+                } else if mouse.button == Some(PointerButton::Secondary) {
                     next_action = MouseAction::RightDown { pos: mouse.pos };
                 }
             }
@@ -230,7 +231,7 @@ impl TerminalView {
                 let during_mills =
                     time.elapsed().map(|x| x.as_millis()).unwrap_or(u128::MAX);
                 match (
-                    mouse.button.is_primary(),
+                    mouse.button == Some(PointerButton::Primary),
                     mouse.pos == pos,
                     during_mills < CLICK_THRESHOLD,
                 ) {
@@ -255,7 +256,7 @@ impl TerminalView {
         match self.current_mouse_action {
             MouseAction::None => {}
             MouseAction::LeftDown { pos } => {
-                match (mouse.button.is_primary(), mouse.pos == pos) {
+                match (mouse.button == Some(PointerButton::Primary), mouse.pos == pos) {
                     (true, true) => {
                         next_action = MouseAction::LeftOnce {
                             pos,
@@ -277,7 +278,7 @@ impl TerminalView {
                 let during_mills =
                     time.elapsed().map(|x| x.as_millis()).unwrap_or(u128::MAX);
                 match (
-                    mouse.button.is_primary(),
+                    mouse.button == Some(PointerButton::Primary),
                     mouse.pos == pos,
                     during_mills < CLICK_THRESHOLD,
                 ) {
@@ -301,7 +302,7 @@ impl TerminalView {
             }
             MouseAction::LeftDouble { .. } => {}
             MouseAction::RightDown { pos } => {
-                if mouse.button.is_secondary() && mouse.pos == pos {
+                if mouse.button == Some(PointerButton::Secondary) && mouse.pos == pos {
                     next_action = MouseAction::RightOnce { pos };
                 }
             }
@@ -511,7 +512,7 @@ impl View for TerminalView {
                 match self.current_mouse_action {
                     MouseAction::LeftOnce { pos, .. } => {
                         clear_selection = true;
-                        if e.modifiers.control() && self.click(pos).is_some() {
+                        if e.modifiers.ctrl() && self.click(pos).is_some() {
                             return EventPropagation::Stop;
                         }
                     }

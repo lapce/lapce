@@ -1,3 +1,6 @@
+use floem::context::{LayoutChangedListener, VisualChangedListener};
+use floem::style::CustomStylable;
+use crate::viewport::OnViewport;
 use std::{
     cmp, collections::BTreeMap, ops::DerefMut, path::PathBuf, rc::Rc, sync::Arc,
 };
@@ -6,8 +9,8 @@ use floem::{
     Renderer, View, ViewId,
     action::{set_ime_allowed, set_ime_cursor_area},
     context::{PaintCx, StyleCx},
-    event::{Event, EventListener, EventPropagation},
-    keyboard::Modifiers,
+    event::{Event, listener, EventPropagation},
+    ui_events::keyboard::Modifiers,
     kurbo::Stroke,
     peniko::{
         Color,
@@ -276,7 +279,7 @@ pub fn editor_view(
         viewport,
         debug_breakline,
     }
-    .on_event(EventListener::ImePreedit, move |event| {
+    .on_event(listener::ImePreedit, move |_, event| {
         if !is_active.get_untracked() {
             return EventPropagation::Continue;
         }
@@ -291,12 +294,13 @@ pub fn editor_view(
         }
         EventPropagation::Stop
     })
-    .on_event(EventListener::ImeCommit, move |event| {
+    .on_event(listener::ImeCommit, move |_, event| {
         if !is_active.get_untracked() {
             return EventPropagation::Continue;
         }
 
-        if let Event::ImeCommit(text) = event {
+        {
+ let text = event;
             ed3.clear_preedit();
             ed3.receive_char(text);
         }
@@ -1514,10 +1518,10 @@ fn editor_gutter_breakpoint_view(
             }
         }
     })
-    .on_event_stop(EventListener::PointerEnter, move |_| {
+    .on_event_stop(listener::PointerEnter, move |_, _| {
         hovered.set(true);
     })
-    .on_event_stop(EventListener::PointerLeave, move |_| {
+    .on_event_stop(listener::PointerLeave, move |_, _| {
         hovered.set(false);
     })
     .style(move |s| {
@@ -1966,11 +1970,13 @@ fn editor_gutter(
                     icon_padding,
                 ),
                 editor_gutter_view(e_data.get_untracked(), gutter_padding_right)
-                    .on_resize(move |rect| {
+                    .on_event_stop(LayoutChangedListener, move |_, e| {
+ let rect = e.new_box;
                         gutter_rect.set(rect);
                     })
-                    .on_event_stop(EventListener::PointerWheel, move |event| {
-                        if let Event::PointerWheel(pointer_event) = event {
+                    .on_event_stop(listener::PointerWheel, move |_, event| {
+                        {
+ let pointer_event = event;
                             scroll_delta.set(pointer_event.delta);
                         }
                     })
@@ -2080,7 +2086,7 @@ fn editor_breadcrumbs(
             doc.track();
             Some(Point::new(3000.0, 0.0))
         })
-        .scroll_style(|s| s.hide_bars(true))
+        .custom_style(|s| s.hide_bars(true))
         .style(move |s| {
             s.absolute()
                 .size_pct(100.0, 100.0)
@@ -2155,38 +2161,42 @@ fn editor_content(
 
         let editor2 = editor.clone();
         editor_content_view
-            .on_event_cont(EventListener::FocusGained, move |_| {
+            .on_event_cont(listener::FocusGained, move |_, _| {
                 editor.editor_view_focused.notify();
             })
-            .on_event_cont(EventListener::FocusLost, move |_| {
+            .on_event_cont(listener::FocusLost, move |_, _| {
                 editor2.editor_view_focus_lost.notify();
             })
-            .on_event_cont(EventListener::PointerDown, move |event| {
-                if let Event::PointerDown(pointer_event) = event {
+            .on_event_cont(listener::PointerDown, move |_, event| {
+                {
+ let pointer_event = event;
                     id.request_active();
                     e_data.get_untracked().pointer_down(pointer_event);
                 }
             })
-            .on_event_stop(EventListener::PointerMove, move |event| {
-                if let Event::PointerMove(pointer_event) = event {
+            .on_event_stop(listener::PointerMove, move |_, event| {
+                {
+ let pointer_event = event;
                     e_data.get_untracked().pointer_move(pointer_event);
                 }
             })
-            .on_event_stop(EventListener::PointerUp, move |event| {
-                if let Event::PointerUp(pointer_event) = event {
+            .on_event_stop(listener::PointerUp, move |_, event| {
+                {
+ let pointer_event = event;
                     e_data.get_untracked().pointer_up(pointer_event);
                 }
             })
-            .on_event_stop(EventListener::PointerLeave, move |event| {
+            .on_event_stop(listener::PointerLeave, move |_, event| {
                 if let Event::PointerLeave = event {
                     e_data.get_untracked().pointer_leave();
                 }
             })
     })
-    .on_move(move |point| {
+    .on_event_stop(VisualChangedListener, move |_, e| {
+ let point = e.visual_window_origin();
         window_origin.set(point);
     })
-    .on_scroll(move |rect| {
+    .on_viewport(move |rect| {
         if rect.y0 != current_scroll.get_untracked().y0 {
             // only cancel completion if scrolled vertically
             let e_data = e_data.get_untracked();
@@ -2273,7 +2283,7 @@ fn search_editor_view(
                     && !replace_focus.get()
             })
             .build_editor(find_editor)
-            .on_event_cont(EventListener::PointerDown, move |_| {
+            .on_event_cont(listener::PointerDown, move |_, _| {
                 find_focus.set(true);
                 replace_focus.set(false);
             })
@@ -2351,7 +2361,7 @@ fn replace_editor_view(
                     && replace_focus.get()
             })
             .build_editor(replace_editor)
-            .on_event_cont(EventListener::PointerDown, move |_| {
+            .on_event_cont(listener::PointerDown, move |_, _| {
                 find_focus.set(true);
                 replace_focus.set(true);
             })
@@ -2538,7 +2548,7 @@ fn find_view(
                 .cursor(CursorStyle::Default)
                 .flex_col()
         })
-        .on_event_stop(EventListener::PointerDown, move |_| {
+        .on_event_stop(listener::PointerDown, move |_, _| {
             // Shift the editor tab focus to the editor the find search is attached to
             // So that if you have two tabs open side-by-side (and thus two find views),
             // clicking on one will shift the focus to the editor it's attached to

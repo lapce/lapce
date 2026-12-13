@@ -10,9 +10,9 @@ use floem::{
     ViewId,
     action::{TimerToken, exec_after, show_context_menu},
     ext_event::create_ext_action,
-    keyboard::Modifiers,
+    ui_events::keyboard::Modifiers,
     kurbo::{Point, Rect, Vec2},
-    menu::{Menu, MenuItem},
+    menu::Menu,
     pointer::{MouseButton, PointerInputEvent, PointerMoveEvent},
     prelude::SignalTrack,
     reactive::{
@@ -2903,7 +2903,7 @@ impl EditorData {
             | DocContent::History(_)
             | DocContent::Scratch { .. } => (None, false),
         });
-        let mut menu = Menu::new("");
+        let mut menu = Menu::new();
         let mut cmds = if is_file {
             if path
                 .as_ref()
@@ -2989,16 +2989,14 @@ impl EditorData {
         let lapce_command = self.common.lapce_command;
         for cmd in cmds {
             if let Some(cmd) = cmd {
-                menu = menu.entry(
-                    MenuItem::new(cmd.desc().unwrap_or_else(|| cmd.str())).action(
+                menu = menu.item(cmd.desc().unwrap_or_else(|| cmd.str()), |i| i.action(
                         move || {
                             lapce_command.send(LapceCommand {
                                 kind: cmd.clone(),
                                 data: None,
                             })
                         },
-                    ),
-                );
+                    ),);
             } else {
                 menu = menu.separator();
             }

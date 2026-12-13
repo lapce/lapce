@@ -1,3 +1,4 @@
+use floem::context::{LayoutChangedListener};
 use std::{
     collections::HashSet,
     rc::Rc,
@@ -9,9 +10,9 @@ use floem::{
     IntoView, View,
     action::show_context_menu,
     ext_event::create_ext_action,
-    keyboard::Modifiers,
+    ui_events::keyboard::Modifiers,
     kurbo::Rect,
-    menu::{Menu, MenuItem},
+    menu::Menu,
     reactive::{
         RwSignal, Scope, SignalGet, SignalUpdate, SignalWith, create_effect,
         create_memo, create_rw_signal, use_context,
@@ -19,7 +20,7 @@ use floem::{
     style::CursorStyle,
     views::{
         Decorators, container, dyn_container, dyn_stack, empty, img, label,
-        rich_text, scroll, stack, svg, text,
+        rich_text, Scroll, stack, svg, text,
     },
 };
 use indexmap::IndexMap;
@@ -609,10 +610,10 @@ impl PluginData {
 
     pub fn plugin_controls(&self, meta: VoltMetadata, latest: VoltInfo) -> Menu {
         let volt_id = meta.id();
-        let mut menu = Menu::new("");
+        let mut menu = Menu::new();
         if meta.version != latest.version {
             menu = menu
-                .entry(MenuItem::new("Upgrade Plugin").action({
+                .item("Upgrade Plugin", |i| i.action({
                     let plugin = self.clone();
                     let info = latest.clone();
                     move || {
@@ -622,7 +623,7 @@ impl PluginData {
                 .separator();
         }
         menu = menu
-            .entry(MenuItem::new("Reload Plugin").action({
+            .item("Reload Plugin", |i| i.action({
                 let plugin = self.clone();
                 let meta = meta.clone();
                 move || {
@@ -630,9 +631,7 @@ impl PluginData {
                 }
             }))
             .separator()
-            .entry(
-                MenuItem::new("Enable")
-                    .enabled(
+            .item("Enable", |i| i.enabled(
                         self.disabled
                             .with_untracked(|disabled| disabled.contains(&volt_id)),
                     )
@@ -642,11 +641,8 @@ impl PluginData {
                         move || {
                             plugin.enable_volt(volt.clone());
                         }
-                    }),
-            )
-            .entry(
-                MenuItem::new("Disable")
-                    .enabled(
+                    }),)
+            .item("Disable", |i| i.enabled(
                         self.disabled
                             .with_untracked(|disabled| !disabled.contains(&volt_id)),
                     )
@@ -656,12 +652,9 @@ impl PluginData {
                         move || {
                             plugin.disable_volt(volt.clone());
                         }
-                    }),
-            )
+                    }),)
             .separator()
-            .entry(
-                MenuItem::new("Enable For Workspace")
-                    .enabled(
+            .item("Enable For Workspace", |i| i.enabled(
                         self.workspace_disabled
                             .with_untracked(|disabled| disabled.contains(&volt_id)),
                     )
@@ -671,11 +664,8 @@ impl PluginData {
                         move || {
                             plugin.enable_volt_for_ws(volt.clone());
                         }
-                    }),
-            )
-            .entry(
-                MenuItem::new("Disable For Workspace")
-                    .enabled(
+                    }),)
+            .item("Disable For Workspace", |i| i.enabled(
                         self.workspace_disabled
                             .with_untracked(|disabled| !disabled.contains(&volt_id)),
                     )
@@ -685,10 +675,9 @@ impl PluginData {
                         move || {
                             plugin.disable_volt_for_ws(volt.clone());
                         }
-                    }),
-            )
+                    }),)
             .separator()
-            .entry(MenuItem::new("Uninstall").action({
+            .item("Uninstall", |i| i.action({
                 let plugin = self.clone();
                 move || {
                     plugin.uninstall_volt(meta.clone());
@@ -821,7 +810,7 @@ pub fn plugin_info_view(plugin: PluginData, volt: VoltID) -> impl View {
         ))
     };
 
-    scroll(
+    Scroll::new(
         dyn_container(
             move || plugin_info.get(),
             move |plugin_info| {
@@ -915,7 +904,8 @@ pub fn plugin_info_view(plugin: PluginData, volt: VoltID) -> impl View {
                         .style(|s| s.flex_col().line_height(1.6)),
                     ))
                     .style(|s| s.absolute())
-                    .on_resize(move |rect| {
+                    .on_event_stop(LayoutChangedListener, move |_, e| {
+ let rect = e.new_box;
                         if header_rect.get_untracked() != rect {
                             header_rect.set(rect);
                         }
@@ -971,8 +961,10 @@ pub fn plugin_info_view(plugin: PluginData, volt: VoltID) -> impl View {
                                     )
                                 },
                                 move |content| match content {
-                                    MarkdownContent::Text(text_layout) => container(
-                                        rich_text(move || text_layout.clone())
+                                    MarkdownContent::Text(text, attrs) => container(
+                                        rich_text(text.clone(), attrs.clone(), move || {
+                        (text.clone(), attrs.clone())
+                    })
                                             .style(|s| s.width_full()),
                                     )
                                     .style(|s| s.width_full()),
@@ -1013,7 +1005,8 @@ pub fn plugin_info_view(plugin: PluginData, volt: VoltID) -> impl View {
         )
         .style(|s| s.min_width_full().justify_center()),
     )
-    .on_resize(move |rect| {
+    .on_event_stop(LayoutChangedListener, move |_, e| {
+ let rect = e.new_box;
         if scroll_width.get_untracked() != rect.width() {
             scroll_width.set(rect.width());
         }
