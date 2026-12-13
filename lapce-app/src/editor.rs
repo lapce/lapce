@@ -10,15 +10,15 @@ use floem::{
     ViewId,
     action::{TimerToken, exec_after, show_context_menu},
     ext_event::create_ext_action,
-    ui_events::keyboard::Modifiers,
     kurbo::{Point, Rect, Vec2},
     menu::Menu,
-    ui_events::pointer::{PointerButton, PointerButtonEvent, PointerUpdate},
     prelude::SignalTrack,
     reactive::{
         ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith, batch,
         use_context,
     },
+    ui_events::keyboard::Modifiers,
+    ui_events::pointer::{PointerButton, PointerButtonEvent, PointerUpdate},
     views::editor::{
         Editor,
         command::CommandExecuted,
@@ -547,7 +547,12 @@ impl EditorData {
                             find.next(rope_text.text(), offset, false, false)
                         {
                             offset = end;
-                            selection.add_region(SelRegion::new(start, end, CursorAffinity::Backward, None));
+                            selection.add_region(SelRegion::new(
+                                start,
+                                end,
+                                CursorAffinity::Backward,
+                                None,
+                            ));
                         }
                     }
                     cursor.set_insert(selection);
@@ -590,7 +595,12 @@ impl EditorData {
                                     .iter()
                                     .any(|r| r.min() == start && r.max() == end)
                                 {
-                                    selection.add_region(SelRegion::new(start, end, CursorAffinity::Backward, None));
+                                    selection.add_region(SelRegion::new(
+                                        start,
+                                        end,
+                                        CursorAffinity::Backward,
+                                        None,
+                                    ));
                                     break;
                                 }
                                 if seen.contains(&end) {
@@ -610,7 +620,12 @@ impl EditorData {
                         let r = selection.last_inserted().unwrap();
                         if r.is_caret() {
                             let (start, end) = rope_text.select_word(r.start);
-                            selection.replace_last_inserted_region(SelRegion::new(start, end, CursorAffinity::Backward, None));
+                            selection.replace_last_inserted_region(SelRegion::new(
+                                start,
+                                end,
+                                CursorAffinity::Backward,
+                                None,
+                            ));
                         } else {
                             let find = doc.find();
 
@@ -628,7 +643,12 @@ impl EditorData {
                                     .any(|r| r.min() == start && r.max() == end)
                                 {
                                     selection.replace_last_inserted_region(
-                                        SelRegion::new(start, end, CursorAffinity::Backward, None),
+                                        SelRegion::new(
+                                            start,
+                                            end,
+                                            CursorAffinity::Backward,
+                                            None,
+                                        ),
                                     );
                                     break;
                                 }
@@ -977,7 +997,12 @@ impl EditorData {
                         {
                             let mut selection =
                                 lapce_core::selection::Selection::new();
-                            let region = lapce_core::selection::SelRegion::new(*start, *end, CursorAffinity::Backward, None);
+                            let region = lapce_core::selection::SelRegion::new(
+                                *start,
+                                *end,
+                                CursorAffinity::Backward,
+                                None,
+                            );
                             selection.add_region(region);
                             self.cursor().update(|cursor| {
                                 cursor.set_insert(selection);
@@ -1012,7 +1037,12 @@ impl EditorData {
                             {
                                 let mut selection =
                                     lapce_core::selection::Selection::new();
-                                let region = lapce_core::selection::SelRegion::new(*start, *end, CursorAffinity::Backward, None);
+                                let region = lapce_core::selection::SelRegion::new(
+                                    *start,
+                                    *end,
+                                    CursorAffinity::Backward,
+                                    None,
+                                );
                                 selection.add_region(region);
                                 self.cursor().update(|cursor| {
                                     cursor.set_insert(selection);
@@ -1226,7 +1256,9 @@ impl EditorData {
 
         items
             .into_iter()
-            .map(|(_, start, end)| SelRegion::new(start, end, CursorAffinity::Backward, None))
+            .map(|(_, start, end)| {
+                SelRegion::new(start, end, CursorAffinity::Backward, None)
+            })
             .collect()
     }
 
@@ -1911,8 +1943,9 @@ impl EditorData {
             .map(|edit| {
                 let selection = lapce_core::selection::Selection::region(
                     buffer.offset_of_position(&edit.range.start),
-                    buffer.offset_of_position(&edit.range.end), CursorAffinity::Backward,
-);
+                    buffer.offset_of_position(&edit.range.end),
+                    CursorAffinity::Backward,
+                );
                 (selection, edit.new_text.as_str())
             })
             .collect::<Vec<(lapce_core::selection::Selection, &str)>>();
@@ -1931,8 +1964,9 @@ impl EditorData {
 
                     let selection = lapce_core::selection::Selection::region(
                         start_offset.min(edit_start),
-                        end_offset.max(edit_end), CursorAffinity::Backward,
-);
+                        end_offset.max(edit_end),
+                        CursorAffinity::Backward,
+                    );
                     match text_format {
                         lsp_types::InsertTextFormat::PLAIN_TEXT => {
                             self.do_edit(
@@ -1964,7 +1998,8 @@ impl EditorData {
         let offset = cursor.offset();
         let start_offset = buffer.prev_code_boundary(offset);
         let end_offset = buffer.next_code_boundary(offset);
-        let selection = Selection::region(start_offset, end_offset, CursorAffinity::Backward);
+        let selection =
+            Selection::region(start_offset, end_offset, CursorAffinity::Backward);
 
         self.do_edit(
             &selection,
@@ -2023,7 +2058,12 @@ impl EditorData {
 
         let mut selection = lapce_core::selection::Selection::new();
         let (_tab, (start, end)) = &snippet_tabs[0];
-        let region = lapce_core::selection::SelRegion::new(*start, *end, CursorAffinity::Backward, None);
+        let region = lapce_core::selection::SelRegion::new(
+            *start,
+            *end,
+            CursorAffinity::Backward,
+            None,
+        );
         selection.add_region(region);
         cursor.set_insert(selection);
 
@@ -2098,8 +2138,9 @@ impl EditorData {
                 .map(|edit| {
                     let selection = lapce_core::selection::Selection::region(
                         buffer.offset_of_position(&edit.range.start),
-                        buffer.offset_of_position(&edit.range.end), CursorAffinity::Backward,
-);
+                        buffer.offset_of_position(&edit.range.end),
+                        CursorAffinity::Backward,
+                    );
                     (selection, edit.new_text.as_str())
                 })
                 .collect::<Vec<_>>();
@@ -2498,10 +2539,22 @@ impl EditorData {
             .get_untracked()
             .regions()
             .iter()
-            .map(|region| (Selection::region(region.start, region.end, CursorAffinity::Backward), text))
+            .map(|region| {
+                (
+                    Selection::region(
+                        region.start,
+                        region.end,
+                        CursorAffinity::Backward,
+                    ),
+                    text,
+                )
+            })
             .collect();
         if !edits.is_empty() {
-            self.do_edit(&Selection::caret(offset, CursorAffinity::Backward), &edits);
+            self.do_edit(
+                &Selection::caret(offset, CursorAffinity::Backward),
+                &edits,
+            );
         }
     }
 
@@ -2718,7 +2771,8 @@ impl EditorData {
                     }
                 }
 
-                if (cfg!(target_os = "macos") && pointer_event.state.modifiers.meta())
+                if (cfg!(target_os = "macos")
+                    && pointer_event.state.modifiers.meta())
                     || (cfg!(not(target_os = "macos"))
                         && pointer_event.state.modifiers.ctrl())
                 {
@@ -3006,14 +3060,14 @@ impl EditorData {
         let lapce_command = self.common.lapce_command;
         for cmd in cmds {
             if let Some(cmd) = cmd {
-                menu = menu.item(cmd.desc().unwrap_or_else(|| cmd.str()), |i| i.action(
-                        move || {
-                            lapce_command.send(LapceCommand {
-                                kind: cmd.clone(),
-                                data: None,
-                            })
-                        },
-                    ),);
+                menu = menu.item(cmd.desc().unwrap_or_else(|| cmd.str()), |i| {
+                    i.action(move || {
+                        lapce_command.send(LapceCommand {
+                            kind: cmd.clone(),
+                            data: None,
+                        })
+                    })
+                });
             } else {
                 menu = menu.separator();
             }
@@ -3055,11 +3109,10 @@ impl EditorData {
     pub fn reset(&self) {
         let doc = self.doc();
         doc.reload(Rope::from(""), true);
-        self.cursor()
-            .update(|cursor| {
-                let affinity = cursor.affinity();
-                cursor.set_offset(0, affinity, false, false)
-            });
+        self.cursor().update(|cursor| {
+            let affinity = cursor.affinity();
+            cursor.set_offset(0, affinity, false, false)
+        });
     }
 
     pub fn visual_line(&self, line: usize) -> usize {

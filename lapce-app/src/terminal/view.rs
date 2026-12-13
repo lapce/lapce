@@ -269,7 +269,10 @@ impl TerminalView {
         match self.current_mouse_action {
             MouseAction::None => {}
             MouseAction::LeftDown { pos } => {
-                match (mouse.button == Some(PointerButton::Primary), mouse_pos == pos) {
+                match (
+                    mouse.button == Some(PointerButton::Primary),
+                    mouse_pos == pos,
+                ) {
                     (true, true) => {
                         next_action = MouseAction::LeftOnce {
                             pos,
@@ -315,7 +318,8 @@ impl TerminalView {
             }
             MouseAction::LeftDouble { .. } => {}
             MouseAction::RightDown { pos } => {
-                if mouse.button == Some(PointerButton::Secondary) && mouse_pos == pos {
+                if mouse.button == Some(PointerButton::Secondary) && mouse_pos == pos
+                {
                     next_action = MouseAction::RightOnce { pos };
                 }
             }
@@ -637,7 +641,9 @@ impl View for TerminalView {
                 ),
                 None,
             );
-            text_layout.draw(cx, Point::new(6.0, 0.0 + (line_height - char_size.height) / 2.0),
+            text_layout.draw(
+                cx,
+                Point::new(6.0, 0.0 + (line_height - char_size.height) / 2.0),
             );
             return;
         }

@@ -2,14 +2,14 @@ use std::{rc::Rc, sync::Arc};
 
 use floem::{
     View,
-    event::{Event, listener},
+    event::listener,
     reactive::{
         Memo, ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith,
         create_effect, create_memo, create_rw_signal,
     },
     style::CursorStyle,
     views::{
-        Decorators, container, dyn_stack, label, Scroll, stack, text, virtual_stack,
+        Decorators, Scroll, container, dyn_stack, label, stack, text, virtual_stack,
     },
 };
 use lapce_core::mode::Modes;
@@ -102,7 +102,8 @@ pub fn keymap_view(editors: Editors, common: Rc<CommonData>) -> impl View {
         items
             .into_iter()
             .enumerate()
-            .collect::<floem::imbl::Vector<(usize, (LapceCommand, Option<KeyMap>))>>()
+            .collect::<floem::imbl::Vector<(usize, (LapceCommand, Option<KeyMap>))>>(
+            )
     };
 
     let view_fn =
@@ -515,34 +516,30 @@ fn keyboard_picker_view(
     )
     .keyboard_navigable()
     .on_event_stop(listener::KeyDown, move |_, event| {
-        {
- let key_event = event;
-            if let Some(keypress) = KeyPressData::keypress(key_event) {
-                if let Some(keypress) = keypress.keymap_press() {
-                    picker.keys.update(|keys| {
-                        if let Some((last_key, last_key_confirmed)) = keys.last() {
-                            if !*last_key_confirmed && last_key.is_modifiers() {
-                                keys.pop();
-                            }
+        let key_event = event;
+        if let Some(keypress) = KeyPressData::keypress(key_event) {
+            if let Some(keypress) = keypress.keymap_press() {
+                picker.keys.update(|keys| {
+                    if let Some((last_key, last_key_confirmed)) = keys.last() {
+                        if !*last_key_confirmed && last_key.is_modifiers() {
+                            keys.pop();
                         }
-                        if keys.len() == 2 {
-                            keys.clear();
-                        }
-                        keys.push((keypress, false));
-                    })
-                }
+                    }
+                    if keys.len() == 2 {
+                        keys.clear();
+                    }
+                    keys.push((keypress, false));
+                })
             }
         }
     })
     .on_event_stop(listener::KeyUp, move |_, event| {
-        {
- let _key_event = event;
-            picker.keys.update(|keys| {
-                if let Some((_last_key, last_key_confirmed)) = keys.last_mut() {
-                    *last_key_confirmed = true;
-                }
-            })
-        }
+        let _key_event = event;
+        picker.keys.update(|keys| {
+            if let Some((_last_key, last_key_confirmed)) = keys.last_mut() {
+                *last_key_confirmed = true;
+            }
+        })
     })
     .style(move |s| {
         s.absolute()

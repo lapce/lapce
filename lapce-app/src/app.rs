@@ -1,7 +1,7 @@
+use crate::viewport::OnViewport;
 use floem::context::{LayoutChangedListener, VisualChangedListener};
 use floem::style::CustomStylable;
 use floem::ui_events::pointer::PointerButton;
-use crate::viewport::OnViewport;
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
 use std::{
@@ -22,9 +22,8 @@ use clap::Parser;
 use floem::{
     IntoView, View,
     action::show_context_menu,
-    event::{Event, listener, EventPropagation},
+    event::{EventPropagation, listener},
     ext_event::create_ext_action,
-    receiver_signal::ChannelSignal,
     menu::Menu,
     peniko::{
         Color,
@@ -35,6 +34,7 @@ use floem::{
         ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith,
         create_effect, create_memo, create_rw_signal, provide_context, use_context,
     },
+    receiver_signal::ChannelSignal,
     style::{
         AlignItems, CursorStyle, Display, FlexDirection, JustifyContent, Position,
         Style,
@@ -915,7 +915,7 @@ fn editor_tab_header(
                     dragging.set(None);
                 })
                 .on_event_stop(LayoutChangedListener, move |_, e| {
- let rect = e.new_box;
+                    let rect = e.new_box;
                     header_content_size.set(rect.size());
                 })
                 .draggable()
@@ -930,9 +930,7 @@ fn editor_tab_header(
                         )
                         .border_color(config.color(LapceColor::LAPCE_BORDER))
                 })
-                .style(|s| {
-                    s.align_items(AlignItems::CENTER).flex_grow(1.0f32)
-                }),
+                .style(|s| s.align_items(AlignItems::CENTER).flex_grow(1.0f32)),
             empty()
                 .style(move |s| {
                     s.size_full()
@@ -987,7 +985,7 @@ fn editor_tab_header(
                 .debug_name("Active Tab Indicator"),
         ))
         .on_event_stop(LayoutChangedListener, move |_, e| {
- let rect = e.new_box;
+            let rect = e.new_box;
             layout_rect.set(rect);
         })
         .style(move |s| {
@@ -1085,7 +1083,7 @@ fn editor_tab_header(
                     .style(|s| s.margin_right(6.0)),
                 ))
                 .on_event_stop(LayoutChangedListener, move |_, e| {
- let rect = e.new_box;
+                    let rect = e.new_box;
                     size.set(rect.size());
                 })
                 .debug_name("Next/Previoius Tab Buttons")
@@ -1097,7 +1095,7 @@ fn editor_tab_header(
             scroll({
                 dyn_stack(items, key, view_fn)
                     .on_event_stop(LayoutChangedListener, move |_, e| {
- let rect = e.new_box;
+                        let rect = e.new_box;
                         let size = rect.size();
                         if content_size.get_untracked() != size {
                             content_size.set(size);
@@ -1191,7 +1189,7 @@ fn editor_tab_header(
                     .style(|s| s.margin_horiz(6.0)),
                 ))
                 .on_event_stop(LayoutChangedListener, move |_, e| {
- let rect = e.new_box;
+                    let rect = e.new_box;
                     size.set(rect.size());
                 })
                 .style(|s| s.items_center().height_full()),
@@ -1521,7 +1519,7 @@ fn editor_tab(
                 .on_event_stop(listener::DragTargetMove, move |_, event| {
                     if dragging.with_untracked(|dragging| dragging.is_some()) {
                         {
- let pointer_event = event;
+                            let pointer_event = event;
                             let size = tab_size.get_untracked();
                             let pos = pointer_event.current_state.logical_point();
                             let new_drag_over = if pos.x < size.width / 4.0 {
@@ -1601,7 +1599,7 @@ fn editor_tab(
                     }
                 })
                 .on_event_stop(LayoutChangedListener, move |_, e| {
- let rect = e.new_box;
+                    let rect = e.new_box;
                     tab_size.set(rect.size());
                 })
                 .style(move |s| {
@@ -1704,11 +1702,10 @@ fn split_resize_border(
         move |(index, (_, content))| {
             let drag_start: RwSignal<Option<Point>> = create_rw_signal(None);
             let view = empty();
-            let view_id = view.id();
             view.on_event_stop(listener::PointerDown, move |cx, event| {
                 crate::pointer::capture_pointer(cx, event);
                 {
- let pointer_event = event;
+                    let pointer_event = event;
                     drag_start.set(Some(pointer_event.state.logical_point()));
                 }
             })
@@ -1716,64 +1713,62 @@ fn split_resize_border(
                 drag_start.set(None);
             })
             .on_event_stop(listener::PointerMove, move |_, event| {
-                {
- let pointer_event = event;
-                    if let Some(drag_start_point) = drag_start.get_untracked() {
-                        let rects = split.with_untracked(|split| {
-                            split
-                                .children
-                                .iter()
-                                .map(|(_, c)| content_rect(c, false))
-                                .collect::<Vec<Rect>>()
-                        });
-                        let direction = direction(false);
-                        match direction {
-                            SplitDirection::Vertical => {
-                                let left = rects[index - 1].width();
-                                let right = rects[index].width();
-                                let shift = pointer_event.current.logical_point().x - drag_start_point.x;
-                                let left = left + shift;
-                                let right = right - shift;
-                                let total_width =
-                                    rects.iter().map(|r| r.width()).sum::<f64>();
-                                split.with_untracked(|split| {
-                                    for (i, (size, _)) in
-                                        split.children.iter().enumerate()
-                                    {
-                                        if i == index - 1 {
-                                            size.set(left / total_width);
-                                        } else if i == index {
-                                            size.set(right / total_width);
-                                        } else {
-                                            size.set(rects[i].width() / total_width);
-                                        }
+                let pointer_event = event;
+                if let Some(drag_start_point) = drag_start.get_untracked() {
+                    let rects = split.with_untracked(|split| {
+                        split
+                            .children
+                            .iter()
+                            .map(|(_, c)| content_rect(c, false))
+                            .collect::<Vec<Rect>>()
+                    });
+                    let direction = direction(false);
+                    match direction {
+                        SplitDirection::Vertical => {
+                            let left = rects[index - 1].width();
+                            let right = rects[index].width();
+                            let shift = pointer_event.current.logical_point().x
+                                - drag_start_point.x;
+                            let left = left + shift;
+                            let right = right - shift;
+                            let total_width =
+                                rects.iter().map(|r| r.width()).sum::<f64>();
+                            split.with_untracked(|split| {
+                                for (i, (size, _)) in
+                                    split.children.iter().enumerate()
+                                {
+                                    if i == index - 1 {
+                                        size.set(left / total_width);
+                                    } else if i == index {
+                                        size.set(right / total_width);
+                                    } else {
+                                        size.set(rects[i].width() / total_width);
                                     }
-                                })
-                            }
-                            SplitDirection::Horizontal => {
-                                let up = rects[index - 1].height();
-                                let down = rects[index].height();
-                                let shift = pointer_event.current.logical_point().y - drag_start_point.y;
-                                let up = up + shift;
-                                let down = down - shift;
-                                let total_height =
-                                    rects.iter().map(|r| r.height()).sum::<f64>();
-                                split.with_untracked(|split| {
-                                    for (i, (size, _)) in
-                                        split.children.iter().enumerate()
-                                    {
-                                        if i == index - 1 {
-                                            size.set(up / total_height);
-                                        } else if i == index {
-                                            size.set(down / total_height);
-                                        } else {
-                                            size.set(
-                                                rects[i].height() / total_height,
-                                            );
-                                        }
+                                }
+                            })
+                        }
+                        SplitDirection::Horizontal => {
+                            let up = rects[index - 1].height();
+                            let down = rects[index].height();
+                            let shift = pointer_event.current.logical_point().y
+                                - drag_start_point.y;
+                            let up = up + shift;
+                            let down = down - shift;
+                            let total_height =
+                                rects.iter().map(|r| r.height()).sum::<f64>();
+                            split.with_untracked(|split| {
+                                for (i, (size, _)) in
+                                    split.children.iter().enumerate()
+                                {
+                                    if i == index - 1 {
+                                        size.set(up / total_height);
+                                    } else if i == index {
+                                        size.set(down / total_height);
+                                    } else {
+                                        size.set(rects[i].height() / total_height);
                                     }
-                                })
-                            }
+                                }
+                            })
                         }
                     }
                 }
@@ -1966,47 +1961,47 @@ fn split_list(
             let local_local_main_split = main_split.clone();
             child
                 .on_event_stop(LayoutChangedListener, move |_, e| {
- let rect = e.new_box;
- match &content {
-                    SplitContent::EditorTab(editor_tab_id) => {
-                        local_main_split.editor_tab_update_layout(
-                            editor_tab_id,
-                            None,
-                            Some(rect),
-                        );
-                    }
-                    SplitContent::Split(split_id) => {
-                        let split_data =
-                            splits.with(|splits| splits.get(split_id).cloned());
-                        if let Some(split_data) = split_data {
-                            split_data.update(|split| {
-                                split.layout_rect = rect;
-                            });
+                    let rect = e.new_box;
+                    match &content {
+                        SplitContent::EditorTab(editor_tab_id) => {
+                            local_main_split.editor_tab_update_layout(
+                                editor_tab_id,
+                                None,
+                                Some(rect),
+                            );
+                        }
+                        SplitContent::Split(split_id) => {
+                            let split_data =
+                                splits.with(|splits| splits.get(split_id).cloned());
+                            if let Some(split_data) = split_data {
+                                split_data.update(|split| {
+                                    split.layout_rect = rect;
+                                });
+                            }
                         }
                     }
-                }
-})
+                })
                 .on_event_stop(VisualChangedListener, move |_, e| {
- let point = e.visual_window_origin();
- match &content {
-                    SplitContent::EditorTab(editor_tab_id) => {
-                        local_local_main_split.editor_tab_update_layout(
-                            editor_tab_id,
-                            Some(point),
-                            None,
-                        );
-                    }
-                    SplitContent::Split(split_id) => {
-                        let split_data =
-                            splits.with(|splits| splits.get(split_id).cloned());
-                        if let Some(split_data) = split_data {
-                            split_data.update(|split| {
-                                split.window_origin = point;
-                            });
+                    let point = e.visual_window_origin();
+                    match &content {
+                        SplitContent::EditorTab(editor_tab_id) => {
+                            local_local_main_split.editor_tab_update_layout(
+                                editor_tab_id,
+                                Some(point),
+                                None,
+                            );
+                        }
+                        SplitContent::Split(split_id) => {
+                            let split_data =
+                                splits.with(|splits| splits.get(split_id).cloned());
+                            if let Some(split_data) = split_data {
+                                split_data.update(|split| {
+                                    split.window_origin = point;
+                                });
+                            }
                         }
                     }
-                }
-})
+                })
                 .style(move |s| s.flex_grow(split_size.get() as f32).flex_basis(0.0))
         }
     };
@@ -2210,7 +2205,7 @@ fn workbench(window_tab_data: Rc<WindowTabData>) -> impl View {
                 ),
             ))
             .on_event_stop(LayoutChangedListener, move |_, e| {
- let rect = e.new_box;
+                let rect = e.new_box;
                 let width = rect.size().width;
                 if main_split_width.get_untracked() != width {
                     main_split_width.set(width);
@@ -2222,7 +2217,7 @@ fn workbench(window_tab_data: Rc<WindowTabData>) -> impl View {
         window_message_view(window_tab_data.messages, window_tab_data.common.config),
     ))
     .on_event_stop(LayoutChangedListener, move |_, e| {
- let rect = e.new_box;
+        let rect = e.new_box;
         let size = rect.size();
         if size != workbench_size.get_untracked() {
             workbench_size.set(size);
@@ -2946,7 +2941,9 @@ fn window_message_view(
                 }),
                 stack((
                     text(title.clone()).style(|s| {
-                        s.min_width(0.0).line_height(1.8).font_weight(FontWeight::BOLD)
+                        s.min_width(0.0)
+                            .line_height(1.8)
+                            .font_weight(FontWeight::BOLD)
                     }),
                     text(message.message.clone()).style(|s| {
                         s.min_width(0.0).line_height(1.8).margin_top(5.0)
@@ -3090,7 +3087,7 @@ fn hover(window_tab_data: Rc<WindowTabData>) -> impl View {
                     rich_text(text.clone(), attrs.clone(), move || {
                         (text.clone(), attrs.clone())
                     })
-                        .style(|s| s.max_width(600.0)),
+                    .style(|s| s.max_width(600.0)),
                 )
                 .style(|s| s.max_width_full()),
                 MarkdownContent::Image { .. } => container(empty()),
@@ -3105,7 +3102,7 @@ fn hover(window_tab_data: Rc<WindowTabData>) -> impl View {
         .style(|s| s.flex_col().padding_horiz(10.0).padding_vert(5.0)),
     )
     .on_event_stop(LayoutChangedListener, move |_, e| {
- let rect = e.new_box;
+        let rect = e.new_box;
         layout_rect.set(rect);
     })
     .on_event_stop(listener::PointerMove, |_, _| {})
@@ -3152,8 +3149,7 @@ fn completion(window_tab_data: Rc<WindowTabData>) -> impl View {
                             item.item.kind.map(completion_kind_to_str).unwrap_or(""),
                         )
                         .style(move |s| {
-                            s.width_full()
-                                .justify_content(JustifyContent::CENTER)
+                            s.width_full().justify_content(JustifyContent::CENTER)
                         }),
                     )
                     .style(move |s| {
@@ -3218,11 +3214,7 @@ fn completion(window_tab_data: Rc<WindowTabData>) -> impl View {
             },
         )
         .item_size_fixed(move || config.get().editor.line_height() as f64)
-        .style(|s| {
-            s.align_items(AlignItems::CENTER)
-                .width_full()
-                .flex_col()
-        }),
+        .style(|s| s.align_items(AlignItems::CENTER).width_full().flex_col()),
     )
     .ensure_visible(move || {
         let config = config.get();
@@ -3235,7 +3227,7 @@ fn completion(window_tab_data: Rc<WindowTabData>) -> impl View {
             ))
     })
     .on_event_stop(LayoutChangedListener, move |_, e| {
- let rect = e.new_box;
+        let rect = e.new_box;
         completion_data.update(|c| {
             c.layout_rect = rect;
         });
@@ -3322,7 +3314,7 @@ fn code_action(window_tab_data: Rc<WindowTabData>) -> impl View {
             ))
     })
     .on_event_stop(LayoutChangedListener, move |_, e| {
- let rect = e.new_box;
+        let rect = e.new_box;
         code_action.update(|c| {
             c.layout_rect = rect;
         });
@@ -3369,7 +3361,7 @@ fn rename(window_tab_data: Rc<WindowTabData>) -> impl View {
         }),
     )
     .on_event_stop(LayoutChangedListener, move |_, e| {
- let rect = e.new_box;
+        let rect = e.new_box;
         layout_rect.set(rect);
     })
     .on_event_stop(listener::PointerMove, |_, _| {})
@@ -3410,11 +3402,11 @@ fn window_tab(window_tab_data: Rc<WindowTabData>) -> impl View {
             ),
         ))
         .on_event_stop(LayoutChangedListener, move |_, e| {
- let rect = e.new_box;
+            let rect = e.new_box;
             layout_rect.set(rect);
         })
         .on_event_stop(VisualChangedListener, move |_, e| {
- let point = e.visual_window_origin();
+            let point = e.visual_window_origin();
             window_origin.set(point);
         })
         .style(|s| s.size_full().flex_col())
@@ -3542,9 +3534,10 @@ fn workspace_tab_header(window_data: WindowData) -> impl View {
                     .on_event_stop(listener::DragTargetMove, move |_, event| {
                         if dragging_index.get_untracked().is_some() {
                             {
- let pointer_event = event;
-                                let left = pointer_event.current_state.logical_point().x
-                                    < tab_width.get_untracked() / 2.0;
+                                let pointer_event = event;
+                                let left =
+                                    pointer_event.current_state.logical_point().x
+                                        < tab_width.get_untracked() / 2.0;
                                 if drag_over_left.get_untracked() != Some(left) {
                                     drag_over_left.set(Some(left));
                                 }
@@ -3555,9 +3548,10 @@ fn workspace_tab_header(window_data: WindowData) -> impl View {
                         if dragging_index.get_untracked().is_some() {
                             drag_over_left.set(None);
                             {
- let pointer_event = event;
-                                let left = pointer_event.current_state.logical_point().x
-                                    < tab_width.get_untracked() / 2.0;
+                                let pointer_event = event;
+                                let left =
+                                    pointer_event.current_state.logical_point().x
+                                        < tab_width.get_untracked() / 2.0;
                                 let index = index.get_untracked();
                                 let new_index = if left { index } else { index + 1 };
                                 if let Some(from_index) =
@@ -3700,7 +3694,7 @@ fn workspace_tab_header(window_data: WindowData) -> impl View {
             config.read_only(),
         ))
         .on_event_stop(LayoutChangedListener, move |_, e| {
- let rect = e.new_box;
+            let rect = e.new_box;
             let current = add_icon_width.get_untracked();
             if rect.width() != current {
                 add_icon_width.set(rect.width());
@@ -3722,7 +3716,7 @@ fn workspace_tab_header(window_data: WindowData) -> impl View {
             config.read_only(),
         )
         .on_event_stop(LayoutChangedListener, move |_, e| {
- let rect = e.new_box;
+            let rect = e.new_box;
             let width = rect.width();
             if window_control_width.get_untracked() != width {
                 window_control_width.set(width);
@@ -3730,7 +3724,7 @@ fn workspace_tab_header(window_data: WindowData) -> impl View {
         }),
     ))
     .on_event_stop(LayoutChangedListener, move |_, e| {
- let rect = e.new_box;
+        let rect = e.new_box;
         let current = available_width.get_untracked();
         if rect.width() != current {
             available_width.set(rect.width());
@@ -3767,9 +3761,12 @@ fn window(window_data: WindowData) -> impl View {
     let ime_enabled = window_data.ime_enabled;
     let window_maximized = window_data.common.window_maximized;
 
-    tab(move || Some(active()), items, key, |(_, window_tab_data)| {
-        window_tab(window_tab_data)
-    })
+    tab(
+        move || Some(active()),
+        items,
+        key,
+        |(_, window_tab_data)| window_tab(window_tab_data),
+    )
     .window_title(move || {
         let active = active();
         let window_tabs = window_tabs.get();
@@ -4270,25 +4267,32 @@ pub fn window_menu(
     Menu::new()
         .submenu("Lapce", |s| {
             let mut menu = s
-                .item("About Lapce", |i| i.action(move || {
-                    workbench_command.send(LapceWorkbenchCommand::ShowAbout)
-                }))
+                .item("About Lapce", |i| {
+                    i.action(move || {
+                        workbench_command.send(LapceWorkbenchCommand::ShowAbout)
+                    })
+                })
                 .separator()
-                .submenu("Settings...", |s| s.item("Open Settings", |i| i.action(move || {
+                .submenu("Settings...", |s| {
+                    s.item("Open Settings", |i| {
+                        i.action(move || {
                             workbench_command
                                 .send(LapceWorkbenchCommand::OpenSettings);
-                        }))
-                        .item("Open Keyboard Shortcuts", |i| i.action(
-                            move || {
-                                workbench_command.send(
-                                    LapceWorkbenchCommand::OpenKeyboardShortcuts,
-                                );
-                            },
-                        )))
+                        })
+                    })
+                    .item("Open Keyboard Shortcuts", |i| {
+                        i.action(move || {
+                            workbench_command
+                                .send(LapceWorkbenchCommand::OpenKeyboardShortcuts);
+                        })
+                    })
+                })
                 .separator()
-                .item("Quit Lapce", |i| i.action(move || {
-                    workbench_command.send(LapceWorkbenchCommand::Quit);
-                }));
+                .item("Quit Lapce", |i| {
+                    i.action(move || {
+                        workbench_command.send(LapceWorkbenchCommand::Quit);
+                    })
+                });
             if cfg!(target_os = "macos") {
                 menu = menu
                     .separator()
@@ -4299,71 +4303,101 @@ pub fn window_menu(
             menu
         })
         .separator()
-        .submenu("File", |s| s.item("New File", |i| i.action(move || {
+        .submenu("File", |s| {
+            s.item("New File", |i| {
+                i.action(move || {
                     workbench_command.send(LapceWorkbenchCommand::NewFile);
-                }))
-                .separator()
-                .item("Open", |i| i.action(move || {
+                })
+            })
+            .separator()
+            .item("Open", |i| {
+                i.action(move || {
                     workbench_command.send(LapceWorkbenchCommand::OpenFile);
-                }))
-                .item("Open Folder", |i| i.action(move || {
+                })
+            })
+            .item("Open Folder", |i| {
+                i.action(move || {
                     workbench_command.send(LapceWorkbenchCommand::OpenFolder);
-                }))
-                .separator()
-                .item("Save", |i| i.action(move || {
+                })
+            })
+            .separator()
+            .item("Save", |i| {
+                i.action(move || {
                     lapce_command.send(LapceCommand {
                         kind: CommandKind::Focus(FocusCommand::Save),
                         data: None,
                     });
-                }))
-                .item("Save All", |i| i.action(move || {
+                })
+            })
+            .item("Save All", |i| {
+                i.action(move || {
                     workbench_command.send(LapceWorkbenchCommand::SaveAll);
-                }))
-                .separator()
-                .item("Close Folder", |i| i.action(move || {
+                })
+            })
+            .separator()
+            .item("Close Folder", |i| {
+                i.action(move || {
                     workbench_command.send(LapceWorkbenchCommand::CloseFolder);
-                }))
-                .item("Close Window", |i| i.action(move || {
+                })
+            })
+            .item("Close Window", |i| {
+                i.action(move || {
                     workbench_command.send(LapceWorkbenchCommand::CloseWindow);
-                })))
-        .submenu("Edit", |s| s.item("Cut", |i| i.action(move || {
+                })
+            })
+        })
+        .submenu("Edit", |s| {
+            s.item("Cut", |i| {
+                i.action(move || {
                     lapce_command.send(LapceCommand {
                         kind: CommandKind::Edit(EditCommand::ClipboardCut),
                         data: None,
                     });
-                }))
-                .item("Copy", |i| i.action(move || {
+                })
+            })
+            .item("Copy", |i| {
+                i.action(move || {
                     lapce_command.send(LapceCommand {
                         kind: CommandKind::Edit(EditCommand::ClipboardCopy),
                         data: None,
                     });
-                }))
-                .item("Paste", |i| i.action(move || {
+                })
+            })
+            .item("Paste", |i| {
+                i.action(move || {
                     lapce_command.send(LapceCommand {
                         kind: CommandKind::Edit(EditCommand::ClipboardPaste),
                         data: None,
                     });
-                }))
-                .separator()
-                .item("Undo", |i| i.action(move || {
+                })
+            })
+            .separator()
+            .item("Undo", |i| {
+                i.action(move || {
                     lapce_command.send(LapceCommand {
                         kind: CommandKind::Edit(EditCommand::Undo),
                         data: None,
                     });
-                }))
-                .item("Redo", |i| i.action(move || {
+                })
+            })
+            .item("Redo", |i| {
+                i.action(move || {
                     lapce_command.send(LapceCommand {
                         kind: CommandKind::Edit(EditCommand::Redo),
                         data: None,
                     });
-                }))
-                .separator()
-                .item("Find", |i| i.action(move || {
+                })
+            })
+            .separator()
+            .item("Find", |i| {
+                i.action(move || {
                     lapce_command.send(LapceCommand {
                         kind: CommandKind::Focus(FocusCommand::Search),
                         data: None,
                     });
-                })))
+                })
+            })
+        })
 }
 fn tab_secondary_click(
     internal_command: Listener<InternalCommand>,
@@ -4375,35 +4409,46 @@ fn tab_secondary_click(
     let child_right = child.clone();
     let child_left = child.clone();
     menu = menu
-        .item("Close", |i| i.action(move || {
-            internal_command.send(InternalCommand::EditorTabChildClose {
-                editor_tab_id,
-                child: child.clone(),
-            });
-        }))
-        .item("Close Other Tabs", |i| i.action(move || {
-            internal_command.send(InternalCommand::EditorTabCloseByKind {
-                editor_tab_id,
-                child: child_other.clone(),
-                kind: TabCloseKind::CloseOther,
-            });
-        }))
-        .item("Close All Tabs", |i| i.action(move || {
-            internal_command.send(InternalCommand::EditorTabClose { editor_tab_id });
-        }))
-        .item("Close Tabs to the Right", |i| i.action(move || {
-            internal_command.send(InternalCommand::EditorTabCloseByKind {
-                editor_tab_id,
-                child: child_right.clone(),
-                kind: TabCloseKind::CloseToRight,
-            });
-        }))
-        .item("Close Tabs to the Left", |i| i.action(move || {
-            internal_command.send(InternalCommand::EditorTabCloseByKind {
-                editor_tab_id,
-                child: child_left.clone(),
-                kind: TabCloseKind::CloseToLeft,
-            });
-        }));
+        .item("Close", |i| {
+            i.action(move || {
+                internal_command.send(InternalCommand::EditorTabChildClose {
+                    editor_tab_id,
+                    child: child.clone(),
+                });
+            })
+        })
+        .item("Close Other Tabs", |i| {
+            i.action(move || {
+                internal_command.send(InternalCommand::EditorTabCloseByKind {
+                    editor_tab_id,
+                    child: child_other.clone(),
+                    kind: TabCloseKind::CloseOther,
+                });
+            })
+        })
+        .item("Close All Tabs", |i| {
+            i.action(move || {
+                internal_command
+                    .send(InternalCommand::EditorTabClose { editor_tab_id });
+            })
+        })
+        .item("Close Tabs to the Right", |i| {
+            i.action(move || {
+                internal_command.send(InternalCommand::EditorTabCloseByKind {
+                    editor_tab_id,
+                    child: child_right.clone(),
+                    kind: TabCloseKind::CloseToRight,
+                });
+            })
+        })
+        .item("Close Tabs to the Left", |i| {
+            i.action(move || {
+                internal_command.send(InternalCommand::EditorTabCloseByKind {
+                    editor_tab_id,
+                    child: child_left.clone(),
+                    kind: TabCloseKind::CloseToLeft,
+                });
+            })
+        });
     show_context_menu(menu, None);
 }

@@ -1,13 +1,13 @@
-use floem::context::{LayoutChangedListener};
+use floem::context::LayoutChangedListener;
 use std::{
     rc::Rc,
     sync::{Arc, atomic::AtomicU64},
 };
 
 use floem::{
-    event::listener,
     View,
     event::EventPropagation,
+    event::listener,
     reactive::{
         Memo, ReadSignal, RwSignal, SignalGet, SignalUpdate, SignalWith, create_memo,
     },
@@ -157,17 +157,14 @@ pub fn status(
             .on_event_cont(listener::PointerDown, move |_, _| {
                 pointer_down.set(true);
             })
-            .on_event(
-                listener::PointerUp,
-                move |_, _| {
-                    if pointer_down.get() {
-                        workbench_command
-                            .send(LapceWorkbenchCommand::PaletteSCMReferences);
-                    }
-                    pointer_down.set(false);
-                    EventPropagation::Continue
-                },
-            ),
+            .on_event(listener::PointerUp, move |_, _| {
+                if pointer_down.get() {
+                    workbench_command
+                        .send(LapceWorkbenchCommand::PaletteSCMReferences);
+                }
+                pointer_down.set(false);
+                EventPropagation::Continue
+            }),
             {
                 let panel = panel.clone();
                 stack((
@@ -392,7 +389,7 @@ pub fn status(
         }),
     ))
     .on_event_stop(LayoutChangedListener, move |_, e| {
- let rect = e.new_box;
+        let rect = e.new_box;
         let height = rect.height();
         if height != status_height.get_untracked() {
             status_height.set(height);

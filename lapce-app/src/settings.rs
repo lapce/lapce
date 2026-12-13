@@ -1,12 +1,11 @@
-use floem::context::{LayoutChangedListener, VisualChangedListener};
 use crate::viewport::OnViewport;
+use floem::context::{LayoutChangedListener, VisualChangedListener};
 use std::{collections::BTreeMap, rc::Rc, sync::Arc, time::Duration};
 
 use floem::{
     IntoView, View,
     action::{TimerToken, add_overlay, exec_after, remove_overlay},
     event::listener,
-    ui_events::keyboard::Modifiers,
     peniko::kurbo::{Point, Rect, Size},
     reactive::{
         Memo, ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith,
@@ -14,6 +13,7 @@ use floem::{
     },
     style::CursorStyle,
     text::{Attrs, AttrsList, FamilyOwned, TextLayout},
+    ui_events::keyboard::Modifiers,
     views::{
         Decorators, VirtualVector, container, dyn_stack, empty, label,
         scroll::{PropagatePointerWheel, scroll},
@@ -535,7 +535,7 @@ pub fn settings_view(
                 })
                 .ensure_visible(move || ensure_visible.get())
                 .on_event_stop(LayoutChangedListener, move |_, e| {
- let rect = e.new_box;
+                    let rect = e.new_box;
                     settings_content_size.set(rect.size());
                 })
                 .style(|s| s.absolute().size_pct(100.0, 100.0))
@@ -756,7 +756,7 @@ fn settings_item_view(
         view().style(move |s| s.apply_if(!item.header, |s| s.margin_top(6.0))),
     ))
     .on_event_stop(LayoutChangedListener, move |_, e| {
- let rect = e.new_box;
+        let rect = e.new_box;
         if item.header {
             item.pos.set(rect.origin());
         }
@@ -1267,14 +1267,14 @@ fn dropdown_view(
         });
     })
     .on_event_stop(VisualChangedListener, move |_, e| {
- let point = e.visual_window_origin();
+        let point = e.visual_window_origin();
         window_origin.set(point);
         if expanded.get_untracked() {
             expanded.set(false);
         }
     })
     .on_event_stop(LayoutChangedListener, move |_, e| {
- let rect = e.new_box;
+        let rect = e.new_box;
         size.set(rect.size());
     })
     .style(move |s| {
@@ -1371,7 +1371,7 @@ fn dropdown_scroll(
     .on_event_stop(listener::PointerMove, move |_, _| {})
     .on_event_stop(listener::PointerDown, move |_, _| {})
     .on_event_stop(LayoutChangedListener, move |_, e| {
- let rect = e.new_box;
+        let rect = e.new_box;
         scroll_size.set(rect.size());
     })
     .style(move |s| {

@@ -8,7 +8,7 @@ use floem::{
         create_rw_signal,
     },
     style::{CursorStyle, Style},
-    views::{Decorators, container, dyn_stack, label, Scroll, stack, svg},
+    views::{Decorators, Scroll, container, dyn_stack, label, stack, svg},
 };
 use lsp_types::{DiagnosticRelatedInformation, DiagnosticSeverity};
 

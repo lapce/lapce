@@ -5,7 +5,7 @@ use floem::{
     event::listener,
     reactive::{ReadSignal, SignalGet, SignalUpdate},
     style::{CursorStyle, Style},
-    views::{Decorators, container, label, Scroll, stack, svg, virtual_stack},
+    views::{Decorators, Scroll, container, label, stack, svg, virtual_stack},
 };
 use lapce_xi_rope::find::CaseMatching;
 

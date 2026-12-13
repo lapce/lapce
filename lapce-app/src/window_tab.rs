@@ -15,9 +15,7 @@ use floem::{
     ViewId,
     action::{TimerToken, open_file, remove_overlay},
     ext_event::create_ext_action,
-    receiver_signal::ChannelSignal,
     file::FileDialogOptions,
-    ui_events::keyboard::Modifiers,
     kurbo::Size,
     peniko::kurbo::{Point, Rect, Vec2},
     prelude::SignalTrack,
@@ -25,7 +23,9 @@ use floem::{
         Memo, ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith,
         WriteSignal, use_context,
     },
+    receiver_signal::ChannelSignal,
     text::{Attrs, AttrsList, FamilyOwned, LineHeightValue, TextLayout},
+    ui_events::keyboard::Modifiers,
     views::editor::core::buffer::rope_text::RopeText,
 };
 use im::HashMap;

@@ -1,4 +1,4 @@
-use floem::context::{LayoutChangedListener};
+use floem::context::LayoutChangedListener;
 use std::{rc::Rc, sync::Arc};
 
 use floem::{
@@ -11,7 +11,7 @@ use floem::{
     style::CursorStyle,
     text::FontStyle,
     views::{
-        Decorators, container, dyn_stack, label, Scroll, stack, svg, text,
+        Decorators, Scroll, container, dyn_stack, label, stack, svg, text,
         virtual_stack,
     },
 };
@@ -753,7 +753,7 @@ fn breakpoints_view(window_tab_data: Rc<WindowTabData>) -> impl View {
             .style(|s| s.flex_col().line_height(1.6).width_pct(100.0)),
         )
         .on_event_stop(LayoutChangedListener, move |_, e| {
- let rect = e.new_box;
+            let rect = e.new_box;
             let width = rect.width();
             if available_width.get_untracked() != width {
                 available_width.set(width);

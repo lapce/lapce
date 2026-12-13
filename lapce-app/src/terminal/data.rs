@@ -10,8 +10,8 @@ use alacritty_terminal::{
 use anyhow::anyhow;
 use floem::{
     event::KeyEvent,
-    ui_events::keyboard::{Key, Modifiers, NamedKey},
     reactive::{RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
+    ui_events::keyboard::{Key, Modifiers, NamedKey},
     views::editor::text::SystemClipboard,
 };
 use lapce_core::{

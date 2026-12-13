@@ -1,6 +1,6 @@
-use floem::context::{LayoutChangedListener};
-use floem::style::CustomStylable;
 use crate::viewport::OnViewport;
+use floem::context::LayoutChangedListener;
+use floem::style::CustomStylable;
 use std::{ops::Range, rc::Rc};
 
 use floem::{
@@ -397,7 +397,7 @@ fn available_view(plugin: PluginData, core_rpc: CoreRpcHandler) -> impl View {
                 )
                 .item_size_fixed(move || ui_line_height.get() * 3.0 + 10.0)
                 .on_event_stop(LayoutChangedListener, move |_, e| {
- let rect = e.new_box;
+                    let rect = e.new_box;
                     content_rect.set(rect);
                 })
                 .style(|s| s.flex_col().width_pct(100.0))

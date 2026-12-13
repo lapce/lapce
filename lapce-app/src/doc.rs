@@ -17,12 +17,12 @@ use floem::{
     ViewId,
     action::exec_after,
     ext_event::create_ext_action,
-    ui_events::keyboard::Modifiers,
     peniko::Color,
     reactive::{
         ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith, batch,
     },
     text::{Attrs, AttrsList, FamilyOwned, TextLayout},
+    ui_events::keyboard::Modifiers,
     views::editor::{
         CursorInfo, Editor, EditorStyle,
         actions::CommonAction,

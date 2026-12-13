@@ -1,4 +1,4 @@
-use floem::context::{LayoutChangedListener};
+use floem::context::LayoutChangedListener;
 use floem::{
     View,
     peniko::kurbo::Rect,
@@ -6,9 +6,8 @@ use floem::{
         SignalGet, SignalUpdate, SignalWith, create_effect, create_rw_signal,
     },
     text::{Affinity, Attrs, AttrsList, LineHeightValue, TextLayout},
-    views::{Decorators, container, label, rich_text, Scroll, stack},
+    views::{Decorators, Scroll, container, label, rich_text, stack},
 };
-use lapce_core::buffer::rope_text::RopeText;
 
 use crate::{config::color::LapceColor, editor::EditorData};
 
@@ -101,11 +100,11 @@ pub fn text_area(
                 rich_text(String::new(), AttrsList::new(Attrs::new()), move || {
                     text_and_attrs.get()
                 })
-                    .on_event_stop(LayoutChangedListener, move |_, e| {
- let rect = e.new_box;
-                        text_area_rect.set(rect);
-                    })
-                    .style(|s| s.width_pct(100.0)),
+                .on_event_stop(LayoutChangedListener, move |_, e| {
+                    let rect = e.new_box;
+                    text_area_rect.set(rect);
+                })
+                .style(|s| s.width_pct(100.0)),
                 label(|| " ".to_string()).style(move |s| {
                     let cursor_pos = cursor_pos();
                     s.absolute()

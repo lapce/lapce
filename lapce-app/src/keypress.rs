@@ -465,9 +465,7 @@ impl KeyPressData {
             Key::Named(NamedKey::Alt) => mods.set(Modifiers::ALT, false),
             Key::Named(NamedKey::Meta) => mods.set(Modifiers::META, false),
             Key::Named(NamedKey::Control) => mods.set(Modifiers::CONTROL, false),
-            Key::Named(NamedKey::AltGraph) => {
-                mods.set(Modifiers::ALT_GRAPH, false)
-            }
+            Key::Named(NamedKey::AltGraph) => mods.set(Modifiers::ALT_GRAPH, false),
             _ => (),
         }
 

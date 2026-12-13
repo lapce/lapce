@@ -1,4 +1,4 @@
-use floem::context::{LayoutChangedListener};
+use floem::context::LayoutChangedListener;
 use std::{rc::Rc, sync::Arc};
 
 use floem::{
@@ -86,29 +86,31 @@ fn left(
         )
         .popout_menu(move || {
             #[allow(unused_mut)]
-            let mut menu = Menu::new().item("Connect to SSH Host", |i| i.action(move || {
+            let mut menu = Menu::new().item("Connect to SSH Host", |i| {
+                i.action(move || {
                     workbench_command.send(LapceWorkbenchCommand::ConnectSshHost);
-                }),);
+                })
+            });
             if !is_local
                 && proxy_status.get().is_some_and(|p| {
                     matches!(p, ProxyStatus::Connecting | ProxyStatus::Connected)
                 })
             {
-                menu = menu.item("Disconnect remote", |i| i.action(
-                    move || {
+                menu = menu.item("Disconnect remote", |i| {
+                    i.action(move || {
                         workbench_command
                             .send(LapceWorkbenchCommand::DisconnectRemote);
-                    },
-                ));
+                    })
+                });
             }
             #[cfg(windows)]
             {
-                menu = menu.item("Connect to WSL Host", |i| i.action(
-                    move || {
+                menu = menu.item("Connect to WSL Host", |i| {
+                    i.action(move || {
                         workbench_command
                             .send(LapceWorkbenchCommand::ConnectWslHost);
-                    },
-                ));
+                    })
+                });
             }
             menu
         })
@@ -208,12 +210,17 @@ fn middle(
         )
         .popout_menu(move || {
             Menu::new()
-                .item("Open Folder", |i| i.action(move || {
-                    workbench_command.send(LapceWorkbenchCommand::OpenFolder);
-                }))
-                .item("Open Recent Workspace", |i| i.action(move || {
-                    workbench_command.send(LapceWorkbenchCommand::PaletteWorkspace);
-                }))
+                .item("Open Folder", |i| {
+                    i.action(move || {
+                        workbench_command.send(LapceWorkbenchCommand::OpenFolder);
+                    })
+                })
+                .item("Open Recent Workspace", |i| {
+                    i.action(move || {
+                        workbench_command
+                            .send(LapceWorkbenchCommand::PaletteWorkspace);
+                    })
+                })
         })
     };
 
@@ -340,25 +347,31 @@ fn right(
             )
             .popout_menu(move || {
                 Menu::new()
-                    .item("Command Palette", |i| i.action(move || {
-                        workbench_command.send(LapceWorkbenchCommand::PaletteCommand)
-                    }))
+                    .item("Command Palette", |i| {
+                        i.action(move || {
+                            workbench_command
+                                .send(LapceWorkbenchCommand::PaletteCommand)
+                        })
+                    })
                     .separator()
-                    .item("Open Settings", |i| i.action(move || {
-                        workbench_command.send(LapceWorkbenchCommand::OpenSettings)
-                    }))
-                    .item("Open Keyboard Shortcuts", |i| i.action(
-                        move || {
+                    .item("Open Settings", |i| {
+                        i.action(move || {
+                            workbench_command
+                                .send(LapceWorkbenchCommand::OpenSettings)
+                        })
+                    })
+                    .item("Open Keyboard Shortcuts", |i| {
+                        i.action(move || {
                             workbench_command
                                 .send(LapceWorkbenchCommand::OpenKeyboardShortcuts)
-                        },
-                    ))
-                    .item("Open Theme Color Settings", |i| i.action(
-                        move || {
+                        })
+                    })
+                    .item("Open Theme Color Settings", |i| {
+                        i.action(move || {
                             workbench_command
                                 .send(LapceWorkbenchCommand::OpenThemeColorSettings)
-                        },
-                    ))
+                        })
+                    })
                     .separator()
                     .item(
                         match latest_version.get_untracked() {
@@ -382,9 +395,11 @@ fn right(
                         },
                     )
                     .separator()
-                    .item("About Lapce", |i| i.action(move || {
-                        workbench_command.send(LapceWorkbenchCommand::ShowAbout)
-                    }))
+                    .item("About Lapce", |i| {
+                        i.action(move || {
+                            workbench_command.send(LapceWorkbenchCommand::ShowAbout)
+                        })
+                    })
             }),
             container(label(|| "1".to_string()).style(move |s| {
                 let config = config.get();
@@ -460,7 +475,7 @@ pub fn title(window_tab_data: Rc<WindowTabData>) -> impl View {
         ),
     ))
     .on_event_stop(LayoutChangedListener, move |_, e| {
- let rect = e.new_box;
+        let rect = e.new_box;
         let height = rect.height();
         if height != title_height.get_untracked() {
             title_height.set(height);

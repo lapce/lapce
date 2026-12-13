@@ -1,10 +1,10 @@
-use floem::context::{LayoutChangedListener};
+use floem::context::LayoutChangedListener;
 use floem::ui_events::pointer::PointerButton;
 use std::{path::Path, rc::Rc, sync::Arc};
 
 use floem::{
     View,
-    event::{Event, listener},
+    event::listener,
     kurbo::Rect,
     peniko::Color,
     reactive::{
@@ -13,7 +13,7 @@ use floem::{
     style::{AlignItems, CursorStyle, Position, Style},
     text::FontStyle,
     views::{
-        Container, Decorators, container, dyn_stack, label, Scroll, stack, svg,
+        Container, Decorators, Scroll, container, dyn_stack, label, stack, svg,
         virtual_stack,
     },
 };
@@ -117,9 +117,9 @@ fn initialize_naming_editor(
 
     let doc = data.naming_editor_data.doc();
     doc.reload(text, true);
-    data.naming_editor_data
-        .cursor()
-        .update(|cursor| cursor.set_insert(Selection::region(0, selection_end, cursor.affinity())));
+    data.naming_editor_data.cursor().update(|cursor| {
+        cursor.set_insert(Selection::region(0, selection_end, cursor.affinity()))
+    });
 
     data.naming
         .update(|naming| naming.set_editor_needs_reset(false));
@@ -455,11 +455,10 @@ fn file_explorer_view(
                     .on_event_stop(
                         listener::PointerDown,
                         move |_, event| {
+                            let pointer_event = event;
+                            if pointer_event.button == Some(PointerButton::Auxiliary)
                             {
- let pointer_event = event;
-                                if pointer_event.button == Some(PointerButton::Auxiliary) {
-                                    aux_click_data.middle_click(&aux_click_path);
-                                }
+                                aux_click_data.middle_click(&aux_click_path);
                             }
                         },
                     )
@@ -480,7 +479,7 @@ fn file_explorer_view(
         }
     })
     .on_event_stop(LayoutChangedListener, move |_, e| {
- let rect = e.new_box;
+        let rect = e.new_box;
         scroll_rect.set(rect);
     })
     .scroll_to(move || {

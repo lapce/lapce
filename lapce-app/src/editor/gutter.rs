@@ -188,7 +188,9 @@ impl View for EditorGutterView {
                 let size = text_layout.size();
                 let height = size.height;
 
-                text_layout.draw(cx, Point::new(
+                text_layout.draw(
+                    cx,
+                    Point::new(
                         (self.width
                             - size.width
                             - self.gutter_padding_right.get_untracked() as f64)

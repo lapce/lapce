@@ -29,16 +29,14 @@ pub fn capture_pointer(cx: &mut EventCx, event: &PointerButtonEvent) {
 
 #[cfg(test)]
 mod tests {
+    use super::{offset_state, wheel_delta};
     use floem::{
         kurbo::Vec2,
         ui_events::{
             ScrollDelta,
-            pointer::{
-                PointerInfo, PointerScrollEvent, PointerState, PointerType,
-            },
+            pointer::{PointerInfo, PointerScrollEvent, PointerState, PointerType},
         },
     };
-    use super::{offset_state, wheel_delta};
 
     /// A pointer state at physical `(x, y)`.
     fn state_at(x: f64, y: f64, scale_factor: f64) -> PointerState {

@@ -2,8 +2,8 @@ use std::{ops::Range, path::PathBuf, rc::Rc};
 
 use floem::{
     ext_event::create_ext_action,
-    ui_events::keyboard::Modifiers,
     reactive::{Memo, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
+    ui_events::keyboard::Modifiers,
     views::VirtualVector,
 };
 use indexmap::IndexMap;
@@ -193,8 +193,8 @@ impl GlobalSearchData {
     pub fn set_pattern(&self, pattern: String) {
         let pattern_len = pattern.len();
         self.editor.doc().reload(Rope::from(pattern), true);
-        self.editor
-            .cursor()
-            .update(|cursor| cursor.set_insert(Selection::region(0, pattern_len, cursor.affinity())));
+        self.editor.cursor().update(|cursor| {
+            cursor.set_insert(Selection::region(0, pattern_len, cursor.affinity()))
+        });
     }
 }

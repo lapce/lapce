@@ -13,7 +13,10 @@ use crate::config::{LapceConfig, color::LapceColor};
 pub enum MarkdownContent {
     /// Text and its attributes.
     Text(String, AttrsList),
-    Image { url: String, title: String },
+    Image {
+        url: String,
+        title: String,
+    },
     Separator,
 }
 

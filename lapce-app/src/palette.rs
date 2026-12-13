@@ -15,12 +15,12 @@ use std::{
 use anyhow::Result;
 use floem::{
     ext_event::create_ext_action,
-    receiver_signal::ChannelSignal,
-    ui_events::keyboard::Modifiers,
     reactive::{
         ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith,
         use_context,
     },
+    receiver_signal::ChannelSignal,
+    ui_events::keyboard::Modifiers,
 };
 use im::Vector;
 use itertools::Itertools;
@@ -341,9 +341,9 @@ impl PaletteData {
         self.kind.set(kind);
         // Refresh the palette input with only the symbol prefix, losing old content.
         self.input_editor.doc().reload(Rope::from(symbol), true);
-        self.input_editor
-            .cursor()
-            .update(|cursor| cursor.set_insert(Selection::caret(symbol.len(), cursor.affinity())));
+        self.input_editor.cursor().update(|cursor| {
+            cursor.set_insert(Selection::caret(symbol.len(), cursor.affinity()))
+        });
     }
 
     /// Get the placeholder text to use in the palette input field.
@@ -1602,9 +1602,9 @@ impl PaletteData {
         self.has_preview.set(false);
         self.items.update(|items| items.clear());
         self.input_editor.doc().reload(Rope::from(""), true);
-        self.input_editor
-            .cursor()
-            .update(|cursor| cursor.set_insert(Selection::caret(0, cursor.affinity())));
+        self.input_editor.cursor().update(|cursor| {
+            cursor.set_insert(Selection::caret(0, cursor.affinity()))
+        });
     }
 
     /// Move to the next entry in the palette list, wrapping around if needed.

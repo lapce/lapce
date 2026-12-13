@@ -5,7 +5,7 @@ use floem::{
     reactive::{RwSignal, Scope, SignalGet, SignalUpdate},
     style::CursorStyle,
     views::{
-        Decorators, VirtualVector, container, label, Scroll, stack, svg,
+        Decorators, Scroll, VirtualVector, container, label, stack, svg,
         virtual_stack,
     },
 };

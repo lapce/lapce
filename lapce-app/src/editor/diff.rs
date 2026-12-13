@@ -2,7 +2,7 @@ use std::{rc::Rc, sync::atomic};
 
 use floem::{
     View,
-    event::{Event, listener},
+    event::listener,
     ext_event::create_ext_action,
     reactive::{RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
     style::CursorStyle,

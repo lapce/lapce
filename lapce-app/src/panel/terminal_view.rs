@@ -1,10 +1,10 @@
-use floem::context::{LayoutChangedListener};
+use floem::context::LayoutChangedListener;
 use std::rc::Rc;
 
 use floem::{
     View, ViewId,
     action::show_context_menu,
-    event::{Event, listener, EventPropagation},
+    event::{EventPropagation, listener},
     kurbo::Size,
     menu::Menu,
     reactive::{SignalGet, SignalUpdate, SignalWith, create_rw_signal},
@@ -208,7 +208,7 @@ fn terminal_tab_header(window_tab_data: Rc<WindowTabData>) -> impl View {
             },
         ))
         .on_event_stop(LayoutChangedListener, move |_, e| {
- let rect = e.new_box;
+            let rect = e.new_box;
             if rect.size() != scroll_size.get_untracked() {
                 scroll_size.set(rect.size());
             }
@@ -236,7 +236,7 @@ fn terminal_tab_header(window_tab_data: Rc<WindowTabData>) -> impl View {
             config,
         ))
         .on_event_stop(LayoutChangedListener, move |_, e| {
- let rect = e.new_box;
+            let rect = e.new_box;
             let width = rect.size().width;
             if icon_width.get_untracked() != width {
                 icon_width.set(width);
@@ -245,7 +245,7 @@ fn terminal_tab_header(window_tab_data: Rc<WindowTabData>) -> impl View {
         .style(|s| s.padding_horiz(10)),
     ))
     .on_event_stop(LayoutChangedListener, move |_, e| {
- let rect = e.new_box;
+        let rect = e.new_box;
         let size = rect.size();
         if header_width.get_untracked() != size.width {
             header_width.set(size.width);
@@ -371,18 +371,24 @@ fn tab_secondary_click(
 ) {
     let mut menu = Menu::new();
     menu = menu
-        .item("Stop", |i| i.action(move || {
-            internal_command.send(InternalCommand::StopTerminal { term_id });
-        }))
-        .item("Restart", |i| i.action(move || {
-            internal_command.send(InternalCommand::RestartTerminal { term_id });
-        }))
-        .item("Clear All", |i| i.action(move || {
-            internal_command.send(InternalCommand::ClearTerminalBuffer {
-                view_id,
-                tab_index,
-                terminal_index,
-            });
-        }));
+        .item("Stop", |i| {
+            i.action(move || {
+                internal_command.send(InternalCommand::StopTerminal { term_id });
+            })
+        })
+        .item("Restart", |i| {
+            i.action(move || {
+                internal_command.send(InternalCommand::RestartTerminal { term_id });
+            })
+        })
+        .item("Clear All", |i| {
+            i.action(move || {
+                internal_command.send(InternalCommand::ClearTerminalBuffer {
+                    view_id,
+                    tab_index,
+                    terminal_index,
+                });
+            })
+        });
     show_context_menu(menu, None);
 }
