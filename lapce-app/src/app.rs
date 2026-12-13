@@ -1118,6 +1118,7 @@ fn editor_tab_header(
                 s.set(VerticalScrollAsHorizontal, true)
                     .absolute()
                     .size_full()
+                    .scrollbar_width(0.0)
             }),
         )
         .style(|s| {

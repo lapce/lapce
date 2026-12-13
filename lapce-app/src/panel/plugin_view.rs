@@ -379,6 +379,7 @@ fn available_view(plugin: PluginData, core_rpc: CoreRpcHandler) -> impl View {
             .style(move |s| {
                 let config = config.get();
                 s.width_pct(100.0)
+                    .scrollbar_width(0.0)
                     .cursor(CursorStyle::Text)
                     .items_center()
                     .background(config.color(LapceColor::EDITOR_BACKGROUND))

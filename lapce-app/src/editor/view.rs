@@ -2070,6 +2070,7 @@ fn editor_breadcrumbs(
         .style(move |s| {
             s.absolute()
                 .size_pct(100.0, 100.0)
+                .scrollbar_width(0.0)
                 .border_bottom(1.0)
                 .border_color(config.get().color(LapceColor::LAPCE_BORDER))
                 .items_center()

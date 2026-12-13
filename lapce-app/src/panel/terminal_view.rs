@@ -219,7 +219,7 @@ fn terminal_tab_header(window_tab_data: Rc<WindowTabData>) -> impl View {
             s.set(VerticalScrollAsHorizontal, true)
                 .absolute()
                 .max_width(header_width - icon_width)
-                .scrollbar_width(3.0)
+                .scrollbar_width(0.0)
         }),
         empty().style(move |s| {
             let size = scroll_size.get();
