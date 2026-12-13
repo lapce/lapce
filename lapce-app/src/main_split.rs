@@ -2411,7 +2411,7 @@ impl MainSplitData {
             .with_untracked(|buffer| buffer.len());
         self.find_editor
             .cursor()
-            .update(|cursor| cursor.set_insert(Selection::region(0, pattern_len)));
+            .update(|cursor| cursor.set_insert(Selection::region(0, pattern_len, cursor.affinity())));
     }
 
     pub fn open_volt_view(&self, id: VoltID) {

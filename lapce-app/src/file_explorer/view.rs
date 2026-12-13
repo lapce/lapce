@@ -11,7 +11,7 @@ use floem::{
         ReadSignal, RwSignal, SignalGet, SignalUpdate, SignalWith, create_rw_signal,
     },
     style::{AlignItems, CursorStyle, Position, Style},
-    text::Style as FontStyle,
+    text::FontStyle,
     views::{
         Container, Decorators, container, dyn_stack, label, Scroll, stack, svg,
         virtual_stack,
@@ -119,7 +119,7 @@ fn initialize_naming_editor(
     doc.reload(text, true);
     data.naming_editor_data
         .cursor()
-        .update(|cursor| cursor.set_insert(Selection::region(0, selection_end)));
+        .update(|cursor| cursor.set_insert(Selection::region(0, selection_end, cursor.affinity())));
 
     data.naming
         .update(|naming| naming.set_editor_needs_reset(false));

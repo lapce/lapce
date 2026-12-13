@@ -94,7 +94,7 @@ impl RenameData {
     ) {
         self.editor.doc().reload(Rope::from(&placeholder), true);
         self.editor.cursor().update(|cursor| {
-            cursor.set_insert(Selection::region(0, placeholder.len()))
+            cursor.set_insert(Selection::region(0, placeholder.len(), cursor.affinity()))
         });
         self.path.set(path);
         self.start.set(start);

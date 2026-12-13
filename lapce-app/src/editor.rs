@@ -13,7 +13,7 @@ use floem::{
     ui_events::keyboard::Modifiers,
     kurbo::{Point, Rect, Vec2},
     menu::Menu,
-    pointer::{MouseButton, PointerInputEvent, PointerMoveEvent},
+    ui_events::pointer::{PointerButton, PointerButtonEvent, PointerUpdate},
     prelude::SignalTrack,
     reactive::{
         ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith, batch,
@@ -42,7 +42,7 @@ use lapce_core::{
         EditCommand, FocusCommand, MotionModeCommand, MultiSelectionCommand,
         ScrollCommand,
     },
-    cursor::{Cursor, CursorMode},
+    cursor::{Cursor, CursorAffinity, CursorMode},
     editor::EditType,
     mode::{Mode, MotionMode},
     rope_text_pos::RopeTextPosition,
@@ -547,7 +547,7 @@ impl EditorData {
                             find.next(rope_text.text(), offset, false, false)
                         {
                             offset = end;
-                            selection.add_region(SelRegion::new(start, end, None));
+                            selection.add_region(SelRegion::new(start, end, CursorAffinity::Backward, None));
                         }
                     }
                     cursor.set_insert(selection);
@@ -590,9 +590,7 @@ impl EditorData {
                                     .iter()
                                     .any(|r| r.min() == start && r.max() == end)
                                 {
-                                    selection.add_region(SelRegion::new(
-                                        start, end, None,
-                                    ));
+                                    selection.add_region(SelRegion::new(start, end, CursorAffinity::Backward, None));
                                     break;
                                 }
                                 if seen.contains(&end) {
@@ -612,9 +610,7 @@ impl EditorData {
                         let r = selection.last_inserted().unwrap();
                         if r.is_caret() {
                             let (start, end) = rope_text.select_word(r.start);
-                            selection.replace_last_inserted_region(SelRegion::new(
-                                start, end, None,
-                            ));
+                            selection.replace_last_inserted_region(SelRegion::new(start, end, CursorAffinity::Backward, None));
                         } else {
                             let find = doc.find();
 
@@ -632,7 +628,7 @@ impl EditorData {
                                     .any(|r| r.min() == start && r.max() == end)
                                 {
                                     selection.replace_last_inserted_region(
-                                        SelRegion::new(start, end, None),
+                                        SelRegion::new(start, end, CursorAffinity::Backward, None),
                                     );
                                     break;
                                 }
@@ -981,9 +977,7 @@ impl EditorData {
                         {
                             let mut selection =
                                 lapce_core::selection::Selection::new();
-                            let region = lapce_core::selection::SelRegion::new(
-                                *start, *end, None,
-                            );
+                            let region = lapce_core::selection::SelRegion::new(*start, *end, CursorAffinity::Backward, None);
                             selection.add_region(region);
                             self.cursor().update(|cursor| {
                                 cursor.set_insert(selection);
@@ -1018,9 +1012,7 @@ impl EditorData {
                             {
                                 let mut selection =
                                     lapce_core::selection::Selection::new();
-                                let region = lapce_core::selection::SelRegion::new(
-                                    *start, *end, None,
-                                );
+                                let region = lapce_core::selection::SelRegion::new(*start, *end, CursorAffinity::Backward, None);
                                 selection.add_region(region);
                                 self.cursor().update(|cursor| {
                                     cursor.set_insert(selection);
@@ -1234,7 +1226,7 @@ impl EditorData {
 
         items
             .into_iter()
-            .map(|(_, start, end)| SelRegion::new(start, end, None))
+            .map(|(_, start, end)| SelRegion::new(start, end, CursorAffinity::Backward, None))
             .collect()
     }
 
@@ -1919,8 +1911,8 @@ impl EditorData {
             .map(|edit| {
                 let selection = lapce_core::selection::Selection::region(
                     buffer.offset_of_position(&edit.range.start),
-                    buffer.offset_of_position(&edit.range.end),
-                );
+                    buffer.offset_of_position(&edit.range.end), CursorAffinity::Backward,
+);
                 (selection, edit.new_text.as_str())
             })
             .collect::<Vec<(lapce_core::selection::Selection, &str)>>();
@@ -1939,8 +1931,8 @@ impl EditorData {
 
                     let selection = lapce_core::selection::Selection::region(
                         start_offset.min(edit_start),
-                        end_offset.max(edit_end),
-                    );
+                        end_offset.max(edit_end), CursorAffinity::Backward,
+);
                     match text_format {
                         lsp_types::InsertTextFormat::PLAIN_TEXT => {
                             self.do_edit(
@@ -1972,7 +1964,7 @@ impl EditorData {
         let offset = cursor.offset();
         let start_offset = buffer.prev_code_boundary(offset);
         let end_offset = buffer.next_code_boundary(offset);
-        let selection = Selection::region(start_offset, end_offset);
+        let selection = Selection::region(start_offset, end_offset, CursorAffinity::Backward);
 
         self.do_edit(
             &selection,
@@ -2031,7 +2023,7 @@ impl EditorData {
 
         let mut selection = lapce_core::selection::Selection::new();
         let (_tab, (start, end)) = &snippet_tabs[0];
-        let region = lapce_core::selection::SelRegion::new(*start, *end, None);
+        let region = lapce_core::selection::SelRegion::new(*start, *end, CursorAffinity::Backward, None);
         selection.add_region(region);
         cursor.set_insert(selection);
 
@@ -2106,8 +2098,8 @@ impl EditorData {
                 .map(|edit| {
                     let selection = lapce_core::selection::Selection::region(
                         buffer.offset_of_position(&edit.range.start),
-                        buffer.offset_of_position(&edit.range.end),
-                    );
+                        buffer.offset_of_position(&edit.range.end), CursorAffinity::Backward,
+);
                     (selection, edit.new_text.as_str())
                 })
                 .collect::<Vec<_>>();
@@ -2212,9 +2204,23 @@ impl EditorData {
             .with_untracked(|buffer| position.to_offset(buffer));
         let config = self.common.config.get_untracked();
         self.cursor().set(if config.core.modal {
-            Cursor::new(CursorMode::Normal(offset), None, None)
+            Cursor::new(
+                CursorMode::Normal {
+                    offset,
+                    affinity: CursorAffinity::Backward,
+                },
+                None,
+                None,
+            )
         } else {
-            Cursor::new(CursorMode::Insert(Selection::caret(offset)), None, None)
+            Cursor::new(
+                CursorMode::Insert(Selection::caret(
+                    offset,
+                    CursorAffinity::Backward,
+                )),
+                None,
+                None,
+            )
         });
         if let Some(scroll_offset) = scroll_offset {
             self.editor.scroll_to.set(Some(scroll_offset));
@@ -2475,7 +2481,7 @@ impl EditorData {
         let next = self.common.find.next(buffer.text(), offset, false, true);
 
         if let Some((start, end)) = next {
-            let selection = Selection::region(start, end);
+            let selection = Selection::region(start, end, CursorAffinity::Backward);
             self.do_edit(&selection, &[(selection.clone(), text)]);
         }
     }
@@ -2492,10 +2498,10 @@ impl EditorData {
             .get_untracked()
             .regions()
             .iter()
-            .map(|region| (Selection::region(region.start, region.end), text))
+            .map(|region| (Selection::region(region.start, region.end, CursorAffinity::Backward), text))
             .collect();
         if !edits.is_empty() {
-            self.do_edit(&Selection::caret(offset), &edits);
+            self.do_edit(&Selection::caret(offset, CursorAffinity::Backward), &edits);
         }
     }
 
@@ -2607,18 +2613,20 @@ impl EditorData {
     pub fn word_at_cursor(&self) -> String {
         let doc = self.doc();
         let region = self.cursor().with_untracked(|c| match &c.mode {
-            lapce_core::cursor::CursorMode::Normal(offset) => {
-                lapce_core::selection::SelRegion::caret(*offset)
+            lapce_core::cursor::CursorMode::Normal { offset, affinity } => {
+                lapce_core::selection::SelRegion::caret(*offset, *affinity)
             }
             lapce_core::cursor::CursorMode::Visual {
                 start,
                 end,
                 mode: _,
+                affinity,
             } => lapce_core::selection::SelRegion::new(
                 *start.min(end),
                 doc.buffer.with_untracked(|buffer| {
                     buffer.next_grapheme_offset(*start.max(end), 1, buffer.len())
                 }),
+                *affinity,
                 None,
             ),
             lapce_core::cursor::CursorMode::Insert(selection) => {
@@ -2662,7 +2670,7 @@ impl EditorData {
         self.common.find.replace_focus.set(false);
     }
 
-    pub fn pointer_down(&self, pointer_event: &PointerInputEvent) {
+    pub fn pointer_down(&self, pointer_event: &PointerButtonEvent) {
         self.cancel_completion();
         self.cancel_inline_completion();
         if let Some(editor_tab_id) = self.editor_tab_id.get_untracked() {
@@ -2678,13 +2686,13 @@ impl EditorData {
             self.common.focus.set(Focus::Workbench);
             self.find_focus.set(false);
         }
-        match pointer_event.button.mouse_button() {
-            MouseButton::Primary => {
+        match pointer_event.button {
+            Some(PointerButton::Primary) => {
                 self.active().set(true);
                 self.left_click(pointer_event);
 
-                let y =
-                    pointer_event.pos.y - self.editor.viewport.get_untracked().y0;
+                let y = pointer_event.state.logical_point().y
+                    - self.editor.viewport.get_untracked().y0;
                 if self.sticky_header_height.get_untracked() > y {
                     let index = y as usize
                         / self.common.config.get_untracked().editor.line_height();
@@ -2710,11 +2718,11 @@ impl EditorData {
                     }
                 }
 
-                if (cfg!(target_os = "macos") && pointer_event.modifiers.meta())
+                if (cfg!(target_os = "macos") && pointer_event.state.modifiers.meta())
                     || (cfg!(not(target_os = "macos"))
-                        && pointer_event.modifiers.control())
+                        && pointer_event.state.modifiers.ctrl())
                 {
-                    let rs = self.find_hint(pointer_event.pos);
+                    let rs = self.find_hint(pointer_event.state.logical_point());
                     match rs {
                         FindHintRs::NoMatchBreak
                         | FindHintRs::NoMatchContinue { .. } => {
@@ -2747,7 +2755,7 @@ impl EditorData {
                     }
                 }
             }
-            MouseButton::Secondary => {
+            Some(PointerButton::Secondary) => {
                 self.right_click(pointer_event);
             }
             _ => {}
@@ -2789,8 +2797,8 @@ impl EditorData {
     }
 
     #[instrument]
-    fn left_click(&self, pointer_event: &PointerInputEvent) {
-        match pointer_event.count {
+    fn left_click(&self, pointer_event: &PointerButtonEvent) {
+        match pointer_event.state.count {
             1 => {
                 self.single_click(pointer_event);
             }
@@ -2805,30 +2813,37 @@ impl EditorData {
     }
 
     #[instrument]
-    fn single_click(&self, pointer_event: &PointerInputEvent) {
-        self.editor.single_click(pointer_event);
+    fn single_click(&self, pointer_event: &PointerButtonEvent) {
+        self.editor.single_click(&pointer_event.state);
     }
 
     #[instrument]
-    fn double_click(&self, pointer_event: &PointerInputEvent) {
-        self.editor.double_click(pointer_event);
+    fn double_click(&self, pointer_event: &PointerButtonEvent) {
+        self.editor.double_click(&pointer_event.state);
     }
 
     #[instrument]
-    fn triple_click(&self, pointer_event: &PointerInputEvent) {
-        self.editor.triple_click(pointer_event);
+    fn triple_click(&self, pointer_event: &PointerButtonEvent) {
+        self.editor.triple_click(&pointer_event.state);
     }
 
     #[instrument]
-    pub fn pointer_move(&self, pointer_event: &PointerMoveEvent) {
+    pub fn pointer_move(&self, pointer_event: &PointerUpdate) {
         let mode = self.cursor().with_untracked(|c| c.get_mode());
-        let (offset, is_inside) =
-            self.editor.offset_of_point(mode, pointer_event.pos);
+        let (offset, is_inside, _) = self
+            .editor
+            .offset_of_point(mode, pointer_event.current.logical_point());
         if self.active().get_untracked()
             && self.cursor().with_untracked(|c| c.offset()) != offset
         {
             self.cursor().update(|cursor| {
-                cursor.set_offset(offset, true, pointer_event.modifiers.alt())
+                let affinity = cursor.affinity();
+                cursor.set_offset(
+                    offset,
+                    affinity,
+                    true,
+                    pointer_event.current.modifiers.alt(),
+                )
             });
         }
         if self.common.hover.active.get_untracked() {
@@ -2872,8 +2887,8 @@ impl EditorData {
     }
 
     #[instrument]
-    pub fn pointer_up(&self, pointer_event: &PointerInputEvent) {
-        self.editor.pointer_up(pointer_event);
+    pub fn pointer_up(&self, pointer_event: &PointerButtonEvent) {
+        self.editor.pointer_up(&pointer_event.state);
     }
 
     #[instrument]
@@ -2882,9 +2897,11 @@ impl EditorData {
     }
 
     #[instrument]
-    fn right_click(&self, pointer_event: &PointerInputEvent) {
+    fn right_click(&self, pointer_event: &PointerButtonEvent) {
         let mode = self.cursor().with_untracked(|c| c.get_mode());
-        let (offset, _) = self.editor.offset_of_point(mode, pointer_event.pos);
+        let (offset, ..) = self
+            .editor
+            .offset_of_point(mode, pointer_event.state.logical_point());
         let doc = self.doc();
         let pointer_inside_selection = doc.buffer.with_untracked(|buffer| {
             self.cursor()
@@ -3039,7 +3056,10 @@ impl EditorData {
         let doc = self.doc();
         doc.reload(Rope::from(""), true);
         self.cursor()
-            .update(|cursor| cursor.set_offset(0, false, false));
+            .update(|cursor| {
+                let affinity = cursor.affinity();
+                cursor.set_offset(0, affinity, false, false)
+            });
     }
 
     pub fn visual_line(&self, line: usize) -> usize {

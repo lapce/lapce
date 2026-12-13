@@ -343,7 +343,7 @@ impl PaletteData {
         self.input_editor.doc().reload(Rope::from(symbol), true);
         self.input_editor
             .cursor()
-            .update(|cursor| cursor.set_insert(Selection::caret(symbol.len())));
+            .update(|cursor| cursor.set_insert(Selection::caret(symbol.len(), cursor.affinity())));
     }
 
     /// Get the placeholder text to use in the palette input field.
@@ -1604,7 +1604,7 @@ impl PaletteData {
         self.input_editor.doc().reload(Rope::from(""), true);
         self.input_editor
             .cursor()
-            .update(|cursor| cursor.set_insert(Selection::caret(0)));
+            .update(|cursor| cursor.set_insert(Selection::caret(0, cursor.affinity())));
     }
 
     /// Move to the next entry in the palette list, wrapping around if needed.

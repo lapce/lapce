@@ -195,6 +195,6 @@ impl GlobalSearchData {
         self.editor.doc().reload(Rope::from(pattern), true);
         self.editor
             .cursor()
-            .update(|cursor| cursor.set_insert(Selection::region(0, pattern_len)));
+            .update(|cursor| cursor.set_insert(Selection::region(0, pattern_len, cursor.affinity())));
     }
 }

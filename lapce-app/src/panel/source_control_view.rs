@@ -125,7 +125,7 @@ pub fn source_control_panel(
                         &e_data.editor,
                         offset,
                         !cursor.is_insert(),
-                        cursor.affinity,
+                        cursor.affinity(),
                     );
                     let config = config.get_untracked();
                     let line_height = config.editor.line_height();

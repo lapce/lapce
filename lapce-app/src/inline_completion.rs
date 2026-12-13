@@ -52,10 +52,11 @@ impl InlineCompletionItem {
             .insert_text_format
             .unwrap_or(InsertTextFormat::PLAIN_TEXT);
 
+        let affinity = editor.cursor().with_untracked(|c| c.affinity());
         let selection = if let Some(range) = &self.range {
-            Selection::region(range.start, range.end)
+            Selection::region(range.start, range.end, affinity)
         } else {
-            Selection::caret(start_offset)
+            Selection::caret(start_offset, affinity)
         };
 
         match text_format {
