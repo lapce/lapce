@@ -1,9 +1,5 @@
 use floem::context::LayoutChangedListener;
-use std::{
-    collections::HashSet,
-    rc::Rc,
-    sync::{Arc, atomic::AtomicU64},
-};
+use std::{collections::HashSet, rc::Rc, sync::atomic::AtomicU64};
 
 use anyhow::Result;
 use floem::{
@@ -14,7 +10,7 @@ use floem::{
     menu::Menu,
     reactive::{
         RwSignal, Scope, SignalGet, SignalUpdate, SignalWith, create_effect,
-        create_memo, create_rw_signal, use_context,
+        create_memo, create_rw_signal,
     },
     style::CursorStyle,
     ui_events::keyboard::Modifiers,
@@ -314,7 +310,7 @@ impl PluginData {
             self.disabled.update(|d| {
                 d.remove(&id);
             });
-            let db: Arc<LapceDb> = use_context().unwrap();
+            let db = LapceDb::global();
             db.save_disabled_volts(
                 self.disabled.get_untracked().into_iter().collect(),
             );
@@ -324,7 +320,7 @@ impl PluginData {
             self.workspace_disabled.update(|d| {
                 d.remove(&id);
             });
-            let db: Arc<LapceDb> = use_context().unwrap();
+            let db = LapceDb::global();
             db.save_workspace_disabled_volts(
                 self.common.workspace.clone(),
                 self.workspace_disabled
@@ -536,7 +532,7 @@ impl PluginData {
         if !self.plugin_disabled(&id) {
             self.common.proxy.enable_volt(volt);
         }
-        let db: Arc<LapceDb> = use_context().unwrap();
+        let db = LapceDb::global();
         db.save_disabled_volts(self.disabled.get_untracked().into_iter().collect());
     }
 
@@ -546,7 +542,7 @@ impl PluginData {
             d.insert(id);
         });
         self.common.proxy.disable_volt(volt);
-        let db: Arc<LapceDb> = use_context().unwrap();
+        let db = LapceDb::global();
         db.save_disabled_volts(self.disabled.get_untracked().into_iter().collect());
     }
 
@@ -558,7 +554,7 @@ impl PluginData {
         if !self.plugin_disabled(&id) {
             self.common.proxy.enable_volt(volt);
         }
-        let db: Arc<LapceDb> = use_context().unwrap();
+        let db = LapceDb::global();
         db.save_workspace_disabled_volts(
             self.common.workspace.clone(),
             self.disabled.get_untracked().into_iter().collect(),
@@ -571,7 +567,7 @@ impl PluginData {
             d.insert(id);
         });
         self.common.proxy.disable_volt(volt);
-        let db: Arc<LapceDb> = use_context().unwrap();
+        let db = LapceDb::global();
         db.save_workspace_disabled_volts(
             self.common.workspace.clone(),
             self.disabled.get_untracked().into_iter().collect(),

@@ -21,7 +21,7 @@ use floem::{
     prelude::SignalTrack,
     reactive::{
         Memo, ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith,
-        WriteSignal, use_context,
+        WriteSignal,
     },
     receiver_signal::ChannelSignal,
     text::{Attrs, AttrsList, FamilyOwned, LineHeightValue, TextLayout},
@@ -295,7 +295,7 @@ impl WindowTabData {
         window_common: Rc<WindowCommonData>,
     ) -> Self {
         let cx = cx.create_child();
-        let db: Arc<LapceDb> = use_context().unwrap();
+        let db = LapceDb::global();
 
         let disabled_volts = db.get_disabled_volts().unwrap_or_default();
         let workspace_disabled_volts = db
@@ -638,7 +638,7 @@ impl WindowTabData {
     }
 
     pub fn reload_config(&self) {
-        let db: Arc<LapceDb> = use_context().unwrap();
+        let db = LapceDb::global();
 
         let disabled_volts = db.get_disabled_volts().unwrap_or_default();
         let workspace_disabled_volts = db

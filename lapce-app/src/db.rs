@@ -1,7 +1,7 @@
 use std::{
     path::{Path, PathBuf},
     rc::Rc,
-    sync::Arc,
+    sync::{Arc, OnceLock},
 };
 
 use anyhow::{Result, anyhow};
@@ -38,6 +38,8 @@ pub enum SaveEvent {
     PanelOrder(PanelOrder),
 }
 
+static GLOBAL: OnceLock<Arc<LapceDb>> = OnceLock::new();
+
 #[derive(Clone)]
 pub struct LapceDb {
     folder: PathBuf,
@@ -46,6 +48,20 @@ pub struct LapceDb {
 }
 
 impl LapceDb {
+    /// Makes `db` the one [`LapceDb::global`] returns. Only the first call has an effect.
+    pub fn set_global(db: Arc<LapceDb>) {
+        let _ = GLOBAL.set(db);
+    }
+
+    /// The database set at launch.
+    ///
+    /// # Panics
+    ///
+    /// Before [`LapceDb::set_global`] has been called.
+    pub fn global() -> Arc<LapceDb> {
+        GLOBAL.get().expect("LapceDb is set at launch").clone()
+    }
+
     pub fn new() -> Result<Self> {
         let folder = Directory::config_directory()
             .ok_or_else(|| anyhow!("can't get config directory"))?

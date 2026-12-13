@@ -15,7 +15,6 @@ use floem::{
     prelude::SignalTrack,
     reactive::{
         ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith, batch,
-        use_context,
     },
     ui_events::keyboard::Modifiers,
     ui_events::pointer::{PointerButton, PointerButtonEvent, PointerUpdate},
@@ -2196,7 +2195,7 @@ impl EditorData {
         } else if let Some(edits) = edits.as_ref() {
             self.do_text_edit(edits);
         } else {
-            let db: Arc<LapceDb> = use_context().unwrap();
+            let db = LapceDb::global();
             if let Ok(info) = db.get_doc_info(&self.common.workspace, &location.path)
             {
                 self.go_to_position(
@@ -2572,7 +2571,7 @@ impl EditorData {
         let cursor_offset = self.cursor().with_untracked(|c| c.offset());
         let scroll_offset = self.viewport().with_untracked(|v| v.origin().to_vec2());
 
-        let db: Arc<LapceDb> = use_context().unwrap();
+        let db = LapceDb::global();
         db.save_doc_position(
             &self.common.workspace,
             path,
