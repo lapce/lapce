@@ -515,7 +515,10 @@ fn keyboard_picker_view(
         }),
     )
     .keyboard_navigable()
-    .on_event_stop(listener::KeyDown, move |_, event| {
+    .on_event_stop(listener::KeyDown, move |cx, event| {
+        // The picker records every key, Tab and Alt+Arrow included, so floem's focus moves
+        // stay off.
+        cx.prevent_default();
         let key_event = event;
         if let Some(keypress) = KeyPressData::keypress(key_event) {
             if let Some(keypress) = keypress.keymap_press() {
