@@ -82,13 +82,13 @@ lapce-proxy = { path = "./lapce-proxy" }
 [workspace.dependencies.floem]
 # path = "../floem"
 git = "https://github.com/lapce/floem"
-rev = "9b09d0330d34b9de36723fedbabe78f8e2c5785f"
+rev = "972106585cef5c6407d93be06ad928b9f52a7e2c"
 features = ["editor", "serde", "default-image-formats"]
 
 [workspace.dependencies.floem-editor-core]
 # path = "../floem/crates/editor_core/"
 git = "https://github.com/lapce/floem"
-rev = "9b09d0330d34b9de36723fedbabe78f8e2c5785f"
+rev = "972106585cef5c6407d93be06ad928b9f52a7e2c"
 features = ["serde"]
 
 [patch.crates-io]
