@@ -365,6 +365,7 @@ fn file_diffs_view(source_control: SourceControlData) -> impl View {
             )
             .style(|s| s.line_height(1.6).flex_col().width_pct(100.0))
         })
+        .style(|s| s.overflow_x(floem::taffy::Overflow::Hidden))
         .style(|s| s.absolute().size_pct(100.0, 100.0))
     })
     .on_event_stop(LayoutChangedListener, move |_, e| {

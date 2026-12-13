@@ -357,6 +357,7 @@ pub fn keymap_view(editors: Editors, common: Rc<CommonData>) -> impl View {
                 .item_size_fixed(ui_line_height)
                 .style(|s| s.flex_col().width_pct(100.0)),
             )
+            .style(|s| s.overflow_x(floem::taffy::Overflow::Hidden))
             .style(|s| s.absolute().size_pct(100.0, 100.0)),
         )
         .style(|s| s.width_pct(100.0).flex_basis(0.0).flex_grow(1.0f32)),

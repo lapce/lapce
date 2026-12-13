@@ -329,6 +329,7 @@ fn debug_processes(
         )
         .style(|s| s.width_pct(100.0).flex_col())
     })
+    .style(|s| s.overflow_x(floem::taffy::Overflow::Hidden))
 }
 
 fn variables_view(window_tab_data: Rc<WindowTabData>) -> impl View {
@@ -752,6 +753,7 @@ fn breakpoints_view(window_tab_data: Rc<WindowTabData>) -> impl View {
             )
             .style(|s| s.flex_col().line_height(1.6).width_pct(100.0)),
         )
+        .style(|s| s.overflow_x(floem::taffy::Overflow::Hidden))
         .on_event_stop(LayoutChangedListener, move |_, e| {
             let rect = e.new_box;
             let width = rect.width();

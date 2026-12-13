@@ -479,6 +479,7 @@ pub fn settings_view(
                 container(switcher())
                     .style(|s| s.padding_vert(20.0).width_pct(100.0))
             })
+            .style(|s| s.overflow_x(floem::taffy::Overflow::Hidden))
             .style(|s| s.absolute().size_pct(100.0, 100.0))
         })
         .style(move |s| {
@@ -1352,6 +1353,7 @@ fn dropdown_scroll(
         dyn_stack(move || items.clone(), |item| item.to_string(), view_fn)
             .style(|s| s.flex_col().width_pct(100.0).cursor(CursorStyle::Pointer))
     })
+    .style(|s| s.overflow_x(floem::taffy::Overflow::Hidden))
     .style(move |s| {
         s.width_pct(100.0)
             .max_height(200.0)

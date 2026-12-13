@@ -2794,6 +2794,7 @@ fn palette_content(
             .item_size_fixed(move || palette_item_height)
             .style(|s| s.width_full().flex_col())
         })
+        .style(|s| s.overflow_x(floem::taffy::Overflow::Hidden))
         .ensure_visible(move || {
             Size::new(1.0, palette_item_height)
                 .to_rect()
@@ -3012,6 +3013,7 @@ fn window_message_view(
                     )
                     .style(|s| s.flex_col().width_full()),
                 )
+                .style(|s| s.overflow_x(floem::taffy::Overflow::Hidden))
                 .style(|s| {
                     s.absolute()
                         .pointer_events_auto()
@@ -3217,6 +3219,7 @@ fn completion(window_tab_data: Rc<WindowTabData>) -> impl View {
         .item_size_fixed(move || config.get().editor.line_height() as f64)
         .style(|s| s.align_items(AlignItems::CENTER).width_full().flex_col()),
     )
+    .style(|s| s.overflow_x(floem::taffy::Overflow::Hidden))
     .ensure_visible(move || {
         let config = config.get();
         let active = active.get();
@@ -3308,6 +3311,7 @@ fn code_action(window_tab_data: Rc<WindowTabData>) -> impl View {
         )
         .style(|s| s.width_full().padding_vert(4.0)),
     )
+    .style(|s| s.overflow_x(floem::taffy::Overflow::Hidden))
     .ensure_visible(move || {
         let config = config.get();
         let active = active.get();

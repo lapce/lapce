@@ -210,6 +210,7 @@ fn installed_view(plugin: PluginData) -> impl View {
             .item_size_fixed(move || ui_line_height.get() * 3.0 + 10.0)
             .style(|s| s.flex_col().width_pct(100.0)),
         )
+        .style(|s| s.overflow_x(floem::taffy::Overflow::Hidden))
         .style(|s| s.absolute().size_pct(100.0, 100.0)),
     )
     .style(|s| {
@@ -403,6 +404,7 @@ fn available_view(plugin: PluginData, core_rpc: CoreRpcHandler) -> impl View {
                 })
                 .style(|s| s.flex_col().width_pct(100.0))
             })
+            .style(|s| s.overflow_x(floem::taffy::Overflow::Hidden))
             .on_viewport(move |rect| {
                 if rect.y1 + 30.0 > content_rect.get_untracked().y1 {
                     plugin.load_more_available(core_rpc.clone());

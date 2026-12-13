@@ -118,6 +118,7 @@ pub fn text_area(
             ))
             .style(|s| s.width_pct(100.0).padding(6.0)),
         )
+        .style(|s| s.overflow_x(floem::taffy::Overflow::Hidden))
         .style(|s| s.absolute().size_pct(100.0, 100.0)),
     )
     .style(move |s| {
