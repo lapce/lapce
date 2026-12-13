@@ -256,6 +256,7 @@ fn file_node_input_view(data: FileExplorerData, err: Option<String>) -> Containe
         .is_focused(is_focused)
         .key_focus(text_input_file_explorer_data)
         .build_editor(naming_editor_data.clone())
+        .keyboard_navigable()
         .on_event_stop(listener::FocusLost, move |_, _| {
             data.finish_naming();
             data.naming.set(Naming::None);
