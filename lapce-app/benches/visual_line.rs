@@ -3,7 +3,7 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc};
 use criterion::{Criterion, black_box, criterion_group, criterion_main};
 use floem::{
     reactive::Scope,
-    text::{Attrs, AttrsList, FamilyOwned, TextLayout, Wrap},
+    text::{Attrs, AttrsList, FamilyOwned, TextLayout, TextWrapMode},
     views::editor::{
         layout::TextLayoutLine,
         phantom_text::PhantomTextLine,
@@ -96,7 +96,7 @@ impl TextLayoutProvider for TLProv<'_> {
         }
 
         let mut text_layout = TextLayout::new();
-        text_layout.set_wrap(Wrap::Word);
+        text_layout.set_text_wrap_mode(TextWrapMode::Wrap);
         match wrap {
             // We do not have to set the wrap mode if we do not set the width
             ResolvedWrap::None => {}
