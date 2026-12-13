@@ -2,7 +2,7 @@ use std::{rc::Rc, sync::atomic};
 
 use floem::{
     View,
-    event::{Event, EventListener},
+    event::listener,
     ext_event::create_ext_action,
     reactive::{RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
     style::CursorStyle,
@@ -376,7 +376,7 @@ pub fn diff_show_more_section_view(
                 }),
                 label(|| "Expand All".to_string()).style(|s| s.margin_left(6.0)),
             ))
-            .on_event_stop(EventListener::PointerDown, move |_| {})
+            .on_event_stop(listener::PointerDown, move |_, _| {})
             .on_click_stop(move |_event| {
                 left_editor_view.update(|editor_view| {
                     if let EditorViewKind::Diff(diff_info) = editor_view {
@@ -417,7 +417,7 @@ pub fn diff_show_more_section_view(
                 ),
                 label(|| "Expand Up".to_string()).style(|s| s.margin_left(6.0)),
             ))
-            .on_event_stop(EventListener::PointerDown, move |_| {})
+            .on_event_stop(listener::PointerDown, move |_, _| {})
             .on_click_stop(move |_event| {
                 left_editor_view.update(|editor_view| {
                     if let EditorViewKind::Diff(diff_info) = editor_view {
@@ -458,7 +458,7 @@ pub fn diff_show_more_section_view(
                 ),
                 label(|| "Expand Down".to_string()).style(|s| s.margin_left(6.0)),
             ))
-            .on_event_stop(EventListener::PointerDown, move |_| {})
+            .on_event_stop(listener::PointerDown, move |_, _| {})
             .on_click_stop(move |_event| {
                 left_editor_view.update(|editor_view| {
                     if let EditorViewKind::Diff(diff_info) = editor_view {
@@ -488,10 +488,8 @@ pub fn diff_show_more_section_view(
                     .hover(|s| s.cursor(CursorStyle::Pointer))
             }),
         ))
-        .on_event_cont(EventListener::PointerWheel, move |event| {
-            if let Event::PointerWheel(event) = event {
-                right_scroll_delta.set(event.delta);
-            }
+        .on_event_cont(listener::PointerWheel, move |_, event| {
+            right_scroll_delta.set(crate::pointer::wheel_delta(event));
         })
         .style(move |s| {
             let right_screen_lines = right_screen_lines.get();

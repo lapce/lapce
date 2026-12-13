@@ -5,7 +5,7 @@ use floem::{
     reactive::{RwSignal, Scope, SignalGet, SignalUpdate},
     style::CursorStyle,
     views::{
-        Decorators, VirtualVector, container, label, scroll, stack, svg,
+        Decorators, Scroll, VirtualVector, container, label, stack, svg,
         virtual_stack,
     },
 };
@@ -38,7 +38,7 @@ pub fn common_reference_panel(
 ) -> impl View {
     let config = window_tab_data.common.config;
     let ui_line_height = window_tab_data.common.ui_line_height;
-    scroll(
+    Scroll::new(
         virtual_stack(
             each_fn,
             move |(_, _, data)| data.view_id(),
@@ -279,7 +279,7 @@ impl VirtualVector<(usize, usize, ReferenceLocation)> for ReferencesRoot {
     }
 
     fn slice(
-        &mut self,
+        &self,
         range: std::ops::Range<usize>,
     ) -> impl Iterator<Item = (usize, usize, ReferenceLocation)> {
         let min = range.start;

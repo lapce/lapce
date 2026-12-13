@@ -17,12 +17,12 @@ use floem::{
     ViewId,
     action::exec_after,
     ext_event::create_ext_action,
-    keyboard::Modifiers,
     peniko::Color,
     reactive::{
         ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith, batch,
     },
     text::{Attrs, AttrsList, FamilyOwned, TextLayout},
+    ui_events::keyboard::Modifiers,
     views::editor::{
         CursorInfo, Editor, EditorStyle,
         actions::CommonAction,
@@ -179,6 +179,7 @@ impl From<&DocumentHighlight> for lapce_core::selection::SelRegion {
         Self {
             start: value.start,
             end: value.end,
+            affinity: lapce_core::cursor::CursorAffinity::Backward,
             horiz: None,
         }
     }
@@ -746,6 +747,7 @@ impl Doc {
                     let selection = lapce_core::selection::Selection::region(
                         buffer.offset_of_position(&edit.range.start),
                         buffer.offset_of_position(&edit.range.end),
+                        lapce_core::cursor::CursorAffinity::Backward,
                     );
                     (selection, edit.new_text.as_str())
                 })
@@ -2100,16 +2102,16 @@ impl Styling for DocStyling {
         }))
     }
 
-    fn weight(&self, _: EditorId, _line: usize) -> floem::text::Weight {
-        floem::text::Weight::NORMAL
+    fn weight(&self, _: EditorId, _line: usize) -> floem::text::FontWeight {
+        floem::text::FontWeight::NORMAL
     }
 
-    fn italic_style(&self, _: EditorId, _line: usize) -> floem::text::Style {
-        floem::text::Style::Normal
+    fn italic_style(&self, _: EditorId, _line: usize) -> floem::text::FontStyle {
+        floem::text::FontStyle::Normal
     }
 
-    fn stretch(&self, _: EditorId, _line: usize) -> floem::text::Stretch {
-        floem::text::Stretch::Normal
+    fn font_width(&self, _: EditorId, _line: usize) -> floem::text::FontWidth {
+        floem::text::FontWidth::NORMAL
     }
 
     fn indent_line(&self, _: EditorId, line: usize, line_content: &str) -> usize {
@@ -2342,44 +2344,35 @@ fn extra_styles_for_range(
     under_line: Option<Color>,
     wave_line: Option<Color>,
 ) -> impl Iterator<Item = LineExtraStyle> + '_ {
-    let start_hit = text_layout.hit_position(start);
-    let end_hit = text_layout.hit_position(end);
-
-    text_layout
-        .layout_runs()
-        .enumerate()
-        .filter_map(move |(current_line, run)| {
-            if current_line < start_hit.line || current_line > end_hit.line {
-                return None;
-            }
-
-            let x = if current_line == start_hit.line {
-                start_hit.point.x
-            } else {
-                run.glyphs.first().map(|g| g.x).unwrap_or(0.0) as f64
-            };
-            let end_x = if current_line == end_hit.line {
-                end_hit.point.x
-            } else {
-                run.glyphs.last().map(|g| g.x + g.w).unwrap_or(0.0) as f64
-            };
-            let width = end_x - x;
-
-            if width == 0.0 {
-                return None;
-            }
-
-            let height = (run.max_ascent + run.max_descent) as f64;
-            let y = run.line_y as f64 - run.max_ascent as f64;
-
-            Some(LineExtraStyle {
-                x,
-                y,
-                width: Some(width),
-                height,
-                bg_color,
-                under_line,
-                wave_line,
+    let mut styles = Vec::new();
+    let selection = text_layout.selection_from_byte_range(start, end);
+    text_layout.selection_geometry_with(&selection, |x0, y0, x1, y1| {
+        let width = x1 - x0;
+        if width == 0.0 {
+            return;
+        }
+        let mid = (y0 + y1) / 2.0;
+        let (y, height) = text_layout
+            .parley_layout()
+            .lines()
+            .map(|line| *line.metrics())
+            .find(|m| (m.min_coord as f64) <= mid && mid < m.max_coord as f64)
+            .map(|m| {
+                (
+                    (m.baseline - m.ascent) as f64,
+                    (m.ascent + m.descent) as f64,
+                )
             })
-        })
+            .unwrap_or((y0, y1 - y0));
+        styles.push(LineExtraStyle {
+            x: x0,
+            y,
+            width: Some(width),
+            height,
+            bg_color,
+            under_line,
+            wave_line,
+        });
+    });
+    styles.into_iter()
 }

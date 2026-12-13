@@ -1,25 +1,22 @@
-use std::{
-    collections::HashSet,
-    rc::Rc,
-    sync::{Arc, atomic::AtomicU64},
-};
+use floem::context::LayoutChangedListener;
+use std::{collections::HashSet, rc::Rc, sync::atomic::AtomicU64};
 
 use anyhow::Result;
 use floem::{
     IntoView, View,
     action::show_context_menu,
     ext_event::create_ext_action,
-    keyboard::Modifiers,
     kurbo::Rect,
-    menu::{Menu, MenuItem},
+    menu::Menu,
     reactive::{
         RwSignal, Scope, SignalGet, SignalUpdate, SignalWith, create_effect,
-        create_memo, create_rw_signal, use_context,
+        create_memo, create_rw_signal,
     },
     style::CursorStyle,
+    ui_events::keyboard::Modifiers,
     views::{
-        Decorators, container, dyn_container, dyn_stack, empty, img, label,
-        rich_text, scroll, stack, svg, text,
+        Decorators, Scroll, container, dyn_container, dyn_stack, empty, img, label,
+        rich_text, stack, svg, text,
     },
 };
 use indexmap::IndexMap;
@@ -313,7 +310,7 @@ impl PluginData {
             self.disabled.update(|d| {
                 d.remove(&id);
             });
-            let db: Arc<LapceDb> = use_context().unwrap();
+            let db = LapceDb::global();
             db.save_disabled_volts(
                 self.disabled.get_untracked().into_iter().collect(),
             );
@@ -323,7 +320,7 @@ impl PluginData {
             self.workspace_disabled.update(|d| {
                 d.remove(&id);
             });
-            let db: Arc<LapceDb> = use_context().unwrap();
+            let db = LapceDb::global();
             db.save_workspace_disabled_volts(
                 self.common.workspace.clone(),
                 self.workspace_disabled
@@ -535,7 +532,7 @@ impl PluginData {
         if !self.plugin_disabled(&id) {
             self.common.proxy.enable_volt(volt);
         }
-        let db: Arc<LapceDb> = use_context().unwrap();
+        let db = LapceDb::global();
         db.save_disabled_volts(self.disabled.get_untracked().into_iter().collect());
     }
 
@@ -545,7 +542,7 @@ impl PluginData {
             d.insert(id);
         });
         self.common.proxy.disable_volt(volt);
-        let db: Arc<LapceDb> = use_context().unwrap();
+        let db = LapceDb::global();
         db.save_disabled_volts(self.disabled.get_untracked().into_iter().collect());
     }
 
@@ -557,7 +554,7 @@ impl PluginData {
         if !self.plugin_disabled(&id) {
             self.common.proxy.enable_volt(volt);
         }
-        let db: Arc<LapceDb> = use_context().unwrap();
+        let db = LapceDb::global();
         db.save_workspace_disabled_volts(
             self.common.workspace.clone(),
             self.disabled.get_untracked().into_iter().collect(),
@@ -570,7 +567,7 @@ impl PluginData {
             d.insert(id);
         });
         self.common.proxy.disable_volt(volt);
-        let db: Arc<LapceDb> = use_context().unwrap();
+        let db = LapceDb::global();
         db.save_workspace_disabled_volts(
             self.common.workspace.clone(),
             self.disabled.get_untracked().into_iter().collect(),
@@ -609,91 +606,93 @@ impl PluginData {
 
     pub fn plugin_controls(&self, meta: VoltMetadata, latest: VoltInfo) -> Menu {
         let volt_id = meta.id();
-        let mut menu = Menu::new("");
+        let mut menu = Menu::new();
         if meta.version != latest.version {
             menu = menu
-                .entry(MenuItem::new("Upgrade Plugin").action({
-                    let plugin = self.clone();
-                    let info = latest.clone();
-                    move || {
-                        plugin.install_volt(info.clone());
-                    }
-                }))
+                .item("Upgrade Plugin", |i| {
+                    i.action({
+                        let plugin = self.clone();
+                        let info = latest.clone();
+                        move || {
+                            plugin.install_volt(info.clone());
+                        }
+                    })
+                })
                 .separator();
         }
         menu = menu
-            .entry(MenuItem::new("Reload Plugin").action({
-                let plugin = self.clone();
-                let meta = meta.clone();
-                move || {
-                    plugin.reload_volt(meta.clone());
-                }
-            }))
+            .item("Reload Plugin", |i| {
+                i.action({
+                    let plugin = self.clone();
+                    let meta = meta.clone();
+                    move || {
+                        plugin.reload_volt(meta.clone());
+                    }
+                })
+            })
             .separator()
-            .entry(
-                MenuItem::new("Enable")
-                    .enabled(
-                        self.disabled
-                            .with_untracked(|disabled| disabled.contains(&volt_id)),
-                    )
-                    .action({
-                        let plugin = self.clone();
-                        let volt = meta.info();
-                        move || {
-                            plugin.enable_volt(volt.clone());
-                        }
-                    }),
-            )
-            .entry(
-                MenuItem::new("Disable")
-                    .enabled(
-                        self.disabled
-                            .with_untracked(|disabled| !disabled.contains(&volt_id)),
-                    )
-                    .action({
-                        let plugin = self.clone();
-                        let volt = meta.info();
-                        move || {
-                            plugin.disable_volt(volt.clone());
-                        }
-                    }),
-            )
+            .item("Enable", |i| {
+                i.enabled(
+                    self.disabled
+                        .with_untracked(|disabled| disabled.contains(&volt_id)),
+                )
+                .action({
+                    let plugin = self.clone();
+                    let volt = meta.info();
+                    move || {
+                        plugin.enable_volt(volt.clone());
+                    }
+                })
+            })
+            .item("Disable", |i| {
+                i.enabled(
+                    self.disabled
+                        .with_untracked(|disabled| !disabled.contains(&volt_id)),
+                )
+                .action({
+                    let plugin = self.clone();
+                    let volt = meta.info();
+                    move || {
+                        plugin.disable_volt(volt.clone());
+                    }
+                })
+            })
             .separator()
-            .entry(
-                MenuItem::new("Enable For Workspace")
-                    .enabled(
-                        self.workspace_disabled
-                            .with_untracked(|disabled| disabled.contains(&volt_id)),
-                    )
-                    .action({
-                        let plugin = self.clone();
-                        let volt = meta.info();
-                        move || {
-                            plugin.enable_volt_for_ws(volt.clone());
-                        }
-                    }),
-            )
-            .entry(
-                MenuItem::new("Disable For Workspace")
-                    .enabled(
-                        self.workspace_disabled
-                            .with_untracked(|disabled| !disabled.contains(&volt_id)),
-                    )
-                    .action({
-                        let plugin = self.clone();
-                        let volt = meta.info();
-                        move || {
-                            plugin.disable_volt_for_ws(volt.clone());
-                        }
-                    }),
-            )
+            .item("Enable For Workspace", |i| {
+                i.enabled(
+                    self.workspace_disabled
+                        .with_untracked(|disabled| disabled.contains(&volt_id)),
+                )
+                .action({
+                    let plugin = self.clone();
+                    let volt = meta.info();
+                    move || {
+                        plugin.enable_volt_for_ws(volt.clone());
+                    }
+                })
+            })
+            .item("Disable For Workspace", |i| {
+                i.enabled(
+                    self.workspace_disabled
+                        .with_untracked(|disabled| !disabled.contains(&volt_id)),
+                )
+                .action({
+                    let plugin = self.clone();
+                    let volt = meta.info();
+                    move || {
+                        plugin.disable_volt_for_ws(volt.clone());
+                    }
+                })
+            })
             .separator()
-            .entry(MenuItem::new("Uninstall").action({
-                let plugin = self.clone();
-                move || {
-                    plugin.uninstall_volt(meta.clone());
-                }
-            }));
+            .item("Uninstall", |i| {
+                i.action({
+                    let plugin = self.clone();
+                    move || {
+                        plugin.uninstall_volt(meta.clone());
+                    }
+                })
+            });
         menu
     }
 }
@@ -821,7 +820,7 @@ pub fn plugin_info_view(plugin: PluginData, volt: VoltID) -> impl View {
         ))
     };
 
-    scroll(
+    Scroll::new(
         dyn_container(
             move || plugin_info.get(),
             move |plugin_info| {
@@ -915,11 +914,15 @@ pub fn plugin_info_view(plugin: PluginData, volt: VoltID) -> impl View {
                         .style(|s| s.flex_col().line_height(1.6)),
                     ))
                     .style(|s| s.absolute())
-                    .on_resize(move |rect| {
-                        if header_rect.get_untracked() != rect {
-                            header_rect.set(rect);
-                        }
-                    }),
+                    .on_event_stop(
+                        LayoutChangedListener,
+                        move |_, e| {
+                            let rect = e.new_box;
+                            if header_rect.get_untracked() != rect {
+                                header_rect.set(rect);
+                            }
+                        },
+                    ),
                     empty().style(move |s| {
                         let rect = header_rect.get();
                         s.size(rect.width(), rect.height()).pointer_events_none()
@@ -971,9 +974,13 @@ pub fn plugin_info_view(plugin: PluginData, volt: VoltID) -> impl View {
                                     )
                                 },
                                 move |content| match content {
-                                    MarkdownContent::Text(text_layout) => container(
-                                        rich_text(move || text_layout.clone())
-                                            .style(|s| s.width_full()),
+                                    MarkdownContent::Text(text, attrs) => container(
+                                        rich_text(
+                                            text.clone(),
+                                            attrs.clone(),
+                                            move || (text.clone(), attrs.clone()),
+                                        )
+                                        .style(|s| s.width_full()),
                                     )
                                     .style(|s| s.width_full()),
                                     MarkdownContent::Image { .. } => {
@@ -1013,7 +1020,8 @@ pub fn plugin_info_view(plugin: PluginData, volt: VoltID) -> impl View {
         )
         .style(|s| s.min_width_full().justify_center()),
     )
-    .on_resize(move |rect| {
+    .on_event_stop(LayoutChangedListener, move |_, e| {
+        let rect = e.new_box;
         if scroll_width.get_untracked() != rect.width() {
             scroll_width.set(rect.width());
         }

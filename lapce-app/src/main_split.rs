@@ -8,9 +8,9 @@ use floem::{
     action::save_as,
     ext_event::create_ext_action,
     file::{FileDialogOptions, FileInfo},
-    keyboard::Modifiers,
     peniko::kurbo::{Point, Rect, Vec2},
     reactive::{Memo, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
+    ui_events::keyboard::Modifiers,
     views::editor::id::EditorId,
 };
 use itertools::Itertools;
@@ -2409,9 +2409,9 @@ impl MainSplitData {
             .doc()
             .buffer
             .with_untracked(|buffer| buffer.len());
-        self.find_editor
-            .cursor()
-            .update(|cursor| cursor.set_insert(Selection::region(0, pattern_len)));
+        self.find_editor.cursor().update(|cursor| {
+            cursor.set_insert(Selection::region(0, pattern_len, cursor.affinity()))
+        });
     }
 
     pub fn open_volt_view(&self, id: VoltID) {

@@ -1,17 +1,20 @@
-use floem::keyboard::{Key, KeyLocation, NamedKey, PhysicalKey};
+use floem::ui_events::{
+    keyboard::{Code, Key, Location, NamedKey},
+    pointer::PointerButton,
+};
 
 use super::keymap::KeyMapKey;
 
 #[derive(Clone, Debug)]
 pub(crate) enum KeyInput {
     Keyboard {
-        physical: PhysicalKey,
+        physical: Code,
         logical: Key,
-        location: KeyLocation,
+        location: Location,
         key_without_modifiers: Key,
         repeat: bool,
     },
-    Pointer(floem::pointer::PointerButton),
+    Pointer(PointerButton),
 }
 
 impl KeyInput {
@@ -44,19 +47,22 @@ impl KeyInput {
             } => {
                 #[allow(clippy::single_match)]
                 match location {
-                    KeyLocation::Numpad => {
+                    Location::Numpad => {
                         return Some(KeyMapKey::Logical(logical.to_owned()));
                     }
                     _ => {}
                 }
 
                 match key_without_modifiers {
+                    Key::Named(NamedKey::Unidentified | NamedKey::Dead) => {
+                        KeyMapKey::Physical(*physical)
+                    }
                     Key::Named(_) => {
                         KeyMapKey::Logical(key_without_modifiers.to_owned())
                     }
                     Key::Character(c) => {
                         if c == " " {
-                            KeyMapKey::Logical(Key::Named(NamedKey::Space))
+                            KeyMapKey::Logical(key_without_modifiers.to_owned())
                         } else if c.len() == 1 && c.is_ascii() {
                             KeyMapKey::Logical(Key::Character(
                                 c.to_lowercase().into(),
@@ -65,8 +71,6 @@ impl KeyInput {
                             KeyMapKey::Physical(*physical)
                         }
                     }
-                    Key::Unidentified(_) => KeyMapKey::Physical(*physical),
-                    Key::Dead(_) => KeyMapKey::Physical(*physical),
                 }
             }
         })

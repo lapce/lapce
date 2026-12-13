@@ -1,3 +1,4 @@
+use floem::context::LayoutChangedListener;
 use std::{
     rc::Rc,
     sync::{Arc, atomic::AtomicU64},
@@ -6,6 +7,7 @@ use std::{
 use floem::{
     View,
     event::EventPropagation,
+    event::listener,
     reactive::{
         Memo, ReadSignal, RwSignal, SignalGet, SignalUpdate, SignalWith, create_memo,
     },
@@ -121,7 +123,7 @@ pub fn status(
                     .color(fg)
                     .background(bg)
                     .height_pct(100.0)
-                    .align_items(Some(AlignItems::Center))
+                    .align_items(AlignItems::CENTER)
                     .selectable(false)
             }),
             stack((
@@ -145,27 +147,24 @@ pub fn status(
                 })
                 .height_pct(100.0)
                 .padding_horiz(10.0)
-                .align_items(Some(AlignItems::Center))
+                .align_items(AlignItems::CENTER)
                 .hover(|s| {
                     s.cursor(CursorStyle::Pointer).background(
                         config.get().color(LapceColor::PANEL_HOVERED_BACKGROUND),
                     )
                 })
             })
-            .on_event_cont(floem::event::EventListener::PointerDown, move |_| {
+            .on_event_cont(listener::PointerDown, move |_, _| {
                 pointer_down.set(true);
             })
-            .on_event(
-                floem::event::EventListener::PointerUp,
-                move |_| {
-                    if pointer_down.get() {
-                        workbench_command
-                            .send(LapceWorkbenchCommand::PaletteSCMReferences);
-                    }
-                    pointer_down.set(false);
-                    EventPropagation::Continue
-                },
-            ),
+            .on_event(listener::PointerUp, move |_, _| {
+                if pointer_down.get() {
+                    workbench_command
+                        .send(LapceWorkbenchCommand::PaletteSCMReferences);
+                }
+                pointer_down.set(false);
+                EventPropagation::Continue
+            }),
             {
                 let panel = panel.clone();
                 stack((
@@ -389,7 +388,8 @@ pub fn status(
                 .justify_end()
         }),
     ))
-    .on_resize(move |rect| {
+    .on_event_stop(LayoutChangedListener, move |_, e| {
+        let rect = e.new_box;
         let height = rect.height();
         if height != status_height.get_untracked() {
             status_height.set(height);

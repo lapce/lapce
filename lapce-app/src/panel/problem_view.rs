@@ -8,7 +8,7 @@ use floem::{
         create_rw_signal,
     },
     style::{CursorStyle, Style},
-    views::{Decorators, container, dyn_stack, label, scroll, stack, svg},
+    views::{Decorators, Scroll, container, dyn_stack, label, stack, svg},
 };
 use lsp_types::{DiagnosticRelatedInformation, DiagnosticSeverity};
 
@@ -58,7 +58,7 @@ fn problem_section(
     let main_split = window_tab_data.main_split.clone();
     let internal_command = window_tab_data.common.internal_command;
     container({
-        scroll(
+        Scroll::new(
             dyn_stack(
                 move || main_split.diagnostics.get(),
                 |(p, _)| p.clone(),
@@ -75,6 +75,7 @@ fn problem_section(
             )
             .style(|s| s.flex_col().width_pct(100.0).line_height(1.8)),
         )
+        .style(|s| s.overflow_x(floem::taffy::Overflow::Hidden))
         .style(|s| s.absolute().size_pct(100.0, 100.0))
     })
     .style(|s| s.size_pct(100.0, 100.0))

@@ -8,9 +8,12 @@ use std::{path::PathBuf, rc::Rc, str::FromStr, time::SystemTime};
 
 use anyhow::Result;
 use floem::{
-    keyboard::{Key, KeyEvent, KeyEventExtModifierSupplement, Modifiers, NamedKey},
-    pointer::{MouseButton, PointerButton, PointerInputEvent},
+    event::KeyEvent,
     reactive::{RwSignal, Scope, SignalUpdate, SignalWith},
+    ui_events::{
+        keyboard::{Key, Modifiers, NamedKey},
+        pointer::{PointerButton, PointerButtonEvent},
+    },
 };
 use indexmap::IndexMap;
 use itertools::Itertools;
@@ -122,8 +125,8 @@ impl KeyPressFocus for Box<dyn KeyPressFocus> {
 
 #[derive(Clone, Copy, Debug)]
 pub enum EventRef<'a> {
-    Keyboard(&'a floem::keyboard::KeyEvent),
-    Pointer(&'a floem::pointer::PointerInputEvent),
+    Keyboard(&'a KeyEvent),
+    Pointer(&'a PointerButtonEvent),
 }
 
 impl<'a> From<&'a KeyEvent> for EventRef<'a> {
@@ -132,8 +135,8 @@ impl<'a> From<&'a KeyEvent> for EventRef<'a> {
     }
 }
 
-impl<'a> From<&'a PointerInputEvent> for EventRef<'a> {
-    fn from(ev: &'a PointerInputEvent) -> Self {
+impl<'a> From<&'a PointerButtonEvent> for EventRef<'a> {
+    fn from(ev: &'a PointerButtonEvent) -> Self {
         Self::Pointer(ev)
     }
 }
@@ -260,17 +263,17 @@ impl KeyPressData {
         let keypress = match event {
             EventRef::Keyboard(ev) => KeyPress {
                 key: KeyInput::Keyboard {
-                    logical: ev.key.logical_key.to_owned(),
-                    physical: ev.key.physical_key,
-                    key_without_modifiers: ev.key.key_without_modifiers(),
-                    location: ev.key.location,
-                    repeat: ev.key.repeat,
+                    logical: ev.key.clone(),
+                    physical: ev.code,
+                    key_without_modifiers: ev.key_without_modifiers.clone(),
+                    location: ev.location,
+                    repeat: ev.repeat,
                 },
                 mods: Self::get_key_modifiers(ev),
             },
             EventRef::Pointer(ev) => KeyPress {
-                key: KeyInput::Pointer(ev.button),
-                mods: ev.modifiers,
+                key: KeyInput::Pointer(ev.button?),
+                mods: ev.state.modifiers,
             },
         };
         Some(keypress)
@@ -288,15 +291,22 @@ impl KeyPressData {
                     handled: false,
                     keymatch: KeymapMatch::None,
                     keypress: KeyPress {
-                        key: KeyInput::Pointer(PointerButton::Mouse(
-                            MouseButton::Primary,
-                        )),
+                        key: KeyInput::Pointer(PointerButton::Primary),
                         mods: Modifiers::empty(),
                     },
                 };
             }
         };
 
+        self.key_press_down(keypress, focus)
+    }
+
+    /// Resolves one key or button press against the keymaps and the focus.
+    fn key_press_down<T: KeyPressFocus + ?Sized>(
+        &self,
+        keypress: KeyPress,
+        focus: &T,
+    ) -> KeyPressHandle {
         if self.handle_count(focus, &keypress) {
             return KeyPressHandle {
                 handled: true,
@@ -424,20 +434,12 @@ impl KeyPressData {
         #[cfg(not(target_os = "macos"))]
         {
             mods.set(Modifiers::SHIFT, false);
-            mods.set(Modifiers::ALTGR, false);
+            mods.set(Modifiers::ALT_GRAPH, false);
         }
         if mods.is_empty() {
             if let KeyInput::Keyboard { logical, .. } = &keypress.key {
                 if let Key::Character(c) = logical {
                     focus.receive_char(c);
-                    self.count.set(None);
-                    return KeyPressHandle {
-                        handled: true,
-                        keymatch,
-                        keypress,
-                    };
-                } else if let Key::Named(NamedKey::Space) = logical {
-                    focus.receive_char(" ");
                     self.count.set(None);
                     return KeyPressHandle {
                         handled: true,
@@ -458,12 +460,12 @@ impl KeyPressData {
     fn get_key_modifiers(key_event: &KeyEvent) -> Modifiers {
         let mut mods = key_event.modifiers;
 
-        match &key_event.key.logical_key {
+        match &key_event.key {
             Key::Named(NamedKey::Shift) => mods.set(Modifiers::SHIFT, false),
             Key::Named(NamedKey::Alt) => mods.set(Modifiers::ALT, false),
             Key::Named(NamedKey::Meta) => mods.set(Modifiers::META, false),
             Key::Named(NamedKey::Control) => mods.set(Modifiers::CONTROL, false),
-            Key::Named(NamedKey::AltGraph) => mods.set(Modifiers::ALTGR, false),
+            Key::Named(NamedKey::AltGraph) => mods.set(Modifiers::ALT_GRAPH, false),
             _ => (),
         }
 
@@ -698,4 +700,298 @@ fn get_modes(toml_keymap: &toml_edit::Table) -> Modes {
         .and_then(|v| v.as_str())
         .map(Modes::parse)
         .unwrap_or_else(Modes::empty)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::RefCell, fmt::Write as _};
+
+    use floem::{
+        event::KeyEvent,
+        reactive::{RwSignal, Scope},
+        ui_events::{
+            keyboard::{Code, Key, KeyboardEvent, Location, Modifiers, NamedKey},
+            pointer::{
+                PointerButton, PointerButtonEvent, PointerInfo, PointerState,
+                PointerType,
+            },
+        },
+    };
+    use lapce_core::mode::Mode;
+
+    use super::{
+        DEFAULT_KEYMAPS_COMMON, DEFAULT_KEYMAPS_NONMACOS, KeyPress, KeyPressData,
+        KeyPressFocus, loader::KeyMapLoader,
+    };
+    use crate::{
+        command::{CommandExecuted, LapceCommand, lapce_internal_commands},
+        keypress::condition::Condition,
+    };
+
+    /// Bindings the default keymaps lack, so these presses have something to match.
+    const TEST_KEYMAPS: &str = r#"
+[[keymaps]]
+key = "ctrl+shift+2"
+command = "toggle_line_comment"
+
+[[keymaps]]
+key = "MouseForward"
+command = "jump_location_forward"
+
+[[keymaps]]
+key = "MouseBackward"
+command = "jump_location_backward"
+
+[[keymaps]]
+key = "Ctrl+MouseMiddle"
+command = "goto_definition"
+"#;
+
+    /// Records what a press did: the commands it ran and the text it received.
+    #[derive(Debug)]
+    struct Focus {
+        mode: Mode,
+        ran: RefCell<Vec<String>>,
+        text: RefCell<String>,
+    }
+
+    impl KeyPressFocus for Focus {
+        fn get_mode(&self) -> Mode {
+            self.mode
+        }
+
+        fn check_condition(&self, _condition: Condition) -> bool {
+            false
+        }
+
+        fn run_command(
+            &self,
+            command: &LapceCommand,
+            _count: Option<usize>,
+            _mods: Modifiers,
+        ) -> CommandExecuted {
+            self.ran.borrow_mut().push(command.kind.str().to_string());
+            CommandExecuted::Yes
+        }
+
+        fn receive_char(&self, c: &str) {
+            self.text.borrow_mut().push_str(c);
+        }
+    }
+
+    fn key(
+        key: Key,
+        code: Code,
+        location: Location,
+        key_without_modifiers: Key,
+        repeat: bool,
+        modifiers: Modifiers,
+    ) -> KeyPress {
+        let event = KeyEvent {
+            event: KeyboardEvent {
+                key,
+                code,
+                location,
+                modifiers,
+                repeat,
+                ..Default::default()
+            },
+            key_without_modifiers,
+        };
+        KeyPressData::keypress(&event).unwrap()
+    }
+
+    fn button(button: PointerButton, modifiers: Modifiers) -> KeyPress {
+        let event = PointerButtonEvent {
+            button: Some(button),
+            pointer: PointerInfo {
+                pointer_id: None,
+                persistent_device_id: None,
+                pointer_type: PointerType::Mouse,
+            },
+            state: PointerState {
+                modifiers,
+                ..Default::default()
+            },
+        };
+        KeyPressData::keypress(&event).unwrap()
+    }
+
+    fn character(c: &str) -> Key {
+        Key::Character(c.into())
+    }
+
+    /// Each press: a name, the focus's mode and the press made from a floem event.
+    fn presses() -> Vec<(&'static str, Mode, KeyPress)> {
+        use Location::{Left, Numpad, Standard};
+        vec![
+            (
+                "ctrl_shift_2_typing_at",
+                Mode::Insert,
+                key(
+                    character("@"),
+                    Code::Digit2,
+                    Standard,
+                    character("2"),
+                    false,
+                    Modifiers::CONTROL | Modifiers::SHIFT,
+                ),
+            ),
+            (
+                "dead_circumflex",
+                Mode::Insert,
+                key(
+                    Key::Named(NamedKey::Dead),
+                    Code::BracketLeft,
+                    Standard,
+                    character("^"),
+                    false,
+                    Modifiers::empty(),
+                ),
+            ),
+            (
+                "numpad_1",
+                Mode::Insert,
+                key(
+                    character("1"),
+                    Code::Numpad1,
+                    Numpad,
+                    character("1"),
+                    false,
+                    Modifiers::empty(),
+                ),
+            ),
+            (
+                "repeated_shift",
+                Mode::Insert,
+                key(
+                    Key::Named(NamedKey::Shift),
+                    Code::ShiftLeft,
+                    Left,
+                    Key::Named(NamedKey::Shift),
+                    true,
+                    Modifiers::SHIFT,
+                ),
+            ),
+            (
+                "mouse_forward",
+                Mode::Normal,
+                button(PointerButton::X2, Modifiers::empty()),
+            ),
+            (
+                "mouse_back",
+                Mode::Normal,
+                button(PointerButton::X1, Modifiers::empty()),
+            ),
+            (
+                "ctrl_mouse_middle",
+                Mode::Normal,
+                button(PointerButton::Auxiliary, Modifiers::CONTROL),
+            ),
+            (
+                "shift_end_in_insert",
+                Mode::Insert,
+                key(
+                    Key::Named(NamedKey::End),
+                    Code::End,
+                    Standard,
+                    Key::Named(NamedKey::End),
+                    false,
+                    Modifiers::SHIFT,
+                ),
+            ),
+            (
+                "altgr_q_typing_at",
+                Mode::Insert,
+                key(
+                    character("@"),
+                    Code::KeyQ,
+                    Standard,
+                    character("q"),
+                    false,
+                    Modifiers::ALT_GRAPH,
+                ),
+            ),
+            (
+                "plain_a",
+                Mode::Insert,
+                key(
+                    character("a"),
+                    Code::KeyA,
+                    Standard,
+                    character("a"),
+                    false,
+                    Modifiers::empty(),
+                ),
+            ),
+            (
+                "ctrl_s",
+                Mode::Insert,
+                key(
+                    character("s"),
+                    Code::KeyS,
+                    Standard,
+                    character("s"),
+                    false,
+                    Modifiers::CONTROL,
+                ),
+            ),
+        ]
+    }
+
+    fn resolve_all() -> String {
+        let mut loader = KeyMapLoader::new();
+        for keymaps in [
+            DEFAULT_KEYMAPS_COMMON,
+            DEFAULT_KEYMAPS_NONMACOS,
+            TEST_KEYMAPS,
+        ] {
+            loader.load_from_str(keymaps, false).unwrap();
+        }
+        let (keymaps, command_keymaps) = loader.finalize();
+        let cx = Scope::new();
+        let data = KeyPressData {
+            count: RwSignal::new(None),
+            pending_keypress: RwSignal::new((Vec::new(), None)),
+            commands: std::rc::Rc::new(lapce_internal_commands()),
+            keymaps: std::rc::Rc::new(keymaps),
+            command_keymaps: std::rc::Rc::new(command_keymaps),
+            commands_with_keymap: Default::default(),
+            commands_without_keymap: Default::default(),
+        };
+        let mut out = String::new();
+        for (name, mode, press) in presses() {
+            let focus = Focus {
+                mode,
+                ran: Default::default(),
+                text: Default::default(),
+            };
+            let handle = data.key_press_down(press, &focus);
+            let _ = writeln!(
+                out,
+                "{name}\thandled={}\tran={:?}\ttext={:?}",
+                handle.handled,
+                focus.ran.borrow(),
+                focus.text.borrow()
+            );
+        }
+        cx.dispose();
+        out
+    }
+
+    /// The outcomes Lapce on its earlier floem gave for the same presses, in
+    /// `key_resolution.txt`. Set `LAPCE_RECORD_KEY_RESOLUTION=1` to write them again.
+    #[test]
+    fn presses_resolve_as_recorded() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/src/keypress/key_resolution.txt"
+        );
+        let got = resolve_all();
+        if std::env::var_os("LAPCE_RECORD_KEY_RESOLUTION").is_some() {
+            std::fs::write(path, &got).unwrap();
+        }
+        let want = std::fs::read_to_string(path).unwrap();
+        assert_eq!(got, want);
+    }
 }

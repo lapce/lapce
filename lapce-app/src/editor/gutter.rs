@@ -1,6 +1,7 @@
 use floem::{
     Renderer, View, ViewId,
-    context::PaintCx,
+    context::{LayoutChangedListener, PaintCx},
+    event::{EventCx, EventPropagation, listener::EventListenerTrait},
     peniko::kurbo::{Point, Rect, Size},
     reactive::{Memo, SignalGet, SignalWith},
     text::{Attrs, AttrsList, FamilyOwned, TextLayout},
@@ -24,6 +25,7 @@ pub fn editor_gutter_view(
     gutter_padding_right: Memo<f32>,
 ) -> EditorGutterView {
     let id = ViewId::new();
+    id.register_listener(LayoutChangedListener::listener_key());
 
     EditorGutterView {
         id,
@@ -113,14 +115,11 @@ impl View for EditorGutterView {
         self.id
     }
 
-    fn compute_layout(
-        &mut self,
-        _cx: &mut floem::context::ComputeLayoutCx,
-    ) -> Option<floem::peniko::kurbo::Rect> {
-        if let Some(width) = self.id.get_layout().map(|l| l.size.width as f64) {
-            self.width = width;
+    fn event(&mut self, cx: &mut EventCx) -> EventPropagation {
+        if let Some(layout) = LayoutChangedListener::extract(&cx.event) {
+            self.width = layout.new_box.width();
         }
-        None
+        EventPropagation::Continue
     }
 
     fn paint(&mut self, cx: &mut floem::context::PaintCx) {
@@ -189,8 +188,8 @@ impl View for EditorGutterView {
                 let size = text_layout.size();
                 let height = size.height;
 
-                cx.draw_text(
-                    &text_layout,
+                text_layout.draw(
+                    cx,
                     Point::new(
                         (self.width
                             - size.width

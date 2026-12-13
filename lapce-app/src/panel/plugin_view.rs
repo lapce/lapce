@@ -1,8 +1,11 @@
+use crate::viewport::OnViewport;
+use floem::context::LayoutChangedListener;
+use floem::style::CustomStylable;
 use std::{ops::Range, rc::Rc};
 
 use floem::{
     IntoView, View,
-    event::EventListener,
+    event::listener,
     peniko::kurbo::{Point, Rect, Size},
     reactive::{
         RwSignal, SignalGet, SignalUpdate, SignalWith, create_memo, create_rw_signal,
@@ -54,7 +57,7 @@ impl<K: Clone + 'static, V: Clone + 'static> VirtualVector<(usize, K, V)>
         self.0.len()
     }
 
-    fn slice(&mut self, range: Range<usize>) -> impl Iterator<Item = (usize, K, V)> {
+    fn slice(&self, range: Range<usize>) -> impl Iterator<Item = (usize, K, V)> {
         let start = range.start;
         Box::new(
             self.items(range)
@@ -207,6 +210,7 @@ fn installed_view(plugin: PluginData) -> impl View {
             .item_size_fixed(move || ui_line_height.get() * 3.0 + 10.0)
             .style(|s| s.flex_col().width_pct(100.0)),
         )
+        .style(|s| s.overflow_x(floem::taffy::Overflow::Hidden))
         .style(|s| s.absolute().size_pct(100.0, 100.0)),
     )
     .style(|s| {
@@ -369,13 +373,14 @@ fn available_view(plugin: PluginData, core_rpc: CoreRpcHandler) -> impl View {
                     .to_rect()
                     .with_origin(Point::new(cursor_x.get(), 0.0))
             })
-            .on_event_cont(EventListener::PointerDown, move |_| {
+            .on_event_cont(listener::PointerDown, move |_, _| {
                 focus.set(Focus::Panel(PanelKind::Plugin));
             })
-            .scroll_style(|s| s.hide_bars(true))
+            .custom_style(|s| s.hide_bars(true))
             .style(move |s| {
                 let config = config.get();
                 s.width_pct(100.0)
+                    .scrollbar_width(0.0)
                     .cursor(CursorStyle::Text)
                     .items_center()
                     .background(config.color(LapceColor::EDITOR_BACKGROUND))
@@ -393,12 +398,14 @@ fn available_view(plugin: PluginData, core_rpc: CoreRpcHandler) -> impl View {
                     view_fn,
                 )
                 .item_size_fixed(move || ui_line_height.get() * 3.0 + 10.0)
-                .on_resize(move |rect| {
+                .on_event_stop(LayoutChangedListener, move |_, e| {
+                    let rect = e.new_box;
                     content_rect.set(rect);
                 })
                 .style(|s| s.flex_col().width_pct(100.0))
             })
-            .on_scroll(move |rect| {
+            .style(|s| s.overflow_x(floem::taffy::Overflow::Hidden))
+            .on_viewport(move |rect| {
                 if rect.y1 + 30.0 > content_rect.get_untracked().y1 {
                     plugin.load_more_available(core_rpc.clone());
                 }

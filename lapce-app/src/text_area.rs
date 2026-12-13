@@ -1,13 +1,13 @@
+use floem::context::LayoutChangedListener;
 use floem::{
     View,
     peniko::kurbo::Rect,
     reactive::{
         SignalGet, SignalUpdate, SignalWith, create_effect, create_rw_signal,
     },
-    text::{Attrs, AttrsList, LineHeightValue, TextLayout},
-    views::{Decorators, container, label, rich_text, scroll, stack},
+    text::{Affinity, Attrs, AttrsList, LineHeightValue, TextLayout},
+    views::{Decorators, Scroll, container, label, rich_text, stack},
 };
-use lapce_core::buffer::rope_text::RopeText;
 
 use crate::{config::color::LapceColor, editor::EditorData};
 
@@ -20,6 +20,8 @@ pub fn text_area(
     let cursor = editor.cursor();
     let text_area_rect = create_rw_signal(Rect::ZERO);
     let text_layout = create_rw_signal(TextLayout::new());
+    let text_and_attrs =
+        create_rw_signal((String::new(), AttrsList::new(Attrs::new())));
     let line_height = 1.2;
 
     create_effect(move |_| {
@@ -36,8 +38,9 @@ pub fn text_area(
         let doc = doc.get();
         let text = doc.buffer.with(|b| b.to_string());
         text_layout.update(|text_layout| {
-            text_layout.set_text(&text, attrs_list, None);
+            text_layout.set_text(&text, attrs_list.clone(), None);
         });
+        text_and_attrs.set((text, attrs_list));
     });
 
     create_effect(move |last_rev| {
@@ -59,8 +62,9 @@ pub fn text_area(
         let doc = doc.get();
         let text = doc.buffer.with(|b| b.to_string());
         text_layout.update(|text_layout| {
-            text_layout.set_text(&text, attrs_list, None);
+            text_layout.set_text(&text, attrs_list.clone(), None);
         });
+        text_and_attrs.set((text, attrs_list));
 
         rev
     });
@@ -80,22 +84,27 @@ pub fn text_area(
 
     let cursor_pos = move || {
         let offset = cursor.with(|c| c.offset());
-        let (line, col) = doc
-            .with_untracked(|doc| doc.buffer.with(|b| b.offset_to_line_col(offset)));
         text_layout.with(|text_layout| {
-            let pos = text_layout.line_col_position(line, col);
-            pos.point - (0.0, pos.glyph_ascent)
+            let point = text_layout.cursor_point(offset, Affinity::Downstream);
+            let ascent = text_layout
+                .line_metrics_at(offset, Affinity::Downstream)
+                .map(|m| m.ascent as f64)
+                .unwrap_or(0.0);
+            point - (0.0, ascent)
         })
     };
 
     container(
-        scroll(
+        Scroll::new(
             stack((
-                rich_text(move || text_layout.get())
-                    .on_resize(move |rect| {
-                        text_area_rect.set(rect);
-                    })
-                    .style(|s| s.width_pct(100.0)),
+                rich_text(String::new(), AttrsList::new(Attrs::new()), move || {
+                    text_and_attrs.get()
+                })
+                .on_event_stop(LayoutChangedListener, move |_, e| {
+                    let rect = e.new_box;
+                    text_area_rect.set(rect);
+                })
+                .style(|s| s.width_pct(100.0)),
                 label(|| " ".to_string()).style(move |s| {
                     let cursor_pos = cursor_pos();
                     s.absolute()
@@ -109,6 +118,7 @@ pub fn text_area(
             ))
             .style(|s| s.width_pct(100.0).padding(6.0)),
         )
+        .style(|s| s.overflow_x(floem::taffy::Overflow::Hidden))
         .style(|s| s.absolute().size_pct(100.0, 100.0)),
     )
     .style(move |s| {

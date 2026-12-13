@@ -1,9 +1,10 @@
+use floem::context::LayoutChangedListener;
 use std::{rc::Rc, sync::Arc};
 
 use floem::{
     View,
-    event::EventListener,
-    menu::{Menu, MenuItem},
+    event::listener,
+    menu::Menu,
     peniko::Color,
     reactive::{
         Memo, ReadSignal, RwSignal, SignalGet, SignalUpdate, SignalWith, create_memo,
@@ -85,31 +86,31 @@ fn left(
         )
         .popout_menu(move || {
             #[allow(unused_mut)]
-            let mut menu = Menu::new("").entry(
-                MenuItem::new("Connect to SSH Host").action(move || {
+            let mut menu = Menu::new().item("Connect to SSH Host", |i| {
+                i.action(move || {
                     workbench_command.send(LapceWorkbenchCommand::ConnectSshHost);
-                }),
-            );
+                })
+            });
             if !is_local
                 && proxy_status.get().is_some_and(|p| {
                     matches!(p, ProxyStatus::Connecting | ProxyStatus::Connected)
                 })
             {
-                menu = menu.entry(MenuItem::new("Disconnect remote").action(
-                    move || {
+                menu = menu.item("Disconnect remote", |i| {
+                    i.action(move || {
                         workbench_command
                             .send(LapceWorkbenchCommand::DisconnectRemote);
-                    },
-                ));
+                    })
+                });
             }
             #[cfg(windows)]
             {
-                menu = menu.entry(MenuItem::new("Connect to WSL Host").action(
-                    move || {
+                menu = menu.item("Connect to WSL Host", |i| {
+                    i.action(move || {
                         workbench_command
                             .send(LapceWorkbenchCommand::ConnectWslHost);
-                    },
-                ));
+                    })
+                });
             }
             menu
         })
@@ -208,13 +209,18 @@ fn middle(
             config,
         )
         .popout_menu(move || {
-            Menu::new("")
-                .entry(MenuItem::new("Open Folder").action(move || {
-                    workbench_command.send(LapceWorkbenchCommand::OpenFolder);
-                }))
-                .entry(MenuItem::new("Open Recent Workspace").action(move || {
-                    workbench_command.send(LapceWorkbenchCommand::PaletteWorkspace);
-                }))
+            Menu::new()
+                .item("Open Folder", |i| {
+                    i.action(move || {
+                        workbench_command.send(LapceWorkbenchCommand::OpenFolder);
+                    })
+                })
+                .item("Open Recent Workspace", |i| {
+                    i.action(move || {
+                        workbench_command
+                            .send(LapceWorkbenchCommand::PaletteWorkspace);
+                    })
+                })
         })
     };
 
@@ -228,7 +234,7 @@ fn middle(
         .style(|s| {
             s.flex_basis(0)
                 .flex_grow(1.0f32)
-                .justify_content(Some(JustifyContent::FlexEnd))
+                .justify_content(JustifyContent::FLEX_END)
         }),
         container(
             stack((
@@ -250,9 +256,9 @@ fn middle(
                 .style(|s| s.padding_left(10).padding_right(5).selectable(false)),
                 open_folder(),
             ))
-            .style(|s| s.align_items(Some(AlignItems::Center))),
+            .style(|s| s.align_items(AlignItems::CENTER)),
         )
-        .on_event_stop(EventListener::PointerDown, |_| {})
+        .on_event_stop(listener::PointerDown, |_, _| {})
         .on_click_stop(move |_| {
             if workspace.clone().path.is_some() {
                 workbench_command.send(LapceWorkbenchCommand::PaletteHelpAndFile);
@@ -267,8 +273,8 @@ fn middle(
                 .min_width(200.0)
                 .max_width(500.0)
                 .height(26.0)
-                .justify_content(Some(JustifyContent::Center))
-                .align_items(Some(AlignItems::Center))
+                .justify_content(JustifyContent::CENTER)
+                .align_items(AlignItems::CENTER)
                 .border(1.0)
                 .border_color(config.color(LapceColor::LAPCE_BORDER))
                 .border_radius(6.0)
@@ -292,14 +298,14 @@ fn middle(
         .style(move |s| {
             s.flex_basis(0)
                 .flex_grow(1.0f32)
-                .justify_content(Some(JustifyContent::FlexStart))
+                .justify_content(JustifyContent::FLEX_START)
         }),
     ))
     .style(|s| {
         s.flex_basis(0)
             .flex_grow(2.0f32)
-            .align_items(Some(AlignItems::Center))
-            .justify_content(Some(JustifyContent::Center))
+            .align_items(AlignItems::CENTER)
+            .justify_content(JustifyContent::CENTER)
     })
     .debug_name("Middle of Top Bar")
 }
@@ -340,46 +346,60 @@ fn right(
                 config,
             )
             .popout_menu(move || {
-                Menu::new("")
-                    .entry(MenuItem::new("Command Palette").action(move || {
-                        workbench_command.send(LapceWorkbenchCommand::PaletteCommand)
-                    }))
-                    .separator()
-                    .entry(MenuItem::new("Open Settings").action(move || {
-                        workbench_command.send(LapceWorkbenchCommand::OpenSettings)
-                    }))
-                    .entry(MenuItem::new("Open Keyboard Shortcuts").action(
-                        move || {
+                Menu::new()
+                    .item("Command Palette", |i| {
+                        i.action(move || {
                             workbench_command
-                                .send(LapceWorkbenchCommand::OpenKeyboardShortcuts)
-                        },
-                    ))
-                    .entry(MenuItem::new("Open Theme Color Settings").action(
-                        move || {
-                            workbench_command
-                                .send(LapceWorkbenchCommand::OpenThemeColorSettings)
-                        },
-                    ))
-                    .separator()
-                    .entry(if let Some(v) = latest_version.get_untracked() {
-                        if update_in_progress.get_untracked() {
-                            MenuItem::new(format!("Update in progress ({v})"))
-                                .enabled(false)
-                        } else {
-                            MenuItem::new(format!("Restart to update ({v})")).action(
-                                move || {
-                                    workbench_command
-                                        .send(LapceWorkbenchCommand::RestartToUpdate)
-                                },
-                            )
-                        }
-                    } else {
-                        MenuItem::new("No update available").enabled(false)
+                                .send(LapceWorkbenchCommand::PaletteCommand)
+                        })
                     })
                     .separator()
-                    .entry(MenuItem::new("About Lapce").action(move || {
-                        workbench_command.send(LapceWorkbenchCommand::ShowAbout)
-                    }))
+                    .item("Open Settings", |i| {
+                        i.action(move || {
+                            workbench_command
+                                .send(LapceWorkbenchCommand::OpenSettings)
+                        })
+                    })
+                    .item("Open Keyboard Shortcuts", |i| {
+                        i.action(move || {
+                            workbench_command
+                                .send(LapceWorkbenchCommand::OpenKeyboardShortcuts)
+                        })
+                    })
+                    .item("Open Theme Color Settings", |i| {
+                        i.action(move || {
+                            workbench_command
+                                .send(LapceWorkbenchCommand::OpenThemeColorSettings)
+                        })
+                    })
+                    .separator()
+                    .item(
+                        match latest_version.get_untracked() {
+                            Some(v) if update_in_progress.get_untracked() => {
+                                format!("Update in progress ({v})")
+                            }
+                            Some(v) => format!("Restart to update ({v})"),
+                            None => "No update available".to_string(),
+                        },
+                        |i| {
+                            if latest_version.get_untracked().is_some()
+                                && !update_in_progress.get_untracked()
+                            {
+                                i.action(move || {
+                                    workbench_command
+                                        .send(LapceWorkbenchCommand::RestartToUpdate)
+                                })
+                            } else {
+                                i.enabled(false)
+                            }
+                        },
+                    )
+                    .separator()
+                    .item("About Lapce", |i| {
+                        i.action(move || {
+                            workbench_command.send(LapceWorkbenchCommand::ShowAbout)
+                        })
+                    })
             }),
             container(label(|| "1".to_string()).style(move |s| {
                 let config = config.get();
@@ -412,7 +432,7 @@ fn right(
     .style(|s| {
         s.flex_basis(0)
             .flex_grow(1.0f32)
-            .justify_content(Some(JustifyContent::FlexEnd))
+            .justify_content(JustifyContent::FLEX_END)
     })
     .debug_name("Right of top bar")
 }
@@ -454,7 +474,8 @@ pub fn title(window_tab_data: Rc<WindowTabData>) -> impl View {
             config,
         ),
     ))
-    .on_resize(move |rect| {
+    .on_event_stop(LayoutChangedListener, move |_, e| {
+        let rect = e.new_box;
         let height = rect.height();
         if height != title_height.get_untracked() {
             title_height.set(height);
