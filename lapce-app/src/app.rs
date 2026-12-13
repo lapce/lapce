@@ -3245,6 +3245,10 @@ fn completion(window_tab_data: Rc<WindowTabData>) -> impl View {
             .font_family(config.editor.font_family.clone())
             .font_size(config.editor.font_size() as f32)
             .border_radius(6.0)
+            // A scroll reserves its scrollbar gutters even with no content.
+            .apply_if(completion_data.with(|c| c.filtered_items.is_empty()), |s| {
+                s.hide()
+            })
     })
     .debug_name("Completion Layer")
 }
