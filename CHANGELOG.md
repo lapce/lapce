@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Features/Changes
+- Add file type detection and syntax highlighting for Gleam
 - Add file type detection for jinja2 (syntax highlighting added previously)
 - Add file type detection and syntax highlighting for Verilog, SystemVerilog and VHDL
 - Added document highlight for LSPs which support this feature

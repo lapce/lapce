@@ -239,6 +239,7 @@ pub fn language_id_from_path(path: &Path) -> Option<&'static str> {
                     "erl" | "hrl" => "erlang",
                     "fs" | "fsi" | "fsx" | "fsscript" => "fsharp",
                     "git-commit" | "git-rebase" => "git",
+                    "gleam" => "gleam",
                     "go" => "go",
                     "groovy" | "gvy" | "gy" | "gsh" => "groovy",
                     "hbs" => "handlebars",
