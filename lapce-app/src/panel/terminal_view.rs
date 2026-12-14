@@ -1,5 +1,4 @@
 use floem::context::LayoutChangedListener;
-use floem::text::TextBoxEdge;
 use std::rc::Rc;
 
 use floem::{
@@ -265,7 +264,6 @@ fn terminal_tab_header(window_tab_data: Rc<WindowTabData>) -> impl View {
         let config = config.get();
         s.width_pct(100.0)
             .items_center()
-            .text_box_edge(TextBoxEdge::Cap)
             .border_bottom(1.0)
             .border_color(config.color(LapceColor::LAPCE_BORDER))
     })

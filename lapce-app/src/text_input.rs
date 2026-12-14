@@ -17,7 +17,7 @@ use floem::{
     },
     style::{
         CursorStyle, FontFamily, FontSize, FontStyle, FontWeight, LineHeight,
-        PropExtractorExt, TextBoxEdgeProp, TextColor,
+        PropExtractorExt, TextCenterEdgeProp, TextColor,
     },
     taffy,
     text::{Affinity, Attrs, AttrsList, FamilyOwned, TextBoxEdge, TextLayout},
@@ -49,31 +49,8 @@ prop_extractor! {
         font_weight: FontWeight,
         font_style: FontStyle,
         line_height: LineHeight,
-        text_box_edge: TextBoxEdgeProp,
+        text_center_edge: TextCenterEdgeProp,
     }
-}
-
-/// The top and height of the box `edge` trims `text_layout` to, in its line box's
-/// coordinates, or `None` for the untrimmed line box. Leaves the layout untrimmed.
-fn trimmed_box(
-    text_layout: &mut TextLayout,
-    edge: TextBoxEdge,
-) -> Option<(f64, f64)> {
-    if edge == TextBoxEdge::LineBox {
-        return None;
-    }
-    let baseline = text_layout.cursor_point(0, Affinity::Downstream).y;
-    text_layout.set_text_box_edge(edge);
-    let top = baseline - text_layout.cursor_point(0, Affinity::Downstream).y;
-    let height = text_layout.size().height;
-    text_layout.set_text_box_edge(TextBoxEdge::LineBox);
-    Some((top, height))
-}
-
-/// Where the line box's top goes in a content box `content_height` tall so that the
-/// trimmed box `(top, height)` is centred in it.
-fn centred_line_box_top((top, height): (f64, f64), content_height: f64) -> f64 {
-    (content_height - height) / 2.0 - top
 }
 
 /// Builder for creating a [`TextInput`] easily.
@@ -258,7 +235,6 @@ fn text_input_full<T: KeyPressFocus + 'static>(
         offset: 0,
         preedit_range: None,
         layout_rect: Rect::ZERO,
-        text_box: None,
         content: "".to_string(),
         focus: false,
         text_height,
@@ -369,9 +345,6 @@ pub struct TextInput {
     text_rect: Rect,
     text_viewport: Rect,
     layout_rect: Rect,
-    /// The box the inherited text box edge trims the text to; the layout stays untrimmed
-    /// so the caret and selection keep the line box.
-    text_box: Option<(f64, f64)>,
     cursor_line: RwSignal<Line>,
     placeholder: String,
     placeholder_text_layout: Option<TextLayout>,
@@ -413,8 +386,15 @@ impl TextInput {
         self.editor.cursor()
     }
 
-    fn set_text_layout(&mut self) {
+    /// `text` laid out in `attrs` with its lines centred on `center_edge`.
+    fn shaped(text: &str, attrs: Attrs, center_edge: TextBoxEdge) -> TextLayout {
         let mut text_layout = TextLayout::new();
+        text_layout.set_text_center_edge(center_edge);
+        text_layout.set_text(text, AttrsList::new(attrs), None);
+        text_layout
+    }
+
+    fn set_text_layout(&mut self) {
         let mut attrs = Attrs::new()
             .color(self.style.color().unwrap_or(Color::BLACK))
             .font_size(self.style.font_size() as f32)
@@ -433,36 +413,27 @@ impl TextInput {
         if let Some(font_weight) = self.style.font_weight() {
             attrs = attrs.weight(font_weight);
         }
-        text_layout.set_text(
+        let center_edge = self.style.text_center_edge();
+        let text_layout = Self::shaped(
             if self.content.is_empty() {
                 " "
             } else {
                 self.content.as_str()
             },
-            AttrsList::new(attrs.clone()),
-            None,
+            attrs.clone(),
+            center_edge,
         );
         self.text_height.set(text_layout.size().height as f32);
-        let text_box = trimmed_box(&mut text_layout, self.style.text_box_edge());
-        if text_box != self.text_box {
-            self.text_box = text_box;
-            self.applied_layout = (Size::ZERO, Rect::ZERO);
-        }
         self.text_layout.set(Some(text_layout));
 
-        let mut placeholder_text_layout = TextLayout::new();
         attrs = attrs.color(
             self.style
                 .color()
                 .unwrap_or(Color::BLACK)
                 .multiply_alpha(0.5),
         );
-        placeholder_text_layout.set_text(
-            &self.placeholder,
-            AttrsList::new(attrs),
-            None,
-        );
-        self.placeholder_text_layout = Some(placeholder_text_layout);
+        self.placeholder_text_layout =
+            Some(Self::shaped(&self.placeholder, attrs, center_edge));
     }
 
     fn hit_index(&self, point: Point) -> usize {
@@ -528,12 +499,7 @@ impl TextInput {
             self.applied_layout = laid_out;
             let (size, content) = laid_out;
             self.text_rect = Rect::new(content.x0, 0.0, content.x1, size.height);
-            let top = self.text_box.map_or(0.0, |text_box| {
-                centred_line_box_top(text_box, content.height())
-            });
-            self.layout_rect = size
-                .to_rect()
-                .with_origin(content.origin() + Vec2::new(0.0, top));
+            self.layout_rect = size.to_rect().with_origin(content.origin());
             self.clamp_text_viewport(self.text_viewport);
         }
 
@@ -823,7 +789,7 @@ mod tests {
         TextBoxEdge, TextLayout,
     };
 
-    use super::{TextInput, centred_line_box_top, trimmed_box};
+    use super::TextInput;
 
     // DejaVu Sans Mono: 2048 units per em, ascent 1901 and descent 483. At 20 px the
     // glyphs reach 18.56 above the baseline and 4.72 below it; a 30 px line adds 3.36
@@ -863,7 +829,10 @@ mod tests {
         );
     }
 
-    fn dejavu_layout(text: &str) -> TextLayout {
+    #[test]
+    fn under_a_cap_centre_edge_the_baseline_and_caret_move_by_the_shift() {
+        // At 40 px DejaVu Sans Mono's capitals sit 0.73 px below its line box's centre,
+        // which rounds to a 1 px shift.
         FONT_CONTEXT
             .lock()
             .collection
@@ -871,33 +840,27 @@ mod tests {
         let family = [FamilyOwned::Name("DejaVu Sans Mono".to_string())];
         let attrs = Attrs::new()
             .family(&family)
-            .font_size(20.0)
-            .line_height(LineHeightValue::Pt(30.0));
-        TextLayout::new_with_text(text, AttrsList::new(attrs), None)
-    }
-
-    #[test]
-    fn a_cap_trimmed_input_centres_its_capitals_in_its_line_box() {
-        let mut layout = dejavu_layout("Hello");
-        let baseline = layout.cursor_point(0, Affinity::Downstream).y;
-        let cap =
-            f64::from(layout.visual_line_metrics(0).expect("a line").cap_height);
-        let text_box = trimmed_box(&mut layout, TextBoxEdge::Cap).expect("trimmed");
-        assert_eq!(
-            layout.text_box_edge(),
-            TextBoxEdge::LineBox,
-            "the layout is left untrimmed"
-        );
-        let drawn = centred_line_box_top(text_box, 30.0) + baseline;
-        let (above, below) = (drawn - cap, 30.0 - drawn);
-        assert!(
-            (above - below).abs() <= 1.0,
-            "capitals {above} below the top, the baseline {below} above the bottom"
+            .font_size(40.0)
+            .line_height(LineHeightValue::Pt(60.0));
+        let plain = TextInput::shaped("Hello", attrs.clone(), TextBoxEdge::LineBox);
+        let centred = TextInput::shaped("Hello", attrs, TextBoxEdge::Cap);
+        let baseline =
+            |l: &TextLayout| f64::from(l.visual_line_y(0).expect("a line"));
+        let shift = baseline(&centred) - baseline(&plain);
+        assert_eq!(shift.abs(), 1.0, "the baseline moves by {shift}");
+        let (caret, plain_caret) = (
+            TextInput::caret_line(&centred, 1),
+            TextInput::caret_line(&plain, 1),
         );
         assert_eq!(
-            trimmed_box(&mut layout, TextBoxEdge::LineBox),
-            None,
-            "the line box is not trimmed"
+            (caret.p0.y - plain_caret.p0.y, caret.p1.y - plain_caret.p1.y),
+            (shift, shift),
+            "the caret moves with the baseline"
+        );
+        assert_eq!(
+            centred.size().height,
+            plain.size().height,
+            "the input's natural height"
         );
     }
 }

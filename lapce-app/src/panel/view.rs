@@ -1,5 +1,4 @@
 use floem::context::LayoutChangedListener;
-use floem::text::TextBoxEdge;
 use std::{rc::Rc, sync::Arc};
 
 use floem::{
@@ -67,7 +66,6 @@ pub fn foldable_panel_section(
             s.padding_horiz(10.0)
                 .padding_vert(6.0)
                 .width_pct(100.0)
-                .text_box_edge(TextBoxEdge::Cap)
                 .cursor(CursorStyle::Pointer)
                 .background(config.get().color(LapceColor::EDITOR_BACKGROUND))
         })
@@ -530,7 +528,6 @@ pub fn panel_header(
 ) -> impl View {
     container(label(move || header.clone())).style(move |s| {
         s.padding_horiz(10.0)
-            .text_box_edge(TextBoxEdge::Cap)
             .padding_vert(6.0)
             .width_pct(100.0)
             .background(config.get().color(LapceColor::EDITOR_BACKGROUND))

@@ -1216,7 +1216,6 @@ fn editor_tab_header(
             .border_color(config.color(LapceColor::LAPCE_BORDER))
             .background(config.color(LapceColor::PANEL_BACKGROUND))
             .height(config.ui.header_height() as i32)
-            .text_box_edge(TextBoxEdge::Cap)
     })
     .debug_name("Editor Tab Header")
 }
@@ -2180,6 +2179,7 @@ fn tooltip_tip<V: View + 'static>(
             .padding_vert(5.0)
             .font_size(config.ui.font_size() as f32)
             .font_family(config.ui.font_family.clone())
+            .text_center_edge(TextBoxEdge::Cap)
             .color(config.color(LapceColor::TOOLTIP_FOREGROUND))
             .background(config.color(LapceColor::TOOLTIP_BACKGROUND))
             .border(1)
@@ -2554,8 +2554,7 @@ fn palette_item(
                         |k| k.clone(),
                         move |key| {
                             label(move || key.clone()).style(move |s| {
-                                s.text_box_edge(TextBoxEdge::LineBox)
-                                    .padding_horiz(5.0)
+                                s.padding_horiz(5.0)
                                     .padding_vert(1.0)
                                     .margin_right(5.0)
                                     .border(1.0)
@@ -2671,7 +2670,6 @@ fn palette_item(
     .style(move |s| {
         s.width_full()
             .height(palette_item_height as f32)
-            .text_box_edge(TextBoxEdge::Cap)
             .padding_horiz(10.0)
             .apply_if(index.get() == i, |style| {
                 style.background(
@@ -2697,7 +2695,6 @@ fn palette_input(window_tab_data: Rc<WindowTabData>) -> impl View {
         let config = config.get();
         s.width_full()
             .height(25.0)
-            .text_box_edge(TextBoxEdge::Cap)
             .items_center()
             .border_bottom(1.0)
             .border_color(config.color(LapceColor::LAPCE_BORDER))
@@ -3818,9 +3815,11 @@ fn window(window_data: WindowData) -> impl View {
         }
     })
     .style(|s| {
-        s.size_full().class(floem::views::scroll::ScrollClass, |s| {
-            s.scrollbar_width(10.0)
-        })
+        s.size_full()
+            .text_center_edge(TextBoxEdge::Cap)
+            .class(floem::views::scroll::ScrollClass, |s| {
+                s.scrollbar_width(10.0)
+            })
     })
     .debug_name("Window")
 }

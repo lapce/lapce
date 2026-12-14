@@ -1,5 +1,4 @@
 use floem::context::LayoutChangedListener;
-use floem::text::TextBoxEdge;
 use std::{rc::Rc, sync::Arc};
 
 use floem::{
@@ -487,7 +486,6 @@ pub fn title(window_tab_data: Rc<WindowTabData>) -> impl View {
         s.width_pct(100.0)
             .height(37.0)
             .items_center()
-            .text_box_edge(TextBoxEdge::Cap)
             .background(config.color(LapceColor::PANEL_BACKGROUND))
             .border_bottom(1.0)
             .border_color(config.color(LapceColor::LAPCE_BORDER))
