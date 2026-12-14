@@ -43,7 +43,7 @@ use floem::{
         Line,
         style_helpers::{self, auto, fr},
     },
-    text::{FontStyle, FontWeight},
+    text::{FontStyle, FontWeight, TextBoxEdge},
     unit::PxPctAuto,
     views::{
         Decorators, VirtualVector, clip, container, drag_resize_window_area,
@@ -1216,6 +1216,7 @@ fn editor_tab_header(
             .border_color(config.color(LapceColor::LAPCE_BORDER))
             .background(config.color(LapceColor::PANEL_BACKGROUND))
             .height(config.ui.header_height() as i32)
+            .text_box_edge(TextBoxEdge::Cap)
     })
     .debug_name("Editor Tab Header")
 }
@@ -2553,7 +2554,8 @@ fn palette_item(
                         |k| k.clone(),
                         move |key| {
                             label(move || key.clone()).style(move |s| {
-                                s.padding_horiz(5.0)
+                                s.text_box_edge(TextBoxEdge::LineBox)
+                                    .padding_horiz(5.0)
                                     .padding_vert(1.0)
                                     .margin_right(5.0)
                                     .border(1.0)
@@ -2669,6 +2671,7 @@ fn palette_item(
     .style(move |s| {
         s.width_full()
             .height(palette_item_height as f32)
+            .text_box_edge(TextBoxEdge::Cap)
             .padding_horiz(10.0)
             .apply_if(index.get() == i, |style| {
                 style.background(
@@ -2694,6 +2697,7 @@ fn palette_input(window_tab_data: Rc<WindowTabData>) -> impl View {
         let config = config.get();
         s.width_full()
             .height(25.0)
+            .text_box_edge(TextBoxEdge::Cap)
             .items_center()
             .border_bottom(1.0)
             .border_color(config.color(LapceColor::LAPCE_BORDER))

@@ -17,10 +17,10 @@ use floem::{
     },
     style::{
         CursorStyle, FontFamily, FontSize, FontStyle, FontWeight, LineHeight,
-        PropExtractorExt, TextColor,
+        PropExtractorExt, TextBoxEdgeProp, TextColor,
     },
     taffy,
-    text::{Affinity, Attrs, AttrsList, FamilyOwned, TextLayout},
+    text::{Affinity, Attrs, AttrsList, FamilyOwned, TextBoxEdge, TextLayout},
     ui_events::pointer::{PointerButton, PointerEvent},
     views::Decorators,
 };
@@ -49,7 +49,31 @@ prop_extractor! {
         font_weight: FontWeight,
         font_style: FontStyle,
         line_height: LineHeight,
+        text_box_edge: TextBoxEdgeProp,
     }
+}
+
+/// The top and height of the box `edge` trims `text_layout` to, in its line box's
+/// coordinates, or `None` for the untrimmed line box. Leaves the layout untrimmed.
+fn trimmed_box(
+    text_layout: &mut TextLayout,
+    edge: TextBoxEdge,
+) -> Option<(f64, f64)> {
+    if edge == TextBoxEdge::LineBox {
+        return None;
+    }
+    let baseline = text_layout.cursor_point(0, Affinity::Downstream).y;
+    text_layout.set_text_box_edge(edge);
+    let top = baseline - text_layout.cursor_point(0, Affinity::Downstream).y;
+    let height = text_layout.size().height;
+    text_layout.set_text_box_edge(TextBoxEdge::LineBox);
+    Some((top, height))
+}
+
+/// Where the line box's top goes in a content box `content_height` tall so that the
+/// trimmed box `(top, height)` is centred in it.
+fn centred_line_box_top((top, height): (f64, f64), content_height: f64) -> f64 {
+    (content_height - height) / 2.0 - top
 }
 
 /// Builder for creating a [`TextInput`] easily.
@@ -234,6 +258,7 @@ fn text_input_full<T: KeyPressFocus + 'static>(
         offset: 0,
         preedit_range: None,
         layout_rect: Rect::ZERO,
+        text_box: None,
         content: "".to_string(),
         focus: false,
         text_height,
@@ -344,6 +369,9 @@ pub struct TextInput {
     text_rect: Rect,
     text_viewport: Rect,
     layout_rect: Rect,
+    /// The box the inherited text box edge trims the text to; the layout stays untrimmed
+    /// so the caret and selection keep the line box.
+    text_box: Option<(f64, f64)>,
     cursor_line: RwSignal<Line>,
     placeholder: String,
     placeholder_text_layout: Option<TextLayout>,
@@ -415,6 +443,11 @@ impl TextInput {
             None,
         );
         self.text_height.set(text_layout.size().height as f32);
+        let text_box = trimmed_box(&mut text_layout, self.style.text_box_edge());
+        if text_box != self.text_box {
+            self.text_box = text_box;
+            self.applied_layout = (Size::ZERO, Rect::ZERO);
+        }
         self.text_layout.set(Some(text_layout));
 
         let mut placeholder_text_layout = TextLayout::new();
@@ -495,7 +528,12 @@ impl TextInput {
             self.applied_layout = laid_out;
             let (size, content) = laid_out;
             self.text_rect = Rect::new(content.x0, 0.0, content.x1, size.height);
-            self.layout_rect = size.to_rect().with_origin(content.origin());
+            let top = self.text_box.map_or(0.0, |text_box| {
+                centred_line_box_top(text_box, content.height())
+            });
+            self.layout_rect = size
+                .to_rect()
+                .with_origin(content.origin() + Vec2::new(0.0, top));
             self.clamp_text_viewport(self.text_viewport);
         }
 
@@ -782,7 +820,7 @@ impl View for TextInput {
 mod tests {
     use floem::text::{
         Affinity, Attrs, AttrsList, FONT_CONTEXT, FamilyOwned, LineHeightValue,
-        TextLayout,
+        TextBoxEdge, TextLayout,
     };
 
     use super::{TextInput, centred_line_box_top, trimmed_box};

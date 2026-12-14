@@ -1,4 +1,5 @@
 use floem::context::LayoutChangedListener;
+use floem::text::TextBoxEdge;
 use std::{
     rc::Rc,
     sync::{Arc, atomic::AtomicU64},
@@ -404,6 +405,7 @@ pub fn status(
             .flex_grow(0.0f32)
             .flex_shrink(0.0f32)
             .items_center()
+            .text_box_edge(TextBoxEdge::Cap)
     })
     .debug_name("Status/Bottom Bar")
 }
