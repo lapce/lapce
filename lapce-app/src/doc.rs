@@ -2352,11 +2352,9 @@ fn extra_styles_for_range(
             return;
         }
         let mid = (y0 + y1) / 2.0;
-        let (y, height) = text_layout
-            .parley_layout()
-            .lines()
-            .map(|line| *line.metrics())
-            .find(|m| (m.min_coord as f64) <= mid && mid < m.max_coord as f64)
+        let (y, height) = (0..text_layout.visual_line_count())
+            .filter_map(|n| text_layout.visual_line_metrics(n))
+            .find(|m| (m.top as f64) <= mid && mid < m.bottom as f64)
             .map(|m| {
                 (
                     (m.baseline - m.ascent) as f64,
