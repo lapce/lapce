@@ -29,6 +29,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c71b1793ee61086797f5c80b6efa2b8ffa6d5dd703f118545808a7f2e27f7046"
 
 [[package]]
+name = "accesskit"
+version = "0.25.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4e883d1d28c5fd5568c79ed2d2bd48d9f2fd3945c8974ed0f53690ceddb051be"
+dependencies = [
+ "uuid",
+]
+
+[[package]]
 name = "addr2line"
 version = "0.21.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1416,7 +1425,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1519,8 +1528,9 @@ checksum = "98de4bbd547a563b716d8dfa9aad1cb19bfab00f4fa09a6a4ed21dbcf44ce9c4"
 [[package]]
 name = "floem"
 version = "0.2.0"
-source = "git+https://github.com/lapce/floem?rev=972106585cef5c6407d93be06ad928b9f52a7e2c#972106585cef5c6407d93be06ad928b9f52a7e2c"
+source = "git+https://github.com/lapce/floem?rev=9e842b6a78fb17aa90b3678b9362aa51061e39f3#9e842b6a78fb17aa90b3678b9362aa51061e39f3"
 dependencies = [
+ "accesskit",
  "bitflags 2.13.2",
  "clipboard-win 5.5.0",
  "copypasta",
@@ -1575,7 +1585,7 @@ dependencies = [
 [[package]]
 name = "floem-editor-core"
 version = "0.2.0"
-source = "git+https://github.com/lapce/floem?rev=972106585cef5c6407d93be06ad928b9f52a7e2c#972106585cef5c6407d93be06ad928b9f52a7e2c"
+source = "git+https://github.com/lapce/floem?rev=9e842b6a78fb17aa90b3678b9362aa51061e39f3#9e842b6a78fb17aa90b3678b9362aa51061e39f3"
 dependencies = [
  "bitflags 2.13.2",
  "floem_style",
@@ -1591,7 +1601,7 @@ dependencies = [
 [[package]]
 name = "floem-vger"
 version = "0.3.2"
-source = "git+https://github.com/lapce/floem?rev=972106585cef5c6407d93be06ad928b9f52a7e2c#972106585cef5c6407d93be06ad928b9f52a7e2c"
+source = "git+https://github.com/lapce/floem?rev=9e842b6a78fb17aa90b3678b9362aa51061e39f3#9e842b6a78fb17aa90b3678b9362aa51061e39f3"
 dependencies = [
  "euclid",
  "linebender_resource_handle",
@@ -1602,7 +1612,7 @@ dependencies = [
 [[package]]
 name = "floem_box_tree"
 version = "0.0.1"
-source = "git+https://github.com/lapce/floem?rev=972106585cef5c6407d93be06ad928b9f52a7e2c#972106585cef5c6407d93be06ad928b9f52a7e2c"
+source = "git+https://github.com/lapce/floem?rev=9e842b6a78fb17aa90b3678b9362aa51061e39f3#9e842b6a78fb17aa90b3678b9362aa51061e39f3"
 dependencies = [
  "bitflags 2.13.2",
  "floem_index",
@@ -1612,7 +1622,7 @@ dependencies = [
 [[package]]
 name = "floem_event_state"
 version = "0.1.0"
-source = "git+https://github.com/lapce/floem?rev=972106585cef5c6407d93be06ad928b9f52a7e2c#972106585cef5c6407d93be06ad928b9f52a7e2c"
+source = "git+https://github.com/lapce/floem?rev=9e842b6a78fb17aa90b3678b9362aa51061e39f3#9e842b6a78fb17aa90b3678b9362aa51061e39f3"
 dependencies = [
  "kurbo",
 ]
@@ -1620,7 +1630,7 @@ dependencies = [
 [[package]]
 name = "floem_focus"
 version = "0.1.0"
-source = "git+https://github.com/lapce/floem?rev=972106585cef5c6407d93be06ad928b9f52a7e2c#972106585cef5c6407d93be06ad928b9f52a7e2c"
+source = "git+https://github.com/lapce/floem?rev=9e842b6a78fb17aa90b3678b9362aa51061e39f3#9e842b6a78fb17aa90b3678b9362aa51061e39f3"
 dependencies = [
  "kurbo",
 ]
@@ -1628,7 +1638,7 @@ dependencies = [
 [[package]]
 name = "floem_index"
 version = "0.0.1"
-source = "git+https://github.com/lapce/floem?rev=972106585cef5c6407d93be06ad928b9f52a7e2c#972106585cef5c6407d93be06ad928b9f52a7e2c"
+source = "git+https://github.com/lapce/floem?rev=9e842b6a78fb17aa90b3678b9362aa51061e39f3#9e842b6a78fb17aa90b3678b9362aa51061e39f3"
 dependencies = [
  "hashbrown 0.17.1",
  "smallvec",
@@ -1637,7 +1647,7 @@ dependencies = [
 [[package]]
 name = "floem_reactive"
 version = "0.2.0"
-source = "git+https://github.com/lapce/floem?rev=972106585cef5c6407d93be06ad928b9f52a7e2c#972106585cef5c6407d93be06ad928b9f52a7e2c"
+source = "git+https://github.com/lapce/floem?rev=9e842b6a78fb17aa90b3678b9362aa51061e39f3#9e842b6a78fb17aa90b3678b9362aa51061e39f3"
 dependencies = [
  "parking_lot",
  "rustc-hash 2.1.1",
@@ -1647,7 +1657,7 @@ dependencies = [
 [[package]]
 name = "floem_renderer"
 version = "0.2.0"
-source = "git+https://github.com/lapce/floem?rev=972106585cef5c6407d93be06ad928b9f52a7e2c#972106585cef5c6407d93be06ad928b9f52a7e2c"
+source = "git+https://github.com/lapce/floem?rev=9e842b6a78fb17aa90b3678b9362aa51061e39f3#9e842b6a78fb17aa90b3678b9362aa51061e39f3"
 dependencies = [
  "floem_style",
  "fontique",
@@ -1664,7 +1674,7 @@ dependencies = [
 [[package]]
 name = "floem_style"
 version = "0.2.0"
-source = "git+https://github.com/lapce/floem?rev=972106585cef5c6407d93be06ad928b9f52a7e2c#972106585cef5c6407d93be06ad928b9f52a7e2c"
+source = "git+https://github.com/lapce/floem?rev=9e842b6a78fb17aa90b3678b9362aa51061e39f3#9e842b6a78fb17aa90b3678b9362aa51061e39f3"
 dependencies = [
  "bitflags 2.13.2",
  "floem_reactive",
@@ -1680,7 +1690,7 @@ dependencies = [
 [[package]]
 name = "floem_tiny_skia_renderer"
 version = "0.2.0"
-source = "git+https://github.com/lapce/floem?rev=972106585cef5c6407d93be06ad928b9f52a7e2c#972106585cef5c6407d93be06ad928b9f52a7e2c"
+source = "git+https://github.com/lapce/floem?rev=9e842b6a78fb17aa90b3678b9362aa51061e39f3#9e842b6a78fb17aa90b3678b9362aa51061e39f3"
 dependencies = [
  "anyhow",
  "floem_renderer",
@@ -1696,7 +1706,7 @@ dependencies = [
 [[package]]
 name = "floem_ui_events_winit"
 version = "0.2.0"
-source = "git+https://github.com/lapce/floem?rev=972106585cef5c6407d93be06ad928b9f52a7e2c#972106585cef5c6407d93be06ad928b9f52a7e2c"
+source = "git+https://github.com/lapce/floem?rev=9e842b6a78fb17aa90b3678b9362aa51061e39f3#9e842b6a78fb17aa90b3678b9362aa51061e39f3"
 dependencies = [
  "dpi",
  "ui-events",
@@ -1707,7 +1717,7 @@ dependencies = [
 [[package]]
 name = "floem_vger_renderer"
 version = "0.2.0"
-source = "git+https://github.com/lapce/floem?rev=972106585cef5c6407d93be06ad928b9f52a7e2c#972106585cef5c6407d93be06ad928b9f52a7e2c"
+source = "git+https://github.com/lapce/floem?rev=9e842b6a78fb17aa90b3678b9362aa51061e39f3#9e842b6a78fb17aa90b3678b9362aa51061e39f3"
 dependencies = [
  "anyhow",
  "floem-vger",
@@ -1737,15 +1747,6 @@ name = "foldhash"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
-
-[[package]]
-name = "font-types"
-version = "0.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "02a596f5713680923a2080d86de50fe472fb290693cf0f701187a1c8b36996b7"
-dependencies = [
- "bytemuck",
-]
 
 [[package]]
 name = "font-types"
@@ -1794,7 +1795,7 @@ dependencies = [
  "objc2-core-foundation",
  "objc2-core-text",
  "objc2-foundation 0.3.2",
- "read-fonts 0.35.0",
+ "read-fonts",
  "roxmltree 0.21.3",
  "smallvec",
  "windows 0.58.0",
@@ -2262,7 +2263,7 @@ dependencies = [
  "bitflags 2.13.2",
  "bytemuck",
  "core_maths",
- "read-fonts 0.35.0",
+ "read-fonts",
  "smallvec",
 ]
 
@@ -3014,7 +3015,7 @@ dependencies = [
  "tracing-subscriber",
  "unicode-width",
  "url",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
  "zip",
  "zstd",
 ]
@@ -3997,7 +3998,7 @@ dependencies = [
  "harfrust",
  "hashbrown 0.16.1",
  "linebender_resource_handle",
- "skrifa 0.37.0",
+ "skrifa",
  "swash",
 ]
 
@@ -4397,23 +4398,13 @@ dependencies = [
 
 [[package]]
 name = "read-fonts"
-version = "0.29.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "04ca636dac446b5664bd16c069c00a9621806895b8bb02c2dc68542b23b8f25d"
-dependencies = [
- "bytemuck",
- "font-types 0.9.0",
-]
-
-[[package]]
-name = "read-fonts"
 version = "0.35.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6717cf23b488adf64b9d711329542ba34de147df262370221940dfabc2c91358"
 dependencies = [
  "bytemuck",
  "core_maths",
- "font-types 0.10.1",
+ "font-types",
 ]
 
 [[package]]
@@ -4689,7 +4680,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4996,22 +4987,12 @@ dependencies = [
 
 [[package]]
 name = "skrifa"
-version = "0.31.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dbeb4ca4399663735553a09dd17ce7e49a0a0203f03b706b39628c4d913a8607"
-dependencies = [
- "bytemuck",
- "read-fonts 0.29.3",
-]
-
-[[package]]
-name = "skrifa"
 version = "0.37.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8c31071dedf532758ecf3fed987cdb4bd9509f900e026ab684b4ecb81ea49841"
 dependencies = [
  "bytemuck",
- "read-fonts 0.35.0",
+ "read-fonts",
 ]
 
 [[package]]
@@ -5258,7 +5239,7 @@ version = "0.2.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6c2499c2d826531388872b2268718aed907a39bd785ab0dcfe57fab26283f92e"
 dependencies = [
- "skrifa 0.31.3",
+ "skrifa",
  "yazi",
  "zeno",
 ]
