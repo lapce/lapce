@@ -785,7 +785,7 @@ mod tests {
         TextLayout,
     };
 
-    use super::TextInput;
+    use super::{TextInput, centred_line_box_top, trimmed_box};
 
     // DejaVu Sans Mono: 2048 units per em, ascent 1901 and descent 483. At 20 px the
     // glyphs reach 18.56 above the baseline and 4.72 below it; a 30 px line adds 3.36
@@ -822,6 +822,44 @@ mod tests {
             caret.p0.y,
             caret.p1.y,
             point.y
+        );
+    }
+
+    fn dejavu_layout(text: &str) -> TextLayout {
+        FONT_CONTEXT
+            .lock()
+            .collection
+            .register_fonts(DEJAVU_SANS_MONO.to_vec().into(), None);
+        let family = [FamilyOwned::Name("DejaVu Sans Mono".to_string())];
+        let attrs = Attrs::new()
+            .family(&family)
+            .font_size(20.0)
+            .line_height(LineHeightValue::Pt(30.0));
+        TextLayout::new_with_text(text, AttrsList::new(attrs), None)
+    }
+
+    #[test]
+    fn a_cap_trimmed_input_centres_its_capitals_in_its_line_box() {
+        let mut layout = dejavu_layout("Hello");
+        let baseline = layout.cursor_point(0, Affinity::Downstream).y;
+        let cap =
+            f64::from(layout.visual_line_metrics(0).expect("a line").cap_height);
+        let text_box = trimmed_box(&mut layout, TextBoxEdge::Cap).expect("trimmed");
+        assert_eq!(
+            layout.text_box_edge(),
+            TextBoxEdge::LineBox,
+            "the layout is left untrimmed"
+        );
+        let drawn = centred_line_box_top(text_box, 30.0) + baseline;
+        let (above, below) = (drawn - cap, 30.0 - drawn);
+        assert!(
+            (above - below).abs() <= 1.0,
+            "capitals {above} below the top, the baseline {below} above the bottom"
+        );
+        assert_eq!(
+            trimmed_box(&mut layout, TextBoxEdge::LineBox),
+            None,
+            "the line box is not trimmed"
         );
     }
 }
