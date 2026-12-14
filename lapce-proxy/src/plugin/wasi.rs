@@ -29,8 +29,14 @@ use lsp_types::{
 use parking_lot::Mutex;
 use psp_types::{Notification, Request};
 use serde_json::Value;
-use wasi_experimental_http_wasmtime::{HttpCtx, HttpState};
-use wasmtime_wasi::WasiCtxBuilder;
+use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
+use wasmtime::component::{self, Component, bindgen};
+use wasmtime_wasi::WasiCtx;
+use wasmtime_wasi::{
+    ResourceTable, WasiCtxView, WasiView,
+    cli::{AsyncStdinStream, AsyncStdoutStream},
+};
+use wasmtime_wasi_http::{WasiHttpCtx, WasiHttpCtxView, WasiHttpView};
 
 use super::{
     PluginCatalogRpcHandler, client_capabilities,
@@ -267,9 +273,9 @@ pub fn load_all_volts(
     }
 }
 
-/// Find all installed volts.  
+/// Find all installed volts.
 /// `plugin_dev_path` allows launching Lapce with a plugin on your local system for testing
-/// purposes.  
+/// purposes.
 /// As well, this function skips any volt in the typical plugin directory that match the name
 /// of the dev plugin so as to support developing a plugin you actively use.
 pub fn find_all_volts(extra_plugin_paths: &[PathBuf]) -> Vec<VoltMetadata> {
@@ -413,25 +419,51 @@ pub fn enable_volt(
     Ok(())
 }
 
+struct VoltState {
+    ctx: WasiCtx,
+    http_ctx: WasiHttpCtx,
+    table: ResourceTable,
+}
+
+impl WasiView for VoltState {
+    fn ctx(&mut self) -> WasiCtxView<'_> {
+        WasiCtxView {
+            ctx: &mut self.ctx,
+            table: &mut self.table,
+        }
+    }
+}
+
+impl WasiHttpView for VoltState {
+    fn http(&mut self) -> WasiHttpCtxView<'_> {
+        WasiHttpCtxView {
+            ctx: &mut self.http_ctx,
+            table: &mut self.table,
+            hooks: Default::default(),
+        }
+    }
+}
+
 pub fn start_volt(
     workspace: Option<PathBuf>,
     configurations: Option<HashMap<String, serde_json::Value>>,
     plugin_rpc: PluginCatalogRpcHandler,
     meta: VoltMetadata,
 ) -> Result<()> {
-    let engine = wasmtime::Engine::default();
-    let module = wasmtime::Module::from_file(
-        &engine,
-        meta.wasm
-            .as_ref()
-            .ok_or_else(|| anyhow!("no wasm in plugin"))?,
-    )?;
-    let mut linker = wasmtime::Linker::new(&engine);
-    wasmtime_wasi::add_to_linker(&mut linker, |s| s)?;
-    HttpState::new()?.add_to_linker(&mut linker, |_| HttpCtx {
-        allowed_hosts: Some(vec!["insecure:allow-all".to_string()]),
-        max_concurrent_requests: Some(100),
-    })?;
+    use std::env::consts::*;
+    use wasmtime::{Engine, Linker, Store};
+    use wasmtime_wasi::filesystem::FsPerms;
+    use wasmtime_wasi::p2::add_to_linker_sync;
+
+    let engine = Engine::default();
+    // let module = Module::from_file(
+    //     &engine,
+    //     meta.wasm
+    //         .as_ref()
+    //         .ok_or_else(|| anyhow!("no wasm in plugin"))?,
+    // )?;
+    // let mut linker = Linker::<WasiCtx>::new(&engine);
+    let mut clinker = component::Linker::<VoltState>::new(&engine);
 
     let volt_path = meta
         .dir
@@ -461,77 +493,124 @@ pub fn start_volt(
     #[cfg(not(target_os = "linux"))]
     let volt_libc = "";
 
-    let stdin = Arc::new(RwLock::new(WasiPipe::new()));
-    let stdout = Arc::new(RwLock::new(WasiPipe::new()));
-    let stderr = Arc::new(RwLock::new(WasiPipe::new()));
-    let wasi = WasiCtxBuilder::new()
-        .inherit_env()?
-        .env("VOLT_OS", std::env::consts::OS)?
-        .env("VOLT_ARCH", std::env::consts::ARCH)?
-        .env("VOLT_LIBC", volt_libc)?
+    let (wasi_stdin, volt_stdin) = tokio::io::duplex(4096);
+    let volt_stdin = Arc::new(RwLock::new(volt_stdin));
+    let wasi_stdin = AsyncStdinStream::new(wasi_stdin);
+    let (wasi_stdout, volt_stdout) = tokio::io::duplex(4096);
+    let volt_stdout = Arc::new(RwLock::new(volt_stdout));
+    let wasi_stdout = AsyncStdoutStream::new(4096, wasi_stdout);
+    let (wasi_stderr, volt_stderr) = tokio::io::duplex(4096);
+    let wasi_stderr = AsyncStdoutStream::new(4096, wasi_stderr);
+    let volt_stderr = Arc::new(RwLock::new(volt_stderr));
+
+    let mut builder = WasiCtx::builder();
+
+    let wasi_ctx = builder
+        .inherit_env()
+        .env("VOLT_OS", OS)
+        .env("VOLT_ARCH", ARCH)
+        .env("VOLT_LIBC", volt_libc)
         .env(
             "VOLT_URI",
             Url::from_directory_path(volt_path)
                 .map_err(|_| anyhow!("can't convert folder path to uri"))?
                 .as_ref(),
-        )?
-        .stdin(Box::new(wasi_common::pipe::ReadPipe::from_shared(
-            stdin.clone(),
-        )))
-        .stdout(Box::new(wasi_common::pipe::WritePipe::from_shared(
-            stdout.clone(),
-        )))
-        .stderr(Box::new(wasi_common::pipe::WritePipe::from_shared(
-            stderr.clone(),
-        )))
-        .preopened_dir(
-            wasmtime_wasi::Dir::open_ambient_dir(
-                volt_path,
-                wasmtime_wasi::ambient_authority(),
-            )?,
-            "/",
-        )?
+        )
+        .stdin(wasi_stdin)
+        .stdout(wasi_stdout)
+        .stderr(wasi_stderr)
+        .preopened_dir(volt_path, "/", FsPerms::ReadWrite)?
         .build();
-    let mut store = wasmtime::Store::new(&engine, wasi);
+    let mut store = Store::new(
+        &engine,
+        VoltState {
+            ctx: wasi_ctx,
+            http_ctx: WasiHttpCtx::new(),
+            table: ResourceTable::new(),
+        },
+    );
 
     let (io_tx, io_rx) = crossbeam_channel::unbounded();
     let rpc = PluginServerRpcHandler::new(meta.id(), None, None, io_tx);
 
     let local_rpc = rpc.clone();
-    let local_stdin = stdin.clone();
+    let local_stdin = volt_stdin.clone();
     let volt_name = format!("volt {}", meta.name);
-    linker.func_wrap("lapce", "host_handle_rpc", move || {
-        if let Ok(msg) = wasi_read_string(&stdout) {
-            if let Some(resp) =
-                handle_plugin_server_message(&local_rpc, &msg, &volt_name)
-            {
-                if let Ok(msg) = serde_json::to_string(&resp) {
-                    if let Err(err) = writeln!(local_stdin.write().unwrap(), "{msg}")
-                    {
-                        tracing::error!("{:?}", err);
+
+    add_to_linker_sync(&mut clinker)?;
+    wasmtime_wasi_http::p2::add_only_http_to_linker_sync(&mut clinker)?;
+
+    let plugin_meta = meta.clone();
+
+    // linker.module(&mut store, "", &module)?;
+    let component = Component::from_file(
+        &engine,
+        meta.wasm
+            .as_ref()
+            .ok_or_else(|| anyhow!("no wasm in plugin"))?,
+    )?;
+    let local_rpc = rpc.clone();
+    let command = wasmtime_wasi::p2::bindings::sync::Command::instantiate(
+        &mut store, &component, &clinker,
+    )
+    .unwrap();
+    let local_rpc_stdout = rpc.clone();
+    let volt_name_stdout = volt_name.clone();
+
+    thread::spawn(move || {
+        loop {
+            match wasi_read_string(&volt_stdout) {
+                Ok(msg) => {
+                    if let Some(resp) = handle_plugin_server_message(
+                        &local_rpc_stdout,
+                        &msg,
+                        &volt_name_stdout,
+                    ) {
+                        if let Ok(msg) = serde_json::to_string(&resp) {
+                            if let Err(err) = smol::block_on(
+                                local_stdin
+                                    .write()
+                                    .unwrap()
+                                    .write_all(format!("{msg}\n").as_bytes()),
+                            ) {
+                                tracing::error!("{:?}", err);
+                            }
+                        }
                     }
                 }
+                Err(_) => break, // stream closed
             }
         }
-    })?;
-    let plugin_meta = meta.clone();
-    linker.func_wrap("lapce", "host_handle_stderr", move || {
-        if let Ok(msg) = wasi_read_string(&stderr) {
-            tracing_log::log::log!(target: &format!("lapce_proxy::plugin::wasi::{}::{}", plugin_meta.author, plugin_meta.name), tracing_log::log::Level::Debug, "{msg}");
+    });
+
+    thread::spawn(move || {
+        loop {
+            match wasi_read_string(&volt_stderr) {
+                Ok(msg) => {
+                    tracing_log::log::log!(
+                        target: &format!("lapce_proxy::plugin::wasi::{}::{}", plugin_meta.author, plugin_meta.name),
+                        tracing_log::log::Level::Debug,
+                        "{msg}"
+                    );
+                }
+                Err(_) => break,
+            }
         }
-    })?;
-    linker.module(&mut store, "", &module)?;
-    let local_rpc = rpc.clone();
+    });
+
+    let run_meta = meta.clone();
+    thread::spawn(move || {
+        let res = command.wasi_cli_run().call_run(&mut store);
+        if let Err(err) = res {
+            tracing::error!("plugin {} exited with error: {:?}", run_meta.name, err);
+        } else {
+            tracing::info!("plugin {} run() completed", run_meta.name);
+        }
+    });
+
     thread::spawn(move || {
         let mut exist_id = None;
         {
-            let instance = linker.instantiate(&mut store, &module).unwrap();
-            let handle_rpc = instance
-                .get_func(&mut store, "handle_rpc")
-                .ok_or_else(|| anyhow!("can't convert to function"))
-                .unwrap()
-                .typed::<(), ()>(&mut store)
-                .unwrap();
             for msg in io_rx {
                 if msg
                     .get_method()
@@ -542,12 +621,14 @@ pub fn start_volt(
                     break;
                 }
                 if let Ok(msg) = serde_json::to_string(&msg) {
-                    if let Err(err) = writeln!(stdin.write().unwrap(), "{msg}") {
+                    if let Err(err) = smol::block_on(
+                        volt_stdin
+                            .write()
+                            .unwrap()
+                            .write_all(format!("{msg}\n").as_bytes()),
+                    ) {
                         tracing::error!("{:?}", err);
                     }
-                }
-                if let Err(err) = handle_rpc.call(&mut store, ()) {
-                    tracing::error!("{:?}", err);
                 }
             }
         }
@@ -602,9 +683,9 @@ pub fn start_volt(
     Ok(())
 }
 
-fn wasi_read_string(stdout: &Arc<RwLock<WasiPipe>>) -> Result<String> {
+fn wasi_read_string(stdout: &Arc<RwLock<DuplexStream>>) -> Result<String> {
     let mut buf = String::new();
-    stdout.write().unwrap().read_to_string(&mut buf)?;
+    smol::block_on(stdout.write().unwrap().read_to_string(&mut buf))?;
     Ok(buf)
 }
 
