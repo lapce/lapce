@@ -2376,3 +2376,53 @@ fn extra_styles_for_range(
     });
     styles.into_iter()
 }
+
+#[cfg(test)]
+mod tests {
+    use floem::{
+        peniko::Color,
+        text::{
+            Affinity, Attrs, AttrsList, FONT_CONTEXT, FamilyOwned, LineHeightValue,
+            TextLayout,
+        },
+    };
+
+    use super::extra_styles_for_range;
+
+    // DejaVu Sans Mono: 2048 units per em, ascent 1901 and descent 483. At 20 px the
+    // glyphs reach 18.56 above the baseline and 4.72 below it; a 30 px line adds 3.36
+    // of leading above them.
+    const DEJAVU_SANS_MONO: &[u8] =
+        include_bytes!("../../extra/fonts/DejaVu/DejaVuSansMono.ttf");
+    const ASCENT: f64 = 1901.0 * 20.0 / 2048.0;
+    const DESCENT: f64 = 483.0 * 20.0 / 2048.0;
+
+    fn layout(text: &str) -> TextLayout {
+        FONT_CONTEXT
+            .lock()
+            .collection
+            .register_fonts(DEJAVU_SANS_MONO.to_vec().into(), None);
+        let family = [FamilyOwned::Name("DejaVu Sans Mono".to_string())];
+        let attrs = Attrs::new()
+            .family(&family)
+            .font_size(20.0)
+            .line_height(LineHeightValue::Pt(30.0));
+        TextLayout::new_with_text(text, AttrsList::new(attrs), None)
+    }
+
+    #[test]
+    fn a_line_extra_style_spans_the_glyphs_from_ascent_to_descent() {
+        let layout = layout("let x = 1;");
+        let baseline = layout.cursor_point(0, Affinity::Downstream).y;
+        let styles: Vec<_> =
+            extra_styles_for_range(&layout, 4, 5, Some(Color::BLACK), None, None)
+                .collect();
+        assert_eq!(styles.len(), 1, "one line");
+        let (top, bottom) = (styles[0].y, styles[0].y + styles[0].height);
+        assert!(
+            (top - (baseline - ASCENT)).abs() <= 0.5
+                && (bottom - (baseline + DESCENT)).abs() <= 0.5,
+            "the style spans {top} to {bottom} about the baseline {baseline}"
+        );
+    }
+}

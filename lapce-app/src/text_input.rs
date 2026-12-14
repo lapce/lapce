@@ -777,3 +777,51 @@ impl View for TextInput {
         });
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use floem::text::{
+        Affinity, Attrs, AttrsList, FONT_CONTEXT, FamilyOwned, LineHeightValue,
+        TextLayout,
+    };
+
+    use super::TextInput;
+
+    // DejaVu Sans Mono: 2048 units per em, ascent 1901 and descent 483. At 20 px the
+    // glyphs reach 18.56 above the baseline and 4.72 below it; a 30 px line adds 3.36
+    // of leading above them.
+    const DEJAVU_SANS_MONO: &[u8] =
+        include_bytes!("../../extra/fonts/DejaVu/DejaVuSansMono.ttf");
+    const ASCENT: f64 = 1901.0 * 20.0 / 2048.0;
+    const DESCENT: f64 = 483.0 * 20.0 / 2048.0;
+
+    #[test]
+    fn the_caret_spans_the_glyphs_from_ascent_to_descent() {
+        FONT_CONTEXT
+            .lock()
+            .collection
+            .register_fonts(DEJAVU_SANS_MONO.to_vec().into(), None);
+        let family = [FamilyOwned::Name("DejaVu Sans Mono".to_string())];
+        let attrs = Attrs::new()
+            .family(&family)
+            .font_size(20.0)
+            .line_height(LineHeightValue::Pt(30.0));
+        let layout =
+            TextLayout::new_with_text("let x = 1;", AttrsList::new(attrs), None);
+        let point = layout.cursor_point(4, Affinity::Downstream);
+        let caret = TextInput::caret_line(&layout, 4);
+        assert_eq!(
+            (caret.p0.x, caret.p1.x),
+            (point.x, point.x),
+            "the caret's x"
+        );
+        assert!(
+            (caret.p0.y - (point.y - ASCENT)).abs() <= 0.5
+                && (caret.p1.y - (point.y + DESCENT)).abs() <= 0.5,
+            "the caret spans {} to {} about the baseline {}",
+            caret.p0.y,
+            caret.p1.y,
+            point.y
+        );
+    }
+}
