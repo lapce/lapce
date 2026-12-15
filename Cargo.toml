@@ -1,7 +1,7 @@
 [package]
 name         = "lapce"
 version      = { workspace = true }
-homepage     = { workspace = true }
+homepage     = "https://lapce.dev"
 authors      = { workspace = true }
 edition      = { workspace = true }
 license      = { workspace = true }
@@ -26,7 +26,6 @@ version      = "0.4.6"
 edition      = "2024"
 rust-version = "1.98.0"
 license      = "Apache-2.0"
-homepage     = "https://lapce.dev"
 authors      = ["Dongdong Zhou <dzhou121@gmail.com>"]
 
 [workspace.dependencies]
