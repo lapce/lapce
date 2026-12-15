@@ -1,6 +1,7 @@
 [package]
 name         = "lapce"
 version      = { workspace = true }
+homepage     = { workspace = true }
 authors      = { workspace = true }
 edition      = { workspace = true }
 license      = { workspace = true }
@@ -38,7 +39,7 @@ directories       = { version = "4.0.1" }
 flate2            = { version = "1.0" }
 git2              = { version = "0.21.0", features = ["vendored-openssl", "vendored-libgit2"] }
 globset           = { version = "0.4.14" }
-hashbrown         = { version = "0.14.5", features = ["serde"] }
+hashbrown         = { version = "0.14.5" }
 im                = { version = "15.0.0", features = ["serde"] }
 include_dir       = { version = "0.7" }
 indexmap          = { version = "2.0", features = ["serde"] }
