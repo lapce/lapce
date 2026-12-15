@@ -3144,7 +3144,6 @@ dependencies = [
  "wasi-experimental-http-wasmtime",
  "wasmtime",
  "wasmtime-wasi",
- "winresource",
  "zstd",
 ]
 
