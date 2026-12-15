@@ -17,10 +17,10 @@ use floem::{
     },
     style::{
         CursorStyle, FontFamily, FontSize, FontStyle, FontWeight, LineHeight,
-        PropExtractorExt, TextColor,
+        PropExtractorExt, TextCenterEdgeProp, TextColor,
     },
     taffy,
-    text::{Affinity, Attrs, AttrsList, FamilyOwned, TextLayout},
+    text::{Affinity, Attrs, AttrsList, FamilyOwned, TextBoxEdge, TextLayout},
     ui_events::pointer::{PointerButton, PointerEvent},
     views::Decorators,
 };
@@ -49,6 +49,7 @@ prop_extractor! {
         font_weight: FontWeight,
         font_style: FontStyle,
         line_height: LineHeight,
+        text_center_edge: TextCenterEdgeProp,
     }
 }
 
@@ -385,8 +386,15 @@ impl TextInput {
         self.editor.cursor()
     }
 
-    fn set_text_layout(&mut self) {
+    /// `text` laid out in `attrs` with its lines centred on `center_edge`.
+    fn shaped(text: &str, attrs: Attrs, center_edge: TextBoxEdge) -> TextLayout {
         let mut text_layout = TextLayout::new();
+        text_layout.set_text_center_edge(center_edge);
+        text_layout.set_text(text, AttrsList::new(attrs), None);
+        text_layout
+    }
+
+    fn set_text_layout(&mut self) {
         let mut attrs = Attrs::new()
             .color(self.style.color().unwrap_or(Color::BLACK))
             .font_size(self.style.font_size() as f32)
@@ -405,31 +413,27 @@ impl TextInput {
         if let Some(font_weight) = self.style.font_weight() {
             attrs = attrs.weight(font_weight);
         }
-        text_layout.set_text(
+        let center_edge = self.style.text_center_edge();
+        let text_layout = Self::shaped(
             if self.content.is_empty() {
                 " "
             } else {
                 self.content.as_str()
             },
-            AttrsList::new(attrs.clone()),
-            None,
+            attrs.clone(),
+            center_edge,
         );
         self.text_height.set(text_layout.size().height as f32);
         self.text_layout.set(Some(text_layout));
 
-        let mut placeholder_text_layout = TextLayout::new();
         attrs = attrs.color(
             self.style
                 .color()
                 .unwrap_or(Color::BLACK)
                 .multiply_alpha(0.5),
         );
-        placeholder_text_layout.set_text(
-            &self.placeholder,
-            AttrsList::new(attrs),
-            None,
-        );
-        self.placeholder_text_layout = Some(placeholder_text_layout);
+        self.placeholder_text_layout =
+            Some(Self::shaped(&self.placeholder, attrs, center_edge));
     }
 
     fn hit_index(&self, point: Point) -> usize {
@@ -775,5 +779,88 @@ impl View for TextInput {
 
             cx.clear_clip();
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use floem::text::{
+        Affinity, Attrs, AttrsList, FONT_CONTEXT, FamilyOwned, LineHeightValue,
+        TextBoxEdge, TextLayout,
+    };
+
+    use super::TextInput;
+
+    // DejaVu Sans Mono: 2048 units per em, ascent 1901 and descent 483. At 20 px the
+    // glyphs reach 18.56 above the baseline and 4.72 below it; a 30 px line adds 3.36
+    // of leading above them.
+    const DEJAVU_SANS_MONO: &[u8] =
+        include_bytes!("../../extra/fonts/DejaVu/DejaVuSansMono.ttf");
+    const ASCENT: f64 = 1901.0 * 20.0 / 2048.0;
+    const DESCENT: f64 = 483.0 * 20.0 / 2048.0;
+
+    #[test]
+    fn the_caret_spans_the_glyphs_from_ascent_to_descent() {
+        FONT_CONTEXT
+            .lock()
+            .collection
+            .register_fonts(DEJAVU_SANS_MONO.to_vec().into(), None);
+        let family = [FamilyOwned::Name("DejaVu Sans Mono".to_string())];
+        let attrs = Attrs::new()
+            .family(&family)
+            .font_size(20.0)
+            .line_height(LineHeightValue::Pt(30.0));
+        let layout =
+            TextLayout::new_with_text("let x = 1;", AttrsList::new(attrs), None);
+        let point = layout.cursor_point(4, Affinity::Downstream);
+        let caret = TextInput::caret_line(&layout, 4);
+        assert_eq!(
+            (caret.p0.x, caret.p1.x),
+            (point.x, point.x),
+            "the caret's x"
+        );
+        assert!(
+            (caret.p0.y - (point.y - ASCENT)).abs() <= 0.5
+                && (caret.p1.y - (point.y + DESCENT)).abs() <= 0.5,
+            "the caret spans {} to {} about the baseline {}",
+            caret.p0.y,
+            caret.p1.y,
+            point.y
+        );
+    }
+
+    #[test]
+    fn under_a_cap_centre_edge_the_baseline_and_caret_move_by_the_shift() {
+        // At 40 px DejaVu Sans Mono's capitals sit 0.73 px below its line box's centre,
+        // which rounds to a 1 px shift.
+        FONT_CONTEXT
+            .lock()
+            .collection
+            .register_fonts(DEJAVU_SANS_MONO.to_vec().into(), None);
+        let family = [FamilyOwned::Name("DejaVu Sans Mono".to_string())];
+        let attrs = Attrs::new()
+            .family(&family)
+            .font_size(40.0)
+            .line_height(LineHeightValue::Pt(60.0));
+        let plain = TextInput::shaped("Hello", attrs.clone(), TextBoxEdge::LineBox);
+        let centred = TextInput::shaped("Hello", attrs, TextBoxEdge::Cap);
+        let baseline =
+            |l: &TextLayout| f64::from(l.visual_line_y(0).expect("a line"));
+        let shift = baseline(&centred) - baseline(&plain);
+        assert_eq!(shift.abs(), 1.0, "the baseline moves by {shift}");
+        let (caret, plain_caret) = (
+            TextInput::caret_line(&centred, 1),
+            TextInput::caret_line(&plain, 1),
+        );
+        assert_eq!(
+            (caret.p0.y - plain_caret.p0.y, caret.p1.y - plain_caret.p1.y),
+            (shift, shift),
+            "the caret moves with the baseline"
+        );
+        assert_eq!(
+            centred.size().height,
+            plain.size().height,
+            "the input's natural height"
+        );
     }
 }

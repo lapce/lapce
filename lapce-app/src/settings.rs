@@ -12,7 +12,7 @@ use floem::{
         create_effect, create_memo, create_rw_signal,
     },
     style::CursorStyle,
-    text::{Attrs, AttrsList, FamilyOwned, TextLayout},
+    text::{Attrs, AttrsList, FamilyOwned, TextBoxEdge, TextLayout},
     ui_events::keyboard::Modifiers,
     views::{
         Decorators, VirtualVector, container, dyn_stack, empty, label,
@@ -1358,6 +1358,7 @@ fn dropdown_scroll(
         s.width_pct(100.0)
             .max_height(200.0)
             .set(PropagatePointerWheel, false)
+            .text_center_edge(TextBoxEdge::Cap)
     })
     .keyboard_navigable()
     .request_focus(|| {})

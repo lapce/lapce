@@ -43,7 +43,7 @@ use floem::{
         Line,
         style_helpers::{self, auto, fr},
     },
-    text::{FontStyle, FontWeight},
+    text::{FontStyle, FontWeight, TextBoxEdge},
     unit::PxPctAuto,
     views::{
         Decorators, VirtualVector, clip, container, drag_resize_window_area,
@@ -2179,6 +2179,7 @@ fn tooltip_tip<V: View + 'static>(
             .padding_vert(5.0)
             .font_size(config.ui.font_size() as f32)
             .font_family(config.ui.font_family.clone())
+            .text_center_edge(TextBoxEdge::Cap)
             .color(config.color(LapceColor::TOOLTIP_FOREGROUND))
             .background(config.color(LapceColor::TOOLTIP_BACKGROUND))
             .border(1)
@@ -3814,9 +3815,11 @@ fn window(window_data: WindowData) -> impl View {
         }
     })
     .style(|s| {
-        s.size_full().class(floem::views::scroll::ScrollClass, |s| {
-            s.scrollbar_width(10.0)
-        })
+        s.size_full()
+            .text_center_edge(TextBoxEdge::Cap)
+            .class(floem::views::scroll::ScrollClass, |s| {
+                s.scrollbar_width(10.0)
+            })
     })
     .debug_name("Window")
 }

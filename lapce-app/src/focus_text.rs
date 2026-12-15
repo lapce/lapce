@@ -8,7 +8,10 @@ use floem::{
     },
     prop_extractor,
     reactive::create_effect,
-    style::{FontFamily, FontSize, LineHeight, PropExtractorExt, TextColor},
+    style::{
+        FontFamily, FontSize, LineHeight, PropExtractorExt, TextCenterEdgeProp,
+        TextColor,
+    },
     taffy,
     text::{Attrs, AttrsList, FamilyOwned, FontWeight, TextLayout},
 };
@@ -21,6 +24,7 @@ prop_extractor! {
         font_size: FontSize,
         font_family: FontFamily,
         line_height: LineHeight,
+        text_center_edge: TextCenterEdgeProp,
     }
 }
 
@@ -138,6 +142,7 @@ impl FocusText {
             );
         }
         let mut text_layout = TextLayout::new();
+        text_layout.set_text_center_edge(self.style.text_center_edge());
         text_layout.set_text(&self.text, attrs_list, None);
         let size = text_layout.size();
         self.text_size.set(taffy::Size {
@@ -186,6 +191,7 @@ impl FocusText {
                 );
             }
             let mut text_layout = TextLayout::new();
+            text_layout.set_text_center_edge(self.style.text_center_edge());
             text_layout.set_text(new_text, attrs_list, None);
             self.available_text_layout = Some(text_layout);
         }
