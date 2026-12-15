@@ -13,11 +13,17 @@ SHELL [ "/bin/bash", "-c" ]
 ENV DEBIAN_FRONTEND=noninteractive
 
 # install host dependencies
+ARG DISTRIBUTION_VERSION
 ARG DISTRIBUTION_PACKAGES
 RUN \
   --mount=type=cache,target=/var/cache/apt,sharing=private \
   --mount=type=cache,target=/var/lib/apt,sharing=private \
 <<EOF
+
+# Debian moved bullseye-security to archive.debian.org; deb.debian.org 404s its pool files.
+if [ "${DISTRIBUTION_VERSION}" = "bullseye" ]; then
+  sed -i 's|http://deb.debian.org/debian-security|http://archive.debian.org/debian-security|' /etc/apt/sources.list
+fi
 
 apt-get update -y
 apt-get install -y \
