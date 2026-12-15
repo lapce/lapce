@@ -3081,7 +3081,6 @@ dependencies = [
  "floem-editor-core",
  "git2",
  "hashbrown 0.14.5",
- "include_dir",
  "itertools 0.12.1",
  "lapce-rpc",
  "lapce-xi-rope",
