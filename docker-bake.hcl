@@ -202,14 +202,9 @@ variable "APK_FAMILY_PACKAGES" {
     "openssl-libs-static",
     "libssh2-static",
     "libgit2-static",
-    "fontconfig-static",
-    "freetype-static",
     "zlib-static",
     "gcc",
     "zstd-static",
-    "libxcb-static",
-    "libxkbcommon-static",
-    "vulkan-loader-dev",
   ]
 }
 

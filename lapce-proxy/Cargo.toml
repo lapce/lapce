@@ -60,6 +60,9 @@ wasmtime      = "14.0.0"
 wasmtime-wasi = "14.0.0"
 wasi-common   = "14.0.0"
 
+[build-dependencies]
+winresource = "0.1.34"
+
 [dependencies.wasi-experimental-http-wasmtime]
 git = "https://github.com/lapce/wasi-experimental-http"
 # path = "../../wasi-experimental-http/crates/wasi-experimental-http-wasmtime"

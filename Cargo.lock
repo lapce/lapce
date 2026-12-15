@@ -3003,7 +3003,6 @@ name = "lapce"
 version = "0.4.6"
 dependencies = [
  "lapce-app",
- "lapce-proxy",
  "winresource",
 ]
 
@@ -3145,6 +3144,7 @@ dependencies = [
  "wasi-experimental-http-wasmtime",
  "wasmtime",
  "wasmtime-wasi",
+ "winresource",
  "zstd",
 ]
 
