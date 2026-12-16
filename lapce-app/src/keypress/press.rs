@@ -18,10 +18,55 @@ impl KeyPress {
         self.typed_and_base(Os::CURRENT).0
     }
 
-    /// Every press a binding can match this one by, in order: the typed form, then the base form
-    /// when it differs.
-    pub fn forms(&self) -> Vec<KeyMapPress> {
-        self.forms_on(Os::CURRENT)
+    /// The press as the recorder writes it: a letter key whose own character is not Latin is
+    /// written as its US letter, whatever the modifiers.
+    pub fn recorded_form(&self) -> Option<KeyMapPress> {
+        self.us_letter().or_else(|| self.typed_form())
+    }
+
+    /// Every press a binding can match this one by, in order: the typed form, the base form when
+    /// it differs, then a non-Latin letter key's US letter unless the focus takes the text a
+    /// plain or Shift-only press types.
+    pub fn forms(&self, takes_text: bool) -> Vec<KeyMapPress> {
+        self.forms_in(Os::CURRENT, takes_text)
+    }
+
+    pub(super) fn forms_in(&self, os: Os, takes_text: bool) -> Vec<KeyMapPress> {
+        let mut forms = self.forms_on(os);
+        let command = self
+            .mods
+            .intersects(Modifiers::CONTROL | Modifiers::ALT | Modifiers::META);
+        if let Some(letter) = self.us_letter()
+            && (command || !takes_text)
+            && !forms.contains(&letter)
+        {
+            forms.push(letter);
+        }
+        forms
+    }
+
+    /// The US letter of a KeyA to KeyZ press whose own character is not ASCII, with every
+    /// modifier.
+    fn us_letter(&self) -> Option<KeyMapPress> {
+        let KeyInput::Keyboard {
+            physical,
+            key_without_modifiers: Key::Character(own),
+            ..
+        } = &self.key
+        else {
+            return None;
+        };
+        if own.is_ascii() {
+            return None;
+        }
+        let letter = US_LETTERS
+            .iter()
+            .find(|(code, _)| code == physical)
+            .map(|(_, letter)| *letter)?;
+        Some(KeyMapPress {
+            key: character(letter.to_string()),
+            mods: self.mods,
+        })
     }
 
     pub(super) fn forms_on(&self, os: Os) -> Vec<KeyMapPress> {
@@ -81,6 +126,36 @@ impl KeyPress {
         }
     }
 }
+
+/// The US letter on each of KeyA to KeyZ.
+const US_LETTERS: [(Code, char); 26] = [
+    (Code::KeyA, 'a'),
+    (Code::KeyB, 'b'),
+    (Code::KeyC, 'c'),
+    (Code::KeyD, 'd'),
+    (Code::KeyE, 'e'),
+    (Code::KeyF, 'f'),
+    (Code::KeyG, 'g'),
+    (Code::KeyH, 'h'),
+    (Code::KeyI, 'i'),
+    (Code::KeyJ, 'j'),
+    (Code::KeyK, 'k'),
+    (Code::KeyL, 'l'),
+    (Code::KeyM, 'm'),
+    (Code::KeyN, 'n'),
+    (Code::KeyO, 'o'),
+    (Code::KeyP, 'p'),
+    (Code::KeyQ, 'q'),
+    (Code::KeyR, 'r'),
+    (Code::KeyS, 's'),
+    (Code::KeyT, 't'),
+    (Code::KeyU, 'u'),
+    (Code::KeyV, 'v'),
+    (Code::KeyW, 'w'),
+    (Code::KeyX, 'x'),
+    (Code::KeyY, 'y'),
+    (Code::KeyZ, 'z'),
+];
 
 fn character(c: String) -> KeyMapKey {
     KeyMapKey::Logical(Key::Character(c))

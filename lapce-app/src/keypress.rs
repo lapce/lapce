@@ -214,11 +214,7 @@ impl KeyPressData {
         focus: &T,
         keypress: &KeyPress,
     ) -> bool {
-        if focus.expect_char() {
-            return false;
-        }
-        let mode = focus.get_mode();
-        if mode == Mode::Insert || mode == Mode::Terminal {
+        if takes_text(focus) {
             return false;
         }
 
@@ -401,7 +397,7 @@ impl KeyPressData {
                     });
                 if focus.get_mode() == Mode::Insert {
                     let old_keypress = keypress.clone();
-                    let mut forms = keypress.forms();
+                    let mut forms = keypress.forms(takes_text(focus));
                     for form in &mut forms {
                         form.mods.set(Modifiers::SHIFT, false);
                     }
@@ -478,9 +474,10 @@ impl KeyPressData {
         keypresses: &[KeyPress],
         check: &T,
     ) -> KeymapMatch {
+        let takes_text = takes_text(check);
         let forms: Vec<Vec<KeyMapPress>> = keypresses
             .iter()
-            .map(|k| k.forms())
+            .map(|k| k.forms(takes_text))
             .filter(|forms| !forms.is_empty())
             .collect();
         self.match_forms(&forms, check)
@@ -733,6 +730,12 @@ impl KeyPressData {
         }
         Some(())
     }
+}
+
+/// Whether `focus` takes the text a key types: Insert and Terminal modes (text inputs, the palette,
+/// panels), and a focus waiting for a character (vim `f` and `t`, on-screen find).
+fn takes_text<T: KeyPressFocus + ?Sized>(focus: &T) -> bool {
+    focus.expect_char() || matches!(focus.get_mode(), Mode::Insert | Mode::Terminal)
 }
 
 fn get_modes(toml_keymap: &toml_edit::Table) -> Modes {
