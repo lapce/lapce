@@ -1337,6 +1337,98 @@ command = "goto_definition"
     }
 
     #[test]
+    fn by_position_counts_read_the_us_digit_and_text_is_what_is_typed() {
+        let cx = Scope::new();
+        let data = by_position(modal_data(""));
+        let normal = Focus::new(Mode::Normal);
+        // French plain Digit3 types `"`.
+        data.key_press_down(
+            typing("\"", Code::Digit3, "\"", Modifiers::empty()),
+            &normal,
+        );
+        data.key_press_down(
+            typing("j", Code::KeyJ, "j", Modifiers::empty()),
+            &normal,
+        );
+        assert_eq!(normal.ran.take(), ["down"]);
+        assert_eq!(normal.counts.take(), [Some(3)]);
+        // `f`, then French KeyQ, which types `a`, as the character to find.
+        data.key_press_down(
+            typing("f", Code::KeyF, "f", Modifiers::empty()),
+            &normal,
+        );
+        assert_eq!(normal.ran.take(), ["inline_find_right"]);
+        normal.expect_char.set(true);
+        data.key_press_down(
+            typing("a", Code::KeyQ, "a", Modifiers::empty()),
+            &normal,
+        );
+        assert_eq!(normal.ran.take(), Vec::<String>::new());
+        assert_eq!(normal.text.take(), "a");
+        cx.dispose();
+    }
+
+    #[test]
+    fn by_position_typing_runs_no_binding_by_position() {
+        let cx = Scope::new();
+        let user = "[[keymaps]]\nkey = \"j k\"\ncommand = \"normal_mode\"\nmode = \"i\"\n\n\
+                    [[keymaps]]\nkey = \"ctrl+/\"\ncommand = \"toggle_line_comment\"\n";
+        let data = by_position(modal_data(user));
+        // Russian KeyJ and KeyK type `о` and `л`; Dvorak's type `h` and `t`.
+        for (layout, j, k) in [("Russian", "о", "л"), ("Dvorak", "h", "t")] {
+            let insert = Focus::new(Mode::Insert);
+            for (c, code) in [(j, Code::KeyJ), (k, Code::KeyK)] {
+                data.key_press_down(typing(c, code, c, Modifiers::empty()), &insert);
+            }
+            assert_eq!(insert.ran.take(), Vec::<String>::new(), "{layout}");
+            assert_eq!(insert.text.take(), format!("{j}{k}"), "{layout}");
+        }
+        let russian_j = typing("о", Code::KeyJ, "о", Modifiers::empty());
+        assert_eq!(ran_in_normal(&data, vec![russian_j]), ["down"]);
+        let insert = Focus::new(Mode::Insert);
+        data.key_press_down(
+            typing("-", Code::Slash, "-", Modifiers::CONTROL),
+            &insert,
+        );
+        assert_eq!(insert.ran.take(), ["toggle_line_comment"]);
+        cx.dispose();
+    }
+
+    #[test]
+    fn changing_the_setting_changes_the_next_press() {
+        let cx = Scope::new();
+        let mut data = user_data(
+            "[[keymaps]]\nkey = \"y\"\ncommand = \"down\"\nmode = \"n\"\n\n\
+             [[keymaps]]\nkey = \"z\"\ncommand = \"save\"\nmode = \"n\"\n",
+        );
+        // German KeyY types `z`.
+        let german_y = || typing("z", Code::KeyY, "z", Modifiers::empty());
+        assert_eq!(ran_in_normal(&data, vec![german_y()]), ["save"]);
+        let mut config = crate::config::LapceConfig::default();
+        config.core.shortcuts_by_position = true;
+        data.read_settings(&config);
+        assert_eq!(ran_in_normal(&data, vec![german_y()]), ["down"]);
+        config.core.shortcuts_by_position = false;
+        data.read_settings(&config);
+        assert_eq!(ran_in_normal(&data, vec![german_y()]), ["save"]);
+        cx.dispose();
+    }
+
+    #[test]
+    fn the_setting_is_read_from_settings_by_its_name() {
+        let defaults: toml::Table =
+            toml::from_str(include_str!("../../defaults/settings.toml")).unwrap();
+        assert_eq!(
+            defaults["core"]["shortcuts-by-position"].as_bool(),
+            Some(false)
+        );
+        let mut core = defaults["core"].as_table().unwrap().clone();
+        core.insert("shortcuts-by-position".into(), true.into());
+        let core: crate::config::core::CoreConfig = core.try_into().unwrap();
+        assert!(core.shortcuts_by_position);
+    }
+
+    #[test]
     fn saving_a_new_key_twice_leaves_one_user_entry() {
         let cx = Scope::new();
         let keys = |written: &str| KeyMapPress::parse(written).unwrap();

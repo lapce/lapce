@@ -1243,6 +1243,134 @@ mod tests {
         );
     }
 
+    /// By position, a press's typed form is the same press's on US with the setting off, for
+    /// VS Code's recorded layouts and the probe's. The US characters are VS Code's linux en_us.
+    #[test]
+    fn by_position_a_press_types_what_it_would_on_us() {
+        let keys = vscode_keys();
+        let us = &keys["linux_en_us"];
+        let on_us = |code: Code, mods: Modifiers| {
+            synthesise(Os::Linux, code, &us[&code], mods, false)
+                .and_then(|press| press.typed_and_base(Os::Linux).0)
+        };
+        let mut presses = Vec::new();
+        for line in include_str!("testdata/vscode_combinations.tsv")
+            .lines()
+            .chain(
+                include_str!("testdata/vscode_non_latin_combinations.tsv").lines(),
+            )
+        {
+            if line.starts_with('#') {
+                continue;
+            }
+            let f: Vec<&str> = line.split('\t').collect();
+            let (layout, hw) = (f[0], f[1]);
+            if !matches!(
+                layout,
+                "linux_de_ch"
+                    | "linux_en_uk"
+                    | "linux_ru"
+                    | "mac_de_ch"
+                    | "mac_zh_hant"
+            ) {
+                continue;
+            }
+            let os = if layout.starts_with("mac") {
+                Os::MacOs
+            } else {
+                Os::Linux
+            };
+            let (mods, code) = hw.rsplit_once('+').unwrap_or(("", hw));
+            let mods = fixture_mods(if mods.is_empty() { "-" } else { mods });
+            let code: Code = code.parse().unwrap();
+            if let Some(press) =
+                synthesise(os, code, &keys[layout][&code], mods, false)
+            {
+                presses.push((format!("{layout} {hw}"), os, press));
+            }
+        }
+        for (layout, case, press, _) in probed() {
+            if layout != "us" {
+                presses.push((format!("{layout} {case}"), Os::Linux, press));
+            }
+        }
+        let mut checked = 0;
+        let mut wrong = Vec::new();
+        for (what, os, press) in &presses {
+            let KeyInput::Keyboard { physical, .. } = &press.key else {
+                continue;
+            };
+            if !us.contains_key(physical)
+                || !super::US_KEYS.iter().any(|(c, ..)| c == physical)
+            {
+                continue;
+            }
+            let want = on_us(*physical, press.mods);
+            let got = press.forms_by(*os, false, true);
+            if got.first() != want.as_ref()
+                || got.get(1) != press.physical().as_ref()
+            {
+                wrong.push(format!("{what}: {got:?}, want {want:?}"));
+            }
+            checked += 1;
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+        assert!(checked > 1500, "checked {checked}");
+    }
+
+    #[test]
+    fn by_position_keys_off_the_us_character_keys_keep_their_forms() {
+        let tab = Key::Named(NamedKey::Tab);
+        for (what, press) in [
+            (
+                "German IntlBackslash",
+                press(Code::IntlBackslash, chr("<"), chr("<"), Modifiers::CONTROL),
+            ),
+            (
+                "Numpad1",
+                press(Code::Numpad1, chr("1"), chr("1"), Modifiers::CONTROL),
+            ),
+            (
+                "Tab",
+                press(Code::Tab, tab.clone(), tab, Modifiers::CONTROL),
+            ),
+        ] {
+            for takes_text in [false, true] {
+                assert_eq!(
+                    press.forms_by(Os::Linux, takes_text, true),
+                    press.forms_in(Os::Linux, takes_text),
+                    "{what}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn by_position_the_recorder_writes_the_us_press() {
+        // German Ctrl plus the Slash key types `-`; German KeyY types `z`.
+        for (what, press, recorded) in [
+            (
+                "German Ctrl plus the - key",
+                press(Code::Slash, chr("-"), chr("-"), Modifiers::CONTROL),
+                "ctrl+/",
+            ),
+            (
+                "German KeyY",
+                press(Code::KeyY, chr("z"), chr("z"), Modifiers::empty()),
+                "y",
+            ),
+        ] {
+            let form = press.recorded_on(Os::Linux, true).unwrap();
+            assert_eq!(form, fixture_form(recorded), "{what}");
+            let loaded = KeyMapPress::parse(&form.to_string()).unwrap().remove(0);
+            assert_eq!(loaded, form, "{what} reads back");
+            assert!(
+                press.forms_by(Os::Linux, false, true).contains(&loaded),
+                "{what}"
+            );
+        }
+    }
+
     #[test]
     fn every_probed_russian_press_has_the_forms_its_row_lists() {
         let rows = probe_rows(include_str!("testdata/probe_presses_ru.tsv"));
