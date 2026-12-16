@@ -133,16 +133,20 @@ impl KeyMapPress {
         }
     }
 
-    /// VS Code's settings form of this press on `os`, as its keybindings.json writes it.
+    /// VS Code's settings form of this press on `os`, as its keybindings.json writes it on a
+    /// US keyboard.
     fn settings_form_on(&self, os: Os) -> String {
         let meta = match os {
             Os::MacOs => "cmd",
             Os::Windows => "win",
             Os::Linux => "meta",
         };
-        let mut parts =
-            Self::modifier_names(self.mods, ["ctrl", "shift", "alt", meta]);
-        parts.push(self.key.to_string().to_lowercase());
+        let mods = self.mods | self.key.own_modifier();
+        let mut parts = Self::modifier_names(mods, ["ctrl", "shift", "alt", meta]);
+        let key = self.key.settings_name();
+        if !key.is_empty() {
+            parts.push(key);
+        }
         parts.join("+")
     }
 
@@ -241,6 +245,24 @@ impl KeyMapKey {
             Self::Logical(Key::Named(NamedKey::Meta)) => Modifiers::META,
             _ => Modifiers::empty(),
         }
+    }
+
+    /// The key's part of VS Code's settings form of a press, empty for a modifier key. Names
+    /// follow VS Code's key table (keyCodes.ts); a key VS Code has no name for keeps its own.
+    fn settings_name(&self) -> String {
+        if !self.own_modifier().is_empty() {
+            return String::new();
+        }
+        let name = match self {
+            Self::Logical(Key::Named(NamedKey::ArrowLeft)) => "left",
+            Self::Logical(Key::Named(NamedKey::ArrowUp)) => "up",
+            Self::Logical(Key::Named(NamedKey::ArrowRight)) => "right",
+            Self::Logical(Key::Named(NamedKey::ArrowDown)) => "down",
+            Self::Logical(Key::Named(NamedKey::Pause)) => "pausebreak",
+            Self::Logical(Key::Named(NamedKey::MediaPlayPause)) => "mediaplaypause",
+            _ => return self.to_string().to_lowercase(),
+        };
+        name.to_string()
     }
 
     /// The key's part of a press's label on `os`, empty for a modifier key, which shows as
