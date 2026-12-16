@@ -8,7 +8,7 @@ use floem::{
     reactive::{ReadSignal, RwSignal, SignalGet, SignalUpdate, SignalWith},
     style::{CursorStyle, Style},
     taffy::AlignItems,
-    unit::PxPctAuto,
+    unit::LengthAuto,
     views::{Decorators, Empty, Label, Stack, Tab},
 };
 
@@ -94,7 +94,7 @@ impl PanelBuilder {
     fn add_general(
         mut self,
         name: &'static str,
-        height: Option<PxPctAuto>,
+        height: Option<LengthAuto>,
         view: impl View + 'static,
         open: RwSignal<bool>,
         style: impl Fn(Style) -> Style + 'static,
@@ -153,7 +153,7 @@ impl PanelBuilder {
     pub fn add_height(
         self,
         name: &'static str,
-        height: impl Into<PxPctAuto>,
+        height: impl Into<LengthAuto>,
         view: impl View + 'static,
         open: RwSignal<bool>,
     ) -> Self {
@@ -171,7 +171,7 @@ impl PanelBuilder {
     pub fn add_height_style(
         self,
         name: &'static str,
-        height: impl Into<PxPctAuto>,
+        height: impl Into<LengthAuto>,
         view: impl View + 'static,
         open: RwSignal<bool>,
         style: impl Fn(Style) -> Style + 'static,
@@ -189,7 +189,7 @@ impl PanelBuilder {
     ) -> Self {
         self.add_general(
             name,
-            Some(PxPctAuto::Pct(height)),
+            Some(LengthAuto::Pct(height)),
             view,
             open,
             std::convert::identity,

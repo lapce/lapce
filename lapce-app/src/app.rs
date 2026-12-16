@@ -44,7 +44,7 @@ use floem::{
         style_helpers::{self, auto, fr},
     },
     text::{FontStyle, FontWeight, TextBoxEdge},
-    unit::PxPctAuto,
+    unit::LengthAuto,
     views::{
         Clip, Decorators, DragResizeWindowArea, DragWindowArea, Empty, Label,
         RichText, Stack, Svg, Tab, Tooltip, VirtualStack, VirtualVector,
@@ -1279,7 +1279,7 @@ fn editor_tab_header(
                     let scroll_offset = scroll_offset.get();
                     s.height_full()
                         .flex_shrink(0f32)
-                        .margin_left(PxPctAuto::Auto)
+                        .margin_left(LengthAuto::Auto)
                         .apply_if(scroll_offset.x1 < content_size.width, |s| {
                             s.margin_left(0.)
                         })
@@ -1881,12 +1881,12 @@ fn split_resize_border(
                             style.margin_top(rect.y0 as f32 - 0.0)
                         })
                         .width(match direction {
-                            SplitDirection::Vertical => PxPctAuto::Px(4.0),
-                            SplitDirection::Horizontal => PxPctAuto::Pct(100.0),
+                            SplitDirection::Vertical => LengthAuto::Pt(4.0),
+                            SplitDirection::Horizontal => LengthAuto::Pct(100.0),
                         })
                         .height(match direction {
-                            SplitDirection::Vertical => PxPctAuto::Pct(100.0),
-                            SplitDirection::Horizontal => PxPctAuto::Px(4.0),
+                            SplitDirection::Vertical => LengthAuto::Pct(100.0),
+                            SplitDirection::Horizontal => LengthAuto::Pt(4.0),
                         })
                         .flex_direction(match direction {
                             SplitDirection::Vertical => FlexDirection::Row,
@@ -1934,12 +1934,12 @@ fn split_border(
                     .children(Empty::new().style(move |s| {
                         let direction = direction();
                         s.width(match direction {
-                            SplitDirection::Vertical => PxPctAuto::Px(1.0),
-                            SplitDirection::Horizontal => PxPctAuto::Pct(100.0),
+                            SplitDirection::Vertical => LengthAuto::Pt(1.0),
+                            SplitDirection::Horizontal => LengthAuto::Pct(100.0),
                         })
                         .height(match direction {
-                            SplitDirection::Vertical => PxPctAuto::Pct(100.0),
-                            SplitDirection::Horizontal => PxPctAuto::Px(1.0),
+                            SplitDirection::Vertical => LengthAuto::Pct(100.0),
+                            SplitDirection::Horizontal => LengthAuto::Pt(1.0),
                         })
                         .background(config.get().color(LapceColor::LAPCE_BORDER))
                     }))
@@ -1976,12 +1976,12 @@ fn split_border(
                                 |style| style.margin_top(rect.y0 as f32 - 2.0),
                             )
                             .width(match direction {
-                                SplitDirection::Vertical => PxPctAuto::Px(4.0),
-                                SplitDirection::Horizontal => PxPctAuto::Pct(100.0),
+                                SplitDirection::Vertical => LengthAuto::Pt(4.0),
+                                SplitDirection::Horizontal => LengthAuto::Pct(100.0),
                             })
                             .height(match direction {
-                                SplitDirection::Vertical => PxPctAuto::Pct(100.0),
-                                SplitDirection::Horizontal => PxPctAuto::Px(4.0),
+                                SplitDirection::Vertical => LengthAuto::Pct(100.0),
+                                SplitDirection::Horizontal => LengthAuto::Pt(4.0),
                             })
                             .flex_direction(match direction {
                                 SplitDirection::Vertical => FlexDirection::Row,
@@ -3018,14 +3018,14 @@ fn palette(window_tab_data: Rc<WindowTabData>) -> impl View {
                     s.width(config.ui.palette_width() as f64)
                         .max_width_full()
                         .max_height(if has_preview.get() {
-                            PxPctAuto::Auto
+                            LengthAuto::Auto
                         } else {
-                            PxPctAuto::Pct(100.0)
+                            LengthAuto::Pct(100.0)
                         })
                         .height(if has_preview.get() {
-                            PxPctAuto::Px(layout_rect.get().height() - 10.0)
+                            LengthAuto::Pt(layout_rect.get().height() - 10.0)
                         } else {
-                            PxPctAuto::Auto
+                            LengthAuto::Auto
                         })
                         .margin_top(4.0)
                         .border(1.0)
