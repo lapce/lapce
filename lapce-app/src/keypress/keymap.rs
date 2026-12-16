@@ -1040,10 +1040,7 @@ mod tests {
             let KeyMapKey::Logical(Key::Named(named)) = name.parse().unwrap() else {
                 continue;
             };
-            if !rows
-                .iter()
-                .any(|row| row[0].parse().ok() == Some(named.clone()))
-            {
+            if !rows.iter().any(|row| row[0].parse().ok() == Some(named)) {
                 wrong.push(format!("{name} has no row"));
             }
         }
@@ -1056,7 +1053,7 @@ mod tests {
                 // A modifier key shows as its modifier instead.
                 continue;
             }
-            let pressed = press(KeyMapKey::Logical(Key::Named(named.clone())));
+            let pressed = press(KeyMapKey::Logical(Key::Named(named)));
             for os in [Os::Linux, Os::MacOs, Os::Windows] {
                 // VS Code's usLayoutResolvedKeybinding draws the arrows on macOS.
                 let arrow = match (os, &named) {
@@ -1078,6 +1075,34 @@ mod tests {
                         row[0]
                     ));
                 }
+                let expected = match row[3] {
+                    "-" => pressed.key.to_string().to_lowercase(),
+                    settings_name => settings_name.to_string(),
+                };
+                let settings_form = pressed.settings_form_on(os);
+                if settings_form != expected {
+                    wrong.push(format!(
+                        "{os:?} {}: settings form {settings_form}, expected {expected}",
+                        row[0]
+                    ));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    #[test]
+    fn vscode_settings_label_tests_hold_for_the_same_presses() {
+        let mut wrong = Vec::new();
+        for row in fixture(include_str!("testdata/vscode_settings_labels.tsv")) {
+            let os = os_named(row[0]);
+            let presses = KeyMapPress::parse(row[1]).unwrap();
+            let form = presses
+                .iter()
+                .map(|press| press.settings_form_on(os))
+                .join(" ");
+            if form != row[2] {
+                wrong.push(format!("{os:?} {}: {form}, VS Code {}", row[1], row[2]));
             }
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
@@ -1121,12 +1146,27 @@ mod tests {
                     NamedKey::Alt => label[2],
                     _ => label[3],
                 };
-                let alone = press(KeyMapKey::Logical(Key::Named(key.clone())));
+                let alone = press(KeyMapKey::Logical(Key::Named(key)));
                 assert_eq!(alone.label_on(os), expected, "{os:?} {key:?}");
                 let held = KeyMapPress::parse(&format!("{written}+{key}"))
                     .unwrap()
                     .remove(0);
                 assert_eq!(held.label_on(os), expected, "{os:?} {written}+{key}");
+                let settings_form = match (os, key) {
+                    (Os::MacOs, NamedKey::Meta) => "cmd",
+                    (Os::Windows, NamedKey::Meta) => "win",
+                    _ => written,
+                };
+                assert_eq!(
+                    alone.settings_form_on(os),
+                    settings_form,
+                    "{os:?} {key:?}"
+                );
+                assert_eq!(
+                    held.settings_form_on(os),
+                    settings_form,
+                    "{os:?} {written}+{key}"
+                );
             }
         }
     }
@@ -1147,6 +1187,9 @@ mod tests {
             (Os::MacOs, "meta+shift+p", "Meta+Shift+P", true),
             (Os::MacOs, "meta+shift+p", "shift+cmd+p", true),
             (Os::MacOs, "meta+shift+p", "cmd+shift+p", true),
+            (Os::MacOs, "alt+meta+up", "alt+cmd+up", true),
+            (Os::Linux, "meta+shift+up", "shift+meta+up", true),
+            (Os::Windows, "meta+shift+p", "win+shift+p", true),
             (Os::Windows, "ctrl+alt+meta+k", "ctrl+alt+win+k", true),
             (Os::MacOs, "meta+shift+p", "ctrl+shift+p", false),
             (Os::Windows, "meta+shift+p", "shift+win+p", true),
