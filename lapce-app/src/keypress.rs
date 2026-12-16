@@ -762,7 +762,7 @@ mod tests {
 
     use super::{
         DEFAULT_KEYMAPS_COMMON, DEFAULT_KEYMAPS_NONMACOS, KeyPress, KeyPressData,
-        KeyPressFocus, loader::KeyMapLoader,
+        KeyPressFocus, keymap::KeyMapPress, loader::KeyMapLoader,
     };
     use crate::{
         command::{CommandExecuted, LapceCommand, lapce_internal_commands},
@@ -1065,6 +1065,80 @@ command = "goto_definition"
         )
     }
 
+    /// The keymaps Lapce loads with modal editing on from `user` alone.
+    fn user_data(user: &str) -> KeyPressData {
+        let mut loader = KeyMapLoader::new();
+        loader.load_from_str(user, true, "user").unwrap();
+        let (keymaps, command_keymaps) = loader.finalize();
+        KeyPressData {
+            count: RwSignal::new(None),
+            pending_keypress: RwSignal::new((Vec::new(), None)),
+            commands: std::rc::Rc::new(lapce_internal_commands()),
+            keymaps: std::rc::Rc::new(keymaps),
+            command_keymaps: std::rc::Rc::new(command_keymaps),
+            commands_with_keymap: Default::default(),
+            commands_without_keymap: Default::default(),
+        }
+    }
+
+    #[test]
+    fn a_press_runs_a_binding_written_as_the_character_it_types() {
+        let cx = Scope::new();
+        let data = user_data(
+            "[[keymaps]]\nkey = \"ctrl+/\"\ncommand = \"toggle_line_comment\"\n\n\
+             [[keymaps]]\nkey = \"$\"\ncommand = \"line_end\"\nmode = \"n\"\n",
+        );
+        // German Ctrl+Shift+7 types `/`; US Shift+4 types `$`.
+        let german_ctrl_slash = typing(
+            "/",
+            Code::Digit7,
+            "7",
+            Modifiers::CONTROL | Modifiers::SHIFT,
+        );
+        let us_dollar = typing("$", Code::Digit4, "4", Modifiers::SHIFT);
+        assert_eq!(
+            ran_in_normal(&data, vec![german_ctrl_slash]),
+            ["toggle_line_comment"]
+        );
+        assert_eq!(ran_in_normal(&data, vec![us_dollar]), ["line_end"]);
+        cx.dispose();
+    }
+
+    #[test]
+    fn saving_a_new_key_twice_leaves_one_user_entry() {
+        let cx = Scope::new();
+        let keys = |written: &str| KeyMapPress::parse(written).unwrap();
+        let saved_on = |user: &str, key: &str| {
+            modal_data(user).command_keymaps["save"]
+                .iter()
+                .find(|k| k.key == keys(key))
+                .cloned()
+                .unwrap()
+        };
+        let user_file = |array: &toml_edit::ArrayOfTables| {
+            let mut doc = toml_edit::Document::new();
+            doc.insert("keymaps", toml_edit::Item::ArrayOfTables(array.clone()));
+            doc.to_string()
+        };
+        let mut array = toml_edit::ArrayOfTables::new();
+        let default = saved_on("", "ctrl+s");
+        KeyPressData::rebind(&mut array, &default, &keys("ctrl+e")).unwrap();
+        let first = saved_on(&user_file(&array), "ctrl+e");
+        KeyPressData::rebind(&mut array, &first, &keys("ctrl+r")).unwrap();
+        let entries: Vec<_> = array
+            .iter()
+            .map(|t| {
+                format!(
+                    "{} {}",
+                    t["key"].as_str().unwrap(),
+                    t["command"].as_str().unwrap()
+                )
+            })
+            .collect();
+        assert_eq!(entries, ["Ctrl+r save", "Ctrl+s -save"]);
+        cx.dispose();
+    }
+
     #[test]
     fn a_binding_in_the_old_form_still_runs_and_a_later_one_runs_first() {
         let cx = Scope::new();
@@ -1110,7 +1184,7 @@ command = "goto_definition"
         let data = modal_data(user);
         let us_dollar = typing("$", Code::Digit4, "4", Modifiers::SHIFT);
         assert_eq!(ran_in_normal(&data, vec![us_dollar]), Vec::<String>::new());
-        let dollar = crate::keypress::keymap::KeyMapPress::parse("$").unwrap();
+        let dollar = KeyMapPress::parse("$").unwrap();
         assert!(
             data.command_keymaps["line_end"]
                 .iter()
