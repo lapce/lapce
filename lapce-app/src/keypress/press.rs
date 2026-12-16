@@ -18,10 +18,17 @@ impl KeyPress {
         self.typed_and_base(Os::CURRENT).0
     }
 
-    /// The press as the recorder writes it: a letter key whose own character is not Latin is
-    /// written as its US letter, whatever the modifiers.
-    pub fn recorded_form(&self) -> Option<KeyMapPress> {
-        self.us_letter().or_else(|| self.typed_form())
+    /// The press the shortcut recorder writes: the typed form when it loads back as itself, or a
+    /// lone modifier, which the recorder shows while the rest of the press is held. A letter key
+    /// whose own character is not Latin is written as its US letter, whatever the modifiers.
+    pub fn recorded(&self) -> Option<KeyMapPress> {
+        self.recorded_on(Os::CURRENT)
+    }
+
+    pub(super) fn recorded_on(&self, os: Os) -> Option<KeyMapPress> {
+        self.us_letter()
+            .or_else(|| self.typed_and_base(os).0)
+            .filter(|press| press.reads_back() || press.is_modifiers())
     }
 
     /// Every press a binding can match this one by, in order: the typed form, the base form when
@@ -363,8 +370,62 @@ mod tests {
                 press(Code::Digit8, chr("8"), chr("8"), ctrl | alt),
                 &["ctrl+alt+8"],
             ),
+            (
+                "German Windows Ctrl+Shift+7, Ctrl alone not taken as AltGr",
+                Os::Windows,
+                press(Code::Digit7, chr("/"), chr("7"), ctrl | shift),
+                &["ctrl+/", "ctrl+shift+7"],
+            ),
         ] {
             assert_eq!(press.forms_on(os), bindings(forms), "{what}");
+        }
+    }
+
+    #[test]
+    fn the_recorder_writes_the_typed_form_when_it_loads_back() {
+        let unidentified = Key::Named(NamedKey::Unidentified);
+        let control = Key::Named(NamedKey::Control);
+        for (what, press, recorded) in [
+            (
+                "German Ctrl+Shift+7",
+                press(
+                    Code::Digit7,
+                    chr("/"),
+                    chr("7"),
+                    Modifiers::CONTROL | Modifiers::SHIFT,
+                ),
+                Some(KeyMapPress::parse("ctrl+/").unwrap().remove(0)),
+            ),
+            (
+                "German dead Backquote",
+                press(
+                    Code::Backquote,
+                    Key::Named(NamedKey::Dead),
+                    unidentified,
+                    Modifiers::empty(),
+                ),
+                None,
+            ),
+            (
+                "Turkish Shift+I, which types `İ`",
+                press(Code::Quote, chr("İ"), chr("i"), Modifiers::SHIFT),
+                None,
+            ),
+            (
+                "Ctrl alone",
+                press(
+                    Code::ControlLeft,
+                    control.clone(),
+                    control.clone(),
+                    Modifiers::CONTROL,
+                ),
+                Some(KeyMapPress {
+                    key: KeyMapKey::Logical(control),
+                    mods: Modifiers::CONTROL,
+                }),
+            ),
+        ] {
+            assert_eq!(press.recorded_on(Os::Linux), recorded, "{what}");
         }
     }
 
@@ -1064,7 +1125,7 @@ mod tests {
             ("Russian KeyJ", &russian_j, "j"),
             ("Russian Ctrl+Semicolon", &semicolon, "ctrl+ж"),
         ] {
-            let form = press.recorded_form().unwrap();
+            let form = press.recorded_on(Os::Linux).unwrap();
             assert_eq!(form, fixture_form(recorded), "{what}");
             let loaded = KeyMapPress::parse(&form.to_string()).unwrap().remove(0);
             assert_eq!(loaded, form, "{what} reads back");
