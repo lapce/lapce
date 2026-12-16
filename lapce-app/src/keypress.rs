@@ -1176,6 +1176,19 @@ command = "goto_definition"
     }
 
     #[test]
+    fn bopomofo_shift_a_runs_shift_a_and_not_a() {
+        let cx = Scope::new();
+        let data = user_data(
+            "[[keymaps]]\nkey = \"shift+a\"\ncommand = \"save\"\nmode = \"n\"\n\n\
+             [[keymaps]]\nkey = \"a\"\ncommand = \"down\"\nmode = \"n\"\n",
+        );
+        // On macOS Bopomofo, KeyA's own character is `ㄇ` and Shift+KeyA types `A`.
+        let shift_a = typing("A", Code::KeyA, "ㄇ", Modifiers::SHIFT);
+        assert_eq!(ran_in_normal(&data, vec![shift_a]), ["save"]);
+        cx.dispose();
+    }
+
+    #[test]
     fn saving_a_new_key_twice_leaves_one_user_entry() {
         let cx = Scope::new();
         let keys = |written: &str| KeyMapPress::parse(written).unwrap();

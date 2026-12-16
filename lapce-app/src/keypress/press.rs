@@ -459,9 +459,17 @@ mod tests {
         }
     }
 
-    /// The probe's rows: layout, case, and the press winit reported.
+    /// The probe's rows for us, de, fr and es: layout, case, the press winit reported, and its
+    /// forms.
     fn probed() -> Vec<(&'static str, &'static str, KeyPress, Vec<&'static str>)> {
-        include_str!("testdata/probe_presses.tsv")
+        probe_rows(include_str!("testdata/probe_presses.tsv"))
+    }
+
+    /// The rows of a probe fixture.
+    fn probe_rows(
+        fixture: &'static str,
+    ) -> Vec<(&'static str, &'static str, KeyPress, Vec<&'static str>)> {
+        fixture
             .lines()
             .filter(|line| !line.starts_with('#'))
             .map(|line| {
@@ -594,10 +602,12 @@ mod tests {
         }
         let mut checked = 0;
         let mut wrong = Vec::new();
-        for (layout, case, press, _) in &rows {
+        let russian = probe_rows(include_str!("testdata/probe_presses_ru.tsv"));
+        for (layout, case, press, _) in rows.iter().chain(&russian) {
             let table = match *layout {
                 "us" => &vscode["linux_en_us"],
                 "de" => &german,
+                "ru" => &vscode["linux_ru"],
                 _ => continue,
             };
             let KeyInput::Keyboard {
@@ -615,8 +625,9 @@ mod tests {
             let Some(chars) = table.get(physical) else {
                 continue;
             };
-            // VS Code's en_us table has a third level on IntlBackslash that xkb's us lacks.
-            if *layout == "us"
+            // VS Code's en_us and ru tables have a third level on IntlBackslash that xkb's us
+            // and ru lack.
+            if matches!(*layout, "us" | "ru")
                 && *physical == Code::IntlBackslash
                 && case.ends_with("AltGr")
             {
@@ -719,8 +730,10 @@ mod tests {
     }
 
     /// Why Lapce and VS Code differ on a press, or `None` when no rule says.
+    #[allow(clippy::too_many_arguments)]
     fn rule(
         os: Os,
+        takes_text: bool,
         code: Code,
         press: &KeyPress,
         combinations: &[&str],
@@ -755,6 +768,12 @@ mod tests {
         } else if os == Os::MacOs && mods.contains(ctrl_alt) {
             // VS Code types Option's character with Ctrl held; winit heeds Shift only then.
             "mac-ctrl-option"
+        } else if press.us_letter().is_none()
+            && matches!(own, Key::Character(own) if !own.is_ascii())
+        {
+            // VS Code names a non-letter key whose own character is not Latin by its US key;
+            // Lapce by the character it types.
+            "non-latin-symbol"
         } else if os == Os::MacOs
             && mods.contains(Modifiers::ALT | Modifiers::SHIFT)
             && (vscode_only
@@ -764,6 +783,16 @@ mod tests {
             // VS Code binds Option+Shift on a key by the character Shift types on it, where
             // Lapce has the Option character and the key's own.
             "option-shift"
+        } else if let Some(spellings) = vscode_only
+            && takes_text
+            && !mods
+                .intersects(Modifiers::CONTROL | Modifiers::ALT | Modifiers::META)
+            && press
+                .us_letter()
+                .is_some_and(|letter| spellings.contains(&letter))
+        {
+            // Typing a non-Latin letter where text goes runs no Latin binding.
+            "taking-text"
         } else if vscode_only.is_some() {
             return None;
         } else {
@@ -784,16 +813,12 @@ mod tests {
         })
     }
 
-    /// Every difference between Lapce's forms and VS Code's combinations on its recorded
-    /// layouts, one line each: layout, press, side, binding, rule.
-    fn vscode_differences() -> String {
+    /// Every difference between Lapce's forms, in a focus that takes text or not, and VS Code's
+    /// combinations on its recorded layouts, one line each: layout, press, side, binding, rule.
+    fn vscode_differences(combinations: &str, takes_text: bool) -> String {
         let keys = vscode_keys();
-        let mut out = String::from(
-            "# Where Lapce's forms and VS Code's KeyCode combinations differ on the layouts in\n\
-             # vscode_keys.tsv (MIT, see vscode-LICENSE.txt). Columns: layout, press, the side with\n\
-             # the extra binding, the binding, and the rule that makes it.\n",
-        );
-        for line in include_str!("testdata/vscode_combinations.tsv").lines() {
+        let mut out = String::new();
+        for line in combinations.lines() {
             if line.starts_with('#') {
                 continue;
             }
@@ -811,7 +836,7 @@ mod tests {
             let Some(press) = synthesise(os, code, chars, mods, false) else {
                 continue;
             };
-            let forms = press.forms_on(os);
+            let forms = press.forms_in(os, takes_text);
             let spelled: Vec<Vec<KeyMapPress>> =
                 combinations.iter().map(|c| vscode_spellings(c)).collect();
             let vscode: Vec<KeyMapPress> =
@@ -826,6 +851,7 @@ mod tests {
                 if !spellings.iter().any(|s| forms.contains(s)) {
                     let why = rule(
                         os,
+                        takes_text,
                         code,
                         &press,
                         combinations,
@@ -836,7 +862,7 @@ mod tests {
                     line("vscode", combination, why);
                 }
             }
-            let (typed, _) = press.typed_and_base(os);
+            let (typed, base) = press.typed_and_base(os);
             for form in &forms {
                 if vscode.contains(form) {
                     continue;
@@ -844,8 +870,19 @@ mod tests {
                 if Some(form) == typed.as_ref() && unnameable(os, &press, form) {
                     continue;
                 }
-                let why =
-                    rule(os, code, &press, combinations, None, Some(form), &vscode);
+                if Some(form) == base.as_ref() && own_not_ascii(&press, form) {
+                    continue;
+                }
+                let why = rule(
+                    os,
+                    takes_text,
+                    code,
+                    &press,
+                    combinations,
+                    None,
+                    Some(form),
+                    &vscode,
+                );
                 line("lapce", &form.to_string(), why);
             }
         }
@@ -871,21 +908,178 @@ mod tests {
         (!form.is_ascii() || option) && (form == c || *form == c.to_lowercase())
     }
 
-    /// The differences from VS Code, each with its rule, in `vscode_differences.tsv`. Set
+    /// Whether `base` is a letter key's own character and that is not ASCII, which VS Code has
+    /// no KeyCode for: the key's US letter names it instead.
+    fn own_not_ascii(press: &KeyPress, base: &KeyMapPress) -> bool {
+        if press.us_letter().is_none() {
+            return false;
+        }
+        let KeyInput::Keyboard {
+            key_without_modifiers: Key::Character(own),
+            ..
+        } = &press.key
+        else {
+            return false;
+        };
+        !own.is_ascii()
+            && base.key == KeyMapKey::Logical(Key::Character(own.to_lowercase()))
+    }
+
+    /// Writes `got` to `path` when `variable` is set, then checks it has no unexplained line
+    /// and equals the file.
+    fn check_differences(path: &str, variable: &str, got: &str) {
+        if std::env::var_os(variable).is_some() {
+            std::fs::write(path, got).unwrap();
+        }
+        let unexplained: Vec<_> =
+            got.lines().filter(|l| l.ends_with("UNEXPLAINED")).collect();
+        assert!(unexplained.is_empty(), "{unexplained:#?}");
+        assert_eq!(got, std::fs::read_to_string(path).unwrap());
+    }
+
+    /// Lapce's forms on non-Latin layouts against VS Code's, in a focus that does not take text
+    /// and one that does, in `vscode_non_latin_differences.tsv`. Set
     /// `LAPCE_RECORD_VSCODE_DIFFERENCES=1` to write them again.
+    #[test]
+    fn on_non_latin_layouts_lapce_differs_from_vscode_only_where_a_rule_says() {
+        let combinations =
+            include_str!("testdata/vscode_non_latin_combinations.tsv");
+        let mut got = String::from(
+            "# Where Lapce's forms and VS Code's KeyCode combinations differ on the layouts in\n\
+             # vscode_non_latin_combinations.tsv (MIT, see vscode-LICENSE.txt), in a focus that\n\
+             # does not take text and one that does. Columns: focus, layout, press, the side with\n\
+             # the extra binding, the binding, and the rule that makes it.\n",
+        );
+        for (focus, takes_text) in [("command", false), ("text", true)] {
+            for line in vscode_differences(combinations, takes_text).lines() {
+                got.push_str(&format!("{focus}\t{line}\n"));
+            }
+        }
+        check_differences(
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/src/keypress/testdata/vscode_non_latin_differences.tsv"
+            ),
+            "LAPCE_RECORD_VSCODE_DIFFERENCES",
+            &got,
+        );
+    }
+
+    /// The differences from VS Code, each with its rule, in `vscode_differences.tsv`. Set
+    /// `LAPCE_RECORD_VSCODE_DIFFERENCES=1` to write them again. On these Latin layouts the
+    /// focus makes no difference.
     #[test]
     fn lapce_differs_from_vscode_only_where_a_rule_says() {
         let path = concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/src/keypress/testdata/vscode_differences.tsv"
         );
-        let got = vscode_differences();
-        if std::env::var_os("LAPCE_RECORD_VSCODE_DIFFERENCES").is_some() {
-            std::fs::write(path, &got).unwrap();
+        let combinations = include_str!("testdata/vscode_combinations.tsv");
+        let differences = vscode_differences(combinations, false);
+        assert_eq!(differences, vscode_differences(combinations, true));
+        let got = format!(
+            "# Where Lapce's forms and VS Code's KeyCode combinations differ on the layouts in\n\
+             # vscode_keys.tsv (MIT, see vscode-LICENSE.txt). Columns: layout, press, the side with\n\
+             # the extra binding, the binding, and the rule that makes it.\n{differences}"
+        );
+        check_differences(path, "LAPCE_RECORD_VSCODE_DIFFERENCES", &got);
+    }
+
+    #[test]
+    fn every_probed_russian_press_has_the_forms_its_row_lists() {
+        let rows = probe_rows(include_str!("testdata/probe_presses_ru.tsv"));
+        assert!(rows.iter().all(|row| row.0 == "ru") && !rows.is_empty());
+        let command = Modifiers::CONTROL | Modifiers::ALT | Modifiers::META;
+        let wrong: Vec<_> = rows
+            .iter()
+            .filter_map(|(_, case, press, forms)| {
+                let not_text: Vec<_> =
+                    forms.iter().map(|f| fixture_form(f)).collect();
+                // Taking text, a plain or Shift-only press loses its US letter.
+                let text: Vec<_> = if press.mods.intersects(command) {
+                    not_text.clone()
+                } else {
+                    not_text
+                        .iter()
+                        .filter(|f| Some(*f) != press.us_letter().as_ref())
+                        .cloned()
+                        .collect()
+                };
+                let got = (
+                    press.forms_in(Os::Linux, false),
+                    press.forms_in(Os::Linux, true),
+                );
+                (got != (not_text, text))
+                    .then(|| format!("{case}: {got:?}, want {forms:?}"))
+            })
+            .collect();
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    #[test]
+    fn a_latin_press_has_the_same_forms_in_any_focus() {
+        let wrong: Vec<_> = probed()
+            .iter()
+            .filter_map(|(layout, case, press, _)| {
+                let forms = press.forms_on(Os::Linux);
+                let in_focus =
+                    [false, true].map(|text| press.forms_in(Os::Linux, text));
+                (in_focus != [forms.clone(), forms])
+                    .then(|| format!("{layout} {case}"))
+            })
+            .collect();
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// Letter keys whose own character is ASCII punctuation or a non-Latin letter among Latin
+    /// ones, from xkb-data 2.42: `symbols/gr` (`simple`) AD01 is `semicolon colon`, and
+    /// `symbols/tr` (`basic`) AD08 is `idotless I`.
+    #[test]
+    fn greek_q_has_no_q_form_and_turkish_dotless_i_has_an_i_form() {
+        let ctrl = Modifiers::CONTROL;
+        let greek_ctrl_q = press(Code::KeyQ, chr(";"), chr(";"), ctrl);
+        let turkish_ctrl_i = press(Code::KeyI, chr("ı"), chr("ı"), ctrl);
+        let turkish_i = press(Code::KeyI, chr("ı"), chr("ı"), Modifiers::empty());
+        assert_eq!(
+            greek_ctrl_q.forms_in(Os::Linux, false),
+            bindings(&["ctrl+;"])
+        );
+        assert_eq!(
+            turkish_ctrl_i.forms_in(Os::Linux, true),
+            bindings(&["ctrl+ı", "ctrl+i"])
+        );
+        assert_eq!(turkish_i.forms_in(Os::Linux, true), bindings(&["ı"]));
+        assert_eq!(turkish_i.forms_in(Os::Linux, false), bindings(&["ı", "i"]));
+    }
+
+    #[test]
+    fn the_recorder_writes_a_non_latin_letter_key_as_its_us_letter() {
+        let russian_ctrl_a =
+            press(Code::KeyA, chr("ф"), chr("ф"), Modifiers::CONTROL);
+        let russian_j = press(Code::KeyJ, chr("о"), chr("о"), Modifiers::empty());
+        let semicolon =
+            press(Code::Semicolon, chr("ж"), chr("ж"), Modifiers::CONTROL);
+        for (what, press, recorded) in [
+            ("Russian Ctrl+KeyA", &russian_ctrl_a, "ctrl+a"),
+            ("Russian KeyJ", &russian_j, "j"),
+            ("Russian Ctrl+Semicolon", &semicolon, "ctrl+ж"),
+        ] {
+            let form = press.recorded_form().unwrap();
+            assert_eq!(form, fixture_form(recorded), "{what}");
+            let loaded = KeyMapPress::parse(&form.to_string()).unwrap().remove(0);
+            assert_eq!(loaded, form, "{what} reads back");
+            assert!(press.forms_in(Os::Linux, false).contains(&loaded), "{what}");
         }
-        let unexplained: Vec<_> =
-            got.lines().filter(|l| l.ends_with("UNEXPLAINED")).collect();
-        assert!(unexplained.is_empty(), "{unexplained:#?}");
-        assert_eq!(got, std::fs::read_to_string(path).unwrap());
+        // Where text goes, Ctrl+KeyA's binding still matches and plain KeyJ's does not.
+        assert!(
+            russian_ctrl_a
+                .forms_in(Os::Linux, true)
+                .contains(&fixture_form("ctrl+a"))
+        );
+        assert!(
+            !russian_j
+                .forms_in(Os::Linux, true)
+                .contains(&fixture_form("j"))
+        );
     }
 }

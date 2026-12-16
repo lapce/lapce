@@ -1,0 +1,788 @@
+# From microsoft/vscode 653339a0686fe15e17354b1550901c65a9df8b4f, src/vs/workbench/services/keybinding/test/node,
+# MIT License, Copyright (c) Microsoft Corporation: see vscode-LICENSE.txt.
+# <layout>.txt: layout, HW code combination, then each KeyCode combination VS Code
+# matches the press by.
+linux_ru	KeyA	A
+linux_ru	Ctrl+KeyA	Ctrl+A
+linux_ru	Shift+KeyA	Shift+A
+linux_ru	Ctrl+Shift+KeyA	Ctrl+Shift+A
+linux_ru	Alt+KeyA	Alt+A
+linux_ru	Ctrl+Alt+KeyA	Ctrl+Alt+A
+linux_ru	Shift+Alt+KeyA	Shift+Alt+A
+linux_ru	Ctrl+Shift+Alt+KeyA	Ctrl+Shift+Alt+A
+linux_ru	KeyB	B
+linux_ru	Ctrl+KeyB	Ctrl+B
+linux_ru	Shift+KeyB	Shift+B
+linux_ru	Ctrl+Shift+KeyB	Ctrl+Shift+B
+linux_ru	Alt+KeyB	Alt+B
+linux_ru	Ctrl+Alt+KeyB	Ctrl+Alt+B
+linux_ru	Shift+Alt+KeyB	Shift+Alt+B
+linux_ru	Ctrl+Shift+Alt+KeyB	Ctrl+Shift+Alt+B
+linux_ru	KeyC	C
+linux_ru	Ctrl+KeyC	Ctrl+C
+linux_ru	Shift+KeyC	Shift+C
+linux_ru	Ctrl+Shift+KeyC	Ctrl+Shift+C
+linux_ru	Alt+KeyC	Alt+C
+linux_ru	Ctrl+Alt+KeyC	Ctrl+Alt+C
+linux_ru	Shift+Alt+KeyC	Shift+Alt+C
+linux_ru	Ctrl+Shift+Alt+KeyC	Ctrl+Shift+Alt+C
+linux_ru	KeyD	D
+linux_ru	Ctrl+KeyD	Ctrl+D
+linux_ru	Shift+KeyD	Shift+D
+linux_ru	Ctrl+Shift+KeyD	Ctrl+Shift+D
+linux_ru	Alt+KeyD	Alt+D
+linux_ru	Ctrl+Alt+KeyD	Ctrl+Alt+D
+linux_ru	Shift+Alt+KeyD	Shift+Alt+D
+linux_ru	Ctrl+Shift+Alt+KeyD	Ctrl+Shift+Alt+D
+linux_ru	KeyE	E
+linux_ru	Ctrl+KeyE	Ctrl+E
+linux_ru	Shift+KeyE	Shift+E
+linux_ru	Ctrl+Shift+KeyE	Ctrl+Shift+E
+linux_ru	Alt+KeyE	Alt+E
+linux_ru	Ctrl+Alt+KeyE	Ctrl+Alt+E
+linux_ru	Shift+Alt+KeyE	Shift+Alt+E
+linux_ru	Ctrl+Shift+Alt+KeyE	Ctrl+Shift+Alt+E
+linux_ru	KeyF	F
+linux_ru	Ctrl+KeyF	Ctrl+F
+linux_ru	Shift+KeyF	Shift+F
+linux_ru	Ctrl+Shift+KeyF	Ctrl+Shift+F
+linux_ru	Alt+KeyF	Alt+F
+linux_ru	Ctrl+Alt+KeyF	Ctrl+Alt+F
+linux_ru	Shift+Alt+KeyF	Shift+Alt+F
+linux_ru	Ctrl+Shift+Alt+KeyF	Ctrl+Shift+Alt+F
+linux_ru	KeyG	G
+linux_ru	Ctrl+KeyG	Ctrl+G
+linux_ru	Shift+KeyG	Shift+G
+linux_ru	Ctrl+Shift+KeyG	Ctrl+Shift+G
+linux_ru	Alt+KeyG	Alt+G
+linux_ru	Ctrl+Alt+KeyG	Ctrl+Alt+G
+linux_ru	Shift+Alt+KeyG	Shift+Alt+G
+linux_ru	Ctrl+Shift+Alt+KeyG	Ctrl+Shift+Alt+G
+linux_ru	KeyH	H
+linux_ru	Ctrl+KeyH	Ctrl+H
+linux_ru	Shift+KeyH	Shift+H
+linux_ru	Ctrl+Shift+KeyH	Ctrl+Shift+H
+linux_ru	Alt+KeyH	Alt+H
+linux_ru	Ctrl+Alt+KeyH	Ctrl+Alt+H
+linux_ru	Shift+Alt+KeyH	Shift+Alt+H
+linux_ru	Ctrl+Shift+Alt+KeyH	Ctrl+Shift+Alt+H
+linux_ru	KeyI	I
+linux_ru	Ctrl+KeyI	Ctrl+I
+linux_ru	Shift+KeyI	Shift+I
+linux_ru	Ctrl+Shift+KeyI	Ctrl+Shift+I
+linux_ru	Alt+KeyI	Alt+I
+linux_ru	Ctrl+Alt+KeyI	Ctrl+Alt+I
+linux_ru	Shift+Alt+KeyI	Shift+Alt+I
+linux_ru	Ctrl+Shift+Alt+KeyI	Ctrl+Shift+Alt+I
+linux_ru	KeyJ	J
+linux_ru	Ctrl+KeyJ	Ctrl+J
+linux_ru	Shift+KeyJ	Shift+J
+linux_ru	Ctrl+Shift+KeyJ	Ctrl+Shift+J
+linux_ru	Alt+KeyJ	Alt+J
+linux_ru	Ctrl+Alt+KeyJ	Ctrl+Alt+J
+linux_ru	Shift+Alt+KeyJ	Shift+Alt+J
+linux_ru	Ctrl+Shift+Alt+KeyJ	Ctrl+Shift+Alt+J
+linux_ru	KeyK	K
+linux_ru	Ctrl+KeyK	Ctrl+K
+linux_ru	Shift+KeyK	Shift+K
+linux_ru	Ctrl+Shift+KeyK	Ctrl+Shift+K
+linux_ru	Alt+KeyK	Alt+K
+linux_ru	Ctrl+Alt+KeyK	Ctrl+Alt+K
+linux_ru	Shift+Alt+KeyK	Shift+Alt+K
+linux_ru	Ctrl+Shift+Alt+KeyK	Ctrl+Shift+Alt+K
+linux_ru	KeyL	L
+linux_ru	Ctrl+KeyL	Ctrl+L
+linux_ru	Shift+KeyL	Shift+L
+linux_ru	Ctrl+Shift+KeyL	Ctrl+Shift+L
+linux_ru	Alt+KeyL	Alt+L
+linux_ru	Ctrl+Alt+KeyL	Ctrl+Alt+L
+linux_ru	Shift+Alt+KeyL	Shift+Alt+L
+linux_ru	Ctrl+Shift+Alt+KeyL	Ctrl+Shift+Alt+L
+linux_ru	KeyM	M
+linux_ru	Ctrl+KeyM	Ctrl+M
+linux_ru	Shift+KeyM	Shift+M
+linux_ru	Ctrl+Shift+KeyM	Ctrl+Shift+M
+linux_ru	Alt+KeyM	Alt+M
+linux_ru	Ctrl+Alt+KeyM	Ctrl+Alt+M
+linux_ru	Shift+Alt+KeyM	Shift+Alt+M
+linux_ru	Ctrl+Shift+Alt+KeyM	Ctrl+Shift+Alt+M
+linux_ru	KeyN	N
+linux_ru	Ctrl+KeyN	Ctrl+N
+linux_ru	Shift+KeyN	Shift+N
+linux_ru	Ctrl+Shift+KeyN	Ctrl+Shift+N
+linux_ru	Alt+KeyN	Alt+N
+linux_ru	Ctrl+Alt+KeyN	Ctrl+Alt+N
+linux_ru	Shift+Alt+KeyN	Shift+Alt+N
+linux_ru	Ctrl+Shift+Alt+KeyN	Ctrl+Shift+Alt+N
+linux_ru	KeyO	O
+linux_ru	Ctrl+KeyO	Ctrl+O
+linux_ru	Shift+KeyO	Shift+O
+linux_ru	Ctrl+Shift+KeyO	Ctrl+Shift+O
+linux_ru	Alt+KeyO	Alt+O
+linux_ru	Ctrl+Alt+KeyO	Ctrl+Alt+O
+linux_ru	Shift+Alt+KeyO	Shift+Alt+O
+linux_ru	Ctrl+Shift+Alt+KeyO	Ctrl+Shift+Alt+O
+linux_ru	KeyP	P
+linux_ru	Ctrl+KeyP	Ctrl+P
+linux_ru	Shift+KeyP	Shift+P
+linux_ru	Ctrl+Shift+KeyP	Ctrl+Shift+P
+linux_ru	Alt+KeyP	Alt+P
+linux_ru	Ctrl+Alt+KeyP	Ctrl+Alt+P
+linux_ru	Shift+Alt+KeyP	Shift+Alt+P
+linux_ru	Ctrl+Shift+Alt+KeyP	Ctrl+Shift+Alt+P
+linux_ru	KeyQ	Q
+linux_ru	Ctrl+KeyQ	Ctrl+Q
+linux_ru	Shift+KeyQ	Shift+Q
+linux_ru	Ctrl+Shift+KeyQ	Ctrl+Shift+Q
+linux_ru	Alt+KeyQ	Alt+Q
+linux_ru	Ctrl+Alt+KeyQ	Ctrl+Alt+Q
+linux_ru	Shift+Alt+KeyQ	Shift+Alt+Q
+linux_ru	Ctrl+Shift+Alt+KeyQ	Ctrl+Shift+Alt+Q
+linux_ru	KeyR	R
+linux_ru	Ctrl+KeyR	Ctrl+R
+linux_ru	Shift+KeyR	Shift+R
+linux_ru	Ctrl+Shift+KeyR	Ctrl+Shift+R
+linux_ru	Alt+KeyR	Alt+R
+linux_ru	Ctrl+Alt+KeyR	Ctrl+Alt+R
+linux_ru	Shift+Alt+KeyR	Shift+Alt+R
+linux_ru	Ctrl+Shift+Alt+KeyR	Ctrl+Shift+Alt+R
+linux_ru	KeyS	S
+linux_ru	Ctrl+KeyS	Ctrl+S
+linux_ru	Shift+KeyS	Shift+S
+linux_ru	Ctrl+Shift+KeyS	Ctrl+Shift+S
+linux_ru	Alt+KeyS	Alt+S
+linux_ru	Ctrl+Alt+KeyS	Ctrl+Alt+S
+linux_ru	Shift+Alt+KeyS	Shift+Alt+S
+linux_ru	Ctrl+Shift+Alt+KeyS	Ctrl+Shift+Alt+S
+linux_ru	KeyT	T
+linux_ru	Ctrl+KeyT	Ctrl+T
+linux_ru	Shift+KeyT	Shift+T
+linux_ru	Ctrl+Shift+KeyT	Ctrl+Shift+T
+linux_ru	Alt+KeyT	Alt+T
+linux_ru	Ctrl+Alt+KeyT	Ctrl+Alt+T
+linux_ru	Shift+Alt+KeyT	Shift+Alt+T
+linux_ru	Ctrl+Shift+Alt+KeyT	Ctrl+Shift+Alt+T
+linux_ru	KeyU	U
+linux_ru	Ctrl+KeyU	Ctrl+U
+linux_ru	Shift+KeyU	Shift+U
+linux_ru	Ctrl+Shift+KeyU	Ctrl+Shift+U
+linux_ru	Alt+KeyU	Alt+U
+linux_ru	Ctrl+Alt+KeyU	Ctrl+Alt+U
+linux_ru	Shift+Alt+KeyU	Shift+Alt+U
+linux_ru	Ctrl+Shift+Alt+KeyU	Ctrl+Shift+Alt+U
+linux_ru	KeyV	V
+linux_ru	Ctrl+KeyV	Ctrl+V
+linux_ru	Shift+KeyV	Shift+V
+linux_ru	Ctrl+Shift+KeyV	Ctrl+Shift+V
+linux_ru	Alt+KeyV	Alt+V
+linux_ru	Ctrl+Alt+KeyV	Ctrl+Alt+V
+linux_ru	Shift+Alt+KeyV	Shift+Alt+V
+linux_ru	Ctrl+Shift+Alt+KeyV	Ctrl+Shift+Alt+V
+linux_ru	KeyW	W
+linux_ru	Ctrl+KeyW	Ctrl+W
+linux_ru	Shift+KeyW	Shift+W
+linux_ru	Ctrl+Shift+KeyW	Ctrl+Shift+W
+linux_ru	Alt+KeyW	Alt+W
+linux_ru	Ctrl+Alt+KeyW	Ctrl+Alt+W
+linux_ru	Shift+Alt+KeyW	Shift+Alt+W
+linux_ru	Ctrl+Shift+Alt+KeyW	Ctrl+Shift+Alt+W
+linux_ru	KeyX	X
+linux_ru	Ctrl+KeyX	Ctrl+X
+linux_ru	Shift+KeyX	Shift+X
+linux_ru	Ctrl+Shift+KeyX	Ctrl+Shift+X
+linux_ru	Alt+KeyX	Alt+X
+linux_ru	Ctrl+Alt+KeyX	Ctrl+Alt+X
+linux_ru	Shift+Alt+KeyX	Shift+Alt+X
+linux_ru	Ctrl+Shift+Alt+KeyX	Ctrl+Shift+Alt+X
+linux_ru	KeyY	Y
+linux_ru	Ctrl+KeyY	Ctrl+Y
+linux_ru	Shift+KeyY	Shift+Y
+linux_ru	Ctrl+Shift+KeyY	Ctrl+Shift+Y
+linux_ru	Alt+KeyY	Alt+Y
+linux_ru	Ctrl+Alt+KeyY	Ctrl+Alt+Y
+linux_ru	Shift+Alt+KeyY	Shift+Alt+Y
+linux_ru	Ctrl+Shift+Alt+KeyY	Ctrl+Shift+Alt+Y
+linux_ru	KeyZ	Z
+linux_ru	Ctrl+KeyZ	Ctrl+Z
+linux_ru	Shift+KeyZ	Shift+Z
+linux_ru	Ctrl+Shift+KeyZ	Ctrl+Shift+Z
+linux_ru	Alt+KeyZ	Alt+Z
+linux_ru	Ctrl+Alt+KeyZ	Ctrl+Alt+Z
+linux_ru	Shift+Alt+KeyZ	Shift+Alt+Z
+linux_ru	Ctrl+Shift+Alt+KeyZ	Ctrl+Shift+Alt+Z
+linux_ru	Digit1	1
+linux_ru	Ctrl+Digit1	Ctrl+1
+linux_ru	Shift+Digit1	Shift+1
+linux_ru	Ctrl+Shift+Digit1	Ctrl+Shift+1
+linux_ru	Alt+Digit1	Alt+1
+linux_ru	Ctrl+Alt+Digit1	Ctrl+Alt+1
+linux_ru	Shift+Alt+Digit1	Shift+Alt+1
+linux_ru	Ctrl+Shift+Alt+Digit1	Ctrl+Shift+Alt+1
+linux_ru	Digit2	2
+linux_ru	Ctrl+Digit2	Ctrl+2
+linux_ru	Shift+Digit2	Shift+2	Shift+'
+linux_ru	Ctrl+Shift+Digit2	Ctrl+Shift+2	Ctrl+Shift+'
+linux_ru	Alt+Digit2	Alt+2
+linux_ru	Ctrl+Alt+Digit2	Ctrl+Alt+2
+linux_ru	Shift+Alt+Digit2	Shift+Alt+2	Shift+Alt+'
+linux_ru	Ctrl+Shift+Alt+Digit2	Ctrl+Shift+Alt+2	Ctrl+Shift+Alt+'
+linux_ru	Digit3	3
+linux_ru	Ctrl+Digit3	Ctrl+3
+linux_ru	Shift+Digit3	Shift+3
+linux_ru	Ctrl+Shift+Digit3	Ctrl+Shift+3
+linux_ru	Alt+Digit3	Alt+3
+linux_ru	Ctrl+Alt+Digit3	Ctrl+Alt+3
+linux_ru	Shift+Alt+Digit3	Shift+Alt+3
+linux_ru	Ctrl+Shift+Alt+Digit3	Ctrl+Shift+Alt+3
+linux_ru	Digit4	4
+linux_ru	Ctrl+Digit4	Ctrl+4
+linux_ru	Shift+Digit4	Shift+4	;
+linux_ru	Ctrl+Shift+Digit4	Ctrl+Shift+4	Ctrl+;
+linux_ru	Alt+Digit4	Alt+4
+linux_ru	Ctrl+Alt+Digit4	Ctrl+Alt+4
+linux_ru	Shift+Alt+Digit4	Shift+Alt+4	Alt+;
+linux_ru	Ctrl+Shift+Alt+Digit4	Ctrl+Shift+Alt+4	Ctrl+Alt+;
+linux_ru	Digit5	5
+linux_ru	Ctrl+Digit5	Ctrl+5
+linux_ru	Shift+Digit5	Shift+5
+linux_ru	Ctrl+Shift+Digit5	Ctrl+Shift+5
+linux_ru	Alt+Digit5	Alt+5
+linux_ru	Ctrl+Alt+Digit5	Ctrl+Alt+5
+linux_ru	Shift+Alt+Digit5	Shift+Alt+5
+linux_ru	Ctrl+Shift+Alt+Digit5	Ctrl+Shift+Alt+5
+linux_ru	Digit6	6
+linux_ru	Ctrl+Digit6	Ctrl+6
+linux_ru	Shift+Digit6	Shift+6	Shift+;
+linux_ru	Ctrl+Shift+Digit6	Ctrl+Shift+6	Ctrl+Shift+;
+linux_ru	Alt+Digit6	Alt+6
+linux_ru	Ctrl+Alt+Digit6	Ctrl+Alt+6
+linux_ru	Shift+Alt+Digit6	Shift+Alt+6	Shift+Alt+;
+linux_ru	Ctrl+Shift+Alt+Digit6	Ctrl+Shift+Alt+6	Ctrl+Shift+Alt+;
+linux_ru	Digit7	7
+linux_ru	Ctrl+Digit7	Ctrl+7
+linux_ru	Shift+Digit7	Shift+7	Shift+/
+linux_ru	Ctrl+Shift+Digit7	Ctrl+Shift+7	Ctrl+Shift+/
+linux_ru	Alt+Digit7	Alt+7
+linux_ru	Ctrl+Alt+Digit7	Ctrl+Alt+7
+linux_ru	Shift+Alt+Digit7	Shift+Alt+7	Shift+Alt+/
+linux_ru	Ctrl+Shift+Alt+Digit7	Ctrl+Shift+Alt+7	Ctrl+Shift+Alt+/
+linux_ru	Digit8	8
+linux_ru	Ctrl+Digit8	Ctrl+8
+linux_ru	Shift+Digit8	Shift+8
+linux_ru	Ctrl+Shift+Digit8	Ctrl+Shift+8
+linux_ru	Alt+Digit8	Alt+8
+linux_ru	Ctrl+Alt+Digit8	Ctrl+Alt+8
+linux_ru	Shift+Alt+Digit8	Shift+Alt+8
+linux_ru	Ctrl+Shift+Alt+Digit8	Ctrl+Shift+Alt+8
+linux_ru	Digit9	9
+linux_ru	Ctrl+Digit9	Ctrl+9
+linux_ru	Shift+Digit9	Shift+9
+linux_ru	Ctrl+Shift+Digit9	Ctrl+Shift+9
+linux_ru	Alt+Digit9	Alt+9
+linux_ru	Ctrl+Alt+Digit9	Ctrl+Alt+9
+linux_ru	Shift+Alt+Digit9	Shift+Alt+9
+linux_ru	Ctrl+Shift+Alt+Digit9	Ctrl+Shift+Alt+9
+linux_ru	Digit0	0
+linux_ru	Ctrl+Digit0	Ctrl+0
+linux_ru	Shift+Digit0	Shift+0
+linux_ru	Ctrl+Shift+Digit0	Ctrl+Shift+0
+linux_ru	Alt+Digit0	Alt+0
+linux_ru	Ctrl+Alt+Digit0	Ctrl+Alt+0
+linux_ru	Shift+Alt+Digit0	Shift+Alt+0
+linux_ru	Ctrl+Shift+Alt+Digit0	Ctrl+Shift+Alt+0
+linux_ru	Minus	-
+linux_ru	Ctrl+Minus	Ctrl+-
+linux_ru	Shift+Minus	Shift+-
+linux_ru	Ctrl+Shift+Minus	Ctrl+Shift+-
+linux_ru	Alt+Minus	Alt+-
+linux_ru	Ctrl+Alt+Minus	Ctrl+Alt+-
+linux_ru	Shift+Alt+Minus	Shift+Alt+-
+linux_ru	Ctrl+Shift+Alt+Minus	Ctrl+Shift+Alt+-
+linux_ru	Equal	=
+linux_ru	Ctrl+Equal	Ctrl+=
+linux_ru	Shift+Equal	Shift+=
+linux_ru	Ctrl+Shift+Equal	Ctrl+Shift+=
+linux_ru	Alt+Equal	Alt+=
+linux_ru	Ctrl+Alt+Equal	Ctrl+Alt+=
+linux_ru	Shift+Alt+Equal	Shift+Alt+=
+linux_ru	Ctrl+Shift+Alt+Equal	Ctrl+Shift+Alt+=
+linux_ru	BracketLeft
+linux_ru	Ctrl+BracketLeft
+linux_ru	Shift+BracketLeft
+linux_ru	Ctrl+Shift+BracketLeft
+linux_ru	Alt+BracketLeft
+linux_ru	Ctrl+Alt+BracketLeft
+linux_ru	Shift+Alt+BracketLeft
+linux_ru	Ctrl+Shift+Alt+BracketLeft
+linux_ru	BracketRight
+linux_ru	Ctrl+BracketRight
+linux_ru	Shift+BracketRight
+linux_ru	Ctrl+Shift+BracketRight
+linux_ru	Alt+BracketRight
+linux_ru	Ctrl+Alt+BracketRight
+linux_ru	Shift+Alt+BracketRight
+linux_ru	Ctrl+Shift+Alt+BracketRight
+linux_ru	Backslash	\
+linux_ru	Ctrl+Backslash	Ctrl+\
+linux_ru	Shift+Backslash	/
+linux_ru	Ctrl+Shift+Backslash	Ctrl+/
+linux_ru	Alt+Backslash	Alt+\
+linux_ru	Ctrl+Alt+Backslash	Ctrl+Alt+\
+linux_ru	Shift+Alt+Backslash	Alt+/
+linux_ru	Ctrl+Shift+Alt+Backslash	Ctrl+Alt+/
+linux_ru	Semicolon
+linux_ru	Ctrl+Semicolon
+linux_ru	Shift+Semicolon
+linux_ru	Ctrl+Shift+Semicolon
+linux_ru	Alt+Semicolon
+linux_ru	Ctrl+Alt+Semicolon
+linux_ru	Shift+Alt+Semicolon
+linux_ru	Ctrl+Shift+Alt+Semicolon
+linux_ru	Quote
+linux_ru	Ctrl+Quote
+linux_ru	Shift+Quote
+linux_ru	Ctrl+Shift+Quote
+linux_ru	Alt+Quote
+linux_ru	Ctrl+Alt+Quote
+linux_ru	Shift+Alt+Quote
+linux_ru	Ctrl+Shift+Alt+Quote
+linux_ru	Backquote
+linux_ru	Ctrl+Backquote
+linux_ru	Shift+Backquote
+linux_ru	Ctrl+Shift+Backquote
+linux_ru	Alt+Backquote
+linux_ru	Ctrl+Alt+Backquote
+linux_ru	Shift+Alt+Backquote
+linux_ru	Ctrl+Shift+Alt+Backquote
+linux_ru	Comma
+linux_ru	Ctrl+Comma
+linux_ru	Shift+Comma
+linux_ru	Ctrl+Shift+Comma
+linux_ru	Alt+Comma
+linux_ru	Ctrl+Alt+Comma
+linux_ru	Shift+Alt+Comma
+linux_ru	Ctrl+Shift+Alt+Comma
+linux_ru	Period
+linux_ru	Ctrl+Period
+linux_ru	Shift+Period
+linux_ru	Ctrl+Shift+Period
+linux_ru	Alt+Period
+linux_ru	Ctrl+Alt+Period
+linux_ru	Shift+Alt+Period
+linux_ru	Ctrl+Shift+Alt+Period
+linux_ru	Slash	.
+linux_ru	Ctrl+Slash	Ctrl+.
+linux_ru	Shift+Slash	,
+linux_ru	Ctrl+Shift+Slash	Ctrl+,
+linux_ru	Alt+Slash	Alt+.
+linux_ru	Ctrl+Alt+Slash	Ctrl+Alt+.
+linux_ru	Shift+Alt+Slash	Alt+,
+linux_ru	Ctrl+Shift+Alt+Slash	Ctrl+Alt+,
+linux_ru	Numpad0	NumPad0
+linux_ru	Ctrl+Numpad0	Ctrl+NumPad0
+linux_ru	Shift+Numpad0	Shift+NumPad0
+linux_ru	Ctrl+Shift+Numpad0	Ctrl+Shift+NumPad0
+linux_ru	Alt+Numpad0	Alt+NumPad0
+linux_ru	Ctrl+Alt+Numpad0	Ctrl+Alt+NumPad0
+linux_ru	Shift+Alt+Numpad0	Shift+Alt+NumPad0
+linux_ru	Ctrl+Shift+Alt+Numpad0	Ctrl+Shift+Alt+NumPad0
+linux_ru	IntlBackslash	/
+linux_ru	Ctrl+IntlBackslash	Ctrl+/
+linux_ru	Shift+IntlBackslash	Shift+\
+linux_ru	Ctrl+Shift+IntlBackslash	Ctrl+Shift+\
+linux_ru	Alt+IntlBackslash	Alt+/
+linux_ru	Ctrl+Alt+IntlBackslash	Ctrl+Alt+/
+linux_ru	Shift+Alt+IntlBackslash	Shift+Alt+\
+linux_ru	Ctrl+Shift+Alt+IntlBackslash	Ctrl+Shift+Alt+\
+mac_zh_hant	KeyA	A
+mac_zh_hant	Ctrl+KeyA	Ctrl+A
+mac_zh_hant	Shift+KeyA	Shift+A
+mac_zh_hant	Ctrl+Shift+KeyA	Ctrl+Shift+A
+mac_zh_hant	Alt+KeyA	Alt+A
+mac_zh_hant	Ctrl+Alt+KeyA	Ctrl+Alt+A
+mac_zh_hant	Shift+Alt+KeyA	Shift+Alt+A
+mac_zh_hant	Ctrl+Shift+Alt+KeyA	Ctrl+Shift+Alt+A
+mac_zh_hant	KeyB	B
+mac_zh_hant	Ctrl+KeyB	Ctrl+B
+mac_zh_hant	Shift+KeyB	Shift+B
+mac_zh_hant	Ctrl+Shift+KeyB	Ctrl+Shift+B
+mac_zh_hant	Alt+KeyB	Alt+B
+mac_zh_hant	Ctrl+Alt+KeyB	Ctrl+Alt+B
+mac_zh_hant	Shift+Alt+KeyB	Shift+Alt+B
+mac_zh_hant	Ctrl+Shift+Alt+KeyB	Ctrl+Shift+Alt+B
+mac_zh_hant	KeyC	C
+mac_zh_hant	Ctrl+KeyC	Ctrl+C
+mac_zh_hant	Shift+KeyC	Shift+C
+mac_zh_hant	Ctrl+Shift+KeyC	Ctrl+Shift+C
+mac_zh_hant	Alt+KeyC	Alt+C
+mac_zh_hant	Ctrl+Alt+KeyC	Ctrl+Alt+C
+mac_zh_hant	Shift+Alt+KeyC	Shift+Alt+C
+mac_zh_hant	Ctrl+Shift+Alt+KeyC	Ctrl+Shift+Alt+C
+mac_zh_hant	KeyD	D
+mac_zh_hant	Ctrl+KeyD	Ctrl+D
+mac_zh_hant	Shift+KeyD	Shift+D
+mac_zh_hant	Ctrl+Shift+KeyD	Ctrl+Shift+D
+mac_zh_hant	Alt+KeyD	Alt+D
+mac_zh_hant	Ctrl+Alt+KeyD	Ctrl+Alt+D
+mac_zh_hant	Shift+Alt+KeyD	Shift+Alt+D
+mac_zh_hant	Ctrl+Shift+Alt+KeyD	Ctrl+Shift+Alt+D
+mac_zh_hant	KeyE	E
+mac_zh_hant	Ctrl+KeyE	Ctrl+E
+mac_zh_hant	Shift+KeyE	Shift+E
+mac_zh_hant	Ctrl+Shift+KeyE	Ctrl+Shift+E
+mac_zh_hant	Alt+KeyE	Alt+E
+mac_zh_hant	Ctrl+Alt+KeyE	Ctrl+Alt+E
+mac_zh_hant	Shift+Alt+KeyE	Shift+Alt+E
+mac_zh_hant	Ctrl+Shift+Alt+KeyE	Ctrl+Shift+Alt+E
+mac_zh_hant	KeyF	F
+mac_zh_hant	Ctrl+KeyF	Ctrl+F
+mac_zh_hant	Shift+KeyF	Shift+F
+mac_zh_hant	Ctrl+Shift+KeyF	Ctrl+Shift+F
+mac_zh_hant	Alt+KeyF	Alt+F
+mac_zh_hant	Ctrl+Alt+KeyF	Ctrl+Alt+F
+mac_zh_hant	Shift+Alt+KeyF	Shift+Alt+F
+mac_zh_hant	Ctrl+Shift+Alt+KeyF	Ctrl+Shift+Alt+F
+mac_zh_hant	KeyG	G
+mac_zh_hant	Ctrl+KeyG	Ctrl+G
+mac_zh_hant	Shift+KeyG	Shift+G
+mac_zh_hant	Ctrl+Shift+KeyG	Ctrl+Shift+G
+mac_zh_hant	Alt+KeyG	Alt+G
+mac_zh_hant	Ctrl+Alt+KeyG	Ctrl+Alt+G
+mac_zh_hant	Shift+Alt+KeyG	Shift+Alt+G
+mac_zh_hant	Ctrl+Shift+Alt+KeyG	Ctrl+Shift+Alt+G
+mac_zh_hant	KeyH	H
+mac_zh_hant	Ctrl+KeyH	Ctrl+H
+mac_zh_hant	Shift+KeyH	Shift+H
+mac_zh_hant	Ctrl+Shift+KeyH	Ctrl+Shift+H
+mac_zh_hant	Alt+KeyH	Alt+H
+mac_zh_hant	Ctrl+Alt+KeyH	Ctrl+Alt+H
+mac_zh_hant	Shift+Alt+KeyH	Shift+Alt+H
+mac_zh_hant	Ctrl+Shift+Alt+KeyH	Ctrl+Shift+Alt+H
+mac_zh_hant	KeyI	I
+mac_zh_hant	Ctrl+KeyI	Ctrl+I
+mac_zh_hant	Shift+KeyI	Shift+I
+mac_zh_hant	Ctrl+Shift+KeyI	Ctrl+Shift+I
+mac_zh_hant	Alt+KeyI	Alt+I
+mac_zh_hant	Ctrl+Alt+KeyI	Ctrl+Alt+I
+mac_zh_hant	Shift+Alt+KeyI	Shift+Alt+I
+mac_zh_hant	Ctrl+Shift+Alt+KeyI	Ctrl+Shift+Alt+I
+mac_zh_hant	KeyJ	J
+mac_zh_hant	Ctrl+KeyJ	Ctrl+J
+mac_zh_hant	Shift+KeyJ	Shift+J
+mac_zh_hant	Ctrl+Shift+KeyJ	Ctrl+Shift+J
+mac_zh_hant	Alt+KeyJ	Alt+J
+mac_zh_hant	Ctrl+Alt+KeyJ	Ctrl+Alt+J
+mac_zh_hant	Shift+Alt+KeyJ	Shift+Alt+J
+mac_zh_hant	Ctrl+Shift+Alt+KeyJ	Ctrl+Shift+Alt+J
+mac_zh_hant	KeyK	K
+mac_zh_hant	Ctrl+KeyK	Ctrl+K
+mac_zh_hant	Shift+KeyK	Shift+K
+mac_zh_hant	Ctrl+Shift+KeyK	Ctrl+Shift+K
+mac_zh_hant	Alt+KeyK	Alt+K
+mac_zh_hant	Ctrl+Alt+KeyK	Ctrl+Alt+K
+mac_zh_hant	Shift+Alt+KeyK	Shift+Alt+K
+mac_zh_hant	Ctrl+Shift+Alt+KeyK	Ctrl+Shift+Alt+K
+mac_zh_hant	KeyL	L
+mac_zh_hant	Ctrl+KeyL	Ctrl+L
+mac_zh_hant	Shift+KeyL	Shift+L
+mac_zh_hant	Ctrl+Shift+KeyL	Ctrl+Shift+L
+mac_zh_hant	Alt+KeyL	Alt+L
+mac_zh_hant	Ctrl+Alt+KeyL	Ctrl+Alt+L
+mac_zh_hant	Shift+Alt+KeyL	Shift+Alt+L
+mac_zh_hant	Ctrl+Shift+Alt+KeyL	Ctrl+Shift+Alt+L
+mac_zh_hant	KeyM	M
+mac_zh_hant	Ctrl+KeyM	Ctrl+M
+mac_zh_hant	Shift+KeyM	Shift+M
+mac_zh_hant	Ctrl+Shift+KeyM	Ctrl+Shift+M
+mac_zh_hant	Alt+KeyM	Alt+M
+mac_zh_hant	Ctrl+Alt+KeyM	Ctrl+Alt+M
+mac_zh_hant	Shift+Alt+KeyM	Shift+Alt+M
+mac_zh_hant	Ctrl+Shift+Alt+KeyM	Ctrl+Shift+Alt+M
+mac_zh_hant	KeyN	N
+mac_zh_hant	Ctrl+KeyN	Ctrl+N
+mac_zh_hant	Shift+KeyN	Shift+N
+mac_zh_hant	Ctrl+Shift+KeyN	Ctrl+Shift+N
+mac_zh_hant	Alt+KeyN	Alt+N
+mac_zh_hant	Ctrl+Alt+KeyN	Ctrl+Alt+N
+mac_zh_hant	Shift+Alt+KeyN	Shift+Alt+N
+mac_zh_hant	Ctrl+Shift+Alt+KeyN	Ctrl+Shift+Alt+N
+mac_zh_hant	KeyO	O
+mac_zh_hant	Ctrl+KeyO	Ctrl+O
+mac_zh_hant	Shift+KeyO	Shift+O
+mac_zh_hant	Ctrl+Shift+KeyO	Ctrl+Shift+O
+mac_zh_hant	Alt+KeyO	Alt+O
+mac_zh_hant	Ctrl+Alt+KeyO	Ctrl+Alt+O
+mac_zh_hant	Shift+Alt+KeyO	Shift+Alt+O
+mac_zh_hant	Ctrl+Shift+Alt+KeyO	Ctrl+Shift+Alt+O
+mac_zh_hant	KeyP	P
+mac_zh_hant	Ctrl+KeyP	Ctrl+P
+mac_zh_hant	Shift+KeyP	Shift+P
+mac_zh_hant	Ctrl+Shift+KeyP	Ctrl+Shift+P
+mac_zh_hant	Alt+KeyP	Alt+P
+mac_zh_hant	Ctrl+Alt+KeyP	Ctrl+Alt+P
+mac_zh_hant	Shift+Alt+KeyP	Shift+Alt+P
+mac_zh_hant	Ctrl+Shift+Alt+KeyP	Ctrl+Shift+Alt+P
+mac_zh_hant	KeyQ	Q
+mac_zh_hant	Ctrl+KeyQ	Ctrl+Q
+mac_zh_hant	Shift+KeyQ	Shift+Q
+mac_zh_hant	Ctrl+Shift+KeyQ	Ctrl+Shift+Q
+mac_zh_hant	Alt+KeyQ	Alt+Q
+mac_zh_hant	Ctrl+Alt+KeyQ	Ctrl+Alt+Q
+mac_zh_hant	Shift+Alt+KeyQ	Shift+Alt+Q
+mac_zh_hant	Ctrl+Shift+Alt+KeyQ	Ctrl+Shift+Alt+Q
+mac_zh_hant	KeyR	R
+mac_zh_hant	Ctrl+KeyR	Ctrl+R
+mac_zh_hant	Shift+KeyR	Shift+R
+mac_zh_hant	Ctrl+Shift+KeyR	Ctrl+Shift+R
+mac_zh_hant	Alt+KeyR	Alt+R
+mac_zh_hant	Ctrl+Alt+KeyR	Ctrl+Alt+R
+mac_zh_hant	Shift+Alt+KeyR	Shift+Alt+R
+mac_zh_hant	Ctrl+Shift+Alt+KeyR	Ctrl+Shift+Alt+R
+mac_zh_hant	KeyS	S
+mac_zh_hant	Ctrl+KeyS	Ctrl+S
+mac_zh_hant	Shift+KeyS	Shift+S
+mac_zh_hant	Ctrl+Shift+KeyS	Ctrl+Shift+S
+mac_zh_hant	Alt+KeyS	Alt+S
+mac_zh_hant	Ctrl+Alt+KeyS	Ctrl+Alt+S
+mac_zh_hant	Shift+Alt+KeyS	Shift+Alt+S
+mac_zh_hant	Ctrl+Shift+Alt+KeyS	Ctrl+Shift+Alt+S
+mac_zh_hant	KeyT	T
+mac_zh_hant	Ctrl+KeyT	Ctrl+T
+mac_zh_hant	Shift+KeyT	Shift+T
+mac_zh_hant	Ctrl+Shift+KeyT	Ctrl+Shift+T
+mac_zh_hant	Alt+KeyT	Alt+T
+mac_zh_hant	Ctrl+Alt+KeyT	Ctrl+Alt+T
+mac_zh_hant	Shift+Alt+KeyT	Shift+Alt+T
+mac_zh_hant	Ctrl+Shift+Alt+KeyT	Ctrl+Shift+Alt+T
+mac_zh_hant	KeyU	U
+mac_zh_hant	Ctrl+KeyU	Ctrl+U
+mac_zh_hant	Shift+KeyU	Shift+U
+mac_zh_hant	Ctrl+Shift+KeyU	Ctrl+Shift+U
+mac_zh_hant	Alt+KeyU	Alt+U
+mac_zh_hant	Ctrl+Alt+KeyU	Ctrl+Alt+U
+mac_zh_hant	Shift+Alt+KeyU	Shift+Alt+U
+mac_zh_hant	Ctrl+Shift+Alt+KeyU	Ctrl+Shift+Alt+U
+mac_zh_hant	KeyV	V
+mac_zh_hant	Ctrl+KeyV	Ctrl+V
+mac_zh_hant	Shift+KeyV	Shift+V
+mac_zh_hant	Ctrl+Shift+KeyV	Ctrl+Shift+V
+mac_zh_hant	Alt+KeyV	Alt+V
+mac_zh_hant	Ctrl+Alt+KeyV	Ctrl+Alt+V
+mac_zh_hant	Shift+Alt+KeyV	Shift+Alt+V
+mac_zh_hant	Ctrl+Shift+Alt+KeyV	Ctrl+Shift+Alt+V
+mac_zh_hant	KeyW	W
+mac_zh_hant	Ctrl+KeyW	Ctrl+W
+mac_zh_hant	Shift+KeyW	Shift+W
+mac_zh_hant	Ctrl+Shift+KeyW	Ctrl+Shift+W
+mac_zh_hant	Alt+KeyW	Alt+W
+mac_zh_hant	Ctrl+Alt+KeyW	Ctrl+Alt+W
+mac_zh_hant	Shift+Alt+KeyW	Shift+Alt+W
+mac_zh_hant	Ctrl+Shift+Alt+KeyW	Ctrl+Shift+Alt+W
+mac_zh_hant	KeyX	X
+mac_zh_hant	Ctrl+KeyX	Ctrl+X
+mac_zh_hant	Shift+KeyX	Shift+X
+mac_zh_hant	Ctrl+Shift+KeyX	Ctrl+Shift+X
+mac_zh_hant	Alt+KeyX	Alt+X
+mac_zh_hant	Ctrl+Alt+KeyX	Ctrl+Alt+X
+mac_zh_hant	Shift+Alt+KeyX	Shift+Alt+X
+mac_zh_hant	Ctrl+Shift+Alt+KeyX	Ctrl+Shift+Alt+X
+mac_zh_hant	KeyY	Y
+mac_zh_hant	Ctrl+KeyY	Ctrl+Y
+mac_zh_hant	Shift+KeyY	Shift+Y
+mac_zh_hant	Ctrl+Shift+KeyY	Ctrl+Shift+Y
+mac_zh_hant	Alt+KeyY	Alt+Y
+mac_zh_hant	Ctrl+Alt+KeyY	Ctrl+Alt+Y
+mac_zh_hant	Shift+Alt+KeyY	Shift+Alt+Y
+mac_zh_hant	Ctrl+Shift+Alt+KeyY	Ctrl+Shift+Alt+Y
+mac_zh_hant	KeyZ	Z
+mac_zh_hant	Ctrl+KeyZ	Ctrl+Z
+mac_zh_hant	Shift+KeyZ	Shift+Z
+mac_zh_hant	Ctrl+Shift+KeyZ	Ctrl+Shift+Z
+mac_zh_hant	Alt+KeyZ	Alt+Z
+mac_zh_hant	Ctrl+Alt+KeyZ	Ctrl+Alt+Z
+mac_zh_hant	Shift+Alt+KeyZ	Shift+Alt+Z
+mac_zh_hant	Ctrl+Shift+Alt+KeyZ	Ctrl+Shift+Alt+Z
+mac_zh_hant	Digit1	1
+mac_zh_hant	Ctrl+Digit1	Ctrl+1
+mac_zh_hant	Shift+Digit1	Shift+1
+mac_zh_hant	Ctrl+Shift+Digit1	Ctrl+Shift+1
+mac_zh_hant	Alt+Digit1	Alt+1
+mac_zh_hant	Ctrl+Alt+Digit1	Ctrl+Alt+1
+mac_zh_hant	Shift+Alt+Digit1	Shift+Alt+1
+mac_zh_hant	Ctrl+Shift+Alt+Digit1	Ctrl+Shift+Alt+1
+mac_zh_hant	Digit2	2
+mac_zh_hant	Ctrl+Digit2	Ctrl+2
+mac_zh_hant	Shift+Digit2	Shift+2
+mac_zh_hant	Ctrl+Shift+Digit2	Ctrl+Shift+2
+mac_zh_hant	Alt+Digit2	Alt+2
+mac_zh_hant	Ctrl+Alt+Digit2	Ctrl+Alt+2
+mac_zh_hant	Shift+Alt+Digit2	Shift+Alt+2
+mac_zh_hant	Ctrl+Shift+Alt+Digit2	Ctrl+Shift+Alt+2
+mac_zh_hant	Digit3	3
+mac_zh_hant	Ctrl+Digit3	Ctrl+3
+mac_zh_hant	Shift+Digit3	Shift+3
+mac_zh_hant	Ctrl+Shift+Digit3	Ctrl+Shift+3
+mac_zh_hant	Alt+Digit3	Alt+3
+mac_zh_hant	Ctrl+Alt+Digit3	Ctrl+Alt+3
+mac_zh_hant	Shift+Alt+Digit3	Shift+Alt+3
+mac_zh_hant	Ctrl+Shift+Alt+Digit3	Ctrl+Shift+Alt+3
+mac_zh_hant	Digit4	4
+mac_zh_hant	Ctrl+Digit4	Ctrl+4
+mac_zh_hant	Shift+Digit4	Shift+4
+mac_zh_hant	Ctrl+Shift+Digit4	Ctrl+Shift+4
+mac_zh_hant	Alt+Digit4	Alt+4
+mac_zh_hant	Ctrl+Alt+Digit4	Ctrl+Alt+4
+mac_zh_hant	Shift+Alt+Digit4	Shift+Alt+4
+mac_zh_hant	Ctrl+Shift+Alt+Digit4	Ctrl+Shift+Alt+4
+mac_zh_hant	Digit5	5
+mac_zh_hant	Ctrl+Digit5	Ctrl+5
+mac_zh_hant	Shift+Digit5	Shift+5
+mac_zh_hant	Ctrl+Shift+Digit5	Ctrl+Shift+5
+mac_zh_hant	Alt+Digit5	Alt+5
+mac_zh_hant	Ctrl+Alt+Digit5	Ctrl+Alt+5
+mac_zh_hant	Shift+Alt+Digit5	Shift+Alt+5
+mac_zh_hant	Ctrl+Shift+Alt+Digit5	Ctrl+Shift+Alt+5
+mac_zh_hant	Digit6	6
+mac_zh_hant	Ctrl+Digit6	Ctrl+6
+mac_zh_hant	Shift+Digit6	Shift+6
+mac_zh_hant	Ctrl+Shift+Digit6	Ctrl+Shift+6
+mac_zh_hant	Alt+Digit6	Alt+6
+mac_zh_hant	Ctrl+Alt+Digit6	Ctrl+Alt+6
+mac_zh_hant	Shift+Alt+Digit6	Shift+Alt+6
+mac_zh_hant	Ctrl+Shift+Alt+Digit6	Ctrl+Shift+Alt+6
+mac_zh_hant	Digit7	7
+mac_zh_hant	Ctrl+Digit7	Ctrl+7
+mac_zh_hant	Shift+Digit7	Shift+7
+mac_zh_hant	Ctrl+Shift+Digit7	Ctrl+Shift+7
+mac_zh_hant	Alt+Digit7	Alt+7
+mac_zh_hant	Ctrl+Alt+Digit7	Ctrl+Alt+7
+mac_zh_hant	Shift+Alt+Digit7	Shift+Alt+7
+mac_zh_hant	Ctrl+Shift+Alt+Digit7	Ctrl+Shift+Alt+7
+mac_zh_hant	Digit8	8
+mac_zh_hant	Ctrl+Digit8	Ctrl+8
+mac_zh_hant	Shift+Digit8	Shift+8
+mac_zh_hant	Ctrl+Shift+Digit8	Ctrl+Shift+8
+mac_zh_hant	Alt+Digit8	Alt+8
+mac_zh_hant	Ctrl+Alt+Digit8	Ctrl+Alt+8
+mac_zh_hant	Shift+Alt+Digit8	Shift+Alt+8
+mac_zh_hant	Ctrl+Shift+Alt+Digit8	Ctrl+Shift+Alt+8
+mac_zh_hant	Digit9	9
+mac_zh_hant	Ctrl+Digit9	Ctrl+9
+mac_zh_hant	Shift+Digit9	Shift+9
+mac_zh_hant	Ctrl+Shift+Digit9	Ctrl+Shift+9
+mac_zh_hant	Alt+Digit9	Alt+9
+mac_zh_hant	Ctrl+Alt+Digit9	Ctrl+Alt+9
+mac_zh_hant	Shift+Alt+Digit9	Shift+Alt+9
+mac_zh_hant	Ctrl+Shift+Alt+Digit9	Ctrl+Shift+Alt+9
+mac_zh_hant	Digit0	0
+mac_zh_hant	Ctrl+Digit0	Ctrl+0
+mac_zh_hant	Shift+Digit0	Shift+0
+mac_zh_hant	Ctrl+Shift+Digit0	Ctrl+Shift+0
+mac_zh_hant	Alt+Digit0	Alt+0
+mac_zh_hant	Ctrl+Alt+Digit0	Ctrl+Alt+0
+mac_zh_hant	Shift+Alt+Digit0	Shift+Alt+0
+mac_zh_hant	Ctrl+Shift+Alt+Digit0	Ctrl+Shift+Alt+0
+mac_zh_hant	Minus
+mac_zh_hant	Ctrl+Minus
+mac_zh_hant	Shift+Minus	Shift+-
+mac_zh_hant	Ctrl+Shift+Minus	Ctrl+Shift+-
+mac_zh_hant	Alt+Minus
+mac_zh_hant	Ctrl+Alt+Minus
+mac_zh_hant	Shift+Alt+Minus	Shift+Alt+-
+mac_zh_hant	Ctrl+Shift+Alt+Minus	Ctrl+Shift+Alt+-
+mac_zh_hant	Equal	=
+mac_zh_hant	Ctrl+Equal	Ctrl+=
+mac_zh_hant	Shift+Equal	Shift+=
+mac_zh_hant	Ctrl+Shift+Equal	Ctrl+Shift+=
+mac_zh_hant	Alt+Equal	Alt+=
+mac_zh_hant	Ctrl+Alt+Equal	Ctrl+Alt+=
+mac_zh_hant	Shift+Alt+Equal	Shift+Alt+=
+mac_zh_hant	Ctrl+Shift+Alt+Equal	Ctrl+Shift+Alt+=
+mac_zh_hant	BracketLeft	[
+mac_zh_hant	Ctrl+BracketLeft	Ctrl+[
+mac_zh_hant	Shift+BracketLeft	Shift+[
+mac_zh_hant	Ctrl+Shift+BracketLeft	Ctrl+Shift+[
+mac_zh_hant	Alt+BracketLeft	Alt+[
+mac_zh_hant	Ctrl+Alt+BracketLeft	[
+mac_zh_hant	Shift+Alt+BracketLeft	Shift+Alt+[
+mac_zh_hant	Ctrl+Shift+Alt+BracketLeft	Shift+[
+mac_zh_hant	BracketRight	]
+mac_zh_hant	Ctrl+BracketRight	Ctrl+]
+mac_zh_hant	Shift+BracketRight	Shift+]
+mac_zh_hant	Ctrl+Shift+BracketRight	Ctrl+Shift+]
+mac_zh_hant	Alt+BracketRight	Alt+]
+mac_zh_hant	Ctrl+Alt+BracketRight	]
+mac_zh_hant	Shift+Alt+BracketRight	Shift+Alt+]
+mac_zh_hant	Ctrl+Shift+Alt+BracketRight	Shift+]
+mac_zh_hant	Backslash
+mac_zh_hant	Ctrl+Backslash
+mac_zh_hant	Shift+Backslash	Shift+\
+mac_zh_hant	Ctrl+Shift+Backslash	Ctrl+Shift+\
+mac_zh_hant	Alt+Backslash
+mac_zh_hant	Ctrl+Alt+Backslash	\
+mac_zh_hant	Shift+Alt+Backslash	Shift+Alt+\
+mac_zh_hant	Ctrl+Shift+Alt+Backslash	Ctrl+Shift+Alt+\
+mac_zh_hant	Semicolon
+mac_zh_hant	Ctrl+Semicolon
+mac_zh_hant	Shift+Semicolon	Shift+;
+mac_zh_hant	Ctrl+Shift+Semicolon	Ctrl+Shift+;
+mac_zh_hant	Alt+Semicolon
+mac_zh_hant	Ctrl+Alt+Semicolon	;
+mac_zh_hant	Shift+Alt+Semicolon	Shift+Alt+;
+mac_zh_hant	Ctrl+Shift+Alt+Semicolon	Ctrl+Shift+Alt+;
+mac_zh_hant	Quote	'
+mac_zh_hant	Ctrl+Quote	Ctrl+'
+mac_zh_hant	Shift+Quote	Shift+'
+mac_zh_hant	Ctrl+Shift+Quote	Ctrl+Shift+'
+mac_zh_hant	Alt+Quote	Alt+'
+mac_zh_hant	Ctrl+Alt+Quote	Ctrl+Alt+'
+mac_zh_hant	Shift+Alt+Quote	Shift+Alt+'
+mac_zh_hant	Ctrl+Shift+Alt+Quote	Ctrl+Shift+Alt+'
+mac_zh_hant	Backquote
+mac_zh_hant	Ctrl+Backquote
+mac_zh_hant	Shift+Backquote	Shift+`
+mac_zh_hant	Ctrl+Shift+Backquote	Ctrl+Shift+`
+mac_zh_hant	Alt+Backquote
+mac_zh_hant	Ctrl+Alt+Backquote	`
+mac_zh_hant	Shift+Alt+Backquote	Shift+Alt+`
+mac_zh_hant	Ctrl+Shift+Alt+Backquote	Ctrl+Shift+Alt+`
+mac_zh_hant	Comma
+mac_zh_hant	Ctrl+Comma
+mac_zh_hant	Shift+Comma	,
+mac_zh_hant	Ctrl+Shift+Comma	Ctrl+,
+mac_zh_hant	Alt+Comma
+mac_zh_hant	Ctrl+Alt+Comma	,
+mac_zh_hant	Shift+Alt+Comma	Alt+,
+mac_zh_hant	Ctrl+Shift+Alt+Comma	Shift+,
+mac_zh_hant	Period
+mac_zh_hant	Ctrl+Period
+mac_zh_hant	Shift+Period	.
+mac_zh_hant	Ctrl+Shift+Period	Ctrl+.
+mac_zh_hant	Alt+Period
+mac_zh_hant	Ctrl+Alt+Period	.
+mac_zh_hant	Shift+Alt+Period	Alt+.
+mac_zh_hant	Ctrl+Shift+Alt+Period	Shift+.
+mac_zh_hant	Slash
+mac_zh_hant	Ctrl+Slash
+mac_zh_hant	Shift+Slash	Shift+/
+mac_zh_hant	Ctrl+Shift+Slash	Ctrl+Shift+/
+mac_zh_hant	Alt+Slash
+mac_zh_hant	Ctrl+Alt+Slash	/
+mac_zh_hant	Shift+Alt+Slash	Shift+Alt+/
+mac_zh_hant	Ctrl+Shift+Alt+Slash	Ctrl+Shift+Alt+/
+mac_zh_hant	Numpad0	NumPad0
+mac_zh_hant	Ctrl+Numpad0	Ctrl+NumPad0
+mac_zh_hant	Shift+Numpad0	Shift+NumPad0
+mac_zh_hant	Ctrl+Shift+Numpad0	Ctrl+Shift+NumPad0
+mac_zh_hant	Alt+Numpad0	Alt+NumPad0
+mac_zh_hant	Ctrl+Alt+Numpad0	Ctrl+Alt+NumPad0
+mac_zh_hant	Shift+Alt+Numpad0	Shift+Alt+NumPad0
+mac_zh_hant	Ctrl+Shift+Alt+Numpad0	Ctrl+Shift+Alt+NumPad0
+mac_zh_hant	IntlBackslash
+mac_zh_hant	Ctrl+IntlBackslash
+mac_zh_hant	Shift+IntlBackslash
+mac_zh_hant	Ctrl+Shift+IntlBackslash
+mac_zh_hant	Alt+IntlBackslash
+mac_zh_hant	Ctrl+Alt+IntlBackslash
+mac_zh_hant	Shift+Alt+IntlBackslash
+mac_zh_hant	Ctrl+Shift+Alt+IntlBackslash
