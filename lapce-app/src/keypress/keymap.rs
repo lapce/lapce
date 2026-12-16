@@ -74,7 +74,13 @@ impl KeyMapPress {
         }
     }
 
+    /// How the keymap settings and the palette show this press on the running OS.
     pub fn label(&self) -> String {
+        self.label_on(Os::CURRENT)
+    }
+
+    /// How the keymap settings and the palette show this press on `os`.
+    pub fn label_on(&self, os: Os) -> String {
         let mut keys = String::from("");
         if self.mods.ctrl() {
             keys.push_str("Ctrl+");
@@ -82,16 +88,12 @@ impl KeyMapPress {
         if self.mods.alt() {
             keys.push_str("Alt+");
         }
-        if self.mods.contains(Modifiers::ALT_GRAPH) {
-            keys.push_str("AltGr+");
-        }
         if self.mods.meta() {
-            let keyname = match std::env::consts::OS {
-                "macos" => "Cmd+",
-                "windows" => "Win+",
-                _ => "Meta+",
-            };
-            keys.push_str(keyname);
+            keys.push_str(match os {
+                Os::MacOs => "Cmd+",
+                Os::Windows => "Win+",
+                Os::Linux => "Meta+",
+            });
         }
         if self.mods.shift() {
             keys.push_str("Shift+");
@@ -106,13 +108,8 @@ impl KeyMapPress {
             == Some(std::slice::from_ref(self))
     }
 
+    /// The presses of a binding's key, or why the binding cannot load.
     pub fn parse(key: &str) -> anyhow::Result<Vec<Self>> {
-        Self::parse_binding(key).map(|parsed| parsed.presses)
-    }
-
-    /// Parses a binding's key, and says whether it was written in a form that loads as another.
-    pub fn parse_binding(key: &str) -> anyhow::Result<ParsedKeys> {
-        let mut rewritten = false;
         let presses = key
             .split(' ')
             .filter(|k| !k.is_empty())
@@ -131,105 +128,46 @@ impl KeyMapPress {
                 let mut mods = Modifiers::empty();
                 for part in modifiers.to_lowercase().split('+') {
                     match part {
-                        "ctrl" => mods.set(Modifiers::CONTROL, true),
-                        "meta" => mods.set(Modifiers::META, true),
+                        "ctrl" | "control" => mods.set(Modifiers::CONTROL, true),
+                        "meta" | "cmd" | "command" | "super" | "win" => {
+                            mods.set(Modifiers::META, true)
+                        }
                         "shift" => mods.set(Modifiers::SHIFT, true),
-                        "alt" => mods.set(Modifiers::ALT, true),
-                        "altgr" => mods.set(Modifiers::ALT_GRAPH, true),
+                        "alt" | "option" => mods.set(Modifiers::ALT, true),
                         "" => (),
                         other => anyhow::bail!("unknown modifier `{other}` in `{k}`"),
                     }
                 }
 
-                let key: KeyMapKey = name
+                let key = name
                     .parse()
                     .map_err(|err| anyhow::anyhow!("`{k}`: {err}"))?;
-                if let KeyMapKey::Logical(Key::Character(c)) = &key {
-                    if mods.contains(Modifiers::SHIFT) && !letter_or_space(c) {
-                        let shifted = US_SHIFTED
-                            .iter()
-                            .find(|(base, _)| c.as_str() == base.encode_utf8(&mut [0; 4]))
-                            .map(|(_, shifted)| *shifted)
-                            .ok_or_else(|| {
-                                anyhow::anyhow!(
-                                    "`{k}`: shift does not type a character from `{c}`; write the character it types"
-                                )
-                            })?;
-                        mods.set(Modifiers::SHIFT, false);
-                        rewritten = true;
-                        return Ok(KeyMapPress {
-                            key: KeyMapKey::Logical(Key::Character(
-                                shifted.to_string().into(),
-                            )),
-                            mods,
-                        });
-                    }
-                }
-                Ok(KeyMapPress::typed(key, mods))
+                Ok(KeyMapPress { key, mods })
             })
             .collect::<anyhow::Result<Vec<_>>>()?;
         if presses.is_empty() {
             anyhow::bail!("no key");
         }
-        Ok(ParsedKeys { presses, rewritten })
-    }
-
-    /// The press of `key` with `mods`, as bindings write it: a letter or a space keeps Shift and
-    /// is lower case, so Caps Lock does not change it; any other character is what Shift made it,
-    /// so Shift is dropped.
-    pub fn typed(key: KeyMapKey, mut mods: Modifiers) -> Self {
-        let key = match key {
-            KeyMapKey::Logical(Key::Character(c)) => {
-                if letter_or_space(&c) {
-                    KeyMapKey::Logical(Key::Character(c.to_lowercase().into()))
-                } else {
-                    mods.set(Modifiers::SHIFT, false);
-                    KeyMapKey::Logical(Key::Character(c))
-                }
-            }
-            key => key,
-        };
-        KeyMapPress { key, mods }
+        Ok(presses)
     }
 }
 
-/// The US keyboard's unshifted and shifted characters on one key, which older keymaps wrote as
-/// `shift+` and the unshifted character.
-const US_SHIFTED: [(char, char); 21] = [
-    ('`', '~'),
-    ('1', '!'),
-    ('2', '@'),
-    ('3', '#'),
-    ('4', '$'),
-    ('5', '%'),
-    ('6', '^'),
-    ('7', '&'),
-    ('8', '*'),
-    ('9', '('),
-    ('0', ')'),
-    ('-', '_'),
-    ('=', '+'),
-    ('[', '{'),
-    (']', '}'),
-    ('\\', '|'),
-    (';', ':'),
-    ('\'', '"'),
-    (',', '<'),
-    ('.', '>'),
-    ('/', '?'),
-];
-
-fn letter_or_space(c: &str) -> bool {
-    let mut chars = c.chars();
-    matches!((chars.next(), chars.next()), (Some(ch), None) if ch.is_alphabetic() || ch == ' ')
+/// The OS whose rules a press or a label follows.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Os {
+    Linux,
+    MacOs,
+    Windows,
 }
 
-/// A binding's key as the loader reads it.
-#[derive(Debug, PartialEq)]
-pub struct ParsedKeys {
-    pub presses: Vec<KeyMapPress>,
-    /// The key was written in an older form; `presses` is what it means now.
-    pub rewritten: bool,
+impl Os {
+    pub const CURRENT: Os = if cfg!(target_os = "macos") {
+        Os::MacOs
+    } else if cfg!(target_os = "windows") {
+        Os::Windows
+    } else {
+        Os::Linux
+    };
 }
 
 impl FromStr for KeyMapKey {
@@ -404,11 +342,6 @@ impl Display for KeyMapPress {
         }
         if self.mods.contains(Modifiers::ALT) {
             if let Err(err) = f.write_str("Alt+") {
-                tracing::error!("{:?}", err);
-            }
-        }
-        if self.mods.contains(Modifiers::ALT_GRAPH) {
-            if let Err(err) = f.write_str("AltGr+") {
                 tracing::error!("{:?}", err);
             }
         }
@@ -710,7 +643,7 @@ impl Display for KeyMapKey {
 mod tests {
     use floem::ui_events::keyboard::{Code, Key, Modifiers, NamedKey};
 
-    use super::{KeyMapKey, KeyMapPress, ParsedKeys};
+    use super::{KeyMapKey, KeyMapPress, Os};
 
     fn press(key: KeyMapKey) -> KeyMapPress {
         KeyMapPress {
@@ -865,78 +798,25 @@ mod tests {
         }
     }
 
-    /// The US keyboard's unshifted and shifted characters on the same key.
-    const US_SHIFTED: [(char, char); 21] = [
-        ('`', '~'),
-        ('1', '!'),
-        ('2', '@'),
-        ('3', '#'),
-        ('4', '$'),
-        ('5', '%'),
-        ('6', '^'),
-        ('7', '&'),
-        ('8', '*'),
-        ('9', '('),
-        ('0', ')'),
-        ('-', '_'),
-        ('=', '+'),
-        ('[', '{'),
-        (']', '}'),
-        ('\\', '|'),
-        (';', ':'),
-        ('\'', '"'),
-        (',', '<'),
-        ('.', '>'),
-        ('/', '?'),
-    ];
-
     #[test]
-    fn shift_with_a_us_symbol_reads_as_the_shifted_character() {
-        let char_key =
-            |c: char| KeyMapKey::Logical(Key::Character(c.to_string().into()));
-        for (base, shifted) in US_SHIFTED {
-            for (mods_written, mods) in
-                [("", Modifiers::empty()), ("ctrl+", Modifiers::CONTROL)]
-            {
-                let written = format!("{mods_written}shift+{base}");
-                assert_eq!(
-                    KeyMapPress::parse_binding(&written).ok(),
-                    Some(ParsedKeys {
-                        presses: vec![KeyMapPress {
-                            key: char_key(shifted),
-                            mods,
-                        }],
-                        rewritten: true,
-                    }),
-                    "{written}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn a_character_is_written_as_typed() {
+    fn a_key_loads_as_written() {
         let char_key = |c: &str| KeyMapKey::Logical(Key::Character(c.into()));
+        let ctrl_shift = Modifiers::CONTROL.union(Modifiers::SHIFT);
         for (written, key, mods) in [
             ("$", "$", Modifiers::empty()),
+            ("shift+4", "4", Modifiers::SHIFT),
             ("ctrl+/", "/", Modifiers::CONTROL),
-            (":", ":", Modifiers::empty()),
-            (
-                "ctrl+shift+P",
-                "p",
-                Modifiers::CONTROL.union(Modifiers::SHIFT),
-            ),
+            ("ctrl+shift+7", "7", ctrl_shift),
+            ("shift+$", "$", Modifiers::SHIFT),
+            ("ctrl+shift+P", "p", ctrl_shift),
             ("shift+ç", "ç", Modifiers::SHIFT),
         ] {
             assert_eq!(
-                KeyMapPress::parse_binding(written).ok(),
-                Some(ParsedKeys {
-                    presses: vec![KeyMapPress {
-                        key: char_key(key),
-                        mods,
-                    }],
-                    rewritten: false,
-                }),
+                KeyMapPress::parse(written).ok(),
+                Some(vec![KeyMapPress {
+                    key: char_key(key),
+                    mods,
+                }]),
                 "{written}"
             );
         }
@@ -950,17 +830,62 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_word_or_modifier_or_a_shifted_symbol_is_an_error() {
+    fn every_modifier_name_loads_and_altgr_does_not() {
+        for (names, mods) in [
+            (&["ctrl", "control", "Ctrl"][..], Modifiers::CONTROL),
+            (&["shift", "Shift"][..], Modifiers::SHIFT),
+            (&["alt", "option", "Alt"][..], Modifiers::ALT),
+            (
+                &["meta", "cmd", "command", "super", "win", "Cmd", "Win"][..],
+                Modifiers::META,
+            ),
+        ] {
+            for name in names {
+                assert_eq!(
+                    KeyMapPress::parse(&format!("{name}+a")).ok(),
+                    Some(vec![KeyMapPress {
+                        key: KeyMapKey::Logical(Key::Character("a".into())),
+                        mods,
+                    }]),
+                    "{name}"
+                );
+            }
+        }
+        assert!(KeyMapPress::parse("altgr+a").is_err());
+    }
+
+    #[test]
+    fn an_unknown_word_or_modifier_is_an_error() {
         for written in [
             "foo",
             "ctrl+foo",
             "g gg",
             "hyperx+a",
+            "altgr+q",
             "ctrl+k [nosuchkey]",
-            "shift+$",
-            "shift+€",
+            "MouseForward",
+            "",
         ] {
             assert!(KeyMapPress::parse(written).is_err(), "{written}");
+        }
+    }
+
+    #[test]
+    fn a_label_on_every_os_loads_back_as_its_press() {
+        let press = KeyMapPress {
+            key: KeyMapKey::Logical(Key::Character("/".into())),
+            mods: Modifiers::CONTROL
+                | Modifiers::ALT
+                | Modifiers::META
+                | Modifiers::SHIFT,
+        };
+        for os in [Os::Linux, Os::MacOs, Os::Windows] {
+            let label = press.label_on(os);
+            assert_eq!(
+                KeyMapPress::parse(&label).ok(),
+                Some(vec![press.clone()]),
+                "{os:?}: {label}"
+            );
         }
     }
 
