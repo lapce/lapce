@@ -596,3 +596,53 @@ impl Display for KeyMapKey {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use floem::ui_events::keyboard::{Code, Key, Modifiers, NamedKey};
+
+    use super::{KeyMapKey, KeyMapPress};
+
+    fn press(key: KeyMapKey) -> KeyMapPress {
+        KeyMapPress {
+            key,
+            mods: Modifiers::empty(),
+        }
+    }
+
+    #[test]
+    fn meta_keys_are_modifiers() {
+        for key in [
+            KeyMapKey::Physical(Code::MetaLeft),
+            KeyMapKey::Physical(Code::MetaRight),
+            KeyMapKey::Logical(Key::Named(NamedKey::Meta)),
+        ] {
+            assert!(press(key.clone()).is_modifiers(), "{key:?}");
+        }
+        assert!(
+            !press(KeyMapKey::Logical(Key::Character("a".into()))).is_modifiers()
+        );
+    }
+
+    #[test]
+    fn meta_and_super_name_the_meta_key() {
+        for name in ["meta", "super"] {
+            assert_eq!(
+                name.parse::<KeyMapKey>().unwrap(),
+                KeyMapKey::Logical(Key::Named(NamedKey::Meta)),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn meta_keys_display_as_meta() {
+        for (key, shown) in [
+            (KeyMapKey::Physical(Code::MetaLeft), "[Meta]"),
+            (KeyMapKey::Physical(Code::MetaRight), "[Meta]"),
+            (KeyMapKey::Logical(Key::Named(NamedKey::Meta)), "Meta"),
+        ] {
+            assert_eq!(key.to_string(), shown, "{key:?}");
+        }
+    }
+}
