@@ -1386,6 +1386,31 @@ mod tests {
     }
 
     #[test]
+    fn a_repeated_modifier_has_no_forms_and_an_unidentified_key_no_physical_form() {
+        let shift = Key::Named(NamedKey::Shift);
+        let repeated_shift = KeyPress {
+            key: KeyInput::Keyboard {
+                physical: Code::ShiftLeft,
+                logical: shift.clone(),
+                key_without_modifiers: shift,
+                repeat: true,
+            },
+            mods: Modifiers::SHIFT,
+        };
+        assert_eq!(repeated_shift.physical(), None);
+        assert_eq!(repeated_shift.forms_in(Os::Linux, false), Vec::new());
+        let unidentified =
+            press(Code::Unidentified, chr("a"), chr("a"), Modifiers::empty());
+        assert_eq!(unidentified.physical(), None);
+        assert!(
+            !unidentified
+                .forms_in(Os::Linux, false)
+                .iter()
+                .any(|form| matches!(form.key, KeyMapKey::Physical(_)))
+        );
+    }
+
+    #[test]
     fn every_probed_russian_press_has_the_forms_its_row_lists() {
         let rows = probe_rows(include_str!("testdata/probe_presses_ru.tsv"));
         assert!(rows.iter().all(|row| row.0 == "ru") && !rows.is_empty());

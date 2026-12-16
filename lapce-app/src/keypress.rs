@@ -1380,7 +1380,9 @@ command = "goto_definition"
     fn by_position_typing_runs_no_binding_by_position() {
         let cx = Scope::new();
         let user = "[[keymaps]]\nkey = \"j k\"\ncommand = \"normal_mode\"\nmode = \"i\"\n\n\
-                    [[keymaps]]\nkey = \"ctrl+/\"\ncommand = \"toggle_line_comment\"\n";
+                    [[keymaps]]\nkey = \"ctrl+/\"\ncommand = \"toggle_line_comment\"\n\n\
+                    [[keymaps]]\nkey = \"alt+y\"\ncommand = \"save\"\n\n\
+                    [[keymaps]]\nkey = \"meta+y\"\ncommand = \"line_end\"\n";
         let data = by_position(modal_data(user));
         // Russian KeyJ and KeyK type `о` and `л`; Dvorak's type `h` and `t`.
         for (layout, j, k) in [("Russian", "о", "л"), ("Dvorak", "h", "t")] {
@@ -1399,6 +1401,13 @@ command = "goto_definition"
             &insert,
         );
         assert_eq!(insert.ran.take(), ["toggle_line_comment"]);
+        // German Alt+KeyY and Meta+KeyY type `z`; by position they are `alt+y` and `meta+y`.
+        for (mods, command) in
+            [(Modifiers::ALT, "save"), (Modifiers::META, "line_end")]
+        {
+            data.key_press_down(typing("z", Code::KeyY, "z", mods), &insert);
+            assert_eq!(insert.ran.take(), [command], "{mods:?}");
+        }
         cx.dispose();
     }
 
@@ -1501,9 +1510,30 @@ command = "goto_definition"
         let cx = Scope::new();
         let data = modal_data(
             "[[keymaps]]\nkey = \"[KeyQ]\"\ncommand = \"down\"\nmode = \"n\"\n\n\
-             [[keymaps]]\nkey = \"ctrl+[KeyQ]\"\ncommand = \"save\"\nmode = \"n\"\n",
+             [[keymaps]]\nkey = \"ctrl+[KeyQ]\"\ncommand = \"save\"\nmode = \"n\"\n\n\
+             [[keymaps]]\nkey = \"[F5]\"\ncommand = \"line_end\"\nmode = \"n\"\n",
         );
         let normal = Focus::new(Mode::Normal);
+        // While waiting, a press with Ctrl and a key with no character still match by position.
+        normal.expect_char.set(true);
+        data.key_press_down(
+            typing("q", Code::KeyQ, "q", Modifiers::CONTROL),
+            &normal,
+        );
+        let f5 = Key::Named(NamedKey::F5);
+        data.key_press_down(
+            key(
+                f5.clone(),
+                Code::F5,
+                Location::Standard,
+                f5,
+                false,
+                Modifiers::empty(),
+            ),
+            &normal,
+        );
+        normal.expect_char.set(false);
+        assert_eq!(normal.ran.take(), ["save", "line_end"]);
         for (q, mods) in [("q", Modifiers::empty()), ("Q", Modifiers::SHIFT)] {
             data.key_press_down(
                 typing("f", Code::KeyF, "f", Modifiers::empty()),
