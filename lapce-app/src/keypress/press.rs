@@ -27,10 +27,10 @@ impl KeyPress {
     pub(super) fn forms_on(&self, os: Os) -> Vec<KeyMapPress> {
         let (typed, base) = self.typed_and_base(os);
         let mut forms: Vec<_> = typed.into_iter().collect();
-        if let Some(base) = base {
-            if !forms.contains(&base) {
-                forms.push(base);
-            }
+        if let Some(base) = base
+            && !forms.contains(&base)
+        {
+            forms.push(base);
         }
         forms
     }
@@ -83,7 +83,7 @@ impl KeyPress {
 }
 
 fn character(c: String) -> KeyMapKey {
-    KeyMapKey::Logical(Key::Character(c.into()))
+    KeyMapKey::Logical(Key::Character(c))
 }
 
 /// The character `c` with the modifiers that did not make it. A character that is the key's own
@@ -631,15 +631,14 @@ mod tests {
             mods,
             ..fixture_form(&key)
         }];
-        if mods.contains(Modifiers::SHIFT) {
-            if let Some((_, shifted)) =
+        if mods.contains(Modifiers::SHIFT)
+            && let Some((_, shifted)) =
                 US_SHIFTED.iter().find(|(base, _)| *base == key)
-            {
-                spellings.push(KeyMapPress {
-                    mods: mods.difference(Modifiers::SHIFT),
-                    ..fixture_form(shifted)
-                });
-            }
+        {
+            spellings.push(KeyMapPress {
+                mods: mods.difference(Modifiers::SHIFT),
+                ..fixture_form(shifted)
+            });
         }
         spellings
     }
@@ -692,7 +691,8 @@ mod tests {
             "option-shift"
         } else if vscode_only.is_some() {
             return None;
-        } else if let Some(form) = lapce_only {
+        } else {
+            let form = lapce_only?;
             if Some(form) == base.as_ref()
                 && typed.as_ref().is_some_and(|t| vscode.contains(t))
             {
@@ -706,8 +706,6 @@ mod tests {
             } else {
                 return None;
             }
-        } else {
-            return None;
         })
     }
 
