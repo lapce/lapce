@@ -271,6 +271,7 @@ impl KeyPressData {
                     logical: ev.key.clone(),
                     physical: ev.code,
                     key_without_modifiers: ev.key_without_modifiers.clone(),
+                    dead_char: ev.dead_char,
                     repeat: ev.repeat,
                 },
                 mods: Self::get_key_modifiers(ev),
@@ -1109,6 +1110,22 @@ command = "goto_definition"
         )
     }
 
+    /// A dead key press as winit reports it: logical Dead with its character `c`.
+    fn dead(code: Code, c: char, own: Key, modifiers: Modifiers) -> KeyPress {
+        let event = KeyEvent {
+            event: KeyboardEvent {
+                key: Key::Named(NamedKey::Dead),
+                code,
+                location: Location::Standard,
+                modifiers,
+                ..Default::default()
+            },
+            key_without_modifiers: own,
+            dead_char: Some(c),
+        };
+        KeyPressData::keypress(&event).unwrap()
+    }
+
     /// The keymaps Lapce loads with modal editing on from `user` alone.
     fn user_data(user: &str) -> KeyPressData {
         let mut loader = KeyMapLoader::new();
@@ -1316,6 +1333,58 @@ command = "goto_definition"
             data.key_press_down(french_q(), &normal);
             assert_eq!(normal.ran.take(), [earlier], "{user}");
         }
+        cx.dispose();
+    }
+
+    #[test]
+    fn a_dead_key_runs_the_binding_of_its_character() {
+        let cx = Scope::new();
+        let unidentified = || Key::Named(NamedKey::Unidentified);
+        let none = Modifiers::empty();
+        let user = "[[keymaps]]\nkey = \"¨\"\ncommand = \"save\"\nmode = \"n\"\n\n\
+                    [[keymaps]]\nkey = \"ctrl+^\"\ncommand = \"down\"\n";
+        let data = modal_data(user);
+        for (what, press, ran) in [
+            (
+                "de Backquote",
+                dead(Code::Backquote, '^', unidentified(), none),
+                "line_start_non_blank",
+            ),
+            (
+                "fr BracketLeft",
+                dead(Code::BracketLeft, '^', unidentified(), none),
+                "line_start_non_blank",
+            ),
+            (
+                "fr Shift+BracketLeft",
+                dead(Code::BracketLeft, '¨', unidentified(), Modifiers::SHIFT),
+                "save",
+            ),
+            (
+                "us_intl Shift+Digit6",
+                dead(Code::Digit6, '^', character("6"), Modifiers::SHIFT),
+                "line_start_non_blank",
+            ),
+            (
+                "de Ctrl+Backquote",
+                dead(Code::Backquote, '^', unidentified(), Modifiers::CONTROL),
+                "down",
+            ),
+        ] {
+            assert_eq!(ran_in_normal(&data, vec![press]), [ran], "{what}");
+        }
+        cx.dispose();
+    }
+
+    #[test]
+    fn a_binding_on_the_own_character_of_a_dead_key_still_runs() {
+        let cx = Scope::new();
+        let data = user_data(
+            "[[keymaps]]\nkey = \"shift+6\"\ncommand = \"save\"\nmode = \"n\"\n",
+        );
+        let us_intl_shift_6 =
+            dead(Code::Digit6, '^', character("6"), Modifiers::SHIFT);
+        assert_eq!(ran_in_normal(&data, vec![us_intl_shift_6]), ["save"]);
         cx.dispose();
     }
 

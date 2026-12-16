@@ -40,7 +40,7 @@ impl KeyPress {
             .then(|| self.position_typed())
             .flatten()
             .or_else(|| self.us_letter())
-            .or_else(|| self.typed_and_base(os).0)
+            .or_else(|| self.typed_and_base(os).0.filter(|_| !self.is_dead()))
             .or_else(|| self.physical())
             .filter(|press| press.reads_back() || press.is_modifiers())
     }
@@ -119,6 +119,17 @@ impl KeyPress {
             forms.push(physical);
         }
         forms
+    }
+
+    /// Whether the key is a dead key, which leaves an accent pending for the next press.
+    pub fn is_dead(&self) -> bool {
+        matches!(
+            &self.key,
+            KeyInput::Keyboard {
+                logical: Key::Named(NamedKey::Dead),
+                ..
+            }
+        )
     }
 
     /// Whether the press gives a character to a focus waiting for one: a character or dead key
@@ -209,7 +220,7 @@ impl KeyPress {
         if self.repeated_modifier() {
             return (None, None);
         }
-        let (physical, logical, own) = match &self.key {
+        let (physical, logical, own, dead_char) = match &self.key {
             KeyInput::Pointer(button) => {
                 let press = KeyMapPress {
                     key: KeyMapKey::Pointer(*button),
@@ -221,18 +232,23 @@ impl KeyPress {
                 physical,
                 logical,
                 key_without_modifiers,
+                dead_char,
                 ..
-            } => (*physical, logical, key_without_modifiers),
+            } => (*physical, logical, key_without_modifiers, *dead_char),
         };
-        match logical {
-            Key::Character(c) => (
+        match (logical, dead_char) {
+            (Key::Character(c), _) => (
                 Some(typed(c, own, mods, os)),
                 Some(base(physical, own, mods)),
             ),
-            Key::Named(NamedKey::Dead | NamedKey::Unidentified) => {
+            (Key::Named(NamedKey::Dead), Some(c)) => (
+                Some(typed(&c.to_string(), own, mods, os)),
+                Some(base(physical, own, mods)),
+            ),
+            (Key::Named(NamedKey::Dead | NamedKey::Unidentified), _) => {
                 (None, Some(base(physical, own, mods)))
             }
-            named => {
+            (named, _) => {
                 let press = KeyMapPress {
                     key: KeyMapKey::Logical(named.clone()),
                     mods,
@@ -360,10 +376,20 @@ mod tests {
                 physical: code,
                 logical,
                 key_without_modifiers: own,
+                dead_char: None,
                 repeat: false,
             },
             mods,
         }
+    }
+
+    /// A dead key press with its character `c`.
+    fn dead_press(code: Code, c: char, own: Key, mods: Modifiers) -> KeyPress {
+        let mut press = press(code, Key::Named(NamedKey::Dead), own, mods);
+        if let KeyInput::Keyboard { dead_char, .. } = &mut press.key {
+            *dead_char = Some(c);
+        }
+        press
     }
 
     fn chr(c: &str) -> Key {
@@ -657,8 +683,8 @@ mod tests {
         }
     }
 
-    /// The probe's rows for us, de, fr and es: layout, case, the press winit reported, and its
-    /// forms.
+    /// The probe's rows for us, de, fr, es and us intl: layout, case, the press winit reported,
+    /// and its forms.
     fn probed() -> Vec<(&'static str, &'static str, KeyPress, Vec<&'static str>)> {
         probe_rows(include_str!("testdata/probe_presses.tsv"))
     }
@@ -672,12 +698,12 @@ mod tests {
             .filter(|line| !line.starts_with('#'))
             .map(|line| {
                 let f: Vec<&str> = line.split('\t').collect();
-                let press = press(
-                    f[2].parse().unwrap(),
-                    probe_key(f[3]),
-                    probe_key(f[4]),
-                    fixture_mods(f[5]),
-                );
+                let (code, own, mods) =
+                    (f[2].parse().unwrap(), probe_key(f[4]), fixture_mods(f[5]));
+                let press = match f[3].strip_prefix("dead:") {
+                    Some(c) => dead_press(code, c.parse().unwrap(), own, mods),
+                    None => press(code, probe_key(f[3]), own, mods),
+                };
                 (f[0], f[1], press, f[6..].to_vec())
             })
             .collect()
@@ -688,7 +714,7 @@ mod tests {
         let rows = probed();
         let mut layouts: Vec<_> = rows.iter().map(|row| row.0).collect();
         layouts.dedup();
-        assert_eq!(layouts, ["de", "es", "fr", "us"]);
+        assert_eq!(layouts, ["de", "es", "fr", "us", "us_intl"]);
         let wrong: Vec<_> = rows
             .iter()
             .filter_map(|(layout, case, press, forms)| {
@@ -1250,6 +1276,11 @@ mod tests {
         let loaded = KeyMapPress::parse(&recorded.to_string()).unwrap().remove(0);
         assert_eq!(loaded, recorded);
         assert!(press.forms_in(Os::Linux, false).contains(&loaded));
+        // A dead key whose own key is a character still records as its code.
+        assert_eq!(
+            probe("us_intl", "Digit6 Shift").recorded_on(Os::Linux, false),
+            Some(fixture_form("shift+[Digit6]"))
+        );
         // A press with a character records as before.
         assert_eq!(
             probe("de", "KeyQ AltGr").recorded_on(Os::Linux, false),
@@ -1393,6 +1424,7 @@ mod tests {
                 physical: Code::ShiftLeft,
                 logical: shift.clone(),
                 key_without_modifiers: shift,
+                dead_char: None,
                 repeat: true,
             },
             mods: Modifiers::SHIFT,
