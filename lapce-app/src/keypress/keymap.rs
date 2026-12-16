@@ -1115,7 +1115,8 @@ mod tests {
     }
 
     #[test]
-    fn a_binding_is_found_by_its_label_its_text_or_vscodes_settings_form() {
+    fn a_binding_is_found_by_its_label_its_text_its_os_text_or_vscodes_settings_form()
+     {
         let binding = |written: &str| KeyMap {
             key: KeyMapPress::parse(written).unwrap(),
             modes: Modes::empty(),
@@ -1128,6 +1129,8 @@ mod tests {
             (Os::MacOs, "meta+shift+p", "meta+shift+p", true),
             (Os::MacOs, "meta+shift+p", "Meta+Shift+P", true),
             (Os::MacOs, "meta+shift+p", "shift+cmd+p", true),
+            (Os::MacOs, "meta+shift+p", "cmd+shift+p", true),
+            (Os::Windows, "ctrl+alt+meta+k", "ctrl+alt+win+k", true),
             (Os::MacOs, "meta+shift+p", "ctrl+shift+p", false),
             (Os::Windows, "meta+shift+p", "shift+win+p", true),
             (Os::Linux, "ctrl+alt+meta+k", "ctrl+alt+meta+k", true),
