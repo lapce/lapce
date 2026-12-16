@@ -156,6 +156,8 @@ pub struct KeyPressData {
     pub command_keymaps: Rc<IndexMap<String, Vec<KeyMap>>>,
     pub commands_with_keymap: Rc<Vec<KeyMap>>,
     pub commands_without_keymap: Rc<Vec<LapceCommand>>,
+    /// `core.shortcuts-by-position`: match the 47 US character keys by their US character.
+    by_position: bool,
 }
 
 impl KeyPressData {
@@ -170,17 +172,25 @@ impl KeyPressData {
             commands: Rc::new(lapce_internal_commands()),
             commands_with_keymap: Rc::new(Vec::new()),
             commands_without_keymap: Rc::new(Vec::new()),
+            by_position: false,
         };
+        keypress.read_settings(config);
         keypress.load_commands();
         keypress
     }
 
     pub fn update_keymaps(&mut self, config: &LapceConfig) {
+        self.read_settings(config);
         if let Ok((new_keymaps, new_command_keymaps)) = Self::get_keymaps(config) {
             self.keymaps = Rc::new(new_keymaps);
             self.command_keymaps = Rc::new(new_command_keymaps);
             self.load_commands();
         }
+    }
+
+    /// Takes the settings that change how presses match.
+    fn read_settings(&mut self, config: &LapceConfig) {
+        self.by_position = config.core.shortcuts_by_position;
     }
 
     fn load_commands(&mut self) {
@@ -221,7 +231,7 @@ impl KeyPressData {
         if let Some(KeyMapPress {
             key: KeyMapKey::Logical(Key::Character(c)),
             mods,
-        }) = keypress.typed_form()
+        }) = keypress.typed_form(self.by_position)
         {
             if !mods.is_empty() {
                 return false;
@@ -397,7 +407,8 @@ impl KeyPressData {
                     });
                 if focus.get_mode() == Mode::Insert {
                     let old_keypress = keypress.clone();
-                    let mut forms = keypress.forms(takes_text(focus));
+                    let mut forms =
+                        keypress.forms(takes_text(focus), self.by_position);
                     for form in &mut forms {
                         form.mods.set(Modifiers::SHIFT, false);
                     }
@@ -478,7 +489,7 @@ impl KeyPressData {
         let forms: Vec<Vec<KeyMapPress>> = keypresses
             .iter()
             .map(|k| {
-                let mut forms = k.forms(takes_text);
+                let mut forms = k.forms(takes_text, self.by_position);
                 // A focus waiting for a character takes the one this press gives, before any
                 // binding on the key's position.
                 if check.expect_char() && k.gives_a_character() {
@@ -1037,6 +1048,7 @@ command = "goto_definition"
             command_keymaps: std::rc::Rc::new(command_keymaps),
             commands_with_keymap: Default::default(),
             commands_without_keymap: Default::default(),
+            by_position: false,
         };
         let mut out = String::new();
         for (name, mode, press) in presses() {
@@ -1072,6 +1084,7 @@ command = "goto_definition"
             command_keymaps: std::rc::Rc::new(command_keymaps),
             commands_with_keymap: Default::default(),
             commands_without_keymap: Default::default(),
+            by_position: false,
         }
     }
 
@@ -1108,6 +1121,7 @@ command = "goto_definition"
             command_keymaps: std::rc::Rc::new(command_keymaps),
             commands_with_keymap: Default::default(),
             commands_without_keymap: Default::default(),
+            by_position: false,
         }
     }
 
@@ -1302,6 +1316,133 @@ command = "goto_definition"
             assert_eq!(normal.ran.take(), [earlier], "{user}");
         }
         cx.dispose();
+    }
+
+    /// `data` with `core.shortcuts-by-position` on, read as a config reload reads it.
+    fn by_position(mut data: KeyPressData) -> KeyPressData {
+        let mut config = crate::config::LapceConfig::default();
+        config.core.shortcuts_by_position = true;
+        data.read_settings(&config);
+        data
+    }
+
+    #[test]
+    fn by_position_a_press_matches_the_us_character_of_its_key() {
+        let cx = Scope::new();
+        let user = "[[keymaps]]\nkey = \"ctrl+/\"\ncommand = \"toggle_line_comment\"\n\n\
+                    [[keymaps]]\nkey = \"y\"\ncommand = \"down\"\nmode = \"n\"\n\n\
+                    [[keymaps]]\nkey = \"z\"\ncommand = \"save\"\nmode = \"n\"\n";
+        let data = by_position(user_data(user));
+        // German Ctrl plus the Slash key types `-`; German KeyY types `z`.
+        let german_ctrl_minus = typing("-", Code::Slash, "-", Modifiers::CONTROL);
+        let german_y = typing("z", Code::KeyY, "z", Modifiers::empty());
+        assert_eq!(
+            ran_in_normal(&data, vec![german_ctrl_minus]),
+            ["toggle_line_comment"]
+        );
+        assert_eq!(ran_in_normal(&data, vec![german_y]), ["down"]);
+        cx.dispose();
+    }
+
+    #[test]
+    fn by_position_counts_read_the_us_digit_and_text_is_what_is_typed() {
+        let cx = Scope::new();
+        let data = by_position(modal_data(""));
+        let normal = Focus::new(Mode::Normal);
+        // French plain Digit3 types `"`.
+        data.key_press_down(
+            typing("\"", Code::Digit3, "\"", Modifiers::empty()),
+            &normal,
+        );
+        data.key_press_down(
+            typing("j", Code::KeyJ, "j", Modifiers::empty()),
+            &normal,
+        );
+        assert_eq!(normal.ran.take(), ["down"]);
+        assert_eq!(normal.counts.take(), [Some(3)]);
+        // `f`, then French KeyQ, which types `a`, as the character to find.
+        data.key_press_down(
+            typing("f", Code::KeyF, "f", Modifiers::empty()),
+            &normal,
+        );
+        assert_eq!(normal.ran.take(), ["inline_find_right"]);
+        normal.expect_char.set(true);
+        data.key_press_down(
+            typing("a", Code::KeyQ, "a", Modifiers::empty()),
+            &normal,
+        );
+        assert_eq!(normal.ran.take(), Vec::<String>::new());
+        assert_eq!(normal.text.take(), "a");
+        cx.dispose();
+    }
+
+    #[test]
+    fn by_position_typing_runs_no_binding_by_position() {
+        let cx = Scope::new();
+        let user = "[[keymaps]]\nkey = \"j k\"\ncommand = \"normal_mode\"\nmode = \"i\"\n\n\
+                    [[keymaps]]\nkey = \"ctrl+/\"\ncommand = \"toggle_line_comment\"\n\n\
+                    [[keymaps]]\nkey = \"alt+y\"\ncommand = \"save\"\n\n\
+                    [[keymaps]]\nkey = \"meta+y\"\ncommand = \"line_end\"\n";
+        let data = by_position(modal_data(user));
+        // Russian KeyJ and KeyK type `о` and `л`; Dvorak's type `h` and `t`.
+        for (layout, j, k) in [("Russian", "о", "л"), ("Dvorak", "h", "t")] {
+            let insert = Focus::new(Mode::Insert);
+            for (c, code) in [(j, Code::KeyJ), (k, Code::KeyK)] {
+                data.key_press_down(typing(c, code, c, Modifiers::empty()), &insert);
+            }
+            assert_eq!(insert.ran.take(), Vec::<String>::new(), "{layout}");
+            assert_eq!(insert.text.take(), format!("{j}{k}"), "{layout}");
+        }
+        let russian_j = typing("о", Code::KeyJ, "о", Modifiers::empty());
+        assert_eq!(ran_in_normal(&data, vec![russian_j]), ["down"]);
+        let insert = Focus::new(Mode::Insert);
+        data.key_press_down(
+            typing("-", Code::Slash, "-", Modifiers::CONTROL),
+            &insert,
+        );
+        assert_eq!(insert.ran.take(), ["toggle_line_comment"]);
+        // German Alt+KeyY and Meta+KeyY type `z`; by position they are `alt+y` and `meta+y`.
+        for (mods, command) in
+            [(Modifiers::ALT, "save"), (Modifiers::META, "line_end")]
+        {
+            data.key_press_down(typing("z", Code::KeyY, "z", mods), &insert);
+            assert_eq!(insert.ran.take(), [command], "{mods:?}");
+        }
+        cx.dispose();
+    }
+
+    #[test]
+    fn changing_the_setting_changes_the_next_press() {
+        let cx = Scope::new();
+        let mut data = user_data(
+            "[[keymaps]]\nkey = \"y\"\ncommand = \"down\"\nmode = \"n\"\n\n\
+             [[keymaps]]\nkey = \"z\"\ncommand = \"save\"\nmode = \"n\"\n",
+        );
+        // German KeyY types `z`.
+        let german_y = || typing("z", Code::KeyY, "z", Modifiers::empty());
+        assert_eq!(ran_in_normal(&data, vec![german_y()]), ["save"]);
+        let mut config = crate::config::LapceConfig::default();
+        config.core.shortcuts_by_position = true;
+        data.read_settings(&config);
+        assert_eq!(ran_in_normal(&data, vec![german_y()]), ["down"]);
+        config.core.shortcuts_by_position = false;
+        data.read_settings(&config);
+        assert_eq!(ran_in_normal(&data, vec![german_y()]), ["save"]);
+        cx.dispose();
+    }
+
+    #[test]
+    fn the_setting_is_read_from_settings_by_its_name() {
+        let defaults: toml::Table =
+            toml::from_str(include_str!("../../defaults/settings.toml")).unwrap();
+        assert_eq!(
+            defaults["core"]["shortcuts-by-position"].as_bool(),
+            Some(false)
+        );
+        let mut core = defaults["core"].as_table().unwrap().clone();
+        core.insert("shortcuts-by-position".into(), true.into());
+        let core: crate::config::core::CoreConfig = core.try_into().unwrap();
+        assert!(core.shortcuts_by_position);
     }
 
     #[test]
