@@ -146,8 +146,10 @@ impl FromStr for KeyMapKey {
     type Err = anyhow::Error;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        let key = if s.starts_with('[') && s.ends_with(']') {
-            let code = match s[1..s.len() - 2].to_lowercase().as_str() {
+        let key = if let Some(name) =
+            s.strip_prefix('[').and_then(|s| s.strip_suffix(']'))
+        {
+            let code = match name.to_lowercase().as_str() {
                 "esc" => Code::Escape,
                 "space" => Code::Space,
                 "bs" => Code::Backspace,
@@ -217,8 +219,7 @@ impl FromStr for KeyMapKey {
                 "open" => Code::Open,
                 _ => {
                     return Err(anyhow::anyhow!(
-                        "unrecognized physical key code {}",
-                        &s[1..s.len() - 2]
+                        "unrecognized physical key code {name}"
                     ));
                 }
             };
@@ -634,6 +635,122 @@ mod tests {
             (KeyMapKey::Logical(Key::Named(NamedKey::Meta)), "Meta"),
         ] {
             assert_eq!(key.to_string(), shown, "{key:?}");
+        }
+    }
+
+    #[test]
+    fn a_bracketed_name_is_its_physical_key() {
+        let wrong = [
+            ("esc", Code::Escape),
+            ("space", Code::Space),
+            ("bs", Code::Backspace),
+            ("up", Code::ArrowUp),
+            ("down", Code::ArrowDown),
+            ("left", Code::ArrowLeft),
+            ("right", Code::ArrowRight),
+            ("del", Code::Delete),
+            ("alt", Code::AltLeft),
+            ("altgraph", Code::AltRight),
+            ("capslock", Code::CapsLock),
+            ("control", Code::ControlLeft),
+            ("fn", Code::Fn),
+            ("fnlock", Code::FnLock),
+            ("meta", Code::MetaLeft),
+            ("numlock", Code::NumLock),
+            ("scrolllock", Code::ScrollLock),
+            ("shift", Code::ShiftLeft),
+            ("super", Code::MetaLeft),
+            ("enter", Code::Enter),
+            ("tab", Code::Tab),
+            ("arrowdown", Code::ArrowDown),
+            ("arrowleft", Code::ArrowLeft),
+            ("arrowright", Code::ArrowRight),
+            ("arrowup", Code::ArrowUp),
+            ("end", Code::End),
+            ("home", Code::Home),
+            ("pagedown", Code::PageDown),
+            ("pageup", Code::PageUp),
+            ("backspace", Code::Backspace),
+            ("copy", Code::Copy),
+            ("cut", Code::Cut),
+            ("delete", Code::Delete),
+            ("insert", Code::Insert),
+            ("paste", Code::Paste),
+            ("undo", Code::Undo),
+            ("again", Code::Again),
+            ("contextmenu", Code::ContextMenu),
+            ("escape", Code::Escape),
+            ("find", Code::Find),
+            ("help", Code::Help),
+            ("pause", Code::Pause),
+            ("play", Code::MediaPlayPause),
+            ("props", Code::Props),
+            ("select", Code::Select),
+            ("eject", Code::Eject),
+            ("power", Code::Power),
+            ("printscreen", Code::PrintScreen),
+            ("wakeup", Code::WakeUp),
+            ("convert", Code::Convert),
+            ("nonconvert", Code::NonConvert),
+            ("hiragana", Code::Hiragana),
+            ("katakana", Code::Katakana),
+            ("f1", Code::F1),
+            ("f2", Code::F2),
+            ("f3", Code::F3),
+            ("f4", Code::F4),
+            ("f5", Code::F5),
+            ("f6", Code::F6),
+            ("f7", Code::F7),
+            ("f8", Code::F8),
+            ("f9", Code::F9),
+            ("f10", Code::F10),
+            ("f11", Code::F11),
+            ("f12", Code::F12),
+            ("mediastop", Code::MediaStop),
+            ("open", Code::Open),
+        ]
+        .into_iter()
+        .filter_map(|(name, code)| {
+            let bracketed = format!("[{name}]");
+            let parsed = bracketed.parse::<KeyMapKey>().ok();
+            (parsed != Some(KeyMapKey::Physical(code)))
+                .then(|| format!("{bracketed} gave {parsed:?}"))
+        })
+        .collect::<Vec<_>>();
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    #[test]
+    fn brackets_as_keys_and_unbracketed_names_parse_as_logical_keys() {
+        let char_key = |c: &str| KeyMapKey::Logical(Key::Character(c.into()));
+        assert_eq!(
+            KeyMapPress::parse("alt+["),
+            vec![KeyMapPress {
+                key: char_key("["),
+                mods: Modifiers::ALT,
+            }]
+        );
+        assert_eq!(
+            KeyMapPress::parse("[ shift+9"),
+            vec![
+                press(char_key("[")),
+                KeyMapPress {
+                    key: char_key("9"),
+                    mods: Modifiers::SHIFT,
+                },
+            ]
+        );
+        assert_eq!(KeyMapPress::parse("a"), vec![press(char_key("a"))]);
+        assert_eq!(
+            KeyMapPress::parse("esc"),
+            vec![press(KeyMapKey::Logical(Key::Named(NamedKey::Escape)))]
+        );
+    }
+
+    #[test]
+    fn an_unknown_or_empty_bracketed_name_is_an_error() {
+        for s in ["[nosuchkey]", "[]"] {
+            assert!(s.parse::<KeyMapKey>().is_err(), "{s}");
         }
     }
 }
