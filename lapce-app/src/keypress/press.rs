@@ -131,6 +131,8 @@ fn base(physical: Code, own: &Key, mods: Modifiers) -> KeyMapPress {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use floem::ui_events::keyboard::{Code, Key, Modifiers, NamedKey};
 
     use super::KeyPress;
@@ -345,5 +347,472 @@ mod tests {
                 assert_eq!(press.forms_on(os), vec![form.clone()], "{what} {os:?}");
             }
         }
+    }
+
+    /// A binding as a fixture writes it; `[Code]` is the physical key.
+    fn fixture_form(written: &str) -> KeyMapPress {
+        match written.rfind('[').filter(|_| written.ends_with(']')) {
+            Some(at) => KeyMapPress {
+                key: KeyMapKey::Physical(
+                    written[at + 1..written.len() - 1].parse().unwrap(),
+                ),
+                ..KeyMapPress::parse(&format!("{}a", &written[..at]))
+                    .unwrap()
+                    .remove(0)
+            },
+            None => KeyMapPress::parse(written).unwrap().remove(0),
+        }
+    }
+
+    /// Modifiers as a fixture writes them, `-` for none.
+    fn fixture_mods(written: &str) -> Modifiers {
+        match written {
+            "-" => Modifiers::empty(),
+            mods => KeyMapPress::parse(&format!("{mods}+a")).unwrap()[0].mods,
+        }
+    }
+
+    /// A key as the probe fixture writes it: `char:<c>`, `named:<Name>`, `dead:<c>` or
+    /// `unidentified`.
+    fn probe_key(written: &str) -> Key {
+        match written.split_once(':') {
+            Some(("char", c)) => chr(c),
+            Some(("named", name)) => Key::Named(name.parse().unwrap()),
+            Some(("dead", _)) => Key::Named(NamedKey::Dead),
+            _ if written == "unidentified" => Key::Named(NamedKey::Unidentified),
+            _ => panic!("unknown key {written}"),
+        }
+    }
+
+    /// The probe's rows: layout, case, and the press winit reported.
+    fn probed() -> Vec<(&'static str, &'static str, KeyPress, Vec<&'static str>)> {
+        include_str!("testdata/probe_presses.tsv")
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+            .map(|line| {
+                let f: Vec<&str> = line.split('\t').collect();
+                let press = press(
+                    f[2].parse().unwrap(),
+                    probe_key(f[3]),
+                    probe_key(f[4]),
+                    fixture_mods(f[5]),
+                );
+                (f[0], f[1], press, f[6..].to_vec())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_probed_press_has_the_forms_its_row_lists() {
+        let rows = probed();
+        let mut layouts: Vec<_> = rows.iter().map(|row| row.0).collect();
+        layouts.dedup();
+        assert_eq!(layouts, ["de", "es", "fr", "us"]);
+        let wrong: Vec<_> = rows
+            .iter()
+            .filter_map(|(layout, case, press, forms)| {
+                let want: Vec<_> = forms.iter().map(|f| fixture_form(f)).collect();
+                let got = press.forms_on(Os::Linux);
+                (got != want)
+                    .then(|| format!("{layout} {case}: {got:?}, want {forms:?}"))
+            })
+            .collect();
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// What a key types, as VS Code records it.
+    #[derive(Clone, Debug, PartialEq)]
+    enum Typed {
+        Nothing,
+        Char(String),
+        Dead,
+    }
+
+    /// A key's characters alone, with Shift, with AltGr (Option on macOS) and with both.
+    type Chars = [Typed; 4];
+
+    /// VS Code's recorded layouts: each layout's keys and their characters.
+    fn vscode_keys() -> HashMap<&'static str, HashMap<Code, Chars>> {
+        let mut layouts: HashMap<_, HashMap<_, _>> = HashMap::new();
+        for line in include_str!("testdata/vscode_keys.tsv").lines() {
+            if line.starts_with('#') {
+                continue;
+            }
+            let f: Vec<&str> = line.split('\t').collect();
+            let typed = |field: &str| match field {
+                "" => Typed::Nothing,
+                dead if dead.starts_with("dead:") => Typed::Dead,
+                c => Typed::Char(c.to_string()),
+            };
+            layouts.entry(f[0]).or_default().insert(
+                f[1].parse().unwrap(),
+                [typed(f[2]), typed(f[3]), typed(f[4]), typed(f[5])],
+            );
+        }
+        layouts
+    }
+
+    /// The press winit builds for `code` held with `mods` (and AltGr on Linux), or `None` when
+    /// the key types nothing. X11 heeds Shift and AltGr; macOS heeds Shift, and Option unless
+    /// Ctrl or Cmd is held.
+    fn synthesise(
+        os: Os,
+        code: Code,
+        chars: &Chars,
+        mods: Modifiers,
+        altgr: bool,
+    ) -> Option<KeyPress> {
+        let shift = mods.contains(Modifiers::SHIFT);
+        let option = match os {
+            Os::MacOs => {
+                mods.contains(Modifiers::ALT)
+                    && !mods.intersects(Modifiers::CONTROL | Modifiers::META)
+            }
+            _ => altgr,
+        };
+        let logical = match &chars[usize::from(shift) + 2 * usize::from(option)] {
+            Typed::Nothing => return None,
+            Typed::Dead => Key::Named(NamedKey::Dead),
+            Typed::Char(c) => chr(c),
+        };
+        let own = match &chars[0] {
+            Typed::Char(c) => chr(c),
+            _ => Key::Named(NamedKey::Unidentified),
+        };
+        Some(press(code, logical, own, mods))
+    }
+
+    #[test]
+    fn synthesised_presses_are_the_presses_the_probe_recorded() {
+        let vscode = vscode_keys();
+        let rows = probed();
+        // German has no VS Code table: its keys alone, with Shift and with AltGr come from the
+        // probe, and its other rows are checked against them.
+        let mut german: HashMap<Code, Chars> = HashMap::new();
+        for (layout, case, press, _) in &rows {
+            let KeyInput::Keyboard {
+                physical, logical, ..
+            } = &press.key
+            else {
+                continue;
+            };
+            let typed = match logical {
+                Key::Character(c) => Typed::Char(c.to_string()),
+                Key::Named(NamedKey::Dead) => Typed::Dead,
+                _ => continue,
+            };
+            let slot = match case.rsplit_once(' ').map(|(_, mods)| mods) {
+                Some("none") => 0,
+                Some("Shift") => 1,
+                Some("AltGr") => 2,
+                _ => continue,
+            };
+            if *layout == "de"
+                && !case.starts_with("dead")
+                && !case.starts_with("caps")
+            {
+                german
+                    .entry(*physical)
+                    .or_insert_with(|| std::array::from_fn(|_| Typed::Nothing))
+                    [slot] = typed;
+            }
+        }
+        let mut checked = 0;
+        let mut wrong = Vec::new();
+        for (layout, case, press, _) in &rows {
+            let table = match *layout {
+                "us" => &vscode["linux_en_us"],
+                "de" => &german,
+                _ => continue,
+            };
+            let KeyInput::Keyboard {
+                physical,
+                logical,
+                key_without_modifiers,
+                ..
+            } = &press.key
+            else {
+                continue;
+            };
+            if case.starts_with("dead") || case.starts_with("caps") {
+                continue;
+            }
+            let Some(chars) = table.get(physical) else {
+                continue;
+            };
+            // VS Code's en_us table has a third level on IntlBackslash that xkb's us lacks.
+            if *layout == "us"
+                && *physical == Code::IntlBackslash
+                && case.ends_with("AltGr")
+            {
+                continue;
+            }
+            let synthesised = synthesise(
+                Os::Linux,
+                *physical,
+                chars,
+                press.mods,
+                case.ends_with("AltGr"),
+            );
+            let recorded = (logical, key_without_modifiers);
+            match synthesised.as_ref().map(|p| &p.key) {
+                Some(KeyInput::Keyboard {
+                    logical,
+                    key_without_modifiers,
+                    ..
+                }) if (logical, key_without_modifiers) == recorded => {}
+                other => wrong.push(format!(
+                    "{layout} {case}: {other:?}, recorded {recorded:?}"
+                )),
+            }
+            checked += 1;
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+        assert!(checked > 200, "checked {checked} rows");
+    }
+
+    #[test]
+    fn bopomofo_upper_case_letters_keep_shift() {
+        let keys = &vscode_keys()["mac_zh_hant"];
+        let shift = Modifiers::SHIFT;
+        let cmd_shift = Modifiers::META | Modifiers::SHIFT;
+        for (mods, forms, not) in [
+            (shift, ["shift+a", "shift+ㄇ"], "a"),
+            (cmd_shift, ["meta+shift+a", "meta+shift+ㄇ"], "meta+a"),
+        ] {
+            let press =
+                synthesise(Os::MacOs, Code::KeyA, &keys[&Code::KeyA], mods, false)
+                    .unwrap();
+            let got = press.forms_on(Os::MacOs);
+            assert_eq!(got, bindings(&forms), "{mods:?}");
+            assert!(!got.contains(&fixture_form(not)), "{mods:?} matches {not}");
+        }
+    }
+
+    /// The US characters Shift types on the keys VS Code names by their unshifted character.
+    const US_SHIFTED: [(&str, &str); 21] = [
+        ("`", "~"),
+        ("1", "!"),
+        ("2", "@"),
+        ("3", "#"),
+        ("4", "$"),
+        ("5", "%"),
+        ("6", "^"),
+        ("7", "&"),
+        ("8", "*"),
+        ("9", "("),
+        ("0", ")"),
+        ("-", "_"),
+        ("=", "+"),
+        ("[", "{"),
+        ("]", "}"),
+        ("\\", "|"),
+        (";", ":"),
+        ("'", "\""),
+        (",", "<"),
+        (".", ">"),
+        ("/", "?"),
+    ];
+
+    /// The bindings VS Code's KeyCode combination is spelled as in Lapce: as written, and a
+    /// Shift combination on a US symbol also as the shifted character. A numpad key has none.
+    fn vscode_spellings(combination: &str) -> Vec<KeyMapPress> {
+        let (mods, key) = match combination.strip_suffix("++") {
+            Some(mods) => (mods, "+"),
+            None => combination.rsplit_once('+').unwrap_or(("", combination)),
+        };
+        let mods = fixture_mods(if mods.is_empty() { "-" } else { mods });
+        let key = match key {
+            "UpArrow" => "up".to_string(),
+            numpad if numpad.starts_with("NumPad") => return Vec::new(),
+            key => key.to_lowercase(),
+        };
+        let mut spellings = vec![KeyMapPress {
+            mods,
+            ..fixture_form(&key)
+        }];
+        if mods.contains(Modifiers::SHIFT) {
+            if let Some((_, shifted)) =
+                US_SHIFTED.iter().find(|(base, _)| *base == key)
+            {
+                spellings.push(KeyMapPress {
+                    mods: mods.difference(Modifiers::SHIFT),
+                    ..fixture_form(shifted)
+                });
+            }
+        }
+        spellings
+    }
+
+    /// Why Lapce and VS Code differ on a press, or `None` when no rule says.
+    fn rule(
+        os: Os,
+        code: Code,
+        press: &KeyPress,
+        combinations: &[&str],
+        vscode_only: Option<&[KeyMapPress]>,
+        lapce_only: Option<&KeyMapPress>,
+        vscode: &[KeyMapPress],
+    ) -> Option<&'static str> {
+        let KeyInput::Keyboard {
+            logical,
+            key_without_modifiers: own,
+            ..
+        } = &press.key
+        else {
+            unreachable!()
+        };
+        let mods = press.mods;
+        let (typed, base) = press.typed_and_base(os);
+        let ctrl_alt = Modifiers::CONTROL | Modifiers::ALT;
+        Some(if format!("{code:?}").starts_with("Numpad") {
+            // VS Code names numpad keys apart; Lapce matches the character they type.
+            "numpad"
+        } else if combinations.is_empty() {
+            // VS Code binds a key no KeyCode names by its scan code only.
+            "no-keycode"
+        } else if matches!(logical, Key::Named(NamedKey::Dead))
+            || !matches!(own, Key::Character(_))
+        {
+            "dead-key"
+        } else if os == Os::Linux && mods.contains(ctrl_alt) {
+            // VS Code's Linux tables read Ctrl+Alt as AltGr; winit on X11 does not.
+            "linux-ctrl-alt"
+        } else if os == Os::MacOs && mods.contains(ctrl_alt) {
+            // VS Code types Option's character with Ctrl held; winit heeds Shift only then.
+            "mac-ctrl-option"
+        } else if os == Os::MacOs
+            && mods.contains(Modifiers::ALT | Modifiers::SHIFT)
+            && (vscode_only
+                .is_some_and(|c| c.iter().any(|c| c.mods.contains(Modifiers::ALT)))
+                || lapce_only.is_some_and(|form| Some(form) == base.as_ref()))
+        {
+            // VS Code binds Option+Shift on a key by the character Shift types on it, where
+            // Lapce has the Option character and the key's own.
+            "option-shift"
+        } else if vscode_only.is_some() {
+            return None;
+        } else if let Some(form) = lapce_only {
+            if Some(form) == base.as_ref()
+                && typed.as_ref().is_some_and(|t| vscode.contains(t))
+            {
+                // Lapce keeps the key's own form as well as the typed one.
+                "base-kept"
+            } else if Some(form) == typed.as_ref()
+                && base.as_ref().is_some_and(|b| vscode.contains(b))
+            {
+                // VS Code matches the key by its US position only.
+                "typed-by-position"
+            } else {
+                return None;
+            }
+        } else {
+            return None;
+        })
+    }
+
+    /// Every difference between Lapce's forms and VS Code's combinations on its recorded
+    /// layouts, one line each: layout, press, side, binding, rule.
+    fn vscode_differences() -> String {
+        let keys = vscode_keys();
+        let mut out = String::from(
+            "# Where Lapce's forms and VS Code's KeyCode combinations differ on the layouts in\n\
+             # vscode_keys.tsv (MIT, see vscode-LICENSE.txt). Columns: layout, press, the side with\n\
+             # the extra binding, the binding, and the rule that makes it.\n",
+        );
+        for line in include_str!("testdata/vscode_combinations.tsv").lines() {
+            if line.starts_with('#') {
+                continue;
+            }
+            let f: Vec<&str> = line.split('\t').collect();
+            let (layout, hw, combinations) = (f[0], f[1], &f[2..]);
+            let os = if layout.starts_with("mac") {
+                Os::MacOs
+            } else {
+                Os::Linux
+            };
+            let (mods, code) = hw.rsplit_once('+').unwrap_or(("", hw));
+            let mods = fixture_mods(if mods.is_empty() { "-" } else { mods });
+            let code: Code = code.parse().unwrap();
+            let chars = &keys[layout][&code];
+            let Some(press) = synthesise(os, code, chars, mods, false) else {
+                continue;
+            };
+            let forms = press.forms_on(os);
+            let spelled: Vec<Vec<KeyMapPress>> =
+                combinations.iter().map(|c| vscode_spellings(c)).collect();
+            let vscode: Vec<KeyMapPress> =
+                spelled.iter().flatten().cloned().collect();
+            let mut line = |side: &str, binding: &str, rule: Option<&str>| {
+                let rule = rule.unwrap_or("UNEXPLAINED");
+                out.push_str(&format!(
+                    "{layout}\t{hw}\t{side}\t{binding}\t{rule}\n"
+                ));
+            };
+            for (combination, spellings) in combinations.iter().zip(&spelled) {
+                if !spellings.iter().any(|s| forms.contains(s)) {
+                    let why = rule(
+                        os,
+                        code,
+                        &press,
+                        combinations,
+                        Some(spellings),
+                        None,
+                        &vscode,
+                    );
+                    line("vscode", combination, why);
+                }
+            }
+            let (typed, _) = press.typed_and_base(os);
+            for form in &forms {
+                if vscode.contains(form) {
+                    continue;
+                }
+                if Some(form) == typed.as_ref() && unnameable(os, &press, form) {
+                    continue;
+                }
+                let why =
+                    rule(os, code, &press, combinations, None, Some(form), &vscode);
+                line("lapce", &form.to_string(), why);
+            }
+        }
+        out
+    }
+
+    /// Whether `typed` is a character VS Code has no KeyCode for: not ASCII, or made with
+    /// Option. Such a form must be the character the press types.
+    fn unnameable(os: Os, press: &KeyPress, typed: &KeyMapPress) -> bool {
+        let KeyInput::Keyboard {
+            logical: Key::Character(c),
+            ..
+        } = &press.key
+        else {
+            return false;
+        };
+        let option = os == Os::MacOs
+            && press.mods.contains(Modifiers::ALT)
+            && !press.mods.intersects(Modifiers::CONTROL | Modifiers::META);
+        let KeyMapKey::Logical(Key::Character(form)) = &typed.key else {
+            return false;
+        };
+        (!form.is_ascii() || option) && (form == c || *form == c.to_lowercase())
+    }
+
+    /// The differences from VS Code, each with its rule, in `vscode_differences.tsv`. Set
+    /// `LAPCE_RECORD_VSCODE_DIFFERENCES=1` to write them again.
+    #[test]
+    fn lapce_differs_from_vscode_only_where_a_rule_says() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/src/keypress/testdata/vscode_differences.tsv"
+        );
+        let got = vscode_differences();
+        if std::env::var_os("LAPCE_RECORD_VSCODE_DIFFERENCES").is_some() {
+            std::fs::write(path, &got).unwrap();
+        }
+        let unexplained: Vec<_> =
+            got.lines().filter(|l| l.ends_with("UNEXPLAINED")).collect();
+        assert!(unexplained.is_empty(), "{unexplained:#?}");
+        assert_eq!(got, std::fs::read_to_string(path).unwrap());
     }
 }

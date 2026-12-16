@@ -1,557 +1,557 @@
-# Key presses winit 0.31.0-beta.5 reported under Xvfb with setxkbmap, one per layout and case,
-# and the binding each must match. Columns: layout, case, code, logical key, modifiers, binding;
-# a binding `code:<Code>` is the physical key.
-de	lone Ctrl	ControlLeft	named:Control	-	control
-de	lone Shift	ShiftLeft	named:Shift	-	shift
-de	lone AltGr(108)	AltRight	named:AltGraph	-	altgraph
-de	lone AltLeft	AltLeft	named:Alt	-	alt
-de	KeyA none	KeyA	char:a	-	a
-de	KeyA Shift	KeyA	char:A	shift	shift+a
-de	KeyA Ctrl	KeyA	char:a	ctrl	ctrl+a
-de	KeyA Ctrl+Shift	KeyA	char:A	ctrl|shift	ctrl+shift+a
-de	KeyA AltGr	KeyA	char:æ	-	æ
-de	KeyA Ctrl+Alt	KeyA	char:a	alt|ctrl	alt+ctrl+a
-de	KeyQ none	KeyQ	char:q	-	q
-de	KeyQ Shift	KeyQ	char:Q	shift	shift+q
-de	KeyQ Ctrl	KeyQ	char:q	ctrl	ctrl+q
-de	KeyQ Ctrl+Shift	KeyQ	char:Q	ctrl|shift	ctrl+shift+q
-de	KeyQ AltGr	KeyQ	char:@	-	@
-de	KeyQ Ctrl+Alt	KeyQ	char:q	alt|ctrl	alt+ctrl+q
-de	KeyS none	KeyS	char:s	-	s
-de	KeyS Shift	KeyS	char:S	shift	shift+s
-de	KeyS Ctrl	KeyS	char:s	ctrl	ctrl+s
-de	KeyS Ctrl+Shift	KeyS	char:S	ctrl|shift	ctrl+shift+s
-de	KeyS AltGr	KeyS	char:ſ	-	ſ
-de	KeyS Ctrl+Alt	KeyS	char:s	alt|ctrl	alt+ctrl+s
-de	KeyZ none	KeyZ	char:y	-	y
-de	KeyZ Shift	KeyZ	char:Y	shift	shift+y
-de	KeyZ Ctrl	KeyZ	char:y	ctrl	ctrl+y
-de	KeyZ Ctrl+Shift	KeyZ	char:Y	ctrl|shift	ctrl+shift+y
-de	KeyZ AltGr	KeyZ	char:»	-	»
-de	KeyZ Ctrl+Alt	KeyZ	char:y	alt|ctrl	alt+ctrl+y
-de	KeyJ none	KeyJ	char:j	-	j
-de	KeyJ Shift	KeyJ	char:J	shift	shift+j
-de	KeyJ Ctrl	KeyJ	char:j	ctrl	ctrl+j
-de	KeyJ Ctrl+Shift	KeyJ	char:J	ctrl|shift	ctrl+shift+j
-de	KeyJ AltGr	KeyJ	dead	-	code:KeyJ
-de	KeyJ Ctrl+Alt	KeyJ	char:j	alt|ctrl	alt+ctrl+j
-de	Digit1 none	Digit1	char:1	-	1
-de	Digit1 Shift	Digit1	char:!	shift	!
-de	Digit1 Ctrl	Digit1	char:1	ctrl	ctrl+1
-de	Digit1 Ctrl+Shift	Digit1	char:!	ctrl|shift	ctrl+!
-de	Digit1 AltGr	Digit1	char:¹	-	¹
-de	Digit1 Ctrl+Alt	Digit1	char:1	alt|ctrl	alt+ctrl+1
-de	Digit4 none	Digit4	char:4	-	4
-de	Digit4 Shift	Digit4	char:$	shift	$
-de	Digit4 Ctrl	Digit4	char:4	ctrl	ctrl+4
-de	Digit4 Ctrl+Shift	Digit4	char:$	ctrl|shift	ctrl+$
-de	Digit4 AltGr	Digit4	char:¼	-	¼
-de	Digit4 Ctrl+Alt	Digit4	char:4	alt|ctrl	alt+ctrl+4
-de	Digit6 none	Digit6	char:6	-	6
-de	Digit6 Shift	Digit6	char:&	shift	&
-de	Digit6 Ctrl	Digit6	char:6	ctrl	ctrl+6
-de	Digit6 Ctrl+Shift	Digit6	char:&	ctrl|shift	ctrl+&
-de	Digit6 AltGr	Digit6	char:¬	-	¬
-de	Digit6 Ctrl+Alt	Digit6	char:6	alt|ctrl	alt+ctrl+6
-de	Digit7 none	Digit7	char:7	-	7
-de	Digit7 Shift	Digit7	char:/	shift	/
-de	Digit7 Ctrl	Digit7	char:7	ctrl	ctrl+7
-de	Digit7 Ctrl+Shift	Digit7	char:/	ctrl|shift	ctrl+/
-de	Digit7 AltGr	Digit7	char:{	-	{
-de	Digit7 Ctrl+Alt	Digit7	char:7	alt|ctrl	alt+ctrl+7
-de	Digit8 none	Digit8	char:8	-	8
-de	Digit8 Shift	Digit8	char:(	shift	(
-de	Digit8 Ctrl	Digit8	char:8	ctrl	ctrl+8
-de	Digit8 Ctrl+Shift	Digit8	char:(	ctrl|shift	ctrl+(
-de	Digit8 AltGr	Digit8	char:[	-	[
-de	Digit8 Ctrl+Alt	Digit8	char:8	alt|ctrl	alt+ctrl+8
-de	Slash none	Slash	char:-	-	-
-de	Slash Shift	Slash	char:_	shift	_
-de	Slash Ctrl	Slash	char:-	ctrl	ctrl+-
-de	Slash Ctrl+Shift	Slash	char:_	ctrl|shift	ctrl+_
-de	Slash AltGr	Slash	char:–	-	–
-de	Slash Ctrl+Alt	Slash	char:-	alt|ctrl	alt+ctrl+-
-de	Period none	Period	char:.	-	.
-de	Period Shift	Period	char::	shift	:
-de	Period Ctrl	Period	char:.	ctrl	ctrl+.
-de	Period Ctrl+Shift	Period	char::	ctrl|shift	ctrl+:
-de	Period AltGr	Period	char:…	-	…
-de	Period Ctrl+Alt	Period	char:.	alt|ctrl	alt+ctrl+.
-de	Comma none	Comma	char:,	-	,
-de	Comma Shift	Comma	char:;	shift	;
-de	Comma Ctrl	Comma	char:,	ctrl	ctrl+,
-de	Comma Ctrl+Shift	Comma	char:;	ctrl|shift	ctrl+;
-de	Comma AltGr	Comma	char:·	-	·
-de	Comma Ctrl+Alt	Comma	char:,	alt|ctrl	alt+ctrl+,
-de	Semicolon none	Semicolon	char:ö	-	ö
-de	Semicolon Shift	Semicolon	char:Ö	shift	shift+ö
-de	Semicolon Ctrl	Semicolon	char:ö	ctrl	ctrl+ö
-de	Semicolon Ctrl+Shift	Semicolon	char:Ö	ctrl|shift	ctrl+shift+ö
-de	Semicolon AltGr	Semicolon	dead	-	code:Semicolon
-de	Semicolon Ctrl+Alt	Semicolon	char:ö	alt|ctrl	alt+ctrl+ö
-de	Quote none	Quote	char:ä	-	ä
-de	Quote Shift	Quote	char:Ä	shift	shift+ä
-de	Quote Ctrl	Quote	char:ä	ctrl	ctrl+ä
-de	Quote Ctrl+Shift	Quote	char:Ä	ctrl|shift	ctrl+shift+ä
-de	Quote AltGr	Quote	dead	-	code:Quote
-de	Quote Ctrl+Alt	Quote	char:ä	alt|ctrl	alt+ctrl+ä
-de	BracketLeft none	BracketLeft	char:ü	-	ü
-de	BracketLeft Shift	BracketLeft	char:Ü	shift	shift+ü
-de	BracketLeft Ctrl	BracketLeft	char:ü	ctrl	ctrl+ü
-de	BracketLeft Ctrl+Shift	BracketLeft	char:Ü	ctrl|shift	ctrl+shift+ü
-de	BracketLeft AltGr	BracketLeft	dead	-	code:BracketLeft
-de	BracketLeft Ctrl+Alt	BracketLeft	char:ü	alt|ctrl	alt+ctrl+ü
-de	Backquote none	Backquote	dead	-	code:Backquote
-de	Backquote Shift	Backquote	char:°	shift	°
-de	Backquote Ctrl	Backquote	dead	ctrl	code:Backquote
-de	Backquote Ctrl+Shift	Backquote	char:°	ctrl|shift	ctrl+°
-de	Backquote AltGr	Backquote	char:′	-	′
-de	Backquote Ctrl+Alt	Backquote	dead	alt|ctrl	code:Backquote
-de	Equal none	Equal	dead	-	code:Equal
-de	Equal Shift	Equal	dead	shift	code:Equal
-de	Equal Ctrl	Equal	dead	ctrl	code:Equal
-de	Equal Ctrl+Shift	Equal	dead	ctrl|shift	code:Equal
-de	Equal AltGr	Equal	dead	-	code:Equal
-de	Equal Ctrl+Alt	Equal	dead	alt|ctrl	code:Equal
-de	Minus none	Minus	char:ß	-	ß
-de	Minus Shift	Minus	char:?	shift	?
-de	Minus Ctrl	Minus	char:ß	ctrl	ctrl+ß
-de	Minus Ctrl+Shift	Minus	char:?	ctrl|shift	ctrl+?
-de	Minus AltGr	Minus	char:\	-	\
-de	Minus Ctrl+Alt	Minus	char:ß	alt|ctrl	alt+ctrl+ß
-de	IntlBackslash none	IntlBackslash	char:<	-	<
-de	IntlBackslash Shift	IntlBackslash	char:>	shift	>
-de	IntlBackslash Ctrl	IntlBackslash	char:<	ctrl	ctrl+<
-de	IntlBackslash Ctrl+Shift	IntlBackslash	char:>	ctrl|shift	ctrl+>
-de	IntlBackslash AltGr	IntlBackslash	char:|	-	|
-de	IntlBackslash Ctrl+Alt	IntlBackslash	char:<	alt|ctrl	alt+ctrl+<
-de	KeyP none	KeyP	char:p	-	p
-de	KeyP Shift	KeyP	char:P	shift	shift+p
-de	KeyP Ctrl	KeyP	char:p	ctrl	ctrl+p
-de	KeyP Ctrl+Shift	KeyP	char:P	ctrl|shift	ctrl+shift+p
-de	CapsLock on	CapsLock	named:CapsLock	-	capslock
-de	caps KeyS none	KeyS	char:S	-	s
-de	caps KeyS Ctrl	KeyS	char:S	ctrl	ctrl+s
-de	caps KeyS Shift	KeyS	char:s	shift	shift+s
-de	caps KeyS Ctrl+Shift	KeyS	char:s	ctrl|shift	ctrl+shift+s
-de	CapsLock off	CapsLock	named:CapsLock	-	capslock
-de	dead Backquote alone	Backquote	dead	-	code:Backquote
-de	dead Backquote then KeyE	Backquote	dead	-	code:Backquote
-de	dead Backquote then KeyE	KeyE	char:ê	-	ê
-de	dead Backquote then Space	Backquote	dead	-	code:Backquote
-de	dead Backquote then Space	Space	char: 	-	space
-de	dead Backquote then KeyQ	Backquote	dead	-	code:Backquote
-de	dead Backquote then KeyQ	KeyQ	unidentified	-	code:KeyQ
-de	dead Backquote then Ctrl+KeyQ	Backquote	dead	-	code:Backquote
-de	dead Backquote then Ctrl+KeyQ	KeyQ	unidentified	ctrl	code:KeyQ
-de	dead Backquote then Ctrl+KeyE	Backquote	dead	-	code:Backquote
-de	dead Backquote then Ctrl+KeyE	KeyE	char:ê	ctrl	ctrl+ê
-de	dead Backquote then Ctrl+Shift+Digit7	Backquote	dead	-	code:Backquote
-de	dead Backquote then Ctrl+Shift+Digit7	Digit7	unidentified	ctrl|shift	code:Digit7
-de	dead Backquote twice	Backquote	dead	-	code:Backquote
-de	dead Backquote twice	Backquote	char:^	-	^
-es	lone Ctrl	ControlLeft	named:Control	-	control
-es	lone Shift	ShiftLeft	named:Shift	-	shift
-es	lone AltGr(108)	AltRight	named:AltGraph	-	altgraph
-es	lone AltLeft	AltLeft	named:Alt	-	alt
-es	KeyA none	KeyA	char:a	-	a
-es	KeyA Shift	KeyA	char:A	shift	shift+a
-es	KeyA Ctrl	KeyA	char:a	ctrl	ctrl+a
-es	KeyA Ctrl+Shift	KeyA	char:A	ctrl|shift	ctrl+shift+a
-es	KeyA AltGr	KeyA	char:æ	-	æ
-es	KeyA Ctrl+Alt	KeyA	char:a	alt|ctrl	alt+ctrl+a
-es	KeyQ none	KeyQ	char:q	-	q
-es	KeyQ Shift	KeyQ	char:Q	shift	shift+q
-es	KeyQ Ctrl	KeyQ	char:q	ctrl	ctrl+q
-es	KeyQ Ctrl+Shift	KeyQ	char:Q	ctrl|shift	ctrl+shift+q
-es	KeyQ AltGr	KeyQ	char:@	-	@
-es	KeyQ Ctrl+Alt	KeyQ	char:q	alt|ctrl	alt+ctrl+q
-es	KeyS none	KeyS	char:s	-	s
-es	KeyS Shift	KeyS	char:S	shift	shift+s
-es	KeyS Ctrl	KeyS	char:s	ctrl	ctrl+s
-es	KeyS Ctrl+Shift	KeyS	char:S	ctrl|shift	ctrl+shift+s
-es	KeyS AltGr	KeyS	char:ß	-	ß
-es	KeyS Ctrl+Alt	KeyS	char:s	alt|ctrl	alt+ctrl+s
-es	KeyZ none	KeyZ	char:z	-	z
-es	KeyZ Shift	KeyZ	char:Z	shift	shift+z
-es	KeyZ Ctrl	KeyZ	char:z	ctrl	ctrl+z
-es	KeyZ Ctrl+Shift	KeyZ	char:Z	ctrl|shift	ctrl+shift+z
-es	KeyZ AltGr	KeyZ	char:«	-	«
-es	KeyZ Ctrl+Alt	KeyZ	char:z	alt|ctrl	alt+ctrl+z
-es	KeyJ none	KeyJ	char:j	-	j
-es	KeyJ Shift	KeyJ	char:J	shift	shift+j
-es	KeyJ Ctrl	KeyJ	char:j	ctrl	ctrl+j
-es	KeyJ Ctrl+Shift	KeyJ	char:J	ctrl|shift	ctrl+shift+j
-es	KeyJ AltGr	KeyJ	dead	-	code:KeyJ
-es	KeyJ Ctrl+Alt	KeyJ	char:j	alt|ctrl	alt+ctrl+j
-es	Digit1 none	Digit1	char:1	-	1
-es	Digit1 Shift	Digit1	char:!	shift	!
-es	Digit1 Ctrl	Digit1	char:1	ctrl	ctrl+1
-es	Digit1 Ctrl+Shift	Digit1	char:!	ctrl|shift	ctrl+!
-es	Digit1 AltGr	Digit1	char:|	-	|
-es	Digit1 Ctrl+Alt	Digit1	char:1	alt|ctrl	alt+ctrl+1
-es	Digit4 none	Digit4	char:4	-	4
-es	Digit4 Shift	Digit4	char:$	shift	$
-es	Digit4 Ctrl	Digit4	char:4	ctrl	ctrl+4
-es	Digit4 Ctrl+Shift	Digit4	char:$	ctrl|shift	ctrl+$
-es	Digit4 AltGr	Digit4	char:~	-	~
-es	Digit4 Ctrl+Alt	Digit4	char:4	alt|ctrl	alt+ctrl+4
-es	Digit6 none	Digit6	char:6	-	6
-es	Digit6 Shift	Digit6	char:&	shift	&
-es	Digit6 Ctrl	Digit6	char:6	ctrl	ctrl+6
-es	Digit6 Ctrl+Shift	Digit6	char:&	ctrl|shift	ctrl+&
-es	Digit6 AltGr	Digit6	char:¬	-	¬
-es	Digit6 Ctrl+Alt	Digit6	char:6	alt|ctrl	alt+ctrl+6
-es	Digit7 none	Digit7	char:7	-	7
-es	Digit7 Shift	Digit7	char:/	shift	/
-es	Digit7 Ctrl	Digit7	char:7	ctrl	ctrl+7
-es	Digit7 Ctrl+Shift	Digit7	char:/	ctrl|shift	ctrl+/
-es	Digit7 AltGr	Digit7	char:{	-	{
-es	Digit7 Ctrl+Alt	Digit7	char:7	alt|ctrl	alt+ctrl+7
-es	Digit8 none	Digit8	char:8	-	8
-es	Digit8 Shift	Digit8	char:(	shift	(
-es	Digit8 Ctrl	Digit8	char:8	ctrl	ctrl+8
-es	Digit8 Ctrl+Shift	Digit8	char:(	ctrl|shift	ctrl+(
-es	Digit8 AltGr	Digit8	char:[	-	[
-es	Digit8 Ctrl+Alt	Digit8	char:8	alt|ctrl	alt+ctrl+8
-es	Slash none	Slash	char:-	-	-
-es	Slash Shift	Slash	char:_	shift	_
-es	Slash Ctrl	Slash	char:-	ctrl	ctrl+-
-es	Slash Ctrl+Shift	Slash	char:_	ctrl|shift	ctrl+_
-es	Slash AltGr	Slash	dead	-	code:Slash
-es	Slash Ctrl+Alt	Slash	char:-	alt|ctrl	alt+ctrl+-
-es	Period none	Period	char:.	-	.
-es	Period Shift	Period	char::	shift	:
-es	Period Ctrl	Period	char:.	ctrl	ctrl+.
-es	Period Ctrl+Shift	Period	char::	ctrl|shift	ctrl+:
-es	Period AltGr	Period	char:·	-	·
-es	Period Ctrl+Alt	Period	char:.	alt|ctrl	alt+ctrl+.
-es	Comma none	Comma	char:,	-	,
-es	Comma Shift	Comma	char:;	shift	;
-es	Comma Ctrl	Comma	char:,	ctrl	ctrl+,
-es	Comma Ctrl+Shift	Comma	char:;	ctrl|shift	ctrl+;
-es	Comma AltGr	Comma	char:•	-	•
-es	Comma Ctrl+Alt	Comma	char:,	alt|ctrl	alt+ctrl+,
-es	Semicolon none	Semicolon	char:ñ	-	ñ
-es	Semicolon Shift	Semicolon	char:Ñ	shift	shift+ñ
-es	Semicolon Ctrl	Semicolon	char:ñ	ctrl	ctrl+ñ
-es	Semicolon Ctrl+Shift	Semicolon	char:Ñ	ctrl|shift	ctrl+shift+ñ
-es	Semicolon AltGr	Semicolon	dead	-	code:Semicolon
-es	Semicolon Ctrl+Alt	Semicolon	char:ñ	alt|ctrl	alt+ctrl+ñ
-es	Quote none	Quote	dead	-	code:Quote
-es	Quote Shift	Quote	dead	shift	code:Quote
-es	Quote Ctrl	Quote	dead	ctrl	code:Quote
-es	Quote Ctrl+Shift	Quote	dead	ctrl|shift	code:Quote
-es	Quote AltGr	Quote	char:{	-	{
-es	Quote Ctrl+Alt	Quote	dead	alt|ctrl	code:Quote
-es	BracketLeft none	BracketLeft	dead	-	code:BracketLeft
-es	BracketLeft Shift	BracketLeft	dead	shift	code:BracketLeft
-es	BracketLeft Ctrl	BracketLeft	dead	ctrl	code:BracketLeft
-es	BracketLeft Ctrl+Shift	BracketLeft	dead	ctrl|shift	code:BracketLeft
-es	BracketLeft AltGr	BracketLeft	char:[	-	[
-es	BracketLeft Ctrl+Alt	BracketLeft	dead	alt|ctrl	code:BracketLeft
-es	Backquote none	Backquote	char:º	-	º
-es	Backquote Shift	Backquote	char:ª	shift	shift+ª
-es	Backquote Ctrl	Backquote	char:º	ctrl	ctrl+º
-es	Backquote Ctrl+Shift	Backquote	char:ª	ctrl|shift	ctrl+shift+ª
-es	Backquote AltGr	Backquote	char:\	-	\
-es	Backquote Ctrl+Alt	Backquote	char:º	alt|ctrl	alt+ctrl+º
-es	Equal none	Equal	char:¡	-	¡
-es	Equal Shift	Equal	char:¿	shift	¿
-es	Equal Ctrl	Equal	char:¡	ctrl	ctrl+¡
-es	Equal Ctrl+Shift	Equal	char:¿	ctrl|shift	ctrl+¿
-es	Equal AltGr	Equal	dead	-	code:Equal
-es	Equal Ctrl+Alt	Equal	char:¡	alt|ctrl	alt+ctrl+¡
-es	Minus none	Minus	char:'	-	'
-es	Minus Shift	Minus	char:?	shift	?
-es	Minus Ctrl	Minus	char:'	ctrl	ctrl+'
-es	Minus Ctrl+Shift	Minus	char:?	ctrl|shift	ctrl+?
-es	Minus AltGr	Minus	char:\	-	\
-es	Minus Ctrl+Alt	Minus	char:'	alt|ctrl	alt+ctrl+'
-es	IntlBackslash none	IntlBackslash	char:<	-	<
-es	IntlBackslash Shift	IntlBackslash	char:>	shift	>
-es	IntlBackslash Ctrl	IntlBackslash	char:<	ctrl	ctrl+<
-es	IntlBackslash Ctrl+Shift	IntlBackslash	char:>	ctrl|shift	ctrl+>
-es	IntlBackslash AltGr	IntlBackslash	char:|	-	|
-es	IntlBackslash Ctrl+Alt	IntlBackslash	char:<	alt|ctrl	alt+ctrl+<
-es	KeyP none	KeyP	char:p	-	p
-es	KeyP Shift	KeyP	char:P	shift	shift+p
-es	KeyP Ctrl	KeyP	char:p	ctrl	ctrl+p
-es	KeyP Ctrl+Shift	KeyP	char:P	ctrl|shift	ctrl+shift+p
-es	CapsLock on	CapsLock	named:CapsLock	-	capslock
-es	caps KeyS none	KeyS	char:S	-	s
-es	caps KeyS Ctrl	KeyS	char:S	ctrl	ctrl+s
-es	caps KeyS Shift	KeyS	char:s	shift	shift+s
-es	caps KeyS Ctrl+Shift	KeyS	char:s	ctrl|shift	ctrl+shift+s
-es	CapsLock off	CapsLock	named:CapsLock	-	capslock
-fr	lone Ctrl	ControlLeft	named:Control	-	control
-fr	lone Shift	ShiftLeft	named:Shift	-	shift
-fr	lone AltGr(108)	AltRight	named:AltGraph	-	altgraph
-fr	lone AltLeft	AltLeft	named:Alt	-	alt
-fr	KeyA none	KeyA	char:q	-	q
-fr	KeyA Shift	KeyA	char:Q	shift	shift+q
-fr	KeyA Ctrl	KeyA	char:q	ctrl	ctrl+q
-fr	KeyA Ctrl+Shift	KeyA	char:Q	ctrl|shift	ctrl+shift+q
-fr	KeyA AltGr	KeyA	char:@	-	@
-fr	KeyA Ctrl+Alt	KeyA	char:q	alt|ctrl	alt+ctrl+q
-fr	KeyQ none	KeyQ	char:a	-	a
-fr	KeyQ Shift	KeyQ	char:A	shift	shift+a
-fr	KeyQ Ctrl	KeyQ	char:a	ctrl	ctrl+a
-fr	KeyQ Ctrl+Shift	KeyQ	char:A	ctrl|shift	ctrl+shift+a
-fr	KeyQ AltGr	KeyQ	char:æ	-	æ
-fr	KeyQ Ctrl+Alt	KeyQ	char:a	alt|ctrl	alt+ctrl+a
-fr	KeyS none	KeyS	char:s	-	s
-fr	KeyS Shift	KeyS	char:S	shift	shift+s
-fr	KeyS Ctrl	KeyS	char:s	ctrl	ctrl+s
-fr	KeyS Ctrl+Shift	KeyS	char:S	ctrl|shift	ctrl+shift+s
-fr	KeyS AltGr	KeyS	char:ß	-	ß
-fr	KeyS Ctrl+Alt	KeyS	char:s	alt|ctrl	alt+ctrl+s
-fr	KeyZ none	KeyZ	char:w	-	w
-fr	KeyZ Shift	KeyZ	char:W	shift	shift+w
-fr	KeyZ Ctrl	KeyZ	char:w	ctrl	ctrl+w
-fr	KeyZ Ctrl+Shift	KeyZ	char:W	ctrl|shift	ctrl+shift+w
-fr	KeyZ AltGr	KeyZ	char:ł	-	ł
-fr	KeyZ Ctrl+Alt	KeyZ	char:w	alt|ctrl	alt+ctrl+w
-fr	KeyJ none	KeyJ	char:j	-	j
-fr	KeyJ Shift	KeyJ	char:J	shift	shift+j
-fr	KeyJ Ctrl	KeyJ	char:j	ctrl	ctrl+j
-fr	KeyJ Ctrl+Shift	KeyJ	char:J	ctrl|shift	ctrl+shift+j
-fr	KeyJ AltGr	KeyJ	dead	-	code:KeyJ
-fr	KeyJ Ctrl+Alt	KeyJ	char:j	alt|ctrl	alt+ctrl+j
-fr	Digit1 none	Digit1	char:&	-	&
-fr	Digit1 Shift	Digit1	char:1	shift	1
-fr	Digit1 Ctrl	Digit1	char:&	ctrl	ctrl+&
-fr	Digit1 Ctrl+Shift	Digit1	char:1	ctrl|shift	ctrl+1
-fr	Digit1 AltGr	Digit1	char:¹	-	¹
-fr	Digit1 Ctrl+Alt	Digit1	char:&	alt|ctrl	alt+ctrl+&
-fr	Digit4 none	Digit4	char:'	-	'
-fr	Digit4 Shift	Digit4	char:4	shift	4
-fr	Digit4 Ctrl	Digit4	char:'	ctrl	ctrl+'
-fr	Digit4 Ctrl+Shift	Digit4	char:4	ctrl|shift	ctrl+4
-fr	Digit4 AltGr	Digit4	char:{	-	{
-fr	Digit4 Ctrl+Alt	Digit4	char:'	alt|ctrl	alt+ctrl+'
-fr	Digit6 none	Digit6	char:-	-	-
-fr	Digit6 Shift	Digit6	char:6	shift	6
-fr	Digit6 Ctrl	Digit6	char:-	ctrl	ctrl+-
-fr	Digit6 Ctrl+Shift	Digit6	char:6	ctrl|shift	ctrl+6
-fr	Digit6 AltGr	Digit6	char:|	-	|
-fr	Digit6 Ctrl+Alt	Digit6	char:-	alt|ctrl	alt+ctrl+-
-fr	Digit7 none	Digit7	char:è	-	è
-fr	Digit7 Shift	Digit7	char:7	shift	7
-fr	Digit7 Ctrl	Digit7	char:è	ctrl	ctrl+è
-fr	Digit7 Ctrl+Shift	Digit7	char:7	ctrl|shift	ctrl+7
-fr	Digit7 AltGr	Digit7	char:`	-	`
-fr	Digit7 Ctrl+Alt	Digit7	char:è	alt|ctrl	alt+ctrl+è
-fr	Digit8 none	Digit8	char:_	-	_
-fr	Digit8 Shift	Digit8	char:8	shift	8
-fr	Digit8 Ctrl	Digit8	char:_	ctrl	ctrl+_
-fr	Digit8 Ctrl+Shift	Digit8	char:8	ctrl|shift	ctrl+8
-fr	Digit8 AltGr	Digit8	char:\	-	\
-fr	Digit8 Ctrl+Alt	Digit8	char:_	alt|ctrl	alt+ctrl+_
-fr	Slash none	Slash	char:!	-	!
-fr	Slash Shift	Slash	char:§	shift	§
-fr	Slash Ctrl	Slash	char:!	ctrl	ctrl+!
-fr	Slash Ctrl+Shift	Slash	char:§	ctrl|shift	ctrl+§
-fr	Slash AltGr	Slash	dead	-	code:Slash
-fr	Slash Ctrl+Alt	Slash	char:!	alt|ctrl	alt+ctrl+!
-fr	Period none	Period	char::	-	:
-fr	Period Shift	Period	char:/	shift	/
-fr	Period Ctrl	Period	char::	ctrl	ctrl+:
-fr	Period Ctrl+Shift	Period	char:/	ctrl|shift	ctrl+/
-fr	Period AltGr	Period	char:·	-	·
-fr	Period Ctrl+Alt	Period	char::	alt|ctrl	alt+ctrl+:
-fr	Comma none	Comma	char:;	-	;
-fr	Comma Shift	Comma	char:.	shift	.
-fr	Comma Ctrl	Comma	char:;	ctrl	ctrl+;
-fr	Comma Ctrl+Shift	Comma	char:.	ctrl|shift	ctrl+.
-fr	Comma AltGr	Comma	char:•	-	•
-fr	Comma Ctrl+Alt	Comma	char:;	alt|ctrl	alt+ctrl+;
-fr	Semicolon none	Semicolon	char:m	-	m
-fr	Semicolon Shift	Semicolon	char:M	shift	shift+m
-fr	Semicolon Ctrl	Semicolon	char:m	ctrl	ctrl+m
-fr	Semicolon Ctrl+Shift	Semicolon	char:M	ctrl|shift	ctrl+shift+m
-fr	Semicolon AltGr	Semicolon	char:µ	-	µ
-fr	Semicolon Ctrl+Alt	Semicolon	char:m	alt|ctrl	alt+ctrl+m
-fr	Quote none	Quote	char:ù	-	ù
-fr	Quote Shift	Quote	char:%	shift	%
-fr	Quote Ctrl	Quote	char:ù	ctrl	ctrl+ù
-fr	Quote Ctrl+Shift	Quote	char:%	ctrl|shift	ctrl+%
-fr	Quote AltGr	Quote	dead	-	code:Quote
-fr	Quote Ctrl+Alt	Quote	char:ù	alt|ctrl	alt+ctrl+ù
-fr	BracketLeft none	BracketLeft	dead	-	code:BracketLeft
-fr	BracketLeft Shift	BracketLeft	dead	shift	code:BracketLeft
-fr	BracketLeft Ctrl	BracketLeft	dead	ctrl	code:BracketLeft
-fr	BracketLeft Ctrl+Shift	BracketLeft	dead	ctrl|shift	code:BracketLeft
-fr	BracketLeft AltGr	BracketLeft	dead	-	code:BracketLeft
-fr	BracketLeft Ctrl+Alt	BracketLeft	dead	alt|ctrl	code:BracketLeft
-fr	Backquote none	Backquote	char:²	-	²
-fr	Backquote Shift	Backquote	char:~	shift	~
-fr	Backquote Ctrl	Backquote	char:²	ctrl	ctrl+²
-fr	Backquote Ctrl+Shift	Backquote	char:~	ctrl|shift	ctrl+~
-fr	Backquote AltGr	Backquote	char:¬	-	¬
-fr	Backquote Ctrl+Alt	Backquote	char:²	alt|ctrl	alt+ctrl+²
-fr	Equal none	Equal	char:=	-	=
-fr	Equal Shift	Equal	char:+	shift	+
-fr	Equal Ctrl	Equal	char:=	ctrl	ctrl+=
-fr	Equal Ctrl+Shift	Equal	char:+	ctrl|shift	ctrl++
-fr	Equal AltGr	Equal	char:}	-	}
-fr	Equal Ctrl+Alt	Equal	char:=	alt|ctrl	alt+ctrl+=
-fr	Minus none	Minus	char:)	-	)
-fr	Minus Shift	Minus	char:°	shift	°
-fr	Minus Ctrl	Minus	char:)	ctrl	ctrl+)
-fr	Minus Ctrl+Shift	Minus	char:°	ctrl|shift	ctrl+°
-fr	Minus AltGr	Minus	char:]	-	]
-fr	Minus Ctrl+Alt	Minus	char:)	alt|ctrl	alt+ctrl+)
-fr	IntlBackslash none	IntlBackslash	char:<	-	<
-fr	IntlBackslash Shift	IntlBackslash	char:>	shift	>
-fr	IntlBackslash Ctrl	IntlBackslash	char:<	ctrl	ctrl+<
-fr	IntlBackslash Ctrl+Shift	IntlBackslash	char:>	ctrl|shift	ctrl+>
-fr	IntlBackslash AltGr	IntlBackslash	char:|	-	|
-fr	IntlBackslash Ctrl+Alt	IntlBackslash	char:<	alt|ctrl	alt+ctrl+<
-fr	KeyP none	KeyP	char:p	-	p
-fr	KeyP Shift	KeyP	char:P	shift	shift+p
-fr	KeyP Ctrl	KeyP	char:p	ctrl	ctrl+p
-fr	KeyP Ctrl+Shift	KeyP	char:P	ctrl|shift	ctrl+shift+p
-fr	CapsLock on	CapsLock	named:CapsLock	-	capslock
-fr	caps KeyS none	KeyS	char:S	-	s
-fr	caps KeyS Ctrl	KeyS	char:S	ctrl	ctrl+s
-fr	caps KeyS Shift	KeyS	char:s	shift	shift+s
-fr	caps KeyS Ctrl+Shift	KeyS	char:s	ctrl|shift	ctrl+shift+s
-fr	CapsLock off	CapsLock	named:CapsLock	-	capslock
-fr	dead BracketLeft alone	BracketLeft	dead	-	code:BracketLeft
-fr	dead BracketLeft then KeyE	BracketLeft	dead	-	code:BracketLeft
-fr	dead BracketLeft then KeyE	KeyE	char:ê	-	ê
-us	lone Ctrl	ControlLeft	named:Control	-	control
-us	lone Shift	ShiftLeft	named:Shift	-	shift
-us	lone AltGr(108)	AltRight	named:Alt	-	alt
-us	lone AltLeft	AltLeft	named:Alt	-	alt
-us	KeyA none	KeyA	char:a	-	a
-us	KeyA Shift	KeyA	char:A	shift	shift+a
-us	KeyA Ctrl	KeyA	char:a	ctrl	ctrl+a
-us	KeyA Ctrl+Shift	KeyA	char:A	ctrl|shift	ctrl+shift+a
-us	KeyA AltGr	KeyA	char:a	alt	alt+a
-us	KeyA Ctrl+Alt	KeyA	char:a	alt|ctrl	alt+ctrl+a
-us	KeyQ none	KeyQ	char:q	-	q
-us	KeyQ Shift	KeyQ	char:Q	shift	shift+q
-us	KeyQ Ctrl	KeyQ	char:q	ctrl	ctrl+q
-us	KeyQ Ctrl+Shift	KeyQ	char:Q	ctrl|shift	ctrl+shift+q
-us	KeyQ AltGr	KeyQ	char:q	alt	alt+q
-us	KeyQ Ctrl+Alt	KeyQ	char:q	alt|ctrl	alt+ctrl+q
-us	KeyS none	KeyS	char:s	-	s
-us	KeyS Shift	KeyS	char:S	shift	shift+s
-us	KeyS Ctrl	KeyS	char:s	ctrl	ctrl+s
-us	KeyS Ctrl+Shift	KeyS	char:S	ctrl|shift	ctrl+shift+s
-us	KeyS AltGr	KeyS	char:s	alt	alt+s
-us	KeyS Ctrl+Alt	KeyS	char:s	alt|ctrl	alt+ctrl+s
-us	KeyZ none	KeyZ	char:z	-	z
-us	KeyZ Shift	KeyZ	char:Z	shift	shift+z
-us	KeyZ Ctrl	KeyZ	char:z	ctrl	ctrl+z
-us	KeyZ Ctrl+Shift	KeyZ	char:Z	ctrl|shift	ctrl+shift+z
-us	KeyZ AltGr	KeyZ	char:z	alt	alt+z
-us	KeyZ Ctrl+Alt	KeyZ	char:z	alt|ctrl	alt+ctrl+z
-us	KeyJ none	KeyJ	char:j	-	j
-us	KeyJ Shift	KeyJ	char:J	shift	shift+j
-us	KeyJ Ctrl	KeyJ	char:j	ctrl	ctrl+j
-us	KeyJ Ctrl+Shift	KeyJ	char:J	ctrl|shift	ctrl+shift+j
-us	KeyJ AltGr	KeyJ	char:j	alt	alt+j
-us	KeyJ Ctrl+Alt	KeyJ	char:j	alt|ctrl	alt+ctrl+j
-us	Digit1 none	Digit1	char:1	-	1
-us	Digit1 Shift	Digit1	char:!	shift	!
-us	Digit1 Ctrl	Digit1	char:1	ctrl	ctrl+1
-us	Digit1 Ctrl+Shift	Digit1	char:!	ctrl|shift	ctrl+!
-us	Digit1 AltGr	Digit1	char:1	alt	alt+1
-us	Digit1 Ctrl+Alt	Digit1	char:1	alt|ctrl	alt+ctrl+1
-us	Digit4 none	Digit4	char:4	-	4
-us	Digit4 Shift	Digit4	char:$	shift	$
-us	Digit4 Ctrl	Digit4	char:4	ctrl	ctrl+4
-us	Digit4 Ctrl+Shift	Digit4	char:$	ctrl|shift	ctrl+$
-us	Digit4 AltGr	Digit4	char:4	alt	alt+4
-us	Digit4 Ctrl+Alt	Digit4	char:4	alt|ctrl	alt+ctrl+4
-us	Digit6 none	Digit6	char:6	-	6
-us	Digit6 Shift	Digit6	char:^	shift	^
-us	Digit6 Ctrl	Digit6	char:6	ctrl	ctrl+6
-us	Digit6 Ctrl+Shift	Digit6	char:^	ctrl|shift	ctrl+^
-us	Digit6 AltGr	Digit6	char:6	alt	alt+6
-us	Digit6 Ctrl+Alt	Digit6	char:6	alt|ctrl	alt+ctrl+6
-us	Digit7 none	Digit7	char:7	-	7
-us	Digit7 Shift	Digit7	char:&	shift	&
-us	Digit7 Ctrl	Digit7	char:7	ctrl	ctrl+7
-us	Digit7 Ctrl+Shift	Digit7	char:&	ctrl|shift	ctrl+&
-us	Digit7 AltGr	Digit7	char:7	alt	alt+7
-us	Digit7 Ctrl+Alt	Digit7	char:7	alt|ctrl	alt+ctrl+7
-us	Digit8 none	Digit8	char:8	-	8
-us	Digit8 Shift	Digit8	char:*	shift	*
-us	Digit8 Ctrl	Digit8	char:8	ctrl	ctrl+8
-us	Digit8 Ctrl+Shift	Digit8	char:*	ctrl|shift	ctrl+*
-us	Digit8 AltGr	Digit8	char:8	alt	alt+8
-us	Digit8 Ctrl+Alt	Digit8	char:8	alt|ctrl	alt+ctrl+8
-us	Slash none	Slash	char:/	-	/
-us	Slash Shift	Slash	char:?	shift	?
-us	Slash Ctrl	Slash	char:/	ctrl	ctrl+/
-us	Slash Ctrl+Shift	Slash	char:?	ctrl|shift	ctrl+?
-us	Slash AltGr	Slash	char:/	alt	alt+/
-us	Slash Ctrl+Alt	Slash	char:/	alt|ctrl	alt+ctrl+/
-us	Period none	Period	char:.	-	.
-us	Period Shift	Period	char:>	shift	>
-us	Period Ctrl	Period	char:.	ctrl	ctrl+.
-us	Period Ctrl+Shift	Period	char:>	ctrl|shift	ctrl+>
-us	Period AltGr	Period	char:.	alt	alt+.
-us	Period Ctrl+Alt	Period	char:.	alt|ctrl	alt+ctrl+.
-us	Comma none	Comma	char:,	-	,
-us	Comma Shift	Comma	char:<	shift	<
-us	Comma Ctrl	Comma	char:,	ctrl	ctrl+,
-us	Comma Ctrl+Shift	Comma	char:<	ctrl|shift	ctrl+<
-us	Comma AltGr	Comma	char:,	alt	alt+,
-us	Comma Ctrl+Alt	Comma	char:,	alt|ctrl	alt+ctrl+,
-us	Semicolon none	Semicolon	char:;	-	;
-us	Semicolon Shift	Semicolon	char::	shift	:
-us	Semicolon Ctrl	Semicolon	char:;	ctrl	ctrl+;
-us	Semicolon Ctrl+Shift	Semicolon	char::	ctrl|shift	ctrl+:
-us	Semicolon AltGr	Semicolon	char:;	alt	alt+;
-us	Semicolon Ctrl+Alt	Semicolon	char:;	alt|ctrl	alt+ctrl+;
-us	Quote none	Quote	char:'	-	'
-us	Quote Shift	Quote	char:"	shift	"
-us	Quote Ctrl	Quote	char:'	ctrl	ctrl+'
-us	Quote Ctrl+Shift	Quote	char:"	ctrl|shift	ctrl+"
-us	Quote AltGr	Quote	char:'	alt	alt+'
-us	Quote Ctrl+Alt	Quote	char:'	alt|ctrl	alt+ctrl+'
-us	BracketLeft none	BracketLeft	char:[	-	[
-us	BracketLeft Shift	BracketLeft	char:{	shift	{
-us	BracketLeft Ctrl	BracketLeft	char:[	ctrl	ctrl+[
-us	BracketLeft Ctrl+Shift	BracketLeft	char:{	ctrl|shift	ctrl+{
-us	BracketLeft AltGr	BracketLeft	char:[	alt	alt+[
-us	BracketLeft Ctrl+Alt	BracketLeft	char:[	alt|ctrl	alt+ctrl+[
-us	Backquote none	Backquote	char:`	-	`
-us	Backquote Shift	Backquote	char:~	shift	~
-us	Backquote Ctrl	Backquote	char:`	ctrl	ctrl+`
-us	Backquote Ctrl+Shift	Backquote	char:~	ctrl|shift	ctrl+~
-us	Backquote AltGr	Backquote	char:`	alt	alt+`
-us	Backquote Ctrl+Alt	Backquote	char:`	alt|ctrl	alt+ctrl+`
-us	Equal none	Equal	char:=	-	=
-us	Equal Shift	Equal	char:+	shift	+
-us	Equal Ctrl	Equal	char:=	ctrl	ctrl+=
-us	Equal Ctrl+Shift	Equal	char:+	ctrl|shift	ctrl++
-us	Equal AltGr	Equal	char:=	alt	alt+=
-us	Equal Ctrl+Alt	Equal	char:=	alt|ctrl	alt+ctrl+=
-us	Minus none	Minus	char:-	-	-
-us	Minus Shift	Minus	char:_	shift	_
-us	Minus Ctrl	Minus	char:-	ctrl	ctrl+-
-us	Minus Ctrl+Shift	Minus	char:_	ctrl|shift	ctrl+_
-us	Minus AltGr	Minus	char:-	alt	alt+-
-us	Minus Ctrl+Alt	Minus	char:-	alt|ctrl	alt+ctrl+-
-us	IntlBackslash none	IntlBackslash	char:<	-	<
-us	IntlBackslash Shift	IntlBackslash	char:>	shift	>
-us	IntlBackslash Ctrl	IntlBackslash	char:<	ctrl	ctrl+<
-us	IntlBackslash Ctrl+Shift	IntlBackslash	char:>	ctrl|shift	ctrl+>
-us	IntlBackslash AltGr	IntlBackslash	char:<	alt	alt+<
-us	IntlBackslash Ctrl+Alt	IntlBackslash	char:<	alt|ctrl	alt+ctrl+<
-us	KeyP none	KeyP	char:p	-	p
-us	KeyP Shift	KeyP	char:P	shift	shift+p
-us	KeyP Ctrl	KeyP	char:p	ctrl	ctrl+p
-us	KeyP Ctrl+Shift	KeyP	char:P	ctrl|shift	ctrl+shift+p
-us	CapsLock on	CapsLock	named:CapsLock	-	capslock
-us	caps KeyS none	KeyS	char:S	-	s
-us	caps KeyS Ctrl	KeyS	char:S	ctrl	ctrl+s
-us	caps KeyS Shift	KeyS	char:s	shift	shift+s
-us	caps KeyS Ctrl+Shift	KeyS	char:s	ctrl|shift	ctrl+shift+s
-us	CapsLock off	CapsLock	named:CapsLock	-	capslock
+# Key presses winit 0.31.0-beta.5 reported on X11 (Xvfb, setxkbmap us, de, fr and es),
+# and the forms each must match by, in order. Columns: layout, case, code, logical key,
+# key without modifiers, modifiers, then the forms; `[Code]` is the physical key.
+de	lone Ctrl	ControlLeft	named:Control	named:Control	-	control
+de	lone Shift	ShiftLeft	named:Shift	named:Shift	-	shift
+de	lone AltGr(108)	AltRight	named:AltGraph	named:AltGraph	-	altgraph
+de	lone AltLeft	AltLeft	named:Alt	named:Alt	-	alt
+de	KeyA none	KeyA	char:a	char:a	-	a
+de	KeyA Shift	KeyA	char:A	char:a	shift	shift+a
+de	KeyA Ctrl	KeyA	char:a	char:a	ctrl	ctrl+a
+de	KeyA Ctrl+Shift	KeyA	char:A	char:a	ctrl+shift	ctrl+shift+a
+de	KeyA AltGr	KeyA	char:æ	char:a	-	æ	a
+de	KeyA Ctrl+Alt	KeyA	char:a	char:a	ctrl+alt	ctrl+alt+a
+de	KeyQ none	KeyQ	char:q	char:q	-	q
+de	KeyQ Shift	KeyQ	char:Q	char:q	shift	shift+q
+de	KeyQ Ctrl	KeyQ	char:q	char:q	ctrl	ctrl+q
+de	KeyQ Ctrl+Shift	KeyQ	char:Q	char:q	ctrl+shift	ctrl+shift+q
+de	KeyQ AltGr	KeyQ	char:@	char:q	-	@	q
+de	KeyQ Ctrl+Alt	KeyQ	char:q	char:q	ctrl+alt	ctrl+alt+q
+de	KeyS none	KeyS	char:s	char:s	-	s
+de	KeyS Shift	KeyS	char:S	char:s	shift	shift+s
+de	KeyS Ctrl	KeyS	char:s	char:s	ctrl	ctrl+s
+de	KeyS Ctrl+Shift	KeyS	char:S	char:s	ctrl+shift	ctrl+shift+s
+de	KeyS AltGr	KeyS	char:ſ	char:s	-	ſ	s
+de	KeyS Ctrl+Alt	KeyS	char:s	char:s	ctrl+alt	ctrl+alt+s
+de	KeyZ none	KeyZ	char:y	char:y	-	y
+de	KeyZ Shift	KeyZ	char:Y	char:y	shift	shift+y
+de	KeyZ Ctrl	KeyZ	char:y	char:y	ctrl	ctrl+y
+de	KeyZ Ctrl+Shift	KeyZ	char:Y	char:y	ctrl+shift	ctrl+shift+y
+de	KeyZ AltGr	KeyZ	char:»	char:y	-	»	y
+de	KeyZ Ctrl+Alt	KeyZ	char:y	char:y	ctrl+alt	ctrl+alt+y
+de	KeyJ none	KeyJ	char:j	char:j	-	j
+de	KeyJ Shift	KeyJ	char:J	char:j	shift	shift+j
+de	KeyJ Ctrl	KeyJ	char:j	char:j	ctrl	ctrl+j
+de	KeyJ Ctrl+Shift	KeyJ	char:J	char:j	ctrl+shift	ctrl+shift+j
+de	KeyJ AltGr	KeyJ	dead:̣	char:j	-	j
+de	KeyJ Ctrl+Alt	KeyJ	char:j	char:j	ctrl+alt	ctrl+alt+j
+de	Digit1 none	Digit1	char:1	char:1	-	1
+de	Digit1 Shift	Digit1	char:!	char:1	shift	!	shift+1
+de	Digit1 Ctrl	Digit1	char:1	char:1	ctrl	ctrl+1
+de	Digit1 Ctrl+Shift	Digit1	char:!	char:1	ctrl+shift	ctrl+!	ctrl+shift+1
+de	Digit1 AltGr	Digit1	char:¹	char:1	-	¹	1
+de	Digit1 Ctrl+Alt	Digit1	char:1	char:1	ctrl+alt	ctrl+alt+1
+de	Digit4 none	Digit4	char:4	char:4	-	4
+de	Digit4 Shift	Digit4	char:$	char:4	shift	$	shift+4
+de	Digit4 Ctrl	Digit4	char:4	char:4	ctrl	ctrl+4
+de	Digit4 Ctrl+Shift	Digit4	char:$	char:4	ctrl+shift	ctrl+$	ctrl+shift+4
+de	Digit4 AltGr	Digit4	char:¼	char:4	-	¼	4
+de	Digit4 Ctrl+Alt	Digit4	char:4	char:4	ctrl+alt	ctrl+alt+4
+de	Digit6 none	Digit6	char:6	char:6	-	6
+de	Digit6 Shift	Digit6	char:&	char:6	shift	&	shift+6
+de	Digit6 Ctrl	Digit6	char:6	char:6	ctrl	ctrl+6
+de	Digit6 Ctrl+Shift	Digit6	char:&	char:6	ctrl+shift	ctrl+&	ctrl+shift+6
+de	Digit6 AltGr	Digit6	char:¬	char:6	-	¬	6
+de	Digit6 Ctrl+Alt	Digit6	char:6	char:6	ctrl+alt	ctrl+alt+6
+de	Digit7 none	Digit7	char:7	char:7	-	7
+de	Digit7 Shift	Digit7	char:/	char:7	shift	/	shift+7
+de	Digit7 Ctrl	Digit7	char:7	char:7	ctrl	ctrl+7
+de	Digit7 Ctrl+Shift	Digit7	char:/	char:7	ctrl+shift	ctrl+/	ctrl+shift+7
+de	Digit7 AltGr	Digit7	char:{	char:7	-	{	7
+de	Digit7 Ctrl+Alt	Digit7	char:7	char:7	ctrl+alt	ctrl+alt+7
+de	Digit8 none	Digit8	char:8	char:8	-	8
+de	Digit8 Shift	Digit8	char:(	char:8	shift	(	shift+8
+de	Digit8 Ctrl	Digit8	char:8	char:8	ctrl	ctrl+8
+de	Digit8 Ctrl+Shift	Digit8	char:(	char:8	ctrl+shift	ctrl+(	ctrl+shift+8
+de	Digit8 AltGr	Digit8	char:[	char:8	-	[	8
+de	Digit8 Ctrl+Alt	Digit8	char:8	char:8	ctrl+alt	ctrl+alt+8
+de	Slash none	Slash	char:-	char:-	-	-
+de	Slash Shift	Slash	char:_	char:-	shift	_	shift+-
+de	Slash Ctrl	Slash	char:-	char:-	ctrl	ctrl+-
+de	Slash Ctrl+Shift	Slash	char:_	char:-	ctrl+shift	ctrl+_	ctrl+shift+-
+de	Slash AltGr	Slash	char:–	char:-	-	–	-
+de	Slash Ctrl+Alt	Slash	char:-	char:-	ctrl+alt	ctrl+alt+-
+de	Period none	Period	char:.	char:.	-	.
+de	Period Shift	Period	char::	char:.	shift	:	shift+.
+de	Period Ctrl	Period	char:.	char:.	ctrl	ctrl+.
+de	Period Ctrl+Shift	Period	char::	char:.	ctrl+shift	ctrl+:	ctrl+shift+.
+de	Period AltGr	Period	char:…	char:.	-	…	.
+de	Period Ctrl+Alt	Period	char:.	char:.	ctrl+alt	ctrl+alt+.
+de	Comma none	Comma	char:,	char:,	-	,
+de	Comma Shift	Comma	char:;	char:,	shift	;	shift+,
+de	Comma Ctrl	Comma	char:,	char:,	ctrl	ctrl+,
+de	Comma Ctrl+Shift	Comma	char:;	char:,	ctrl+shift	ctrl+;	ctrl+shift+,
+de	Comma AltGr	Comma	char:·	char:,	-	·	,
+de	Comma Ctrl+Alt	Comma	char:,	char:,	ctrl+alt	ctrl+alt+,
+de	Semicolon none	Semicolon	char:ö	char:ö	-	ö
+de	Semicolon Shift	Semicolon	char:Ö	char:ö	shift	shift+ö
+de	Semicolon Ctrl	Semicolon	char:ö	char:ö	ctrl	ctrl+ö
+de	Semicolon Ctrl+Shift	Semicolon	char:Ö	char:ö	ctrl+shift	ctrl+shift+ö
+de	Semicolon AltGr	Semicolon	dead:˝	char:ö	-	ö
+de	Semicolon Ctrl+Alt	Semicolon	char:ö	char:ö	ctrl+alt	ctrl+alt+ö
+de	Quote none	Quote	char:ä	char:ä	-	ä
+de	Quote Shift	Quote	char:Ä	char:ä	shift	shift+ä
+de	Quote Ctrl	Quote	char:ä	char:ä	ctrl	ctrl+ä
+de	Quote Ctrl+Shift	Quote	char:Ä	char:ä	ctrl+shift	ctrl+shift+ä
+de	Quote AltGr	Quote	dead:^	char:ä	-	ä
+de	Quote Ctrl+Alt	Quote	char:ä	char:ä	ctrl+alt	ctrl+alt+ä
+de	BracketLeft none	BracketLeft	char:ü	char:ü	-	ü
+de	BracketLeft Shift	BracketLeft	char:Ü	char:ü	shift	shift+ü
+de	BracketLeft Ctrl	BracketLeft	char:ü	char:ü	ctrl	ctrl+ü
+de	BracketLeft Ctrl+Shift	BracketLeft	char:Ü	char:ü	ctrl+shift	ctrl+shift+ü
+de	BracketLeft AltGr	BracketLeft	dead:¨	char:ü	-	ü
+de	BracketLeft Ctrl+Alt	BracketLeft	char:ü	char:ü	ctrl+alt	ctrl+alt+ü
+de	Backquote none	Backquote	dead:^	unidentified	-	[Backquote]
+de	Backquote Shift	Backquote	char:°	unidentified	shift	°	shift+[Backquote]
+de	Backquote Ctrl	Backquote	dead:^	unidentified	ctrl	ctrl+[Backquote]
+de	Backquote Ctrl+Shift	Backquote	char:°	unidentified	ctrl+shift	ctrl+°	ctrl+shift+[Backquote]
+de	Backquote AltGr	Backquote	char:′	unidentified	-	′	[Backquote]
+de	Backquote Ctrl+Alt	Backquote	dead:^	unidentified	ctrl+alt	ctrl+alt+[Backquote]
+de	Equal none	Equal	dead:´	unidentified	-	[Equal]
+de	Equal Shift	Equal	dead:`	unidentified	shift	shift+[Equal]
+de	Equal Ctrl	Equal	dead:´	unidentified	ctrl	ctrl+[Equal]
+de	Equal Ctrl+Shift	Equal	dead:`	unidentified	ctrl+shift	ctrl+shift+[Equal]
+de	Equal AltGr	Equal	dead:¸	unidentified	-	[Equal]
+de	Equal Ctrl+Alt	Equal	dead:´	unidentified	ctrl+alt	ctrl+alt+[Equal]
+de	Minus none	Minus	char:ß	char:ß	-	ß
+de	Minus Shift	Minus	char:?	char:ß	shift	?	shift+ß
+de	Minus Ctrl	Minus	char:ß	char:ß	ctrl	ctrl+ß
+de	Minus Ctrl+Shift	Minus	char:?	char:ß	ctrl+shift	ctrl+?	ctrl+shift+ß
+de	Minus AltGr	Minus	char:\	char:ß	-	\	ß
+de	Minus Ctrl+Alt	Minus	char:ß	char:ß	ctrl+alt	ctrl+alt+ß
+de	IntlBackslash none	IntlBackslash	char:<	char:<	-	<
+de	IntlBackslash Shift	IntlBackslash	char:>	char:<	shift	>	shift+<
+de	IntlBackslash Ctrl	IntlBackslash	char:<	char:<	ctrl	ctrl+<
+de	IntlBackslash Ctrl+Shift	IntlBackslash	char:>	char:<	ctrl+shift	ctrl+>	ctrl+shift+<
+de	IntlBackslash AltGr	IntlBackslash	char:|	char:<	-	|	<
+de	IntlBackslash Ctrl+Alt	IntlBackslash	char:<	char:<	ctrl+alt	ctrl+alt+<
+de	KeyP none	KeyP	char:p	char:p	-	p
+de	KeyP Shift	KeyP	char:P	char:p	shift	shift+p
+de	KeyP Ctrl	KeyP	char:p	char:p	ctrl	ctrl+p
+de	KeyP Ctrl+Shift	KeyP	char:P	char:p	ctrl+shift	ctrl+shift+p
+de	CapsLock on	CapsLock	named:CapsLock	named:CapsLock	-	capslock
+de	caps KeyS none	KeyS	char:S	char:s	-	s
+de	caps KeyS Ctrl	KeyS	char:S	char:s	ctrl	ctrl+s
+de	caps KeyS Shift	KeyS	char:s	char:s	shift	shift+s
+de	caps KeyS Ctrl+Shift	KeyS	char:s	char:s	ctrl+shift	ctrl+shift+s
+de	CapsLock off	CapsLock	named:CapsLock	named:CapsLock	-	capslock
+de	dead Backquote alone	Backquote	dead:^	unidentified	-	[Backquote]
+de	dead Backquote then KeyE	Backquote	dead:^	unidentified	-	[Backquote]
+de	dead Backquote then KeyE	KeyE	char:ê	char:e	-	ê	e
+de	dead Backquote then Space	Backquote	dead:^	unidentified	-	[Backquote]
+de	dead Backquote then Space	Space	char: 	char: 	-	space
+de	dead Backquote then KeyQ	Backquote	dead:^	unidentified	-	[Backquote]
+de	dead Backquote then KeyQ	KeyQ	unidentified	char:q	-	q
+de	dead Backquote then Ctrl+KeyQ	Backquote	dead:^	unidentified	-	[Backquote]
+de	dead Backquote then Ctrl+KeyQ	KeyQ	unidentified	char:q	ctrl	ctrl+q
+de	dead Backquote then Ctrl+KeyE	Backquote	dead:^	unidentified	-	[Backquote]
+de	dead Backquote then Ctrl+KeyE	KeyE	char:ê	char:e	ctrl	ctrl+ê	ctrl+e
+de	dead Backquote then Ctrl+Shift+Digit7	Backquote	dead:^	unidentified	-	[Backquote]
+de	dead Backquote then Ctrl+Shift+Digit7	Digit7	unidentified	char:7	ctrl+shift	ctrl+shift+7
+de	dead Backquote twice	Backquote	dead:^	unidentified	-	[Backquote]
+de	dead Backquote twice	Backquote	char:^	unidentified	-	^	[Backquote]
+es	lone Ctrl	ControlLeft	named:Control	named:Control	-	control
+es	lone Shift	ShiftLeft	named:Shift	named:Shift	-	shift
+es	lone AltGr(108)	AltRight	named:AltGraph	named:AltGraph	-	altgraph
+es	lone AltLeft	AltLeft	named:Alt	named:Alt	-	alt
+es	KeyA none	KeyA	char:a	char:a	-	a
+es	KeyA Shift	KeyA	char:A	char:a	shift	shift+a
+es	KeyA Ctrl	KeyA	char:a	char:a	ctrl	ctrl+a
+es	KeyA Ctrl+Shift	KeyA	char:A	char:a	ctrl+shift	ctrl+shift+a
+es	KeyA AltGr	KeyA	char:æ	char:a	-	æ	a
+es	KeyA Ctrl+Alt	KeyA	char:a	char:a	ctrl+alt	ctrl+alt+a
+es	KeyQ none	KeyQ	char:q	char:q	-	q
+es	KeyQ Shift	KeyQ	char:Q	char:q	shift	shift+q
+es	KeyQ Ctrl	KeyQ	char:q	char:q	ctrl	ctrl+q
+es	KeyQ Ctrl+Shift	KeyQ	char:Q	char:q	ctrl+shift	ctrl+shift+q
+es	KeyQ AltGr	KeyQ	char:@	char:q	-	@	q
+es	KeyQ Ctrl+Alt	KeyQ	char:q	char:q	ctrl+alt	ctrl+alt+q
+es	KeyS none	KeyS	char:s	char:s	-	s
+es	KeyS Shift	KeyS	char:S	char:s	shift	shift+s
+es	KeyS Ctrl	KeyS	char:s	char:s	ctrl	ctrl+s
+es	KeyS Ctrl+Shift	KeyS	char:S	char:s	ctrl+shift	ctrl+shift+s
+es	KeyS AltGr	KeyS	char:ß	char:s	-	ß	s
+es	KeyS Ctrl+Alt	KeyS	char:s	char:s	ctrl+alt	ctrl+alt+s
+es	KeyZ none	KeyZ	char:z	char:z	-	z
+es	KeyZ Shift	KeyZ	char:Z	char:z	shift	shift+z
+es	KeyZ Ctrl	KeyZ	char:z	char:z	ctrl	ctrl+z
+es	KeyZ Ctrl+Shift	KeyZ	char:Z	char:z	ctrl+shift	ctrl+shift+z
+es	KeyZ AltGr	KeyZ	char:«	char:z	-	«	z
+es	KeyZ Ctrl+Alt	KeyZ	char:z	char:z	ctrl+alt	ctrl+alt+z
+es	KeyJ none	KeyJ	char:j	char:j	-	j
+es	KeyJ Shift	KeyJ	char:J	char:j	shift	shift+j
+es	KeyJ Ctrl	KeyJ	char:j	char:j	ctrl	ctrl+j
+es	KeyJ Ctrl+Shift	KeyJ	char:J	char:j	ctrl+shift	ctrl+shift+j
+es	KeyJ AltGr	KeyJ	dead:̉	char:j	-	j
+es	KeyJ Ctrl+Alt	KeyJ	char:j	char:j	ctrl+alt	ctrl+alt+j
+es	Digit1 none	Digit1	char:1	char:1	-	1
+es	Digit1 Shift	Digit1	char:!	char:1	shift	!	shift+1
+es	Digit1 Ctrl	Digit1	char:1	char:1	ctrl	ctrl+1
+es	Digit1 Ctrl+Shift	Digit1	char:!	char:1	ctrl+shift	ctrl+!	ctrl+shift+1
+es	Digit1 AltGr	Digit1	char:|	char:1	-	|	1
+es	Digit1 Ctrl+Alt	Digit1	char:1	char:1	ctrl+alt	ctrl+alt+1
+es	Digit4 none	Digit4	char:4	char:4	-	4
+es	Digit4 Shift	Digit4	char:$	char:4	shift	$	shift+4
+es	Digit4 Ctrl	Digit4	char:4	char:4	ctrl	ctrl+4
+es	Digit4 Ctrl+Shift	Digit4	char:$	char:4	ctrl+shift	ctrl+$	ctrl+shift+4
+es	Digit4 AltGr	Digit4	char:~	char:4	-	~	4
+es	Digit4 Ctrl+Alt	Digit4	char:4	char:4	ctrl+alt	ctrl+alt+4
+es	Digit6 none	Digit6	char:6	char:6	-	6
+es	Digit6 Shift	Digit6	char:&	char:6	shift	&	shift+6
+es	Digit6 Ctrl	Digit6	char:6	char:6	ctrl	ctrl+6
+es	Digit6 Ctrl+Shift	Digit6	char:&	char:6	ctrl+shift	ctrl+&	ctrl+shift+6
+es	Digit6 AltGr	Digit6	char:¬	char:6	-	¬	6
+es	Digit6 Ctrl+Alt	Digit6	char:6	char:6	ctrl+alt	ctrl+alt+6
+es	Digit7 none	Digit7	char:7	char:7	-	7
+es	Digit7 Shift	Digit7	char:/	char:7	shift	/	shift+7
+es	Digit7 Ctrl	Digit7	char:7	char:7	ctrl	ctrl+7
+es	Digit7 Ctrl+Shift	Digit7	char:/	char:7	ctrl+shift	ctrl+/	ctrl+shift+7
+es	Digit7 AltGr	Digit7	char:{	char:7	-	{	7
+es	Digit7 Ctrl+Alt	Digit7	char:7	char:7	ctrl+alt	ctrl+alt+7
+es	Digit8 none	Digit8	char:8	char:8	-	8
+es	Digit8 Shift	Digit8	char:(	char:8	shift	(	shift+8
+es	Digit8 Ctrl	Digit8	char:8	char:8	ctrl	ctrl+8
+es	Digit8 Ctrl+Shift	Digit8	char:(	char:8	ctrl+shift	ctrl+(	ctrl+shift+8
+es	Digit8 AltGr	Digit8	char:[	char:8	-	[	8
+es	Digit8 Ctrl+Alt	Digit8	char:8	char:8	ctrl+alt	ctrl+alt+8
+es	Slash none	Slash	char:-	char:-	-	-
+es	Slash Shift	Slash	char:_	char:-	shift	_	shift+-
+es	Slash Ctrl	Slash	char:-	char:-	ctrl	ctrl+-
+es	Slash Ctrl+Shift	Slash	char:_	char:-	ctrl+shift	ctrl+_	ctrl+shift+-
+es	Slash AltGr	Slash	dead:̣	char:-	-	-
+es	Slash Ctrl+Alt	Slash	char:-	char:-	ctrl+alt	ctrl+alt+-
+es	Period none	Period	char:.	char:.	-	.
+es	Period Shift	Period	char::	char:.	shift	:	shift+.
+es	Period Ctrl	Period	char:.	char:.	ctrl	ctrl+.
+es	Period Ctrl+Shift	Period	char::	char:.	ctrl+shift	ctrl+:	ctrl+shift+.
+es	Period AltGr	Period	char:·	char:.	-	·	.
+es	Period Ctrl+Alt	Period	char:.	char:.	ctrl+alt	ctrl+alt+.
+es	Comma none	Comma	char:,	char:,	-	,
+es	Comma Shift	Comma	char:;	char:,	shift	;	shift+,
+es	Comma Ctrl	Comma	char:,	char:,	ctrl	ctrl+,
+es	Comma Ctrl+Shift	Comma	char:;	char:,	ctrl+shift	ctrl+;	ctrl+shift+,
+es	Comma AltGr	Comma	char:•	char:,	-	•	,
+es	Comma Ctrl+Alt	Comma	char:,	char:,	ctrl+alt	ctrl+alt+,
+es	Semicolon none	Semicolon	char:ñ	char:ñ	-	ñ
+es	Semicolon Shift	Semicolon	char:Ñ	char:ñ	shift	shift+ñ
+es	Semicolon Ctrl	Semicolon	char:ñ	char:ñ	ctrl	ctrl+ñ
+es	Semicolon Ctrl+Shift	Semicolon	char:Ñ	char:ñ	ctrl+shift	ctrl+shift+ñ
+es	Semicolon AltGr	Semicolon	dead:~	char:ñ	-	ñ
+es	Semicolon Ctrl+Alt	Semicolon	char:ñ	char:ñ	ctrl+alt	ctrl+alt+ñ
+es	Quote none	Quote	dead:´	unidentified	-	[Quote]
+es	Quote Shift	Quote	dead:¨	unidentified	shift	shift+[Quote]
+es	Quote Ctrl	Quote	dead:´	unidentified	ctrl	ctrl+[Quote]
+es	Quote Ctrl+Shift	Quote	dead:¨	unidentified	ctrl+shift	ctrl+shift+[Quote]
+es	Quote AltGr	Quote	char:{	unidentified	-	{	[Quote]
+es	Quote Ctrl+Alt	Quote	dead:´	unidentified	ctrl+alt	ctrl+alt+[Quote]
+es	BracketLeft none	BracketLeft	dead:`	unidentified	-	[BracketLeft]
+es	BracketLeft Shift	BracketLeft	dead:^	unidentified	shift	shift+[BracketLeft]
+es	BracketLeft Ctrl	BracketLeft	dead:`	unidentified	ctrl	ctrl+[BracketLeft]
+es	BracketLeft Ctrl+Shift	BracketLeft	dead:^	unidentified	ctrl+shift	ctrl+shift+[BracketLeft]
+es	BracketLeft AltGr	BracketLeft	char:[	unidentified	-	[	[BracketLeft]
+es	BracketLeft Ctrl+Alt	BracketLeft	dead:`	unidentified	ctrl+alt	ctrl+alt+[BracketLeft]
+es	Backquote none	Backquote	char:º	char:º	-	º
+es	Backquote Shift	Backquote	char:ª	char:º	shift	ª	shift+º
+es	Backquote Ctrl	Backquote	char:º	char:º	ctrl	ctrl+º
+es	Backquote Ctrl+Shift	Backquote	char:ª	char:º	ctrl+shift	ctrl+ª	ctrl+shift+º
+es	Backquote AltGr	Backquote	char:\	char:º	-	\	º
+es	Backquote Ctrl+Alt	Backquote	char:º	char:º	ctrl+alt	ctrl+alt+º
+es	Equal none	Equal	char:¡	char:¡	-	¡
+es	Equal Shift	Equal	char:¿	char:¡	shift	¿	shift+¡
+es	Equal Ctrl	Equal	char:¡	char:¡	ctrl	ctrl+¡
+es	Equal Ctrl+Shift	Equal	char:¿	char:¡	ctrl+shift	ctrl+¿	ctrl+shift+¡
+es	Equal AltGr	Equal	dead:¸	char:¡	-	¡
+es	Equal Ctrl+Alt	Equal	char:¡	char:¡	ctrl+alt	ctrl+alt+¡
+es	Minus none	Minus	char:'	char:'	-	'
+es	Minus Shift	Minus	char:?	char:'	shift	?	shift+'
+es	Minus Ctrl	Minus	char:'	char:'	ctrl	ctrl+'
+es	Minus Ctrl+Shift	Minus	char:?	char:'	ctrl+shift	ctrl+?	ctrl+shift+'
+es	Minus AltGr	Minus	char:\	char:'	-	\	'
+es	Minus Ctrl+Alt	Minus	char:'	char:'	ctrl+alt	ctrl+alt+'
+es	IntlBackslash none	IntlBackslash	char:<	char:<	-	<
+es	IntlBackslash Shift	IntlBackslash	char:>	char:<	shift	>	shift+<
+es	IntlBackslash Ctrl	IntlBackslash	char:<	char:<	ctrl	ctrl+<
+es	IntlBackslash Ctrl+Shift	IntlBackslash	char:>	char:<	ctrl+shift	ctrl+>	ctrl+shift+<
+es	IntlBackslash AltGr	IntlBackslash	char:|	char:<	-	|	<
+es	IntlBackslash Ctrl+Alt	IntlBackslash	char:<	char:<	ctrl+alt	ctrl+alt+<
+es	KeyP none	KeyP	char:p	char:p	-	p
+es	KeyP Shift	KeyP	char:P	char:p	shift	shift+p
+es	KeyP Ctrl	KeyP	char:p	char:p	ctrl	ctrl+p
+es	KeyP Ctrl+Shift	KeyP	char:P	char:p	ctrl+shift	ctrl+shift+p
+es	CapsLock on	CapsLock	named:CapsLock	named:CapsLock	-	capslock
+es	caps KeyS none	KeyS	char:S	char:s	-	s
+es	caps KeyS Ctrl	KeyS	char:S	char:s	ctrl	ctrl+s
+es	caps KeyS Shift	KeyS	char:s	char:s	shift	shift+s
+es	caps KeyS Ctrl+Shift	KeyS	char:s	char:s	ctrl+shift	ctrl+shift+s
+es	CapsLock off	CapsLock	named:CapsLock	named:CapsLock	-	capslock
+fr	lone Ctrl	ControlLeft	named:Control	named:Control	-	control
+fr	lone Shift	ShiftLeft	named:Shift	named:Shift	-	shift
+fr	lone AltGr(108)	AltRight	named:AltGraph	named:AltGraph	-	altgraph
+fr	lone AltLeft	AltLeft	named:Alt	named:Alt	-	alt
+fr	KeyA none	KeyA	char:q	char:q	-	q
+fr	KeyA Shift	KeyA	char:Q	char:q	shift	shift+q
+fr	KeyA Ctrl	KeyA	char:q	char:q	ctrl	ctrl+q
+fr	KeyA Ctrl+Shift	KeyA	char:Q	char:q	ctrl+shift	ctrl+shift+q
+fr	KeyA AltGr	KeyA	char:@	char:q	-	@	q
+fr	KeyA Ctrl+Alt	KeyA	char:q	char:q	ctrl+alt	ctrl+alt+q
+fr	KeyQ none	KeyQ	char:a	char:a	-	a
+fr	KeyQ Shift	KeyQ	char:A	char:a	shift	shift+a
+fr	KeyQ Ctrl	KeyQ	char:a	char:a	ctrl	ctrl+a
+fr	KeyQ Ctrl+Shift	KeyQ	char:A	char:a	ctrl+shift	ctrl+shift+a
+fr	KeyQ AltGr	KeyQ	char:æ	char:a	-	æ	a
+fr	KeyQ Ctrl+Alt	KeyQ	char:a	char:a	ctrl+alt	ctrl+alt+a
+fr	KeyS none	KeyS	char:s	char:s	-	s
+fr	KeyS Shift	KeyS	char:S	char:s	shift	shift+s
+fr	KeyS Ctrl	KeyS	char:s	char:s	ctrl	ctrl+s
+fr	KeyS Ctrl+Shift	KeyS	char:S	char:s	ctrl+shift	ctrl+shift+s
+fr	KeyS AltGr	KeyS	char:ß	char:s	-	ß	s
+fr	KeyS Ctrl+Alt	KeyS	char:s	char:s	ctrl+alt	ctrl+alt+s
+fr	KeyZ none	KeyZ	char:w	char:w	-	w
+fr	KeyZ Shift	KeyZ	char:W	char:w	shift	shift+w
+fr	KeyZ Ctrl	KeyZ	char:w	char:w	ctrl	ctrl+w
+fr	KeyZ Ctrl+Shift	KeyZ	char:W	char:w	ctrl+shift	ctrl+shift+w
+fr	KeyZ AltGr	KeyZ	char:ł	char:w	-	ł	w
+fr	KeyZ Ctrl+Alt	KeyZ	char:w	char:w	ctrl+alt	ctrl+alt+w
+fr	KeyJ none	KeyJ	char:j	char:j	-	j
+fr	KeyJ Shift	KeyJ	char:J	char:j	shift	shift+j
+fr	KeyJ Ctrl	KeyJ	char:j	char:j	ctrl	ctrl+j
+fr	KeyJ Ctrl+Shift	KeyJ	char:J	char:j	ctrl+shift	ctrl+shift+j
+fr	KeyJ AltGr	KeyJ	dead:̉	char:j	-	j
+fr	KeyJ Ctrl+Alt	KeyJ	char:j	char:j	ctrl+alt	ctrl+alt+j
+fr	Digit1 none	Digit1	char:&	char:&	-	&
+fr	Digit1 Shift	Digit1	char:1	char:&	shift	1	shift+&
+fr	Digit1 Ctrl	Digit1	char:&	char:&	ctrl	ctrl+&
+fr	Digit1 Ctrl+Shift	Digit1	char:1	char:&	ctrl+shift	ctrl+1	ctrl+shift+&
+fr	Digit1 AltGr	Digit1	char:¹	char:&	-	¹	&
+fr	Digit1 Ctrl+Alt	Digit1	char:&	char:&	ctrl+alt	ctrl+alt+&
+fr	Digit4 none	Digit4	char:'	char:'	-	'
+fr	Digit4 Shift	Digit4	char:4	char:'	shift	4	shift+'
+fr	Digit4 Ctrl	Digit4	char:'	char:'	ctrl	ctrl+'
+fr	Digit4 Ctrl+Shift	Digit4	char:4	char:'	ctrl+shift	ctrl+4	ctrl+shift+'
+fr	Digit4 AltGr	Digit4	char:{	char:'	-	{	'
+fr	Digit4 Ctrl+Alt	Digit4	char:'	char:'	ctrl+alt	ctrl+alt+'
+fr	Digit6 none	Digit6	char:-	char:-	-	-
+fr	Digit6 Shift	Digit6	char:6	char:-	shift	6	shift+-
+fr	Digit6 Ctrl	Digit6	char:-	char:-	ctrl	ctrl+-
+fr	Digit6 Ctrl+Shift	Digit6	char:6	char:-	ctrl+shift	ctrl+6	ctrl+shift+-
+fr	Digit6 AltGr	Digit6	char:|	char:-	-	|	-
+fr	Digit6 Ctrl+Alt	Digit6	char:-	char:-	ctrl+alt	ctrl+alt+-
+fr	Digit7 none	Digit7	char:è	char:è	-	è
+fr	Digit7 Shift	Digit7	char:7	char:è	shift	7	shift+è
+fr	Digit7 Ctrl	Digit7	char:è	char:è	ctrl	ctrl+è
+fr	Digit7 Ctrl+Shift	Digit7	char:7	char:è	ctrl+shift	ctrl+7	ctrl+shift+è
+fr	Digit7 AltGr	Digit7	char:`	char:è	-	`	è
+fr	Digit7 Ctrl+Alt	Digit7	char:è	char:è	ctrl+alt	ctrl+alt+è
+fr	Digit8 none	Digit8	char:_	char:_	-	_
+fr	Digit8 Shift	Digit8	char:8	char:_	shift	8	shift+_
+fr	Digit8 Ctrl	Digit8	char:_	char:_	ctrl	ctrl+_
+fr	Digit8 Ctrl+Shift	Digit8	char:8	char:_	ctrl+shift	ctrl+8	ctrl+shift+_
+fr	Digit8 AltGr	Digit8	char:\	char:_	-	\	_
+fr	Digit8 Ctrl+Alt	Digit8	char:_	char:_	ctrl+alt	ctrl+alt+_
+fr	Slash none	Slash	char:!	char:!	-	!
+fr	Slash Shift	Slash	char:§	char:!	shift	§	shift+!
+fr	Slash Ctrl	Slash	char:!	char:!	ctrl	ctrl+!
+fr	Slash Ctrl+Shift	Slash	char:§	char:!	ctrl+shift	ctrl+§	ctrl+shift+!
+fr	Slash AltGr	Slash	dead:̣	char:!	-	!
+fr	Slash Ctrl+Alt	Slash	char:!	char:!	ctrl+alt	ctrl+alt+!
+fr	Period none	Period	char::	char::	-	:
+fr	Period Shift	Period	char:/	char::	shift	/	shift+:
+fr	Period Ctrl	Period	char::	char::	ctrl	ctrl+:
+fr	Period Ctrl+Shift	Period	char:/	char::	ctrl+shift	ctrl+/	ctrl+shift+:
+fr	Period AltGr	Period	char:·	char::	-	·	:
+fr	Period Ctrl+Alt	Period	char::	char::	ctrl+alt	ctrl+alt+:
+fr	Comma none	Comma	char:;	char:;	-	;
+fr	Comma Shift	Comma	char:.	char:;	shift	.	shift+;
+fr	Comma Ctrl	Comma	char:;	char:;	ctrl	ctrl+;
+fr	Comma Ctrl+Shift	Comma	char:.	char:;	ctrl+shift	ctrl+.	ctrl+shift+;
+fr	Comma AltGr	Comma	char:•	char:;	-	•	;
+fr	Comma Ctrl+Alt	Comma	char:;	char:;	ctrl+alt	ctrl+alt+;
+fr	Semicolon none	Semicolon	char:m	char:m	-	m
+fr	Semicolon Shift	Semicolon	char:M	char:m	shift	shift+m
+fr	Semicolon Ctrl	Semicolon	char:m	char:m	ctrl	ctrl+m
+fr	Semicolon Ctrl+Shift	Semicolon	char:M	char:m	ctrl+shift	ctrl+shift+m
+fr	Semicolon AltGr	Semicolon	char:µ	char:m	-	µ	m
+fr	Semicolon Ctrl+Alt	Semicolon	char:m	char:m	ctrl+alt	ctrl+alt+m
+fr	Quote none	Quote	char:ù	char:ù	-	ù
+fr	Quote Shift	Quote	char:%	char:ù	shift	%	shift+ù
+fr	Quote Ctrl	Quote	char:ù	char:ù	ctrl	ctrl+ù
+fr	Quote Ctrl+Shift	Quote	char:%	char:ù	ctrl+shift	ctrl+%	ctrl+shift+ù
+fr	Quote AltGr	Quote	dead:^	char:ù	-	ù
+fr	Quote Ctrl+Alt	Quote	char:ù	char:ù	ctrl+alt	ctrl+alt+ù
+fr	BracketLeft none	BracketLeft	dead:^	unidentified	-	[BracketLeft]
+fr	BracketLeft Shift	BracketLeft	dead:¨	unidentified	shift	shift+[BracketLeft]
+fr	BracketLeft Ctrl	BracketLeft	dead:^	unidentified	ctrl	ctrl+[BracketLeft]
+fr	BracketLeft Ctrl+Shift	BracketLeft	dead:¨	unidentified	ctrl+shift	ctrl+shift+[BracketLeft]
+fr	BracketLeft AltGr	BracketLeft	dead:¨	unidentified	-	[BracketLeft]
+fr	BracketLeft Ctrl+Alt	BracketLeft	dead:^	unidentified	ctrl+alt	ctrl+alt+[BracketLeft]
+fr	Backquote none	Backquote	char:²	char:²	-	²
+fr	Backquote Shift	Backquote	char:~	char:²	shift	~	shift+²
+fr	Backquote Ctrl	Backquote	char:²	char:²	ctrl	ctrl+²
+fr	Backquote Ctrl+Shift	Backquote	char:~	char:²	ctrl+shift	ctrl+~	ctrl+shift+²
+fr	Backquote AltGr	Backquote	char:¬	char:²	-	¬	²
+fr	Backquote Ctrl+Alt	Backquote	char:²	char:²	ctrl+alt	ctrl+alt+²
+fr	Equal none	Equal	char:=	char:=	-	=
+fr	Equal Shift	Equal	char:+	char:=	shift	+	shift+=
+fr	Equal Ctrl	Equal	char:=	char:=	ctrl	ctrl+=
+fr	Equal Ctrl+Shift	Equal	char:+	char:=	ctrl+shift	ctrl++	ctrl+shift+=
+fr	Equal AltGr	Equal	char:}	char:=	-	}	=
+fr	Equal Ctrl+Alt	Equal	char:=	char:=	ctrl+alt	ctrl+alt+=
+fr	Minus none	Minus	char:)	char:)	-	)
+fr	Minus Shift	Minus	char:°	char:)	shift	°	shift+)
+fr	Minus Ctrl	Minus	char:)	char:)	ctrl	ctrl+)
+fr	Minus Ctrl+Shift	Minus	char:°	char:)	ctrl+shift	ctrl+°	ctrl+shift+)
+fr	Minus AltGr	Minus	char:]	char:)	-	]	)
+fr	Minus Ctrl+Alt	Minus	char:)	char:)	ctrl+alt	ctrl+alt+)
+fr	IntlBackslash none	IntlBackslash	char:<	char:<	-	<
+fr	IntlBackslash Shift	IntlBackslash	char:>	char:<	shift	>	shift+<
+fr	IntlBackslash Ctrl	IntlBackslash	char:<	char:<	ctrl	ctrl+<
+fr	IntlBackslash Ctrl+Shift	IntlBackslash	char:>	char:<	ctrl+shift	ctrl+>	ctrl+shift+<
+fr	IntlBackslash AltGr	IntlBackslash	char:|	char:<	-	|	<
+fr	IntlBackslash Ctrl+Alt	IntlBackslash	char:<	char:<	ctrl+alt	ctrl+alt+<
+fr	KeyP none	KeyP	char:p	char:p	-	p
+fr	KeyP Shift	KeyP	char:P	char:p	shift	shift+p
+fr	KeyP Ctrl	KeyP	char:p	char:p	ctrl	ctrl+p
+fr	KeyP Ctrl+Shift	KeyP	char:P	char:p	ctrl+shift	ctrl+shift+p
+fr	CapsLock on	CapsLock	named:CapsLock	named:CapsLock	-	capslock
+fr	caps KeyS none	KeyS	char:S	char:s	-	s
+fr	caps KeyS Ctrl	KeyS	char:S	char:s	ctrl	ctrl+s
+fr	caps KeyS Shift	KeyS	char:s	char:s	shift	shift+s
+fr	caps KeyS Ctrl+Shift	KeyS	char:s	char:s	ctrl+shift	ctrl+shift+s
+fr	CapsLock off	CapsLock	named:CapsLock	named:CapsLock	-	capslock
+fr	dead BracketLeft alone	BracketLeft	dead:^	unidentified	-	[BracketLeft]
+fr	dead BracketLeft then KeyE	BracketLeft	dead:^	unidentified	-	[BracketLeft]
+fr	dead BracketLeft then KeyE	KeyE	char:ê	char:e	-	ê	e
+us	lone Ctrl	ControlLeft	named:Control	named:Control	-	control
+us	lone Shift	ShiftLeft	named:Shift	named:Shift	-	shift
+us	lone AltGr(108)	AltRight	named:Alt	named:Alt	-	alt
+us	lone AltLeft	AltLeft	named:Alt	named:Alt	-	alt
+us	KeyA none	KeyA	char:a	char:a	-	a
+us	KeyA Shift	KeyA	char:A	char:a	shift	shift+a
+us	KeyA Ctrl	KeyA	char:a	char:a	ctrl	ctrl+a
+us	KeyA Ctrl+Shift	KeyA	char:A	char:a	ctrl+shift	ctrl+shift+a
+us	KeyA AltGr	KeyA	char:a	char:a	alt	alt+a
+us	KeyA Ctrl+Alt	KeyA	char:a	char:a	ctrl+alt	ctrl+alt+a
+us	KeyQ none	KeyQ	char:q	char:q	-	q
+us	KeyQ Shift	KeyQ	char:Q	char:q	shift	shift+q
+us	KeyQ Ctrl	KeyQ	char:q	char:q	ctrl	ctrl+q
+us	KeyQ Ctrl+Shift	KeyQ	char:Q	char:q	ctrl+shift	ctrl+shift+q
+us	KeyQ AltGr	KeyQ	char:q	char:q	alt	alt+q
+us	KeyQ Ctrl+Alt	KeyQ	char:q	char:q	ctrl+alt	ctrl+alt+q
+us	KeyS none	KeyS	char:s	char:s	-	s
+us	KeyS Shift	KeyS	char:S	char:s	shift	shift+s
+us	KeyS Ctrl	KeyS	char:s	char:s	ctrl	ctrl+s
+us	KeyS Ctrl+Shift	KeyS	char:S	char:s	ctrl+shift	ctrl+shift+s
+us	KeyS AltGr	KeyS	char:s	char:s	alt	alt+s
+us	KeyS Ctrl+Alt	KeyS	char:s	char:s	ctrl+alt	ctrl+alt+s
+us	KeyZ none	KeyZ	char:z	char:z	-	z
+us	KeyZ Shift	KeyZ	char:Z	char:z	shift	shift+z
+us	KeyZ Ctrl	KeyZ	char:z	char:z	ctrl	ctrl+z
+us	KeyZ Ctrl+Shift	KeyZ	char:Z	char:z	ctrl+shift	ctrl+shift+z
+us	KeyZ AltGr	KeyZ	char:z	char:z	alt	alt+z
+us	KeyZ Ctrl+Alt	KeyZ	char:z	char:z	ctrl+alt	ctrl+alt+z
+us	KeyJ none	KeyJ	char:j	char:j	-	j
+us	KeyJ Shift	KeyJ	char:J	char:j	shift	shift+j
+us	KeyJ Ctrl	KeyJ	char:j	char:j	ctrl	ctrl+j
+us	KeyJ Ctrl+Shift	KeyJ	char:J	char:j	ctrl+shift	ctrl+shift+j
+us	KeyJ AltGr	KeyJ	char:j	char:j	alt	alt+j
+us	KeyJ Ctrl+Alt	KeyJ	char:j	char:j	ctrl+alt	ctrl+alt+j
+us	Digit1 none	Digit1	char:1	char:1	-	1
+us	Digit1 Shift	Digit1	char:!	char:1	shift	!	shift+1
+us	Digit1 Ctrl	Digit1	char:1	char:1	ctrl	ctrl+1
+us	Digit1 Ctrl+Shift	Digit1	char:!	char:1	ctrl+shift	ctrl+!	ctrl+shift+1
+us	Digit1 AltGr	Digit1	char:1	char:1	alt	alt+1
+us	Digit1 Ctrl+Alt	Digit1	char:1	char:1	ctrl+alt	ctrl+alt+1
+us	Digit4 none	Digit4	char:4	char:4	-	4
+us	Digit4 Shift	Digit4	char:$	char:4	shift	$	shift+4
+us	Digit4 Ctrl	Digit4	char:4	char:4	ctrl	ctrl+4
+us	Digit4 Ctrl+Shift	Digit4	char:$	char:4	ctrl+shift	ctrl+$	ctrl+shift+4
+us	Digit4 AltGr	Digit4	char:4	char:4	alt	alt+4
+us	Digit4 Ctrl+Alt	Digit4	char:4	char:4	ctrl+alt	ctrl+alt+4
+us	Digit6 none	Digit6	char:6	char:6	-	6
+us	Digit6 Shift	Digit6	char:^	char:6	shift	^	shift+6
+us	Digit6 Ctrl	Digit6	char:6	char:6	ctrl	ctrl+6
+us	Digit6 Ctrl+Shift	Digit6	char:^	char:6	ctrl+shift	ctrl+^	ctrl+shift+6
+us	Digit6 AltGr	Digit6	char:6	char:6	alt	alt+6
+us	Digit6 Ctrl+Alt	Digit6	char:6	char:6	ctrl+alt	ctrl+alt+6
+us	Digit7 none	Digit7	char:7	char:7	-	7
+us	Digit7 Shift	Digit7	char:&	char:7	shift	&	shift+7
+us	Digit7 Ctrl	Digit7	char:7	char:7	ctrl	ctrl+7
+us	Digit7 Ctrl+Shift	Digit7	char:&	char:7	ctrl+shift	ctrl+&	ctrl+shift+7
+us	Digit7 AltGr	Digit7	char:7	char:7	alt	alt+7
+us	Digit7 Ctrl+Alt	Digit7	char:7	char:7	ctrl+alt	ctrl+alt+7
+us	Digit8 none	Digit8	char:8	char:8	-	8
+us	Digit8 Shift	Digit8	char:*	char:8	shift	*	shift+8
+us	Digit8 Ctrl	Digit8	char:8	char:8	ctrl	ctrl+8
+us	Digit8 Ctrl+Shift	Digit8	char:*	char:8	ctrl+shift	ctrl+*	ctrl+shift+8
+us	Digit8 AltGr	Digit8	char:8	char:8	alt	alt+8
+us	Digit8 Ctrl+Alt	Digit8	char:8	char:8	ctrl+alt	ctrl+alt+8
+us	Slash none	Slash	char:/	char:/	-	/
+us	Slash Shift	Slash	char:?	char:/	shift	?	shift+/
+us	Slash Ctrl	Slash	char:/	char:/	ctrl	ctrl+/
+us	Slash Ctrl+Shift	Slash	char:?	char:/	ctrl+shift	ctrl+?	ctrl+shift+/
+us	Slash AltGr	Slash	char:/	char:/	alt	alt+/
+us	Slash Ctrl+Alt	Slash	char:/	char:/	ctrl+alt	ctrl+alt+/
+us	Period none	Period	char:.	char:.	-	.
+us	Period Shift	Period	char:>	char:.	shift	>	shift+.
+us	Period Ctrl	Period	char:.	char:.	ctrl	ctrl+.
+us	Period Ctrl+Shift	Period	char:>	char:.	ctrl+shift	ctrl+>	ctrl+shift+.
+us	Period AltGr	Period	char:.	char:.	alt	alt+.
+us	Period Ctrl+Alt	Period	char:.	char:.	ctrl+alt	ctrl+alt+.
+us	Comma none	Comma	char:,	char:,	-	,
+us	Comma Shift	Comma	char:<	char:,	shift	<	shift+,
+us	Comma Ctrl	Comma	char:,	char:,	ctrl	ctrl+,
+us	Comma Ctrl+Shift	Comma	char:<	char:,	ctrl+shift	ctrl+<	ctrl+shift+,
+us	Comma AltGr	Comma	char:,	char:,	alt	alt+,
+us	Comma Ctrl+Alt	Comma	char:,	char:,	ctrl+alt	ctrl+alt+,
+us	Semicolon none	Semicolon	char:;	char:;	-	;
+us	Semicolon Shift	Semicolon	char::	char:;	shift	:	shift+;
+us	Semicolon Ctrl	Semicolon	char:;	char:;	ctrl	ctrl+;
+us	Semicolon Ctrl+Shift	Semicolon	char::	char:;	ctrl+shift	ctrl+:	ctrl+shift+;
+us	Semicolon AltGr	Semicolon	char:;	char:;	alt	alt+;
+us	Semicolon Ctrl+Alt	Semicolon	char:;	char:;	ctrl+alt	ctrl+alt+;
+us	Quote none	Quote	char:'	char:'	-	'
+us	Quote Shift	Quote	char:"	char:'	shift	"	shift+'
+us	Quote Ctrl	Quote	char:'	char:'	ctrl	ctrl+'
+us	Quote Ctrl+Shift	Quote	char:"	char:'	ctrl+shift	ctrl+"	ctrl+shift+'
+us	Quote AltGr	Quote	char:'	char:'	alt	alt+'
+us	Quote Ctrl+Alt	Quote	char:'	char:'	ctrl+alt	ctrl+alt+'
+us	BracketLeft none	BracketLeft	char:[	char:[	-	[
+us	BracketLeft Shift	BracketLeft	char:{	char:[	shift	{	shift+[
+us	BracketLeft Ctrl	BracketLeft	char:[	char:[	ctrl	ctrl+[
+us	BracketLeft Ctrl+Shift	BracketLeft	char:{	char:[	ctrl+shift	ctrl+{	ctrl+shift+[
+us	BracketLeft AltGr	BracketLeft	char:[	char:[	alt	alt+[
+us	BracketLeft Ctrl+Alt	BracketLeft	char:[	char:[	ctrl+alt	ctrl+alt+[
+us	Backquote none	Backquote	char:`	char:`	-	`
+us	Backquote Shift	Backquote	char:~	char:`	shift	~	shift+`
+us	Backquote Ctrl	Backquote	char:`	char:`	ctrl	ctrl+`
+us	Backquote Ctrl+Shift	Backquote	char:~	char:`	ctrl+shift	ctrl+~	ctrl+shift+`
+us	Backquote AltGr	Backquote	char:`	char:`	alt	alt+`
+us	Backquote Ctrl+Alt	Backquote	char:`	char:`	ctrl+alt	ctrl+alt+`
+us	Equal none	Equal	char:=	char:=	-	=
+us	Equal Shift	Equal	char:+	char:=	shift	+	shift+=
+us	Equal Ctrl	Equal	char:=	char:=	ctrl	ctrl+=
+us	Equal Ctrl+Shift	Equal	char:+	char:=	ctrl+shift	ctrl++	ctrl+shift+=
+us	Equal AltGr	Equal	char:=	char:=	alt	alt+=
+us	Equal Ctrl+Alt	Equal	char:=	char:=	ctrl+alt	ctrl+alt+=
+us	Minus none	Minus	char:-	char:-	-	-
+us	Minus Shift	Minus	char:_	char:-	shift	_	shift+-
+us	Minus Ctrl	Minus	char:-	char:-	ctrl	ctrl+-
+us	Minus Ctrl+Shift	Minus	char:_	char:-	ctrl+shift	ctrl+_	ctrl+shift+-
+us	Minus AltGr	Minus	char:-	char:-	alt	alt+-
+us	Minus Ctrl+Alt	Minus	char:-	char:-	ctrl+alt	ctrl+alt+-
+us	IntlBackslash none	IntlBackslash	char:<	char:<	-	<
+us	IntlBackslash Shift	IntlBackslash	char:>	char:<	shift	>	shift+<
+us	IntlBackslash Ctrl	IntlBackslash	char:<	char:<	ctrl	ctrl+<
+us	IntlBackslash Ctrl+Shift	IntlBackslash	char:>	char:<	ctrl+shift	ctrl+>	ctrl+shift+<
+us	IntlBackslash AltGr	IntlBackslash	char:<	char:<	alt	alt+<
+us	IntlBackslash Ctrl+Alt	IntlBackslash	char:<	char:<	ctrl+alt	ctrl+alt+<
+us	KeyP none	KeyP	char:p	char:p	-	p
+us	KeyP Shift	KeyP	char:P	char:p	shift	shift+p
+us	KeyP Ctrl	KeyP	char:p	char:p	ctrl	ctrl+p
+us	KeyP Ctrl+Shift	KeyP	char:P	char:p	ctrl+shift	ctrl+shift+p
+us	CapsLock on	CapsLock	named:CapsLock	named:CapsLock	-	capslock
+us	caps KeyS none	KeyS	char:S	char:s	-	s
+us	caps KeyS Ctrl	KeyS	char:S	char:s	ctrl	ctrl+s
+us	caps KeyS Shift	KeyS	char:s	char:s	shift	shift+s
+us	caps KeyS Ctrl+Shift	KeyS	char:s	char:s	ctrl+shift	ctrl+shift+s
+us	CapsLock off	CapsLock	named:CapsLock	named:CapsLock	-	capslock
