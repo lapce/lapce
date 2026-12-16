@@ -3,7 +3,7 @@ use floem::ui_events::pointer::PointerButton;
 use std::{path::Path, rc::Rc, sync::Arc};
 
 use floem::{
-    View,
+    ParentView, View,
     event::listener,
     kurbo::Rect,
     peniko::Color,
@@ -13,8 +13,8 @@ use floem::{
     style::{AlignItems, CursorStyle, Position, Style},
     text::FontStyle,
     views::{
-        Container, Decorators, Scroll, container, dyn_stack, label, stack, svg,
-        virtual_stack,
+        Container, Decorators, Scroll, Stack, container, dyn_stack, label, stack,
+        svg, virtual_stack,
     },
 };
 use lapce_core::selection::Selection;
@@ -169,34 +169,36 @@ fn file_node_text_view(
         FileNodeViewKind::Path(path) => {
             if node.is_root {
                 let file = path.clone();
-                container((
-                    label(move || {
-                        file.file_name()
-                            .map(|f| f.to_string_lossy().to_string())
-                            .unwrap_or_default()
-                    })
-                    .style(move |s| {
-                        s.height(ui_line_height.get())
-                            .color(file_node_text_color(
-                                config,
-                                node.clone(),
-                                source_control.clone(),
-                            ))
-                            .padding_right(5.0)
-                            .selectable(false)
-                    }),
-                    label(move || path.to_string_lossy().to_string()).style(
-                        move |s| {
+                container(
+                    Stack::new().children((
+                        label(move || {
+                            file.file_name()
+                                .map(|f| f.to_string_lossy().to_string())
+                                .unwrap_or_default()
+                        })
+                        .style(move |s| {
                             s.height(ui_line_height.get())
-                                .color(
-                                    config
-                                        .get()
-                                        .color(LapceColor::PANEL_FOREGROUND_DIM),
-                                )
+                                .color(file_node_text_color(
+                                    config,
+                                    node.clone(),
+                                    source_control.clone(),
+                                ))
+                                .padding_right(5.0)
                                 .selectable(false)
-                        },
-                    ),
-                ))
+                        }),
+                        label(move || path.to_string_lossy().to_string()).style(
+                            move |s| {
+                                s.height(ui_line_height.get())
+                                    .color(
+                                        config
+                                            .get()
+                                            .color(LapceColor::PANEL_FOREGROUND_DIM),
+                                    )
+                                    .selectable(false)
+                            },
+                        ),
+                    )),
+                )
             } else {
                 container(
                     label(move || {
