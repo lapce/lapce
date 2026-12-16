@@ -1088,6 +1088,76 @@ mod tests {
         check_differences(path, "LAPCE_RECORD_VSCODE_DIFFERENCES", &got);
     }
 
+    /// The probe's press for `layout` and `case`.
+    fn probe(layout: &str, case: &str) -> KeyPress {
+        probed()
+            .into_iter()
+            .find(|row| (row.0, row.1) == (layout, case))
+            .unwrap()
+            .2
+    }
+
+    /// VS Code's dispatching string is the physical form: code, modifiers as held.
+    #[test]
+    fn the_physical_form_is_vscode_dispatching_string() {
+        let keys = vscode_keys();
+        let unidentified = Key::Named(NamedKey::Unidentified);
+        let mut checked = 0;
+        let mut wrong = Vec::new();
+        for line in include_str!("testdata/vscode_dispatch.tsv").lines() {
+            if line.starts_with('#') {
+                continue;
+            }
+            let f: Vec<&str> = line.split('\t').collect();
+            let (layout, hw, dispatch) = (f[0], f[1], f[2]);
+            let os = if layout.starts_with("mac") {
+                Os::MacOs
+            } else {
+                Os::Linux
+            };
+            let (mods, code) = hw.rsplit_once('+').unwrap_or(("", hw));
+            let mods = fixture_mods(if mods.is_empty() { "-" } else { mods });
+            let code: Code = code.parse().unwrap();
+            let press = synthesise(os, code, &keys[layout][&code], mods, false)
+                .unwrap_or_else(|| {
+                    press(code, unidentified.clone(), unidentified.clone(), mods)
+                });
+            let want = KeyMapPress::parse(dispatch).unwrap().remove(0);
+            let forms = press.forms_in(os, false);
+            if press.physical().as_ref() != Some(&want) || !forms.contains(&want) {
+                wrong.push(format!("{layout} {hw}: {forms:?}, want {dispatch}"));
+            }
+            checked += 1;
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+        assert!(checked > 2000, "checked {checked} rows");
+    }
+
+    /// X11 reports no modifier for AltGr, so German AltGr+KeyQ, which types `@`, matches a
+    /// plain `[KeyQ]`. VS Code reads AltGr as Ctrl+Alt there.
+    #[test]
+    fn german_altgr_q_has_the_physical_form_of_plain_q() {
+        let press = probe("de", "KeyQ AltGr");
+        let plain_q = fixture_form("[KeyQ]");
+        assert_eq!(press.physical(), Some(plain_q.clone()));
+        assert!(press.forms_in(Os::Linux, true).contains(&plain_q));
+    }
+
+    #[test]
+    fn a_dead_key_records_as_its_code_which_matches_it() {
+        let press = probe("de", "Backquote none");
+        let recorded = press.recorded_on(Os::Linux).unwrap();
+        assert_eq!(recorded, fixture_form("[Backquote]"));
+        let loaded = KeyMapPress::parse(&recorded.to_string()).unwrap().remove(0);
+        assert_eq!(loaded, recorded);
+        assert!(press.forms_in(Os::Linux, false).contains(&loaded));
+        // A press with a character records as before.
+        assert_eq!(
+            probe("de", "KeyQ AltGr").recorded_on(Os::Linux),
+            Some(fixture_form("@"))
+        );
+    }
+
     #[test]
     fn every_probed_russian_press_has_the_forms_its_row_lists() {
         let rows = probe_rows(include_str!("testdata/probe_presses_ru.tsv"));

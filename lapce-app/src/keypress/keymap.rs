@@ -673,7 +673,7 @@ impl Display for KeyMapKey {
 mod tests {
     use floem::ui_events::keyboard::{Code, Key, Modifiers, NamedKey};
 
-    use super::{KeyMapKey, KeyMapPress, Os};
+    use super::{CODE_NAMES, KeyMapKey, KeyMapPress, Os};
 
     fn press(key: KeyMapKey) -> KeyMapPress {
         KeyMapPress {
@@ -798,6 +798,40 @@ mod tests {
         })
         .collect::<Vec<_>>();
         assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    #[test]
+    fn every_code_name_loads_in_any_case_and_its_label_loads_back() {
+        let mut wrong = Vec::new();
+        // `[super]` keeps naming the left Meta key, as it did before code names; no platform
+        // reports Code::Super.
+        for name in CODE_NAMES.iter().filter(|name| **name != "Super") {
+            let code: Code = name.parse().unwrap();
+            for written in
+                [name.to_string(), name.to_lowercase(), name.to_uppercase()]
+            {
+                let parsed = format!("[{written}]").parse::<KeyMapKey>().ok();
+                if parsed != Some(KeyMapKey::Physical(code)) {
+                    wrong.push(format!("[{written}] gave {parsed:?}"));
+                }
+            }
+            let press = KeyMapPress {
+                key: KeyMapKey::Physical(code),
+                mods: Modifiers::CONTROL | Modifiers::SHIFT,
+            };
+            for os in [Os::Linux, Os::MacOs, Os::Windows] {
+                let label = press.label_on(os);
+                if KeyMapPress::parse(&label).ok() != Some(vec![press.clone()]) {
+                    wrong.push(format!("{name}: label {label} on {os:?}"));
+                }
+            }
+            if !CODE_NAMES.contains(&code.to_string().as_str()) {
+                wrong
+                    .push(format!("{name} is shown as {code}, which is not listed"));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+        assert!("[Unidentified]".parse::<KeyMapKey>().is_err());
     }
 
     #[test]
