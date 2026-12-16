@@ -59,6 +59,20 @@ impl KeyPress {
         forms
     }
 
+    /// Whether the press gives a character to a focus waiting for one: a character or dead key
+    /// with no Ctrl, Alt or Meta held.
+    pub fn gives_a_character(&self) -> bool {
+        matches!(
+            &self.key,
+            KeyInput::Keyboard {
+                logical: Key::Character(_) | Key::Named(NamedKey::Dead),
+                ..
+            }
+        ) && !self
+            .mods
+            .intersects(Modifiers::CONTROL | Modifiers::ALT | Modifiers::META)
+    }
+
     /// The key's code with the modifiers as reported, or `None` for a pointer button, a key the
     /// platform did not identify, or a repeated modifier.
     fn physical(&self) -> Option<KeyMapPress> {

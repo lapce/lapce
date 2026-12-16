@@ -477,7 +477,15 @@ impl KeyPressData {
         let takes_text = takes_text(check);
         let forms: Vec<Vec<KeyMapPress>> = keypresses
             .iter()
-            .map(|k| k.forms(takes_text))
+            .map(|k| {
+                let mut forms = k.forms(takes_text);
+                // A focus waiting for a character takes the one this press gives, before any
+                // binding on the key's position.
+                if check.expect_char() && k.gives_a_character() {
+                    forms.retain(|form| !matches!(form.key, KeyMapKey::Physical(_)));
+                }
+                forms
+            })
             .filter(|forms| !forms.is_empty())
             .collect();
         self.match_forms(&forms, check)
