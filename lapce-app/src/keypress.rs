@@ -1451,15 +1451,17 @@ command = "goto_definition"
         let data = modal_data(
             "[[keymaps]]\nkey = \"[KeyQ]\"\ncommand = \"down\"\nmode = \"n\"\n\n\
              [[keymaps]]\nkey = \"ctrl+[KeyQ]\"\ncommand = \"save\"\nmode = \"n\"\n\n\
-             [[keymaps]]\nkey = \"[F5]\"\ncommand = \"line_end\"\nmode = \"n\"\n",
+             [[keymaps]]\nkey = \"[F5]\"\ncommand = \"line_end\"\nmode = \"n\"\n\n\
+             [[keymaps]]\nkey = \"alt+[KeyQ]\"\ncommand = \"select_all\"\nmode = \"n\"\n\n\
+             [[keymaps]]\nkey = \"meta+[KeyQ]\"\ncommand = \"up\"\nmode = \"n\"\n",
         );
         let normal = Focus::new(Mode::Normal);
-        // While waiting, a press with Ctrl and a key with no character still match by position.
+        // While waiting, a press with Ctrl, Alt or Meta and a key with no character still match
+        // by position.
         normal.expect_char.set(true);
-        data.key_press_down(
-            typing("q", Code::KeyQ, "q", Modifiers::CONTROL),
-            &normal,
-        );
+        for mods in [Modifiers::CONTROL, Modifiers::ALT, Modifiers::META] {
+            data.key_press_down(typing("q", Code::KeyQ, "q", mods), &normal);
+        }
         let f5 = Key::Named(NamedKey::F5);
         data.key_press_down(
             key(
@@ -1473,7 +1475,7 @@ command = "goto_definition"
             &normal,
         );
         normal.expect_char.set(false);
-        assert_eq!(normal.ran.take(), ["save", "line_end"]);
+        assert_eq!(normal.ran.take(), ["save", "select_all", "up", "line_end"]);
         for (q, mods) in [("q", Modifiers::empty()), ("Q", Modifiers::SHIFT)] {
             data.key_press_down(
                 typing("f", Code::KeyF, "f", Modifiers::empty()),
