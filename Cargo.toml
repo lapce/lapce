@@ -1,6 +1,7 @@
 [package]
 name         = "lapce"
 version      = { workspace = true }
+homepage     = "https://lapce.dev"
 authors      = { workspace = true }
 edition      = { workspace = true }
 license      = { workspace = true }
@@ -8,8 +9,7 @@ rust-version = { workspace = true }
 default-run  = "lapce"
 
 [dependencies]
-lapce-app   = { path = "./lapce-app" }
-lapce-proxy = { path = "./lapce-proxy" }
+lapce-app = { path = "./lapce-app" }
 
 [build-dependencies]
 winresource = "0.1.34"
@@ -17,10 +17,6 @@ winresource = "0.1.34"
 [[bin]]
 name = "lapce"
 path = "lapce-app/src/bin/lapce.rs"
-
-[[bin]]
-name = "lapce-proxy"
-path = "lapce-proxy/src/bin/lapce-proxy.rs"
 
 [workspace]
 members = ["lapce-app", "lapce-proxy", "lapce-rpc", "lapce-core"]
@@ -30,7 +26,6 @@ version      = "0.4.6"
 edition      = "2024"
 rust-version = "1.98.0"
 license      = "Apache-2.0"
-homepage     = "https://lapce.dev"
 authors      = ["Dongdong Zhou <dzhou121@gmail.com>"]
 
 [workspace.dependencies]
@@ -43,7 +38,7 @@ directories       = { version = "4.0.1" }
 flate2            = { version = "1.0" }
 git2              = { version = "0.21.0", features = ["vendored-openssl", "vendored-libgit2"] }
 globset           = { version = "0.4.14" }
-hashbrown         = { version = "0.14.5", features = ["serde"] }
+hashbrown         = { version = "0.14.5" }
 im                = { version = "15.0.0", features = ["serde"] }
 include_dir       = { version = "0.7" }
 indexmap          = { version = "2.0", features = ["serde"] }
@@ -81,14 +76,14 @@ lapce-proxy = { path = "./lapce-proxy" }
 
 [workspace.dependencies.floem]
 # path = "../floem"
-git = "https://github.com/lapce/floem"
-rev = "5045e2073ec6a4ecb622a55a7bc0100e505c891a"
+git      = "https://github.com/lapce/floem"
+rev      = "5045e2073ec6a4ecb622a55a7bc0100e505c891a"
 features = ["editor", "serde", "default-image-formats"]
 
 [workspace.dependencies.floem-editor-core]
 # path = "../floem/crates/editor_core/"
-git = "https://github.com/lapce/floem"
-rev = "5045e2073ec6a4ecb622a55a7bc0100e505c891a"
+git      = "https://github.com/lapce/floem"
+rev      = "5045e2073ec6a4ecb622a55a7bc0100e505c891a"
 features = ["serde"]
 
 [patch.crates-io]

@@ -53,7 +53,7 @@ jobs:
         run: cargo fetch --locked
 
       - name: Build
-        run: cargo build --profile ci --frozen
+        run: cargo build -p lapce -p lapce-proxy --profile ci --frozen
 
       - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
         with:
@@ -64,7 +64,7 @@ jobs:
 
       - name: Build as portable
         if: startsWith(matrix.os, 'windows')
-        run: cargo build --profile ci --frozen --features lapce-app/portable
+        run: cargo build -p lapce -p lapce-proxy --profile ci --frozen --features lapce-app/portable
 
       - name: Free space on Windows
         if: startsWith(matrix.os, 'windows')

@@ -104,6 +104,7 @@ export PKG_CONFIG="$(xx-clang --print-prog-name=pkg-config)"
 xx-cargo build \
   --verbose \
   --frozen \
+  -p lapce-proxy \
   --bin lapce-proxy \
   --profile release-lto \
   --no-default-features
