@@ -18,7 +18,7 @@ use crate::{
     keyed_stack::keyed_stack,
     keypress::{
         KeyPress, KeyPressData,
-        keymap::{KeyMap, KeyMapPress},
+        keymap::{KeyMap, KeyMapPress, Os},
     },
     main_split::Editors,
     text_input::TextInputBuilder,
@@ -65,10 +65,8 @@ pub fn keymap_view(editors: Editors, common: Rc<CommonData>) -> impl View {
                     .desc()
                     .map(|desc| desc.to_lowercase().contains(&pattern))
                     .unwrap_or(false);
-                let shortcut_contains_pattern = keymap
-                    .key
-                    .iter()
-                    .any(|k| k.label().trim().to_lowercase().contains(&pattern));
+                let shortcut_contains_pattern =
+                    keymap.keys_match_on(&pattern, Os::CURRENT);
                 let when_contains_pattern = keymap
                     .when
                     .as_ref()

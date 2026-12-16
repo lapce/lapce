@@ -22,6 +22,16 @@ pub struct KeyMap {
     pub command: String,
 }
 
+impl KeyMap {
+    /// Whether `query` appears, ignoring case, in this binding's keys as shown on `os`.
+    pub fn keys_match_on(&self, query: &str, os: Os) -> bool {
+        let query = query.to_lowercase();
+        self.key
+            .iter()
+            .any(|k| k.label_on(os).trim().to_lowercase().contains(&query))
+    }
+}
+
 #[derive(PartialEq, Eq, Hash, Clone, Debug)]
 pub enum KeyMapKey {
     Pointer(PointerButton),
@@ -620,7 +630,10 @@ impl Display for KeyMapKey {
 mod tests {
     use floem::ui_events::keyboard::{Code, Key, Modifiers, NamedKey};
 
-    use super::{CODE_NAMES, KeyMapKey, KeyMapPress, Os};
+    use itertools::Itertools;
+    use lapce_core::mode::Modes;
+
+    use super::{CODE_NAMES, KeyMap, KeyMapKey, KeyMapPress, Os};
 
     fn press(key: KeyMapKey) -> KeyMapPress {
         KeyMapPress {
@@ -888,6 +901,143 @@ mod tests {
         }
     }
 
+    fn fixture(tsv: &str) -> Vec<Vec<&str>> {
+        tsv.lines()
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+            .map(|line| line.split('\t').collect())
+            .collect()
+    }
+
+    fn os_named(name: &str) -> Os {
+        match name {
+            "linux" => Os::Linux,
+            "macos" => Os::MacOs,
+            "windows" => Os::Windows,
+            other => panic!("no OS {other}"),
+        }
+    }
+
+    #[test]
+    fn vscode_label_tests_hold_for_the_same_presses() {
+        let mut wrong = Vec::new();
+        for row in fixture(include_str!("testdata/vscode_labels.tsv")) {
+            let os = os_named(row[0]);
+            let presses = KeyMapPress::parse(row[1]).unwrap();
+            let label = presses.iter().map(|press| press.label_on(os)).join(" ");
+            if label != row[2] {
+                wrong
+                    .push(format!("{os:?} {}: {label}, VS Code {}", row[1], row[2]));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    #[test]
+    fn a_named_key_is_labelled_by_its_vscode_ui_name_or_keeps_its_own() {
+        let rows = fixture(include_str!("testdata/vscode_key_names.tsv"));
+        let mut wrong = Vec::new();
+        for name in KEY_NAMES {
+            let KeyMapKey::Logical(Key::Named(named)) = name.parse().unwrap() else {
+                continue;
+            };
+            if !rows
+                .iter()
+                .any(|row| row[0].parse().ok() == Some(named.clone()))
+            {
+                wrong.push(format!("{name} has no row"));
+            }
+        }
+        for row in &rows {
+            let named: NamedKey = row[0].parse().unwrap();
+            let pressed = press(KeyMapKey::Logical(Key::Named(named.clone())));
+            for os in [Os::Linux, Os::MacOs, Os::Windows] {
+                // VS Code's usLayoutResolvedKeybinding draws the arrows on macOS.
+                let arrow = match (os, &named) {
+                    (Os::MacOs, NamedKey::ArrowLeft) => Some("←"),
+                    (Os::MacOs, NamedKey::ArrowUp) => Some("↑"),
+                    (Os::MacOs, NamedKey::ArrowRight) => Some("→"),
+                    (Os::MacOs, NamedKey::ArrowDown) => Some("↓"),
+                    _ => None,
+                };
+                let expected = match (arrow, row[2]) {
+                    (Some(arrow), _) => arrow.to_string(),
+                    (None, "-") => pressed.key.to_string(),
+                    (None, ui_name) => ui_name.to_string(),
+                };
+                let label = pressed.label_on(os);
+                if label != expected {
+                    wrong.push(format!(
+                        "{os:?} {}: {label}, expected {expected}",
+                        row[0]
+                    ));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    #[test]
+    fn physical_pointer_and_unnamed_keys_keep_their_labels() {
+        for (key, label) in [
+            (KeyMapKey::Physical(Code::KeyA), "[KeyA]"),
+            (
+                KeyMapKey::Pointer(
+                    floem::ui_events::pointer::PointerButton::Auxiliary,
+                ),
+                "MouseMiddle",
+            ),
+            (KeyMapKey::Logical(Key::Named(NamedKey::Copy)), "Copy"),
+        ] {
+            for os in [Os::Linux, Os::MacOs, Os::Windows] {
+                assert_eq!(press(key.clone()).label_on(os), label, "{os:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_binding_is_found_by_its_label_or_its_text() {
+        let binding = |written: &str| KeyMap {
+            key: KeyMapPress::parse(written).unwrap(),
+            modes: Modes::empty(),
+            when: None,
+            command: "palette.command".into(),
+        };
+        for (os, written, query, found) in [
+            (Os::MacOs, "meta+shift+p", "⇧⌘P", true),
+            (Os::MacOs, "meta+shift+p", "⇧⌘p", true),
+            (Os::MacOs, "meta+shift+p", "meta+shift+p", true),
+            (Os::MacOs, "meta+shift+p", "Meta+Shift+P", true),
+            (Os::MacOs, "meta+shift+p", "ctrl+shift+p", false),
+            (Os::Windows, "ctrl+shift+p", "ctrl+shift+p", true),
+            (Os::Linux, "ctrl+shift+p", "Ctrl+Shift+P", true),
+            (Os::Linux, "ctrl+shift+p", "ctrl+shift", true),
+            (Os::Linux, "ctrl+k ctrl+s", "ctrl+k ctrl+s", true),
+            (Os::Windows, "ctrl+shift+p", "alt+p", false),
+        ] {
+            assert_eq!(
+                binding(written).keys_match_on(query, os),
+                found,
+                "{os:?} {written}: {query}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_press_is_labelled_as_vscode_labels_it_on_each_os() {
+        for (os, written, label) in [
+            (Os::MacOs, "meta+shift+p", "⇧⌘P"),
+            (
+                Os::Windows,
+                "ctrl+shift+alt+meta+k",
+                "Ctrl+Shift+Alt+Windows+K",
+            ),
+            (Os::Linux, "meta+a", "Super+A"),
+        ] {
+            let press = KeyMapPress::parse(written).unwrap().remove(0);
+            assert_eq!(press.label_on(os), label, "{os:?}: {written}");
+        }
+    }
+
     #[test]
     fn a_label_on_every_os_loads_back_as_its_press() {
         let press = KeyMapPress {
@@ -907,85 +1057,88 @@ mod tests {
         }
     }
 
+    /// Every key name a binding can be written with, other than characters and `[Code]`.
+    const KEY_NAMES: [&str; 67] = [
+        "esc",
+        "space",
+        "bs",
+        "up",
+        "down",
+        "left",
+        "right",
+        "del",
+        "alt",
+        "altgraph",
+        "capslock",
+        "control",
+        "fn",
+        "fnlock",
+        "meta",
+        "numlock",
+        "scrolllock",
+        "shift",
+        "super",
+        "enter",
+        "tab",
+        "arrowdown",
+        "arrowleft",
+        "arrowright",
+        "arrowup",
+        "end",
+        "home",
+        "pagedown",
+        "pageup",
+        "backspace",
+        "copy",
+        "cut",
+        "delete",
+        "insert",
+        "paste",
+        "undo",
+        "again",
+        "contextmenu",
+        "escape",
+        "find",
+        "help",
+        "pause",
+        "play",
+        "props",
+        "select",
+        "eject",
+        "power",
+        "printscreen",
+        "wakeup",
+        "convert",
+        "nonconvert",
+        "hiragana",
+        "katakana",
+        "f1",
+        "f2",
+        "f3",
+        "f4",
+        "f5",
+        "f6",
+        "f7",
+        "f8",
+        "f9",
+        "f10",
+        "f11",
+        "f12",
+        "mediastop",
+        "open",
+    ];
+
     #[test]
     fn every_key_name_reads_back_from_its_display() {
-        let wrong = [
-            "esc",
-            "space",
-            "bs",
-            "up",
-            "down",
-            "left",
-            "right",
-            "del",
-            "alt",
-            "altgraph",
-            "capslock",
-            "control",
-            "fn",
-            "fnlock",
-            "meta",
-            "numlock",
-            "scrolllock",
-            "shift",
-            "super",
-            "enter",
-            "tab",
-            "arrowdown",
-            "arrowleft",
-            "arrowright",
-            "arrowup",
-            "end",
-            "home",
-            "pagedown",
-            "pageup",
-            "backspace",
-            "copy",
-            "cut",
-            "delete",
-            "insert",
-            "paste",
-            "undo",
-            "again",
-            "contextmenu",
-            "escape",
-            "find",
-            "help",
-            "pause",
-            "play",
-            "props",
-            "select",
-            "eject",
-            "power",
-            "printscreen",
-            "wakeup",
-            "convert",
-            "nonconvert",
-            "hiragana",
-            "katakana",
-            "f1",
-            "f2",
-            "f3",
-            "f4",
-            "f5",
-            "f6",
-            "f7",
-            "f8",
-            "f9",
-            "f10",
-            "f11",
-            "f12",
-            "mediastop",
-            "open",
-        ]
-        .into_iter()
-        .filter_map(|name| {
-            let key: KeyMapKey = name.parse().unwrap();
-            let shown = key.to_string();
-            (shown.parse::<KeyMapKey>().ok() != Some(key.clone()))
-                .then(|| format!("{name} shows as {shown}"))
-        })
-        .collect::<Vec<_>>();
+        let wrong = KEY_NAMES
+            .into_iter()
+            .filter_map(|name| {
+                let key: KeyMapKey = name.parse().unwrap();
+                let shown = key.to_string();
+                (shown.parse::<KeyMapKey>().ok() != Some(key.clone()))
+                    .then(|| format!("{name} shows as {shown}"))
+            })
+            .collect::<Vec<_>>();
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
 

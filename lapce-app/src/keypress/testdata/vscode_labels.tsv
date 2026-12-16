@@ -1,0 +1,60 @@
+# From microsoft/vscode 653339a0686fe15e17354b1550901c65a9df8b4f, src/vs/platform/keybinding/test/common/keybindingLabels.test.ts,
+# MIT License, Copyright (c) Microsoft Corporation: see vscode-LICENSE.txt.
+# assertUSLabel: OS, the keybinding as a Lapce binding (Cmd and the Windows/Super key are
+# meta), and VS Code's label.
+windows	a	A
+windows	ctrl+a	Ctrl+A
+windows	shift+a	Shift+A
+windows	alt+a	Alt+A
+windows	meta+a	Windows+A
+windows	ctrl+shift+a	Ctrl+Shift+A
+windows	ctrl+alt+a	Ctrl+Alt+A
+windows	ctrl+meta+a	Ctrl+Windows+A
+windows	shift+alt+a	Shift+Alt+A
+windows	shift+meta+a	Shift+Windows+A
+windows	alt+meta+a	Alt+Windows+A
+windows	ctrl+shift+alt+a	Ctrl+Shift+Alt+A
+windows	ctrl+shift+meta+a	Ctrl+Shift+Windows+A
+windows	ctrl+alt+meta+a	Ctrl+Alt+Windows+A
+windows	shift+alt+meta+a	Shift+Alt+Windows+A
+windows	ctrl+shift+alt+meta+a	Ctrl+Shift+Alt+Windows+A
+windows	ctrl+a ctrl+b	Ctrl+A Ctrl+B
+linux	a	A
+linux	ctrl+a	Ctrl+A
+linux	shift+a	Shift+A
+linux	alt+a	Alt+A
+linux	meta+a	Super+A
+linux	ctrl+shift+a	Ctrl+Shift+A
+linux	ctrl+alt+a	Ctrl+Alt+A
+linux	ctrl+meta+a	Ctrl+Super+A
+linux	shift+alt+a	Shift+Alt+A
+linux	shift+meta+a	Shift+Super+A
+linux	alt+meta+a	Alt+Super+A
+linux	ctrl+shift+alt+a	Ctrl+Shift+Alt+A
+linux	ctrl+shift+meta+a	Ctrl+Shift+Super+A
+linux	ctrl+alt+meta+a	Ctrl+Alt+Super+A
+linux	shift+alt+meta+a	Shift+Alt+Super+A
+linux	ctrl+shift+alt+meta+a	Ctrl+Shift+Alt+Super+A
+linux	ctrl+a ctrl+b	Ctrl+A Ctrl+B
+macos	a	A
+macos	meta+a	⌘A
+macos	shift+a	⇧A
+macos	alt+a	⌥A
+macos	ctrl+a	⌃A
+macos	meta+shift+a	⇧⌘A
+macos	meta+alt+a	⌥⌘A
+macos	meta+ctrl+a	⌃⌘A
+macos	shift+alt+a	⇧⌥A
+macos	shift+ctrl+a	⌃⇧A
+macos	alt+ctrl+a	⌃⌥A
+macos	meta+shift+alt+a	⇧⌥⌘A
+macos	meta+shift+ctrl+a	⌃⇧⌘A
+macos	meta+alt+ctrl+a	⌃⌥⌘A
+macos	shift+alt+ctrl+a	⌃⇧⌥A
+macos	meta+shift+alt+ctrl+a	⌃⇧⌥⌘A
+macos	meta+a meta+b	⌘A ⌘B
+macos	ArrowLeft	←
+macos	ArrowUp	↑
+macos	ArrowRight	→
+macos	ArrowDown	↓
+windows	ctrl+alt+alt	Ctrl+Alt
