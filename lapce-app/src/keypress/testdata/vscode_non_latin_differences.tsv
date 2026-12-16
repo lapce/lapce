@@ -154,6 +154,8 @@ command	mac_zh_hant	Ctrl+Shift+BracketRight	lapce	Ctrl+Shift+」	non-latin-symbo
 command	mac_zh_hant	Alt+BracketRight	vscode	Alt+]	non-latin-symbol
 command	mac_zh_hant	Alt+BracketRight	lapce	Alt+」	non-latin-symbol
 command	mac_zh_hant	Ctrl+Alt+BracketRight	vscode	]	mac-ctrl-option
+command	mac_zh_hant	Shift+Alt+BracketRight	vscode	Shift+Alt+]	non-latin-symbol
+command	mac_zh_hant	Shift+Alt+BracketRight	lapce	Alt+Shift+」	non-latin-symbol
 command	mac_zh_hant	Ctrl+Shift+Alt+BracketRight	vscode	Shift+]	mac-ctrl-option
 command	mac_zh_hant	Ctrl+Shift+Alt+BracketRight	lapce	Ctrl+Alt+Shift+」	mac-ctrl-option
 command	mac_zh_hant	Shift+Backslash	lapce	Shift+、	non-latin-symbol
@@ -451,6 +453,8 @@ text	mac_zh_hant	Ctrl+Shift+BracketRight	lapce	Ctrl+Shift+」	non-latin-symbol
 text	mac_zh_hant	Alt+BracketRight	vscode	Alt+]	non-latin-symbol
 text	mac_zh_hant	Alt+BracketRight	lapce	Alt+」	non-latin-symbol
 text	mac_zh_hant	Ctrl+Alt+BracketRight	vscode	]	mac-ctrl-option
+text	mac_zh_hant	Shift+Alt+BracketRight	vscode	Shift+Alt+]	non-latin-symbol
+text	mac_zh_hant	Shift+Alt+BracketRight	lapce	Alt+Shift+」	non-latin-symbol
 text	mac_zh_hant	Ctrl+Shift+Alt+BracketRight	vscode	Shift+]	mac-ctrl-option
 text	mac_zh_hant	Ctrl+Shift+Alt+BracketRight	lapce	Ctrl+Alt+Shift+」	mac-ctrl-option
 text	mac_zh_hant	Shift+Backslash	lapce	Shift+、	non-latin-symbol
