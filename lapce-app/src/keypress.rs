@@ -1428,6 +1428,66 @@ command = "goto_definition"
         assert!(core.shortcuts_by_position);
     }
 
+    /// The keys a command is bound to, as keymap settings lists them.
+    fn bound(data: &KeyPressData, command: &str) -> Vec<String> {
+        data.command_keymaps
+            .get(command)
+            .into_iter()
+            .flatten()
+            .map(|k| {
+                k.key
+                    .iter()
+                    .map(|p| p.to_string())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .collect()
+    }
+
+    #[test]
+    fn unbinding_a_command_leaves_another_on_the_same_key() {
+        let cx = Scope::new();
+        let data = user_data(
+            "[[keymaps]]\nkey = \"ctrl+k\"\ncommand = \"save\"\nmode = \"n\"\n\n\
+             [[keymaps]]\nkey = \"ctrl+k\"\ncommand = \"select_all\"\nmode = \"n\"\n\n\
+             [[keymaps]]\nkey = \"ctrl+k\"\ncommand = \"-select_all\"\nmode = \"n\"\n",
+        );
+        let ctrl_k = typing("k", Code::KeyK, "k", Modifiers::CONTROL);
+        assert_eq!(ran_in_normal(&data, vec![ctrl_k]), ["save"]);
+        assert_eq!(bound(&data, "save"), ["Ctrl+k"]);
+        assert_eq!(bound(&data, "select_all"), Vec::<String>::new());
+        cx.dispose();
+    }
+
+    #[test]
+    fn unbinding_a_command_not_on_a_key_removes_nothing() {
+        let cx = Scope::new();
+        let data = user_data(
+            "[[keymaps]]\nkey = \"ctrl+k\"\ncommand = \"save\"\nmode = \"n\"\n\n\
+             [[keymaps]]\nkey = \"ctrl+k\"\ncommand = \"-select_all\"\nmode = \"n\"\n",
+        );
+        let ctrl_k = typing("k", Code::KeyK, "k", Modifiers::CONTROL);
+        assert_eq!(ran_in_normal(&data, vec![ctrl_k]), ["save"]);
+        assert_eq!(bound(&data, "save"), ["Ctrl+k"]);
+        cx.dispose();
+    }
+
+    #[test]
+    fn unbinding_a_command_not_on_a_sequence_keeps_the_sequence() {
+        let cx = Scope::new();
+        let data = user_data(
+            "[[keymaps]]\nkey = \"ctrl+k ctrl+j\"\ncommand = \"save\"\nmode = \"n\"\n\n\
+             [[keymaps]]\nkey = \"ctrl+k ctrl+j\"\ncommand = \"-select_all\"\nmode = \"n\"\n",
+        );
+        let ctrl = |c: &str, code| typing(c, code, c, Modifiers::CONTROL);
+        let normal = Focus::new(Mode::Normal);
+        let first = data.key_press_down(ctrl("k", Code::KeyK), &normal);
+        assert_eq!(first.keymatch, super::KeymapMatch::Prefix);
+        data.key_press_down(ctrl("j", Code::KeyJ), &normal);
+        assert_eq!(normal.ran.take(), ["save"]);
+        cx.dispose();
+    }
+
     #[test]
     fn saving_a_new_key_twice_leaves_one_user_entry() {
         let cx = Scope::new();
