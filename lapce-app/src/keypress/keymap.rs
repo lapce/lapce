@@ -832,6 +832,13 @@ mod tests {
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
         assert!("[Unidentified]".parse::<KeyMapKey>().is_err());
+        for super_name in ["[Super]", "[super]", "[SUPER]"] {
+            assert_eq!(
+                super_name.parse::<KeyMapKey>().unwrap(),
+                KeyMapKey::Physical(Code::MetaLeft),
+                "{super_name}"
+            );
+        }
     }
 
     #[test]
