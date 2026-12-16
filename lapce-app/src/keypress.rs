@@ -887,6 +887,7 @@ command = "goto_definition"
                 ..Default::default()
             },
             key_without_modifiers,
+            dead_char: None,
         };
         KeyPressData::keypress(&event).unwrap()
     }
