@@ -477,7 +477,15 @@ impl KeyPressData {
         let takes_text = takes_text(check);
         let forms: Vec<Vec<KeyMapPress>> = keypresses
             .iter()
-            .map(|k| k.forms(takes_text))
+            .map(|k| {
+                let mut forms = k.forms(takes_text);
+                // A focus waiting for a character takes the one this press gives, before any
+                // binding on the key's position.
+                if check.expect_char() && k.gives_a_character() {
+                    forms.retain(|form| !matches!(form.key, KeyMapKey::Physical(_)));
+                }
+                forms
+            })
             .filter(|forms| !forms.is_empty())
             .collect();
         self.match_forms(&forms, check)
@@ -801,6 +809,8 @@ command = "goto_definition"
         text: RefCell<String>,
         /// Waiting for a character, as after vim's `f`.
         expect_char: std::cell::Cell<bool>,
+        /// Commands this focus does not handle.
+        declines: RefCell<Vec<&'static str>>,
     }
 
     impl Focus {
@@ -811,6 +821,7 @@ command = "goto_definition"
                 counts: Default::default(),
                 text: Default::default(),
                 expect_char: Default::default(),
+                declines: Default::default(),
             }
         }
     }
@@ -830,6 +841,9 @@ command = "goto_definition"
             count: Option<usize>,
             _mods: Modifiers,
         ) -> CommandExecuted {
+            if self.declines.borrow().contains(&command.kind.str()) {
+                return CommandExecuted::No;
+            }
             self.ran.borrow_mut().push(command.kind.str().to_string());
             self.counts.borrow_mut().push(count);
             CommandExecuted::Yes
@@ -1245,6 +1259,99 @@ command = "goto_definition"
         );
         let us_dollar = typing("$", Code::Digit4, "4", Modifiers::SHIFT);
         assert_eq!(ran_in_normal(&data, vec![us_dollar]), ["line_end"]);
+        cx.dispose();
+    }
+
+    #[test]
+    fn a_physical_key_binding_runs_on_its_key_in_any_layout() {
+        let cx = Scope::new();
+        // German Ctrl plus the Slash key types `-`, which defaults bind to zoom out.
+        let user = "[[keymaps]]\nkey = \"ctrl+[Slash]\"\ncommand = \"toggle_line_comment\"\n";
+        let german_ctrl_minus = typing("-", Code::Slash, "-", Modifiers::CONTROL);
+        assert_eq!(
+            ran_in_normal(&modal_data(user), vec![german_ctrl_minus]),
+            ["toggle_line_comment"]
+        );
+        // French KeyQ types `a`.
+        let data = user_data(
+            "[[keymaps]]\nkey = \"[KeyQ]\"\ncommand = \"down\"\nmode = \"n\"\n",
+        );
+        let french_q = typing("a", Code::KeyQ, "a", Modifiers::empty());
+        assert_eq!(ran_in_normal(&data, vec![french_q]), ["down"]);
+        cx.dispose();
+    }
+
+    #[test]
+    fn a_physical_and_a_character_binding_on_one_press_run_in_load_order() {
+        let cx = Scope::new();
+        let a = "[[keymaps]]\nkey = \"a\"\ncommand = \"save\"\nmode = \"n\"\n\n";
+        let q =
+            "[[keymaps]]\nkey = \"[KeyQ]\"\ncommand = \"down\"\nmode = \"n\"\n\n";
+        // French KeyQ types `a`.
+        let french_q = || typing("a", Code::KeyQ, "a", Modifiers::empty());
+        for (user, later, earlier) in [
+            (format!("{a}{q}"), "down", "save"),
+            (format!("{q}{a}"), "save", "down"),
+        ] {
+            let data = user_data(&user);
+            let normal = Focus::new(Mode::Normal);
+            data.key_press_down(french_q(), &normal);
+            assert_eq!(normal.ran.take(), [later], "{user}");
+            normal.declines.borrow_mut().push(later);
+            data.key_press_down(french_q(), &normal);
+            assert_eq!(normal.ran.take(), [earlier], "{user}");
+        }
+        cx.dispose();
+    }
+
+    #[test]
+    fn a_focus_waiting_for_a_character_takes_it_before_a_physical_binding() {
+        let cx = Scope::new();
+        let data = modal_data(
+            "[[keymaps]]\nkey = \"[KeyQ]\"\ncommand = \"down\"\nmode = \"n\"\n\n\
+             [[keymaps]]\nkey = \"ctrl+[KeyQ]\"\ncommand = \"save\"\nmode = \"n\"\n\n\
+             [[keymaps]]\nkey = \"[F5]\"\ncommand = \"line_end\"\nmode = \"n\"\n\n\
+             [[keymaps]]\nkey = \"alt+[KeyQ]\"\ncommand = \"select_all\"\nmode = \"n\"\n\n\
+             [[keymaps]]\nkey = \"meta+[KeyQ]\"\ncommand = \"up\"\nmode = \"n\"\n",
+        );
+        let normal = Focus::new(Mode::Normal);
+        // While waiting, a press with Ctrl, Alt or Meta and a key with no character still match
+        // by position.
+        normal.expect_char.set(true);
+        for mods in [Modifiers::CONTROL, Modifiers::ALT, Modifiers::META] {
+            data.key_press_down(typing("q", Code::KeyQ, "q", mods), &normal);
+        }
+        let f5 = Key::Named(NamedKey::F5);
+        data.key_press_down(
+            key(
+                f5.clone(),
+                Code::F5,
+                Location::Standard,
+                f5,
+                false,
+                Modifiers::empty(),
+            ),
+            &normal,
+        );
+        normal.expect_char.set(false);
+        assert_eq!(normal.ran.take(), ["save", "select_all", "up", "line_end"]);
+        for (q, mods) in [("q", Modifiers::empty()), ("Q", Modifiers::SHIFT)] {
+            data.key_press_down(
+                typing("f", Code::KeyF, "f", Modifiers::empty()),
+                &normal,
+            );
+            assert_eq!(normal.ran.take(), ["inline_find_right"]);
+            normal.expect_char.set(true);
+            data.key_press_down(typing(q, Code::KeyQ, "q", mods), &normal);
+            normal.expect_char.set(false);
+            assert_eq!(normal.ran.take(), Vec::<String>::new(), "{q}");
+            assert_eq!(normal.text.take(), q);
+        }
+        data.key_press_down(
+            typing("q", Code::KeyQ, "q", Modifiers::CONTROL),
+            &normal,
+        );
+        assert_eq!(normal.ran.take(), ["save"]);
         cx.dispose();
     }
 
