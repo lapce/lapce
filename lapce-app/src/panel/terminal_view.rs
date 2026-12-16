@@ -22,6 +22,7 @@ use crate::{
     command::{InternalCommand, LapceWorkbenchCommand},
     config::{color::LapceColor, icon::LapceIcons},
     debug::RunDebugMode,
+    keyed_stack::keyed_stack,
     listener::Listener,
     terminal::{
         panel::TerminalPanelData, tab::TerminalTabData, view::terminal_view,
@@ -59,7 +60,7 @@ fn terminal_tab_header(window_tab_data: Rc<WindowTabData>) -> impl View {
 
     Stack::new()
         .children((
-            Scroll::new(Stack::new().keyed_children(
+            Scroll::new(keyed_stack(
                 move || {
                     let tabs = terminal.tab_info.with(|info| info.tabs.clone());
                     for (i, (index, _)) in tabs.iter().enumerate() {
@@ -309,79 +310,75 @@ fn terminal_tab_split(
     let workspace = terminal_panel_data.workspace.clone();
     let active = terminal_tab_data.active;
     let terminal_tab_scope = terminal_tab_data.scope;
-    Stack::new()
-        .keyed_children(
-            move || {
-                let terminals = terminal_tab_data.terminals.get();
-                for (i, (index, _)) in terminals.iter().enumerate() {
-                    if index.get_untracked() != i {
-                        index.set(i);
-                    }
+    keyed_stack(
+        move || {
+            let terminals = terminal_tab_data.terminals.get();
+            for (i, (index, _)) in terminals.iter().enumerate() {
+                if index.get_untracked() != i {
+                    index.set(i);
                 }
-                terminals
-            },
-            |(_, terminal)| terminal.term_id,
-            move |(index, terminal)| {
-                let terminal_panel_data = terminal_panel_data.clone();
-                let terminal_scope = terminal.scope;
-                Stack::new()
-                    .children({
-                        let terminal_view = terminal_view(
-                            terminal.term_id,
-                            terminal.raw.read_only(),
-                            terminal.mode.read_only(),
-                            terminal.run_debug.read_only(),
-                            terminal_panel_data,
-                            terminal.launch_error,
-                            internal_command,
-                            workspace.clone(),
-                        );
-                        let view_id = terminal_view.id();
-                        let have_task = terminal.run_debug.get_untracked().is_some();
-                        terminal_view
-                            .on_event_cont(listener::PointerDown, move |_, _| {
-                                active.set(index.get_untracked());
-                            })
-                            .on_event_stop(listener::SecondaryClick, move |_, _| {
-                                if have_task {
-                                    tab_secondary_click(
-                                        internal_command,
-                                        view_id,
-                                        tab_index,
-                                        index.get_untracked(),
-                                        terminal.term_id,
-                                    );
-                                }
-                            })
-                            .on_event_stop(
-                                listener::PointerWheel,
-                                move |_, event| {
-                                    terminal.clone().wheel_scroll(
-                                        crate::pointer::wheel_delta(event).y,
-                                    );
-                                },
+            }
+            terminals
+        },
+        |(_, terminal)| terminal.term_id,
+        move |(index, terminal)| {
+            let terminal_panel_data = terminal_panel_data.clone();
+            let terminal_scope = terminal.scope;
+            Stack::new()
+                .children({
+                    let terminal_view = terminal_view(
+                        terminal.term_id,
+                        terminal.raw.read_only(),
+                        terminal.mode.read_only(),
+                        terminal.run_debug.read_only(),
+                        terminal_panel_data,
+                        terminal.launch_error,
+                        internal_command,
+                        workspace.clone(),
+                    );
+                    let view_id = terminal_view.id();
+                    let have_task = terminal.run_debug.get_untracked().is_some();
+                    terminal_view
+                        .on_event_cont(listener::PointerDown, move |_, _| {
+                            active.set(index.get_untracked());
+                        })
+                        .on_event_stop(listener::SecondaryClick, move |_, _| {
+                            if have_task {
+                                tab_secondary_click(
+                                    internal_command,
+                                    view_id,
+                                    tab_index,
+                                    index.get_untracked(),
+                                    terminal.term_id,
+                                );
+                            }
+                        })
+                        .on_event_stop(listener::PointerWheel, move |_, event| {
+                            terminal
+                                .clone()
+                                .wheel_scroll(crate::pointer::wheel_delta(event).y);
+                        })
+                        .on_cleanup(move || {
+                            terminal_scope.dispose();
+                        })
+                        .style(|s| s.size_pct(100.0, 100.0))
+                })
+                .style(move |s| {
+                    s.size_pct(100.0, 100.0).padding_horiz(10.0).apply_if(
+                        index.get() > 0,
+                        |s| {
+                            s.border_left(1.0).border_color(
+                                config.get().color(LapceColor::LAPCE_BORDER),
                             )
-                            .on_cleanup(move || {
-                                terminal_scope.dispose();
-                            })
-                            .style(|s| s.size_pct(100.0, 100.0))
-                    })
-                    .style(move |s| {
-                        s.size_pct(100.0, 100.0).padding_horiz(10.0).apply_if(
-                            index.get() > 0,
-                            |s| {
-                                s.border_left(1.0).border_color(
-                                    config.get().color(LapceColor::LAPCE_BORDER),
-                                )
-                            },
-                        )
-                    })
-            },
-        )
-        .on_cleanup(move || {
-            terminal_tab_scope.dispose();
-        })
-        .style(|s| s.size_pct(100.0, 100.0))
+                        },
+                    )
+                })
+        },
+    )
+    .on_cleanup(move || {
+        terminal_tab_scope.dispose();
+    })
+    .style(|s| s.size_pct(100.0, 100.0))
 }
 
 fn terminal_tab_content(window_tab_data: Rc<WindowTabData>) -> impl View {

@@ -25,6 +25,7 @@ use crate::{
     command::InternalCommand,
     config::{LapceConfig, color::LapceColor, icon::LapceIcons},
     editor_tab::{EditorTabChild, EditorTabData},
+    keyed_stack::keyed_stack,
     panel::{
         data::PanelSection, kind::PanelKind, position::PanelPosition,
         view::PanelBuilder,
@@ -609,35 +610,33 @@ fn open_editors_view(window_tab_data: Rc<WindowTabData>) -> impl View {
     };
 
     Scroll::new(
-        Stack::new()
-            .keyed_children(
-                move || editor_tabs.get().into_iter().enumerate(),
-                move |(index, (editor_tab_id, _))| (*index, *editor_tab_id),
-                move |(index, (_, editor_tab))| {
-                    let plugin = plugin.clone();
-                    Stack::new()
-                        .children((
-                            Label::new(move || format!("Group {}", index + 1))
-                                .style(|s| s.margin_left(10.0)),
-                            Stack::new()
-                                .keyed_children(
-                                    move || editor_tab.get().children,
-                                    move |(_, _, child)| child.id(),
-                                    move |(child_index, _, child)| {
-                                        child_view(
-                                            plugin.clone(),
-                                            editor_tab,
-                                            child_index,
-                                            child,
-                                        )
-                                    },
+        keyed_stack(
+            move || editor_tabs.get().into_iter().enumerate(),
+            move |(index, (editor_tab_id, _))| (*index, *editor_tab_id),
+            move |(index, (_, editor_tab))| {
+                let plugin = plugin.clone();
+                Stack::new()
+                    .children((
+                        Label::new(move || format!("Group {}", index + 1))
+                            .style(|s| s.margin_left(10.0)),
+                        keyed_stack(
+                            move || editor_tab.get().children,
+                            move |(_, _, child)| child.id(),
+                            move |(child_index, _, child)| {
+                                child_view(
+                                    plugin.clone(),
+                                    editor_tab,
+                                    child_index,
+                                    child,
                                 )
-                                .style(|s| s.flex_col().width_pct(100.0)),
-                        ))
-                        .style(|s| s.flex_col())
-                },
-            )
-            .style(|s| s.flex_col().width_pct(100.0)),
+                            },
+                        )
+                        .style(|s| s.flex_col().width_pct(100.0)),
+                    ))
+                    .style(|s| s.flex_col())
+            },
+        )
+        .style(|s| s.flex_col().width_pct(100.0)),
     )
     .style(|s| s.overflow_x(floem::taffy::Overflow::Hidden))
     .style(|s| s.absolute().size_full().line_height(1.8))

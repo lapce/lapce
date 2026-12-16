@@ -16,6 +16,7 @@ use crate::{
     config::{LapceConfig, color::LapceColor, icon::LapceIcons},
     doc::{DiagnosticData, EditorDiagnostic},
     editor::location::{EditorLocation, EditorPosition},
+    keyed_stack::keyed_stack,
     listener::Listener,
     lsp::path_from_url,
     window_tab::WindowTabData,
@@ -58,22 +59,21 @@ fn problem_section(
     Stack::new()
         .children({
             Scroll::new(
-                Stack::new()
-                    .keyed_children(
-                        move || main_split.diagnostics.get(),
-                        |(p, _)| p.clone(),
-                        move |(path, diagnostic_data)| {
-                            file_view(
-                                main_split.common.workspace.clone(),
-                                path,
-                                diagnostic_data,
-                                severity,
-                                internal_command,
-                                config,
-                            )
-                        },
-                    )
-                    .style(|s| s.flex_col().width_pct(100.0).line_height(1.8)),
+                keyed_stack(
+                    move || main_split.diagnostics.get(),
+                    |(p, _)| p.clone(),
+                    move |(path, diagnostic_data)| {
+                        file_view(
+                            main_split.common.workspace.clone(),
+                            path,
+                            diagnostic_data,
+                            severity,
+                            internal_command,
+                            config,
+                        )
+                    },
+                )
+                .style(|s| s.flex_col().width_pct(100.0).line_height(1.8)),
             )
             .style(|s| s.overflow_x(floem::taffy::Overflow::Hidden))
             .style(|s| s.absolute().size_pct(100.0, 100.0))
@@ -244,28 +244,27 @@ fn file_view(
                         .style(|s| s.absolute().items_center().margin_left(10.0)),
                 ))
                 .style(move |s| s.width_pct(100.0).min_width(0.0)),
-            Stack::new()
-                .keyed_children(
-                    move || {
-                        if collapsed.get() {
-                            im::Vector::new()
-                        } else {
-                            diagnostics.get()
-                        }
-                    },
-                    |d| (d.range, d.diagnostic.range),
-                    move |d| {
-                        item_view(
-                            full_path.clone(),
-                            d,
-                            icon,
-                            icon_color,
-                            internal_command,
-                            config,
-                        )
-                    },
-                )
-                .style(|s| s.flex_col().width_pct(100.0).min_width_pct(0.0)),
+            keyed_stack(
+                move || {
+                    if collapsed.get() {
+                        im::Vector::new()
+                    } else {
+                        diagnostics.get()
+                    }
+                },
+                |d| (d.range, d.diagnostic.range),
+                move |d| {
+                    item_view(
+                        full_path.clone(),
+                        d,
+                        icon,
+                        icon_color,
+                        internal_command,
+                        config,
+                    )
+                },
+            )
+            .style(|s| s.flex_col().width_pct(100.0).min_width_pct(0.0)),
         ))
         .style(move |s| {
             s.width_pct(100.0)
@@ -363,66 +362,60 @@ fn related_view(
     let is_empty = related.is_empty();
     Stack::new()
         .children((
-            Stack::new()
-                .keyed_children(
-                    move || related.clone(),
-                    |_| 0,
-                    move |related| {
-                        let full_path = path_from_url(&related.location.uri);
-                        let path = full_path
-                            .file_name()
-                            .and_then(|f| f.to_str())
-                            .map(|f| {
-                                format!(
-                                    "{f} [{}, {}]: ",
-                                    related.location.range.start.line,
-                                    related.location.range.start.character
-                                )
-                            })
-                            .unwrap_or_default();
-                        let location = EditorLocation {
-                            path: full_path,
-                            position: Some(EditorPosition::Position(
-                                related.location.range.start,
-                            )),
-                            scroll_offset: None,
-                            ignore_unconfirmed: false,
-                            same_editor_tab: false,
-                        };
-                        let message = format!("{path}{}", related.message);
-                        Stack::new()
-                            .children(
-                                Label::new(move || message.clone()).style(
-                                    move |s| s.width_pct(100.0).min_width(0.0),
-                                ),
+            keyed_stack(
+                move || related.clone(),
+                |_| 0,
+                move |related| {
+                    let full_path = path_from_url(&related.location.uri);
+                    let path = full_path
+                        .file_name()
+                        .and_then(|f| f.to_str())
+                        .map(|f| {
+                            format!(
+                                "{f} [{}, {}]: ",
+                                related.location.range.start.line,
+                                related.location.range.start.character
                             )
-                            .on_event_stop(listener::Click, move |_, _| {
-                                internal_command.send(
-                                    InternalCommand::JumpToLocation {
-                                        location: location.clone(),
-                                    },
-                                );
-                            })
-                            .style(move |s| {
-                                let config = config.get();
-                                s.padding_left(
-                                    10.0 + (config.ui.icon_size() as f32 + 6.0)
-                                        * 4.0,
+                        })
+                        .unwrap_or_default();
+                    let location = EditorLocation {
+                        path: full_path,
+                        position: Some(EditorPosition::Position(
+                            related.location.range.start,
+                        )),
+                        scroll_offset: None,
+                        ignore_unconfirmed: false,
+                        same_editor_tab: false,
+                    };
+                    let message = format!("{path}{}", related.message);
+                    Stack::new()
+                        .children(
+                            Label::new(move || message.clone())
+                                .style(move |s| s.width_pct(100.0).min_width(0.0)),
+                        )
+                        .on_event_stop(listener::Click, move |_, _| {
+                            internal_command.send(InternalCommand::JumpToLocation {
+                                location: location.clone(),
+                            });
+                        })
+                        .style(move |s| {
+                            let config = config.get();
+                            s.padding_left(
+                                10.0 + (config.ui.icon_size() as f32 + 6.0) * 4.0,
+                            )
+                            .padding_right(10.0)
+                            .width_pct(100.0)
+                            .min_width(0.0)
+                            .hover(|s| {
+                                s.cursor(CursorStyle::Pointer).background(
+                                    config
+                                        .color(LapceColor::PANEL_HOVERED_BACKGROUND),
                                 )
-                                .padding_right(10.0)
-                                .width_pct(100.0)
-                                .min_width(0.0)
-                                .hover(|s| {
-                                    s.cursor(CursorStyle::Pointer).background(
-                                        config.color(
-                                            LapceColor::PANEL_HOVERED_BACKGROUND,
-                                        ),
-                                    )
-                                })
                             })
-                    },
-                )
-                .style(|s| s.width_pct(100.0).min_width(0.0).flex_col()),
+                        })
+                },
+            )
+            .style(|s| s.width_pct(100.0).min_width(0.0).flex_col()),
             Stack::new()
                 .children((
                     Svg::new(move || config.get().ui_svg(LapceIcons::LINK)).style(

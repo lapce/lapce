@@ -61,6 +61,7 @@ use crate::{
     debug::{DapData, LapceBreakpoint},
     doc::DocContent,
     editor::gutter::FoldingDisplayItem,
+    keyed_stack::keyed_stack,
     text_input::TextInputBuilder,
     window_tab::{CommonData, Focus, WindowTabData},
     workspace::LapceWorkspace,
@@ -1543,60 +1544,58 @@ fn editor_gutter_breakpoints(
         .children(
             Stack::new()
                 .children((
-                    Stack::new()
-                        .keyed_children(
-                            move || {
-                                let num = num_display_lines.get();
-                                0..num
-                            },
-                            move |i| *i,
-                            move |i| {
-                                editor_gutter_breakpoint_view(
-                                    i,
-                                    doc,
-                                    daps,
-                                    breakpoints,
-                                    screen_lines,
-                                    common.clone(),
-                                    icon_padding,
-                                )
-                            },
-                        )
-                        .style(move |s| {
-                            s.absolute().flex_col().margin_top(
-                                -(viewport.get().y0
-                                    % config.get().editor.line_height() as f64)
-                                    as f32,
+                    keyed_stack(
+                        move || {
+                            let num = num_display_lines.get();
+                            0..num
+                        },
+                        move |i| *i,
+                        move |i| {
+                            editor_gutter_breakpoint_view(
+                                i,
+                                doc,
+                                daps,
+                                breakpoints,
+                                screen_lines,
+                                common.clone(),
+                                icon_padding,
                             )
-                        })
-                        .debug_name("Breakpoint Stack"),
-                    Stack::new()
-                        .keyed_children(
-                            move || {
-                                let e_data = e_data.get();
-                                let doc = e_data.doc_signal().get();
-                                let content = doc.content.get();
-                                let breakpoints = if let Some(path) = content.path()
-                                {
-                                    breakpoints
-                                        .with(|b| b.get(path).cloned())
-                                        .unwrap_or_default()
-                                } else {
-                                    Default::default()
-                                };
-                                breakpoints.into_iter()
-                            },
-                            move |(line, b)| (*line, b.active),
-                            move |(line, breakpoint)| {
-                                let active = breakpoint.active;
-                                Stack::new()
-                                    .children(
-                                        Svg::new(move || {
-                                            config
-                                                .get()
-                                                .ui_svg(LapceIcons::DEBUG_BREAKPOINT)
-                                        })
-                                        .style(move |s| {
+                        },
+                    )
+                    .style(move |s| {
+                        s.absolute().flex_col().margin_top(
+                            -(viewport.get().y0
+                                % config.get().editor.line_height() as f64)
+                                as f32,
+                        )
+                    })
+                    .debug_name("Breakpoint Stack"),
+                    keyed_stack(
+                        move || {
+                            let e_data = e_data.get();
+                            let doc = e_data.doc_signal().get();
+                            let content = doc.content.get();
+                            let breakpoints = if let Some(path) = content.path() {
+                                breakpoints
+                                    .with(|b| b.get(path).cloned())
+                                    .unwrap_or_default()
+                            } else {
+                                Default::default()
+                            };
+                            breakpoints.into_iter()
+                        },
+                        move |(line, b)| (*line, b.active),
+                        move |(line, breakpoint)| {
+                            let active = breakpoint.active;
+                            Stack::new()
+                                .children(
+                                    Svg::new(move || {
+                                        config
+                                            .get()
+                                            .ui_svg(LapceIcons::DEBUG_BREAKPOINT)
+                                    })
+                                    .style(
+                                        move |s| {
                                             let config = config.get();
                                             let size =
                                                 config.ui.icon_size() as f32 + 2.0;
@@ -1607,32 +1606,30 @@ fn editor_gutter_breakpoints(
                                             };
                                             let color = config.color(color);
                                             s.size(size, size).color(color)
-                                        }),
-                                    )
-                                    .style(move |s| {
-                                        let config = config.get();
-                                        let line_y = screen_lines
-                                            .with(|s| s.info_for_line(line))
-                                            .map(|l| l.y)
-                                            .unwrap_or_default();
-                                        s.absolute()
-                                            .width(
-                                                config.ui.icon_size() as f32
-                                                    + icon_padding * 2.0,
-                                            )
-                                            .height(
-                                                config.editor.line_height() as f32
-                                            )
-                                            .justify_center()
-                                            .items_center()
-                                            .margin_top(
-                                                line_y as f32
-                                                    - viewport.get().y0 as f32,
-                                            )
-                                    })
-                            },
-                        )
-                        .style(|s| s.absolute().size_pct(100.0, 100.0)),
+                                        },
+                                    ),
+                                )
+                                .style(move |s| {
+                                    let config = config.get();
+                                    let line_y = screen_lines
+                                        .with(|s| s.info_for_line(line))
+                                        .map(|l| l.y)
+                                        .unwrap_or_default();
+                                    s.absolute()
+                                        .width(
+                                            config.ui.icon_size() as f32
+                                                + icon_padding * 2.0,
+                                        )
+                                        .height(config.editor.line_height() as f32)
+                                        .justify_center()
+                                        .items_center()
+                                        .margin_top(
+                                            line_y as f32 - viewport.get().y0 as f32,
+                                        )
+                                })
+                        },
+                    )
+                    .style(|s| s.absolute().size_pct(100.0, 100.0)),
                 ))
                 .style(|s| s.size_pct(100.0, 100.0)),
         )
@@ -1765,33 +1762,32 @@ fn editor_gutter_code_lens(
 ) -> impl View {
     let config = window_tab_data.common.config;
 
-    Stack::new()
-        .keyed_children(
-            move || {
-                let doc = doc.get();
-                doc.code_lens.get()
-            },
-            move |(line, _)| (*line, doc.with_untracked(|doc| doc.rev())),
-            move |(line, lens)| {
-                editor_gutter_code_lens_view(
-                    window_tab_data.clone(),
-                    line,
-                    lens,
-                    screen_lines,
-                    viewport,
-                    icon_padding,
-                )
-            },
-        )
-        .style(move |s| {
-            let config = config.get();
-            let width = config.ui.icon_size() as f32 + icon_padding * 2.0;
-            s.absolute()
-                .width(width)
-                .height_full()
-                .margin_left(width - 8.0)
-        })
-        .debug_name("CodeLens Stack")
+    keyed_stack(
+        move || {
+            let doc = doc.get();
+            doc.code_lens.get()
+        },
+        move |(line, _)| (*line, doc.with_untracked(|doc| doc.rev())),
+        move |(line, lens)| {
+            editor_gutter_code_lens_view(
+                window_tab_data.clone(),
+                line,
+                lens,
+                screen_lines,
+                viewport,
+                icon_padding,
+            )
+        },
+    )
+    .style(move |s| {
+        let config = config.get();
+        let width = config.ui.icon_size() as f32 + icon_padding * 2.0;
+        s.absolute()
+            .width(width)
+            .height_full()
+            .margin_left(width - 8.0)
+    })
+    .debug_name("CodeLens Stack")
 }
 
 fn editor_gutter_folding_range(
@@ -1801,58 +1797,57 @@ fn editor_gutter_folding_range(
     viewport: RwSignal<Rect>,
 ) -> impl View {
     let config = window_tab_data.common.config;
-    Stack::new()
-        .keyed_children(
-            move || doc.get().folding_ranges.get().to_display_items(),
-            move |item| *item,
-            move |item| {
-                editor_gutter_folding_view(
-                    window_tab_data.clone(),
-                    screen_lines,
-                    viewport,
-                    item,
-                )
-                .on_event_stop(listener::Click, {
-                    move |_, _| {
-                        doc.get_untracked().folding_ranges.update(|x| match item {
-                            FoldingDisplayItem::UnfoldStart(pos)
-                            | FoldingDisplayItem::Folded(pos) => {
-                                x.0.iter_mut().find_map(|mut range| {
-                                    let range = range.deref_mut();
-                                    if range.start == pos {
-                                        range.status.click();
-                                        Some(())
-                                    } else {
-                                        None
-                                    }
-                                });
-                            }
-                            FoldingDisplayItem::UnfoldEnd(pos) => {
-                                x.0.iter_mut().find_map(|mut range| {
-                                    let range = range.deref_mut();
-                                    if range.end == pos {
-                                        range.status.click();
-                                        Some(())
-                                    } else {
-                                        None
-                                    }
-                                });
-                            }
-                        })
-                    }
-                })
-            },
-        )
-        .style(move |s| {
-            let config = config.get();
-            let width = config.ui.icon_size() as f32;
-            // hide for now
-            s.width(width)
-                .height_full()
-                .margin_left(-width / 2.0)
-                .hide()
-        })
-        .debug_name("Folding Range Stack")
+    keyed_stack(
+        move || doc.get().folding_ranges.get().to_display_items(),
+        move |item| *item,
+        move |item| {
+            editor_gutter_folding_view(
+                window_tab_data.clone(),
+                screen_lines,
+                viewport,
+                item,
+            )
+            .on_event_stop(listener::Click, {
+                move |_, _| {
+                    doc.get_untracked().folding_ranges.update(|x| match item {
+                        FoldingDisplayItem::UnfoldStart(pos)
+                        | FoldingDisplayItem::Folded(pos) => {
+                            x.0.iter_mut().find_map(|mut range| {
+                                let range = range.deref_mut();
+                                if range.start == pos {
+                                    range.status.click();
+                                    Some(())
+                                } else {
+                                    None
+                                }
+                            });
+                        }
+                        FoldingDisplayItem::UnfoldEnd(pos) => {
+                            x.0.iter_mut().find_map(|mut range| {
+                                let range = range.deref_mut();
+                                if range.end == pos {
+                                    range.status.click();
+                                    Some(())
+                                } else {
+                                    None
+                                }
+                            });
+                        }
+                    })
+                }
+            })
+        },
+    )
+    .style(move |s| {
+        let config = config.get();
+        let width = config.ui.icon_size() as f32;
+        // hide for now
+        s.width(width)
+            .height_full()
+            .margin_left(-width / 2.0)
+            .hide()
+    })
+    .debug_name("Folding Range Stack")
 }
 
 fn editor_gutter_code_actions(
@@ -2040,63 +2035,60 @@ fn editor_breadcrumbs(
                     .children((
                         {
                             let workspace = workspace.clone();
-                            Stack::new()
-                                .keyed_children(
-                                    move || {
-                                        let full_path =
-                                            doc_path.get().unwrap_or_default();
-                                        let mut path = full_path;
-                                        if let Some(workspace_path) =
-                                            workspace.clone().path.as_ref()
-                                        {
-                                            path = path
-                                                .strip_prefix(workspace_path)
-                                                .unwrap_or(&path)
-                                                .to_path_buf();
-                                        }
-                                        path.ancestors()
-                                            .filter_map(|path| {
-                                                Some(
-                                                    path.file_name()?
-                                                        .to_string_lossy()
-                                                        .into_owned(),
+                            keyed_stack(
+                                move || {
+                                    let full_path =
+                                        doc_path.get().unwrap_or_default();
+                                    let mut path = full_path;
+                                    if let Some(workspace_path) =
+                                        workspace.clone().path.as_ref()
+                                    {
+                                        path = path
+                                            .strip_prefix(workspace_path)
+                                            .unwrap_or(&path)
+                                            .to_path_buf();
+                                    }
+                                    path.ancestors()
+                                        .filter_map(|path| {
+                                            Some(
+                                                path.file_name()?
+                                                    .to_string_lossy()
+                                                    .into_owned(),
+                                            )
+                                        })
+                                        .collect::<Vec<_>>()
+                                        .into_iter()
+                                        .rev()
+                                        .enumerate()
+                                },
+                                |(i, section)| (*i, section.to_string()),
+                                move |(i, section)| {
+                                    Stack::new()
+                                        .children((
+                                            Svg::new(move || {
+                                                config.get().ui_svg(
+                                                    LapceIcons::BREADCRUMB_SEPARATOR,
                                                 )
                                             })
-                                            .collect::<Vec<_>>()
-                                            .into_iter()
-                                            .rev()
-                                            .enumerate()
-                                    },
-                                    |(i, section)| (*i, section.to_string()),
-                                    move |(i, section)| {
-                                        Stack::new()
-                                            .children((
-                                                Svg::new(move || {
-                                                    config
-                                        .get()
-                                        .ui_svg(LapceIcons::BREADCRUMB_SEPARATOR)
-                                                })
-                                                .style(move |s| {
-                                                    let config = config.get();
-                                                    let size =
-                                                        config.ui.icon_size() as f32;
-                                                    s.apply_if(i == 0, |s| s.hide())
+                                            .style(move |s| {
+                                                let config = config.get();
+                                                let size =
+                                                    config.ui.icon_size() as f32;
+                                                s.apply_if(i == 0, |s| s.hide())
                                         .size(size, size)
                                         .color(
                                             config.color(
                                                 LapceColor::LAPCE_ICON_ACTIVE,
                                             ),
                                         )
-                                                }),
-                                                Label::new(move || section.clone())
-                                                    .style(move |s| {
-                                                        s.selectable(false)
-                                                    }),
-                                            ))
-                                            .style(|s| s.items_center())
-                                    },
-                                )
-                                .style(|s| s.padding_horiz(10.0))
+                                            }),
+                                            Label::new(move || section.clone())
+                                                .style(move |s| s.selectable(false)),
+                                        ))
+                                        .style(|s| s.items_center())
+                                },
+                            )
+                            .style(|s| s.padding_horiz(10.0))
                         },
                         Label::new(move || {
                             let doc = doc.get();

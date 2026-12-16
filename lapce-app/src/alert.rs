@@ -14,6 +14,7 @@ use floem::{
 
 use crate::{
     config::{LapceConfig, color::LapceColor, icon::LapceIcons},
+    keyed_stack::keyed_stack,
     window_tab::CommonData,
 };
 
@@ -84,26 +85,25 @@ pub fn alert_box(alert_data: AlertBoxData) -> impl View {
                             }),
                             Label::new(move || msg.get())
                                 .style(move |s| s.width_pct(100.0).margin_top(10.0)),
-                            Stack::new()
-                                .keyed_children(
-                                    move || buttons.get(),
-                                    move |_button| {
-                                        button_id.fetch_add(
-                                            1,
-                                            std::sync::atomic::Ordering::Relaxed,
+                            keyed_stack(
+                                move || buttons.get(),
+                                move |_button| {
+                                    button_id.fetch_add(
+                                        1,
+                                        std::sync::atomic::Ordering::Relaxed,
+                                    )
+                                },
+                                move |button| {
+                                    Label::new(move || button.text.clone())
+                                        .on_event_stop(
+                                            listener::Click,
+                                            move |_, _| {
+                                                (button.action)();
+                                            },
                                         )
-                                    },
-                                    move |button| {
-                                        Label::new(move || button.text.clone())
-                                            .on_event_stop(
-                                                listener::Click,
-                                                move |_, _| {
-                                                    (button.action)();
-                                                },
-                                            )
-                                            .style(move |s| {
-                                                let config = config.get();
-                                                s.margin_top(10.0)
+                                        .style(move |s| {
+                                            let config = config.get();
+                                            s.margin_top(10.0)
                                     .width_pct(100.0)
                                     .justify_center()
                                     .font_size((config.ui.font_size() + 1) as f32)
@@ -125,12 +125,12 @@ pub fn alert_box(alert_data: AlertBoxData) -> impl View {
                                     LapceColor::PANEL_HOVERED_ACTIVE_BACKGROUND,
                                 ))
                                     })
-                                            })
-                                    },
-                                )
-                                .style(|s| {
-                                    s.flex_col().width_pct(100.0).margin_top(10.0)
-                                }),
+                                        })
+                                },
+                            )
+                            .style(|s| {
+                                s.flex_col().width_pct(100.0).margin_top(10.0)
+                            }),
                             Label::new(|| "Cancel".to_string())
                                 .on_event_stop(listener::Click, move |_, _| {
                                     active.set(false);

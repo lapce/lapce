@@ -30,6 +30,7 @@ use crate::{
     config::{LapceConfig, color::LapceColor},
     db::LapceDb,
     editor::EditorData,
+    keyed_stack::keyed_stack,
     keypress::{KeyPressFocus, condition::Condition},
     main_split::Editors,
     markdown::{MarkdownContent, parse_markdown},
@@ -985,28 +986,25 @@ pub fn plugin_info_view(plugin: PluginData, volt: VoltID) -> impl View {
                                 });
                                 {
                                     let id = AtomicU64::new(0);
-                                    Stack::new()
-                                        .keyed_children(
-                                            move || {
-                                                readme.get().unwrap_or_else(|| {
-                                                    parse_markdown(
-                                                        "Loading README",
-                                                        2.0,
-                                                        &config.get(),
-                                                    )
-                                                })
-                                            },
-                                            move |_| {
-                                                id.fetch_add(
-                                        1,
-                                        std::sync::atomic::Ordering::Relaxed,
-                                    )
-                                            },
-                                            move |content| match content {
-                                                MarkdownContent::Text(
-                                                    text,
-                                                    attrs,
-                                                ) => Stack::new()
+                                    keyed_stack(
+                                        move || {
+                                            readme.get().unwrap_or_else(|| {
+                                                parse_markdown(
+                                                    "Loading README",
+                                                    2.0,
+                                                    &config.get(),
+                                                )
+                                            })
+                                        },
+                                        move |_| {
+                                            id.fetch_add(
+                                                1,
+                                                std::sync::atomic::Ordering::Relaxed,
+                                            )
+                                        },
+                                        move |content| match content {
+                                            MarkdownContent::Text(text, attrs) => {
+                                                Stack::new()
                                                     .children(
                                                         RichText::new(move || {
                                                             (
@@ -1016,16 +1014,15 @@ pub fn plugin_info_view(plugin: PluginData, volt: VoltID) -> impl View {
                                                         })
                                                         .style(|s| s.width_full()),
                                                     )
-                                                    .style(|s| s.width_full()),
-                                                MarkdownContent::Image {
-                                                    ..
-                                                } => Stack::new()
-                                                    .children(Empty::new()),
-                                                MarkdownContent::Separator => {
-                                                    Stack::new().children(
-                                                        Empty::new().style(
-                                                            move |s| {
-                                                                s.width_full()
+                                                    .style(|s| s.width_full())
+                                            }
+                                            MarkdownContent::Image { .. } => {
+                                                Stack::new().children(Empty::new())
+                                            }
+                                            MarkdownContent::Separator => {
+                                                Stack::new().children(
+                                                    Empty::new().style(move |s| {
+                                                        s.width_full()
                                                 .margin_vert(5.0)
                                                 .height(1.0)
                                                 .background(
@@ -1033,13 +1030,12 @@ pub fn plugin_info_view(plugin: PluginData, volt: VoltID) -> impl View {
                                                         LapceColor::LAPCE_BORDER,
                                                     ),
                                                 )
-                                                            },
-                                                        ),
-                                                    )
-                                                }
-                                            },
-                                        )
-                                        .style(|s| s.flex_col().width_full())
+                                                    }),
+                                                )
+                                            }
+                                        },
+                                    )
+                                    .style(|s| s.flex_col().width_full())
                                 }
                             },
                         ))

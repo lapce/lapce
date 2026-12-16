@@ -90,6 +90,7 @@ use crate::{
     editor_tab::{EditorTabChild, EditorTabData},
     focus_text::focus_text,
     id::{EditorTabId, SplitId},
+    keyed_stack::keyed_stack,
     keymap::keymap_view,
     keypress::keymap::KeyMap,
     listener::Listener,
@@ -1156,8 +1157,7 @@ fn editor_tab_header(
             Stack::new()
                 .children(
                     Scroll::new({
-                        Stack::new()
-                            .keyed_children(items, key, view_fn)
+                        keyed_stack(items, key, view_fn)
                             .on_event_stop(LayoutChangedListener, move |_, e| {
                                 let rect = e.new_box;
                                 let size = rect.size();
@@ -1786,99 +1786,188 @@ fn split_resize_border(
             split.with_untracked(|split| split.direction)
         }
     };
-    Stack::new()
-        .keyed_children(
-            move || {
-                let data = split.get();
-                data.children.into_iter().enumerate().skip(1)
-            },
-            |(index, (_, content))| (*index, content.id()),
-            move |(index, (_, content))| {
-                let drag_start: RwSignal<Option<Point>> = RwSignal::new(None);
-                let view = Empty::new();
-                view.on_event_stop(listener::PointerDown, move |cx, event| {
-                    crate::pointer::capture_pointer(cx, event);
-                    {
-                        let pointer_event = event;
-                        drag_start.set(Some(pointer_event.state.logical_point()));
-                    }
-                })
-                .on_event_stop(listener::PointerUp, move |_, _| {
-                    drag_start.set(None);
-                })
-                .on_event_stop(listener::PointerMove, move |_, event| {
+    keyed_stack(
+        move || {
+            let data = split.get();
+            data.children.into_iter().enumerate().skip(1)
+        },
+        |(index, (_, content))| (*index, content.id()),
+        move |(index, (_, content))| {
+            let drag_start: RwSignal<Option<Point>> = RwSignal::new(None);
+            let view = Empty::new();
+            view.on_event_stop(listener::PointerDown, move |cx, event| {
+                crate::pointer::capture_pointer(cx, event);
+                {
                     let pointer_event = event;
-                    if let Some(drag_start_point) = drag_start.get_untracked() {
-                        let rects = split.with_untracked(|split| {
-                            split
-                                .children
-                                .iter()
-                                .map(|(_, c)| content_rect(c, false))
-                                .collect::<Vec<Rect>>()
-                        });
-                        let direction = direction(false);
-                        match direction {
-                            SplitDirection::Vertical => {
-                                let left = rects[index - 1].width();
-                                let right = rects[index].width();
-                                let shift = pointer_event.current.logical_point().x
-                                    - drag_start_point.x;
-                                let left = left + shift;
-                                let right = right - shift;
-                                let total_width =
-                                    rects.iter().map(|r| r.width()).sum::<f64>();
-                                split.with_untracked(|split| {
-                                    for (i, (size, _)) in
-                                        split.children.iter().enumerate()
-                                    {
-                                        if i == index - 1 {
-                                            size.set(left / total_width);
-                                        } else if i == index {
-                                            size.set(right / total_width);
-                                        } else {
-                                            size.set(rects[i].width() / total_width);
-                                        }
+                    drag_start.set(Some(pointer_event.state.logical_point()));
+                }
+            })
+            .on_event_stop(listener::PointerUp, move |_, _| {
+                drag_start.set(None);
+            })
+            .on_event_stop(listener::PointerMove, move |_, event| {
+                let pointer_event = event;
+                if let Some(drag_start_point) = drag_start.get_untracked() {
+                    let rects = split.with_untracked(|split| {
+                        split
+                            .children
+                            .iter()
+                            .map(|(_, c)| content_rect(c, false))
+                            .collect::<Vec<Rect>>()
+                    });
+                    let direction = direction(false);
+                    match direction {
+                        SplitDirection::Vertical => {
+                            let left = rects[index - 1].width();
+                            let right = rects[index].width();
+                            let shift = pointer_event.current.logical_point().x
+                                - drag_start_point.x;
+                            let left = left + shift;
+                            let right = right - shift;
+                            let total_width =
+                                rects.iter().map(|r| r.width()).sum::<f64>();
+                            split.with_untracked(|split| {
+                                for (i, (size, _)) in
+                                    split.children.iter().enumerate()
+                                {
+                                    if i == index - 1 {
+                                        size.set(left / total_width);
+                                    } else if i == index {
+                                        size.set(right / total_width);
+                                    } else {
+                                        size.set(rects[i].width() / total_width);
                                     }
-                                })
-                            }
-                            SplitDirection::Horizontal => {
-                                let up = rects[index - 1].height();
-                                let down = rects[index].height();
-                                let shift = pointer_event.current.logical_point().y
-                                    - drag_start_point.y;
-                                let up = up + shift;
-                                let down = down - shift;
-                                let total_height =
-                                    rects.iter().map(|r| r.height()).sum::<f64>();
-                                split.with_untracked(|split| {
-                                    for (i, (size, _)) in
-                                        split.children.iter().enumerate()
-                                    {
-                                        if i == index - 1 {
-                                            size.set(up / total_height);
-                                        } else if i == index {
-                                            size.set(down / total_height);
-                                        } else {
-                                            size.set(
-                                                rects[i].height() / total_height,
-                                            );
-                                        }
+                                }
+                            })
+                        }
+                        SplitDirection::Horizontal => {
+                            let up = rects[index - 1].height();
+                            let down = rects[index].height();
+                            let shift = pointer_event.current.logical_point().y
+                                - drag_start_point.y;
+                            let up = up + shift;
+                            let down = down - shift;
+                            let total_height =
+                                rects.iter().map(|r| r.height()).sum::<f64>();
+                            split.with_untracked(|split| {
+                                for (i, (size, _)) in
+                                    split.children.iter().enumerate()
+                                {
+                                    if i == index - 1 {
+                                        size.set(up / total_height);
+                                    } else if i == index {
+                                        size.set(down / total_height);
+                                    } else {
+                                        size.set(rects[i].height() / total_height);
                                     }
-                                })
-                            }
+                                }
+                            })
                         }
                     }
-                })
+                }
+            })
+            .style(move |s| {
+                let rect = content_rect(&content, true);
+                let is_dragging = drag_start.get().is_some();
+                let direction = direction(true);
+                s.position(Position::Absolute)
+                    .apply_if(direction == SplitDirection::Vertical, |style| {
+                        style.margin_left(rect.x0 as f32 - 0.0)
+                    })
+                    .apply_if(direction == SplitDirection::Horizontal, |style| {
+                        style.margin_top(rect.y0 as f32 - 0.0)
+                    })
+                    .width(match direction {
+                        SplitDirection::Vertical => LengthAuto::Pt(4.0),
+                        SplitDirection::Horizontal => LengthAuto::Pct(100.0),
+                    })
+                    .height(match direction {
+                        SplitDirection::Vertical => LengthAuto::Pct(100.0),
+                        SplitDirection::Horizontal => LengthAuto::Pt(4.0),
+                    })
+                    .flex_direction(match direction {
+                        SplitDirection::Vertical => FlexDirection::Row,
+                        SplitDirection::Horizontal => FlexDirection::Column,
+                    })
+                    .apply_if(is_dragging, |s| {
+                        s.cursor(match direction {
+                            SplitDirection::Vertical => CursorStyle::ColResize,
+                            SplitDirection::Horizontal => CursorStyle::RowResize,
+                        })
+                        .background(config.get().color(LapceColor::EDITOR_CARET))
+                    })
+                    .hover(|s| {
+                        s.cursor(match direction {
+                            SplitDirection::Vertical => CursorStyle::ColResize,
+                            SplitDirection::Horizontal => CursorStyle::RowResize,
+                        })
+                        .background(config.get().color(LapceColor::EDITOR_CARET))
+                    })
+                    .pointer_events_auto()
+            })
+        },
+    )
+    .style(|s| {
+        s.position(Position::Absolute)
+            .size_full()
+            .pointer_events_none()
+    })
+    .debug_name("Split Resize Border")
+}
+
+fn split_border(
+    splits: ReadSignal<im::HashMap<SplitId, RwSignal<SplitData>>>,
+    editor_tabs: ReadSignal<im::HashMap<EditorTabId, RwSignal<EditorTabData>>>,
+    split: ReadSignal<SplitData>,
+    config: ReadSignal<Arc<LapceConfig>>,
+) -> impl View {
+    let direction = move || split.with(|split| split.direction);
+    keyed_stack(
+        move || split.get().children.into_iter().skip(1),
+        |(_, content)| content.id(),
+        move |(_, content)| {
+            Stack::new()
+                .children(Empty::new().style(move |s| {
+                    let direction = direction();
+                    s.width(match direction {
+                        SplitDirection::Vertical => LengthAuto::Pt(1.0),
+                        SplitDirection::Horizontal => LengthAuto::Pct(100.0),
+                    })
+                    .height(match direction {
+                        SplitDirection::Vertical => LengthAuto::Pct(100.0),
+                        SplitDirection::Horizontal => LengthAuto::Pt(1.0),
+                    })
+                    .background(config.get().color(LapceColor::LAPCE_BORDER))
+                }))
                 .style(move |s| {
-                    let rect = content_rect(&content, true);
-                    let is_dragging = drag_start.get().is_some();
-                    let direction = direction(true);
+                    let rect = match &content {
+                        SplitContent::EditorTab(editor_tab_id) => {
+                            let editor_tab_data = editor_tabs
+                                .with(|tabs| tabs.get(editor_tab_id).cloned());
+                            if let Some(editor_tab_data) = editor_tab_data {
+                                editor_tab_data
+                                    .with(|editor_tab| editor_tab.layout_rect)
+                            } else {
+                                Rect::ZERO
+                            }
+                        }
+                        SplitContent::Split(split_id) => {
+                            if let Some(split) =
+                                splits.with(|splits| splits.get(split_id).cloned())
+                            {
+                                split.with(|split| split.layout_rect)
+                            } else {
+                                Rect::ZERO
+                            }
+                        }
+                    };
+                    let direction = direction();
                     s.position(Position::Absolute)
                         .apply_if(direction == SplitDirection::Vertical, |style| {
-                            style.margin_left(rect.x0 as f32 - 0.0)
+                            style.margin_left(rect.x0 as f32 - 2.0)
                         })
                         .apply_if(direction == SplitDirection::Horizontal, |style| {
-                            style.margin_top(rect.y0 as f32 - 0.0)
+                            style.margin_top(rect.y0 as f32 - 2.0)
                         })
                         .width(match direction {
                             SplitDirection::Vertical => LengthAuto::Pt(4.0),
@@ -1892,111 +1981,16 @@ fn split_resize_border(
                             SplitDirection::Vertical => FlexDirection::Row,
                             SplitDirection::Horizontal => FlexDirection::Column,
                         })
-                        .apply_if(is_dragging, |s| {
-                            s.cursor(match direction {
-                                SplitDirection::Vertical => CursorStyle::ColResize,
-                                SplitDirection::Horizontal => CursorStyle::RowResize,
-                            })
-                            .background(config.get().color(LapceColor::EDITOR_CARET))
-                        })
-                        .hover(|s| {
-                            s.cursor(match direction {
-                                SplitDirection::Vertical => CursorStyle::ColResize,
-                                SplitDirection::Horizontal => CursorStyle::RowResize,
-                            })
-                            .background(config.get().color(LapceColor::EDITOR_CARET))
-                        })
-                        .pointer_events_auto()
+                        .justify_content(JustifyContent::CENTER)
                 })
-            },
-        )
-        .style(|s| {
-            s.position(Position::Absolute)
-                .size_full()
-                .pointer_events_none()
-        })
-        .debug_name("Split Resize Border")
-}
-
-fn split_border(
-    splits: ReadSignal<im::HashMap<SplitId, RwSignal<SplitData>>>,
-    editor_tabs: ReadSignal<im::HashMap<EditorTabId, RwSignal<EditorTabData>>>,
-    split: ReadSignal<SplitData>,
-    config: ReadSignal<Arc<LapceConfig>>,
-) -> impl View {
-    let direction = move || split.with(|split| split.direction);
-    Stack::new()
-        .keyed_children(
-            move || split.get().children.into_iter().skip(1),
-            |(_, content)| content.id(),
-            move |(_, content)| {
-                Stack::new()
-                    .children(Empty::new().style(move |s| {
-                        let direction = direction();
-                        s.width(match direction {
-                            SplitDirection::Vertical => LengthAuto::Pt(1.0),
-                            SplitDirection::Horizontal => LengthAuto::Pct(100.0),
-                        })
-                        .height(match direction {
-                            SplitDirection::Vertical => LengthAuto::Pct(100.0),
-                            SplitDirection::Horizontal => LengthAuto::Pt(1.0),
-                        })
-                        .background(config.get().color(LapceColor::LAPCE_BORDER))
-                    }))
-                    .style(move |s| {
-                        let rect = match &content {
-                            SplitContent::EditorTab(editor_tab_id) => {
-                                let editor_tab_data = editor_tabs
-                                    .with(|tabs| tabs.get(editor_tab_id).cloned());
-                                if let Some(editor_tab_data) = editor_tab_data {
-                                    editor_tab_data
-                                        .with(|editor_tab| editor_tab.layout_rect)
-                                } else {
-                                    Rect::ZERO
-                                }
-                            }
-                            SplitContent::Split(split_id) => {
-                                if let Some(split) = splits
-                                    .with(|splits| splits.get(split_id).cloned())
-                                {
-                                    split.with(|split| split.layout_rect)
-                                } else {
-                                    Rect::ZERO
-                                }
-                            }
-                        };
-                        let direction = direction();
-                        s.position(Position::Absolute)
-                            .apply_if(
-                                direction == SplitDirection::Vertical,
-                                |style| style.margin_left(rect.x0 as f32 - 2.0),
-                            )
-                            .apply_if(
-                                direction == SplitDirection::Horizontal,
-                                |style| style.margin_top(rect.y0 as f32 - 2.0),
-                            )
-                            .width(match direction {
-                                SplitDirection::Vertical => LengthAuto::Pt(4.0),
-                                SplitDirection::Horizontal => LengthAuto::Pct(100.0),
-                            })
-                            .height(match direction {
-                                SplitDirection::Vertical => LengthAuto::Pct(100.0),
-                                SplitDirection::Horizontal => LengthAuto::Pt(4.0),
-                            })
-                            .flex_direction(match direction {
-                                SplitDirection::Vertical => FlexDirection::Row,
-                                SplitDirection::Horizontal => FlexDirection::Column,
-                            })
-                            .justify_content(JustifyContent::CENTER)
-                    })
-            },
-        )
-        .style(|s| {
-            s.position(Position::Absolute)
-                .size_full()
-                .pointer_events_none()
-        })
-        .debug_name("Split Border")
+        },
+    )
+    .style(|s| {
+        s.position(Position::Absolute)
+            .size_full()
+            .pointer_events_none()
+    })
+    .debug_name("Split Border")
 }
 
 fn split_list(
@@ -2110,15 +2104,13 @@ fn split_list(
         .children(
             Stack::new()
                 .children((
-                    Stack::new().keyed_children(items, key, view_fn).style(
-                        move |s| {
-                            s.flex_direction(match direction() {
-                                SplitDirection::Vertical => FlexDirection::Row,
-                                SplitDirection::Horizontal => FlexDirection::Column,
-                            })
-                            .size_full()
-                        },
-                    ),
+                    keyed_stack(items, key, view_fn).style(move |s| {
+                        s.flex_direction(match direction() {
+                            SplitDirection::Vertical => FlexDirection::Row,
+                            SplitDirection::Horizontal => FlexDirection::Column,
+                        })
+                        .size_full()
+                    }),
                     split_border(splits, editor_tabs, split, config),
                     split_resize_border(splits, editor_tabs, split, config),
                 ))
@@ -2678,7 +2670,7 @@ fn palette_item(
                                 .flex_grow(1.0f32)
                                 .align_items(AlignItems::CENTER)
                         }),
-                        Stack::new().children((Stack::new().keyed_children(
+                        Stack::new().children((keyed_stack(
                             move || keys.clone(),
                             |k| k.clone(),
                             move |key| {
@@ -3147,20 +3139,17 @@ fn window_message_view(
                     Stack::new()
                         .children(
                             Scroll::new(
-                                Stack::new()
-                                    .keyed_children(
-                                        move || {
-                                            messages.get().into_iter().enumerate()
-                                        },
-                                        move |_| {
-                                            id.fetch_add(
-                                                1,
-                                                std::sync::atomic::Ordering::Relaxed,
-                                            )
-                                        },
-                                        view_fn,
-                                    )
-                                    .style(|s| s.flex_col().width_full()),
+                                keyed_stack(
+                                    move || messages.get().into_iter().enumerate(),
+                                    move |_| {
+                                        id.fetch_add(
+                                            1,
+                                            std::sync::atomic::Ordering::Relaxed,
+                                        )
+                                    },
+                                    view_fn,
+                                )
+                                .style(|s| s.flex_col().width_full()),
                             )
                             .style(|s| s.overflow_x(floem::taffy::Overflow::Hidden))
                             .style(|s| {
@@ -3231,30 +3220,28 @@ fn hover(window_tab_data: Rc<WindowTabData>) -> impl View {
     let layout_rect = window_tab_data.common.hover.layout_rect;
 
     Scroll::new(
-        Stack::new()
-            .keyed_children(
-                move || hover_data.content.get(),
-                move |_| id.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-                move |content| match content {
-                    MarkdownContent::Text(text, attrs) => Stack::new()
-                        .children(
-                            RichText::new(move || (text.clone(), attrs.clone()))
-                                .style(|s| s.max_width(600.0)),
-                        )
-                        .style(|s| s.max_width_full()),
-                    MarkdownContent::Image { .. } => {
-                        Stack::new().children(Empty::new())
-                    }
-                    MarkdownContent::Separator => {
-                        Stack::new().children(Empty::new().style(move |s| {
-                            s.width_full().margin_vert(5.0).height(1.0).background(
-                                config.get().color(LapceColor::LAPCE_BORDER),
-                            )
-                        }))
-                    }
-                },
-            )
-            .style(|s| s.flex_col().padding_horiz(10.0).padding_vert(5.0)),
+        keyed_stack(
+            move || hover_data.content.get(),
+            move |_| id.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            move |content| match content {
+                MarkdownContent::Text(text, attrs) => Stack::new()
+                    .children(
+                        RichText::new(move || (text.clone(), attrs.clone()))
+                            .style(|s| s.max_width(600.0)),
+                    )
+                    .style(|s| s.max_width_full()),
+                MarkdownContent::Image { .. } => Stack::new().children(Empty::new()),
+                MarkdownContent::Separator => {
+                    Stack::new().children(Empty::new().style(move |s| {
+                        s.width_full()
+                            .margin_vert(5.0)
+                            .height(1.0)
+                            .background(config.get().color(LapceColor::LAPCE_BORDER))
+                    }))
+                }
+            },
+        )
+        .style(|s| s.flex_col().padding_horiz(10.0).padding_vert(5.0)),
     )
     .on_event_stop(LayoutChangedListener, move |_, e| {
         let rect = e.new_box;
@@ -3428,53 +3415,54 @@ fn code_action(window_tab_data: Rc<WindowTabData>) -> impl View {
     Scroll::new(
         Stack::new()
             .children(
-                Stack::new()
-                    .keyed_children(
-                        move || {
-                            code_action.with(|code_action| {
-                                code_action
-                                    .filtered_items
-                                    .clone()
-                                    .into_iter()
-                                    .enumerate()
+                keyed_stack(
+                    move || {
+                        code_action.with(|code_action| {
+                            code_action
+                                .filtered_items
+                                .clone()
+                                .into_iter()
+                                .enumerate()
+                        })
+                    },
+                    move |(i, _item)| (request_id(), *i),
+                    move |(i, item)| {
+                        Stack::new()
+                            .children(
+                                Label::new(item.title().replace('\n', " "))
+                                    .style(|s| s.text_ellipsis().min_width(0.0)),
+                            )
+                            .on_event_stop(listener::Click, move |_, _| {
+                                let code_action = code_action.get_untracked();
+                                code_action.active.set(i);
+                                code_action.select();
                             })
-                        },
-                        move |(i, _item)| (request_id(), *i),
-                        move |(i, item)| {
-                            Stack::new()
-                                .children(
-                                    Label::new(item.title().replace('\n', " "))
-                                        .style(|s| s.text_ellipsis().min_width(0.0)),
-                                )
-                                .on_event_stop(listener::Click, move |_, _| {
-                                    let code_action = code_action.get_untracked();
-                                    code_action.active.set(i);
-                                    code_action.select();
-                                })
-                                .on_event_stop(listener::PointerDown, |_, _| {})
-                                .style(move |s| {
-                                    let config = config.get();
-                                    s.padding_horiz(10.0)
-                                        .align_items(AlignItems::CENTER)
-                                        .min_width(0.0)
-                                        .width_full()
-                                        .line_height(1.8)
-                                        .border_radius(6.0)
-                                        .cursor(CursorStyle::Pointer)
-                                        .apply_if(active.get() == i, |s| {
-                                            s.background(config.color(
+                            .on_event_stop(listener::PointerDown, |_, _| {})
+                            .style(move |s| {
+                                let config = config.get();
+                                s.padding_horiz(10.0)
+                                    .align_items(AlignItems::CENTER)
+                                    .min_width(0.0)
+                                    .width_full()
+                                    .line_height(1.8)
+                                    .border_radius(6.0)
+                                    .cursor(CursorStyle::Pointer)
+                                    .apply_if(active.get() == i, |s| {
+                                        s.background(
+                                            config.color(
                                                 LapceColor::COMPLETION_CURRENT,
-                                            ))
-                                        })
-                                        .hover(move |s| {
-                                            s.background(config.color(
-                                                LapceColor::PANEL_HOVERED_BACKGROUND,
-                                            ))
-                                        })
-                                })
-                        },
-                    )
-                    .style(|s| s.width_full().flex_col()),
+                                            ),
+                                        )
+                                    })
+                                    .hover(move |s| {
+                                        s.background(config.color(
+                                            LapceColor::PANEL_HOVERED_BACKGROUND,
+                                        ))
+                                    })
+                            })
+                    },
+                )
+                .style(|s| s.width_full().flex_col()),
             )
             .style(|s| s.width_full().padding_vert(4.0)),
     )
@@ -3894,21 +3882,20 @@ fn workspace_tab_header(window_data: WindowData) -> impl View {
                     .width(75.0)
                     .apply_if(!is_macos, |s| s.hide())
             }),
-            Stack::new()
-                .keyed_children(
-                    move || {
-                        let tabs = tabs.get();
-                        for (i, (index, _)) in tabs.iter().enumerate() {
-                            if index.get_untracked() != i {
-                                index.set(i);
-                            }
+            keyed_stack(
+                move || {
+                    let tabs = tabs.get();
+                    for (i, (index, _)) in tabs.iter().enumerate() {
+                        if index.get_untracked() != i {
+                            index.set(i);
                         }
-                        tabs
-                    },
-                    |(_, tab)| tab.window_tab_id,
-                    view_fn,
-                )
-                .style(|s| s.height_full()),
+                    }
+                    tabs
+                },
+                |(_, tab)| tab.window_tab_id,
+                view_fn,
+            )
+            .style(|s| s.height_full()),
             Stack::new()
                 .children(clickable_icon(
                     || LapceIcons::ADD,

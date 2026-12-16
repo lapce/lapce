@@ -34,6 +34,7 @@ use crate::{
         editor::EditorConfig, icon::LapceIcons, terminal::TerminalConfig,
         ui::UIConfig,
     },
+    keyed_stack::keyed_stack,
     keypress::KeyPressFocus,
     main_split::Editors,
     plugin::InstalledVoltData,
@@ -439,15 +440,14 @@ pub fn settings_view(
     let switcher = || {
         Stack::new()
             .children((
-                Stack::new()
-                    .keyed_children(
-                        move || kinds.get().clone(),
-                        |(k, _)| k.clone(),
-                        move |(k, pos)| {
-                            switcher_item(k, Box::new(move || Some(pos)), 0.0)
-                        },
-                    )
-                    .style(|s| s.flex_col().width_pct(100.0)),
+                keyed_stack(
+                    move || kinds.get().clone(),
+                    |(k, _)| k.clone(),
+                    move |(k, pos)| {
+                        switcher_item(k, Box::new(move || Some(pos)), 0.0)
+                    },
+                )
+                .style(|s| s.flex_col().width_pct(100.0)),
                 Stack::new()
                     .children((
                         switcher_item(
@@ -459,19 +459,14 @@ pub fn settings_view(
                             }),
                             0.0,
                         ),
-                        Stack::new()
-                            .keyed_children(
-                                move || plugin_kinds.get(),
-                                |(k, _)| k.clone(),
-                                move |(k, pos)| {
-                                    switcher_item(
-                                        k,
-                                        Box::new(move || Some(pos)),
-                                        10.0,
-                                    )
-                                },
-                            )
-                            .style(|s| s.flex_col().width_pct(100.0)),
+                        keyed_stack(
+                            move || plugin_kinds.get(),
+                            |(k, _)| k.clone(),
+                            move |(k, pos)| {
+                                switcher_item(k, Box::new(move || Some(pos)), 10.0)
+                            },
+                        )
+                        .style(|s| s.flex_col().width_pct(100.0)),
                     ))
                     .style(move |s| {
                         s.width_pct(100.0)
@@ -531,30 +526,29 @@ pub fn settings_view(
                     Stack::new()
                         .children({
                             Scroll::new({
-                                Stack::new()
-                                    .keyed_children(
-                                        move || filtered_items_signal.get(),
-                                        |item| {
-                                            (
-                                                item.kind.clone(),
-                                                item.name.clone(),
-                                                item.serde_value.clone(),
-                                            )
-                                        },
-                                        move |item| {
-                                            settings_item_view(
-                                                editors,
-                                                view_settings_data.clone(),
-                                                item,
-                                            )
-                                        },
-                                    )
-                                    .style(|s| {
-                                        s.flex_col()
-                                            .padding_horiz(50.0)
-                                            .min_width_pct(100.0)
-                                            .max_width(400.0)
-                                    })
+                                keyed_stack(
+                                    move || filtered_items_signal.get(),
+                                    |item| {
+                                        (
+                                            item.kind.clone(),
+                                            item.name.clone(),
+                                            item.serde_value.clone(),
+                                        )
+                                    },
+                                    move |item| {
+                                        settings_item_view(
+                                            editors,
+                                            view_settings_data.clone(),
+                                            item,
+                                        )
+                                    },
+                                )
+                                .style(|s| {
+                                    s.flex_col()
+                                        .padding_horiz(50.0)
+                                        .min_width_pct(100.0)
+                                        .max_width(400.0)
+                                })
                             })
                             .on_viewport(move |rect| {
                                 scroll_pos.set(rect.origin());
@@ -1383,8 +1377,7 @@ fn dropdown_scroll(
     let scroll_size = RwSignal::new(Size::ZERO);
 
     Scroll::new({
-        Stack::new()
-            .keyed_children(move || items.clone(), |item| item.to_string(), view_fn)
+        keyed_stack(move || items.clone(), |item| item.to_string(), view_fn)
             .style(|s| s.flex_col().width_pct(100.0).cursor(CursorStyle::Pointer))
     })
     .style(|s| s.overflow_x(floem::taffy::Overflow::Hidden))

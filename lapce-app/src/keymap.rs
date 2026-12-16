@@ -15,6 +15,7 @@ use lapce_core::mode::Modes;
 use crate::{
     command::LapceCommand,
     config::{LapceConfig, color::LapceColor},
+    keyed_stack::keyed_stack,
     keypress::{
         KeyPressData,
         keymap::{KeyMap, KeyMapPress},
@@ -141,47 +142,46 @@ pub fn keymap_view(editors: Editors, common: Rc<CommonData>) -> impl View {
                         }),
                     {
                         let keymap = keymap.clone();
-                        Stack::new()
-                            .keyed_children(
-                                move || {
-                                    keymap
-                                        .as_ref()
-                                        .map(|keymap| {
-                                            keymap
-                                                .key
-                                                .iter()
-                                                .map(|key| key.label())
-                                                .filter(|l| !l.is_empty())
-                                                .collect::<Vec<String>>()
-                                        })
-                                        .unwrap_or_default()
-                                },
-                                |k| k.clone(),
-                                move |key| {
-                                    Label::new(key.clone()).style(move |s| {
-                                        s.padding_horiz(5.0)
-                                            .padding_vert(1.0)
-                                            .margin_right(5.0)
-                                            .border(1.0)
-                                            .border_radius(3.0)
-                                            .border_color(
-                                                config
-                                                    .get()
-                                                    .color(LapceColor::LAPCE_BORDER),
-                                            )
+                        keyed_stack(
+                            move || {
+                                keymap
+                                    .as_ref()
+                                    .map(|keymap| {
+                                        keymap
+                                            .key
+                                            .iter()
+                                            .map(|key| key.label())
+                                            .filter(|l| !l.is_empty())
+                                            .collect::<Vec<String>>()
                                     })
-                                },
-                            )
-                            .style(move |s| {
-                                s.items_center()
-                                    .padding_horiz(10.0)
-                                    .min_width(200.0)
-                                    .height_pct(100.0)
-                                    .border_right(1.0)
-                                    .border_color(
-                                        config.get().color(LapceColor::LAPCE_BORDER),
-                                    )
-                            })
+                                    .unwrap_or_default()
+                            },
+                            |k| k.clone(),
+                            move |key| {
+                                Label::new(key.clone()).style(move |s| {
+                                    s.padding_horiz(5.0)
+                                        .padding_vert(1.0)
+                                        .margin_right(5.0)
+                                        .border(1.0)
+                                        .border_radius(3.0)
+                                        .border_color(
+                                            config
+                                                .get()
+                                                .color(LapceColor::LAPCE_BORDER),
+                                        )
+                                })
+                            },
+                        )
+                        .style(move |s| {
+                            s.items_center()
+                                .padding_horiz(10.0)
+                                .min_width(200.0)
+                                .height_pct(100.0)
+                                .border_right(1.0)
+                                .border_color(
+                                    config.get().color(LapceColor::LAPCE_BORDER),
+                                )
+                        })
                     },
                     {
                         let keymap = keymap.clone();
@@ -205,36 +205,35 @@ pub fn keymap_view(editors: Editors, common: Rc<CommonData>) -> impl View {
                                     .collect::<Vec<String>>()
                             })
                             .unwrap_or_default();
-                        Stack::new()
-                            .keyed_children(
-                                move || modes.clone(),
-                                |m| m.clone(),
-                                move |mode| {
-                                    Label::new(mode.clone()).style(move |s| {
-                                        s.padding_horiz(5.0)
-                                            .padding_vert(1.0)
-                                            .margin_right(5.0)
-                                            .border(1.0)
-                                            .border_radius(3.0)
-                                            .border_color(
-                                                config
-                                                    .get()
-                                                    .color(LapceColor::LAPCE_BORDER),
-                                            )
-                                    })
-                                },
-                            )
-                            .style(move |s| {
-                                s.items_center()
-                                    .padding_horiz(10.0)
-                                    .min_width(200.0)
-                                    .height_pct(100.0)
-                                    .border_right(1.0)
-                                    .border_color(
-                                        config.get().color(LapceColor::LAPCE_BORDER),
-                                    )
-                                    .apply_if(!modal.get(), |s| s.hide())
-                            })
+                        keyed_stack(
+                            move || modes.clone(),
+                            |m| m.clone(),
+                            move |mode| {
+                                Label::new(mode.clone()).style(move |s| {
+                                    s.padding_horiz(5.0)
+                                        .padding_vert(1.0)
+                                        .margin_right(5.0)
+                                        .border(1.0)
+                                        .border_radius(3.0)
+                                        .border_color(
+                                            config
+                                                .get()
+                                                .color(LapceColor::LAPCE_BORDER),
+                                        )
+                                })
+                            },
+                        )
+                        .style(move |s| {
+                            s.items_center()
+                                .padding_horiz(10.0)
+                                .min_width(200.0)
+                                .height_pct(100.0)
+                                .border_right(1.0)
+                                .border_color(
+                                    config.get().color(LapceColor::LAPCE_BORDER),
+                                )
+                                .apply_if(!modal.get(), |s| s.hide())
+                        })
                     },
                     Stack::new()
                         .children(
@@ -426,49 +425,44 @@ fn keyboard_picker_view(
                                 .unwrap_or_default()
                         })
                     }),
-                    Stack::new()
-                        .keyed_children(
-                            move || {
-                                picker
-                                    .keys
-                                    .get()
-                                    .iter()
-                                    .map(|(key, _)| key.label())
-                                    .filter(|l| !l.is_empty())
-                                    .enumerate()
-                                    .collect::<Vec<(usize, String)>>()
-                            },
-                            |(i, k)| (*i, k.clone()),
-                            move |(_, key)| {
-                                Label::new(key.clone()).style(move |s| {
-                                    s.padding_horiz(5.0)
-                                        .padding_vert(1.0)
-                                        .margin_right(5.0)
-                                        .height(ui_line_height.get() as f32)
-                                        .border(1.0)
-                                        .border_radius(6.0)
-                                        .border_color(
-                                            config
-                                                .get()
-                                                .color(LapceColor::LAPCE_BORDER),
-                                        )
-                                })
-                            },
-                        )
-                        .style(move |s| {
-                            let config = config.get();
-                            s.items_center()
-                                .justify_center()
-                                .width_pct(100.0)
-                                .margin_top(20.0)
-                                .height((ui_line_height.get() as f32) * 1.2)
-                                .border(1.0)
-                                .border_radius(6.0)
-                                .border_color(config.color(LapceColor::LAPCE_BORDER))
-                                .background(
-                                    config.color(LapceColor::EDITOR_BACKGROUND),
-                                )
-                        }),
+                    keyed_stack(
+                        move || {
+                            picker
+                                .keys
+                                .get()
+                                .iter()
+                                .map(|(key, _)| key.label())
+                                .filter(|l| !l.is_empty())
+                                .enumerate()
+                                .collect::<Vec<(usize, String)>>()
+                        },
+                        |(i, k)| (*i, k.clone()),
+                        move |(_, key)| {
+                            Label::new(key.clone()).style(move |s| {
+                                s.padding_horiz(5.0)
+                                    .padding_vert(1.0)
+                                    .margin_right(5.0)
+                                    .height(ui_line_height.get() as f32)
+                                    .border(1.0)
+                                    .border_radius(6.0)
+                                    .border_color(
+                                        config.get().color(LapceColor::LAPCE_BORDER),
+                                    )
+                            })
+                        },
+                    )
+                    .style(move |s| {
+                        let config = config.get();
+                        s.items_center()
+                            .justify_center()
+                            .width_pct(100.0)
+                            .margin_top(20.0)
+                            .height((ui_line_height.get() as f32) * 1.2)
+                            .border(1.0)
+                            .border_radius(6.0)
+                            .border_color(config.color(LapceColor::LAPCE_BORDER))
+                            .background(config.color(LapceColor::EDITOR_BACKGROUND))
+                    }),
                     Stack::new()
                         .children((
                             Label::new("Save")

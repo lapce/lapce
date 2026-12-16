@@ -21,6 +21,7 @@ use crate::{
     config::{color::LapceColor, icon::LapceIcons},
     doc::{Doc, DocContent},
     id::{DiffEditorId, EditorTabId},
+    keyed_stack::keyed_stack,
     main_split::{Editors, MainSplitData},
     wave::wave_box,
     window_tab::CommonData,
@@ -544,8 +545,7 @@ pub fn diff_show_more_section_view(
             }),
             Clip::new()
                 .children(
-                    Stack::new()
-                        .keyed_children(each_fn, key_fn, view_fn)
+                    keyed_stack(each_fn, key_fn, view_fn)
                         .style(|s| s.flex_col().size_pct(100.0, 100.0)),
                 )
                 .style(|s| s.size_pct(100.0, 100.0)),

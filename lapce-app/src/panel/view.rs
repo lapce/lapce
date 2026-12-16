@@ -26,6 +26,7 @@ use crate::{
     app::{clickable_icon, clickable_icon_base},
     config::{LapceConfig, color::LapceColor, icon::LapceIcons},
     file_explorer::view::file_explorer_panel,
+    keyed_stack::keyed_stack,
     panel::{
         call_hierarchy_view::show_hierarchy_panel, document_symbol::symbol_panel,
         implementation_view::implementation_panel,
@@ -547,133 +548,132 @@ fn panel_picker(
     let dragging = window_tab_data.common.dragging;
     let is_bottom = position.is_bottom();
     let is_first = position.is_first();
-    Stack::new()
-        .keyed_children(
-            move || {
-                panel.panels.with(|panels| {
-                    panels.get(&position).cloned().unwrap_or_default()
-                })
-            },
-            |p| *p,
-            move |p| {
+    keyed_stack(
+        move || {
+            panel
+                .panels
+                .with(|panels| panels.get(&position).cloned().unwrap_or_default())
+        },
+        |p| *p,
+        move |p| {
+            let window_tab_data = window_tab_data.clone();
+            let tooltip = match p {
+                PanelKind::Terminal => "Terminal",
+                PanelKind::FileExplorer => "File Explorer",
+                PanelKind::SourceControl => "Source Control",
+                PanelKind::Plugin => "Plugins",
+                PanelKind::Search => "Search",
+                PanelKind::Problem => "Problems",
+                PanelKind::Debug => "Debug",
+                PanelKind::CallHierarchy => "Call Hierarchy",
+                PanelKind::DocumentSymbol => "Document Symbol",
+                PanelKind::References => "References",
+                PanelKind::Implementation => "Implementation",
+            };
+            let icon = p.svg_name();
+            let is_active = {
                 let window_tab_data = window_tab_data.clone();
-                let tooltip = match p {
-                    PanelKind::Terminal => "Terminal",
-                    PanelKind::FileExplorer => "File Explorer",
-                    PanelKind::SourceControl => "Source Control",
-                    PanelKind::Plugin => "Plugins",
-                    PanelKind::Search => "Search",
-                    PanelKind::Problem => "Problems",
-                    PanelKind::Debug => "Debug",
-                    PanelKind::CallHierarchy => "Call Hierarchy",
-                    PanelKind::DocumentSymbol => "Document Symbol",
-                    PanelKind::References => "References",
-                    PanelKind::Implementation => "Implementation",
-                };
-                let icon = p.svg_name();
-                let is_active = {
-                    let window_tab_data = window_tab_data.clone();
-                    move || {
-                        if let Some((active_panel, shown)) = window_tab_data
-                            .panel
-                            .active_panel_at_position(&position, true)
-                        {
-                            shown && active_panel == p
-                        } else {
-                            false
-                        }
+                move || {
+                    if let Some((active_panel, shown)) = window_tab_data
+                        .panel
+                        .active_panel_at_position(&position, true)
+                    {
+                        shown && active_panel == p
+                    } else {
+                        false
                     }
-                };
-                Stack::new()
-                    .children(
-                        Stack::new().children((
-                            clickable_icon(
-                                || icon,
-                                move || {
-                                    window_tab_data.toggle_panel_visual(p);
-                                },
-                                || false,
-                                || false,
-                                move || tooltip,
-                                config,
-                            )
-                            .draggable()
-                            .on_event_stop(listener::DragStart, move |_, _| {
-                                dragging.set(Some(DragContent::Panel(p)));
-                            })
-                            .on_event_stop(listener::DragEnd, move |_, _| {
-                                dragging.set(None);
-                            })
-                            .on_event_stop(listener::DragCancel, move |_, _| {
-                                dragging.set(None);
-                            })
-                            .dragging_style(move |s| {
-                                let config = config.get();
-                                s.border(1.0)
-                                    .border_radius(6.0)
-                                    .border_color(
-                                        config.color(LapceColor::LAPCE_BORDER),
-                                    )
-                                    .padding(6.0)
-                                    .background(
-                                        config
-                                            .color(LapceColor::PANEL_BACKGROUND)
-                                            .multiply_alpha(0.7),
-                                    )
-                            })
-                            .style(|s| s.padding(1.0)),
-                            Label::new(|| "".to_string()).style(move |s| {
-                                s.selectable(false)
-                                    .pointer_events_none()
-                                    .absolute()
-                                    .size_pct(100.0, 100.0)
-                                    .apply_if(!is_bottom && is_first, |s| {
-                                        s.margin_top(2.0)
+                }
+            };
+            Stack::new()
+                .children(
+                    Stack::new().children((
+                        clickable_icon(
+                            || icon,
+                            move || {
+                                window_tab_data.toggle_panel_visual(p);
+                            },
+                            || false,
+                            || false,
+                            move || tooltip,
+                            config,
+                        )
+                        .draggable()
+                        .on_event_stop(listener::DragStart, move |_, _| {
+                            dragging.set(Some(DragContent::Panel(p)));
+                        })
+                        .on_event_stop(listener::DragEnd, move |_, _| {
+                            dragging.set(None);
+                        })
+                        .on_event_stop(listener::DragCancel, move |_, _| {
+                            dragging.set(None);
+                        })
+                        .dragging_style(move |s| {
+                            let config = config.get();
+                            s.border(1.0)
+                                .border_radius(6.0)
+                                .border_color(config.color(LapceColor::LAPCE_BORDER))
+                                .padding(6.0)
+                                .background(
+                                    config
+                                        .color(LapceColor::PANEL_BACKGROUND)
+                                        .multiply_alpha(0.7),
+                                )
+                        })
+                        .style(|s| s.padding(1.0)),
+                        Label::new(|| "".to_string()).style(move |s| {
+                            s.selectable(false)
+                                .pointer_events_none()
+                                .absolute()
+                                .size_pct(100.0, 100.0)
+                                .apply_if(!is_bottom && is_first, |s| {
+                                    s.margin_top(2.0)
+                                })
+                                .apply_if(!is_bottom && !is_first, |s| {
+                                    s.margin_top(-2.0)
+                                })
+                                .apply_if(is_bottom && is_first, |s| {
+                                    s.margin_left(-2.0)
+                                })
+                                .apply_if(is_bottom && !is_first, |s| {
+                                    s.margin_left(2.0)
+                                })
+                                .apply_if(is_active(), |s| {
+                                    s.apply_if(!is_bottom && is_first, |s| {
+                                        s.border_bottom(2.0)
                                     })
                                     .apply_if(!is_bottom && !is_first, |s| {
-                                        s.margin_top(-2.0)
+                                        s.border_top(2.0)
                                     })
                                     .apply_if(is_bottom && is_first, |s| {
-                                        s.margin_left(-2.0)
+                                        s.border_left(2.0)
                                     })
                                     .apply_if(is_bottom && !is_first, |s| {
-                                        s.margin_left(2.0)
+                                        s.border_right(2.0)
                                     })
-                                    .apply_if(is_active(), |s| {
-                                        s.apply_if(!is_bottom && is_first, |s| {
-                                            s.border_bottom(2.0)
-                                        })
-                                        .apply_if(!is_bottom && !is_first, |s| {
-                                            s.border_top(2.0)
-                                        })
-                                        .apply_if(is_bottom && is_first, |s| {
-                                            s.border_left(2.0)
-                                        })
-                                        .apply_if(is_bottom && !is_first, |s| {
-                                            s.border_right(2.0)
-                                        })
-                                    })
-                                    .border_color(config.get().color(
+                                })
+                                .border_color(
+                                    config.get().color(
                                         LapceColor::LAPCE_TAB_ACTIVE_UNDERLINE,
-                                    ))
-                            }),
-                        )),
-                    )
-                    .style(|s| s.padding(6.0))
-            },
-        )
-        .style(move |s| {
-            s.border_color(config.get().color(LapceColor::LAPCE_BORDER))
-                .apply_if(
-                    panels.with(|p| {
-                        p.get(&position).map(|p| p.is_empty()).unwrap_or(true)
-                    }),
-                    |s| s.hide(),
+                                    ),
+                                )
+                        }),
+                    )),
                 )
-                .apply_if(is_bottom, |s| s.flex_col())
-                .apply_if(is_bottom && is_first, |s| s.border_right(1.0))
-                .apply_if(is_bottom && !is_first, |s| s.border_left(1.0))
-                .apply_if(!is_bottom && is_first, |s| s.border_bottom(1.0))
-                .apply_if(!is_bottom && !is_first, |s| s.border_top(1.0))
-        })
+                .style(|s| s.padding(6.0))
+        },
+    )
+    .style(move |s| {
+        s.border_color(config.get().color(LapceColor::LAPCE_BORDER))
+            .apply_if(
+                panels.with(|p| {
+                    p.get(&position).map(|p| p.is_empty()).unwrap_or(true)
+                }),
+                |s| s.hide(),
+            )
+            .apply_if(is_bottom, |s| s.flex_col())
+            .apply_if(is_bottom && is_first, |s| s.border_right(1.0))
+            .apply_if(is_bottom && !is_first, |s| s.border_left(1.0))
+            .apply_if(!is_bottom && is_first, |s| s.border_bottom(1.0))
+            .apply_if(!is_bottom && !is_first, |s| s.border_top(1.0))
+    })
 }

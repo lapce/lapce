@@ -31,6 +31,7 @@ use crate::{
     command::{CommandKind, InternalCommand, LapceCommand, LapceWorkbenchCommand},
     config::{color::LapceColor, icon::LapceIcons},
     editor::view::editor_view,
+    keyed_stack::keyed_stack,
     settings::checkbox,
     source_control::SourceControlData,
     window_tab::{Focus, WindowTabData},
@@ -405,15 +406,14 @@ fn file_diffs_view(source_control: SourceControlData) -> impl View {
     Stack::new()
         .children({
             Scroll::new({
-                Stack::new()
-                    .keyed_children(
-                        move || file_diffs.get(),
-                        |(path, (diff, checked))| {
-                            (path.to_path_buf(), diff.clone(), *checked)
-                        },
-                        view_fn,
-                    )
-                    .style(|s| s.line_height(1.6).flex_col().width_pct(100.0))
+                keyed_stack(
+                    move || file_diffs.get(),
+                    |(path, (diff, checked))| {
+                        (path.to_path_buf(), diff.clone(), *checked)
+                    },
+                    view_fn,
+                )
+                .style(|s| s.line_height(1.6).flex_col().width_pct(100.0))
             })
             .style(|s| s.overflow_x(floem::taffy::Overflow::Hidden))
             .style(|s| s.absolute().size_pct(100.0, 100.0))
