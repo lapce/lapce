@@ -214,11 +214,7 @@ impl KeyPressData {
         focus: &T,
         keypress: &KeyPress,
     ) -> bool {
-        if focus.expect_char() {
-            return false;
-        }
-        let mode = focus.get_mode();
-        if mode == Mode::Insert || mode == Mode::Terminal {
+        if takes_text(focus) {
             return false;
         }
 
@@ -401,7 +397,7 @@ impl KeyPressData {
                     });
                 if focus.get_mode() == Mode::Insert {
                     let old_keypress = keypress.clone();
-                    let mut forms = keypress.forms();
+                    let mut forms = keypress.forms(takes_text(focus));
                     for form in &mut forms {
                         form.mods.set(Modifiers::SHIFT, false);
                     }
@@ -478,9 +474,10 @@ impl KeyPressData {
         keypresses: &[KeyPress],
         check: &T,
     ) -> KeymapMatch {
+        let takes_text = takes_text(check);
         let forms: Vec<Vec<KeyMapPress>> = keypresses
             .iter()
-            .map(|k| k.forms())
+            .map(|k| k.forms(takes_text))
             .filter(|forms| !forms.is_empty())
             .collect();
         self.match_forms(&forms, check)
@@ -733,6 +730,12 @@ impl KeyPressData {
         }
         Some(())
     }
+}
+
+/// Whether `focus` takes the text a key types: Insert and Terminal modes (text inputs, the palette,
+/// panels), and a focus waiting for a character (vim `f` and `t`, on-screen find).
+fn takes_text<T: KeyPressFocus + ?Sized>(focus: &T) -> bool {
+    focus.expect_char() || matches!(focus.get_mode(), Mode::Insert | Mode::Terminal)
 }
 
 fn get_modes(toml_keymap: &toml_edit::Table) -> Modes {
@@ -1118,6 +1121,21 @@ command = "goto_definition"
     }
 
     #[test]
+    fn a_non_latin_letter_runs_the_latin_binding_of_its_key() {
+        let cx = Scope::new();
+        let data = user_data(
+            "[[keymaps]]\nkey = \"ctrl+a\"\ncommand = \"select_all\"\n\n\
+             [[keymaps]]\nkey = \"j\"\ncommand = \"down\"\nmode = \"n\"\n",
+        );
+        // Russian KeyA types `ф` with Ctrl held; KeyJ types `о`.
+        let russian_ctrl_a = typing("ф", Code::KeyA, "ф", Modifiers::CONTROL);
+        let russian_j = typing("о", Code::KeyJ, "о", Modifiers::empty());
+        assert_eq!(ran_in_normal(&data, vec![russian_ctrl_a]), ["select_all"]);
+        assert_eq!(ran_in_normal(&data, vec![russian_j]), ["down"]);
+        cx.dispose();
+    }
+
+    #[test]
     fn a_count_is_the_digit_a_press_types() {
         let cx = Scope::new();
         let data = modal_data("");
@@ -1134,6 +1152,40 @@ command = "goto_definition"
         data.key_press_down(ctrl_3, &normal);
         data.key_press_down(j(), &normal);
         assert_eq!(normal.counts.take().last(), Some(&None));
+        cx.dispose();
+    }
+
+    #[test]
+    fn typing_a_non_latin_letter_runs_no_latin_binding() {
+        let cx = Scope::new();
+        let user =
+            "[[keymaps]]\nkey = \"j k\"\ncommand = \"normal_mode\"\nmode = \"i\"\n";
+        let data = modal_data(user);
+        let insert = Focus::new(Mode::Insert);
+        // Russian KeyJ types `о`, KeyK `л`.
+        for press in [
+            typing("о", Code::KeyJ, "о", Modifiers::empty()),
+            typing("л", Code::KeyK, "л", Modifiers::empty()),
+        ] {
+            data.key_press_down(press, &insert);
+        }
+        assert_eq!(insert.ran.take(), Vec::<String>::new());
+        assert_eq!(insert.text.take(), "ол");
+
+        // Russian KeyF types `а` and runs `f`; then KeyA types the `ф` to find.
+        let normal = Focus::new(Mode::Normal);
+        data.key_press_down(
+            typing("а", Code::KeyF, "а", Modifiers::empty()),
+            &normal,
+        );
+        assert_eq!(normal.ran.take(), ["inline_find_right"]);
+        normal.expect_char.set(true);
+        data.key_press_down(
+            typing("ф", Code::KeyA, "ф", Modifiers::empty()),
+            &normal,
+        );
+        assert_eq!(normal.ran.take(), Vec::<String>::new());
+        assert_eq!(normal.text.take(), "ф");
         cx.dispose();
     }
 
@@ -1157,6 +1209,19 @@ command = "goto_definition"
             &normal,
         );
         assert_eq!(normal.ran.take(), ["select_all"]);
+        cx.dispose();
+    }
+
+    #[test]
+    fn bopomofo_shift_a_runs_shift_a_and_not_a() {
+        let cx = Scope::new();
+        let data = user_data(
+            "[[keymaps]]\nkey = \"shift+a\"\ncommand = \"save\"\nmode = \"n\"\n\n\
+             [[keymaps]]\nkey = \"a\"\ncommand = \"down\"\nmode = \"n\"\n",
+        );
+        // On macOS Bopomofo, KeyA's own character is `ㄇ` and Shift+KeyA types `A`.
+        let shift_a = typing("A", Code::KeyA, "ㄇ", Modifiers::SHIFT);
+        assert_eq!(ran_in_normal(&data, vec![shift_a]), ["save"]);
         cx.dispose();
     }
 

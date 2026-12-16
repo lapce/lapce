@@ -1,0 +1,138 @@
+# Key presses winit 0.31.0-beta.5 reported on X11 (Xvfb, setxkbmap ru),
+# and the forms each must match by, in order. Columns: layout, case, code, logical key,
+# key without modifiers, modifiers, then the forms; `[Code]` is the physical key.
+# The forms are for a focus that does not take text.
+ru	lone Ctrl	ControlLeft	named:Control	named:Control	-	control
+ru	lone Shift	ShiftLeft	named:Shift	named:Shift	-	shift
+ru	lone AltGr(108)	AltRight	named:Alt	named:Alt	-	alt
+ru	lone AltLeft	AltLeft	named:Alt	named:Alt	-	alt
+ru	KeyA none	KeyA	char:ф	char:ф	-	ф	a
+ru	KeyA Shift	KeyA	char:Ф	char:ф	shift	shift+ф	shift+a
+ru	KeyA Ctrl	KeyA	char:ф	char:ф	ctrl	ctrl+ф	ctrl+a
+ru	KeyA Ctrl+Shift	KeyA	char:Ф	char:ф	ctrl+shift	ctrl+shift+ф	ctrl+shift+a
+ru	KeyA AltGr	KeyA	char:ф	char:ф	alt	alt+ф	alt+a
+ru	KeyA Ctrl+Alt	KeyA	char:ф	char:ф	ctrl+alt	ctrl+alt+ф	ctrl+alt+a
+ru	KeyQ none	KeyQ	char:й	char:й	-	й	q
+ru	KeyQ Shift	KeyQ	char:Й	char:й	shift	shift+й	shift+q
+ru	KeyQ Ctrl	KeyQ	char:й	char:й	ctrl	ctrl+й	ctrl+q
+ru	KeyQ Ctrl+Shift	KeyQ	char:Й	char:й	ctrl+shift	ctrl+shift+й	ctrl+shift+q
+ru	KeyQ AltGr	KeyQ	char:й	char:й	alt	alt+й	alt+q
+ru	KeyQ Ctrl+Alt	KeyQ	char:й	char:й	ctrl+alt	ctrl+alt+й	ctrl+alt+q
+ru	KeyS none	KeyS	char:ы	char:ы	-	ы	s
+ru	KeyS Shift	KeyS	char:Ы	char:ы	shift	shift+ы	shift+s
+ru	KeyS Ctrl	KeyS	char:ы	char:ы	ctrl	ctrl+ы	ctrl+s
+ru	KeyS Ctrl+Shift	KeyS	char:Ы	char:ы	ctrl+shift	ctrl+shift+ы	ctrl+shift+s
+ru	KeyS AltGr	KeyS	char:ы	char:ы	alt	alt+ы	alt+s
+ru	KeyS Ctrl+Alt	KeyS	char:ы	char:ы	ctrl+alt	ctrl+alt+ы	ctrl+alt+s
+ru	KeyZ none	KeyZ	char:я	char:я	-	я	z
+ru	KeyZ Shift	KeyZ	char:Я	char:я	shift	shift+я	shift+z
+ru	KeyZ Ctrl	KeyZ	char:я	char:я	ctrl	ctrl+я	ctrl+z
+ru	KeyZ Ctrl+Shift	KeyZ	char:Я	char:я	ctrl+shift	ctrl+shift+я	ctrl+shift+z
+ru	KeyZ AltGr	KeyZ	char:я	char:я	alt	alt+я	alt+z
+ru	KeyZ Ctrl+Alt	KeyZ	char:я	char:я	ctrl+alt	ctrl+alt+я	ctrl+alt+z
+ru	KeyJ none	KeyJ	char:о	char:о	-	о	j
+ru	KeyJ Shift	KeyJ	char:О	char:о	shift	shift+о	shift+j
+ru	KeyJ Ctrl	KeyJ	char:о	char:о	ctrl	ctrl+о	ctrl+j
+ru	KeyJ Ctrl+Shift	KeyJ	char:О	char:о	ctrl+shift	ctrl+shift+о	ctrl+shift+j
+ru	KeyJ AltGr	KeyJ	char:о	char:о	alt	alt+о	alt+j
+ru	KeyJ Ctrl+Alt	KeyJ	char:о	char:о	ctrl+alt	ctrl+alt+о	ctrl+alt+j
+ru	Digit1 none	Digit1	char:1	char:1	-	1
+ru	Digit1 Shift	Digit1	char:!	char:1	shift	!	shift+1
+ru	Digit1 Ctrl	Digit1	char:1	char:1	ctrl	ctrl+1
+ru	Digit1 Ctrl+Shift	Digit1	char:!	char:1	ctrl+shift	ctrl+!	ctrl+shift+1
+ru	Digit1 AltGr	Digit1	char:1	char:1	alt	alt+1
+ru	Digit1 Ctrl+Alt	Digit1	char:1	char:1	ctrl+alt	ctrl+alt+1
+ru	Digit4 none	Digit4	char:4	char:4	-	4
+ru	Digit4 Shift	Digit4	char:;	char:4	shift	;	shift+4
+ru	Digit4 Ctrl	Digit4	char:4	char:4	ctrl	ctrl+4
+ru	Digit4 Ctrl+Shift	Digit4	char:;	char:4	ctrl+shift	ctrl+;	ctrl+shift+4
+ru	Digit4 AltGr	Digit4	char:4	char:4	alt	alt+4
+ru	Digit4 Ctrl+Alt	Digit4	char:4	char:4	ctrl+alt	ctrl+alt+4
+ru	Digit6 none	Digit6	char:6	char:6	-	6
+ru	Digit6 Shift	Digit6	char::	char:6	shift	:	shift+6
+ru	Digit6 Ctrl	Digit6	char:6	char:6	ctrl	ctrl+6
+ru	Digit6 Ctrl+Shift	Digit6	char::	char:6	ctrl+shift	ctrl+:	ctrl+shift+6
+ru	Digit6 AltGr	Digit6	char:6	char:6	alt	alt+6
+ru	Digit6 Ctrl+Alt	Digit6	char:6	char:6	ctrl+alt	ctrl+alt+6
+ru	Digit7 none	Digit7	char:7	char:7	-	7
+ru	Digit7 Shift	Digit7	char:?	char:7	shift	?	shift+7
+ru	Digit7 Ctrl	Digit7	char:7	char:7	ctrl	ctrl+7
+ru	Digit7 Ctrl+Shift	Digit7	char:?	char:7	ctrl+shift	ctrl+?	ctrl+shift+7
+ru	Digit7 AltGr	Digit7	char:7	char:7	alt	alt+7
+ru	Digit7 Ctrl+Alt	Digit7	char:7	char:7	ctrl+alt	ctrl+alt+7
+ru	Digit8 none	Digit8	char:8	char:8	-	8
+ru	Digit8 Shift	Digit8	char:*	char:8	shift	*	shift+8
+ru	Digit8 Ctrl	Digit8	char:8	char:8	ctrl	ctrl+8
+ru	Digit8 Ctrl+Shift	Digit8	char:*	char:8	ctrl+shift	ctrl+*	ctrl+shift+8
+ru	Digit8 AltGr	Digit8	char:8	char:8	alt	alt+8
+ru	Digit8 Ctrl+Alt	Digit8	char:8	char:8	ctrl+alt	ctrl+alt+8
+ru	Slash none	Slash	char:.	char:.	-	.
+ru	Slash Shift	Slash	char:,	char:.	shift	,	shift+.
+ru	Slash Ctrl	Slash	char:.	char:.	ctrl	ctrl+.
+ru	Slash Ctrl+Shift	Slash	char:,	char:.	ctrl+shift	ctrl+,	ctrl+shift+.
+ru	Slash AltGr	Slash	char:.	char:.	alt	alt+.
+ru	Slash Ctrl+Alt	Slash	char:.	char:.	ctrl+alt	ctrl+alt+.
+ru	Period none	Period	char:ю	char:ю	-	ю
+ru	Period Shift	Period	char:Ю	char:ю	shift	shift+ю
+ru	Period Ctrl	Period	char:ю	char:ю	ctrl	ctrl+ю
+ru	Period Ctrl+Shift	Period	char:Ю	char:ю	ctrl+shift	ctrl+shift+ю
+ru	Period AltGr	Period	char:ю	char:ю	alt	alt+ю
+ru	Period Ctrl+Alt	Period	char:ю	char:ю	ctrl+alt	ctrl+alt+ю
+ru	Comma none	Comma	char:б	char:б	-	б
+ru	Comma Shift	Comma	char:Б	char:б	shift	shift+б
+ru	Comma Ctrl	Comma	char:б	char:б	ctrl	ctrl+б
+ru	Comma Ctrl+Shift	Comma	char:Б	char:б	ctrl+shift	ctrl+shift+б
+ru	Comma AltGr	Comma	char:б	char:б	alt	alt+б
+ru	Comma Ctrl+Alt	Comma	char:б	char:б	ctrl+alt	ctrl+alt+б
+ru	Semicolon none	Semicolon	char:ж	char:ж	-	ж
+ru	Semicolon Shift	Semicolon	char:Ж	char:ж	shift	shift+ж
+ru	Semicolon Ctrl	Semicolon	char:ж	char:ж	ctrl	ctrl+ж
+ru	Semicolon Ctrl+Shift	Semicolon	char:Ж	char:ж	ctrl+shift	ctrl+shift+ж
+ru	Semicolon AltGr	Semicolon	char:ж	char:ж	alt	alt+ж
+ru	Semicolon Ctrl+Alt	Semicolon	char:ж	char:ж	ctrl+alt	ctrl+alt+ж
+ru	Quote none	Quote	char:э	char:э	-	э
+ru	Quote Shift	Quote	char:Э	char:э	shift	shift+э
+ru	Quote Ctrl	Quote	char:э	char:э	ctrl	ctrl+э
+ru	Quote Ctrl+Shift	Quote	char:Э	char:э	ctrl+shift	ctrl+shift+э
+ru	Quote AltGr	Quote	char:э	char:э	alt	alt+э
+ru	Quote Ctrl+Alt	Quote	char:э	char:э	ctrl+alt	ctrl+alt+э
+ru	BracketLeft none	BracketLeft	char:х	char:х	-	х
+ru	BracketLeft Shift	BracketLeft	char:Х	char:х	shift	shift+х
+ru	BracketLeft Ctrl	BracketLeft	char:х	char:х	ctrl	ctrl+х
+ru	BracketLeft Ctrl+Shift	BracketLeft	char:Х	char:х	ctrl+shift	ctrl+shift+х
+ru	BracketLeft AltGr	BracketLeft	char:х	char:х	alt	alt+х
+ru	BracketLeft Ctrl+Alt	BracketLeft	char:х	char:х	ctrl+alt	ctrl+alt+х
+ru	Backquote none	Backquote	char:ё	char:ё	-	ё
+ru	Backquote Shift	Backquote	char:Ё	char:ё	shift	shift+ё
+ru	Backquote Ctrl	Backquote	char:ё	char:ё	ctrl	ctrl+ё
+ru	Backquote Ctrl+Shift	Backquote	char:Ё	char:ё	ctrl+shift	ctrl+shift+ё
+ru	Backquote AltGr	Backquote	char:ё	char:ё	alt	alt+ё
+ru	Backquote Ctrl+Alt	Backquote	char:ё	char:ё	ctrl+alt	ctrl+alt+ё
+ru	Equal none	Equal	char:=	char:=	-	=
+ru	Equal Shift	Equal	char:+	char:=	shift	+	shift+=
+ru	Equal Ctrl	Equal	char:=	char:=	ctrl	ctrl+=
+ru	Equal Ctrl+Shift	Equal	char:+	char:=	ctrl+shift	ctrl++	ctrl+shift+=
+ru	Equal AltGr	Equal	char:=	char:=	alt	alt+=
+ru	Equal Ctrl+Alt	Equal	char:=	char:=	ctrl+alt	ctrl+alt+=
+ru	Minus none	Minus	char:-	char:-	-	-
+ru	Minus Shift	Minus	char:_	char:-	shift	_	shift+-
+ru	Minus Ctrl	Minus	char:-	char:-	ctrl	ctrl+-
+ru	Minus Ctrl+Shift	Minus	char:_	char:-	ctrl+shift	ctrl+_	ctrl+shift+-
+ru	Minus AltGr	Minus	char:-	char:-	alt	alt+-
+ru	Minus Ctrl+Alt	Minus	char:-	char:-	ctrl+alt	ctrl+alt+-
+ru	IntlBackslash none	IntlBackslash	char:/	char:/	-	/
+ru	IntlBackslash Shift	IntlBackslash	char:|	char:/	shift	|	shift+/
+ru	IntlBackslash Ctrl	IntlBackslash	char:/	char:/	ctrl	ctrl+/
+ru	IntlBackslash Ctrl+Shift	IntlBackslash	char:|	char:/	ctrl+shift	ctrl+|	ctrl+shift+/
+ru	IntlBackslash AltGr	IntlBackslash	char:/	char:/	alt	alt+/
+ru	IntlBackslash Ctrl+Alt	IntlBackslash	char:/	char:/	ctrl+alt	ctrl+alt+/
+ru	KeyP none	KeyP	char:з	char:з	-	з	p
+ru	KeyP Shift	KeyP	char:З	char:з	shift	shift+з	shift+p
+ru	KeyP Ctrl	KeyP	char:з	char:з	ctrl	ctrl+з	ctrl+p
+ru	KeyP Ctrl+Shift	KeyP	char:З	char:з	ctrl+shift	ctrl+shift+з	ctrl+shift+p
+ru	CapsLock on	CapsLock	named:CapsLock	named:CapsLock	-	capslock
+ru	caps KeyS none	KeyS	char:Ы	char:ы	-	ы	s
+ru	caps KeyS Ctrl	KeyS	char:Ы	char:ы	ctrl	ctrl+ы	ctrl+s
+ru	caps KeyS Shift	KeyS	char:ы	char:ы	shift	shift+ы	shift+s
+ru	caps KeyS Ctrl+Shift	KeyS	char:ы	char:ы	ctrl+shift	ctrl+shift+ы	ctrl+shift+s
+ru	CapsLock off	CapsLock	named:CapsLock	named:CapsLock	-	capslock
