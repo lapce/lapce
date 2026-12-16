@@ -19,7 +19,7 @@ common	g f	show_code_actions	None	1
 common	F8	next_error	None	0
 common	Shift+F8	previous_error	None	0
 common	Ctrl+-	jump_location_backward	None	2
-common	Ctrl+Shift+-	jump_location_forward	None	2
+common	Ctrl+_	jump_location_forward	None	2
 common	Ctrl+`	toggle_terminal_focus	None	0
 common	F2	file_explorer.rename	Some("file_explorer_focus")	0
 common	Delete	file_explorer.trash	Some("file_explorer_focus")	0
@@ -64,7 +64,7 @@ common	Alt+Shift+ArrowDown	duplicate_line_down	None	2
 common	Escape	normal_mode	Some("!search_focus && !modal_focus && !search_active && !inline_completion_visible")	7
 common	Ctrl+c	normal_mode	Some("!search_focus && !modal_focus && !search_active")	7
 common	Ctrl+[	normal_mode	Some("!search_focus && !search_active")	7
-common	Shift+;	palette.command	None	1
+common	:	palette.command	None	1
 common	Shift+g	go_to_line_default_last	None	5
 common	g g	go_to_line_default_first	None	5
 common	h	left	None	5
@@ -96,8 +96,8 @@ common	c e	delete_word_and_insert	None	1
 common	Shift+i	insert_first_non_blank	None	5
 common	o	new_line_below	None	5
 common	0	line_start	None	5
-common	Shift+6	line_start_non_blank	None	5
-common	Shift+4	line_end	None	5
+common	^	line_start_non_blank	None	5
+common	$	line_end	None	5
 common	w	word_forward	None	5
 common	e	word_end_forward	None	5
 common	b	word_backward	None	5
@@ -116,17 +116,17 @@ common	f	inline_find_right	None	5
 common	Shift+f	inline_find_left	None	5
 common	;	repeat_last_inline_find	None	5
 common	d	motion_mode_delete	None	1
-common	Shift+.	motion_mode_indent	None	1
-common	Shift+,	motion_mode_outdent	None	1
+common	>	motion_mode_indent	None	1
+common	<	motion_mode_outdent	None	1
 common	y	motion_mode_yank	None	1
-common	Shift+8	search_whole_word_forward	None	5
+common	*	search_whole_word_forward	None	5
 common	n	search_forward	None	5
 common	Shift+n	search_backward	None	5
-common	Shift+5	match_pairs	None	5
-common	] Shift+0	next_unmatched_right_bracket	None	5
-common	[ Shift+9	previous_unmatched_left_bracket	None	5
-common	] Shift+]	next_unmatched_right_curly_bracket	None	5
-common	[ Shift+[	previous_unmatched_left_curly_bracket	None	5
+common	%	match_pairs	None	5
+common	] )	next_unmatched_right_bracket	None	5
+common	[ (	previous_unmatched_left_bracket	None	5
+common	] }	next_unmatched_right_curly_bracket	None	5
+common	[ {	previous_unmatched_left_curly_bracket	None	5
 common	v	toggle_visual_mode	None	5
 common	Shift+v	toggle_linewise_visual_mode	None	5
 common	Ctrl+v	toggle_blockwise_visual_mode	None	5
@@ -139,8 +139,8 @@ common	Ctrl+w v	split_vertical	None	1
 common	Ctrl+w c	split_close	None	1
 common	Ctrl+w x	split_exchange	None	1
 common	Space	toggle_code_glance	None	5
-common	Shift+.	indent_line	None	4
-common	Shift+,	outdent_line	None	4
+common	>	indent_line	None	4
+common	<	outdent_line	None	4
 common	Shift+c	delete_to_end_and_insert	None	1
 macos	Meta+Shift+w	window_close	None	0
 macos	Meta+p	palette	None	0
@@ -169,7 +169,7 @@ macos	Alt+Backspace	delete_word_backward	None	2
 macos	Meta+Backspace	delete_to_beginning_of_line	None	2
 macos	Ctrl+k	delete_to_end_of_line	None	2
 macos	Alt+Delete	delete_word_forward	None	2
-macos	Meta+Shift+\	match_pairs	None	2
+macos	Meta+|	match_pairs	None	2
 macos	Meta+/	toggle_line_comment	None	0
 macos	Meta+]	indent_line	None	0
 macos	Meta+[	outdent_line	None	0
@@ -222,15 +222,15 @@ nonmacos	Ctrl+y	redo	None	2
 nonmacos	Ctrl+x	clipboard_cut	None	2
 nonmacos	Shift+Delete	clipboard_cut	None	2
 nonmacos	Ctrl+c	clipboard_copy	None	2
-nonmacos	Ctrl+Unidentified	clipboard_copy	None	2
+nonmacos	Ctrl+Insert	clipboard_copy	None	2
 nonmacos	Ctrl+v	clipboard_paste	None	2
-nonmacos	Shift+Unidentified	clipboard_paste	None	2
+nonmacos	Shift+Insert	clipboard_paste	None	2
 nonmacos	Ctrl+f	search	None	0
 nonmacos	Ctrl+ArrowRight	word_end_forward	None	2
 nonmacos	Ctrl+ArrowLeft	word_backward	None	2
 nonmacos	Ctrl+Backspace	delete_word_backward	None	2
 nonmacos	Ctrl+Delete	delete_word_forward	None	2
-nonmacos	Ctrl+Shift+\	match_pairs	None	2
+nonmacos	Ctrl+|	match_pairs	None	2
 nonmacos	Ctrl+/	toggle_line_comment	None	0
 nonmacos	Ctrl+]	indent_line	None	0
 nonmacos	Ctrl+[	outdent_line	None	0

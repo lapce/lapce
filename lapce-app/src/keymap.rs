@@ -492,6 +492,12 @@ fn keyboard_picker_view(
                                     let keymap = picker.keymap.get_untracked();
                                     if let Some(keymap) = keymap {
                                         let keys = picker.keys.get_untracked();
+                                        if !keys
+                                            .iter()
+                                            .all(|(key, _)| key.reads_back())
+                                        {
+                                            return;
+                                        }
                                         picker.keymap.set(None);
                                         KeyPressData::update_file(
                                             &keymap,
@@ -559,7 +565,10 @@ fn keyboard_picker_view(
             cx.prevent_default();
             let key_event = event;
             if let Some(keypress) = KeyPressData::keypress(key_event) {
-                if let Some(keypress) = keypress.keymap_press() {
+                if let Some(keypress) = keypress
+                    .keymap_press()
+                    .filter(|press| press.reads_back() || press.is_modifiers())
+                {
                     picker.keys.update(|keys| {
                         if let Some((last_key, last_key_confirmed)) = keys.last() {
                             if !*last_key_confirmed && last_key.is_modifiers() {

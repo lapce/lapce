@@ -22,7 +22,7 @@ use lapce_core::mode::{Mode, Modes};
 pub use self::press::KeyPress;
 use self::{
     key::KeyInput,
-    keymap::{KeyMap, KeyMapPress},
+    keymap::{KeyMap, KeyMapKey, KeyMapPress},
     loader::KeyMapLoader,
 };
 use crate::{
@@ -222,15 +222,14 @@ impl KeyPressData {
             return false;
         }
 
-        if !keypress.mods.is_empty() {
-            return false;
-        }
-
-        if let KeyInput::Keyboard {
-            logical: Key::Character(c),
-            ..
-        } = &keypress.key
+        if let Some(KeyMapPress {
+            key: KeyMapKey::Logical(Key::Character(c)),
+            mods,
+        }) = keypress.keymap_press()
         {
+            if !mods.is_empty() {
+                return false;
+            }
             if let Ok(n) = c.parse::<usize>() {
                 if self.count.with_untracked(|count| count.is_some()) || n > 0 {
                     self.count
@@ -265,8 +264,6 @@ impl KeyPressData {
                 key: KeyInput::Keyboard {
                     logical: ev.key.clone(),
                     physical: ev.code,
-                    key_without_modifiers: ev.key_without_modifiers.clone(),
-                    location: ev.location,
                     repeat: ev.repeat,
                 },
                 mods: Self::get_key_modifiers(ev),

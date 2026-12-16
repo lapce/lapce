@@ -10,34 +10,25 @@ pub struct KeyPress {
 
 impl KeyPress {
     pub fn keymap_press(&self) -> Option<KeyMapPress> {
-        self.key.keymap_key().map(|key| KeyMapPress {
-            key,
-            mods: self.mods,
-        })
+        self.key
+            .keymap_key()
+            .map(|key| KeyMapPress::typed(key, self.mods))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use floem::ui_events::keyboard::{Code, Key, Location, Modifiers, NamedKey};
+    use floem::ui_events::keyboard::{Code, Key, Modifiers, NamedKey};
 
     use super::KeyPress;
     use crate::keypress::{key::KeyInput, keymap::KeyMapPress};
 
     /// A press as winit reports it.
-    fn press(
-        code: Code,
-        logical: Key,
-        unmodified: &str,
-        location: Location,
-        mods: Modifiers,
-    ) -> KeyPress {
+    fn press(code: Code, logical: Key, mods: Modifiers) -> KeyPress {
         KeyPress {
             key: KeyInput::Keyboard {
                 physical: code,
                 logical,
-                location,
-                key_without_modifiers: Key::Character(unmodified.into()),
                 repeat: false,
             },
             mods,
@@ -54,56 +45,32 @@ mod tests {
         for (what, press, binding) in [
             (
                 "German Ctrl+Shift+7",
-                press(Code::Digit7, chr("/"), "7", Location::Standard, shift_ctrl),
+                press(Code::Digit7, chr("/"), shift_ctrl),
                 "ctrl+/",
             ),
             (
                 "US Shift+4",
-                press(
-                    Code::Digit4,
-                    chr("$"),
-                    "4",
-                    Location::Standard,
-                    Modifiers::SHIFT,
-                ),
+                press(Code::Digit4, chr("$"), Modifiers::SHIFT),
                 "$",
             ),
             (
                 "Caps Lock with Ctrl+P",
-                press(
-                    Code::KeyP,
-                    chr("P"),
-                    "p",
-                    Location::Standard,
-                    Modifiers::CONTROL,
-                ),
+                press(Code::KeyP, chr("P"), Modifiers::CONTROL),
                 "ctrl+p",
             ),
             (
                 "Caps Lock with Ctrl+Shift+P",
-                press(Code::KeyP, chr("P"), "p", Location::Standard, shift_ctrl),
+                press(Code::KeyP, chr("P"), shift_ctrl),
                 "ctrl+shift+p",
             ),
             (
                 "numpad Shift+*",
-                press(
-                    Code::NumpadMultiply,
-                    chr("*"),
-                    "*",
-                    Location::Numpad,
-                    Modifiers::SHIFT,
-                ),
+                press(Code::NumpadMultiply, chr("*"), Modifiers::SHIFT),
                 "*",
             ),
             (
                 "Shift+Space",
-                press(
-                    Code::Space,
-                    chr(" "),
-                    " ",
-                    Location::Standard,
-                    Modifiers::SHIFT,
-                ),
+                press(Code::Space, chr(" "), Modifiers::SHIFT),
                 "shift+space",
             ),
         ] {
@@ -117,8 +84,6 @@ mod tests {
             key: KeyInput::Keyboard {
                 physical: Code::Tab,
                 logical: Key::Named(NamedKey::Tab),
-                location: Location::Standard,
-                key_without_modifiers: Key::Named(NamedKey::Tab),
                 repeat: false,
             },
             mods: Modifiers::SHIFT,

@@ -1,5 +1,6 @@
 use anyhow::{Result, anyhow};
 use indexmap::IndexMap;
+use itertools::Itertools;
 use lapce_core::mode::Modes;
 use tracing::{debug, warn};
 
@@ -35,7 +36,15 @@ impl KeyMapLoader {
 
         for toml_keymap in toml_keymaps {
             let keymap = match Self::get_keymap(toml_keymap, modal) {
-                Ok(Some(keymap)) => keymap,
+                Ok(Some((keymap, written))) => {
+                    if let Some(written) = written {
+                        self.warn(format!(
+                            "{source}: key \"{written}\" is now written \"{}\"",
+                            keymap.key.iter().join(" ")
+                        ));
+                    }
+                    keymap
+                }
                 Ok(None) => {
                     // Keymap ignored
                     continue;
@@ -81,6 +90,7 @@ impl KeyMapLoader {
     }
 
     /// The warnings logged while loading, in order.
+    #[cfg(test)]
     pub fn warnings(&self) -> &[String] {
         &self.warnings
     }
@@ -106,10 +116,11 @@ impl KeyMapLoader {
         (map, command_map)
     }
 
+    /// The binding in `toml_keymap`, with its key as written when that is an older form.
     fn get_keymap(
         toml_keymap: &toml_edit::Table,
         modal: bool,
-    ) -> Result<Option<KeyMap>> {
+    ) -> Result<Option<(KeyMap, Option<String>)>> {
         let key = toml_keymap
             .get("key")
             .and_then(|v| v.as_str())
@@ -126,19 +137,24 @@ impl KeyMapLoader {
             return Ok(None);
         }
 
-        Ok(Some(KeyMap {
-            key: KeyMapPress::parse(key)?,
-            modes,
-            when: toml_keymap
-                .get("when")
-                .and_then(|w| w.as_str())
-                .map(|w| w.to_string()),
-            command: toml_keymap
-                .get("command")
-                .and_then(|c| c.as_str())
-                .map(|w| w.trim().to_string())
-                .unwrap_or_default(),
-        }))
+        let parsed = KeyMapPress::parse_binding(key)
+            .map_err(|err| anyhow!("key \"{key}\" is dropped: {err}"))?;
+        Ok(Some((
+            KeyMap {
+                key: parsed.presses,
+                modes,
+                when: toml_keymap
+                    .get("when")
+                    .and_then(|w| w.as_str())
+                    .map(|w| w.to_string()),
+                command: toml_keymap
+                    .get("command")
+                    .and_then(|c| c.as_str())
+                    .map(|w| w.trim().to_string())
+                    .unwrap_or_default(),
+            },
+            parsed.rewritten.then(|| key.to_string()),
+        )))
     }
 }
 
@@ -181,7 +197,7 @@ mod tests {
             let doc: toml_edit::Document = file.parse().unwrap();
             let tables = doc["keymaps"].as_array_of_tables().unwrap();
             for table in tables {
-                let keymap = KeyMapLoader::get_keymap(table, true)
+                let (keymap, _) = KeyMapLoader::get_keymap(table, true)
                     .unwrap()
                     .expect("modal loading keeps every binding");
                 let _ = writeln!(
@@ -246,17 +262,6 @@ key = "shift+i"
 command = "insert_first_non_blank"
 when = "n"
         
-[[keymaps]]
-key = "MouseForward"
-command = "jump_location_forward"
-
-[[keymaps]]
-key = "MouseBackward"
-command = "jump_location_backward"
-        
-[[keymaps]]
-key = "Ctrl+MouseMiddle"
-command = "goto_definition"
         "#;
         let mut loader = KeyMapLoader::new();
         loader.load_from_str(keymaps, true, "test").unwrap();
@@ -297,16 +302,6 @@ command = "goto_definition"
 
         // No modifier
         let keypress = KeyMapPress::parse("shift+i").unwrap();
-        assert_eq!(keymaps.get(&keypress).unwrap().len(), 1);
-
-        // Mouse keys
-        let keypress = KeyMapPress::parse("MouseForward").unwrap();
-        assert_eq!(keymaps.get(&keypress).unwrap().len(), 1);
-
-        let keypress = KeyMapPress::parse("mousebackward").unwrap();
-        assert_eq!(keymaps.get(&keypress).unwrap().len(), 1);
-
-        let keypress = KeyMapPress::parse("Ctrl+MouseMiddle").unwrap();
         assert_eq!(keymaps.get(&keypress).unwrap().len(), 1);
 
         let keypress = KeyMapPress::parse("Ctrl++").unwrap();
@@ -352,7 +347,12 @@ command = "line_end"
 
     #[test]
     fn a_rejected_key_drops_its_whole_binding_with_a_warning() {
-        for key in ["ctrl+k foo", "ctrl+k [nosuchkey]", "badmod+k"] {
+        for key in [
+            "ctrl+k foo",
+            "ctrl+k [nosuchkey]",
+            "badmod+k",
+            "MouseForward",
+        ] {
             let loader = load(&format!(
                 "[[keymaps]]\nkey = \"{key}\"\ncommand = \"line_end\"\n"
             ));
