@@ -985,6 +985,100 @@ command = "goto_definition"
         out
     }
 
+    /// The keymaps Lapce loads with modal editing on, the nonmacOS defaults and then `user`.
+    fn modal_data(user: &str) -> KeyPressData {
+        let mut loader = KeyMapLoader::new();
+        for keymaps in [DEFAULT_KEYMAPS_COMMON, DEFAULT_KEYMAPS_NONMACOS] {
+            loader.load_from_str(keymaps, true, "defaults").unwrap();
+        }
+        if !user.is_empty() {
+            loader.load_from_str(user, true, "user").unwrap();
+        }
+        let (keymaps, command_keymaps) = loader.finalize();
+        KeyPressData {
+            count: RwSignal::new(None),
+            pending_keypress: RwSignal::new((Vec::new(), None)),
+            commands: std::rc::Rc::new(lapce_internal_commands()),
+            keymaps: std::rc::Rc::new(keymaps),
+            command_keymaps: std::rc::Rc::new(command_keymaps),
+            commands_with_keymap: Default::default(),
+            commands_without_keymap: Default::default(),
+        }
+    }
+
+    /// The commands `presses` run, in order, on a focus in Normal mode.
+    fn ran_in_normal(data: &KeyPressData, presses: Vec<KeyPress>) -> Vec<String> {
+        let focus = Focus {
+            mode: Mode::Normal,
+            ran: Default::default(),
+            text: Default::default(),
+        };
+        for press in presses {
+            data.key_press_down(press, &focus);
+        }
+        focus.ran.take()
+    }
+
+    fn typing(c: &str, code: Code, own: &str, modifiers: Modifiers) -> KeyPress {
+        key(
+            character(c),
+            code,
+            Location::Standard,
+            character(own),
+            false,
+            modifiers,
+        )
+    }
+
+    #[test]
+    fn a_binding_in_the_old_form_still_runs_and_a_later_one_runs_first() {
+        let cx = Scope::new();
+        // German Shift+Period types `:`.
+        let german_colon = || typing(":", Code::Period, ".", Modifiers::SHIFT);
+        let user = "[[keymaps]]\nkey = \"shift+.\"\ncommand = \"save\"\nmode = \"n\"\n";
+        assert_eq!(
+            ran_in_normal(&modal_data(user), vec![german_colon()]),
+            ["save"]
+        );
+        assert_eq!(
+            ran_in_normal(&modal_data(""), vec![german_colon()]),
+            ["palette.command"]
+        );
+        cx.dispose();
+    }
+
+    #[test]
+    fn each_press_of_a_sequence_matches_in_either_form() {
+        let cx = Scope::new();
+        // US `]` then Shift+0, which types `)`.
+        let presses = || {
+            vec![
+                typing("]", Code::BracketRight, "]", Modifiers::empty()),
+                typing(")", Code::Digit0, "0", Modifiers::SHIFT),
+            ]
+        };
+        let user = "[[keymaps]]\nkey = \"] shift+0\"\ncommand = \"save\"\nmode = \"n\"\n";
+        assert_eq!(ran_in_normal(&modal_data(user), presses()), ["save"]);
+        assert_eq!(
+            ran_in_normal(&modal_data(""), presses()),
+            ["next_unmatched_right_bracket"]
+        );
+        cx.dispose();
+    }
+
+    #[test]
+    fn a_default_is_unbound_by_its_old_spelling() {
+        let cx = Scope::new();
+        let user =
+            "[[keymaps]]\nkey = \"Shift+4\"\ncommand = \"-line_end\"\nmode = \"nv\"\n";
+        let data = modal_data(user);
+        let us_dollar = typing("$", Code::Digit4, "4", Modifiers::SHIFT);
+        assert_eq!(ran_in_normal(&data, vec![us_dollar]), Vec::<String>::new());
+        let dollar = crate::keypress::keymap::KeyMapPress::parse("$").unwrap();
+        assert!(data.command_keymaps["line_end"].iter().all(|k| k.key != dollar));
+        cx.dispose();
+    }
+
     /// The outcomes Lapce on its earlier floem gave for the same presses, in
     /// `key_resolution.txt`. Set `LAPCE_RECORD_KEY_RESOLUTION=1` to write them again.
     #[test]
