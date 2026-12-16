@@ -231,7 +231,7 @@ impl KeyPressData {
         if let Some(KeyMapPress {
             key: KeyMapKey::Logical(Key::Character(c)),
             mods,
-        }) = keypress.typed_form()
+        }) = keypress.typed_form(self.by_position)
         {
             if !mods.is_empty() {
                 return false;
@@ -407,7 +407,8 @@ impl KeyPressData {
                     });
                 if focus.get_mode() == Mode::Insert {
                     let old_keypress = keypress.clone();
-                    let mut forms = keypress.forms(takes_text(focus));
+                    let mut forms =
+                        keypress.forms(takes_text(focus), self.by_position);
                     for form in &mut forms {
                         form.mods.set(Modifiers::SHIFT, false);
                     }
@@ -487,7 +488,7 @@ impl KeyPressData {
         let takes_text = takes_text(check);
         let forms: Vec<Vec<KeyMapPress>> = keypresses
             .iter()
-            .map(|k| k.forms(takes_text))
+            .map(|k| k.forms(takes_text, self.by_position))
             .filter(|forms| !forms.is_empty())
             .collect();
         self.match_forms(&forms, check)

@@ -13,21 +13,33 @@ pub struct KeyPress {
 
 impl KeyPress {
     /// The press as bindings write it, or `None` for a press no binding can name yet (a dead or
-    /// unidentified key) or a repeated modifier.
-    pub fn typed_form(&self) -> Option<KeyMapPress> {
-        self.typed_and_base(Os::CURRENT).0
+    /// unidentified key) or a repeated modifier. By position, a US character key's press is
+    /// written as on a US layout.
+    pub fn typed_form(&self, by_position: bool) -> Option<KeyMapPress> {
+        by_position
+            .then(|| self.position_typed())
+            .flatten()
+            .or_else(|| self.typed_and_base(Os::CURRENT).0)
     }
 
     /// The press the shortcut recorder writes: the typed form when it loads back as itself, or a
     /// lone modifier, which the recorder shows while the rest of the press is held. A letter key
     /// whose own character is not Latin is written as its US letter, whatever the modifiers, and
-    /// a dead key or a key with no character as its physical code.
-    pub fn recorded(&self) -> Option<KeyMapPress> {
-        self.recorded_on(Os::CURRENT)
+    /// a dead key or a key with no character as its physical code. By position, a US character
+    /// key's press is written as on a US layout, whatever the modifiers.
+    pub fn recorded(&self, by_position: bool) -> Option<KeyMapPress> {
+        self.recorded_on(Os::CURRENT, by_position)
     }
 
-    pub(super) fn recorded_on(&self, os: Os) -> Option<KeyMapPress> {
-        self.us_letter()
+    pub(super) fn recorded_on(
+        &self,
+        os: Os,
+        by_position: bool,
+    ) -> Option<KeyMapPress> {
+        by_position
+            .then(|| self.position_typed())
+            .flatten()
+            .or_else(|| self.us_letter())
             .or_else(|| self.typed_and_base(os).0)
             .or_else(|| self.physical())
             .filter(|press| press.reads_back() || press.is_modifiers())
@@ -36,8 +48,58 @@ impl KeyPress {
     /// Every press a binding can match this one by, in order: the typed form, the base form when
     /// it differs, a non-Latin letter key's US letter unless the focus takes the text a plain or
     /// Shift-only press types, then the key's physical code.
-    pub fn forms(&self, takes_text: bool) -> Vec<KeyMapPress> {
-        self.forms_in(Os::CURRENT, takes_text)
+    ///
+    /// By position, a press on a US character key has its US typed form and its physical code,
+    /// except a plain or Shift-only press where the focus takes text, so typing never runs a
+    /// binding by position.
+    pub fn forms(&self, takes_text: bool, by_position: bool) -> Vec<KeyMapPress> {
+        self.forms_by(Os::CURRENT, takes_text, by_position)
+    }
+
+    pub(super) fn forms_by(
+        &self,
+        os: Os,
+        takes_text: bool,
+        by_position: bool,
+    ) -> Vec<KeyMapPress> {
+        let command = self
+            .mods
+            .intersects(Modifiers::CONTROL | Modifiers::ALT | Modifiers::META);
+        if by_position
+            && (command || !takes_text)
+            && let Some(typed) = self.position_typed()
+        {
+            let mut forms = vec![typed];
+            if let Some(physical) = self.physical()
+                && !forms.contains(&physical)
+            {
+                forms.push(physical);
+            }
+            return forms;
+        }
+        self.forms_in(os, takes_text)
+    }
+
+    /// The typed form of the US character for this key and Shift, or `None` off the US
+    /// character keys.
+    fn position_typed(&self) -> Option<KeyMapPress> {
+        let KeyInput::Keyboard { physical, .. } = &self.key else {
+            return None;
+        };
+        let (_, alone, shifted) =
+            US_KEYS.iter().find(|(code, ..)| code == physical)?;
+        let c = if self.mods.contains(Modifiers::SHIFT) {
+            shifted
+        } else {
+            alone
+        };
+        // On a US layout only Shift makes a character key's character, on every OS.
+        Some(typed(
+            c,
+            &Key::Character((*alone).into()),
+            self.mods,
+            Os::Linux,
+        ))
     }
 
     pub(super) fn forms_in(&self, os: Os, takes_text: bool) -> Vec<KeyMapPress> {
@@ -105,10 +167,12 @@ impl KeyPress {
         if own.is_ascii() {
             return None;
         }
-        let letter = US_LETTERS
+        let letter = US_KEYS
             .iter()
-            .find(|(code, _)| code == physical)
-            .map(|(_, letter)| *letter)?;
+            .find(|(code, alone, _)| {
+                code == physical && alone.chars().all(|c| c.is_ascii_lowercase())
+            })
+            .map(|(_, letter, _)| *letter)?;
         Some(KeyMapPress {
             key: character(letter.to_string()),
             mods: self.mods,
@@ -165,34 +229,55 @@ impl KeyPress {
     }
 }
 
-/// The US letter on each of KeyA to KeyZ.
-const US_LETTERS: [(Code, char); 26] = [
-    (Code::KeyA, 'a'),
-    (Code::KeyB, 'b'),
-    (Code::KeyC, 'c'),
-    (Code::KeyD, 'd'),
-    (Code::KeyE, 'e'),
-    (Code::KeyF, 'f'),
-    (Code::KeyG, 'g'),
-    (Code::KeyH, 'h'),
-    (Code::KeyI, 'i'),
-    (Code::KeyJ, 'j'),
-    (Code::KeyK, 'k'),
-    (Code::KeyL, 'l'),
-    (Code::KeyM, 'm'),
-    (Code::KeyN, 'n'),
-    (Code::KeyO, 'o'),
-    (Code::KeyP, 'p'),
-    (Code::KeyQ, 'q'),
-    (Code::KeyR, 'r'),
-    (Code::KeyS, 's'),
-    (Code::KeyT, 't'),
-    (Code::KeyU, 'u'),
-    (Code::KeyV, 'v'),
-    (Code::KeyW, 'w'),
-    (Code::KeyX, 'x'),
-    (Code::KeyY, 'y'),
-    (Code::KeyZ, 'z'),
+/// The 47 character keys of the US ANSI layout: code, character alone, character with Shift.
+const US_KEYS: [(Code, &str, &str); 47] = [
+    (Code::Backquote, "`", "~"),
+    (Code::Digit1, "1", "!"),
+    (Code::Digit2, "2", "@"),
+    (Code::Digit3, "3", "#"),
+    (Code::Digit4, "4", "$"),
+    (Code::Digit5, "5", "%"),
+    (Code::Digit6, "6", "^"),
+    (Code::Digit7, "7", "&"),
+    (Code::Digit8, "8", "*"),
+    (Code::Digit9, "9", "("),
+    (Code::Digit0, "0", ")"),
+    (Code::Minus, "-", "_"),
+    (Code::Equal, "=", "+"),
+    (Code::BracketLeft, "[", "{"),
+    (Code::BracketRight, "]", "}"),
+    (Code::Backslash, "\\", "|"),
+    (Code::Semicolon, ";", ":"),
+    (Code::Quote, "'", "\""),
+    (Code::Comma, ",", "<"),
+    (Code::Period, ".", ">"),
+    (Code::Slash, "/", "?"),
+    (Code::KeyA, "a", "A"),
+    (Code::KeyB, "b", "B"),
+    (Code::KeyC, "c", "C"),
+    (Code::KeyD, "d", "D"),
+    (Code::KeyE, "e", "E"),
+    (Code::KeyF, "f", "F"),
+    (Code::KeyG, "g", "G"),
+    (Code::KeyH, "h", "H"),
+    (Code::KeyI, "i", "I"),
+    (Code::KeyJ, "j", "J"),
+    (Code::KeyK, "k", "K"),
+    (Code::KeyL, "l", "L"),
+    (Code::KeyM, "m", "M"),
+    (Code::KeyN, "n", "N"),
+    (Code::KeyO, "o", "O"),
+    (Code::KeyP, "p", "P"),
+    (Code::KeyQ, "q", "Q"),
+    (Code::KeyR, "r", "R"),
+    (Code::KeyS, "s", "S"),
+    (Code::KeyT, "t", "T"),
+    (Code::KeyU, "u", "U"),
+    (Code::KeyV, "v", "V"),
+    (Code::KeyW, "w", "W"),
+    (Code::KeyX, "x", "X"),
+    (Code::KeyY, "y", "Y"),
+    (Code::KeyZ, "z", "Z"),
 ];
 
 fn character(c: String) -> KeyMapKey {
@@ -463,7 +548,7 @@ mod tests {
                 }),
             ),
         ] {
-            assert_eq!(press.recorded_on(Os::Linux), recorded, "{what}");
+            assert_eq!(press.recorded_on(Os::Linux, false), recorded, "{what}");
         }
     }
 
@@ -1146,14 +1231,14 @@ mod tests {
     #[test]
     fn a_dead_key_records_as_its_code_which_matches_it() {
         let press = probe("de", "Backquote none");
-        let recorded = press.recorded_on(Os::Linux).unwrap();
+        let recorded = press.recorded_on(Os::Linux, false).unwrap();
         assert_eq!(recorded, fixture_form("[Backquote]"));
         let loaded = KeyMapPress::parse(&recorded.to_string()).unwrap().remove(0);
         assert_eq!(loaded, recorded);
         assert!(press.forms_in(Os::Linux, false).contains(&loaded));
         // A press with a character records as before.
         assert_eq!(
-            probe("de", "KeyQ AltGr").recorded_on(Os::Linux),
+            probe("de", "KeyQ AltGr").recorded_on(Os::Linux, false),
             Some(fixture_form("@"))
         );
     }
@@ -1244,7 +1329,7 @@ mod tests {
             ("Russian KeyJ", &russian_j, "j"),
             ("Russian Ctrl+Semicolon", &semicolon, "ctrl+ж"),
         ] {
-            let form = press.recorded_on(Os::Linux).unwrap();
+            let form = press.recorded_on(Os::Linux, false).unwrap();
             assert_eq!(form, fixture_form(recorded), "{what}");
             let loaded = KeyMapPress::parse(&form.to_string()).unwrap().remove(0);
             assert_eq!(loaded, form, "{what} reads back");

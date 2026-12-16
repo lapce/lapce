@@ -556,7 +556,8 @@ fn keyboard_picker_view(
             cx.prevent_default();
             let key_event = event;
             if let Some(keypress) = KeyPressData::keypress(key_event) {
-                if let Some(keypress) = keypress.recorded() {
+                let by_position = config.get_untracked().core.shortcuts_by_position;
+                if let Some(keypress) = keypress.recorded(by_position) {
                     picker.keys.update(|keys| {
                         if let Some((last_key, last_key_confirmed)) = keys.last() {
                             if !*last_key_confirmed && last_key.is_modifiers() {
