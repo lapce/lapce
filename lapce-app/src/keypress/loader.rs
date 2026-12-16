@@ -321,4 +321,92 @@ command = "goto_definition"
             KeyMapKey::Logical(Key::Character("+".into()))
         );
     }
+
+    fn load(keymaps: &str) -> KeyMapLoader {
+        let mut loader = KeyMapLoader::new();
+        loader
+            .load_from_str(keymaps, true, "my/keymaps.toml")
+            .unwrap();
+        loader
+    }
+
+    #[test]
+    fn a_key_in_the_old_form_loads_as_the_new_with_one_warning() {
+        let loader = load(
+            r#"
+[[keymaps]]
+key = "shift+4"
+command = "line_end"
+"#,
+        );
+        assert_eq!(
+            loader.warnings(),
+            ["my/keymaps.toml: key \"shift+4\" is now written \"$\""]
+        );
+        let (keymaps, _) = loader.finalize();
+        assert_eq!(
+            keymaps.keys().cloned().collect::<Vec<_>>(),
+            vec![KeyMapPress::parse("$").unwrap()]
+        );
+    }
+
+    #[test]
+    fn a_rejected_key_drops_its_whole_binding_with_a_warning() {
+        for key in ["ctrl+k foo", "ctrl+k [nosuchkey]", "badmod+k"] {
+            let loader = load(&format!(
+                "[[keymaps]]\nkey = \"{key}\"\ncommand = \"line_end\"\n"
+            ));
+            assert_eq!(loader.warnings().len(), 1, "{key}: {:?}", loader.warnings());
+            assert!(
+                loader.warnings()[0].starts_with("my/keymaps.toml: ")
+                    && loader.warnings()[0].contains(key),
+                "{key}: {:?}",
+                loader.warnings()
+            );
+            let (keymaps, commands) = loader.finalize();
+            assert!(
+                keymaps.is_empty() && commands.is_empty(),
+                "{key}: {keymaps:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_default_binding_loads_without_warning_and_reads_back_from_its_label() {
+        let mut loader = KeyMapLoader::new();
+        for (name, file) in [
+            (
+                "common",
+                include_str!("../../../defaults/keymaps-common.toml"),
+            ),
+            (
+                "macos",
+                include_str!("../../../defaults/keymaps-macos.toml"),
+            ),
+            (
+                "nonmacos",
+                include_str!("../../../defaults/keymaps-nonmacos.toml"),
+            ),
+        ] {
+            loader.load_from_str(file, true, name).unwrap();
+        }
+        assert_eq!(loader.warnings(), [] as [String; 0]);
+        let (_, commands) = loader.finalize();
+        for keymap in commands.values().flatten() {
+            let written = keymap.key.iter().join(" ");
+            assert_eq!(
+                KeyMapPress::parse(&written).ok().as_ref(),
+                Some(&keymap.key),
+                "{written}"
+            );
+            if !cfg!(target_os = "macos") {
+                let label = keymap.key.iter().map(|k| k.label()).join(" ");
+                assert_eq!(
+                    KeyMapPress::parse(&label).ok().as_ref(),
+                    Some(&keymap.key),
+                    "{label}"
+                );
+            }
+        }
+    }
 }

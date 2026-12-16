@@ -611,7 +611,7 @@ impl Display for KeyMapKey {
 mod tests {
     use floem::ui_events::keyboard::{Code, Key, Modifiers, NamedKey};
 
-    use super::{KeyMapKey, KeyMapPress};
+    use super::{KeyMapKey, KeyMapPress, ParsedKeys};
 
     fn press(key: KeyMapKey) -> KeyMapPress {
         KeyMapPress {
@@ -769,6 +769,105 @@ mod tests {
     fn an_unknown_or_empty_bracketed_name_is_an_error() {
         for s in ["[nosuchkey]", "[]"] {
             assert!(s.parse::<KeyMapKey>().is_err(), "{s}");
+        }
+    }
+
+    /// The US keyboard's unshifted and shifted characters on the same key.
+    const US_SHIFTED: [(char, char); 21] = [
+        ('`', '~'),
+        ('1', '!'),
+        ('2', '@'),
+        ('3', '#'),
+        ('4', '$'),
+        ('5', '%'),
+        ('6', '^'),
+        ('7', '&'),
+        ('8', '*'),
+        ('9', '('),
+        ('0', ')'),
+        ('-', '_'),
+        ('=', '+'),
+        ('[', '{'),
+        (']', '}'),
+        ('\\', '|'),
+        (';', ':'),
+        ('\'', '"'),
+        (',', '<'),
+        ('.', '>'),
+        ('/', '?'),
+    ];
+
+    #[test]
+    fn shift_with_a_us_symbol_reads_as_the_shifted_character() {
+        let char_key =
+            |c: char| KeyMapKey::Logical(Key::Character(c.to_string().into()));
+        for (base, shifted) in US_SHIFTED {
+            for (mods_written, mods) in
+                [("", Modifiers::empty()), ("ctrl+", Modifiers::CONTROL)]
+            {
+                let written = format!("{mods_written}shift+{base}");
+                assert_eq!(
+                    KeyMapPress::parse_binding(&written).ok(),
+                    Some(ParsedKeys {
+                        presses: vec![KeyMapPress {
+                            key: char_key(shifted),
+                            mods,
+                        }],
+                        rewritten: true,
+                    }),
+                    "{written}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_character_is_written_as_typed() {
+        let char_key = |c: &str| KeyMapKey::Logical(Key::Character(c.into()));
+        for (written, key, mods) in [
+            ("$", "$", Modifiers::empty()),
+            ("ctrl+/", "/", Modifiers::CONTROL),
+            (":", ":", Modifiers::empty()),
+            (
+                "ctrl+shift+P",
+                "p",
+                Modifiers::CONTROL.union(Modifiers::SHIFT),
+            ),
+            ("shift+ç", "ç", Modifiers::SHIFT),
+        ] {
+            assert_eq!(
+                KeyMapPress::parse_binding(written).ok(),
+                Some(ParsedKeys {
+                    presses: vec![KeyMapPress {
+                        key: char_key(key),
+                        mods,
+                    }],
+                    rewritten: false,
+                }),
+                "{written}"
+            );
+        }
+        assert_eq!(
+            KeyMapPress::parse("shift+tab").unwrap(),
+            vec![KeyMapPress {
+                key: KeyMapKey::Logical(Key::Named(NamedKey::Tab)),
+                mods: Modifiers::SHIFT,
+            }]
+        );
+    }
+
+    #[test]
+    fn an_unknown_word_or_modifier_or_a_shifted_symbol_is_an_error() {
+        for written in [
+            "foo",
+            "ctrl+foo",
+            "g gg",
+            "hyperx+a",
+            "ctrl+k [nosuchkey]",
+            "shift+$",
+            "shift+€",
+        ] {
+            assert!(KeyMapPress::parse(written).is_err(), "{written}");
         }
     }
 }
