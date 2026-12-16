@@ -146,8 +146,10 @@ impl FromStr for KeyMapKey {
     type Err = anyhow::Error;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        let key = if s.starts_with('[') && s.ends_with(']') {
-            let code = match s[1..s.len() - 2].to_lowercase().as_str() {
+        let key = if let Some(name) =
+            s.strip_prefix('[').and_then(|s| s.strip_suffix(']'))
+        {
+            let code = match name.to_lowercase().as_str() {
                 "esc" => Code::Escape,
                 "space" => Code::Space,
                 "bs" => Code::Backspace,
@@ -217,8 +219,7 @@ impl FromStr for KeyMapKey {
                 "open" => Code::Open,
                 _ => {
                     return Err(anyhow::anyhow!(
-                        "unrecognized physical key code {}",
-                        &s[1..s.len() - 2]
+                        "unrecognized physical key code {name}"
                     ));
                 }
             };
