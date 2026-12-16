@@ -3,19 +3,14 @@ use floem::ui_events::pointer::PointerButton;
 use std::{path::Path, rc::Rc, sync::Arc};
 
 use floem::{
-    View,
+    ParentView, View,
     event::listener,
     kurbo::Rect,
     peniko::Color,
-    reactive::{
-        ReadSignal, RwSignal, SignalGet, SignalUpdate, SignalWith, create_rw_signal,
-    },
+    reactive::{ReadSignal, RwSignal, SignalGet, SignalUpdate, SignalWith},
     style::{AlignItems, CursorStyle, Position, Style},
     text::FontStyle,
-    views::{
-        Container, Decorators, Scroll, container, dyn_stack, label, stack, svg,
-        virtual_stack,
-    },
+    views::{Decorators, Label, Scroll, Stack, Svg, VirtualStack},
 };
 use lapce_core::selection::Selection;
 use lapce_rpc::{
@@ -30,6 +25,7 @@ use crate::{
     command::InternalCommand,
     config::{LapceConfig, color::LapceColor, icon::LapceIcons},
     editor_tab::{EditorTabChild, EditorTabData},
+    keyed_stack::keyed_stack,
     panel::{
         data::PanelSection, kind::PanelKind, position::PanelPosition,
         view::PanelBuilder,
@@ -73,14 +69,16 @@ pub fn file_explorer_panel(
         .add_height_style(
             "Open Editors",
             150.0,
-            container(open_editors_view(window_tab_data.clone()))
+            Stack::new()
+                .children(open_editors_view(window_tab_data.clone()))
                 .style(|s| s.size_full()),
             window_tab_data.panel.section_open(PanelSection::OpenEditor),
             move |s| s.apply_if(!config.get().ui.open_editors_visible, |s| s.hide()),
         )
         .add(
             "File Explorer",
-            container(file_explorer_view(data, source_control))
+            Stack::new()
+                .children(file_explorer_view(data, source_control))
                 .style(|s| s.size_full()),
             window_tab_data
                 .panel
@@ -169,37 +167,38 @@ fn file_node_text_view(
         FileNodeViewKind::Path(path) => {
             if node.is_root {
                 let file = path.clone();
-                container((
-                    label(move || {
-                        file.file_name()
-                            .map(|f| f.to_string_lossy().to_string())
-                            .unwrap_or_default()
-                    })
-                    .style(move |s| {
-                        s.height(ui_line_height.get())
-                            .color(file_node_text_color(
-                                config,
-                                node.clone(),
-                                source_control.clone(),
-                            ))
-                            .padding_right(5.0)
-                            .selectable(false)
-                    }),
-                    label(move || path.to_string_lossy().to_string()).style(
-                        move |s| {
+                Stack::new().children(
+                    Stack::new().children((
+                        Label::new(move || {
+                            file.file_name()
+                                .map(|f| f.to_string_lossy().to_string())
+                                .unwrap_or_default()
+                        })
+                        .style(move |s| {
                             s.height(ui_line_height.get())
-                                .color(
-                                    config
-                                        .get()
-                                        .color(LapceColor::PANEL_FOREGROUND_DIM),
-                                )
+                                .color(file_node_text_color(
+                                    config,
+                                    node.clone(),
+                                    source_control.clone(),
+                                ))
+                                .padding_right(5.0)
                                 .selectable(false)
-                        },
-                    ),
-                ))
+                        }),
+                        Label::new(move || path.to_string_lossy().to_string())
+                            .style(move |s| {
+                                s.height(ui_line_height.get())
+                                    .color(
+                                        config
+                                            .get()
+                                            .color(LapceColor::PANEL_FOREGROUND_DIM),
+                                    )
+                                    .selectable(false)
+                            }),
+                    )),
+                )
             } else {
-                container(
-                    label(move || {
+                Stack::new().children(
+                    Label::new(move || {
                         path.file_name()
                             .map(|f| f.to_string_lossy().to_string())
                             .unwrap_or_default()
@@ -241,7 +240,7 @@ fn file_node_text_view(
 }
 
 /// Input used for naming a file/directory
-fn file_node_input_view(data: FileExplorerData, err: Option<String>) -> Container {
+fn file_node_input_view(data: FileExplorerData, err: Option<String>) -> Stack {
     let ui_line_height = data.common.ui_line_height;
 
     let naming_editor_data = data.naming_editor_data.clone();
@@ -256,7 +255,7 @@ fn file_node_input_view(data: FileExplorerData, err: Option<String>) -> Containe
         .is_focused(is_focused)
         .key_focus(text_input_file_explorer_data)
         .build_editor(naming_editor_data.clone())
-        .keyboard_navigable()
+        .style(|s| s.keyboard_navigable())
         .on_event_stop(listener::FocusLost, move |_, _| {
             data.finish_naming();
             data.naming.set(Naming::None);
@@ -275,34 +274,38 @@ fn file_node_input_view(data: FileExplorerData, err: Option<String>) -> Containe
     text_input_id.request_focus();
 
     if let Some(err) = err {
-        container(
-            stack((
-                text_input_view,
-                label(move || err.clone()).style(move |s| {
-                    let config = config.get();
+        Stack::new().children(
+            Stack::new()
+                .children((
+                    text_input_view,
+                    Label::new(move || err.clone()).style(move |s| {
+                        let config = config.get();
 
-                    let editor_background_color =
-                        config.color(LapceColor::PANEL_CURRENT_BACKGROUND);
-                    let error_background_color =
-                        config.color(LapceColor::ERROR_LENS_ERROR_BACKGROUND);
+                        let editor_background_color =
+                            config.color(LapceColor::PANEL_CURRENT_BACKGROUND);
+                        let error_background_color =
+                            config.color(LapceColor::ERROR_LENS_ERROR_BACKGROUND);
 
-                    let background_color = blend_colors(
-                        editor_background_color,
-                        error_background_color,
-                    );
+                        let background_color = blend_colors(
+                            editor_background_color,
+                            error_background_color,
+                        );
 
-                    s.position(Position::Absolute)
-                        .inset_top(ui_line_height.get())
-                        .width_full()
-                        .color(config.color(LapceColor::ERROR_LENS_ERROR_FOREGROUND))
-                        .background(background_color)
-                        .z_index(100)
-                }),
-            ))
-            .style(|s| s.flex_grow(1.0f32)),
+                        s.position(Position::Absolute)
+                            .inset_top(ui_line_height.get())
+                            .width_full()
+                            .color(
+                                config
+                                    .color(LapceColor::ERROR_LENS_ERROR_FOREGROUND),
+                            )
+                            .background(background_color)
+                            .z_index(100)
+                    }),
+                ))
+                .style(|s| s.flex_grow(1.0f32)),
         )
     } else {
-        container(text_input_view)
+        Stack::new().children(text_input_view)
     }
     .style(move |s| s.width_full())
 }
@@ -318,11 +321,11 @@ fn file_explorer_view(
     let scroll_to_line = data.scroll_to_line;
     let select = data.select;
     let secondary_click_data = data.clone();
-    let scroll_rect = create_rw_signal(Rect::ZERO);
+    let scroll_rect = RwSignal::new(Rect::ZERO);
     let focus = data.common.focus;
 
     Scroll::new(
-        virtual_stack(
+        VirtualStack::full(
             move || FileNodeVirtualList::new(root.get(), data.naming.get()),
             move |node| (node.kind.clone(), node.is_dir, node.open, node.level),
             move |node| {
@@ -336,99 +339,100 @@ fn file_explorer_view(
                 let open = node.open;
                 let is_dir = node.is_dir;
 
-                let view = stack((
-                    svg(move || {
-                        let config = config.get();
-                        let svg_str = match open {
-                            true => LapceIcons::ITEM_OPENED,
-                            false => LapceIcons::ITEM_CLOSED,
-                        };
-                        config.ui_svg(svg_str)
-                    })
-                    .style(move |s| {
-                        let config = config.get();
-                        let size = config.ui.icon_size() as f32;
-
-                        let color = if is_dir {
-                            config.color(LapceColor::LAPCE_ICON_ACTIVE)
-                        } else {
-                            Color::TRANSPARENT
-                        };
-                        s.size(size, size)
-                            .flex_shrink(0.0f32)
-                            .margin_left(10.0)
-                            .color(color)
-                    }),
-                    {
-                        let kind = kind.clone();
-                        let kind_for_style = kind.clone();
-                        // TODO: use the current naming input as the path for the file svg
-                        svg(move || {
-                            let config = config.get();
-                            if is_dir {
+                let view =
+                    Stack::new()
+                        .children((
+                            Svg::new(move || {
+                                let config = config.get();
                                 let svg_str = match open {
-                                    true => LapceIcons::DIRECTORY_OPENED,
-                                    false => LapceIcons::DIRECTORY_CLOSED,
+                                    true => LapceIcons::ITEM_OPENED,
+                                    false => LapceIcons::ITEM_CLOSED,
                                 };
                                 config.ui_svg(svg_str)
-                            } else if let Some(path) = kind.path() {
-                                config.file_svg(path).0
-                            } else {
-                                config.ui_svg(LapceIcons::FILE)
+                            })
+                            .style(move |s| {
+                                let config = config.get();
+                                let size = config.ui.icon_size() as f32;
+
+                                let color = if is_dir {
+                                    config.color(LapceColor::LAPCE_ICON_ACTIVE)
+                                } else {
+                                    Color::TRANSPARENT
+                                };
+                                s.size(size, size)
+                                    .flex_shrink(0.0f32)
+                                    .margin_left(10.0)
+                                    .color(color)
+                            }),
+                            {
+                                let kind = kind.clone();
+                                let kind_for_style = kind.clone();
+                                // TODO: use the current naming input as the path for the file svg
+                                Svg::new(move || {
+                                    let config = config.get();
+                                    if is_dir {
+                                        let svg_str = match open {
+                                            true => LapceIcons::DIRECTORY_OPENED,
+                                            false => LapceIcons::DIRECTORY_CLOSED,
+                                        };
+                                        config.ui_svg(svg_str)
+                                    } else if let Some(path) = kind.path() {
+                                        config.file_svg(path).0
+                                    } else {
+                                        config.ui_svg(LapceIcons::FILE)
+                                    }
+                                })
+                                .style(move |s| {
+                                    let config = config.get();
+                                    let size = config.ui.icon_size() as f32;
+
+                                    s.size(size, size)
+                                        .flex_shrink(0.0f32)
+                                        .margin_horiz(6.0)
+                                        .apply_if(is_dir, |s| {
+                                            s.color(config.color(
+                                                LapceColor::LAPCE_ICON_ACTIVE,
+                                            ))
+                                        })
+                                        .apply_if(!is_dir, |s| {
+                                            s.apply_opt(
+                                                kind_for_style.path().and_then(
+                                                    |p| config.file_svg(p).1,
+                                                ),
+                                                Style::color,
+                                            )
+                                        })
+                                })
+                            },
+                            file_node_text_view(data, node, source_control.clone()),
+                        ))
+                        .style({
+                            let kind = kind.clone();
+                            move |s| {
+                                s.padding_right(15.0)
+                                    .min_width_full()
+                                    .padding_left((level * 10) as f32)
+                                    .align_items(AlignItems::CENTER)
+                                    .hover(|s| {
+                                        s.background(config.get().color(
+                                            LapceColor::PANEL_HOVERED_BACKGROUND,
+                                        ))
+                                        .cursor(CursorStyle::Pointer)
+                                    })
+                                    .apply_if(
+                                        select
+                                            .get()
+                                            .map(|x| x == kind)
+                                            .unwrap_or_default(),
+                                        |x| {
+                                            x.background(config.get().color(
+                                                LapceColor::PANEL_CURRENT_BACKGROUND,
+                                            ))
+                                        },
+                                    )
                             }
                         })
-                        .style(move |s| {
-                            let config = config.get();
-                            let size = config.ui.icon_size() as f32;
-
-                            s.size(size, size)
-                                .flex_shrink(0.0f32)
-                                .margin_horiz(6.0)
-                                .apply_if(is_dir, |s| {
-                                    s.color(
-                                        config.color(LapceColor::LAPCE_ICON_ACTIVE),
-                                    )
-                                })
-                                .apply_if(!is_dir, |s| {
-                                    s.apply_opt(
-                                        kind_for_style
-                                            .path()
-                                            .and_then(|p| config.file_svg(p).1),
-                                        Style::color,
-                                    )
-                                })
-                        })
-                    },
-                    file_node_text_view(data, node, source_control.clone()),
-                ))
-                .style({
-                    let kind = kind.clone();
-                    move |s| {
-                        s.padding_right(15.0)
-                            .min_width_full()
-                            .padding_left((level * 10) as f32)
-                            .align_items(AlignItems::CENTER)
-                            .hover(|s| {
-                                s.background(
-                                    config
-                                        .get()
-                                        .color(LapceColor::PANEL_HOVERED_BACKGROUND),
-                                )
-                                .cursor(CursorStyle::Pointer)
-                            })
-                            .apply_if(
-                                select.get().map(|x| x == kind).unwrap_or_default(),
-                                |x| {
-                                    x.background(
-                                        config.get().color(
-                                            LapceColor::PANEL_CURRENT_BACKGROUND,
-                                        ),
-                                    )
-                                },
-                            )
-                    }
-                })
-                .debug_name("file item");
+                        .debug_name("file item");
 
                 // Only handle click events if we are not naming the file node
                 if let FileNodeViewKind::Path(path) = &kind {
@@ -436,21 +440,21 @@ fn file_explorer_view(
                     let double_click_path = path.clone();
                     let secondary_click_path = path.clone();
                     let aux_click_path = path.clone();
-                    view.on_click_stop({
+                    view.on_event_stop(listener::Click, {
                         let kind = kind.clone();
-                        move |_| {
+                        move |_, _| {
                             click_data.click(&click_path, config);
                             select.update(|x| *x = Some(kind.clone()));
                             focus.set(Focus::Panel(PanelKind::FileExplorer));
                         }
                     })
-                    .on_double_click({
-                        move |_| {
+                    .on_event(listener::DoubleClick, {
+                        move |_, _| {
                             double_click_data
                                 .double_click(&double_click_path, config)
                         }
                     })
-                    .on_secondary_click_stop(move |_| {
+                    .on_event_stop(listener::SecondaryClick, move |_, _| {
                         secondary_click_data.secondary_click(&secondary_click_path);
                     })
                     .on_event_stop(
@@ -472,7 +476,7 @@ fn file_explorer_view(
         .style(|s| s.absolute().flex_col().min_width_full()),
     )
     .style(|s| s.absolute().size_full().line_height(1.8))
-    .on_secondary_click_stop(move |_| {
+    .on_event_stop(listener::SecondaryClick, move |_, _| {
         if let Naming::None = naming.get_untracked() {
             if let Some(path) = &secondary_click_data.common.workspace.path {
                 secondary_click_data.secondary_click(path);
@@ -516,107 +520,120 @@ fn open_editors_view(window_tab_data: Rc<WindowTabData>) -> impl View {
             editor_tab.with_untracked(|editor_tab| editor_tab.editor_tab_id);
         let child_for_close = child.clone();
         let info = child.view_info(editors, diff_editors, plugin, config);
-        let hovered = create_rw_signal(false);
+        let hovered = RwSignal::new(false);
 
-        stack((
-            clickable_icon(
-                move || {
-                    if hovered.get() || info.with(|info| info.is_pristine) {
-                        LapceIcons::CLOSE
-                    } else {
-                        LapceIcons::UNSAVED
-                    }
-                },
-                move || {
-                    let editor_tab_id =
-                        editor_tab.with_untracked(|t| t.editor_tab_id);
-                    internal_command.send(InternalCommand::EditorTabChildClose {
-                        editor_tab_id,
-                        child: child_for_close.clone(),
-                    });
-                },
-                || false,
-                || false,
-                || "Close",
-                config,
-            )
-            .on_event_stop(listener::PointerEnter, move |_, _| {
-                hovered.set(true);
-            })
-            .on_event_stop(listener::PointerLeave, move |_, _| {
-                hovered.set(false);
-            })
-            .on_event_stop(listener::PointerDown, |_, _| {})
-            .style(|s| s.margin_left(10.0)),
-            container(svg(move || info.with(|info| info.icon.clone())).style(
-                move |s| {
-                    let size = config.get().ui.icon_size() as f32;
-                    s.size(size, size)
-                        .apply_opt(info.with(|info| info.color), |s, c| s.color(c))
-                },
-            ))
-            .style(|s| s.padding_horiz(6.0)),
-            label(move || info.with(|info| info.name.clone())).style(move |s| {
-                s.apply_if(
-                    !info
-                        .with(|info| info.confirmed)
-                        .map(|confirmed| confirmed.get())
-                        .unwrap_or(true),
-                    |s| s.font_style(FontStyle::Italic),
+        Stack::new()
+            .children((
+                clickable_icon(
+                    move || {
+                        if hovered.get() || info.with(|info| info.is_pristine) {
+                            LapceIcons::CLOSE
+                        } else {
+                            LapceIcons::UNSAVED
+                        }
+                    },
+                    move || {
+                        let editor_tab_id =
+                            editor_tab.with_untracked(|t| t.editor_tab_id);
+                        internal_command.send(
+                            InternalCommand::EditorTabChildClose {
+                                editor_tab_id,
+                                child: child_for_close.clone(),
+                            },
+                        );
+                    },
+                    || false,
+                    || false,
+                    || "Close",
+                    config,
                 )
-            }),
-        ))
-        .style(move |s| {
-            let config = config.get();
-            s.items_center()
-                .width_pct(100.0)
-                .cursor(CursorStyle::Pointer)
-                .apply_if(
-                    active_editor_tab.get() == Some(editor_tab_id)
-                        && editor_tab.with(|editor_tab| editor_tab.active)
-                            == child_index.get(),
-                    |s| {
-                        s.background(
-                            config.color(LapceColor::PANEL_CURRENT_BACKGROUND),
+                .on_event_stop(listener::PointerEnter, move |_, _| {
+                    hovered.set(true);
+                })
+                .on_event_stop(listener::PointerLeave, move |_, _| {
+                    hovered.set(false);
+                })
+                .on_event_stop(listener::PointerDown, |_, _| {})
+                .style(|s| s.margin_left(10.0)),
+                Stack::new()
+                    .children(
+                        Svg::new(move || info.with(|info| info.icon.clone())).style(
+                            move |s| {
+                                let size = config.get().ui.icon_size() as f32;
+                                s.size(size, size).apply_opt(
+                                    info.with(|info| info.color),
+                                    |s, c| s.color(c),
+                                )
+                            },
+                        ),
+                    )
+                    .style(|s| s.padding_horiz(6.0)),
+                Label::new(move || info.with(|info| info.name.clone())).style(
+                    move |s| {
+                        s.apply_if(
+                            !info
+                                .with(|info| info.confirmed)
+                                .map(|confirmed| confirmed.get())
+                                .unwrap_or(true),
+                            |s| s.font_style(FontStyle::Italic),
                         )
                     },
-                )
-                .hover(|s| {
-                    s.background(config.color(LapceColor::PANEL_HOVERED_BACKGROUND))
-                })
-        })
-        .on_event_cont(listener::PointerDown, move |_, _| {
-            editor_tab.update(|editor_tab| {
-                editor_tab.active = child_index.get_untracked();
-            });
-            active_editor_tab.set(Some(editor_tab_id));
-        })
+                ),
+            ))
+            .style(move |s| {
+                let config = config.get();
+                s.items_center()
+                    .width_pct(100.0)
+                    .cursor(CursorStyle::Pointer)
+                    .apply_if(
+                        active_editor_tab.get() == Some(editor_tab_id)
+                            && editor_tab.with(|editor_tab| editor_tab.active)
+                                == child_index.get(),
+                        |s| {
+                            s.background(
+                                config.color(LapceColor::PANEL_CURRENT_BACKGROUND),
+                            )
+                        },
+                    )
+                    .hover(|s| {
+                        s.background(
+                            config.color(LapceColor::PANEL_HOVERED_BACKGROUND),
+                        )
+                    })
+            })
+            .on_event_cont(listener::PointerDown, move |_, _| {
+                editor_tab.update(|editor_tab| {
+                    editor_tab.active = child_index.get_untracked();
+                });
+                active_editor_tab.set(Some(editor_tab_id));
+            })
     };
 
     Scroll::new(
-        dyn_stack(
+        keyed_stack(
             move || editor_tabs.get().into_iter().enumerate(),
             move |(index, (editor_tab_id, _))| (*index, *editor_tab_id),
             move |(index, (_, editor_tab))| {
                 let plugin = plugin.clone();
-                stack((
-                    label(move || format!("Group {}", index + 1))
-                        .style(|s| s.margin_left(10.0)),
-                    dyn_stack(
-                        move || editor_tab.get().children,
-                        move |(_, _, child)| child.id(),
-                        move |(child_index, _, child)| {
-                            child_view(
-                                plugin.clone(),
-                                editor_tab,
-                                child_index,
-                                child,
-                            )
-                        },
-                    )
-                    .style(|s| s.flex_col().width_pct(100.0)),
-                ))
-                .style(|s| s.flex_col())
+                Stack::new()
+                    .children((
+                        Label::new(move || format!("Group {}", index + 1))
+                            .style(|s| s.margin_left(10.0)),
+                        keyed_stack(
+                            move || editor_tab.get().children,
+                            move |(_, _, child)| child.id(),
+                            move |(child_index, _, child)| {
+                                child_view(
+                                    plugin.clone(),
+                                    editor_tab,
+                                    child_index,
+                                    child,
+                                )
+                            },
+                        )
+                        .style(|s| s.flex_col().width_pct(100.0)),
+                    ))
+                    .style(|s| s.flex_col())
             },
         )
         .style(|s| s.flex_col().width_pct(100.0)),

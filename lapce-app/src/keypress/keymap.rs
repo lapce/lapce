@@ -51,8 +51,7 @@ impl KeyMapPress {
         if let KeyMapKey::Physical(physical) = &self.key {
             matches!(
                 physical,
-                Code::Super
-                    | Code::MetaLeft
+                Code::MetaLeft
                     | Code::MetaRight
                     | Code::ShiftLeft
                     | Code::ShiftRight
@@ -65,7 +64,6 @@ impl KeyMapPress {
             matches!(
                 key,
                 NamedKey::Meta
-                    | NamedKey::Super
                     | NamedKey::Shift
                     | NamedKey::Control
                     | NamedKey::Alt
@@ -164,12 +162,11 @@ impl FromStr for KeyMapKey {
                 "control" => Code::ControlLeft,
                 "fn" => Code::Fn,
                 "fnlock" => Code::FnLock,
-                "meta" => Code::Super,
+                "meta" => Code::MetaLeft,
                 "numlock" => Code::NumLock,
                 "scrolllock" => Code::ScrollLock,
                 "shift" => Code::ShiftLeft,
-                "hyper" => Code::Hyper,
-                "super" => Code::Super,
+                "super" => Code::MetaLeft,
                 "enter" => Code::Enter,
                 "tab" => Code::Tab,
                 "arrowdown" => Code::ArrowDown,
@@ -246,6 +243,8 @@ impl FromStr for KeyMapKey {
                 "numlock" => Key::Named(NamedKey::NumLock),
                 "scrolllock" => Key::Named(NamedKey::ScrollLock),
                 "shift" => Key::Named(NamedKey::Shift),
+                // xkb still reports Hyper_L and Hyper_R as this legacy key.
+                #[allow(deprecated)]
                 "hyper" => Key::Named(NamedKey::Hyper),
                 "super" => Key::Named(NamedKey::Meta),
                 "enter" => Key::Named(NamedKey::Enter),
@@ -488,13 +487,6 @@ impl Display for KeyMapKey {
                     Code::AudioVolumeMute => f.write_str("AudioVolumeMute"),
                     Code::AudioVolumeUp => f.write_str("AudioVolumeUp"),
                     Code::WakeUp => f.write_str("WakeUp"),
-                    Code::Super => match std::env::consts::OS {
-                        "macos" => f.write_str("Cmd"),
-                        "windows" => f.write_str("Win"),
-                        _ => f.write_str("Meta"),
-                    },
-                    Code::Hyper => f.write_str("Hyper"),
-                    Code::Turbo => f.write_str("Turbo"),
                     Code::Abort => f.write_str("Abort"),
                     Code::Resume => f.write_str("Resume"),
                     Code::Suspend => f.write_str("Suspend"),
@@ -566,7 +558,6 @@ impl Display for KeyMapKey {
                     NamedKey::Fn => f.write_str("Fn"),
                     NamedKey::Shift => f.write_str("Shift"),
                     NamedKey::Meta => f.write_str("Meta"),
-                    NamedKey::Super => f.write_str("Meta"),
                     NamedKey::Control => f.write_str("Ctrl"),
                     NamedKey::Alt => f.write_str("Alt"),
                     NamedKey::AltGraph => f.write_str("AltGraph"),
@@ -593,6 +584,56 @@ impl Display for KeyMapKey {
             Self::Pointer(B::X2) => f.write_str("MouseForward"),
             Self::Pointer(B::X1) => f.write_str("MouseBackward"),
             Self::Pointer(_) => f.write_str("MouseUnimplemented"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use floem::ui_events::keyboard::{Code, Key, Modifiers, NamedKey};
+
+    use super::{KeyMapKey, KeyMapPress};
+
+    fn press(key: KeyMapKey) -> KeyMapPress {
+        KeyMapPress {
+            key,
+            mods: Modifiers::empty(),
+        }
+    }
+
+    #[test]
+    fn meta_keys_are_modifiers() {
+        for key in [
+            KeyMapKey::Physical(Code::MetaLeft),
+            KeyMapKey::Physical(Code::MetaRight),
+            KeyMapKey::Logical(Key::Named(NamedKey::Meta)),
+        ] {
+            assert!(press(key.clone()).is_modifiers(), "{key:?}");
+        }
+        assert!(
+            !press(KeyMapKey::Logical(Key::Character("a".into()))).is_modifiers()
+        );
+    }
+
+    #[test]
+    fn meta_and_super_name_the_meta_key() {
+        for name in ["meta", "super"] {
+            assert_eq!(
+                name.parse::<KeyMapKey>().unwrap(),
+                KeyMapKey::Logical(Key::Named(NamedKey::Meta)),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn meta_keys_display_as_meta() {
+        for (key, shown) in [
+            (KeyMapKey::Physical(Code::MetaLeft), "[Meta]"),
+            (KeyMapKey::Physical(Code::MetaRight), "[Meta]"),
+            (KeyMapKey::Logical(Key::Named(NamedKey::Meta)), "Meta"),
+        ] {
+            assert_eq!(key.to_string(), shown, "{key:?}");
         }
     }
 }

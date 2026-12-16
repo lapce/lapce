@@ -1,12 +1,12 @@
 use std::{ops::AddAssign, rc::Rc};
 
 use floem::{
-    IntoView, View, ViewId,
+    IntoView, ParentView, View, ViewId,
+    event::listener,
     reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith},
     style::CursorStyle,
     views::{
-        Decorators, Scroll, VirtualVector, container, empty, label, stack, svg,
-        virtual_stack,
+        Decorators, Empty, Label, Scroll, Stack, Svg, VirtualStack, VirtualVector,
     },
 };
 use lsp_types::{CallHierarchyItem, Range};
@@ -131,16 +131,16 @@ pub fn show_hierarchy_panel(
     let ui_line_height = call_hierarchy_data.common.ui_line_height;
     let scroll_to_line = call_hierarchy_data.scroll_to_line;
     Scroll::new(
-        virtual_stack(
+        VirtualStack::full(
             move || VirtualList::new(call_hierarchy_data.root.get()),
             move |(_, _, item)| item.get_untracked().view_id,
             move |(_, level, rw_data)| {
                 let data = rw_data.get_untracked();
                 let open = data.open;
                 let kind = data.item.kind;
-                stack((
-                    container(
-                        svg(move || {
+                Stack::new().children((
+                    Stack::new().children(
+                        Svg::new(move || {
                             let config = config.get();
                             let svg_str = match open.get() {
                                 true => LapceIcons::ITEM_OPENED,
@@ -156,9 +156,9 @@ pub fn show_hierarchy_panel(
                         })
                     )
                     .style(|s| s.padding(4.0).margin_left(6.0).margin_right(2.0))
-                    .on_click_stop({
+                    .on_event_stop(listener::Click, {
                         let window_tab_data = window_tab_data.clone();
-                        move |_x| {
+                        move |_x, _| {
                             open.update(|x| {
                                 *x = !*x;
                             });
@@ -171,7 +171,7 @@ pub fn show_hierarchy_panel(
                             }
                         }
                     }),
-                    svg(move || {
+                    Svg::new(move || {
                         let config = config.get();
                         config
                             .symbol_svg(&kind)
@@ -188,13 +188,13 @@ pub fn show_hierarchy_panel(
                         }),
                     data.item.name.clone().into_view(),
                     if data.item.detail.is_some() {
-                        label(move || {
+                        Label::new(move || {
                             data.item.detail.clone().unwrap_or_default().replace('\n', "↵")
                         }).style(move |s| s.margin_left(6.0)
                                                 .color(config.get().color(LapceColor::EDITOR_DIM))
                         ).into_any()
                     } else {
-                        empty().into_any()
+                        Empty::new().into_any()
                     },
                 ))
                 .style(move |s| {
@@ -211,10 +211,10 @@ pub fn show_hierarchy_panel(
                             .cursor(CursorStyle::Pointer)
                         })
                 })
-                .on_click_stop({
+                .on_event_stop(listener::Click, {
                     let window_tab_data = window_tab_data.clone();
                     let data = rw_data;
-                    move |_| {
+                    move |_, _| {
                         if !rw_data.get_untracked().init {
                             window_tab_data.common.internal_command.send(
                                 InternalCommand::CallHierarchyIncoming { item_id: rw_data.get_untracked().view_id },

@@ -3,21 +3,20 @@ use floem::context::{LayoutChangedListener, VisualChangedListener};
 use std::{collections::BTreeMap, rc::Rc, sync::Arc, time::Duration};
 
 use floem::{
-    IntoView, View,
+    IntoView, ParentView, View,
     action::{TimerToken, add_overlay, exec_after, remove_overlay},
     event::listener,
     peniko::kurbo::{Point, Rect, Size},
     reactive::{
-        Memo, ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith,
-        create_effect, create_memo, create_rw_signal,
+        Effect, Memo, ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate,
+        SignalWith,
     },
     style::CursorStyle,
     text::{Attrs, AttrsList, FamilyOwned, TextBoxEdge, TextLayout},
     ui_events::keyboard::Modifiers,
     views::{
-        Decorators, VirtualVector, container, dyn_stack, empty, label,
-        scroll::{PropagatePointerWheel, scroll},
-        stack, svg, text, virtual_stack,
+        Decorators, Empty, Label, Stack, Svg, VirtualStack, VirtualVector,
+        scroll::{PropagatePointerWheel, Scroll},
     },
 };
 use indexmap::IndexMap;
@@ -35,6 +34,7 @@ use crate::{
         editor::EditorConfig, icon::LapceIcons, terminal::TerminalConfig,
         ui::UIConfig,
     },
+    keyed_stack::keyed_stack,
     keypress::KeyPressFocus,
     main_split::Editors,
     plugin::InstalledVoltData,
@@ -343,7 +343,7 @@ pub fn settings_view(
     let items = settings_data.items;
     let kinds = settings_data.kinds;
     let filtered_items_signal = settings_data.filtered_items;
-    create_effect(move |_| {
+    Effect::new(move |_| {
         let doc = doc.get();
         let pattern = doc.buffer.with(|b| b.to_string().to_lowercase());
         let plugin_items = settings_data.plugin_items.get();
@@ -368,12 +368,12 @@ pub fn settings_view(
         filtered_items_signal.set(filtered_items);
     });
 
-    let ensure_visible = create_rw_signal(Rect::ZERO);
-    let settings_content_size = create_rw_signal(Size::ZERO);
-    let scroll_pos = create_rw_signal(Point::ZERO);
+    let ensure_visible = RwSignal::new(Rect::ZERO);
+    let settings_content_size = RwSignal::new(Size::ZERO);
+    let scroll_pos = RwSignal::new(Point::ZERO);
 
     let current_kind = {
-        create_memo(move |_| {
+        Memo::new(move |_| {
             let scroll_pos = scroll_pos.get();
             let scroll_y = scroll_pos.y + 30.0;
 
@@ -399,157 +399,176 @@ pub fn settings_view(
                               pos: Box<dyn Fn() -> Option<RwSignal<Point>>>,
                               margin: f32| {
         let kind = k.clone();
-        container(
-            label(move || k.clone())
-                .style(move |s| s.text_ellipsis().padding_left(margin)),
-        )
-        .on_click_stop(move |_| {
-            if let Some(pos) = pos() {
-                ensure_visible.set(
-                    settings_content_size
-                        .get_untracked()
-                        .to_rect()
-                        .with_origin(pos.get_untracked()),
-                );
-            }
-        })
-        .style(move |s| {
-            let config = config.get();
-            s.padding_horiz(20.0)
-                .width_pct(100.0)
-                .apply_if(kind == current_kind.get(), |s| {
-                    s.background(config.color(LapceColor::PANEL_CURRENT_BACKGROUND))
-                })
-                .hover(|s| {
-                    s.cursor(CursorStyle::Pointer).background(
-                        config.color(LapceColor::PANEL_HOVERED_BACKGROUND),
-                    )
-                })
-                .active(|s| {
-                    s.background(
-                        config.color(LapceColor::PANEL_HOVERED_ACTIVE_BACKGROUND),
-                    )
-                })
-        })
+        Stack::new()
+            .children(
+                Label::new(move || k.clone())
+                    .style(move |s| s.text_ellipsis().padding_left(margin)),
+            )
+            .on_event_stop(listener::Click, move |_, _| {
+                if let Some(pos) = pos() {
+                    ensure_visible.set(
+                        settings_content_size
+                            .get_untracked()
+                            .to_rect()
+                            .with_origin(pos.get_untracked()),
+                    );
+                }
+            })
+            .style(move |s| {
+                let config = config.get();
+                s.padding_horiz(20.0)
+                    .width_pct(100.0)
+                    .apply_if(kind == current_kind.get(), |s| {
+                        s.background(
+                            config.color(LapceColor::PANEL_CURRENT_BACKGROUND),
+                        )
+                    })
+                    .hover(|s| {
+                        s.cursor(CursorStyle::Pointer).background(
+                            config.color(LapceColor::PANEL_HOVERED_BACKGROUND),
+                        )
+                    })
+                    .active(|s| {
+                        s.background(
+                            config
+                                .color(LapceColor::PANEL_HOVERED_ACTIVE_BACKGROUND),
+                        )
+                    })
+            })
     };
 
     let switcher = || {
-        stack((
-            dyn_stack(
-                move || kinds.get().clone(),
-                |(k, _)| k.clone(),
-                move |(k, pos)| switcher_item(k, Box::new(move || Some(pos)), 0.0),
-            )
-            .style(|s| s.flex_col().width_pct(100.0)),
-            stack((
-                switcher_item(
-                    "Plugin Settings".to_string(),
-                    Box::new(move || {
-                        plugin_kinds
-                            .with_untracked(|k| k.get(0).map(|(_, pos)| *pos))
-                    }),
-                    0.0,
-                ),
-                dyn_stack(
-                    move || plugin_kinds.get(),
+        Stack::new()
+            .children((
+                keyed_stack(
+                    move || kinds.get().clone(),
                     |(k, _)| k.clone(),
                     move |(k, pos)| {
-                        switcher_item(k, Box::new(move || Some(pos)), 10.0)
+                        switcher_item(k, Box::new(move || Some(pos)), 0.0)
                     },
                 )
                 .style(|s| s.flex_col().width_pct(100.0)),
+                Stack::new()
+                    .children((
+                        switcher_item(
+                            "Plugin Settings".to_string(),
+                            Box::new(move || {
+                                plugin_kinds.with_untracked(|k| {
+                                    k.get(0).map(|(_, pos)| *pos)
+                                })
+                            }),
+                            0.0,
+                        ),
+                        keyed_stack(
+                            move || plugin_kinds.get(),
+                            |(k, _)| k.clone(),
+                            move |(k, pos)| {
+                                switcher_item(k, Box::new(move || Some(pos)), 10.0)
+                            },
+                        )
+                        .style(|s| s.flex_col().width_pct(100.0)),
+                    ))
+                    .style(move |s| {
+                        s.width_pct(100.0)
+                            .flex_col()
+                            .apply_if(plugin_kinds.with(|k| k.is_empty()), |s| {
+                                s.hide()
+                            })
+                    }),
             ))
             .style(move |s| {
                 s.width_pct(100.0)
                     .flex_col()
-                    .apply_if(plugin_kinds.with(|k| k.is_empty()), |s| s.hide())
-            }),
-        ))
-        .style(move |s| {
-            s.width_pct(100.0)
-                .flex_col()
-                .line_height(1.8)
-                .font_size(config.get().ui.font_size() as f32 + 1.0)
-        })
+                    .line_height(1.8)
+                    .font_size(config.get().ui.font_size() as f32 + 1.0)
+            })
     };
 
-    stack((
-        container({
-            scroll({
-                container(switcher())
-                    .style(|s| s.padding_vert(20.0).width_pct(100.0))
-            })
-            .style(|s| s.overflow_x(floem::taffy::Overflow::Hidden))
-            .style(|s| s.absolute().size_pct(100.0, 100.0))
-        })
-        .style(move |s| {
-            s.height_pct(100.0)
-                .width(200.0)
-                .border_right(1.0)
-                .border_color(config.get().color(LapceColor::LAPCE_BORDER))
-        }),
-        stack((
-            container({
-                TextInputBuilder::new()
-                    .build_editor(search_editor)
-                    .placeholder(|| "Search Settings".to_string())
-                    .keyboard_navigable()
-                    .style(move |s| {
-                        s.width_pct(100.0)
-                            .border_radius(6.0)
-                            .border(1.0)
-                            .border_color(
-                                config.get().color(LapceColor::LAPCE_BORDER),
-                            )
+    Stack::new()
+        .children((
+            Stack::new()
+                .children({
+                    Scroll::new({
+                        Stack::new()
+                            .children(switcher())
+                            .style(|s| s.padding_vert(20.0).width_pct(100.0))
                     })
-                    .request_focus(|| {})
-            })
-            .style(|s| s.padding_horiz(50.0).padding_vert(20.0)),
-            container({
-                scroll({
-                    dyn_stack(
-                        move || filtered_items_signal.get(),
-                        |item| {
-                            (
-                                item.kind.clone(),
-                                item.name.clone(),
-                                item.serde_value.clone(),
-                            )
-                        },
-                        move |item| {
-                            settings_item_view(
-                                editors,
-                                view_settings_data.clone(),
-                                item,
-                            )
-                        },
-                    )
-                    .style(|s| {
-                        s.flex_col()
-                            .padding_horiz(50.0)
-                            .min_width_pct(100.0)
-                            .max_width(400.0)
-                    })
+                    .style(|s| s.overflow_x(floem::taffy::Overflow::Hidden))
+                    .style(|s| s.absolute().size_pct(100.0, 100.0))
                 })
-                .on_viewport(move |rect| {
-                    scroll_pos.set(rect.origin());
-                })
-                .ensure_visible(move || ensure_visible.get())
-                .on_event_stop(LayoutChangedListener, move |_, e| {
-                    let rect = e.new_box;
-                    settings_content_size.set(rect.size());
-                })
-                .style(|s| s.absolute().size_pct(100.0, 100.0))
-            })
-            .style(|s| s.size_pct(100.0, 100.0)),
+                .style(move |s| {
+                    s.height_pct(100.0)
+                        .width(200.0)
+                        .border_right(1.0)
+                        .border_color(config.get().color(LapceColor::LAPCE_BORDER))
+                }),
+            Stack::new()
+                .children((
+                    Stack::new()
+                        .children({
+                            TextInputBuilder::new()
+                                .build_editor(search_editor)
+                                .placeholder(|| "Search Settings".to_string())
+                                .style(|s| s.keyboard_navigable())
+                                .style(move |s| {
+                                    s.width_pct(100.0)
+                                        .border_radius(6.0)
+                                        .border(1.0)
+                                        .border_color(
+                                            config
+                                                .get()
+                                                .color(LapceColor::LAPCE_BORDER),
+                                        )
+                                })
+                                .request_focus(|| {})
+                        })
+                        .style(|s| s.padding_horiz(50.0).padding_vert(20.0)),
+                    Stack::new()
+                        .children({
+                            Scroll::new({
+                                keyed_stack(
+                                    move || filtered_items_signal.get(),
+                                    |item| {
+                                        (
+                                            item.kind.clone(),
+                                            item.name.clone(),
+                                            item.serde_value.clone(),
+                                        )
+                                    },
+                                    move |item| {
+                                        settings_item_view(
+                                            editors,
+                                            view_settings_data.clone(),
+                                            item,
+                                        )
+                                    },
+                                )
+                                .style(|s| {
+                                    s.flex_col()
+                                        .padding_horiz(50.0)
+                                        .min_width_pct(100.0)
+                                        .max_width(400.0)
+                                })
+                            })
+                            .on_viewport(move |rect| {
+                                scroll_pos.set(rect.origin());
+                            })
+                            .ensure_visible(move || ensure_visible.get())
+                            .on_event_stop(LayoutChangedListener, move |_, e| {
+                                let rect = e.new_box;
+                                settings_content_size.set(rect.size());
+                            })
+                            .style(|s| s.absolute().size_pct(100.0, 100.0))
+                        })
+                        .style(|s| s.size_pct(100.0, 100.0)),
+                ))
+                .style(|s| s.flex_col().size_pct(100.0, 100.0)),
         ))
-        .style(|s| s.flex_col().size_pct(100.0, 100.0)),
-    ))
-    .style(|s| s.absolute().size_pct(100.0, 100.0))
-    .debug_name("Settings")
-    .on_cleanup(move || {
-        editors.remove(search_editor_id);
-    })
+        .style(|s| s.absolute().size_pct(100.0, 100.0))
+        .debug_name("Settings")
+        .on_cleanup(move || {
+            editors.remove(search_editor_id);
+        })
 }
 
 fn settings_item_view(
@@ -565,7 +584,7 @@ fn settings_item_view(
         None
     };
 
-    let timer = create_rw_signal(TimerToken::INVALID);
+    let timer = RwSignal::new(TimerToken::INVALID);
 
     let editor_value = match &item.value {
         SettingsValue::Float(n) => Some(n.to_string()),
@@ -590,7 +609,7 @@ fn settings_item_view(
                 let kind = item.kind.clone();
                 let field = item.field.clone();
                 let item_value = item.value.clone();
-                create_effect(move |last| {
+                Effect::new(move |last| {
                     let doc = doc.get_untracked();
                     let rev = doc.buffer.with(|b| b.rev());
                     if last.is_none() {
@@ -651,7 +670,7 @@ fn settings_item_view(
                 });
 
                 text_input_view
-                    .keyboard_navigable()
+                    .style(|s| s.keyboard_navigable())
                     .style(move |s| {
                         s.width(300.0).border(1.0).border_radius(6.0).border_color(
                             config.get().color(LapceColor::LAPCE_BORDER),
@@ -659,14 +678,14 @@ fn settings_item_view(
                     })
                     .into_any()
             } else if let SettingsValue::Dropdown(dropdown) = &item.value {
-                let expanded = create_rw_signal(false);
+                let expanded = RwSignal::new(false);
                 let current_value = dropdown
                     .items
                     .get(dropdown.active_index)
                     .or_else(|| dropdown.items.last())
                     .map(|s| s.to_string())
                     .unwrap_or_default();
-                let current_value = create_rw_signal(current_value);
+                let current_value = RwSignal::new(current_value);
 
                 dropdown_view(
                     &item,
@@ -678,7 +697,7 @@ fn settings_item_view(
                 )
                 .into_any()
             } else if item.header {
-                label(move || item.kind.clone())
+                Label::new(move || item.kind.clone())
                     .style(move |s| {
                         let config = config.get();
                         s.line_height(2.0)
@@ -690,89 +709,93 @@ fn settings_item_view(
                     })
                     .into_any()
             } else {
-                empty().into_any()
+                Empty::new().into_any()
             }
         }
     };
 
-    stack((
-        label(move || item.name.clone()).style(move |s| {
-            s.font_bold()
-                .text_ellipsis()
-                .min_width(0.0)
-                .max_width_pct(100.0)
-                .line_height(1.8)
-                .font_size(config.get().ui.font_size() as f32 + 1.0)
-        }),
-        stack((
-            label(move || item.description.clone()).style(move |s| {
-                s.min_width(0.0)
+    Stack::new()
+        .children((
+            Label::new(move || item.name.clone()).style(move |s| {
+                s.font_bold()
+                    .text_ellipsis()
+                    .min_width(0.0)
                     .max_width_pct(100.0)
                     .line_height(1.8)
-                    .apply_if(is_ticked.is_some(), |s| {
-                        s.margin_left(config.get().ui.font_size() as f32 + 8.0)
-                    })
-                    .apply_if(item.header, |s| s.hide())
+                    .font_size(config.get().ui.font_size() as f32 + 1.0)
             }),
-            if let Some(is_ticked) = is_ticked {
-                let checked = create_rw_signal(is_ticked);
+            Stack::new().children((
+                Label::new(move || item.description.clone()).style(move |s| {
+                    s.min_width(0.0)
+                        .max_width_pct(100.0)
+                        .line_height(1.8)
+                        .apply_if(is_ticked.is_some(), |s| {
+                            s.margin_left(config.get().ui.font_size() as f32 + 8.0)
+                        })
+                        .apply_if(item.header, |s| s.hide())
+                }),
+                if let Some(is_ticked) = is_ticked {
+                    let checked = RwSignal::new(is_ticked);
 
-                let kind = item.kind.clone();
-                let field = item.field.clone();
-                create_effect(move |last| {
-                    let checked = checked.get();
-                    if last.is_none() {
-                        return;
-                    }
-                    if let Ok(value) = serde::Serialize::serialize(
-                        &checked,
-                        toml_edit::ser::ValueSerializer::new(),
-                    ) {
-                        LapceConfig::update_file(&kind, &field, value);
-                    }
-                });
-
-                container(
-                    stack((
-                        checkbox(move || checked.get(), config),
-                        label(|| " ".to_string()).style(|s| s.line_height(1.8)),
-                    ))
-                    .style(|s| s.items_center()),
-                )
-                .on_click_stop(move |_| {
-                    checked.update(|checked| {
-                        *checked = !*checked;
+                    let kind = item.kind.clone();
+                    let field = item.field.clone();
+                    Effect::new(move |last| {
+                        let checked = checked.get();
+                        if last.is_none() {
+                            return;
+                        }
+                        if let Ok(value) = serde::Serialize::serialize(
+                            &checked,
+                            toml_edit::ser::ValueSerializer::new(),
+                        ) {
+                            LapceConfig::update_file(&kind, &field, value);
+                        }
                     });
-                })
-                .style(|s| {
-                    s.absolute()
-                        .cursor(CursorStyle::Pointer)
-                        .size_pct(100.0, 100.0)
-                        .items_start()
-                })
-            } else {
-                container(empty()).style(|s| s.hide())
-            },
-        )),
-        view().style(move |s| s.apply_if(!item.header, |s| s.margin_top(6.0))),
-    ))
-    .on_event_stop(LayoutChangedListener, move |_, e| {
-        let rect = e.new_box;
-        if item.header {
-            item.pos.set(rect.origin());
-        }
-        let old_size = item.size.get_untracked();
-        let new_size = rect.size();
-        if old_size != new_size {
-            item.size.set(new_size);
-        }
-    })
-    .style(|s| {
-        s.flex_col()
-            .padding_vert(10.0)
-            .min_width_pct(100.0)
-            .max_width(300.0)
-    })
+
+                    Stack::new()
+                        .children(
+                            Stack::new()
+                                .children((
+                                    checkbox(move || checked.get(), config),
+                                    Label::new(|| " ".to_string())
+                                        .style(|s| s.line_height(1.8)),
+                                ))
+                                .style(|s| s.items_center()),
+                        )
+                        .on_event_stop(listener::Click, move |_, _| {
+                            checked.update(|checked| {
+                                *checked = !*checked;
+                            });
+                        })
+                        .style(|s| {
+                            s.absolute()
+                                .cursor(CursorStyle::Pointer)
+                                .size_pct(100.0, 100.0)
+                                .items_start()
+                        })
+                } else {
+                    Stack::new().children(Empty::new()).style(|s| s.hide())
+                },
+            )),
+            view().style(move |s| s.apply_if(!item.header, |s| s.margin_top(6.0))),
+        ))
+        .on_event_stop(LayoutChangedListener, move |_, e| {
+            let rect = e.new_box;
+            if item.header {
+                item.pos.set(rect.origin());
+            }
+            let old_size = item.size.get_untracked();
+            let new_size = rect.size();
+            if old_size != new_size {
+                item.size.set(new_size);
+            }
+        })
+        .style(|s| {
+            s.flex_col()
+                .padding_vert(10.0)
+                .min_width_pct(100.0)
+                .max_width(300.0)
+        })
 }
 
 pub fn checkbox(
@@ -782,7 +805,7 @@ pub fn checkbox(
     const CHECKBOX_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="-2 -2 16 16"><polygon points="5.19,11.83 0.18,7.44 1.82,5.56 4.81,8.17 10,1.25 12,2.75" /></svg>"#;
     let svg_str = move || if checked() { CHECKBOX_SVG } else { "" }.to_string();
 
-    svg(svg_str).style(move |s| {
+    Svg::new(svg_str).style(move |s| {
         let config = config.get();
         let size = config.ui.font_size() as f32;
         let color = config.color(LapceColor::EDITOR_FOREGROUND);
@@ -836,14 +859,14 @@ fn color_section_list(
     let config = common.config;
 
     let kind = kind.to_string();
-    stack((
-        text(header).style(|s| {
+    Stack::new().children((
+        Label::new(header).style(|s| {
             s.margin_top(10)
                 .margin_horiz(20)
                 .font_bold()
                 .line_height(2.0)
         }),
-        virtual_stack(
+        VirtualStack::full(
             move || BTreeMapVirtualList(list()),
             move |(key, _)| key.to_owned(),
             move |(key, value)| {
@@ -857,7 +880,7 @@ fn color_section_list(
                     let kind = kind.clone();
                     let key = key.clone();
                     let doc = text_input_view.doc_signal();
-                    create_effect(move |_| {
+                    Effect::new(move |_| {
                         let doc = doc.get_untracked();
                         let config = config.get();
                         let current = doc.buffer.with_untracked(|b| b.to_string());
@@ -878,10 +901,10 @@ fn color_section_list(
                 }
 
                 {
-                    let timer = create_rw_signal(TimerToken::INVALID);
+                    let timer = RwSignal::new(TimerToken::INVALID);
                     let kind = kind.clone();
                     let field = key.clone();
-                    create_effect(move |last| {
+                    Effect::new(move |last| {
                         let doc = doc.get_untracked();
 
                         let rev = doc.buffer.with(|b| b.rev());
@@ -950,11 +973,11 @@ fn color_section_list(
 
                 let local_kind = kind.clone();
                 let local_key = key.clone();
-                stack((
-                    text(&key).style(move |s| {
+                Stack::new().children((
+                    Label::new(&key).style(move |s| {
                         s.width(max_width.get()).margin_left(20).margin_right(10)
                     }),
-                    text_input_view.keyboard_navigable().style(move |s| {
+                    text_input_view.style(|s| s.keyboard_navigable()).style(move |s| {
                         s.width(150.0)
                             .margin_vert(6)
                             .border(1)
@@ -963,7 +986,7 @@ fn color_section_list(
                                 config.get().color(LapceColor::LAPCE_BORDER),
                             )
                     }),
-                    empty().style(move |s| {
+                    Empty::new().style(move |s| {
                         let size = text_height.get() + 12.0;
                         let config = config.get();
                         let color = match local_kind.as_str() {
@@ -986,8 +1009,8 @@ fn color_section_list(
                         let key = key.clone();
                         let local_key = key.clone();
                         let local_kind = kind.clone();
-                        text("Reset")
-                            .on_click_stop(move |_| {
+                        Label::new("Reset")
+                            .on_event_stop(listener::Click, move |_, _| {
                                 LapceConfig::reset_setting(
                                     &format!("color-theme.{local_kind}"),
                                     &local_key,
@@ -1048,7 +1071,7 @@ pub fn theme_color_settings_view(
 ) -> impl View {
     let config = common.config;
 
-    let text_height = create_memo(move |_| {
+    let text_height = Memo::new(move |_| {
         let mut text_layout = TextLayout::new();
         let config = config.get();
         let family: Vec<FamilyOwned> =
@@ -1061,7 +1084,7 @@ pub fn theme_color_settings_view(
         text_layout.size().height
     });
 
-    let max_width = create_memo(move |_| {
+    let max_width = Memo::new(move |_| {
         let mut text_layout = TextLayout::new();
         let config = config.get();
         let family: Vec<FamilyOwned> =
@@ -1094,99 +1117,101 @@ pub fn theme_color_settings_view(
     let search_editor_id = search_editor.id();
     let buffer = search_editor.doc_signal().get_untracked().buffer;
 
-    scroll(
-        stack((
-            container({
-                TextInputBuilder::new()
-                    .build_editor(search_editor)
-                    .placeholder(|| "Search Settings".to_string())
-                    .keyboard_navigable()
-                    .style(move |s| {
-                        s.width_pct(100.0)
-                            .border_radius(6.0)
-                            .border(1.0)
-                            .border_color(
-                                config.get().color(LapceColor::LAPCE_BORDER),
-                            )
-                    })
-                    .request_focus(|| {})
-            })
-            .style(|s| s.padding_vert(20.0).padding_horiz(20.0)),
-            color_section_list(
-                "base",
-                "Base Colors",
-                move || {
-                    let filter = buffer.get().text().to_string();
-                    config.with(|c| {
-                        c.color_theme
-                            .base
-                            .0
-                            .iter()
-                            .filter_map(|x| {
-                                if x.0.contains(&filter) {
-                                    Some((x.0.clone(), x.1.clone()))
-                                } else {
-                                    None
-                                }
+    Scroll::new(
+        Stack::new()
+            .children((
+                Stack::new()
+                    .children({
+                        TextInputBuilder::new()
+                            .build_editor(search_editor)
+                            .placeholder(|| "Search Settings".to_string())
+                            .style(|s| s.keyboard_navigable())
+                            .style(move |s| {
+                                s.width_pct(100.0)
+                                    .border_radius(6.0)
+                                    .border(1.0)
+                                    .border_color(
+                                        config.get().color(LapceColor::LAPCE_BORDER),
+                                    )
                             })
-                            .collect::<BTreeMap<String, String>>()
+                            .request_focus(|| {})
                     })
-                },
-                max_width,
-                text_height,
-                editors,
-                common.clone(),
-            ),
-            color_section_list(
-                "syntax",
-                "Syntax Colors",
-                move || {
-                    let filter = buffer.get().text().to_string();
-                    config.with(|c| {
-                        c.color_theme
-                            .syntax
-                            .iter()
-                            .filter_map(|x| {
-                                if x.0.contains(&filter) {
-                                    Some((x.0.clone(), x.1.clone()))
-                                } else {
-                                    None
-                                }
-                            })
-                            .collect::<BTreeMap<String, String>>()
-                    })
-                },
-                max_width,
-                text_height,
-                editors,
-                common.clone(),
-            ),
-            color_section_list(
-                "ui",
-                "UI Colors",
-                move || {
-                    let filter = buffer.get().text().to_string();
-                    config.with(|c| {
-                        c.color_theme
-                            .ui
-                            .iter()
-                            .filter_map(|x| {
-                                if x.0.contains(&filter) {
-                                    Some((x.0.clone(), x.1.clone()))
-                                } else {
-                                    None
-                                }
-                            })
-                            .collect::<BTreeMap<String, String>>()
-                    })
-                },
-                max_width,
-                text_height,
-                editors,
-                common.clone(),
-            ),
-        ))
-        .style(|s| s.flex_col()),
+                    .style(|s| s.padding_vert(20.0).padding_horiz(20.0)),
+                color_section_list(
+                    "base",
+                    "Base Colors",
+                    move || {
+                        let filter = buffer.get().text().to_string();
+                        config.with(|c| {
+                            c.color_theme
+                                .base
+                                .0
+                                .iter()
+                                .filter_map(|x| {
+                                    if x.0.contains(&filter) {
+                                        Some((x.0.clone(), x.1.clone()))
+                                    } else {
+                                        None
+                                    }
+                                })
+                                .collect::<BTreeMap<String, String>>()
+                        })
+                    },
+                    max_width,
+                    text_height,
+                    editors,
+                    common.clone(),
+                ),
+                color_section_list(
+                    "syntax",
+                    "Syntax Colors",
+                    move || {
+                        let filter = buffer.get().text().to_string();
+                        config.with(|c| {
+                            c.color_theme
+                                .syntax
+                                .iter()
+                                .filter_map(|x| {
+                                    if x.0.contains(&filter) {
+                                        Some((x.0.clone(), x.1.clone()))
+                                    } else {
+                                        None
+                                    }
+                                })
+                                .collect::<BTreeMap<String, String>>()
+                        })
+                    },
+                    max_width,
+                    text_height,
+                    editors,
+                    common.clone(),
+                ),
+                color_section_list(
+                    "ui",
+                    "UI Colors",
+                    move || {
+                        let filter = buffer.get().text().to_string();
+                        config.with(|c| {
+                            c.color_theme
+                                .ui
+                                .iter()
+                                .filter_map(|x| {
+                                    if x.0.contains(&filter) {
+                                        Some((x.0.clone(), x.1.clone()))
+                                    } else {
+                                        None
+                                    }
+                                })
+                                .collect::<BTreeMap<String, String>>()
+                        })
+                    },
+                    max_width,
+                    text_height,
+                    editors,
+                    common.clone(),
+                ),
+            ))
+            .style(|s| s.flex_col()),
     )
     .style(|s| s.absolute().size_full())
     .debug_name("Theme Color Settings")
@@ -1203,16 +1228,16 @@ fn dropdown_view(
     window_size: RwSignal<Size>,
     config: ReadSignal<Arc<LapceConfig>>,
 ) -> impl View + use<> {
-    let window_origin = create_rw_signal(Point::ZERO);
-    let size = create_rw_signal(Size::ZERO);
-    let overlay_id = create_rw_signal(None);
-    let dropdown_input_focus = create_rw_signal(false);
-    let dropdown_scroll_focus = create_rw_signal(true);
+    let window_origin = RwSignal::new(Point::ZERO);
+    let size = RwSignal::new(Size::ZERO);
+    let overlay_id = RwSignal::new(None);
+    let dropdown_input_focus = RwSignal::new(false);
+    let dropdown_scroll_focus = RwSignal::new(true);
 
     {
         let item = item.to_owned();
         let dropdown = dropdown.to_owned();
-        create_effect(move |_| {
+        Effect::new(move |_| {
             if expanded.get() {
                 let item = item.clone();
                 let dropdown = dropdown.clone();
@@ -1238,70 +1263,72 @@ fn dropdown_view(
         });
     }
 
-    stack((
-        label(move || current_value.get()).style(move |s| {
-            s.text_ellipsis()
-                .width_pct(100.0)
-                .padding_horiz(10.0)
-                .selectable(false)
-        }),
-        container(
-            svg(move || {
-                if expanded.get() {
-                    config.get().ui_svg(LapceIcons::CLOSE)
-                } else {
-                    config.get().ui_svg(LapceIcons::DROPDOWN_ARROW)
-                }
-            })
-            .style(move |s| {
-                let config = config.get();
-                let size = config.ui.icon_size() as f32;
-                s.size(size, size)
-                    .color(config.color(LapceColor::LAPCE_ICON_ACTIVE))
+    Stack::new()
+        .children((
+            Label::new(move || current_value.get()).style(move |s| {
+                s.text_ellipsis()
+                    .width_pct(100.0)
+                    .padding_horiz(10.0)
+                    .selectable(false)
             }),
-        )
-        .style(|s| s.padding_right(4.0)),
-    ))
-    .on_click_stop(move |_| {
-        expanded.update(|expanded| {
-            *expanded = !*expanded;
-        });
-    })
-    .on_event_stop(VisualChangedListener, move |_, e| {
-        let point = e.visual_window_origin();
-        window_origin.set(point);
-        if expanded.get_untracked() {
-            expanded.set(false);
-        }
-    })
-    .on_event_stop(LayoutChangedListener, move |_, e| {
-        let rect = e.new_box;
-        size.set(rect.size());
-    })
-    .style(move |s| {
-        s.items_center()
-            .cursor(CursorStyle::Pointer)
-            .border_color(config.get().color(LapceColor::LAPCE_BORDER))
-            .border(1.0)
-            .border_radius(6.0)
-            .width(250.0)
-            .line_height(1.8)
-    })
-    .keyboard_navigable()
-    .on_event_stop(listener::FocusGained, move |_, _| {
-        dropdown_input_focus.set(true);
-    })
-    .on_event_stop(listener::FocusLost, move |_, _| {
-        dropdown_input_focus.set(false);
-        if expanded.get_untracked() && !dropdown_scroll_focus.get_untracked() {
-            expanded.set(false);
-        }
-    })
-    .on_cleanup(move || {
-        if let Some(id) = overlay_id.get_untracked() {
-            remove_overlay(id);
-        }
-    })
+            Stack::new()
+                .children(
+                    Svg::new(move || {
+                        if expanded.get() {
+                            config.get().ui_svg(LapceIcons::CLOSE)
+                        } else {
+                            config.get().ui_svg(LapceIcons::DROPDOWN_ARROW)
+                        }
+                    })
+                    .style(move |s| {
+                        let config = config.get();
+                        let size = config.ui.icon_size() as f32;
+                        s.size(size, size)
+                            .color(config.color(LapceColor::LAPCE_ICON_ACTIVE))
+                    }),
+                )
+                .style(|s| s.padding_right(4.0)),
+        ))
+        .on_event_stop(listener::Click, move |_, _| {
+            expanded.update(|expanded| {
+                *expanded = !*expanded;
+            });
+        })
+        .on_event_stop(VisualChangedListener, move |_, e| {
+            let point = e.visual_window_origin();
+            window_origin.set(point);
+            if expanded.get_untracked() {
+                expanded.set(false);
+            }
+        })
+        .on_event_stop(LayoutChangedListener, move |_, e| {
+            let rect = e.new_box;
+            size.set(rect.size());
+        })
+        .style(move |s| {
+            s.items_center()
+                .cursor(CursorStyle::Pointer)
+                .border_color(config.get().color(LapceColor::LAPCE_BORDER))
+                .border(1.0)
+                .border_radius(6.0)
+                .width(250.0)
+                .line_height(1.8)
+        })
+        .style(|s| s.keyboard_navigable())
+        .on_event_stop(listener::FocusGained, move |_, _| {
+            dropdown_input_focus.set(true);
+        })
+        .on_event_stop(listener::FocusLost, move |_, _| {
+            dropdown_input_focus.set(false);
+            if expanded.get_untracked() && !dropdown_scroll_focus.get_untracked() {
+                expanded.set(false);
+            }
+        })
+        .on_cleanup(move || {
+            if let Some(id) = overlay_id.get_untracked() {
+                remove_overlay(id);
+            }
+        })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1325,8 +1352,8 @@ fn dropdown_scroll(
         let kind = kind.clone();
         let field = field.clone();
         let local_item_string = item_string.clone();
-        label(move || local_item_string.clone())
-            .on_click_stop(move |_| {
+        Label::new(move || local_item_string.clone())
+            .on_event_stop(listener::Click, move |_, _| {
                 current_value.set(item_string.clone());
                 if let Ok(value) = serde::Serialize::serialize(
                     &item_string,
@@ -1347,10 +1374,10 @@ fn dropdown_scroll(
 
     let items = dropdown.items.clone();
 
-    let scroll_size = create_rw_signal(Size::ZERO);
+    let scroll_size = RwSignal::new(Size::ZERO);
 
-    scroll({
-        dyn_stack(move || items.clone(), |item| item.to_string(), view_fn)
+    Scroll::new({
+        keyed_stack(move || items.clone(), |item| item.to_string(), view_fn)
             .style(|s| s.flex_col().width_pct(100.0).cursor(CursorStyle::Pointer))
     })
     .style(|s| s.overflow_x(floem::taffy::Overflow::Hidden))
@@ -1360,7 +1387,7 @@ fn dropdown_scroll(
             .set(PropagatePointerWheel, false)
             .text_center_edge(TextBoxEdge::Cap)
     })
-    .keyboard_navigable()
+    .style(|s| s.keyboard_navigable())
     .request_focus(|| {})
     .on_event_stop(listener::FocusGained, move |_, _| {
         dropdown_scroll_focus.set(true);

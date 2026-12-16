@@ -4,16 +4,14 @@ use floem::style::CustomStylable;
 use std::{ops::Range, rc::Rc};
 
 use floem::{
-    IntoView, View,
+    IntoView, ParentView, View,
     event::listener,
     peniko::kurbo::{Point, Rect, Size},
-    reactive::{
-        RwSignal, SignalGet, SignalUpdate, SignalWith, create_memo, create_rw_signal,
-    },
+    reactive::{Memo, RwSignal, SignalGet, SignalUpdate, SignalWith},
     style::CursorStyle,
     views::{
-        Decorators, VirtualVector, container, dyn_container, img, label,
-        scroll::scroll, stack, svg, virtual_stack,
+        Decorators, Img, Label, Stack, Svg, VirtualStack, VirtualVector,
+        scroll::Scroll,
     },
 };
 use indexmap::IndexMap;
@@ -104,121 +102,149 @@ fn installed_view(plugin: PluginData) -> impl View {
         let volt_id = meta.id();
         let local_volt_id = volt_id.clone();
         let icon = volt.icon;
-        stack((
-            dyn_container(
-                move || icon.get(),
-                move |icon| match icon {
-                    None => img(move || VOLT_DEFAULT_PNG.to_vec())
-                        .style(|s| s.size_full())
-                        .into_any(),
-                    Some(VoltIcon::Svg(svg_str)) => svg(move || svg_str.clone())
-                        .style(|s| s.size_full())
-                        .into_any(),
-                    Some(VoltIcon::Img(buf)) => {
-                        img(move || buf.clone()).style(|s| s.size_full()).into_any()
-                    }
-                },
-            )
-            .style(|s| {
-                s.min_size(50.0, 50.0)
-                    .size(50.0, 50.0)
-                    .margin_top(5.0)
-                    .margin_right(10.0)
-                    .padding(5)
-            }),
-            stack((
-                label(move || meta.display_name.clone()).style(|s| {
-                    s.font_bold()
-                        .text_ellipsis()
-                        .min_width(0.0)
-                        .selectable(false)
-                }),
-                label(move || meta.description.clone())
-                    .style(|s| s.text_ellipsis().min_width(0.0).selectable(false)),
-                stack((
-                    stack((
-                        label(move || meta.author.clone()).style(|s| {
-                            s.text_ellipsis().max_width_pct(100.0).selectable(false)
-                        }),
-                        label(move || {
-                            if disabled.with(|d| d.contains(&volt_id))
-                                || workspace_disabled.with(|d| d.contains(&volt_id))
-                            {
-                                "Disabled".to_string()
-                            } else if volt.meta.with(|m| {
-                                volt.latest.with(|i| i.version != m.version)
-                            }) {
-                                "Upgrade".to_string()
-                            } else {
-                                format!("v{}", volt.meta.with(|m| m.version.clone()))
+        Stack::new()
+            .children((
+                Stack::new()
+                    .stateful_children(
+                        move || icon.get(),
+                        move |icon| match icon {
+                            None => Img::new(move || VOLT_DEFAULT_PNG.to_vec())
+                                .style(|s| s.size_full())
+                                .into_any(),
+                            Some(VoltIcon::Svg(svg_str)) => {
+                                Svg::new(move || svg_str.clone())
+                                    .style(|s| s.size_full())
+                                    .into_any()
                             }
-                        })
-                        .style(|s| s.text_ellipsis().selectable(false)),
+                            Some(VoltIcon::Img(buf)) => {
+                                Img::new(move || buf.clone())
+                                    .style(|s| s.size_full())
+                                    .into_any()
+                            }
+                        },
+                    )
+                    .style(|s| {
+                        s.min_size(50.0, 50.0)
+                            .size(50.0, 50.0)
+                            .margin_top(5.0)
+                            .margin_right(10.0)
+                            .padding(5)
+                    }),
+                Stack::new()
+                    .children((
+                        Label::new(move || meta.display_name.clone()).style(|s| {
+                            s.font_bold()
+                                .text_ellipsis()
+                                .min_width(0.0)
+                                .selectable(false)
+                        }),
+                        Label::new(move || meta.description.clone()).style(|s| {
+                            s.text_ellipsis().min_width(0.0).selectable(false)
+                        }),
+                        Stack::new()
+                            .children((
+                                Stack::new()
+                                    .children((
+                                        Label::new(move || meta.author.clone())
+                                            .style(|s| {
+                                                s.text_ellipsis()
+                                                    .max_width_pct(100.0)
+                                                    .selectable(false)
+                                            }),
+                                        Label::new(move || {
+                                            if disabled
+                                                .with(|d| d.contains(&volt_id))
+                                                || workspace_disabled
+                                                    .with(|d| d.contains(&volt_id))
+                                            {
+                                                "Disabled".to_string()
+                                            } else if volt.meta.with(|m| {
+                                                volt.latest
+                                                    .with(|i| i.version != m.version)
+                                            }) {
+                                                "Upgrade".to_string()
+                                            } else {
+                                                format!(
+                                                    "v{}",
+                                                    volt.meta
+                                                        .with(|m| m.version.clone())
+                                                )
+                                            }
+                                        })
+                                        .style(|s| {
+                                            s.text_ellipsis().selectable(false)
+                                        }),
+                                    ))
+                                    .style(|s| {
+                                        s.justify_between()
+                                            .flex_grow(1.0f32)
+                                            .flex_basis(0.0)
+                                            .min_width(0.0)
+                                    }),
+                                not_clickable_icon(
+                                    || LapceIcons::SETTINGS,
+                                    || false,
+                                    || false,
+                                    || "Options",
+                                    config,
+                                )
+                                .style(|s| s.padding_left(6.0))
+                                .popout_menu(
+                                    move || {
+                                        plugin.plugin_controls(
+                                            volt.meta.get(),
+                                            volt.latest.get(),
+                                        )
+                                    },
+                                ),
+                            ))
+                            .style(|s| s.width_pct(100.0).items_center()),
                     ))
                     .style(|s| {
-                        s.justify_between()
+                        s.flex_col()
                             .flex_grow(1.0f32)
                             .flex_basis(0.0)
                             .min_width(0.0)
                     }),
-                    not_clickable_icon(
-                        || LapceIcons::SETTINGS,
-                        || false,
-                        || false,
-                        || "Options",
-                        config,
-                    )
-                    .style(|s| s.padding_left(6.0))
-                    .popout_menu(move || {
-                        plugin.plugin_controls(volt.meta.get(), volt.latest.get())
-                    }),
-                ))
-                .style(|s| s.width_pct(100.0).items_center()),
             ))
-            .style(|s| {
-                s.flex_col()
-                    .flex_grow(1.0f32)
-                    .flex_basis(0.0)
-                    .min_width(0.0)
-            }),
-        ))
-        .on_click_stop(move |_| {
-            internal_command.send(InternalCommand::OpenVoltView {
-                volt_id: local_volt_id.clone(),
-            });
-        })
-        .style(move |s| {
-            s.width_pct(100.0)
-                .padding_horiz(10.0)
-                .padding_vert(5.0)
-                .cursor(CursorStyle::Pointer)
-                .hover(|s| {
-                    s.background(
-                        config.get().color(LapceColor::PANEL_HOVERED_BACKGROUND),
-                    )
-                })
-        })
+            .on_event_stop(listener::Click, move |_, _| {
+                internal_command.send(InternalCommand::OpenVoltView {
+                    volt_id: local_volt_id.clone(),
+                });
+            })
+            .style(move |s| {
+                s.width_pct(100.0)
+                    .padding_horiz(10.0)
+                    .padding_vert(5.0)
+                    .cursor(CursorStyle::Pointer)
+                    .hover(|s| {
+                        s.background(
+                            config.get().color(LapceColor::PANEL_HOVERED_BACKGROUND),
+                        )
+                    })
+            })
     };
 
-    container(
-        scroll(
-            virtual_stack(
-                move || IndexMapItems(volts.get()),
-                move |(_, id, _)| id.clone(),
-                move |(_, _, volt)| view_fn(volt, plugin.clone()),
+    Stack::new()
+        .children(
+            Scroll::new(
+                VirtualStack::full(
+                    move || IndexMapItems(volts.get()),
+                    move |(_, id, _)| id.clone(),
+                    move |(_, _, volt)| view_fn(volt, plugin.clone()),
+                )
+                .item_size_fixed(move || ui_line_height.get() * 3.0 + 10.0)
+                .style(|s| s.flex_col().width_pct(100.0)),
             )
-            .item_size_fixed(move || ui_line_height.get() * 3.0 + 10.0)
-            .style(|s| s.flex_col().width_pct(100.0)),
+            .style(|s| s.overflow_x(floem::taffy::Overflow::Hidden))
+            .style(|s| s.absolute().size_pct(100.0, 100.0)),
         )
-        .style(|s| s.overflow_x(floem::taffy::Overflow::Hidden))
-        .style(|s| s.absolute().size_pct(100.0, 100.0)),
-    )
-    .style(|s| {
-        s.width_pct(100.0)
-            .line_height(1.6)
-            .flex_grow(1.0f32)
-            .flex_basis(0.0)
-    })
+        .style(|s| {
+            s.width_pct(100.0)
+                .line_height(1.6)
+                .flex_grow(1.0f32)
+                .flex_basis(0.0)
+        })
 }
 
 fn available_view(plugin: PluginData, core_rpc: CoreRpcHandler) -> impl View {
@@ -232,10 +258,10 @@ fn available_view(plugin: PluginData, core_rpc: CoreRpcHandler) -> impl View {
     let install_button =
         move |id: VoltID, info: RwSignal<VoltInfo>, installing: RwSignal<bool>| {
             let plugin = local_plugin.clone();
-            let installed = create_memo(move |_| {
+            let installed = Memo::new(move |_| {
                 installed.with(|installed| installed.contains_key(&id))
             });
-            label(move || {
+            Label::new(move || {
                 if installed.get() {
                     "Installed".to_string()
                 } else if installing.get() {
@@ -244,8 +270,8 @@ fn available_view(plugin: PluginData, core_rpc: CoreRpcHandler) -> impl View {
                     "Install".to_string()
                 }
             })
-            .disabled(move || installed.get() || installing.get())
-            .on_click_stop(move |_| {
+            .style(move |s| s.set_disabled(installed.get() || installing.get()))
+            .on_event_stop(listener::Click, move |_, _| {
                 plugin.install_volt(info.get_untracked());
             })
             .style(move |s| {
@@ -279,146 +305,160 @@ fn available_view(plugin: PluginData, core_rpc: CoreRpcHandler) -> impl View {
         let info = volt.info.get_untracked();
         let icon = volt.icon;
         let volt_id = info.id();
-        stack((
-            dyn_container(
-                move || icon.get(),
-                move |icon| match icon {
-                    None => img(move || VOLT_DEFAULT_PNG.to_vec())
-                        .style(|s| s.size_full())
-                        .into_any(),
-                    Some(VoltIcon::Svg(svg_str)) => svg(move || svg_str.clone())
-                        .style(|s| s.size_full())
-                        .into_any(),
-                    Some(VoltIcon::Img(buf)) => {
-                        img(move || buf.clone()).style(|s| s.size_full()).into_any()
-                    }
-                },
-            )
-            .style(|s| {
-                s.min_size(50.0, 50.0)
-                    .size(50.0, 50.0)
-                    .margin_top(5.0)
-                    .margin_right(10.0)
-                    .padding(5)
-            }),
-            stack((
-                label(move || info.display_name.clone()).style(|s| {
-                    s.font_bold()
-                        .text_ellipsis()
-                        .min_width(0.0)
-                        .selectable(false)
-                }),
-                label(move || info.description.clone())
-                    .style(|s| s.text_ellipsis().min_width(0.0).selectable(false)),
-                stack((
-                    label(move || info.author.clone()).style(|s| {
-                        s.text_ellipsis()
-                            .min_width(0.0)
+        Stack::new()
+            .children((
+                Stack::new()
+                    .stateful_children(
+                        move || icon.get(),
+                        move |icon| match icon {
+                            None => Img::new(move || VOLT_DEFAULT_PNG.to_vec())
+                                .style(|s| s.size_full())
+                                .into_any(),
+                            Some(VoltIcon::Svg(svg_str)) => {
+                                Svg::new(move || svg_str.clone())
+                                    .style(|s| s.size_full())
+                                    .into_any()
+                            }
+                            Some(VoltIcon::Img(buf)) => {
+                                Img::new(move || buf.clone())
+                                    .style(|s| s.size_full())
+                                    .into_any()
+                            }
+                        },
+                    )
+                    .style(|s| {
+                        s.min_size(50.0, 50.0)
+                            .size(50.0, 50.0)
+                            .margin_top(5.0)
+                            .margin_right(10.0)
+                            .padding(5)
+                    }),
+                Stack::new()
+                    .children((
+                        Label::new(move || info.display_name.clone()).style(|s| {
+                            s.font_bold()
+                                .text_ellipsis()
+                                .min_width(0.0)
+                                .selectable(false)
+                        }),
+                        Label::new(move || info.description.clone()).style(|s| {
+                            s.text_ellipsis().min_width(0.0).selectable(false)
+                        }),
+                        Stack::new()
+                            .children((
+                                Label::new(move || info.author.clone()).style(|s| {
+                                    s.text_ellipsis()
+                                        .min_width(0.0)
+                                        .flex_grow(1.0f32)
+                                        .flex_basis(0.0)
+                                        .selectable(false)
+                                }),
+                                install_button(id, volt.info, volt.installing),
+                            ))
+                            .style(|s| s.width_pct(100.0).items_center()),
+                    ))
+                    .style(|s| {
+                        s.flex_col()
                             .flex_grow(1.0f32)
                             .flex_basis(0.0)
-                            .selectable(false)
+                            .min_width(0.0)
                     }),
-                    install_button(id, volt.info, volt.installing),
-                ))
-                .style(|s| s.width_pct(100.0).items_center()),
             ))
-            .style(|s| {
-                s.flex_col()
-                    .flex_grow(1.0f32)
-                    .flex_basis(0.0)
-                    .min_width(0.0)
-            }),
-        ))
-        .on_click_stop(move |_| {
-            internal_command.send(InternalCommand::OpenVoltView {
-                volt_id: volt_id.clone(),
-            });
-        })
-        .style(move |s| {
-            s.width_pct(100.0)
-                .padding_horiz(10.0)
-                .padding_vert(5.0)
-                .cursor(CursorStyle::Pointer)
-                .hover(|s| {
-                    s.background(
-                        config.get().color(LapceColor::PANEL_HOVERED_BACKGROUND),
-                    )
-                })
-        })
+            .on_event_stop(listener::Click, move |_, _| {
+                internal_command.send(InternalCommand::OpenVoltView {
+                    volt_id: volt_id.clone(),
+                });
+            })
+            .style(move |s| {
+                s.width_pct(100.0)
+                    .padding_horiz(10.0)
+                    .padding_vert(5.0)
+                    .cursor(CursorStyle::Pointer)
+                    .hover(|s| {
+                        s.background(
+                            config.get().color(LapceColor::PANEL_HOVERED_BACKGROUND),
+                        )
+                    })
+            })
     };
 
-    let content_rect = create_rw_signal(Rect::ZERO);
+    let content_rect = RwSignal::new(Rect::ZERO);
 
     let editor = plugin.available.query_editor.clone();
     let focus = plugin.common.focus;
     let is_focused = move || focus.get() == Focus::Panel(PanelKind::Plugin);
-    let cursor_x = create_rw_signal(0.0);
+    let cursor_x = RwSignal::new(0.0);
 
-    stack((
-        container({
-            scroll(
-                TextInputBuilder::new()
-                    .is_focused(is_focused)
-                    .build_editor(editor.clone())
-                    .placeholder(|| "Search extensions".to_string())
-                    .on_cursor_pos(move |point| {
-                        cursor_x.set(point.x);
+    Stack::new()
+        .children((
+            Stack::new()
+                .children({
+                    Scroll::new(
+                        TextInputBuilder::new()
+                            .is_focused(is_focused)
+                            .build_editor(editor.clone())
+                            .placeholder(|| "Search extensions".to_string())
+                            .on_cursor_pos(move |point| {
+                                cursor_x.set(point.x);
+                            })
+                            .style(|s| {
+                                s.padding_vert(4.0)
+                                    .padding_horiz(10.0)
+                                    .min_width_pct(100.0)
+                            }),
+                    )
+                    .ensure_visible(move || {
+                        Size::new(20.0, 0.0)
+                            .to_rect()
+                            .with_origin(Point::new(cursor_x.get(), 0.0))
                     })
-                    .style(|s| {
-                        s.padding_vert(4.0).padding_horiz(10.0).min_width_pct(100.0)
-                    }),
-            )
-            .ensure_visible(move || {
-                Size::new(20.0, 0.0)
-                    .to_rect()
-                    .with_origin(Point::new(cursor_x.get(), 0.0))
-            })
-            .on_event_cont(listener::PointerDown, move |_, _| {
-                focus.set(Focus::Panel(PanelKind::Plugin));
-            })
-            .custom_style(|s| s.hide_bars(true))
-            .style(move |s| {
-                let config = config.get();
-                s.width_pct(100.0)
-                    .scrollbar_width(0.0)
-                    .cursor(CursorStyle::Text)
-                    .items_center()
-                    .background(config.color(LapceColor::EDITOR_BACKGROUND))
-                    .border(1.0)
-                    .border_radius(6.0)
-                    .border_color(config.color(LapceColor::LAPCE_BORDER))
-            })
-        })
-        .style(|s| s.padding(10.0).width_pct(100.0)),
-        container({
-            scroll({
-                virtual_stack(
-                    move || IndexMapItems(volts.get()),
-                    move |(_, id, _)| id.clone(),
-                    view_fn,
-                )
-                .item_size_fixed(move || ui_line_height.get() * 3.0 + 10.0)
-                .on_event_stop(LayoutChangedListener, move |_, e| {
-                    let rect = e.new_box;
-                    content_rect.set(rect);
+                    .on_event_cont(listener::PointerDown, move |_, _| {
+                        focus.set(Focus::Panel(PanelKind::Plugin));
+                    })
+                    .custom_style(|s| s.hide_bars(true))
+                    .style(move |s| {
+                        let config = config.get();
+                        s.width_pct(100.0)
+                            .scrollbar_width(0.0)
+                            .cursor(CursorStyle::Text)
+                            .items_center()
+                            .background(config.color(LapceColor::EDITOR_BACKGROUND))
+                            .border(1.0)
+                            .border_radius(6.0)
+                            .border_color(config.color(LapceColor::LAPCE_BORDER))
+                    })
                 })
-                .style(|s| s.flex_col().width_pct(100.0))
-            })
-            .style(|s| s.overflow_x(floem::taffy::Overflow::Hidden))
-            .on_viewport(move |rect| {
-                if rect.y1 + 30.0 > content_rect.get_untracked().y1 {
-                    plugin.load_more_available(core_rpc.clone());
-                }
-            })
-            .style(|s| s.absolute().size_pct(100.0, 100.0))
+                .style(|s| s.padding(10.0).width_pct(100.0)),
+            Stack::new()
+                .children({
+                    Scroll::new({
+                        VirtualStack::full(
+                            move || IndexMapItems(volts.get()),
+                            move |(_, id, _)| id.clone(),
+                            view_fn,
+                        )
+                        .item_size_fixed(move || ui_line_height.get() * 3.0 + 10.0)
+                        .on_event_stop(LayoutChangedListener, move |_, e| {
+                            let rect = e.new_box;
+                            content_rect.set(rect);
+                        })
+                        .style(|s| s.flex_col().width_pct(100.0))
+                    })
+                    .style(|s| s.overflow_x(floem::taffy::Overflow::Hidden))
+                    .on_viewport(move |rect| {
+                        if rect.y1 + 30.0 > content_rect.get_untracked().y1 {
+                            plugin.load_more_available(core_rpc.clone());
+                        }
+                    })
+                    .style(|s| s.absolute().size_pct(100.0, 100.0))
+                })
+                .style(|s| s.size_pct(100.0, 100.0)),
+        ))
+        .style(|s| {
+            s.width_pct(100.0)
+                .line_height(1.6)
+                .flex_grow(1.0f32)
+                .flex_basis(0.0)
+                .flex_col()
         })
-        .style(|s| s.size_pct(100.0, 100.0)),
-    ))
-    .style(|s| {
-        s.width_pct(100.0)
-            .line_height(1.6)
-            .flex_grow(1.0f32)
-            .flex_basis(0.0)
-            .flex_col()
-    })
 }

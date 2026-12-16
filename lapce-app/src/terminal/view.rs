@@ -16,7 +16,7 @@ use floem::{
         kurbo::{Point, Rect, Size},
     },
     prelude::SignalTrack,
-    reactive::{ReadSignal, RwSignal, SignalGet, SignalWith, create_effect},
+    reactive::{Effect, ReadSignal, RwSignal, SignalGet, SignalWith},
     text::{Attrs, AttrsList, FamilyOwned, FontWeight, TextLayout},
     ui_events::pointer::{PointerButton, PointerButtonEvent, PointerEvent},
     views::editor::{core::register::Clipboard, text::SystemClipboard},
@@ -89,25 +89,25 @@ pub fn terminal_view(
     let id = ViewId::new();
     id.register_listener(LayoutChangedListener::listener_key());
 
-    create_effect(move |_| {
+    Effect::new(move |_| {
         let raw = raw.get();
         id.update_state(TerminalViewState::Raw(raw));
     });
 
-    create_effect(move |_| {
+    Effect::new(move |_| {
         launch_error.track();
         id.request_paint();
     });
 
     let config = terminal_panel_data.common.config;
-    create_effect(move |_| {
+    Effect::new(move |_| {
         config.with(|_c| {});
         id.update_state(TerminalViewState::Config);
     });
 
     let proxy = terminal_panel_data.common.proxy.clone();
 
-    create_effect(move |last| {
+    Effect::new(move |last| {
         let focus = terminal_panel_data.common.focus.get();
 
         let mut is_focused = false;

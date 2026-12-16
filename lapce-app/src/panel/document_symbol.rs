@@ -1,13 +1,14 @@
 use std::{ops::AddAssign, path::PathBuf, rc::Rc};
 
 use floem::{
-    View,
+    ParentView, View,
+    event::listener,
     peniko::Color,
     reactive::{RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
     style::CursorStyle,
     views::{
-        Decorators, Scroll, VirtualVector, container, editor::id::Id, label, stack,
-        svg, virtual_stack,
+        Decorators, Label, Scroll, Stack, Svg, VirtualStack, VirtualVector,
+        editor::id::Id,
     },
 };
 use lsp_types::{DocumentSymbol, SymbolKind};
@@ -206,7 +207,7 @@ pub fn symbol_panel(
     let config = window_tab_data.common.config;
     let ui_line_height = window_tab_data.common.ui_line_height;
     Scroll::new(
-        virtual_stack(
+        VirtualStack::full(
             {
                 let window_tab_data = window_tab_data.clone();
                 move || {
@@ -220,9 +221,9 @@ pub fn symbol_panel(
                 let open = data.open;
                 let has_child = !data.children.is_empty();
                 let kind = data.item.kind;
-                stack((
-                    container(
-                        svg(move || {
+                Stack::new().children((
+                    Stack::new().children(
+                        Svg::new(move || {
                             let config = config.get();
                             let svg_str = match open.get() {
                                 true => LapceIcons::ITEM_OPENED,
@@ -242,8 +243,8 @@ pub fn symbol_panel(
                                  .color(color)
                         })
                     ).style(|s| s.padding(4.0).margin_left(6.0).margin_right(2.0))
-                    .on_click_stop({
-                        move |_x| {
+                    .on_event_stop(listener::Click, {
+                        move |_x, _| {
                             if has_child {
                                 open.update(|x| {
                                     *x = !*x;
@@ -251,7 +252,7 @@ pub fn symbol_panel(
                             }
                         }
                     }),
-                    svg(move || {
+                    Svg::new(move || {
                         let config = config.get();
                         config
                             .symbol_svg(&kind)
@@ -266,13 +267,13 @@ pub fn symbol_panel(
                                     config.color(LapceColor::LAPCE_ICON_ACTIVE)
                                 }))
                         }),
-                    label(move || {
+                    Label::new(move || {
                             data.name.replace('\n', "↵")
                     })
                     .style(move |s| {
                         s.selectable(false)
                     }),
-                    label(move || {
+                    Label::new(move || {
                         data.detail.clone().unwrap_or_default()
                     }).style(move |s| s.margin_left(6.0)
                                               .color(config.get().color(LapceColor::EDITOR_DIM))
@@ -296,10 +297,10 @@ pub fn symbol_panel(
                             .cursor(CursorStyle::Pointer)
                         })
                 })
-                .on_click_stop({
+                .on_event_stop(listener::Click, {
                     let window_tab_data = window_tab_data.clone();
                     let data = rw_data;
-                    move |_| {
+                    move |_, _| {
                         let data = data.get_untracked();
                             window_tab_data
                                 .common

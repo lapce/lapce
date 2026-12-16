@@ -12,8 +12,8 @@ use floem::{
     },
     prop_extractor,
     reactive::{
-        Memo, ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith,
-        create_effect, create_memo, create_rw_signal,
+        Effect, Memo, ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate,
+        SignalWith,
     },
     style::{
         CursorStyle, FontFamily, FontSize, FontStyle, FontWeight, LineHeight,
@@ -74,14 +74,14 @@ impl TextInputBuilder {
             is_focused: None,
             key_focus: None,
             value: None,
-            keyboard_focus: create_rw_signal(false),
+            keyboard_focus: RwSignal::new(false),
         }
     }
 
     pub fn is_focused(mut self, is_focused: impl Fn() -> bool + 'static) -> Self {
         let keyboard_focus = self.keyboard_focus;
         self.is_focused =
-            Some(create_memo(move |_| is_focused() || keyboard_focus.get()));
+            Some(Memo::new(move |_| is_focused() || keyboard_focus.get()));
         self
     }
 
@@ -118,7 +118,7 @@ impl TextInputBuilder {
         let is_focused = if let Some(is_focused) = self.is_focused {
             is_focused
         } else {
-            create_memo(move |_| keyboard_focus.get())
+            Memo::new(move |_| keyboard_focus.get())
         };
 
         if let Some(value) = self.value {
@@ -146,14 +146,14 @@ fn text_input_full<T: KeyPressFocus + 'static>(
     let cursor = e_data.cursor();
     let config = e_data.common.config;
     let keypress = e_data.common.keypress;
-    let window_origin = create_rw_signal(Point::ZERO);
-    let cursor_line = create_rw_signal(Line::new(Point::ZERO, Point::ZERO));
+    let window_origin = RwSignal::new(Point::ZERO);
+    let cursor_line = RwSignal::new(Line::new(Point::ZERO, Point::ZERO));
     let local_editor = e_data.clone();
     let editor = local_editor.editor.clone();
 
     {
         let doc = doc.get();
-        create_effect(move |_| {
+        Effect::new(move |_| {
             let offset = cursor.with(|c| c.offset());
             let (content, offset, preedit_range) = {
                 let content = doc.buffer.with(|b| b.to_string());
@@ -182,14 +182,14 @@ fn text_input_full<T: KeyPressFocus + 'static>(
     }
 
     {
-        create_effect(move |_| {
+        Effect::new(move |_| {
             let focus = is_focused.get();
             id.update_state(TextInputState::Focus(focus));
         });
 
         let editor = editor.clone();
         let ime_allowed = editor.ime_allowed;
-        create_effect(move |_| {
+        Effect::new(move |_| {
             let focus = is_focused.get();
             if focus {
                 if !ime_allowed.get_untracked() {
@@ -241,7 +241,7 @@ fn text_input_full<T: KeyPressFocus + 'static>(
         laid_out,
         applied_layout: (Size::ZERO, Rect::ZERO),
         dragging: false,
-        text_layout: create_rw_signal(None),
+        text_layout: RwSignal::new(None),
         text_rect: Rect::ZERO,
         text_viewport: Rect::ZERO,
         cursor_line,
@@ -358,7 +358,7 @@ pub struct TextInput {
 impl TextInput {
     pub fn placeholder(self, placeholder: impl Fn() -> String + 'static) -> Self {
         let id = self.id;
-        create_effect(move |_| {
+        Effect::new(move |_| {
             let placeholder = placeholder();
             id.update_state(TextInputState::Placeholder(placeholder));
         });

@@ -1,13 +1,11 @@
 use std::{ops::AddAssign, path::PathBuf, rc::Rc};
 
 use floem::{
-    IntoView, View, ViewId,
+    IntoView, ParentView, View, ViewId,
+    event::listener,
     reactive::{RwSignal, Scope, SignalGet, SignalUpdate},
     style::CursorStyle,
-    views::{
-        Decorators, Scroll, VirtualVector, container, label, stack, svg,
-        virtual_stack,
-    },
+    views::{Decorators, Label, Scroll, Stack, Svg, VirtualStack, VirtualVector},
 };
 use im::HashMap;
 use itertools::Itertools;
@@ -39,14 +37,14 @@ pub fn common_reference_panel(
     let config = window_tab_data.common.config;
     let ui_line_height = window_tab_data.common.ui_line_height;
     Scroll::new(
-        virtual_stack(
+        VirtualStack::full(
             each_fn,
             move |(_, _, data)| data.view_id(),
             move |(_, level, rw_data)| {
                 match rw_data {
-                    ReferenceLocation::File { path, open, .. } => stack((
-                        container(
-                            svg(move || {
+                    ReferenceLocation::File { path, open, .. } => Stack::new().children((
+                        Stack::new().children(
+                            Svg::new(move || {
                                 let config = config.get();
                                 let svg_str = match open.get() {
                                     true => LapceIcons::ITEM_OPENED,
@@ -63,14 +61,14 @@ pub fn common_reference_panel(
                             }),
                         )
                         .style(|s| s.padding(4.0).margin_left(6.0).margin_right(2.0))
-                        .on_click_stop({
-                            move |_x| {
+                        .on_event_stop(listener::Click, {
+                            move |_x, _| {
                                 open.update(|x| {
                                     *x = !*x;
                                 });
                             }
                         }),
-                        svg(move || {
+                        Svg::new(move || {
                             let config = config.get();
                             config
                                 .symbol_svg(&SymbolKind::FILE)
@@ -91,7 +89,7 @@ pub fn common_reference_panel(
                                         }),
                                 )
                         }),
-                        label(move || format!("{:?}", path))
+                        Label::new(move || format!("{:?}", path))
                             .style(move |s| {
                                 s.margin_left(6.0).color(
                                     config.get().color(LapceColor::EDITOR_DIM),
@@ -113,8 +111,8 @@ pub fn common_reference_panel(
                                 .cursor(CursorStyle::Pointer)
                             })
                     }),
-                    ReferenceLocation::Line { file_line, .. } => stack((container(
-                        label(move || format!("{} {}", file_line.position.line + 1, file_line.content))
+                    ReferenceLocation::Line { file_line, .. } => Stack::new().children((Stack::new().children(
+                        Label::new(move || format!("{} {}", file_line.position.line + 1, file_line.content))
                             .style(move |s| {
                                 s.margin_left(6.0).color(
                                     config.get().color(LapceColor::EDITOR_DIM),
@@ -136,10 +134,10 @@ pub fn common_reference_panel(
                                 .cursor(CursorStyle::Pointer)
                             })
                     }),))
-                    .on_click_stop({
+                    .on_event_stop(listener::Click, {
                         let window_tab_data = window_tab_data.clone();
                         let position = file_line.position;
-                        move |_| {
+                        move |_, _| {
                             window_tab_data.common.internal_command.send(
                                 InternalCommand::JumpToLocation {
                                     location: EditorLocation {
