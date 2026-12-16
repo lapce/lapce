@@ -487,8 +487,8 @@ impl KeyPressData {
     }
 
     /// Matches a sequence given each press's forms: a binding matches when each of its presses
-    /// equals one of that press's forms. The candidates of every combination of forms are
-    /// taken in load order before today's rules for one key.
+    /// equals one of that press's forms. The candidates of every combination of forms are taken
+    /// in load order, then decide Full, Multiple, Prefix or None as for a single form.
     fn match_forms<T: KeyPressFocus + ?Sized>(
         &self,
         forms: &[Vec<KeyMapPress>],
