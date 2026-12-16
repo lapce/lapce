@@ -8,9 +8,7 @@ use floem::{
     View,
     event::EventPropagation,
     event::listener,
-    reactive::{
-        Memo, ReadSignal, RwSignal, SignalGet, SignalUpdate, SignalWith, create_memo,
-    },
+    reactive::{Memo, ReadSignal, RwSignal, SignalGet, SignalUpdate, SignalWith},
     style::{AlignItems, CursorStyle, Display},
     views::{Decorators, dyn_stack, label, stack, svg},
 };
@@ -42,7 +40,7 @@ pub fn status(
     let editor = window_tab_data.main_split.active_editor;
     let panel = window_tab_data.panel.clone();
     let palette = window_tab_data.palette.clone();
-    let diagnostic_count = create_memo(move |_| {
+    let diagnostic_count = Memo::new(move |_| {
         let mut errors = 0;
         let mut warnings = 0;
         for (_, diagnostics) in diagnostics.get().iter() {
@@ -73,8 +71,8 @@ pub fn status(
     };
 
     let progresses = window_tab_data.progresses;
-    let mode = create_memo(move |_| window_tab_data.mode());
-    let pointer_down = floem::reactive::create_rw_signal(false);
+    let mode = Memo::new(move |_| window_tab_data.mode());
+    let pointer_down = floem::reactive::RwSignal::new(false);
 
     stack((
         stack((

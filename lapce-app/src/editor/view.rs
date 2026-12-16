@@ -17,8 +17,7 @@ use floem::{
     },
     prelude::SignalTrack,
     reactive::{
-        Memo, ReadSignal, RwSignal, SignalGet, SignalUpdate, SignalWith,
-        create_effect, create_memo, create_rw_signal,
+        Effect, Memo, ReadSignal, RwSignal, SignalGet, SignalUpdate, SignalWith,
     },
     style::{CursorColor, CursorStyle, PropExtractorExt, Style, TextColor},
     taffy,
@@ -153,28 +152,28 @@ pub fn editor_view(
     is_active: impl Fn(bool) -> bool + 'static + Copy,
 ) -> EditorView {
     let id = ViewId::new();
-    let is_active = create_memo(move |_| is_active(true));
+    let is_active = Memo::new(move |_| is_active(true));
 
     let viewport = e_data.viewport();
 
     let doc = e_data.doc_signal();
     let view_kind = e_data.kind;
     let screen_lines = e_data.screen_lines();
-    create_effect(move |_| {
+    Effect::new(move |_| {
         doc.track();
         view_kind.track();
         id.request_layout();
     });
 
     let hide_cursor = e_data.common.window_common.hide_cursor;
-    create_effect(move |_| {
+    Effect::new(move |_| {
         hide_cursor.track();
         let occurrences = doc.with(|doc| doc.find_result.occurrences);
         occurrences.track();
         id.request_paint();
     });
 
-    create_effect(move |last_rev| {
+    Effect::new(move |last_rev| {
         let buffer = doc.with(|doc| doc.buffer);
         let rev = buffer.with(|buffer| buffer.rev());
         if last_rev == Some(rev) {
@@ -187,7 +186,7 @@ pub fn editor_view(
     let config = e_data.common.config;
     let sticky_header_height_signal = e_data.sticky_header_height;
     let editor2 = e_data.clone();
-    create_effect(move |last_rev| {
+    Effect::new(move |last_rev| {
         let config = config.get();
         if !config.editor.sticky_header {
             return (DocContent::Local, 0, 0, Rect::ZERO, 0, None);
@@ -221,7 +220,7 @@ pub fn editor_view(
         rev
     });
 
-    create_effect({
+    Effect::new({
         let editor_cursor = e_data.cursor();
         move |_| {
             let offset = editor_cursor.get().offset();
@@ -229,7 +228,7 @@ pub fn editor_view(
         }
     });
 
-    create_effect(move |_| {
+    Effect::new(move |_| {
         let highlights = doc.with(|doc| doc.highlights);
         highlights.track();
         id.request_paint();
@@ -245,7 +244,7 @@ pub fn editor_view(
     let ime_allowed = e_data.common.window_common.ime_allowed;
     let editor_viewport = e_data.viewport();
     let editor_cursor = e_data.cursor();
-    create_effect(move |_| {
+    Effect::new(move |_| {
         let active = is_active.get();
         if active && !find_focus.get() {
             if !cursor.with(|c| c.is_insert()) {
@@ -1420,7 +1419,7 @@ fn editor_gutter_breakpoint_view(
     common: Rc<CommonData>,
     icon_padding: f32,
 ) -> impl View {
-    let hovered = create_rw_signal(false);
+    let hovered = RwSignal::new(false);
     let config = common.config;
     container(
         svg(move || config.get().ui_svg(LapceIcons::DEBUG_BREAKPOINT)).style(
@@ -1530,7 +1529,7 @@ fn editor_gutter_breakpoints(
     let viewport = ed.viewport;
     let screen_lines = ed.screen_lines;
 
-    let num_display_lines = create_memo(move |_| {
+    let num_display_lines = Memo::new(move |_| {
         let screen_lines = screen_lines.get();
         screen_lines.lines.len()
         // let viewport = viewport.get();
@@ -1838,7 +1837,7 @@ fn editor_gutter_code_actions(
     let viewport = ed.viewport;
     let cursor = ed.cursor;
 
-    let code_action_vline = create_memo(move |_| {
+    let code_action_vline = Memo::new(move |_| {
         let doc = doc.get();
         let (offset, affinity) =
             cursor.with(|cursor| (cursor.offset(), cursor.affinity()));
@@ -1920,15 +1919,15 @@ fn editor_gutter(
     let scroll_delta = ed.scroll_delta;
     let screen_lines = ed.screen_lines;
 
-    let gutter_rect = create_rw_signal(Rect::ZERO);
-    let gutter_width = create_memo(move |_| gutter_rect.get().width());
+    let gutter_rect = RwSignal::new(Rect::ZERO);
+    let gutter_width = Memo::new(move |_| gutter_rect.get().width());
 
     let icon_total_width = move || {
         let icon_size = config.get().ui.icon_size() as f32;
         icon_size + icon_padding * 2.0
     };
 
-    let gutter_padding_right = create_memo(move |_| icon_total_width() + 6.0);
+    let gutter_padding_right = Memo::new(move |_| icon_total_width() + 6.0);
 
     stack((
         stack((
@@ -1977,7 +1976,7 @@ fn editor_breadcrumbs(
     config: ReadSignal<Arc<LapceConfig>>,
 ) -> impl View {
     let doc = e_data.doc_signal();
-    let doc_path = create_memo(move |_| {
+    let doc_path = Memo::new(move |_| {
         let doc = doc.get();
         let content = doc.content.get();
         if let DocContent::History(history) = &content {
@@ -2116,7 +2115,7 @@ fn editor_content(
     });
 
     {
-        create_effect(move |_| {
+        Effect::new(move |_| {
             is_active(true);
             let e_data = e_data.get_untracked();
             e_data.cancel_completion();
@@ -2124,7 +2123,7 @@ fn editor_content(
         });
     }
 
-    let current_scroll = create_rw_signal(Rect::ZERO);
+    let current_scroll = RwSignal::new(Rect::ZERO);
 
     scroll({
         let editor_content_view =
@@ -2381,7 +2380,7 @@ fn find_view(
     let replace_doc = replace_editor.doc_signal();
     let focus = common.focus;
 
-    let find_pos = create_memo(move |_| {
+    let find_pos = Memo::new(move |_| {
         let visual = find_visual.get();
         if !visual {
             return (0, 0);

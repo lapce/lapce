@@ -14,7 +14,7 @@ use floem::{
     menu::Menu,
     prelude::SignalTrack,
     reactive::{
-        ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith, batch,
+        Effect, ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith,
     },
     ui_events::keyboard::Modifiers,
     ui_events::pointer::{PointerButton, PointerButtonEvent, PointerUpdate},
@@ -443,8 +443,9 @@ impl EditorData {
                 None
             };
 
-        let deltas =
-            batch(|| doc.do_edit(&mut cursor, cmd, modal, &mut register, smart_tab));
+        let deltas = Effect::batch(|| {
+            doc.do_edit(&mut cursor, cmd, modal, &mut register, smart_tab)
+        });
 
         if !deltas.is_empty() {
             if let Some(data) = yank_data {

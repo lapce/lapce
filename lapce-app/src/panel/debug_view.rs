@@ -5,9 +5,7 @@ use floem::{
     View,
     event::listener,
     peniko::Color,
-    reactive::{
-        ReadSignal, RwSignal, SignalGet, SignalUpdate, SignalWith, create_rw_signal,
-    },
+    reactive::{ReadSignal, RwSignal, SignalGet, SignalUpdate, SignalWith},
     style::CursorStyle,
     text::FontStyle,
     views::{
@@ -260,7 +258,7 @@ fn debug_processes(
                 let is_active =
                     move || terminal.debug.active_term.get() == Some(term_id);
                 let local_terminal = terminal.clone();
-                let is_hovered = create_rw_signal(false);
+                let is_hovered = RwSignal::new(false);
                 stack((
                     {
                         let svg_str = match (&p.mode, p.stopped) {
@@ -633,7 +631,7 @@ fn breakpoints_view(window_tab_data: Rc<WindowTabData>) -> impl View {
     let breakpoints = window_tab_data.terminal.debug.breakpoints;
     let config = window_tab_data.common.config;
     let workspace = window_tab_data.common.workspace.clone();
-    let available_width = create_rw_signal(0.0);
+    let available_width = RwSignal::new(0.0);
     let internal_command = window_tab_data.common.internal_command;
     container(
         Scroll::new(

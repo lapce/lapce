@@ -4,8 +4,8 @@ use floem::{
     View,
     event::listener,
     reactive::{
-        Memo, ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith,
-        create_effect, create_memo, create_rw_signal,
+        Effect, Memo, ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate,
+        SignalWith,
     },
     style::CursorStyle,
     views::{
@@ -38,11 +38,11 @@ pub fn keymap_view(editors: Editors, common: Rc<CommonData>) -> impl View {
     let keypress = common.keypress;
     let ui_line_height_memo = common.ui_line_height;
     let ui_line_height = move || ui_line_height_memo.get() * 1.2;
-    let modal = create_memo(move |_| config.get().core.modal);
+    let modal = Memo::new(move |_| config.get().core.modal);
     let picker = KeymapPicker {
-        cmd: create_rw_signal(None),
-        keymap: create_rw_signal(None),
-        keys: create_rw_signal(Vec::new()),
+        cmd: RwSignal::new(None),
+        keymap: RwSignal::new(None),
+        keys: RwSignal::new(Vec::new()),
     };
 
     let cx = Scope::current();
@@ -555,7 +555,7 @@ fn keyboard_picker_view(
     .debug_name("keyboard picker");
 
     let id = view.id();
-    create_effect(move |_| {
+    Effect::new(move |_| {
         if picker.keymap.with(|k| k.is_some()) {
             id.request_focus();
         }

@@ -6,9 +6,7 @@ use floem::{
     event::listener,
     menu::Menu,
     peniko::Color,
-    reactive::{
-        Memo, ReadSignal, RwSignal, SignalGet, SignalUpdate, SignalWith, create_memo,
-    },
+    reactive::{Memo, ReadSignal, RwSignal, SignalGet, SignalUpdate, SignalWith},
     style::{AlignItems, CursorStyle, JustifyContent},
     views::{Decorators, container, drag_window_area, empty, label, stack, svg},
 };
@@ -168,10 +166,10 @@ fn middle(
     let local_workspace = workspace.clone();
     let can_jump_backward = {
         let main_split = main_split.clone();
-        create_memo(move |_| main_split.can_jump_location_backward(true))
+        Memo::new(move |_| main_split.can_jump_location_backward(true))
     };
     let can_jump_forward =
-        create_memo(move |_| main_split.can_jump_location_forward(true));
+        Memo::new(move |_| main_split.can_jump_location_forward(true));
 
     let jump_backward = move || {
         clickable_icon(
@@ -319,7 +317,7 @@ fn right(
     window_maximized: RwSignal<bool>,
     config: ReadSignal<Arc<LapceConfig>>,
 ) -> impl View {
-    let latest_version = create_memo(move |_| {
+    let latest_version = Memo::new(move |_| {
         let latest_release = latest_release.get();
         let latest_version =
             latest_release.as_ref().as_ref().map(|r| r.version.clone());

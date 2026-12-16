@@ -3,10 +3,7 @@ use std::{path::PathBuf, rc::Rc, sync::Arc};
 use floem::{
     View,
     peniko::Color,
-    reactive::{
-        ReadSignal, SignalGet, SignalUpdate, SignalWith, create_effect,
-        create_rw_signal,
-    },
+    reactive::{Effect, ReadSignal, RwSignal, SignalGet, SignalUpdate, SignalWith},
     style::{CursorStyle, Style},
     views::{Decorators, Scroll, container, dyn_stack, label, stack, svg},
 };
@@ -89,10 +86,10 @@ fn file_view(
     internal_command: Listener<InternalCommand>,
     config: ReadSignal<Arc<LapceConfig>>,
 ) -> impl View {
-    let collapsed = create_rw_signal(false);
+    let collapsed = RwSignal::new(false);
 
-    let diagnostics = create_rw_signal(im::Vector::new());
-    create_effect(move |_| {
+    let diagnostics = RwSignal::new(im::Vector::new());
+    Effect::new(move |_| {
         let span = diagnostic_data.diagnostics_span.get();
         let d = if !span.is_empty() {
             span.iter()

@@ -8,8 +8,8 @@ use floem::{
     event::listener,
     peniko::kurbo::{Point, Rect, Size},
     reactive::{
-        Memo, ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith,
-        create_effect, create_memo, create_rw_signal,
+        Effect, Memo, ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate,
+        SignalWith,
     },
     style::CursorStyle,
     text::{Attrs, AttrsList, FamilyOwned, TextBoxEdge, TextLayout},
@@ -343,7 +343,7 @@ pub fn settings_view(
     let items = settings_data.items;
     let kinds = settings_data.kinds;
     let filtered_items_signal = settings_data.filtered_items;
-    create_effect(move |_| {
+    Effect::new(move |_| {
         let doc = doc.get();
         let pattern = doc.buffer.with(|b| b.to_string().to_lowercase());
         let plugin_items = settings_data.plugin_items.get();
@@ -368,12 +368,12 @@ pub fn settings_view(
         filtered_items_signal.set(filtered_items);
     });
 
-    let ensure_visible = create_rw_signal(Rect::ZERO);
-    let settings_content_size = create_rw_signal(Size::ZERO);
-    let scroll_pos = create_rw_signal(Point::ZERO);
+    let ensure_visible = RwSignal::new(Rect::ZERO);
+    let settings_content_size = RwSignal::new(Size::ZERO);
+    let scroll_pos = RwSignal::new(Point::ZERO);
 
     let current_kind = {
-        create_memo(move |_| {
+        Memo::new(move |_| {
             let scroll_pos = scroll_pos.get();
             let scroll_y = scroll_pos.y + 30.0;
 
@@ -565,7 +565,7 @@ fn settings_item_view(
         None
     };
 
-    let timer = create_rw_signal(TimerToken::INVALID);
+    let timer = RwSignal::new(TimerToken::INVALID);
 
     let editor_value = match &item.value {
         SettingsValue::Float(n) => Some(n.to_string()),
@@ -590,7 +590,7 @@ fn settings_item_view(
                 let kind = item.kind.clone();
                 let field = item.field.clone();
                 let item_value = item.value.clone();
-                create_effect(move |last| {
+                Effect::new(move |last| {
                     let doc = doc.get_untracked();
                     let rev = doc.buffer.with(|b| b.rev());
                     if last.is_none() {
@@ -659,14 +659,14 @@ fn settings_item_view(
                     })
                     .into_any()
             } else if let SettingsValue::Dropdown(dropdown) = &item.value {
-                let expanded = create_rw_signal(false);
+                let expanded = RwSignal::new(false);
                 let current_value = dropdown
                     .items
                     .get(dropdown.active_index)
                     .or_else(|| dropdown.items.last())
                     .map(|s| s.to_string())
                     .unwrap_or_default();
-                let current_value = create_rw_signal(current_value);
+                let current_value = RwSignal::new(current_value);
 
                 dropdown_view(
                     &item,
@@ -715,11 +715,11 @@ fn settings_item_view(
                     .apply_if(item.header, |s| s.hide())
             }),
             if let Some(is_ticked) = is_ticked {
-                let checked = create_rw_signal(is_ticked);
+                let checked = RwSignal::new(is_ticked);
 
                 let kind = item.kind.clone();
                 let field = item.field.clone();
-                create_effect(move |last| {
+                Effect::new(move |last| {
                     let checked = checked.get();
                     if last.is_none() {
                         return;
@@ -857,7 +857,7 @@ fn color_section_list(
                     let kind = kind.clone();
                     let key = key.clone();
                     let doc = text_input_view.doc_signal();
-                    create_effect(move |_| {
+                    Effect::new(move |_| {
                         let doc = doc.get_untracked();
                         let config = config.get();
                         let current = doc.buffer.with_untracked(|b| b.to_string());
@@ -878,10 +878,10 @@ fn color_section_list(
                 }
 
                 {
-                    let timer = create_rw_signal(TimerToken::INVALID);
+                    let timer = RwSignal::new(TimerToken::INVALID);
                     let kind = kind.clone();
                     let field = key.clone();
-                    create_effect(move |last| {
+                    Effect::new(move |last| {
                         let doc = doc.get_untracked();
 
                         let rev = doc.buffer.with(|b| b.rev());
@@ -1048,7 +1048,7 @@ pub fn theme_color_settings_view(
 ) -> impl View {
     let config = common.config;
 
-    let text_height = create_memo(move |_| {
+    let text_height = Memo::new(move |_| {
         let mut text_layout = TextLayout::new();
         let config = config.get();
         let family: Vec<FamilyOwned> =
@@ -1061,7 +1061,7 @@ pub fn theme_color_settings_view(
         text_layout.size().height
     });
 
-    let max_width = create_memo(move |_| {
+    let max_width = Memo::new(move |_| {
         let mut text_layout = TextLayout::new();
         let config = config.get();
         let family: Vec<FamilyOwned> =
@@ -1203,16 +1203,16 @@ fn dropdown_view(
     window_size: RwSignal<Size>,
     config: ReadSignal<Arc<LapceConfig>>,
 ) -> impl View + use<> {
-    let window_origin = create_rw_signal(Point::ZERO);
-    let size = create_rw_signal(Size::ZERO);
-    let overlay_id = create_rw_signal(None);
-    let dropdown_input_focus = create_rw_signal(false);
-    let dropdown_scroll_focus = create_rw_signal(true);
+    let window_origin = RwSignal::new(Point::ZERO);
+    let size = RwSignal::new(Size::ZERO);
+    let overlay_id = RwSignal::new(None);
+    let dropdown_input_focus = RwSignal::new(false);
+    let dropdown_scroll_focus = RwSignal::new(true);
 
     {
         let item = item.to_owned();
         let dropdown = dropdown.to_owned();
-        create_effect(move |_| {
+        Effect::new(move |_| {
             if expanded.get() {
                 let item = item.clone();
                 let dropdown = dropdown.clone();
@@ -1347,7 +1347,7 @@ fn dropdown_scroll(
 
     let items = dropdown.items.clone();
 
-    let scroll_size = create_rw_signal(Size::ZERO);
+    let scroll_size = RwSignal::new(Size::ZERO);
 
     scroll({
         dyn_stack(move || items.clone(), |item| item.to_string(), view_fn)

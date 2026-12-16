@@ -7,9 +7,7 @@ use floem::{
     event::listener,
     kurbo::Rect,
     peniko::Color,
-    reactive::{
-        ReadSignal, RwSignal, SignalGet, SignalUpdate, SignalWith, create_rw_signal,
-    },
+    reactive::{ReadSignal, RwSignal, SignalGet, SignalUpdate, SignalWith},
     style::{AlignItems, CursorStyle, Position, Style},
     text::FontStyle,
     views::{
@@ -320,7 +318,7 @@ fn file_explorer_view(
     let scroll_to_line = data.scroll_to_line;
     let select = data.select;
     let secondary_click_data = data.clone();
-    let scroll_rect = create_rw_signal(Rect::ZERO);
+    let scroll_rect = RwSignal::new(Rect::ZERO);
     let focus = data.common.focus;
 
     Scroll::new(
@@ -518,7 +516,7 @@ fn open_editors_view(window_tab_data: Rc<WindowTabData>) -> impl View {
             editor_tab.with_untracked(|editor_tab| editor_tab.editor_tab_id);
         let child_for_close = child.clone();
         let info = child.view_info(editors, diff_editors, plugin, config);
-        let hovered = create_rw_signal(false);
+        let hovered = RwSignal::new(false);
 
         stack((
             clickable_icon(

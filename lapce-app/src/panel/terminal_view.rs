@@ -7,7 +7,7 @@ use floem::{
     event::{EventPropagation, listener},
     kurbo::Size,
     menu::Menu,
-    reactive::{SignalGet, SignalUpdate, SignalWith, create_rw_signal},
+    reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith},
     style::CursorStyle,
     views::{
         Decorators, container, dyn_stack, empty, label,
@@ -51,10 +51,10 @@ fn terminal_tab_header(window_tab_data: Rc<WindowTabData>) -> impl View {
     let focus = window_tab_data.common.focus;
     let active_index = move || terminal.tab_info.with(|info| info.active);
     let tab_info = terminal.tab_info;
-    let header_width = create_rw_signal(0.0);
-    let header_height = create_rw_signal(0.0);
-    let icon_width = create_rw_signal(0.0);
-    let scroll_size = create_rw_signal(Size::ZERO);
+    let header_width = RwSignal::new(0.0);
+    let header_height = RwSignal::new(0.0);
+    let icon_width = RwSignal::new(0.0);
+    let scroll_size = RwSignal::new(Size::ZERO);
     let workbench_command = window_tab_data.common.workbench_command;
 
     stack((

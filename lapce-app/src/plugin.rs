@@ -8,10 +8,7 @@ use floem::{
     ext_event::create_ext_action,
     kurbo::Rect,
     menu::Menu,
-    reactive::{
-        RwSignal, Scope, SignalGet, SignalUpdate, SignalWith, create_effect,
-        create_memo, create_rw_signal,
-    },
+    reactive::{Effect, Memo, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
     style::CursorStyle,
     ui_events::keyboard::Modifiers,
     views::{
@@ -699,11 +696,11 @@ impl PluginData {
 
 pub fn plugin_info_view(plugin: PluginData, volt: VoltID) -> impl View {
     let config = plugin.common.config;
-    let header_rect = create_rw_signal(Rect::ZERO);
-    let scroll_width: RwSignal<f64> = create_rw_signal(0.0);
+    let header_rect = RwSignal::new(Rect::ZERO);
+    let scroll_width: RwSignal<f64> = RwSignal::new(0.0);
     let internal_command = plugin.common.internal_command;
     let local_plugin = plugin.clone();
-    let plugin_info = create_memo(move |_| {
+    let plugin_info = Memo::new(move |_| {
         plugin
             .installed
             .with(|volts| {
@@ -934,11 +931,11 @@ pub fn plugin_info_view(plugin: PluginData, volt: VoltID) -> impl View {
                             .background(config.get().color(LapceColor::LAPCE_BORDER))
                     }),
                     {
-                        let readme = create_rw_signal(None);
+                        let readme = RwSignal::new(None);
                         let info = plugin_info
                             .as_ref()
                             .map(|(_, info, _, _, _)| info.to_owned());
-                        create_effect(move |_| {
+                        Effect::new(move |_| {
                             let config = config.get();
                             let info = info.clone();
                             if let Some(info) = info {

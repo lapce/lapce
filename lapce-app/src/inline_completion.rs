@@ -1,6 +1,8 @@
 use std::{borrow::Cow, ops::Range, path::PathBuf, str::FromStr};
 
-use floem::reactive::{RwSignal, Scope, SignalGet, SignalUpdate, SignalWith, batch};
+use floem::reactive::{
+    Effect, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith,
+};
 use lapce_core::{
     buffer::{
         Buffer,
@@ -151,7 +153,7 @@ impl InlineCompletionData {
         start_offset: usize,
         path: PathBuf,
     ) {
-        batch(|| {
+        Effect::batch(|| {
             self.items = items;
             self.active.set(0);
             self.status = InlineCompletionStatus::Active;

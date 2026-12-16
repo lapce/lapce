@@ -13,7 +13,7 @@ use floem::{
     menu::Menu,
     peniko::kurbo::Rect,
     prelude::SignalTrack,
-    reactive::{SignalGet, SignalUpdate, SignalWith, create_memo, create_rw_signal},
+    reactive::{Memo, RwSignal, SignalGet, SignalUpdate, SignalWith},
     style::{CursorStyle, Style},
     views::{
         Decorators, container, dyn_stack,
@@ -49,7 +49,7 @@ pub fn source_control_panel(
     let cursor = editor.cursor();
     let viewport = editor.viewport();
     let window_origin = editor.window_origin();
-    let editor = create_rw_signal(editor);
+    let editor = RwSignal::new(editor);
     let is_active = move |tracked| {
         let focus = if tracked {
             focus.get()
@@ -58,11 +58,11 @@ pub fn source_control_panel(
         };
         focus == Focus::Panel(PanelKind::SourceControl)
     };
-    let is_empty = create_memo(move |_| {
+    let is_empty = Memo::new(move |_| {
         let doc = doc.get();
         doc.buffer.with(|b| b.len() == 0)
     });
-    let debug_breakline = create_memo(move |_| None);
+    let debug_breakline = Memo::new(move |_| None);
 
     stack((
         stack((
@@ -210,8 +210,8 @@ fn file_diffs_view(source_control: SourceControlData) -> impl View {
     let file_diffs = source_control.file_diffs;
     let config = source_control.common.config;
     let workspace = source_control.common.workspace.clone();
-    let panel_rect = create_rw_signal(Rect::ZERO);
-    let panel_width = create_memo(move |_| panel_rect.get().width());
+    let panel_rect = RwSignal::new(Rect::ZERO);
+    let panel_width = Memo::new(move |_| panel_rect.get().width());
     let lapce_command = source_control.common.lapce_command;
     let internal_command = source_control.common.internal_command;
 

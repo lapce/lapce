@@ -5,9 +5,7 @@ use floem::{
     AnyView, IntoView, View,
     event::{EventPropagation, listener},
     kurbo::{Point, Size},
-    reactive::{
-        ReadSignal, RwSignal, SignalGet, SignalUpdate, SignalWith, create_rw_signal,
-    },
+    reactive::{ReadSignal, RwSignal, SignalGet, SignalUpdate, SignalWith},
     style::{CursorStyle, Style},
     taffy::AlignItems,
     unit::PxPctAuto,
@@ -215,7 +213,7 @@ pub fn panel_container_view(
     let panel = window_tab_data.panel.clone();
     let config = window_tab_data.common.config;
     let dragging = window_tab_data.common.dragging;
-    let current_size = create_rw_signal(Size::ZERO);
+    let current_size = RwSignal::new(Size::ZERO);
     let available_size = window_tab_data.panel.available_size;
     let is_dragging_panel = move || {
         dragging
@@ -226,7 +224,7 @@ pub fn panel_container_view(
         let panel = panel.clone();
         move |position: PanelPosition| {
             let panel = panel.clone();
-            let dragging_over = create_rw_signal(false);
+            let dragging_over = RwSignal::new(false);
             empty()
                 .on_event(listener::DragTargetEnter, move |_, _| {
                     if is_dragging_panel() {
@@ -272,7 +270,7 @@ pub fn panel_container_view(
         move |position: PanelContainerPosition| {
             panel.panel_info();
             let view = empty();
-            let drag_start: RwSignal<Option<Point>> = create_rw_signal(None);
+            let drag_start: RwSignal<Option<Point>> = RwSignal::new(None);
             view.on_event_stop(listener::PointerDown, move |cx, event| {
                 crate::pointer::capture_pointer(cx, event);
                 {

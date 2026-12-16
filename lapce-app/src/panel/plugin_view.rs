@@ -7,9 +7,7 @@ use floem::{
     IntoView, View,
     event::listener,
     peniko::kurbo::{Point, Rect, Size},
-    reactive::{
-        RwSignal, SignalGet, SignalUpdate, SignalWith, create_memo, create_rw_signal,
-    },
+    reactive::{Memo, RwSignal, SignalGet, SignalUpdate, SignalWith},
     style::CursorStyle,
     views::{
         Decorators, VirtualVector, container, dyn_container, img, label,
@@ -232,7 +230,7 @@ fn available_view(plugin: PluginData, core_rpc: CoreRpcHandler) -> impl View {
     let install_button =
         move |id: VoltID, info: RwSignal<VoltInfo>, installing: RwSignal<bool>| {
             let plugin = local_plugin.clone();
-            let installed = create_memo(move |_| {
+            let installed = Memo::new(move |_| {
                 installed.with(|installed| installed.contains_key(&id))
             });
             label(move || {
@@ -347,12 +345,12 @@ fn available_view(plugin: PluginData, core_rpc: CoreRpcHandler) -> impl View {
         })
     };
 
-    let content_rect = create_rw_signal(Rect::ZERO);
+    let content_rect = RwSignal::new(Rect::ZERO);
 
     let editor = plugin.available.query_editor.clone();
     let focus = plugin.common.focus;
     let is_focused = move || focus.get() == Focus::Panel(PanelKind::Plugin);
-    let cursor_x = create_rw_signal(0.0);
+    let cursor_x = RwSignal::new(0.0);
 
     stack((
         container({

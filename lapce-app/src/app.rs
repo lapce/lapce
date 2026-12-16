@@ -31,8 +31,8 @@ use floem::{
     },
     prelude::SignalTrack,
     reactive::{
-        ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith,
-        create_effect, create_memo, create_rw_signal,
+        Effect, Memo, ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate,
+        SignalWith,
     },
     receiver_signal::ChannelSignal,
     style::{
@@ -462,7 +462,7 @@ impl AppData {
         info: WindowInfo,
         files: Vec<PathObject>,
     ) -> impl View + use<> {
-        let app_view_id = create_rw_signal(floem::ViewId::new());
+        let app_view_id = RwSignal::new(floem::ViewId::new());
         let window_data = WindowData::new(
             window_id,
             app_view_id,
@@ -692,7 +692,7 @@ fn editor_tab_header(
         editor_tab.with_untracked(|editor_tab| editor_tab.editor_tab_id);
 
     let editor_tab_active =
-        create_memo(move |_| editor_tab.with(|editor_tab| editor_tab.active));
+        Memo::new(move |_| editor_tab.with(|editor_tab| editor_tab.active));
     let items = move || {
         let editor_tab = editor_tab.get();
         for (i, (index, _, _)) in editor_tab.children.iter().enumerate() {
@@ -727,7 +727,7 @@ fn editor_tab_header(
         let plugin = plugin.clone();
         let child_view = {
             let info = child.view_info(editors, diff_editors, plugin, config);
-            let hovered = create_rw_signal(false);
+            let hovered = RwSignal::new(false);
 
             use crate::config::ui::TabCloseButton;
 
@@ -868,8 +868,8 @@ fn editor_tab_header(
             _ => None,
         };
 
-        let header_content_size = create_rw_signal(Size::ZERO);
-        let drag_over_left: RwSignal<Option<bool>> = create_rw_signal(None);
+        let header_content_size = RwSignal::new(Size::ZERO);
+        let drag_over_left: RwSignal<Option<bool>> = RwSignal::new(None);
         stack((
             child_view
                 .on_double_click_stop(move |_| {
@@ -1032,11 +1032,11 @@ fn editor_tab_header(
         })
     };
 
-    let content_size = create_rw_signal(Size::ZERO);
-    let scroll_offset = create_rw_signal(Rect::ZERO);
+    let content_size = RwSignal::new(Size::ZERO);
+    let scroll_offset = RwSignal::new(Rect::ZERO);
     stack((
         stack({
-            let size = create_rw_signal(Size::ZERO);
+            let size = RwSignal::new(Size::ZERO);
             (
                 clip(empty().style(move |s| {
                     let config = config.get();
@@ -1129,7 +1129,7 @@ fn editor_tab_header(
         })
         .debug_name("Tab scroll"),
         stack({
-            let size = create_rw_signal(Size::ZERO);
+            let size = RwSignal::new(Size::ZERO);
             (
                 clip({
                     empty().style(move |s| {
@@ -1271,7 +1271,7 @@ fn editor_tab_content(
                             false
                         }
                     };
-                    let editor_data = create_rw_signal(editor_data);
+                    let editor_data = RwSignal::new(editor_data);
                     editor_container_view(
                         window_tab_data.clone(),
                         workspace.clone(),
@@ -1317,24 +1317,22 @@ fn editor_tab_content(
                     let left_scroll_to = diff_editor_data.left.scroll_to();
                     let right_viewport = diff_editor_data.right.viewport();
                     let right_scroll_to = diff_editor_data.right.scroll_to();
-                    create_effect(move |_| {
+                    Effect::new(move |_| {
                         let left_viewport = left_viewport.get();
                         if right_viewport.get_untracked() != left_viewport {
                             right_scroll_to
                                 .set(Some(left_viewport.origin().to_vec2()));
                         }
                     });
-                    create_effect(move |_| {
+                    Effect::new(move |_| {
                         let right_viewport = right_viewport.get();
                         if left_viewport.get_untracked() != right_viewport {
                             left_scroll_to
                                 .set(Some(right_viewport.origin().to_vec2()));
                         }
                     });
-                    let left_editor =
-                        create_rw_signal(diff_editor_data.left.clone());
-                    let right_editor =
-                        create_rw_signal(diff_editor_data.right.clone());
+                    let left_editor = RwSignal::new(diff_editor_data.left.clone());
+                    let right_editor = RwSignal::new(diff_editor_data.right.clone());
                     stack((
                         container(
                             editor_container_view(
@@ -1444,8 +1442,8 @@ fn editor_tab(
     let config = common.config;
     let focus = common.focus;
     let internal_command = main_split.common.internal_command;
-    let tab_size = create_rw_signal(Size::ZERO);
-    let drag_over: RwSignal<Option<DragOverPosition>> = create_rw_signal(None);
+    let tab_size = RwSignal::new(Size::ZERO);
+    let drag_over: RwSignal<Option<DragOverPosition>> = RwSignal::new(None);
     stack((
         editor_tab_header(
             window_tab_data.clone(),
@@ -1701,7 +1699,7 @@ fn split_resize_border(
         },
         |(index, (_, content))| (*index, content.id()),
         move |(index, (_, content))| {
-            let drag_start: RwSignal<Option<Point>> = create_rw_signal(None);
+            let drag_start: RwSignal<Option<Point>> = RwSignal::new(None);
             let view = empty();
             view.on_event_stop(listener::PointerDown, move |cx, event| {
                 crate::pointer::capture_pointer(cx, event);
@@ -2044,7 +2042,7 @@ fn main_split(window_tab_data: Rc<WindowTabData>) -> impl View {
     let panel = window_tab_data.panel.clone();
     let plugin = window_tab_data.plugin.clone();
     let dragging: RwSignal<Option<(RwSignal<usize>, EditorTabId)>> =
-        create_rw_signal(None);
+        RwSignal::new(None);
     split_list(
         root_split,
         window_tab_data.clone(),
@@ -2836,7 +2834,7 @@ fn palette_preview(window_tab_data: Rc<WindowTabData>) -> impl View {
     let preview_editor = palette_data.preview_editor;
     let has_preview = palette_data.has_preview;
     let config = palette_data.common.config;
-    let preview_editor = create_rw_signal(preview_editor);
+    let preview_editor = RwSignal::new(preview_editor);
     container(
         container(editor_container_view(
             window_tab_data,
@@ -3472,14 +3470,14 @@ fn workspace_tab_header(window_data: WindowData) -> impl View {
     let active = window_data.active;
     let config = window_data.config;
     let window_tab_header_height = window_data.common.window_tab_header_height;
-    let available_width = create_rw_signal(0.0);
-    let add_icon_width = create_rw_signal(0.0);
-    let window_control_width = create_rw_signal(0.0);
+    let available_width = RwSignal::new(0.0);
+    let add_icon_width = RwSignal::new(0.0);
+    let window_control_width = RwSignal::new(0.0);
     let window_maximized = window_data.common.window_maximized;
     let num_window_tabs = window_data.num_window_tabs;
     let window_command = window_data.common.window_command;
 
-    let tab_width = create_memo(move |_| {
+    let tab_width = Memo::new(move |_| {
         let window_control_width = if !cfg!(target_os = "macos")
             && config.get_untracked().core.custom_titlebar
         {
@@ -3501,9 +3499,9 @@ fn workspace_tab_header(window_data: WindowData) -> impl View {
     });
 
     let local_window_data = window_data.clone();
-    let dragging_index: RwSignal<Option<RwSignal<usize>>> = create_rw_signal(None);
+    let dragging_index: RwSignal<Option<RwSignal<usize>>> = RwSignal::new(None);
     let view_fn = move |(index, tab): (RwSignal<usize>, Rc<WindowTabData>)| {
-        let drag_over_left = create_rw_signal(None);
+        let drag_over_left = RwSignal::new(None);
         let window_data = local_window_data.clone();
         stack((
             container({
@@ -3766,7 +3764,7 @@ fn window(window_data: WindowData) -> impl View {
         window_tab.window_tab_id
     };
     let active = move || active.get();
-    let window_focus = create_rw_signal(false);
+    let window_focus = RwSignal::new(false);
     let ime_enabled = window_data.ime_enabled;
     let window_maximized = window_data.common.window_maximized;
 
@@ -3997,7 +3995,7 @@ pub fn launch() {
     {
         let app_data = app_data.clone();
         let notification = ChannelSignal::new(rx);
-        create_effect(move |_| {
+        Effect::new(move |_| {
             if notification.get().is_some() {
                 tracing::debug!("notification reload_config");
                 app_data.reload_config();
@@ -4072,7 +4070,7 @@ pub fn launch() {
         let (tx, rx) = sync_channel(1);
         let notification = ChannelSignal::new(rx);
         let latest_release = app_data.latest_release;
-        create_effect(move |_| {
+        Effect::new(move |_| {
             if let Some(release) = notification.get() {
                 latest_release.set(Arc::new(Some(release)));
             }
@@ -4096,7 +4094,7 @@ pub fn launch() {
         let (tx, rx) = sync_channel(1);
         let notification = ChannelSignal::new(rx);
         let app_data = app_data.clone();
-        create_effect(move |_| {
+        Effect::new(move |_| {
             if let Some(CoreNotification::OpenPaths { paths }) = notification.get() {
                 if let Some(window_tab) = app_data.active_window_tab() {
                     window_tab.open_paths(&paths);
