@@ -17,7 +17,7 @@ use crate::{
     config::{LapceConfig, color::LapceColor},
     keyed_stack::keyed_stack,
     keypress::{
-        KeyPressData,
+        KeyPress, KeyPressData,
         keymap::{KeyMap, KeyMapPress},
     },
     main_split::Editors,
@@ -557,18 +557,12 @@ fn keyboard_picker_view(
             let key_event = event;
             if let Some(keypress) = KeyPressData::keypress(key_event) {
                 let by_position = config.get_untracked().core.shortcuts_by_position;
-                if let Some(keypress) = keypress.recorded(by_position) {
-                    picker.keys.update(|keys| {
-                        if let Some((last_key, last_key_confirmed)) = keys.last() {
-                            if !*last_key_confirmed && last_key.is_modifiers() {
-                                keys.pop();
-                            }
-                        }
-                        if keys.len() == 2 {
-                            keys.clear();
-                        }
-                        keys.push((keypress, false));
-                    })
+                let clears = picker
+                    .keys
+                    .try_update(|keys| record(keys, &keypress, by_position))
+                    .unwrap_or(false);
+                if clears {
+                    floem::action::reset_dead_keys();
                 }
             }
         })
@@ -601,6 +595,27 @@ fn keyboard_picker_view(
     view
 }
 
+/// Adds a press to the picker's presses, starting over after two. Returns whether the press is a
+/// dead key, whose accent must not compose with the next press.
+fn record(
+    keys: &mut Vec<(KeyMapPress, bool)>,
+    keypress: &KeyPress,
+    by_position: bool,
+) -> bool {
+    if let Some(recorded) = keypress.recorded(by_position) {
+        if let Some((last_key, last_key_confirmed)) = keys.last() {
+            if !*last_key_confirmed && last_key.is_modifiers() {
+                keys.pop();
+            }
+        }
+        if keys.len() == 2 {
+            keys.clear();
+        }
+        keys.push((recorded, false));
+    }
+    keypress.is_dead()
+}
+
 /// The recorded presses to save, or `None` when one of them would not load back as itself.
 fn to_save(keys: &[(KeyMapPress, bool)]) -> Option<Vec<KeyMapPress>> {
     keys.iter()
@@ -610,10 +625,109 @@ fn to_save(keys: &[(KeyMapPress, bool)]) -> Option<Vec<KeyMapPress>> {
 
 #[cfg(test)]
 mod tests {
-    use floem::ui_events::keyboard::{Key, Modifiers};
+    use floem::{
+        event::KeyEvent,
+        ui_events::keyboard::{
+            Code, Key, KeyboardEvent, Location, Modifiers, NamedKey,
+        },
+    };
 
-    use super::to_save;
-    use crate::keypress::keymap::{KeyMapKey, KeyMapPress};
+    use super::{record, to_save};
+    use crate::keypress::{
+        KeyPressData,
+        keymap::{KeyMapKey, KeyMapPress},
+    };
+
+    fn press(key: Key, code: Code, own: Key, dead_char: Option<char>) -> KeyEvent {
+        KeyEvent {
+            event: KeyboardEvent {
+                key,
+                code,
+                location: Location::Standard,
+                ..Default::default()
+            },
+            key_without_modifiers: own,
+            dead_char,
+        }
+    }
+
+    #[test]
+    fn recording_a_dead_key_writes_its_code_and_clears_its_accent() {
+        let de_dead = press(
+            Key::Named(NamedKey::Dead),
+            Code::Backquote,
+            Key::Named(NamedKey::Unidentified),
+            Some('^'),
+        );
+        let e = press(
+            Key::Character("e".into()),
+            Code::KeyE,
+            Key::Character("e".into()),
+            None,
+        );
+        let mut keys = Vec::new();
+        let clears: Vec<bool> = [de_dead, e]
+            .iter()
+            .map(|event| {
+                let press = KeyPressData::keypress(event).unwrap();
+                record(&mut keys, &press, false)
+            })
+            .collect();
+        assert_eq!(clears, [true, false]);
+        let saved: Vec<String> = to_save(&keys)
+            .unwrap()
+            .iter()
+            .map(|press| press.to_string())
+            .collect();
+        assert_eq!(saved, ["[Backquote]", "e"]);
+    }
+
+    #[test]
+    fn a_held_modifier_gives_way_to_the_press_it_starts() {
+        let ctrl_down = || {
+            let mut ctrl = press(
+                Key::Named(NamedKey::Control),
+                Code::ControlLeft,
+                Key::Named(NamedKey::Control),
+                None,
+            );
+            ctrl.event.modifiers = Modifiers::CONTROL;
+            ctrl
+        };
+        let k = |modifiers| {
+            let mut k = press(
+                Key::Character("k".into()),
+                Code::KeyK,
+                Key::Character("k".into()),
+                None,
+            );
+            k.event.modifiers = modifiers;
+            k
+        };
+        let recorded = |presses: &[(KeyEvent, bool)]| {
+            let mut keys = Vec::new();
+            for (event, released) in presses {
+                let press = KeyPressData::keypress(event).unwrap();
+                record(&mut keys, &press, false);
+                if *released && let Some((_, confirmed)) = keys.last_mut() {
+                    *confirmed = true;
+                }
+            }
+            keys.iter()
+                .map(|(key, _)| key.to_string())
+                .collect::<Vec<_>>()
+        };
+        // Ctrl held into Ctrl+K: the lone Ctrl was only shown while held.
+        assert_eq!(
+            recorded(&[(ctrl_down(), false), (k(Modifiers::CONTROL), false)]),
+            ["Ctrl+k"]
+        );
+        // Ctrl pressed and released, then K: both presses stay.
+        assert_eq!(
+            recorded(&[(ctrl_down(), true), (k(Modifiers::empty()), false)]),
+            ["Control", "k"]
+        );
+    }
 
     #[test]
     fn recorded_presses_save_only_when_each_loads_back() {
