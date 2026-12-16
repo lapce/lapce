@@ -37,12 +37,12 @@ linux_de_ch	Digit6	6	&	¬	⅝
 linux_de_ch	Digit7	7	/	|	⅞
 linux_de_ch	Digit8	8	(	¢	™
 linux_de_ch	Digit9	9	)	]	±
-linux_de_ch	Digit0	0	=		
+linux_de_ch	Digit0	0	=	}	°
 linux_de_ch	Minus	'	?	dead:́	¿
 linux_de_ch	Equal	dead:̂	dead:̀	dead:̃	dead:̨
 linux_de_ch	BracketLeft	ü	è	[	dead:̊
 linux_de_ch	BracketRight	dead:̈	!	]	dead:̄
-linux_de_ch	Backslash	$	£		
+linux_de_ch	Backslash	$	£	}	dead:̆
 linux_de_ch	Semicolon	ö	é	dead:́	dead:̋
 linux_de_ch	Quote	ä	à	{	dead:̌
 linux_de_ch	Backquote	§	°	¬	¬
@@ -86,11 +86,11 @@ linux_en_uk	Digit6	6	^	¾	⅝
 linux_en_uk	Digit7	7	&	{	⅞
 linux_en_uk	Digit8	8	*	[	™
 linux_en_uk	Digit9	9	(	]	±
-linux_en_uk	Digit0	0	)		
+linux_en_uk	Digit0	0	)	}	°
 linux_en_uk	Minus	-	_	\	¿
 linux_en_uk	Equal	=	+	dead:̧	dead:̨
 linux_en_uk	BracketLeft	[	{	dead:̈	dead:̊
-linux_en_uk	BracketRight	]			
+linux_en_uk	BracketRight	]	}	dead:̃	dead:̄
 linux_en_uk	Backslash	#	~	dead:̀	dead:̆
 linux_en_uk	Semicolon	;	:	dead:́	dead:̋
 linux_en_uk	Quote	'	@	dead:̂	dead:̌
@@ -139,7 +139,7 @@ linux_en_us	Digit0	0	)	0	)
 linux_en_us	Minus	-	_	-	_
 linux_en_us	Equal	=	+	=	+
 linux_en_us	BracketLeft	[	{	[	{
-linux_en_us	BracketRight	]			
+linux_en_us	BracketRight	]	}	]	}
 linux_en_us	Backslash	\	|	\	|
 linux_en_us	Semicolon	;	:	;	:
 linux_en_us	Quote	'	"	'	"
@@ -183,7 +183,7 @@ mac_de_ch	Digit5	5	%	[	[
 mac_de_ch	Digit6	6	&	]	]
 mac_de_ch	Digit7	7	/	|	\
 mac_de_ch	Digit8	8	(	{	Ò
-mac_de_ch	Digit9	9	)		
+mac_de_ch	Digit9	9	)	}	Ô
 mac_de_ch	Digit0	0	=	≠	Ú
 mac_de_ch	Minus	'	?	¿	
 mac_de_ch	Equal	dead:^	dead:`	dead:´	^
@@ -237,7 +237,7 @@ mac_en_us	Digit0	0	)	º	‚
 mac_en_us	Minus	-	_	–	—
 mac_en_us	Equal	=	+	≠	±
 mac_en_us	BracketLeft	[	{	“	”
-mac_en_us	BracketRight	]			
+mac_en_us	BracketRight	]	}	‘	’
 mac_en_us	Backslash	\	|	«	»
 mac_en_us	Semicolon	;	:	…	Ú
 mac_en_us	Quote	'	"	æ	Æ
@@ -286,7 +286,7 @@ mac_zh_hant	Digit0	ㄢ	)	0	)
 mac_zh_hant	Minus	ㄦ	_	—	_
 mac_zh_hant	Equal	=	+	=	+
 mac_zh_hant	BracketLeft	「	『	[	{
-mac_zh_hant	BracketRight	」	』	]	
+mac_zh_hant	BracketRight	」	』	]	}
 mac_zh_hant	Backslash	、	|	\	|
 mac_zh_hant	Semicolon	ㄤ	:	;	:
 mac_zh_hant	Quote	'	"	'	"
