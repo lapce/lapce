@@ -2782,7 +2782,7 @@ fn palette_item(
         PaletteItemContent::WslHost { .. } => {
             let text = item.filter_text;
             let indices = item.indices;
-            container(
+            Stack::new().children(
                 focus_text(
                     move || text.clone(),
                     move || indices.clone(),
