@@ -793,7 +793,23 @@ command = "goto_definition"
     struct Focus {
         mode: Mode,
         ran: RefCell<Vec<String>>,
+        /// The count each command ran with.
+        counts: RefCell<Vec<Option<usize>>>,
         text: RefCell<String>,
+        /// Waiting for a character, as after vim's `f`.
+        expect_char: std::cell::Cell<bool>,
+    }
+
+    impl Focus {
+        fn new(mode: Mode) -> Self {
+            Self {
+                mode,
+                ran: Default::default(),
+                counts: Default::default(),
+                text: Default::default(),
+                expect_char: Default::default(),
+            }
+        }
     }
 
     impl KeyPressFocus for Focus {
@@ -808,15 +824,20 @@ command = "goto_definition"
         fn run_command(
             &self,
             command: &LapceCommand,
-            _count: Option<usize>,
+            count: Option<usize>,
             _mods: Modifiers,
         ) -> CommandExecuted {
             self.ran.borrow_mut().push(command.kind.str().to_string());
+            self.counts.borrow_mut().push(count);
             CommandExecuted::Yes
         }
 
         fn receive_char(&self, c: &str) {
             self.text.borrow_mut().push_str(c);
+        }
+
+        fn expect_char(&self) -> bool {
+            self.expect_char.get()
         }
     }
 
@@ -1002,11 +1023,7 @@ command = "goto_definition"
         };
         let mut out = String::new();
         for (name, mode, press) in presses() {
-            let focus = Focus {
-                mode,
-                ran: Default::default(),
-                text: Default::default(),
-            };
+            let focus = Focus::new(mode);
             let handle = data.key_press_down(press, &focus);
             let _ = writeln!(
                 out,
@@ -1043,11 +1060,7 @@ command = "goto_definition"
 
     /// The commands `presses` run, in order, on a focus in Normal mode.
     fn ran_in_normal(data: &KeyPressData, presses: Vec<KeyPress>) -> Vec<String> {
-        let focus = Focus {
-            mode: Mode::Normal,
-            ran: Default::default(),
-            text: Default::default(),
-        };
+        let focus = Focus::new(Mode::Normal);
         for press in presses {
             data.key_press_down(press, &focus);
         }
@@ -1100,6 +1113,72 @@ command = "goto_definition"
             ran_in_normal(&data, vec![german_ctrl_slash]),
             ["toggle_line_comment"]
         );
+        assert_eq!(ran_in_normal(&data, vec![us_dollar]), ["line_end"]);
+        cx.dispose();
+    }
+
+    #[test]
+    fn a_count_is_the_digit_a_press_types() {
+        let cx = Scope::new();
+        let data = modal_data("");
+        let j = || typing("j", Code::KeyJ, "j", Modifiers::empty());
+        // French Shift+Digit3 types `3`.
+        let french_3 = typing("3", Code::Digit3, "\"", Modifiers::SHIFT);
+        let normal = Focus::new(Mode::Normal);
+        data.key_press_down(french_3, &normal);
+        data.key_press_down(j(), &normal);
+        assert_eq!(normal.ran.take(), ["down"]);
+        assert_eq!(normal.counts.take(), [Some(3)]);
+
+        let ctrl_3 = typing("3", Code::Digit3, "3", Modifiers::CONTROL);
+        data.key_press_down(ctrl_3, &normal);
+        data.key_press_down(j(), &normal);
+        assert_eq!(normal.counts.take().last(), Some(&None));
+        cx.dispose();
+    }
+
+    #[test]
+    fn a_focus_waiting_for_a_character_runs_only_bindings_with_modifiers() {
+        let cx = Scope::new();
+        let data = user_data(
+            "[[keymaps]]\nkey = \"a\"\ncommand = \"down\"\nmode = \"n\"\n\n\
+             [[keymaps]]\nkey = \"ctrl+a\"\ncommand = \"select_all\"\nmode = \"n\"\n",
+        );
+        let normal = Focus::new(Mode::Normal);
+        normal.expect_char.set(true);
+        data.key_press_down(
+            typing("a", Code::KeyA, "a", Modifiers::empty()),
+            &normal,
+        );
+        assert_eq!(normal.ran.take(), Vec::<String>::new());
+        assert_eq!(normal.text.take(), "a");
+        data.key_press_down(
+            typing("a", Code::KeyA, "a", Modifiers::CONTROL),
+            &normal,
+        );
+        assert_eq!(normal.ran.take(), ["select_all"]);
+        cx.dispose();
+    }
+
+    #[test]
+    fn a_binding_whose_when_is_false_does_not_run() {
+        let cx = Scope::new();
+        let data = user_data(
+            "[[keymaps]]\nkey = \"ctrl+a\"\ncommand = \"select_all\"\nwhen = \"list_focus\"\n",
+        );
+        let ctrl_a = typing("a", Code::KeyA, "a", Modifiers::CONTROL);
+        assert_eq!(ran_in_normal(&data, vec![ctrl_a]), Vec::<String>::new());
+        cx.dispose();
+    }
+
+    #[test]
+    fn a_later_binding_reached_by_the_typed_form_runs_first() {
+        let cx = Scope::new();
+        let data = user_data(
+            "[[keymaps]]\nkey = \"shift+4\"\ncommand = \"save\"\nmode = \"n\"\n\n\
+             [[keymaps]]\nkey = \"$\"\ncommand = \"line_end\"\nmode = \"n\"\n",
+        );
+        let us_dollar = typing("$", Code::Digit4, "4", Modifiers::SHIFT);
         assert_eq!(ran_in_normal(&data, vec![us_dollar]), ["line_end"]);
         cx.dispose();
     }
