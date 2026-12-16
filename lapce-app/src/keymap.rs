@@ -683,6 +683,53 @@ mod tests {
     }
 
     #[test]
+    fn a_held_modifier_gives_way_to_the_press_it_starts() {
+        let ctrl_down = || {
+            let mut ctrl = press(
+                Key::Named(NamedKey::Control),
+                Code::ControlLeft,
+                Key::Named(NamedKey::Control),
+                None,
+            );
+            ctrl.event.modifiers = Modifiers::CONTROL;
+            ctrl
+        };
+        let k = |modifiers| {
+            let mut k = press(
+                Key::Character("k".into()),
+                Code::KeyK,
+                Key::Character("k".into()),
+                None,
+            );
+            k.event.modifiers = modifiers;
+            k
+        };
+        let recorded = |presses: &[(KeyEvent, bool)]| {
+            let mut keys = Vec::new();
+            for (event, released) in presses {
+                let press = KeyPressData::keypress(event).unwrap();
+                record(&mut keys, &press, false);
+                if *released && let Some((_, confirmed)) = keys.last_mut() {
+                    *confirmed = true;
+                }
+            }
+            keys.iter()
+                .map(|(key, _)| key.to_string())
+                .collect::<Vec<_>>()
+        };
+        // Ctrl held into Ctrl+K: the lone Ctrl was only shown while held.
+        assert_eq!(
+            recorded(&[(ctrl_down(), false), (k(Modifiers::CONTROL), false)]),
+            ["Ctrl+k"]
+        );
+        // Ctrl pressed and released, then K: both presses stay.
+        assert_eq!(
+            recorded(&[(ctrl_down(), true), (k(Modifiers::empty()), false)]),
+            ["Control", "k"]
+        );
+    }
+
+    #[test]
     fn recorded_presses_save_only_when_each_loads_back() {
         let ctrl_slash = KeyMapPress::parse("ctrl+/").unwrap().remove(0);
         // Turkish `İ` lower-cases to two characters, so no binding can name it.
