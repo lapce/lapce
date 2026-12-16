@@ -1,13 +1,37 @@
 use anyhow::{Result, anyhow};
 use indexmap::IndexMap;
 use lapce_core::mode::Modes;
-use tracing::{debug, error};
+use tracing::{debug, warn};
 
 use super::keymap::{KeyMap, KeyMapPress};
 
+/// The keys the shipped defaults were written with before they were written as typed, and the
+/// key each is written with now. A `-command` entry keyed the old way still removes the default.
+const OLD_SPELLINGS: [(&str, &str); 14] = [
+    ("ctrl+shift+-", "ctrl+_"),
+    ("shift+;", ":"),
+    ("shift+6", "^"),
+    ("shift+4", "$"),
+    ("shift+.", ">"),
+    ("shift+,", "<"),
+    ("shift+8", "*"),
+    ("shift+5", "%"),
+    ("] shift+0", "] )"),
+    ("[ shift+9", "[ ("),
+    ("] shift+]", "] }"),
+    ("[ shift+[", "[ {"),
+    ("meta+shift+\\", "meta+|"),
+    ("ctrl+shift+\\", "ctrl+|"),
+];
+
+/// Each binding under every prefix of its key, with the order it loaded in.
+pub type KeyMaps = IndexMap<Vec<KeyMapPress>, Vec<(usize, KeyMap)>>;
+
 pub struct KeyMapLoader {
-    keymaps: IndexMap<Vec<KeyMapPress>, Vec<KeyMap>>,
+    keymaps: KeyMaps,
     command_keymaps: IndexMap<String, Vec<KeyMap>>,
+    loaded: usize,
+    warnings: Vec<String>,
 }
 
 impl KeyMapLoader {
@@ -15,13 +39,17 @@ impl KeyMapLoader {
         Self {
             keymaps: Default::default(),
             command_keymaps: Default::default(),
+            loaded: 0,
+            warnings: Vec::new(),
         }
     }
 
+    /// Loads the keymaps in `s`; `source` names it in warnings.
     pub fn load_from_str<'a>(
         &'a mut self,
         s: &str,
         modal: bool,
+        source: &str,
     ) -> Result<&'a mut Self> {
         let toml_keymaps: toml_edit::Document = s.parse()?;
         let toml_keymaps = toml_keymaps
@@ -37,7 +65,7 @@ impl KeyMapLoader {
                     continue;
                 }
                 Err(err) => {
-                    error!("Could not parse keymap: {err}");
+                    self.warn(format!("{source}: {err}"));
                     continue;
                 }
             };
@@ -50,22 +78,36 @@ impl KeyMapLoader {
             let current_keymaps = self.command_keymaps.entry(command).or_default();
             if bind {
                 current_keymaps.push(keymap.clone());
+                let order = self.loaded;
+                self.loaded += 1;
                 for i in 1..keymap.key.len() + 1 {
                     let key = keymap.key[..i].to_vec();
-                    self.keymaps.entry(key).or_default().push(keymap.clone());
+                    self.keymaps
+                        .entry(key)
+                        .or_default()
+                        .push((order, keymap.clone()));
                 }
             } else {
-                let is_keymap = |k: &KeyMap| -> bool {
-                    k.when == keymap.when
-                        && k.modes == keymap.modes
-                        && k.key == keymap.key
+                let is_keymap = |k: &KeyMap, key: &[KeyMapPress]| -> bool {
+                    k.when == keymap.when && k.modes == keymap.modes && k.key == key
                 };
-                if let Some(index) = current_keymaps.iter().position(is_keymap) {
+                let key =
+                    if current_keymaps.iter().any(|k| is_keymap(k, &keymap.key)) {
+                        keymap.key.clone()
+                    } else {
+                        new_spelling(&keymap.key)
+                            .unwrap_or_else(|| keymap.key.clone())
+                    };
+                if let Some(index) =
+                    current_keymaps.iter().position(|k| is_keymap(k, &key))
+                {
                     current_keymaps.remove(index);
                 }
-                for i in 1..keymap.key.len() + 1 {
-                    if let Some(keymaps) = self.keymaps.get_mut(&keymap.key[..i]) {
-                        if let Some(index) = keymaps.iter().position(is_keymap) {
+                for i in 1..key.len() + 1 {
+                    if let Some(keymaps) = self.keymaps.get_mut(&key[..i]) {
+                        if let Some(index) =
+                            keymaps.iter().position(|(_, k)| is_keymap(k, &key))
+                        {
                             keymaps.remove(index);
                         }
                     }
@@ -76,21 +118,28 @@ impl KeyMapLoader {
         Ok(self)
     }
 
-    #[allow(clippy::type_complexity)]
-    pub fn finalize(
-        self,
-    ) -> (
-        IndexMap<Vec<KeyMapPress>, Vec<KeyMap>>,
-        IndexMap<String, Vec<KeyMap>>,
-    ) {
+    /// The warnings logged while loading, in order.
+    #[cfg(test)]
+    pub fn warnings(&self) -> &[String] {
+        &self.warnings
+    }
+
+    fn warn(&mut self, warning: String) {
+        warn!("{warning}");
+        self.warnings.push(warning);
+    }
+
+    pub fn finalize(self) -> (KeyMaps, IndexMap<String, Vec<KeyMap>>) {
         let Self {
             keymaps: map,
             command_keymaps: command_map,
+            ..
         } = self;
 
         (map, command_map)
     }
 
+    /// The binding in `toml_keymap`, or `None` for a modal binding loaded without modal editing.
     fn get_keymap(
         toml_keymap: &toml_edit::Table,
         modal: bool,
@@ -111,8 +160,10 @@ impl KeyMapLoader {
             return Ok(None);
         }
 
+        let presses = KeyMapPress::parse(key)
+            .map_err(|err| anyhow!("key \"{key}\" is dropped: {err}"))?;
         Ok(Some(KeyMap {
-            key: KeyMapPress::parse(key),
+            key: presses,
             modes,
             when: toml_keymap
                 .get("when")
@@ -125,6 +176,15 @@ impl KeyMapLoader {
                 .unwrap_or_default(),
         }))
     }
+}
+
+/// The key a shipped default is written with now, when `key` is how it was written before.
+fn new_spelling(key: &[KeyMapPress]) -> Option<Vec<KeyMapPress>> {
+    OLD_SPELLINGS.iter().find_map(|(old, new)| {
+        (KeyMapPress::parse(old).ok().as_deref() == Some(key))
+            .then(|| KeyMapPress::parse(new).ok())
+            .flatten()
+    })
 }
 
 fn get_modes(toml_keymap: &toml_edit::Table) -> Modes {
@@ -143,7 +203,7 @@ mod tests {
     use itertools::Itertools;
 
     use super::*;
-    use crate::keypress::keymap::KeyMapKey;
+    use crate::keypress::keymap::{KeyMapKey, Os};
 
     /// Every binding in the three default keymap files, in file order: key, command, `when` and
     /// modes.
@@ -231,79 +291,233 @@ key = "shift+i"
 command = "insert_first_non_blank"
 when = "n"
         
-[[keymaps]]
-key = "MouseForward"
-command = "jump_location_forward"
-
-[[keymaps]]
-key = "MouseBackward"
-command = "jump_location_backward"
-        
-[[keymaps]]
-key = "Ctrl+MouseMiddle"
-command = "goto_definition"
         "#;
         let mut loader = KeyMapLoader::new();
-        loader.load_from_str(keymaps, true).unwrap();
+        loader.load_from_str(keymaps, true, "test").unwrap();
 
         let (keymaps, _) = loader.finalize();
 
         // Lower case modifiers
-        let keypress = KeyMapPress::parse("ctrl+w");
+        let keypress = KeyMapPress::parse("ctrl+w").unwrap();
         assert_eq!(keymaps.get(&keypress).unwrap().len(), 4);
 
-        let keypress = KeyMapPress::parse("ctrl+w l");
+        let keypress = KeyMapPress::parse("ctrl+w l").unwrap();
         assert_eq!(keymaps.get(&keypress).unwrap().len(), 2);
 
-        let keypress = KeyMapPress::parse("ctrl+w h");
+        let keypress = KeyMapPress::parse("ctrl+w h").unwrap();
         assert_eq!(keymaps.get(&keypress).unwrap().len(), 1);
 
-        let keypress = KeyMapPress::parse("ctrl+w l l");
+        let keypress = KeyMapPress::parse("ctrl+w l l").unwrap();
         assert_eq!(keymaps.get(&keypress).unwrap().len(), 1);
 
-        let keypress = KeyMapPress::parse("end");
+        let keypress = KeyMapPress::parse("end").unwrap();
         assert_eq!(keymaps.get(&keypress).unwrap().len(), 1);
 
         // Upper case modifiers
-        let keypress = KeyMapPress::parse("Ctrl+w");
+        let keypress = KeyMapPress::parse("Ctrl+w").unwrap();
         assert_eq!(keymaps.get(&keypress).unwrap().len(), 4);
 
-        let keypress = KeyMapPress::parse("Ctrl+w l");
+        let keypress = KeyMapPress::parse("Ctrl+w l").unwrap();
         assert_eq!(keymaps.get(&keypress).unwrap().len(), 2);
 
-        let keypress = KeyMapPress::parse("Ctrl+w h");
+        let keypress = KeyMapPress::parse("Ctrl+w h").unwrap();
         assert_eq!(keymaps.get(&keypress).unwrap().len(), 1);
 
-        let keypress = KeyMapPress::parse("Ctrl+w l l");
+        let keypress = KeyMapPress::parse("Ctrl+w l l").unwrap();
         assert_eq!(keymaps.get(&keypress).unwrap().len(), 1);
 
-        let keypress = KeyMapPress::parse("End");
+        let keypress = KeyMapPress::parse("End").unwrap();
         assert_eq!(keymaps.get(&keypress).unwrap().len(), 1);
 
         // No modifier
-        let keypress = KeyMapPress::parse("shift+i");
+        let keypress = KeyMapPress::parse("shift+i").unwrap();
         assert_eq!(keymaps.get(&keypress).unwrap().len(), 1);
 
-        // Mouse keys
-        let keypress = KeyMapPress::parse("MouseForward");
-        assert_eq!(keymaps.get(&keypress).unwrap().len(), 1);
-
-        let keypress = KeyMapPress::parse("mousebackward");
-        assert_eq!(keymaps.get(&keypress).unwrap().len(), 1);
-
-        let keypress = KeyMapPress::parse("Ctrl+MouseMiddle");
-        assert_eq!(keymaps.get(&keypress).unwrap().len(), 1);
-
-        let keypress = KeyMapPress::parse("Ctrl++");
+        let keypress = KeyMapPress::parse("Ctrl++").unwrap();
         assert_eq!(
             keypress[0].key,
             KeyMapKey::Logical(Key::Character("+".into()))
         );
 
-        let keypress = KeyMapPress::parse("+");
+        let keypress = KeyMapPress::parse("+").unwrap();
         assert_eq!(
             keypress[0].key,
             KeyMapKey::Logical(Key::Character("+".into()))
         );
+    }
+
+    fn load(keymaps: &str) -> KeyMapLoader {
+        let mut loader = KeyMapLoader::new();
+        loader
+            .load_from_str(keymaps, true, "my/keymaps.toml")
+            .unwrap();
+        loader
+    }
+
+    #[test]
+    fn a_key_in_the_old_form_loads_as_written_without_warning() {
+        let loader = load(
+            r#"
+[[keymaps]]
+key = "shift+4"
+command = "line_end"
+"#,
+        );
+        assert_eq!(loader.warnings(), [] as [String; 0]);
+        let (keymaps, _) = loader.finalize();
+        assert_eq!(
+            keymaps.keys().cloned().collect::<Vec<_>>(),
+            vec![KeyMapPress::parse("shift+4").unwrap()]
+        );
+    }
+
+    /// The shipped defaults, common then non-macOS then macOS.
+    const DEFAULTS: [&str; 3] = [
+        include_str!("../../../defaults/keymaps-common.toml"),
+        include_str!("../../../defaults/keymaps-nonmacos.toml"),
+        include_str!("../../../defaults/keymaps-macos.toml"),
+    ];
+
+    #[test]
+    fn a_default_unbound_by_its_old_spelling_is_removed() {
+        let mut rewritten = 0;
+        for file in DEFAULTS {
+            let doc: toml_edit::Document = file.parse().unwrap();
+            for table in doc["keymaps"].as_array_of_tables().unwrap() {
+                let keymap = KeyMapLoader::get_keymap(table, true).unwrap().unwrap();
+                let Some((old, _)) = OLD_SPELLINGS
+                    .iter()
+                    .find(|(_, new)| KeyMapPress::parse(new).unwrap() == keymap.key)
+                else {
+                    continue;
+                };
+                rewritten += 1;
+                let mut unbind = toml_edit::Table::new();
+                unbind.insert("key", toml_edit::value(*old));
+                unbind.insert(
+                    "command",
+                    toml_edit::value(format!("-{}", keymap.command)),
+                );
+                for field in ["mode", "when"] {
+                    if let Some(value) = table.get(field) {
+                        unbind.insert(field, value.clone());
+                    }
+                }
+                let mut user = toml_edit::ArrayOfTables::new();
+                user.push(unbind);
+                let mut user_doc = toml_edit::Document::new();
+                user_doc.insert("keymaps", toml_edit::Item::ArrayOfTables(user));
+
+                let mut loader = KeyMapLoader::new();
+                loader.load_from_str(file, true, "defaults").unwrap();
+                loader
+                    .load_from_str(&user_doc.to_string(), true, "user")
+                    .unwrap();
+                let (keymaps, commands) = loader.finalize();
+                let left = |k: &KeyMap| {
+                    k.command == keymap.command
+                        && k.key == keymap.key
+                        && k.modes == keymap.modes
+                        && k.when == keymap.when
+                };
+                assert!(
+                    !commands[&keymap.command].iter().any(left),
+                    "{old} left {keymap:?} bound"
+                );
+                assert!(
+                    !keymaps.values().flatten().any(|(_, k)| left(k)),
+                    "{old} left {keymap:?} under a prefix"
+                );
+            }
+        }
+        // `shift+.` and `shift+,` were each written on two defaults.
+        assert_eq!(rewritten, OLD_SPELLINGS.len() + 2);
+    }
+
+    #[test]
+    fn every_old_spelling_is_a_rewritten_default() {
+        let defaults: Vec<_> = DEFAULTS
+            .iter()
+            .flat_map(|file| {
+                let doc: toml_edit::Document = file.parse().unwrap();
+                doc["keymaps"]
+                    .as_array_of_tables()
+                    .unwrap()
+                    .iter()
+                    .map(|t| KeyMapLoader::get_keymap(t, true).unwrap().unwrap().key)
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        for (old, new) in OLD_SPELLINGS {
+            let old = KeyMapPress::parse(old).unwrap();
+            let new = KeyMapPress::parse(new).unwrap();
+            assert!(defaults.contains(&new), "{new:?} is not a default");
+            assert!(!defaults.contains(&old), "{old:?} is still a default");
+        }
+    }
+
+    #[test]
+    fn a_rejected_key_drops_its_whole_binding_with_a_warning() {
+        for key in [
+            "ctrl+k foo",
+            "ctrl+k [nosuchkey]",
+            "badmod+k",
+            "MouseForward",
+        ] {
+            let loader = load(&format!(
+                "[[keymaps]]\nkey = \"{key}\"\ncommand = \"line_end\"\n"
+            ));
+            assert_eq!(loader.warnings().len(), 1, "{key}: {:?}", loader.warnings());
+            assert!(
+                loader.warnings()[0].starts_with("my/keymaps.toml: ")
+                    && loader.warnings()[0].contains(key),
+                "{key}: {:?}",
+                loader.warnings()
+            );
+            let (keymaps, commands) = loader.finalize();
+            assert!(
+                keymaps.is_empty() && commands.is_empty(),
+                "{key}: {keymaps:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_default_binding_loads_without_warning_and_reads_back_from_its_label() {
+        let mut loader = KeyMapLoader::new();
+        for (name, file) in [
+            (
+                "common",
+                include_str!("../../../defaults/keymaps-common.toml"),
+            ),
+            (
+                "macos",
+                include_str!("../../../defaults/keymaps-macos.toml"),
+            ),
+            (
+                "nonmacos",
+                include_str!("../../../defaults/keymaps-nonmacos.toml"),
+            ),
+        ] {
+            loader.load_from_str(file, true, name).unwrap();
+        }
+        assert_eq!(loader.warnings(), [] as [String; 0]);
+        let (_, commands) = loader.finalize();
+        for keymap in commands.values().flatten() {
+            let written = keymap.key.iter().join(" ");
+            assert_eq!(
+                KeyMapPress::parse(&written).ok().as_ref(),
+                Some(&keymap.key),
+                "{written}"
+            );
+            for os in [Os::Linux, Os::MacOs, Os::Windows] {
+                let label = keymap.key.iter().map(|k| k.label_on(os)).join(" ");
+                assert_eq!(
+                    KeyMapPress::parse(&label).ok().as_ref(),
+                    Some(&keymap.key),
+                    "{os:?}: {label}"
+                );
+            }
+        }
     }
 }

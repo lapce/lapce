@@ -492,14 +492,11 @@ fn keyboard_picker_view(
                                     let keymap = picker.keymap.get_untracked();
                                     if let Some(keymap) = keymap {
                                         let keys = picker.keys.get_untracked();
+                                        let Some(keys) = to_save(&keys) else {
+                                            return;
+                                        };
                                         picker.keymap.set(None);
-                                        KeyPressData::update_file(
-                                            &keymap,
-                                            &keys
-                                                .iter()
-                                                .map(|(key, _)| key.clone())
-                                                .collect::<Vec<KeyMapPress>>(),
-                                        );
+                                        KeyPressData::update_file(&keymap, &keys);
                                     }
                                 }),
                             Label::new("Cancel")
@@ -559,7 +556,7 @@ fn keyboard_picker_view(
             cx.prevent_default();
             let key_event = event;
             if let Some(keypress) = KeyPressData::keypress(key_event) {
-                if let Some(keypress) = keypress.keymap_press() {
+                if let Some(keypress) = keypress.recorded() {
                     picker.keys.update(|keys| {
                         if let Some((last_key, last_key_confirmed)) = keys.last() {
                             if !*last_key_confirmed && last_key.is_modifiers() {
@@ -601,4 +598,34 @@ fn keyboard_picker_view(
     });
 
     view
+}
+
+/// The recorded presses to save, or `None` when one of them would not load back as itself.
+fn to_save(keys: &[(KeyMapPress, bool)]) -> Option<Vec<KeyMapPress>> {
+    keys.iter()
+        .map(|(key, _)| key.reads_back().then(|| key.clone()))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use floem::ui_events::keyboard::{Key, Modifiers};
+
+    use super::to_save;
+    use crate::keypress::keymap::{KeyMapKey, KeyMapPress};
+
+    #[test]
+    fn recorded_presses_save_only_when_each_loads_back() {
+        let ctrl_slash = KeyMapPress::parse("ctrl+/").unwrap().remove(0);
+        // Turkish `İ` lower-cases to two characters, so no binding can name it.
+        let dotted_i = KeyMapPress {
+            key: KeyMapKey::Logical(Key::Character("İ".into())),
+            mods: Modifiers::empty(),
+        };
+        assert_eq!(
+            to_save(&[(ctrl_slash.clone(), true)]),
+            Some(vec![ctrl_slash.clone()])
+        );
+        assert_eq!(to_save(&[(ctrl_slash, true), (dotted_i, true)]), None);
+    }
 }

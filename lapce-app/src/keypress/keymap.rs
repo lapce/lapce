@@ -74,7 +74,13 @@ impl KeyMapPress {
         }
     }
 
+    /// How the keymap settings and the palette show this press on the running OS.
     pub fn label(&self) -> String {
+        self.label_on(Os::CURRENT)
+    }
+
+    /// How the keymap settings and the palette show this press on `os`.
+    pub fn label_on(&self, os: Os) -> String {
         let mut keys = String::from("");
         if self.mods.ctrl() {
             keys.push_str("Ctrl+");
@@ -82,16 +88,12 @@ impl KeyMapPress {
         if self.mods.alt() {
             keys.push_str("Alt+");
         }
-        if self.mods.contains(Modifiers::ALT_GRAPH) {
-            keys.push_str("AltGr+");
-        }
         if self.mods.meta() {
-            let keyname = match std::env::consts::OS {
-                "macos" => "Cmd+",
-                "windows" => "Win+",
-                _ => "Meta+",
-            };
-            keys.push_str(keyname);
+            keys.push_str(match os {
+                Os::MacOs => "Cmd+",
+                Os::Windows => "Win+",
+                Os::Linux => "Meta+",
+            });
         }
         if self.mods.shift() {
             keys.push_str("Shift+");
@@ -100,10 +102,19 @@ impl KeyMapPress {
         keys
     }
 
-    pub fn parse(key: &str) -> Vec<Self> {
-        key.split(' ')
-            .filter_map(|k| {
-                let (modifiers, key) = if k == "+" {
+    /// Whether this press, written as a binding, loads back as itself.
+    pub fn reads_back(&self) -> bool {
+        Self::parse(&self.to_string()).ok().as_deref()
+            == Some(std::slice::from_ref(self))
+    }
+
+    /// The presses of a binding's key, or why the binding cannot load.
+    pub fn parse(key: &str) -> anyhow::Result<Vec<Self>> {
+        let presses = key
+            .split(' ')
+            .filter(|k| !k.is_empty())
+            .map(|k| {
+                let (modifiers, name) = if k == "+" {
                     ("", "+")
                 } else if let Some(remaining) = k.strip_suffix("++") {
                     (remaining, "+")
@@ -114,32 +125,51 @@ impl KeyMapPress {
                     }
                 };
 
-                let key = match key.parse().ok() {
-                    Some(key) => key,
-                    None => {
-                        // Skip past unrecognized key definitions
-                        tracing::warn!("Unrecognized key: {key}");
-                        return None;
-                    }
-                };
-
                 let mut mods = Modifiers::empty();
                 for part in modifiers.to_lowercase().split('+') {
                     match part {
-                        "ctrl" => mods.set(Modifiers::CONTROL, true),
-                        "meta" => mods.set(Modifiers::META, true),
+                        "ctrl" | "control" => mods.set(Modifiers::CONTROL, true),
+                        "meta" | "cmd" | "command" | "super" | "win" => {
+                            mods.set(Modifiers::META, true)
+                        }
                         "shift" => mods.set(Modifiers::SHIFT, true),
-                        "alt" => mods.set(Modifiers::ALT, true),
-                        "altgr" => mods.set(Modifiers::ALT_GRAPH, true),
+                        "alt" | "option" => mods.set(Modifiers::ALT, true),
                         "" => (),
-                        other => tracing::warn!("Invalid key modifier: {}", other),
+                        other => {
+                            anyhow::bail!("unknown modifier `{other}` in `{k}`")
+                        }
                     }
                 }
 
-                Some(KeyMapPress { key, mods })
+                let key = name
+                    .parse()
+                    .map_err(|err| anyhow::anyhow!("`{k}`: {err}"))?;
+                Ok(KeyMapPress { key, mods })
             })
-            .collect()
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        if presses.is_empty() {
+            anyhow::bail!("no key");
+        }
+        Ok(presses)
     }
+}
+
+/// The OS whose rules a press or a label follows.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Os {
+    Linux,
+    MacOs,
+    Windows,
+}
+
+impl Os {
+    pub const CURRENT: Os = if cfg!(target_os = "macos") {
+        Os::MacOs
+    } else if cfg!(target_os = "windows") {
+        Os::Windows
+    } else {
+        Os::Linux
+    };
 }
 
 impl FromStr for KeyMapKey {
@@ -296,7 +326,8 @@ impl FromStr for KeyMapKey {
                 "f12" => Key::Named(NamedKey::F12),
                 "mediastop" => Key::Named(NamedKey::MediaStop),
                 "open" => Key::Named(NamedKey::Open),
-                _ => Key::Character(s.to_lowercase().into()),
+                name if name.chars().count() == 1 => Key::Character(name.into()),
+                _ => anyhow::bail!("unknown key `{s}`"),
             };
             KeyMapKey::Logical(key)
         };
@@ -313,11 +344,6 @@ impl Display for KeyMapPress {
         }
         if self.mods.contains(Modifiers::ALT) {
             if let Err(err) = f.write_str("Alt+") {
-                tracing::error!("{:?}", err);
-            }
-        }
-        if self.mods.contains(Modifiers::ALT_GRAPH) {
-            if let Err(err) = f.write_str("AltGr+") {
                 tracing::error!("{:?}", err);
             }
         }
@@ -559,7 +585,7 @@ impl Display for KeyMapKey {
                     NamedKey::Fn => f.write_str("Fn"),
                     NamedKey::Shift => f.write_str("Shift"),
                     NamedKey::Meta => f.write_str("Meta"),
-                    NamedKey::Control => f.write_str("Ctrl"),
+                    NamedKey::Control => f.write_str("Control"),
                     NamedKey::Alt => f.write_str("Alt"),
                     NamedKey::AltGraph => f.write_str("AltGraph"),
                     NamedKey::Tab => f.write_str("Tab"),
@@ -575,6 +601,32 @@ impl Display for KeyMapKey {
                     NamedKey::F10 => f.write_str("F10"),
                     NamedKey::F11 => f.write_str("F11"),
                     NamedKey::F12 => f.write_str("F12"),
+                    NamedKey::FnLock => f.write_str("FnLock"),
+                    NamedKey::NumLock => f.write_str("NumLock"),
+                    NamedKey::ScrollLock => f.write_str("ScrollLock"),
+                    NamedKey::Insert => f.write_str("Insert"),
+                    NamedKey::Copy => f.write_str("Copy"),
+                    NamedKey::Cut => f.write_str("Cut"),
+                    NamedKey::Paste => f.write_str("Paste"),
+                    NamedKey::Undo => f.write_str("Undo"),
+                    NamedKey::Again => f.write_str("Again"),
+                    NamedKey::ContextMenu => f.write_str("ContextMenu"),
+                    NamedKey::Find => f.write_str("Find"),
+                    NamedKey::Help => f.write_str("Help"),
+                    NamedKey::Pause => f.write_str("Pause"),
+                    NamedKey::MediaPlayPause => f.write_str("Play"),
+                    NamedKey::Props => f.write_str("Props"),
+                    NamedKey::Select => f.write_str("Select"),
+                    NamedKey::Eject => f.write_str("Eject"),
+                    NamedKey::Power => f.write_str("Power"),
+                    NamedKey::PrintScreen => f.write_str("PrintScreen"),
+                    NamedKey::WakeUp => f.write_str("WakeUp"),
+                    NamedKey::Convert => f.write_str("Convert"),
+                    NamedKey::NonConvert => f.write_str("NonConvert"),
+                    NamedKey::Hiragana => f.write_str("Hiragana"),
+                    NamedKey::Katakana => f.write_str("Katakana"),
+                    NamedKey::MediaStop => f.write_str("MediaStop"),
+                    NamedKey::Open => f.write_str("Open"),
                     NamedKey::Dead => f.write_str("dead"),
                     _ => f.write_str("Unidentified"),
                 },
@@ -593,7 +645,7 @@ impl Display for KeyMapKey {
 mod tests {
     use floem::ui_events::keyboard::{Code, Key, Modifiers, NamedKey};
 
-    use super::{KeyMapKey, KeyMapPress};
+    use super::{KeyMapKey, KeyMapPress, Os};
 
     fn press(key: KeyMapKey) -> KeyMapPress {
         KeyMapPress {
@@ -724,25 +776,19 @@ mod tests {
     fn brackets_as_keys_and_unbracketed_names_parse_as_logical_keys() {
         let char_key = |c: &str| KeyMapKey::Logical(Key::Character(c.into()));
         assert_eq!(
-            KeyMapPress::parse("alt+["),
+            KeyMapPress::parse("alt+[").unwrap(),
             vec![KeyMapPress {
                 key: char_key("["),
                 mods: Modifiers::ALT,
             }]
         );
         assert_eq!(
-            KeyMapPress::parse("[ shift+9"),
-            vec![
-                press(char_key("[")),
-                KeyMapPress {
-                    key: char_key("9"),
-                    mods: Modifiers::SHIFT,
-                },
-            ]
+            KeyMapPress::parse("[ (").unwrap(),
+            vec![press(char_key("[")), press(char_key("("))]
         );
-        assert_eq!(KeyMapPress::parse("a"), vec![press(char_key("a"))]);
+        assert_eq!(KeyMapPress::parse("a").unwrap(), vec![press(char_key("a"))]);
         assert_eq!(
-            KeyMapPress::parse("esc"),
+            KeyMapPress::parse("esc").unwrap(),
             vec![press(KeyMapKey::Logical(Key::Named(NamedKey::Escape)))]
         );
     }
@@ -751,6 +797,218 @@ mod tests {
     fn an_unknown_or_empty_bracketed_name_is_an_error() {
         for s in ["[nosuchkey]", "[]"] {
             assert!(s.parse::<KeyMapKey>().is_err(), "{s}");
+        }
+    }
+
+    #[test]
+    fn a_key_loads_as_written() {
+        let char_key = |c: &str| KeyMapKey::Logical(Key::Character(c.into()));
+        let ctrl_shift = Modifiers::CONTROL.union(Modifiers::SHIFT);
+        for (written, key, mods) in [
+            ("$", "$", Modifiers::empty()),
+            ("shift+4", "4", Modifiers::SHIFT),
+            ("ctrl+/", "/", Modifiers::CONTROL),
+            ("ctrl+shift+7", "7", ctrl_shift),
+            ("shift+$", "$", Modifiers::SHIFT),
+            ("ctrl+shift+P", "p", ctrl_shift),
+            ("shift+ç", "ç", Modifiers::SHIFT),
+        ] {
+            assert_eq!(
+                KeyMapPress::parse(written).ok(),
+                Some(vec![KeyMapPress {
+                    key: char_key(key),
+                    mods,
+                }]),
+                "{written}"
+            );
+        }
+        assert_eq!(
+            KeyMapPress::parse("shift+tab").unwrap(),
+            vec![KeyMapPress {
+                key: KeyMapKey::Logical(Key::Named(NamedKey::Tab)),
+                mods: Modifiers::SHIFT,
+            }]
+        );
+    }
+
+    #[test]
+    fn every_modifier_name_loads_and_altgr_does_not() {
+        for (names, mods) in [
+            (&["ctrl", "control", "Ctrl"][..], Modifiers::CONTROL),
+            (&["shift", "Shift"][..], Modifiers::SHIFT),
+            (&["alt", "option", "Alt"][..], Modifiers::ALT),
+            (
+                &["meta", "cmd", "command", "super", "win", "Cmd", "Win"][..],
+                Modifiers::META,
+            ),
+        ] {
+            for name in names {
+                assert_eq!(
+                    KeyMapPress::parse(&format!("{name}+a")).ok(),
+                    Some(vec![KeyMapPress {
+                        key: KeyMapKey::Logical(Key::Character("a".into())),
+                        mods,
+                    }]),
+                    "{name}"
+                );
+            }
+        }
+        assert!(KeyMapPress::parse("altgr+a").is_err());
+    }
+
+    #[test]
+    fn an_unknown_word_or_modifier_is_an_error() {
+        for written in [
+            "foo",
+            "ctrl+foo",
+            "g gg",
+            "hyperx+a",
+            "altgr+q",
+            "ctrl+k [nosuchkey]",
+            "MouseForward",
+            "",
+        ] {
+            assert!(KeyMapPress::parse(written).is_err(), "{written}");
+        }
+    }
+
+    #[test]
+    fn a_label_on_every_os_loads_back_as_its_press() {
+        let press = KeyMapPress {
+            key: KeyMapKey::Logical(Key::Character("/".into())),
+            mods: Modifiers::CONTROL
+                | Modifiers::ALT
+                | Modifiers::META
+                | Modifiers::SHIFT,
+        };
+        for os in [Os::Linux, Os::MacOs, Os::Windows] {
+            let label = press.label_on(os);
+            assert_eq!(
+                KeyMapPress::parse(&label).ok(),
+                Some(vec![press.clone()]),
+                "{os:?}: {label}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_key_name_reads_back_from_its_display() {
+        let wrong = [
+            "esc",
+            "space",
+            "bs",
+            "up",
+            "down",
+            "left",
+            "right",
+            "del",
+            "alt",
+            "altgraph",
+            "capslock",
+            "control",
+            "fn",
+            "fnlock",
+            "meta",
+            "numlock",
+            "scrolllock",
+            "shift",
+            "super",
+            "enter",
+            "tab",
+            "arrowdown",
+            "arrowleft",
+            "arrowright",
+            "arrowup",
+            "end",
+            "home",
+            "pagedown",
+            "pageup",
+            "backspace",
+            "copy",
+            "cut",
+            "delete",
+            "insert",
+            "paste",
+            "undo",
+            "again",
+            "contextmenu",
+            "escape",
+            "find",
+            "help",
+            "pause",
+            "play",
+            "props",
+            "select",
+            "eject",
+            "power",
+            "printscreen",
+            "wakeup",
+            "convert",
+            "nonconvert",
+            "hiragana",
+            "katakana",
+            "f1",
+            "f2",
+            "f3",
+            "f4",
+            "f5",
+            "f6",
+            "f7",
+            "f8",
+            "f9",
+            "f10",
+            "f11",
+            "f12",
+            "mediastop",
+            "open",
+        ]
+        .into_iter()
+        .filter_map(|name| {
+            let key: KeyMapKey = name.parse().unwrap();
+            let shown = key.to_string();
+            (shown.parse::<KeyMapKey>().ok() != Some(key.clone()))
+                .then(|| format!("{name} shows as {shown}"))
+        })
+        .collect::<Vec<_>>();
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    #[test]
+    fn a_press_reads_back_only_when_its_binding_loads_as_itself() {
+        for (what, press, reads_back) in [
+            (
+                "ctrl+/",
+                KeyMapPress::parse("ctrl+/").unwrap().remove(0),
+                true,
+            ),
+            (
+                "space",
+                KeyMapPress::parse("shift+space").unwrap().remove(0),
+                true,
+            ),
+            (
+                "ф",
+                press(KeyMapKey::Logical(Key::Character("ф".into()))),
+                true,
+            ),
+            ("[f5]", KeyMapPress::parse("[f5]").unwrap().remove(0), true),
+            (
+                "KeyA by code",
+                press(KeyMapKey::Physical(Code::KeyA)),
+                false,
+            ),
+            (
+                "Control alone",
+                press(KeyMapKey::Logical(Key::Named(NamedKey::Control))),
+                true,
+            ),
+            (
+                "an unnamed key",
+                press(KeyMapKey::Logical(Key::Named(NamedKey::BrowserBack))),
+                false,
+            ),
+        ] {
+            assert_eq!(press.reads_back(), reads_back, "{what}");
         }
     }
 }

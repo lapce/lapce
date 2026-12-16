@@ -22,8 +22,8 @@ use lapce_core::mode::{Mode, Modes};
 pub use self::press::KeyPress;
 use self::{
     key::KeyInput,
-    keymap::{KeyMap, KeyMapPress},
-    loader::KeyMapLoader,
+    keymap::{KeyMap, KeyMapKey, KeyMapPress},
+    loader::{KeyMapLoader, KeyMaps},
 };
 use crate::{
     command::{CommandExecuted, CommandKind, LapceCommand, lapce_internal_commands},
@@ -152,7 +152,7 @@ pub struct KeyPressData {
     count: RwSignal<Option<usize>>,
     pending_keypress: RwSignal<(Vec<KeyPress>, Option<SystemTime>)>,
     pub commands: Rc<IndexMap<String, LapceCommand>>,
-    pub keymaps: Rc<IndexMap<Vec<KeyMapPress>, Vec<KeyMap>>>,
+    pub keymaps: Rc<KeyMaps>,
     pub command_keymaps: Rc<IndexMap<String, Vec<KeyMap>>>,
     pub commands_with_keymap: Rc<Vec<KeyMap>>,
     pub commands_without_keymap: Rc<Vec<LapceCommand>>,
@@ -222,15 +222,14 @@ impl KeyPressData {
             return false;
         }
 
-        if !keypress.mods.is_empty() {
-            return false;
-        }
-
-        if let KeyInput::Keyboard {
-            logical: Key::Character(c),
-            ..
-        } = &keypress.key
+        if let Some(KeyMapPress {
+            key: KeyMapKey::Logical(Key::Character(c)),
+            mods,
+        }) = keypress.typed_form()
         {
+            if !mods.is_empty() {
+                return false;
+            }
             if let Ok(n) = c.parse::<usize>() {
                 if self.count.with_untracked(|count| count.is_some()) || n > 0 {
                     self.count
@@ -266,7 +265,6 @@ impl KeyPressData {
                     logical: ev.key.clone(),
                     physical: ev.code,
                     key_without_modifiers: ev.key_without_modifiers.clone(),
-                    location: ev.location,
                     repeat: ev.repeat,
                 },
                 mods: Self::get_key_modifiers(ev),
@@ -403,10 +401,13 @@ impl KeyPressData {
                     });
                 if focus.get_mode() == Mode::Insert {
                     let old_keypress = keypress.clone();
-                    let mut keypress = keypress.clone();
-                    keypress.mods.set(Modifiers::SHIFT, false);
+                    let mut forms = keypress.forms();
+                    for form in &mut forms {
+                        form.mods.set(Modifiers::SHIFT, false);
+                    }
+                    forms.dedup();
                     if let KeymapMatch::Full(command) =
-                        self.match_keymap(&[keypress], focus)
+                        self.match_forms(&[forms], focus)
                     {
                         if let Some(cmd) = self.commands.get(&command) {
                             if let CommandKind::Move(_) = cmd.kind {
@@ -477,46 +478,71 @@ impl KeyPressData {
         keypresses: &[KeyPress],
         check: &T,
     ) -> KeymapMatch {
-        let keypresses: Vec<KeyMapPress> =
-            keypresses.iter().filter_map(|k| k.keymap_press()).collect();
-        let matches: Vec<_> = self
-            .keymaps
-            .get(&keypresses)
-            .map(|keymaps| {
-                keymaps
-                    .iter()
-                    .filter(|keymap| {
-                        if check.expect_char()
-                            && keypresses.len() == 1
-                            && keypresses[0].is_char()
-                        {
-                            return false;
-                        }
-                        if !keymap.modes.is_empty()
-                            && !keymap.modes.contains(check.get_mode().into())
-                        {
-                            return false;
-                        }
-                        if let Some(condition) = &keymap.when {
-                            if !Self::check_condition(condition, check) {
-                                return false;
-                            }
-                        }
-                        true
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let forms: Vec<Vec<KeyMapPress>> = keypresses
+            .iter()
+            .map(|k| k.forms())
+            .filter(|forms| !forms.is_empty())
+            .collect();
+        self.match_forms(&forms, check)
+    }
 
+    /// Matches a sequence given each press's forms: a binding matches when each of its presses
+    /// equals one of that press's forms. The candidates of every combination of forms are taken
+    /// in load order, then decide Full, Multiple, Prefix or None as for a single form.
+    fn match_forms<T: KeyPressFocus + ?Sized>(
+        &self,
+        forms: &[Vec<KeyMapPress>],
+        check: &T,
+    ) -> KeymapMatch {
+        if forms.is_empty() {
+            return KeymapMatch::None;
+        }
+        let mut matches: Vec<(usize, &KeyMap)> = forms
+            .iter()
+            .multi_cartesian_product()
+            .filter_map(|sequence| {
+                let sequence: Vec<KeyMapPress> =
+                    sequence.into_iter().cloned().collect();
+                let keymaps = self.keymaps.get(&sequence)?;
+                let expects_char = check.expect_char()
+                    && sequence.len() == 1
+                    && sequence[0].is_char();
+                Some(
+                    keymaps
+                        .iter()
+                        .filter(move |_| !expects_char)
+                        .map(|(order, keymap)| (*order, keymap)),
+                )
+            })
+            .flatten()
+            .filter(|(_, keymap)| {
+                if !keymap.modes.is_empty()
+                    && !keymap.modes.contains(check.get_mode().into())
+                {
+                    return false;
+                }
+                if let Some(condition) = &keymap.when {
+                    if !Self::check_condition(condition, check) {
+                        return false;
+                    }
+                }
+                true
+            })
+            .collect();
+        matches.sort_by_key(|(order, _)| *order);
+
+        let full = |keymap: &KeyMap| keymap.key.len() == forms.len();
         if matches.is_empty() {
             KeymapMatch::None
-        } else if matches.len() == 1 && matches[0].key == keypresses {
-            KeymapMatch::Full(matches[0].command.clone())
-        } else if matches.len() > 1
-            && matches.iter().filter(|m| m.key != keypresses).count() == 0
-        {
+        } else if matches.len() == 1 && full(matches[0].1) {
+            KeymapMatch::Full(matches[0].1.command.clone())
+        } else if matches.len() > 1 && matches.iter().all(|(_, m)| full(m)) {
             KeymapMatch::Multiple(
-                matches.iter().rev().map(|m| m.command.clone()).collect(),
+                matches
+                    .iter()
+                    .rev()
+                    .map(|(_, m)| m.command.clone())
+                    .collect(),
             )
         } else {
             KeymapMatch::Prefix
@@ -564,34 +590,39 @@ impl KeyPressData {
         }
     }
 
-    #[allow(clippy::type_complexity)]
     fn get_keymaps(
         config: &LapceConfig,
-    ) -> Result<(
-        IndexMap<Vec<KeyMapPress>, Vec<KeyMap>>,
-        IndexMap<String, Vec<KeyMap>>,
-    )> {
+    ) -> Result<(KeyMaps, IndexMap<String, Vec<KeyMap>>)> {
         let is_modal = config.core.modal;
 
         let mut loader = KeyMapLoader::new();
 
-        if let Err(err) = loader.load_from_str(DEFAULT_KEYMAPS_COMMON, is_modal) {
+        if let Err(err) = loader.load_from_str(
+            DEFAULT_KEYMAPS_COMMON,
+            is_modal,
+            "defaults/keymaps-common.toml",
+        ) {
             trace!(TraceLevel::ERROR, "Failed to load common defaults: {err}");
         }
 
-        let os_keymaps = if std::env::consts::OS == "macos" {
-            DEFAULT_KEYMAPS_MACOS
+        let (os_keymaps, os_keymaps_name) = if std::env::consts::OS == "macos" {
+            (DEFAULT_KEYMAPS_MACOS, "defaults/keymaps-macos.toml")
         } else {
-            DEFAULT_KEYMAPS_NONMACOS
+            (DEFAULT_KEYMAPS_NONMACOS, "defaults/keymaps-nonmacos.toml")
         };
 
-        if let Err(err) = loader.load_from_str(os_keymaps, is_modal) {
+        if let Err(err) = loader.load_from_str(os_keymaps, is_modal, os_keymaps_name)
+        {
             trace!(TraceLevel::ERROR, "Failed to load OS defaults: {err}");
         }
 
         if let Some(path) = Self::file() {
             if let Ok(content) = std::fs::read_to_string(&path) {
-                if let Err(err) = loader.load_from_str(&content, is_modal) {
+                if let Err(err) = loader.load_from_str(
+                    &content,
+                    is_modal,
+                    &path.display().to_string(),
+                ) {
                     trace!(TraceLevel::WARN, "Failed to load from {path:?}: {err}");
                 }
             }
@@ -617,6 +648,21 @@ impl KeyPressData {
 
     pub fn update_file(keymap: &KeyMap, keys: &[KeyMapPress]) -> Option<()> {
         let mut array = Self::get_file_array().unwrap_or_default();
+        Self::rebind(&mut array, keymap, keys)?;
+        let mut table = toml_edit::Document::new();
+        table.insert("keymaps", toml_edit::Item::ArrayOfTables(array));
+        let path = Self::file()?;
+        std::fs::write(path, table.to_string().as_bytes()).ok()?;
+        None
+    }
+
+    /// Binds `keymap`'s command to `keys` in the user's `array`, or unbinds it when `keys` is
+    /// empty.
+    fn rebind(
+        array: &mut toml_edit::ArrayOfTables,
+        keymap: &KeyMap,
+        keys: &[KeyMapPress],
+    ) -> Option<()> {
         let index = array.iter().position(|value| {
             Some(keymap.command.as_str())
                 == value.get("command").and_then(|c| c.as_str())
@@ -627,7 +673,7 @@ impl KeyPressData {
                     == value
                         .get("key")
                         .and_then(|v| v.as_str())
-                        .map(KeyMapPress::parse)
+                        .and_then(|key| KeyMapPress::parse(key).ok())
         });
 
         if let Some(index) = index {
@@ -685,12 +731,7 @@ impl KeyPressData {
                 array.push(table.clone());
             }
         }
-
-        let mut table = toml_edit::Document::new();
-        table.insert("keymaps", toml_edit::Item::ArrayOfTables(array));
-        let path = Self::file()?;
-        std::fs::write(path, table.to_string().as_bytes()).ok()?;
-        None
+        Some(())
     }
 }
 
@@ -721,7 +762,7 @@ mod tests {
 
     use super::{
         DEFAULT_KEYMAPS_COMMON, DEFAULT_KEYMAPS_NONMACOS, KeyPress, KeyPressData,
-        KeyPressFocus, loader::KeyMapLoader,
+        KeyPressFocus, keymap::KeyMapPress, loader::KeyMapLoader,
     };
     use crate::{
         command::{CommandExecuted, LapceCommand, lapce_internal_commands},
@@ -752,7 +793,23 @@ command = "goto_definition"
     struct Focus {
         mode: Mode,
         ran: RefCell<Vec<String>>,
+        /// The count each command ran with.
+        counts: RefCell<Vec<Option<usize>>>,
         text: RefCell<String>,
+        /// Waiting for a character, as after vim's `f`.
+        expect_char: std::cell::Cell<bool>,
+    }
+
+    impl Focus {
+        fn new(mode: Mode) -> Self {
+            Self {
+                mode,
+                ran: Default::default(),
+                counts: Default::default(),
+                text: Default::default(),
+                expect_char: Default::default(),
+            }
+        }
     }
 
     impl KeyPressFocus for Focus {
@@ -767,15 +824,20 @@ command = "goto_definition"
         fn run_command(
             &self,
             command: &LapceCommand,
-            _count: Option<usize>,
+            count: Option<usize>,
             _mods: Modifiers,
         ) -> CommandExecuted {
             self.ran.borrow_mut().push(command.kind.str().to_string());
+            self.counts.borrow_mut().push(count);
             CommandExecuted::Yes
         }
 
         fn receive_char(&self, c: &str) {
             self.text.borrow_mut().push_str(c);
+        }
+
+        fn expect_char(&self) -> bool {
+            self.expect_char.get()
         }
     }
 
@@ -946,7 +1008,7 @@ command = "goto_definition"
             DEFAULT_KEYMAPS_NONMACOS,
             TEST_KEYMAPS,
         ] {
-            loader.load_from_str(keymaps, false).unwrap();
+            loader.load_from_str(keymaps, false, "test").unwrap();
         }
         let (keymaps, command_keymaps) = loader.finalize();
         let cx = Scope::new();
@@ -961,11 +1023,7 @@ command = "goto_definition"
         };
         let mut out = String::new();
         for (name, mode, press) in presses() {
-            let focus = Focus {
-                mode,
-                ran: Default::default(),
-                text: Default::default(),
-            };
+            let focus = Focus::new(mode);
             let handle = data.key_press_down(press, &focus);
             let _ = writeln!(
                 out,
@@ -977,6 +1035,241 @@ command = "goto_definition"
         }
         cx.dispose();
         out
+    }
+
+    /// The keymaps Lapce loads with modal editing on, the nonmacOS defaults and then `user`.
+    fn modal_data(user: &str) -> KeyPressData {
+        let mut loader = KeyMapLoader::new();
+        for keymaps in [DEFAULT_KEYMAPS_COMMON, DEFAULT_KEYMAPS_NONMACOS] {
+            loader.load_from_str(keymaps, true, "defaults").unwrap();
+        }
+        if !user.is_empty() {
+            loader.load_from_str(user, true, "user").unwrap();
+        }
+        let (keymaps, command_keymaps) = loader.finalize();
+        KeyPressData {
+            count: RwSignal::new(None),
+            pending_keypress: RwSignal::new((Vec::new(), None)),
+            commands: std::rc::Rc::new(lapce_internal_commands()),
+            keymaps: std::rc::Rc::new(keymaps),
+            command_keymaps: std::rc::Rc::new(command_keymaps),
+            commands_with_keymap: Default::default(),
+            commands_without_keymap: Default::default(),
+        }
+    }
+
+    /// The commands `presses` run, in order, on a focus in Normal mode.
+    fn ran_in_normal(data: &KeyPressData, presses: Vec<KeyPress>) -> Vec<String> {
+        let focus = Focus::new(Mode::Normal);
+        for press in presses {
+            data.key_press_down(press, &focus);
+        }
+        focus.ran.take()
+    }
+
+    fn typing(c: &str, code: Code, own: &str, modifiers: Modifiers) -> KeyPress {
+        key(
+            character(c),
+            code,
+            Location::Standard,
+            character(own),
+            false,
+            modifiers,
+        )
+    }
+
+    /// The keymaps Lapce loads with modal editing on from `user` alone.
+    fn user_data(user: &str) -> KeyPressData {
+        let mut loader = KeyMapLoader::new();
+        loader.load_from_str(user, true, "user").unwrap();
+        let (keymaps, command_keymaps) = loader.finalize();
+        KeyPressData {
+            count: RwSignal::new(None),
+            pending_keypress: RwSignal::new((Vec::new(), None)),
+            commands: std::rc::Rc::new(lapce_internal_commands()),
+            keymaps: std::rc::Rc::new(keymaps),
+            command_keymaps: std::rc::Rc::new(command_keymaps),
+            commands_with_keymap: Default::default(),
+            commands_without_keymap: Default::default(),
+        }
+    }
+
+    #[test]
+    fn a_press_runs_a_binding_written_as_the_character_it_types() {
+        let cx = Scope::new();
+        let data = user_data(
+            "[[keymaps]]\nkey = \"ctrl+/\"\ncommand = \"toggle_line_comment\"\n\n\
+             [[keymaps]]\nkey = \"$\"\ncommand = \"line_end\"\nmode = \"n\"\n",
+        );
+        // German Ctrl+Shift+7 types `/`; US Shift+4 types `$`.
+        let german_ctrl_slash = typing(
+            "/",
+            Code::Digit7,
+            "7",
+            Modifiers::CONTROL | Modifiers::SHIFT,
+        );
+        let us_dollar = typing("$", Code::Digit4, "4", Modifiers::SHIFT);
+        assert_eq!(
+            ran_in_normal(&data, vec![german_ctrl_slash]),
+            ["toggle_line_comment"]
+        );
+        assert_eq!(ran_in_normal(&data, vec![us_dollar]), ["line_end"]);
+        cx.dispose();
+    }
+
+    #[test]
+    fn a_count_is_the_digit_a_press_types() {
+        let cx = Scope::new();
+        let data = modal_data("");
+        let j = || typing("j", Code::KeyJ, "j", Modifiers::empty());
+        // French Shift+Digit3 types `3`.
+        let french_3 = typing("3", Code::Digit3, "\"", Modifiers::SHIFT);
+        let normal = Focus::new(Mode::Normal);
+        data.key_press_down(french_3, &normal);
+        data.key_press_down(j(), &normal);
+        assert_eq!(normal.ran.take(), ["down"]);
+        assert_eq!(normal.counts.take(), [Some(3)]);
+
+        let ctrl_3 = typing("3", Code::Digit3, "3", Modifiers::CONTROL);
+        data.key_press_down(ctrl_3, &normal);
+        data.key_press_down(j(), &normal);
+        assert_eq!(normal.counts.take().last(), Some(&None));
+        cx.dispose();
+    }
+
+    #[test]
+    fn a_focus_waiting_for_a_character_runs_only_bindings_with_modifiers() {
+        let cx = Scope::new();
+        let data = user_data(
+            "[[keymaps]]\nkey = \"a\"\ncommand = \"down\"\nmode = \"n\"\n\n\
+             [[keymaps]]\nkey = \"ctrl+a\"\ncommand = \"select_all\"\nmode = \"n\"\n",
+        );
+        let normal = Focus::new(Mode::Normal);
+        normal.expect_char.set(true);
+        data.key_press_down(
+            typing("a", Code::KeyA, "a", Modifiers::empty()),
+            &normal,
+        );
+        assert_eq!(normal.ran.take(), Vec::<String>::new());
+        assert_eq!(normal.text.take(), "a");
+        data.key_press_down(
+            typing("a", Code::KeyA, "a", Modifiers::CONTROL),
+            &normal,
+        );
+        assert_eq!(normal.ran.take(), ["select_all"]);
+        cx.dispose();
+    }
+
+    #[test]
+    fn a_binding_whose_when_is_false_does_not_run() {
+        let cx = Scope::new();
+        let data = user_data(
+            "[[keymaps]]\nkey = \"ctrl+a\"\ncommand = \"select_all\"\nwhen = \"list_focus\"\n",
+        );
+        let ctrl_a = typing("a", Code::KeyA, "a", Modifiers::CONTROL);
+        assert_eq!(ran_in_normal(&data, vec![ctrl_a]), Vec::<String>::new());
+        cx.dispose();
+    }
+
+    #[test]
+    fn a_later_binding_reached_by_the_typed_form_runs_first() {
+        let cx = Scope::new();
+        let data = user_data(
+            "[[keymaps]]\nkey = \"shift+4\"\ncommand = \"save\"\nmode = \"n\"\n\n\
+             [[keymaps]]\nkey = \"$\"\ncommand = \"line_end\"\nmode = \"n\"\n",
+        );
+        let us_dollar = typing("$", Code::Digit4, "4", Modifiers::SHIFT);
+        assert_eq!(ran_in_normal(&data, vec![us_dollar]), ["line_end"]);
+        cx.dispose();
+    }
+
+    #[test]
+    fn saving_a_new_key_twice_leaves_one_user_entry() {
+        let cx = Scope::new();
+        let keys = |written: &str| KeyMapPress::parse(written).unwrap();
+        let saved_on = |user: &str, key: &str| {
+            modal_data(user).command_keymaps["save"]
+                .iter()
+                .find(|k| k.key == keys(key))
+                .cloned()
+                .unwrap()
+        };
+        let user_file = |array: &toml_edit::ArrayOfTables| {
+            let mut doc = toml_edit::Document::new();
+            doc.insert("keymaps", toml_edit::Item::ArrayOfTables(array.clone()));
+            doc.to_string()
+        };
+        let mut array = toml_edit::ArrayOfTables::new();
+        let default = saved_on("", "ctrl+s");
+        KeyPressData::rebind(&mut array, &default, &keys("ctrl+e")).unwrap();
+        let first = saved_on(&user_file(&array), "ctrl+e");
+        KeyPressData::rebind(&mut array, &first, &keys("ctrl+r")).unwrap();
+        let entries: Vec<_> = array
+            .iter()
+            .map(|t| {
+                format!(
+                    "{} {}",
+                    t["key"].as_str().unwrap(),
+                    t["command"].as_str().unwrap()
+                )
+            })
+            .collect();
+        assert_eq!(entries, ["Ctrl+r save", "Ctrl+s -save"]);
+        cx.dispose();
+    }
+
+    #[test]
+    fn a_binding_in_the_old_form_still_runs_and_a_later_one_runs_first() {
+        let cx = Scope::new();
+        // German Shift+Period types `:`.
+        let german_colon = || typing(":", Code::Period, ".", Modifiers::SHIFT);
+        let user =
+            "[[keymaps]]\nkey = \"shift+.\"\ncommand = \"save\"\nmode = \"n\"\n";
+        assert_eq!(
+            ran_in_normal(&modal_data(user), vec![german_colon()]),
+            ["save"]
+        );
+        assert_eq!(
+            ran_in_normal(&modal_data(""), vec![german_colon()]),
+            ["palette.command"]
+        );
+        cx.dispose();
+    }
+
+    #[test]
+    fn each_press_of_a_sequence_matches_in_either_form() {
+        let cx = Scope::new();
+        // US `]` then Shift+0, which types `)`.
+        let presses = || {
+            vec![
+                typing("]", Code::BracketRight, "]", Modifiers::empty()),
+                typing(")", Code::Digit0, "0", Modifiers::SHIFT),
+            ]
+        };
+        let user =
+            "[[keymaps]]\nkey = \"] shift+0\"\ncommand = \"save\"\nmode = \"n\"\n";
+        assert_eq!(ran_in_normal(&modal_data(user), presses()), ["save"]);
+        assert_eq!(
+            ran_in_normal(&modal_data(""), presses()),
+            ["next_unmatched_right_bracket"]
+        );
+        cx.dispose();
+    }
+
+    #[test]
+    fn a_default_is_unbound_by_its_old_spelling() {
+        let cx = Scope::new();
+        let user = "[[keymaps]]\nkey = \"Shift+4\"\ncommand = \"-line_end\"\nmode = \"nv\"\n";
+        let data = modal_data(user);
+        let us_dollar = typing("$", Code::Digit4, "4", Modifiers::SHIFT);
+        assert_eq!(ran_in_normal(&data, vec![us_dollar]), Vec::<String>::new());
+        let dollar = KeyMapPress::parse("$").unwrap();
+        assert!(
+            data.command_keymaps["line_end"]
+                .iter()
+                .all(|k| k.key != dollar)
+        );
+        cx.dispose();
     }
 
     /// The outcomes Lapce on its earlier floem gave for the same presses, in
