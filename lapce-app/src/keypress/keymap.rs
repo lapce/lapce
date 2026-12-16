@@ -29,12 +29,14 @@ impl KeyMap {
         self.key.iter().join(" ")
     }
 
-    /// Whether `query` appears, ignoring case, in this binding's keys as labelled on `os` or
-    /// in their text.
+    /// Whether `query` appears, ignoring case, in this binding's keys as labelled on `os`, in
+    /// their text, or in VS Code's settings form of them.
     pub fn keys_match_on(&self, query: &str, os: Os) -> bool {
         let query = query.to_lowercase();
         let label = self.key.iter().map(|k| k.label_on(os)).join(" ");
-        [label, self.text()]
+        let settings_form =
+            self.key.iter().map(|k| k.settings_form_on(os)).join(" ");
+        [label, self.text(), settings_form]
             .iter()
             .any(|keys| keys.to_lowercase().contains(&query))
     }
@@ -105,7 +107,31 @@ impl KeyMapPress {
             Os::Windows => (["Ctrl", "Shift", "Alt", "Windows"], "+"),
             Os::Linux => (["Ctrl", "Shift", "Alt", "Super"], "+"),
         };
-        let mut parts = [
+        let key = self.key.label_on(os);
+        let mods = self.mods | self.key.own_modifier();
+        let mut parts = Self::modifier_names(mods, names);
+        if !key.is_empty() {
+            parts.push(key);
+        }
+        parts.join(separator)
+    }
+
+    /// VS Code's settings form of this press on `os`, as its keybindings.json writes it.
+    fn settings_form_on(&self, os: Os) -> String {
+        let meta = match os {
+            Os::MacOs => "cmd",
+            Os::Windows => "win",
+            Os::Linux => "meta",
+        };
+        let mut parts =
+            Self::modifier_names(self.mods, ["ctrl", "shift", "alt", meta]);
+        parts.push(self.key.to_string().to_lowercase());
+        parts.join("+")
+    }
+
+    /// `names` of the modifiers in `mods`, in VS Code's order: Ctrl, Shift, Alt, Meta.
+    fn modifier_names(mods: Modifiers, names: [&str; 4]) -> Vec<String> {
+        [
             Modifiers::CONTROL,
             Modifiers::SHIFT,
             Modifiers::ALT,
@@ -113,14 +139,9 @@ impl KeyMapPress {
         ]
         .into_iter()
         .zip(names)
-        .filter(|(modifier, _)| self.mods.contains(*modifier))
+        .filter(|(modifier, _)| mods.contains(*modifier))
         .map(|(_, name)| name.to_string())
-        .collect::<Vec<_>>();
-        let key = self.key.label_on(os, self.mods);
-        if !key.is_empty() {
-            parts.push(key);
-        }
-        parts.join(separator)
+        .collect()
     }
 
     /// Whether this press, written as a binding, loads back as itself.
@@ -194,33 +215,39 @@ impl Os {
 }
 
 impl KeyMapKey {
-    /// The key's part of a press's label on `os`, while `mods` are held. Names follow
-    /// VS Code's key table (keyCodes.ts); a key VS Code has no name for keeps its own.
-    fn label_on(&self, os: Os, mods: Modifiers) -> String {
+    /// The modifier this key is, if it is one.
+    fn own_modifier(&self) -> Modifiers {
+        match self {
+            Self::Logical(Key::Named(NamedKey::Control)) => Modifiers::CONTROL,
+            Self::Logical(Key::Named(NamedKey::Shift)) => Modifiers::SHIFT,
+            Self::Logical(Key::Named(NamedKey::Alt)) => Modifiers::ALT,
+            Self::Logical(Key::Named(NamedKey::Meta)) => Modifiers::META,
+            _ => Modifiers::empty(),
+        }
+    }
+
+    /// The key's part of a press's label on `os`, empty for a modifier key, which shows as
+    /// its modifier. Names follow VS Code's key table (keyCodes.ts); a key VS Code has no
+    /// name for keeps its own.
+    fn label_on(&self, os: Os) -> String {
         let Self::Logical(key) = self else {
             return self.to_string();
         };
         let named = match key {
             Key::Character(text) => {
                 let mut chars = text.chars();
-                return match (chars.next(), chars.next()) {
+                let upper = match (chars.next(), chars.next()) {
                     (Some(c), None) if c.is_alphabetic() => {
-                        c.to_uppercase().collect()
+                        let mut upper = c.to_uppercase();
+                        upper.next().filter(|_| upper.next().is_none())
                     }
-                    _ => self.to_string(),
+                    _ => None,
                 };
+                return upper.map_or_else(|| self.to_string(), String::from);
             }
             Key::Named(named) => named,
         };
-        // VS Code's isDuplicateModifierCase: a modifier key shows only as its held modifier.
-        let own_modifier = match named {
-            NamedKey::Control => Modifiers::CONTROL,
-            NamedKey::Shift => Modifiers::SHIFT,
-            NamedKey::Alt => Modifiers::ALT,
-            NamedKey::Meta => Modifiers::META,
-            _ => Modifiers::empty(),
-        };
-        if !own_modifier.is_empty() && mods.contains(own_modifier) {
+        if !self.own_modifier().is_empty() {
             return String::new();
         }
         let name = match (os, named) {
@@ -233,7 +260,6 @@ impl KeyMapKey {
             (_, NamedKey::ArrowRight) => "RightArrow",
             (_, NamedKey::ArrowDown) => "DownArrow",
             (_, NamedKey::Delete) => "Del",
-            (_, NamedKey::Control) => "Ctrl",
             (_, NamedKey::Pause) => "PauseBreak",
             (_, NamedKey::MediaPlayPause) => "MediaPlayPause",
             _ => return self.to_string(),
