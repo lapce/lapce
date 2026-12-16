@@ -4,6 +4,7 @@ use floem::ui_events::{
     keyboard::{Code, Key, Modifiers, NamedKey},
     pointer::PointerButton,
 };
+use itertools::Itertools;
 use lapce_core::mode::Modes;
 
 #[derive(PartialEq, Debug, Clone)]
@@ -23,12 +24,19 @@ pub struct KeyMap {
 }
 
 impl KeyMap {
-    /// Whether `query` appears, ignoring case, in this binding's keys as shown on `os`.
+    /// The binding's keys as keymaps.toml writes them.
+    pub fn text(&self) -> String {
+        self.key.iter().join(" ")
+    }
+
+    /// Whether `query` appears, ignoring case, in this binding's keys as labelled on `os` or
+    /// in their text.
     pub fn keys_match_on(&self, query: &str, os: Os) -> bool {
         let query = query.to_lowercase();
-        self.key
+        let label = self.key.iter().map(|k| k.label_on(os)).join(" ");
+        [label, self.text()]
             .iter()
-            .any(|k| k.label_on(os).trim().to_lowercase().contains(&query))
+            .any(|keys| keys.to_lowercase().contains(&query))
     }
 }
 
@@ -89,27 +97,30 @@ impl KeyMapPress {
         self.label_on(Os::CURRENT)
     }
 
-    /// How the keymap settings and the palette show this press on `os`.
+    /// How the keymap settings and the palette show this press on `os`: as VS Code labels it on
+    /// a US keyboard. Unlike the binding's text, a label need not load back.
     pub fn label_on(&self, os: Os) -> String {
-        let mut keys = String::from("");
-        if self.mods.ctrl() {
-            keys.push_str("Ctrl+");
+        let (names, separator) = match os {
+            Os::MacOs => (["⌃", "⇧", "⌥", "⌘"], ""),
+            Os::Windows => (["Ctrl", "Shift", "Alt", "Windows"], "+"),
+            Os::Linux => (["Ctrl", "Shift", "Alt", "Super"], "+"),
+        };
+        let mut parts = [
+            Modifiers::CONTROL,
+            Modifiers::SHIFT,
+            Modifiers::ALT,
+            Modifiers::META,
+        ]
+        .into_iter()
+        .zip(names)
+        .filter(|(modifier, _)| self.mods.contains(*modifier))
+        .map(|(_, name)| name.to_string())
+        .collect::<Vec<_>>();
+        let key = self.key.label_on(os, self.mods);
+        if !key.is_empty() {
+            parts.push(key);
         }
-        if self.mods.alt() {
-            keys.push_str("Alt+");
-        }
-        if self.mods.meta() {
-            keys.push_str(match os {
-                Os::MacOs => "Cmd+",
-                Os::Windows => "Win+",
-                Os::Linux => "Meta+",
-            });
-        }
-        if self.mods.shift() {
-            keys.push_str("Shift+");
-        }
-        keys.push_str(&self.key.to_string());
-        keys
+        parts.join(separator)
     }
 
     /// Whether this press, written as a binding, loads back as itself.
@@ -180,6 +191,55 @@ impl Os {
     } else {
         Os::Linux
     };
+}
+
+impl KeyMapKey {
+    /// The key's part of a press's label on `os`, while `mods` are held. Names follow
+    /// VS Code's key table (keyCodes.ts); a key VS Code has no name for keeps its own.
+    fn label_on(&self, os: Os, mods: Modifiers) -> String {
+        let Self::Logical(key) = self else {
+            return self.to_string();
+        };
+        let named = match key {
+            Key::Character(text) => {
+                let mut chars = text.chars();
+                return match (chars.next(), chars.next()) {
+                    (Some(c), None) if c.is_alphabetic() => {
+                        c.to_uppercase().collect()
+                    }
+                    _ => self.to_string(),
+                };
+            }
+            Key::Named(named) => named,
+        };
+        // VS Code's isDuplicateModifierCase: a modifier key shows only as its held modifier.
+        let own_modifier = match named {
+            NamedKey::Control => Modifiers::CONTROL,
+            NamedKey::Shift => Modifiers::SHIFT,
+            NamedKey::Alt => Modifiers::ALT,
+            NamedKey::Meta => Modifiers::META,
+            _ => Modifiers::empty(),
+        };
+        if !own_modifier.is_empty() && mods.contains(own_modifier) {
+            return String::new();
+        }
+        let name = match (os, named) {
+            (Os::MacOs, NamedKey::ArrowLeft) => "←",
+            (Os::MacOs, NamedKey::ArrowUp) => "↑",
+            (Os::MacOs, NamedKey::ArrowRight) => "→",
+            (Os::MacOs, NamedKey::ArrowDown) => "↓",
+            (_, NamedKey::ArrowLeft) => "LeftArrow",
+            (_, NamedKey::ArrowUp) => "UpArrow",
+            (_, NamedKey::ArrowRight) => "RightArrow",
+            (_, NamedKey::ArrowDown) => "DownArrow",
+            (_, NamedKey::Delete) => "Del",
+            (_, NamedKey::Control) => "Ctrl",
+            (_, NamedKey::Pause) => "PauseBreak",
+            (_, NamedKey::MediaPlayPause) => "MediaPlayPause",
+            _ => return self.to_string(),
+        };
+        name.to_string()
+    }
 }
 
 impl FromStr for KeyMapKey {
@@ -761,7 +821,7 @@ mod tests {
     }
 
     #[test]
-    fn every_code_name_loads_in_any_case_and_its_label_loads_back() {
+    fn every_code_name_loads_in_any_case_and_its_text_loads_back() {
         let mut wrong = Vec::new();
         // `[super]` keeps naming the left Meta key, as it did before code names; no platform
         // reports Code::Super.
@@ -779,11 +839,8 @@ mod tests {
                 key: KeyMapKey::Physical(code),
                 mods: Modifiers::CONTROL | Modifiers::SHIFT,
             };
-            for os in [Os::Linux, Os::MacOs, Os::Windows] {
-                let label = press.label_on(os);
-                if KeyMapPress::parse(&label).ok() != Some(vec![press.clone()]) {
-                    wrong.push(format!("{name}: label {label} on {os:?}"));
-                }
+            if !press.reads_back() {
+                wrong.push(format!("{name}: text {press}"));
             }
             if !CODE_NAMES.contains(&code.to_string().as_str()) {
                 wrong
@@ -1039,7 +1096,7 @@ mod tests {
     }
 
     #[test]
-    fn a_label_on_every_os_loads_back_as_its_press() {
+    fn a_press_with_every_modifier_loads_back_from_its_text() {
         let press = KeyMapPress {
             key: KeyMapKey::Logical(Key::Character("/".into())),
             mods: Modifiers::CONTROL
@@ -1047,14 +1104,7 @@ mod tests {
                 | Modifiers::META
                 | Modifiers::SHIFT,
         };
-        for os in [Os::Linux, Os::MacOs, Os::Windows] {
-            let label = press.label_on(os);
-            assert_eq!(
-                KeyMapPress::parse(&label).ok(),
-                Some(vec![press.clone()]),
-                "{os:?}: {label}"
-            );
-        }
+        assert!(press.reads_back(), "{press}");
     }
 
     /// Every key name a binding can be written with, other than characters and `[Code]`.
