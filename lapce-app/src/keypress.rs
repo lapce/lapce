@@ -488,7 +488,15 @@ impl KeyPressData {
         let takes_text = takes_text(check);
         let forms: Vec<Vec<KeyMapPress>> = keypresses
             .iter()
-            .map(|k| k.forms(takes_text, self.by_position))
+            .map(|k| {
+                let mut forms = k.forms(takes_text, self.by_position);
+                // A focus waiting for a character takes the one this press gives, before any
+                // binding on the key's position.
+                if check.expect_char() && k.gives_a_character() {
+                    forms.retain(|form| !matches!(form.key, KeyMapKey::Physical(_)));
+                }
+                forms
+            })
             .filter(|forms| !forms.is_empty())
             .collect();
         self.match_forms(&forms, check)
@@ -1484,6 +1492,34 @@ command = "goto_definition"
         let first = data.key_press_down(ctrl("k", Code::KeyK), &normal);
         assert_eq!(first.keymatch, super::KeymapMatch::Prefix);
         data.key_press_down(ctrl("j", Code::KeyJ), &normal);
+        assert_eq!(normal.ran.take(), ["save"]);
+        cx.dispose();
+    }
+
+    #[test]
+    fn a_focus_waiting_for_a_character_takes_it_before_a_physical_binding() {
+        let cx = Scope::new();
+        let data = modal_data(
+            "[[keymaps]]\nkey = \"[KeyQ]\"\ncommand = \"down\"\nmode = \"n\"\n\n\
+             [[keymaps]]\nkey = \"ctrl+[KeyQ]\"\ncommand = \"save\"\nmode = \"n\"\n",
+        );
+        let normal = Focus::new(Mode::Normal);
+        for (q, mods) in [("q", Modifiers::empty()), ("Q", Modifiers::SHIFT)] {
+            data.key_press_down(
+                typing("f", Code::KeyF, "f", Modifiers::empty()),
+                &normal,
+            );
+            assert_eq!(normal.ran.take(), ["inline_find_right"]);
+            normal.expect_char.set(true);
+            data.key_press_down(typing(q, Code::KeyQ, "q", mods), &normal);
+            normal.expect_char.set(false);
+            assert_eq!(normal.ran.take(), Vec::<String>::new(), "{q}");
+            assert_eq!(normal.text.take(), q);
+        }
+        data.key_press_down(
+            typing("q", Code::KeyQ, "q", Modifiers::CONTROL),
+            &normal,
+        );
         assert_eq!(normal.ran.take(), ["save"]);
         cx.dispose();
     }
