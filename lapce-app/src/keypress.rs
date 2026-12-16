@@ -156,6 +156,8 @@ pub struct KeyPressData {
     pub command_keymaps: Rc<IndexMap<String, Vec<KeyMap>>>,
     pub commands_with_keymap: Rc<Vec<KeyMap>>,
     pub commands_without_keymap: Rc<Vec<LapceCommand>>,
+    /// `core.shortcuts-by-position`: match the 47 US character keys by their US character.
+    by_position: bool,
 }
 
 impl KeyPressData {
@@ -170,17 +172,25 @@ impl KeyPressData {
             commands: Rc::new(lapce_internal_commands()),
             commands_with_keymap: Rc::new(Vec::new()),
             commands_without_keymap: Rc::new(Vec::new()),
+            by_position: false,
         };
+        keypress.read_settings(config);
         keypress.load_commands();
         keypress
     }
 
     pub fn update_keymaps(&mut self, config: &LapceConfig) {
+        self.read_settings(config);
         if let Ok((new_keymaps, new_command_keymaps)) = Self::get_keymaps(config) {
             self.keymaps = Rc::new(new_keymaps);
             self.command_keymaps = Rc::new(new_command_keymaps);
             self.load_commands();
         }
+    }
+
+    /// Takes the settings that change how presses match.
+    fn read_settings(&mut self, config: &LapceConfig) {
+        self.by_position = config.core.shortcuts_by_position;
     }
 
     fn load_commands(&mut self) {
@@ -1029,6 +1039,7 @@ command = "goto_definition"
             command_keymaps: std::rc::Rc::new(command_keymaps),
             commands_with_keymap: Default::default(),
             commands_without_keymap: Default::default(),
+            by_position: false,
         };
         let mut out = String::new();
         for (name, mode, press) in presses() {
@@ -1064,6 +1075,7 @@ command = "goto_definition"
             command_keymaps: std::rc::Rc::new(command_keymaps),
             commands_with_keymap: Default::default(),
             commands_without_keymap: Default::default(),
+            by_position: false,
         }
     }
 
@@ -1100,6 +1112,7 @@ command = "goto_definition"
             command_keymaps: std::rc::Rc::new(command_keymaps),
             commands_with_keymap: Default::default(),
             commands_without_keymap: Default::default(),
+            by_position: false,
         }
     }
 
@@ -1293,6 +1306,32 @@ command = "goto_definition"
             data.key_press_down(french_q(), &normal);
             assert_eq!(normal.ran.take(), [earlier], "{user}");
         }
+        cx.dispose();
+    }
+
+    /// `data` with `core.shortcuts-by-position` on, read as a config reload reads it.
+    fn by_position(mut data: KeyPressData) -> KeyPressData {
+        let mut config = crate::config::LapceConfig::default();
+        config.core.shortcuts_by_position = true;
+        data.read_settings(&config);
+        data
+    }
+
+    #[test]
+    fn by_position_a_press_matches_the_us_character_of_its_key() {
+        let cx = Scope::new();
+        let user = "[[keymaps]]\nkey = \"ctrl+/\"\ncommand = \"toggle_line_comment\"\n\n\
+                    [[keymaps]]\nkey = \"y\"\ncommand = \"down\"\nmode = \"n\"\n\n\
+                    [[keymaps]]\nkey = \"z\"\ncommand = \"save\"\nmode = \"n\"\n";
+        let data = by_position(user_data(user));
+        // German Ctrl plus the Slash key types `-`; German KeyY types `z`.
+        let german_ctrl_minus = typing("-", Code::Slash, "-", Modifiers::CONTROL);
+        let german_y = typing("z", Code::KeyY, "z", Modifiers::empty());
+        assert_eq!(
+            ran_in_normal(&data, vec![german_ctrl_minus]),
+            ["toggle_line_comment"]
+        );
+        assert_eq!(ran_in_normal(&data, vec![german_y]), ["down"]);
         cx.dispose();
     }
 

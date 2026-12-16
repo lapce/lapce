@@ -22,4 +22,8 @@ pub struct CoreConfig {
         desc = "Enable auto-reload for the plugin when its configuration changes."
     )]
     pub auto_reload_plugin: bool,
+    #[field_names(
+        desc = "Match keyboard shortcuts by key position on a US keyboard, not by the character typed"
+    )]
+    pub shortcuts_by_position: bool,
 }
