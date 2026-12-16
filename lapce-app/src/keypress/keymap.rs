@@ -51,8 +51,7 @@ impl KeyMapPress {
         if let KeyMapKey::Physical(physical) = &self.key {
             matches!(
                 physical,
-                Code::Super
-                    | Code::MetaLeft
+                Code::MetaLeft
                     | Code::MetaRight
                     | Code::ShiftLeft
                     | Code::ShiftRight
@@ -65,7 +64,6 @@ impl KeyMapPress {
             matches!(
                 key,
                 NamedKey::Meta
-                    | NamedKey::Super
                     | NamedKey::Shift
                     | NamedKey::Control
                     | NamedKey::Alt
@@ -164,12 +162,11 @@ impl FromStr for KeyMapKey {
                 "control" => Code::ControlLeft,
                 "fn" => Code::Fn,
                 "fnlock" => Code::FnLock,
-                "meta" => Code::Super,
+                "meta" => Code::MetaLeft,
                 "numlock" => Code::NumLock,
                 "scrolllock" => Code::ScrollLock,
                 "shift" => Code::ShiftLeft,
-                "hyper" => Code::Hyper,
-                "super" => Code::Super,
+                "super" => Code::MetaLeft,
                 "enter" => Code::Enter,
                 "tab" => Code::Tab,
                 "arrowdown" => Code::ArrowDown,
@@ -246,6 +243,8 @@ impl FromStr for KeyMapKey {
                 "numlock" => Key::Named(NamedKey::NumLock),
                 "scrolllock" => Key::Named(NamedKey::ScrollLock),
                 "shift" => Key::Named(NamedKey::Shift),
+                // xkb still reports Hyper_L and Hyper_R as this legacy key.
+                #[allow(deprecated)]
                 "hyper" => Key::Named(NamedKey::Hyper),
                 "super" => Key::Named(NamedKey::Meta),
                 "enter" => Key::Named(NamedKey::Enter),
@@ -488,13 +487,6 @@ impl Display for KeyMapKey {
                     Code::AudioVolumeMute => f.write_str("AudioVolumeMute"),
                     Code::AudioVolumeUp => f.write_str("AudioVolumeUp"),
                     Code::WakeUp => f.write_str("WakeUp"),
-                    Code::Super => match std::env::consts::OS {
-                        "macos" => f.write_str("Cmd"),
-                        "windows" => f.write_str("Win"),
-                        _ => f.write_str("Meta"),
-                    },
-                    Code::Hyper => f.write_str("Hyper"),
-                    Code::Turbo => f.write_str("Turbo"),
                     Code::Abort => f.write_str("Abort"),
                     Code::Resume => f.write_str("Resume"),
                     Code::Suspend => f.write_str("Suspend"),
@@ -566,7 +558,6 @@ impl Display for KeyMapKey {
                     NamedKey::Fn => f.write_str("Fn"),
                     NamedKey::Shift => f.write_str("Shift"),
                     NamedKey::Meta => f.write_str("Meta"),
-                    NamedKey::Super => f.write_str("Meta"),
                     NamedKey::Control => f.write_str("Ctrl"),
                     NamedKey::Alt => f.write_str("Alt"),
                     NamedKey::AltGraph => f.write_str("AltGraph"),
