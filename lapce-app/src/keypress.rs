@@ -1441,9 +1441,30 @@ command = "goto_definition"
         let cx = Scope::new();
         let data = modal_data(
             "[[keymaps]]\nkey = \"[KeyQ]\"\ncommand = \"down\"\nmode = \"n\"\n\n\
-             [[keymaps]]\nkey = \"ctrl+[KeyQ]\"\ncommand = \"save\"\nmode = \"n\"\n",
+             [[keymaps]]\nkey = \"ctrl+[KeyQ]\"\ncommand = \"save\"\nmode = \"n\"\n\n\
+             [[keymaps]]\nkey = \"[F5]\"\ncommand = \"line_end\"\nmode = \"n\"\n",
         );
         let normal = Focus::new(Mode::Normal);
+        // While waiting, a press with Ctrl and a key with no character still match by position.
+        normal.expect_char.set(true);
+        data.key_press_down(
+            typing("q", Code::KeyQ, "q", Modifiers::CONTROL),
+            &normal,
+        );
+        let f5 = Key::Named(NamedKey::F5);
+        data.key_press_down(
+            key(
+                f5.clone(),
+                Code::F5,
+                Location::Standard,
+                f5,
+                false,
+                Modifiers::empty(),
+            ),
+            &normal,
+        );
+        normal.expect_char.set(false);
+        assert_eq!(normal.ran.take(), ["save", "line_end"]);
         for (q, mods) in [("q", Modifiers::empty()), ("Q", Modifiers::SHIFT)] {
             data.key_press_down(
                 typing("f", Code::KeyF, "f", Modifiers::empty()),
