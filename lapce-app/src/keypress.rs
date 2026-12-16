@@ -1297,6 +1297,34 @@ command = "goto_definition"
     }
 
     #[test]
+    fn a_focus_waiting_for_a_character_takes_it_before_a_physical_binding() {
+        let cx = Scope::new();
+        let data = modal_data(
+            "[[keymaps]]\nkey = \"[KeyQ]\"\ncommand = \"down\"\nmode = \"n\"\n\n\
+             [[keymaps]]\nkey = \"ctrl+[KeyQ]\"\ncommand = \"save\"\nmode = \"n\"\n",
+        );
+        let normal = Focus::new(Mode::Normal);
+        for (q, mods) in [("q", Modifiers::empty()), ("Q", Modifiers::SHIFT)] {
+            data.key_press_down(
+                typing("f", Code::KeyF, "f", Modifiers::empty()),
+                &normal,
+            );
+            assert_eq!(normal.ran.take(), ["inline_find_right"]);
+            normal.expect_char.set(true);
+            data.key_press_down(typing(q, Code::KeyQ, "q", mods), &normal);
+            normal.expect_char.set(false);
+            assert_eq!(normal.ran.take(), Vec::<String>::new(), "{q}");
+            assert_eq!(normal.text.take(), q);
+        }
+        data.key_press_down(
+            typing("q", Code::KeyQ, "q", Modifiers::CONTROL),
+            &normal,
+        );
+        assert_eq!(normal.ran.take(), ["save"]);
+        cx.dispose();
+    }
+
+    #[test]
     fn saving_a_new_key_twice_leaves_one_user_entry() {
         let cx = Scope::new();
         let keys = |written: &str| KeyMapPress::parse(written).unwrap();
