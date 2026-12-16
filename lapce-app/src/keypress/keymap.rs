@@ -30,13 +30,15 @@ impl KeyMap {
     }
 
     /// Whether `query` appears, ignoring case, in this binding's keys as labelled on `os`, in
-    /// their text, or in VS Code's settings form of them.
+    /// their text, in their text with Meta spelled for `os`, or in VS Code's settings form
+    /// of them.
     pub fn keys_match_on(&self, query: &str, os: Os) -> bool {
         let query = query.to_lowercase();
         let label = self.key.iter().map(|k| k.label_on(os)).join(" ");
+        let os_text = self.key.iter().map(|k| k.text_on(os)).join(" ");
         let settings_form =
             self.key.iter().map(|k| k.settings_form_on(os)).join(" ");
-        [label, self.text(), settings_form]
+        [label, self.text(), os_text, settings_form]
             .iter()
             .any(|keys| keys.to_lowercase().contains(&query))
     }
@@ -114,6 +116,21 @@ impl KeyMapPress {
             parts.push(key);
         }
         parts.join(separator)
+    }
+
+    /// This press's text with Meta spelled as `os` names it: `Cmd+Shift+p` on macOS.
+    fn text_on(&self, os: Os) -> String {
+        let text = self.to_string();
+        let meta = match os {
+            Os::MacOs => "Cmd+",
+            Os::Windows => "Win+",
+            Os::Linux => return text,
+        };
+        if self.mods.contains(Modifiers::META) {
+            text.replacen("Meta+", meta, 1)
+        } else {
+            text
+        }
     }
 
     /// VS Code's settings form of this press on `os`, as its keybindings.json writes it.
