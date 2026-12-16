@@ -213,7 +213,7 @@ fn search_result(
                                                 s.min_width(0.0).items_center()
                                             }),
                                     ))
-                                    .on_click_stop(move |_| {
+                                    .on_event_stop(listener::Click, move |_, _| {
                                         expanded.update(|expanded| {
                                             *expanded = !*expanded
                                         });
@@ -302,8 +302,10 @@ fn search_result(
                                             ))
                                                 })
                                         })
-                                        .on_click_stop(move |_| {
-                                            internal_command.send(
+                                        .on_event_stop(
+                                            listener::Click,
+                                            move |_, _| {
+                                                internal_command.send(
                                                 InternalCommand::JumpToLocation {
                                                     location: EditorLocation {
                                                         path: path.clone(),
@@ -321,7 +323,8 @@ fn search_result(
                                                     },
                                                 },
                                             );
-                                        })
+                                            },
+                                        )
                                     },
                                 )
                                 .item_size_fixed(move || ui_line_height.get())

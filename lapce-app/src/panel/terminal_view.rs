@@ -284,7 +284,7 @@ fn terminal_tab_header(window_tab_data: Rc<WindowTabData>) -> impl View {
                 header_height.set(size.height);
             }
         })
-        .on_double_click(move |_| {
+        .on_event(listener::DoubleClick, move |_, _| {
             window_tab_data
                 .panel
                 .toggle_maximize(&crate::panel::kind::PanelKind::Terminal);
@@ -342,7 +342,7 @@ fn terminal_tab_split(
                             .on_event_cont(listener::PointerDown, move |_, _| {
                                 active.set(index.get_untracked());
                             })
-                            .on_secondary_click_stop(move |_| {
+                            .on_event_stop(listener::SecondaryClick, move |_, _| {
                                 if have_task {
                                     tab_secondary_click(
                                         internal_command,

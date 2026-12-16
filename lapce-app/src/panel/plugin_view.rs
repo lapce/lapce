@@ -207,7 +207,7 @@ fn installed_view(plugin: PluginData) -> impl View {
                             .min_width(0.0)
                     }),
             ))
-            .on_click_stop(move |_| {
+            .on_event_stop(listener::Click, move |_, _| {
                 internal_command.send(InternalCommand::OpenVoltView {
                     volt_id: local_volt_id.clone(),
                 });
@@ -270,8 +270,8 @@ fn available_view(plugin: PluginData, core_rpc: CoreRpcHandler) -> impl View {
                     "Install".to_string()
                 }
             })
-            .disabled(move || installed.get() || installing.get())
-            .on_click_stop(move |_| {
+            .style(move |s| s.set_disabled(installed.get() || installing.get()))
+            .on_event_stop(listener::Click, move |_, _| {
                 plugin.install_volt(info.get_untracked());
             })
             .style(move |s| {
@@ -364,7 +364,7 @@ fn available_view(plugin: PluginData, core_rpc: CoreRpcHandler) -> impl View {
                             .min_width(0.0)
                     }),
             ))
-            .on_click_stop(move |_| {
+            .on_event_stop(listener::Click, move |_, _| {
                 internal_command.send(InternalCommand::OpenVoltView {
                     volt_id: volt_id.clone(),
                 });

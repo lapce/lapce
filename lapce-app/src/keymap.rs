@@ -260,7 +260,7 @@ pub fn keymap_view(editors: Editors, common: Rc<CommonData>) -> impl View {
                                 .flex_grow(1.0f32)
                         }),
                 ))
-                .on_click_stop(move |_| {
+                .on_event_stop(listener::Click, move |_, _| {
                     let keymap = if let Some(keymap) = local_keymap.clone() {
                         keymap
                     } else {
@@ -298,7 +298,7 @@ pub fn keymap_view(editors: Editors, common: Rc<CommonData>) -> impl View {
                 .children(
                     text_input_view
                         .placeholder(|| "Search Key Bindings".to_string())
-                        .keyboard_navigable()
+                        .style(|s| s.keyboard_navigable())
                         .request_focus(|| {})
                         .style(move |s| {
                             s.width_pct(100.0)
@@ -494,7 +494,7 @@ fn keyboard_picker_view(
                                 ))
                                         })
                                 })
-                                .on_click_stop(move |_| {
+                                .on_event_stop(listener::Click, move |_, _| {
                                     let keymap = picker.keymap.get_untracked();
                                     if let Some(keymap) = keymap {
                                         let keys = picker.keys.get_untracked();
@@ -532,7 +532,7 @@ fn keyboard_picker_view(
                                 ))
                                         })
                                 })
-                                .on_click_stop(move |_| {
+                                .on_event_stop(listener::Click, move |_, _| {
                                     picker.keymap.set(None);
                                 }),
                         ))
@@ -558,7 +558,7 @@ fn keyboard_picker_view(
                         .background(config.color(LapceColor::PANEL_BACKGROUND))
                 }),
         )
-        .keyboard_navigable()
+        .style(|s| s.keyboard_navigable())
         .on_event_stop(listener::KeyDown, move |cx, event| {
             // The picker records every key, Tab and Alt+Arrow included, so floem's focus moves
             // stay off.

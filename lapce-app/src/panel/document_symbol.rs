@@ -2,6 +2,7 @@ use std::{ops::AddAssign, path::PathBuf, rc::Rc};
 
 use floem::{
     ParentView, View,
+    event::listener,
     peniko::Color,
     reactive::{RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
     style::CursorStyle,
@@ -242,8 +243,8 @@ pub fn symbol_panel(
                                  .color(color)
                         })
                     ).style(|s| s.padding(4.0).margin_left(6.0).margin_right(2.0))
-                    .on_click_stop({
-                        move |_x| {
+                    .on_event_stop(listener::Click, {
+                        move |_x, _| {
                             if has_child {
                                 open.update(|x| {
                                     *x = !*x;
@@ -296,10 +297,10 @@ pub fn symbol_panel(
                             .cursor(CursorStyle::Pointer)
                         })
                 })
-                .on_click_stop({
+                .on_event_stop(listener::Click, {
                     let window_tab_data = window_tab_data.clone();
                     let data = rw_data;
-                    move |_| {
+                    move |_, _| {
                         let data = data.get_untracked();
                             window_tab_data
                                 .common

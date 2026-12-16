@@ -5,6 +5,7 @@ use anyhow::Result;
 use floem::{
     IntoView, ParentView, View,
     action::show_context_menu,
+    event::listener,
     ext_event::create_ext_action,
     kurbo::Rect,
     menu::Menu,
@@ -795,8 +796,10 @@ pub fn plugin_info_view(plugin: PluginData, volt: VoltID) -> impl View {
                         })
                         .selectable(false)
                 })
-                .disabled(move || installing.map(|i| i.get()).unwrap_or(false))
-                .on_click_stop(move |_| {
+                .style(move |s| {
+                    s.set_disabled(installing.map(|i| i.get()).unwrap_or(false))
+                })
+                .on_event_stop(listener::Click, move |_, _| {
                     if let Some((meta, info, _, latest, _)) =
                         local_plugin_info.as_ref()
                     {

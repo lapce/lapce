@@ -305,7 +305,7 @@ fn debug_processes(
                                 })
                             }),
                         ))
-                        .on_click_stop(move |_| {
+                        .on_event_stop(listener::Click, move |_, _| {
                             local_terminal.debug.active_term.set(Some(term_id));
                             local_terminal.focus_terminal(term_id);
                         })
@@ -438,7 +438,7 @@ fn variables_view(window_tab_data: Rc<WindowTabData>) -> impl View {
                                     s.apply_if(reference > 0, |s| s.hide())
                                 }),
                             ))
-                            .on_click_stop(move |_| {
+                            .on_event_stop(listener::Click, move |_, _| {
                                 if reference > 0 {
                                     let dap = local_terminal.get_active_dap(false);
                                     if let Some(dap) = dap {
@@ -500,7 +500,7 @@ fn debug_stack_frames(
         .children((
             Stack::new()
                 .children(Label::new(move || thread_id.to_string()))
-                .on_click_stop(move |_| {
+                .on_event_stop(listener::Click, move |_, _| {
                     expanded.update(|expanded| {
                         *expanded = !*expanded;
                     });
@@ -564,7 +564,7 @@ fn debug_stack_frames(
                                     },
                                 ),
                             )))
-                            .on_click_stop(move |_| {
+                            .on_event_stop(listener::Click, move |_, _| {
                                 if let Some(path) = full_path.clone() {
                                     internal_command.send(
                                         InternalCommand::JumpToLocation {
@@ -759,20 +759,25 @@ fn breakpoints_view(window_tab_data: Rc<WindowTabData>) -> impl View {
                                             s.margin_right(6.0)
                                                 .cursor(CursorStyle::Pointer)
                                         })
-                                        .on_click_stop(move |_| {
-                                            breakpoints.update(|breakpoints| {
-                                                if let Some(breakpoints) =
-                                                    breakpoints.get_mut(&full_path)
-                                                {
-                                                    if let Some(breakpoint) =
-                                                        breakpoints.get_mut(&line)
+                                        .on_event_stop(
+                                            listener::Click,
+                                            move |_, _| {
+                                                breakpoints.update(|breakpoints| {
+                                                    if let Some(breakpoints) =
+                                                        breakpoints
+                                                            .get_mut(&full_path)
                                                     {
-                                                        breakpoint.active =
-                                                            !breakpoint.active;
+                                                        if let Some(breakpoint) =
+                                                            breakpoints
+                                                                .get_mut(&line)
+                                                        {
+                                                            breakpoint.active =
+                                                                !breakpoint.active;
+                                                        }
                                                     }
-                                                }
-                                            });
-                                        }),
+                                                });
+                                            },
+                                        ),
                                     Label::new(format!(
                                         "{file_name}:{}",
                                         breakpoint.line + 1
@@ -815,7 +820,7 @@ fn breakpoints_view(window_tab_data: Rc<WindowTabData>) -> impl View {
                                             ))
                                         })
                                 })
-                                .on_click_stop(move |_| {
+                                .on_event_stop(listener::Click, move |_, _| {
                                     internal_command.send(
                                         InternalCommand::JumpToLocation {
                                             location: EditorLocation {

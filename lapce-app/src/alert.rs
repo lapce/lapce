@@ -95,9 +95,12 @@ pub fn alert_box(alert_data: AlertBoxData) -> impl View {
                                     },
                                     move |button| {
                                         Label::new(move || button.text.clone())
-                                            .on_click_stop(move |_| {
-                                                (button.action)();
-                                            })
+                                            .on_event_stop(
+                                                listener::Click,
+                                                move |_, _| {
+                                                    (button.action)();
+                                                },
+                                            )
                                             .style(move |s| {
                                                 let config = config.get();
                                                 s.margin_top(10.0)
@@ -129,7 +132,7 @@ pub fn alert_box(alert_data: AlertBoxData) -> impl View {
                                     s.flex_col().width_pct(100.0).margin_top(10.0)
                                 }),
                             Label::new(|| "Cancel".to_string())
-                                .on_click_stop(move |_| {
+                                .on_event_stop(listener::Click, move |_, _| {
                                     active.set(false);
                                 })
                                 .style(move |s| {

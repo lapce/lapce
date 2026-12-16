@@ -2,6 +2,7 @@ use std::{ops::AddAssign, path::PathBuf, rc::Rc};
 
 use floem::{
     IntoView, ParentView, View, ViewId,
+    event::listener,
     reactive::{RwSignal, Scope, SignalGet, SignalUpdate},
     style::CursorStyle,
     views::{Decorators, Label, Scroll, Stack, Svg, VirtualStack, VirtualVector},
@@ -60,8 +61,8 @@ pub fn common_reference_panel(
                             }),
                         )
                         .style(|s| s.padding(4.0).margin_left(6.0).margin_right(2.0))
-                        .on_click_stop({
-                            move |_x| {
+                        .on_event_stop(listener::Click, {
+                            move |_x, _| {
                                 open.update(|x| {
                                     *x = !*x;
                                 });
@@ -133,10 +134,10 @@ pub fn common_reference_panel(
                                 .cursor(CursorStyle::Pointer)
                             })
                     }),))
-                    .on_click_stop({
+                    .on_event_stop(listener::Click, {
                         let window_tab_data = window_tab_data.clone();
                         let position = file_line.position;
-                        move |_| {
+                        move |_, _| {
                             window_tab_data.common.internal_command.send(
                                 InternalCommand::JumpToLocation {
                                     location: EditorLocation {

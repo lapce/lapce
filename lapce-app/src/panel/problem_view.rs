@@ -2,6 +2,7 @@ use std::{path::PathBuf, rc::Rc, sync::Arc};
 
 use floem::{
     ParentView, View,
+    event::listener,
     peniko::Color,
     reactive::{Effect, ReadSignal, RwSignal, SignalGet, SignalUpdate, SignalWith},
     style::{CursorStyle, Style},
@@ -191,7 +192,7 @@ fn file_view(
                                 ))
                                 .style(move |s| s.width_pct(100.0).min_width(0.0)),
                         )
-                        .on_click_stop(move |_| {
+                        .on_event_stop(listener::Click, move |_, _| {
                             collapsed.update(|collapsed| *collapsed = !*collapsed);
                         })
                         .style(move |s| {
@@ -343,7 +344,7 @@ fn item_view(
                             })
                         })
                 })
-                .on_click_stop(move |_| {
+                .on_event_stop(listener::Click, move |_, _| {
                     internal_command.send(InternalCommand::JumpToLocation {
                         location: location.clone(),
                     });
@@ -395,7 +396,7 @@ fn related_view(
                                     move |s| s.width_pct(100.0).min_width(0.0),
                                 ),
                             )
-                            .on_click_stop(move |_| {
+                            .on_event_stop(listener::Click, move |_, _| {
                                 internal_command.send(
                                     InternalCommand::JumpToLocation {
                                         location: location.clone(),

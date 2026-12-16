@@ -189,7 +189,7 @@ pub fn source_control_panel(
                     {
                         let source_control = source_control.clone();
                         Label::new(|| "Commit".to_string())
-                            .on_click_stop(move |_| {
+                            .on_event_stop(listener::Click, move |_, _| {
                                 source_control.commit();
                             })
                             .style(move |s| {
@@ -272,13 +272,16 @@ fn file_diffs_view(source_control: SourceControlData) -> impl View {
         let style_path = path.clone();
         Stack::new()
             .children((
-                checkbox(move || checked, config).on_click_stop(move |_| {
-                    file_diffs.update(|diffs| {
-                        if let Some((_, checked)) = diffs.get_mut(&full_path) {
-                            *checked = !*checked;
-                        }
-                    });
-                }),
+                checkbox(move || checked, config).on_event_stop(
+                    listener::Click,
+                    move |_, _| {
+                        file_diffs.update(|diffs| {
+                            if let Some((_, checked)) = diffs.get_mut(&full_path) {
+                                *checked = !*checked;
+                            }
+                        });
+                    },
+                ),
                 Svg::new(move || config.get().file_svg(&path).0).style(move |s| {
                     let config = config.get();
                     let size = config.ui.icon_size() as f32;
@@ -357,7 +360,7 @@ fn file_diffs_view(source_control: SourceControlData) -> impl View {
                             .justify_end()
                     }),
             ))
-            .on_click_stop(move |_| {
+            .on_event_stop(listener::Click, move |_, _| {
                 internal_command.send(InternalCommand::OpenFileChanges {
                     path: path_for_click.clone(),
                 });

@@ -66,7 +66,7 @@ pub fn foldable_panel_section(
                     .cursor(CursorStyle::Pointer)
                     .background(config.get().color(LapceColor::EDITOR_BACKGROUND))
             })
-            .on_click_stop(move |_| {
+            .on_event_stop(listener::Click, move |_, _| {
                 open.update(|open| *open = !*open);
             }),
         child.style(move |s| s.apply_if(!open.get(), |s| s.hide())),

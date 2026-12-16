@@ -403,7 +403,7 @@ pub fn settings_view(
                 Label::new(move || k.clone())
                     .style(move |s| s.text_ellipsis().padding_left(margin)),
             )
-            .on_click_stop(move |_| {
+            .on_event_stop(listener::Click, move |_, _| {
                 if let Some(pos) = pos() {
                     ensure_visible.set(
                         settings_content_size
@@ -514,7 +514,7 @@ pub fn settings_view(
                             TextInputBuilder::new()
                                 .build_editor(search_editor)
                                 .placeholder(|| "Search Settings".to_string())
-                                .keyboard_navigable()
+                                .style(|s| s.keyboard_navigable())
                                 .style(move |s| {
                                     s.width_pct(100.0)
                                         .border_radius(6.0)
@@ -676,7 +676,7 @@ fn settings_item_view(
                 });
 
                 text_input_view
-                    .keyboard_navigable()
+                    .style(|s| s.keyboard_navigable())
                     .style(move |s| {
                         s.width(300.0).border(1.0).border_radius(6.0).border_color(
                             config.get().color(LapceColor::LAPCE_BORDER),
@@ -768,7 +768,7 @@ fn settings_item_view(
                                 ))
                                 .style(|s| s.items_center()),
                         )
-                        .on_click_stop(move |_| {
+                        .on_event_stop(listener::Click, move |_, _| {
                             checked.update(|checked| {
                                 *checked = !*checked;
                             });
@@ -983,7 +983,7 @@ fn color_section_list(
                     Label::new(&key).style(move |s| {
                         s.width(max_width.get()).margin_left(20).margin_right(10)
                     }),
-                    text_input_view.keyboard_navigable().style(move |s| {
+                    text_input_view.style(|s| s.keyboard_navigable()).style(move |s| {
                         s.width(150.0)
                             .margin_vert(6)
                             .border(1)
@@ -1016,7 +1016,7 @@ fn color_section_list(
                         let local_key = key.clone();
                         let local_kind = kind.clone();
                         Label::new("Reset")
-                            .on_click_stop(move |_| {
+                            .on_event_stop(listener::Click, move |_, _| {
                                 LapceConfig::reset_setting(
                                     &format!("color-theme.{local_kind}"),
                                     &local_key,
@@ -1131,7 +1131,7 @@ pub fn theme_color_settings_view(
                         TextInputBuilder::new()
                             .build_editor(search_editor)
                             .placeholder(|| "Search Settings".to_string())
-                            .keyboard_navigable()
+                            .style(|s| s.keyboard_navigable())
                             .style(move |s| {
                                 s.width_pct(100.0)
                                     .border_radius(6.0)
@@ -1295,7 +1295,7 @@ fn dropdown_view(
                 )
                 .style(|s| s.padding_right(4.0)),
         ))
-        .on_click_stop(move |_| {
+        .on_event_stop(listener::Click, move |_, _| {
             expanded.update(|expanded| {
                 *expanded = !*expanded;
             });
@@ -1320,7 +1320,7 @@ fn dropdown_view(
                 .width(250.0)
                 .line_height(1.8)
         })
-        .keyboard_navigable()
+        .style(|s| s.keyboard_navigable())
         .on_event_stop(listener::FocusGained, move |_, _| {
             dropdown_input_focus.set(true);
         })
@@ -1359,7 +1359,7 @@ fn dropdown_scroll(
         let field = field.clone();
         let local_item_string = item_string.clone();
         Label::new(move || local_item_string.clone())
-            .on_click_stop(move |_| {
+            .on_event_stop(listener::Click, move |_, _| {
                 current_value.set(item_string.clone());
                 if let Ok(value) = serde::Serialize::serialize(
                     &item_string,
@@ -1394,7 +1394,7 @@ fn dropdown_scroll(
             .set(PropagatePointerWheel, false)
             .text_center_edge(TextBoxEdge::Cap)
     })
-    .keyboard_navigable()
+    .style(|s| s.keyboard_navigable())
     .request_focus(|| {})
     .on_event_stop(listener::FocusGained, move |_, _| {
         dropdown_scroll_focus.set(true);

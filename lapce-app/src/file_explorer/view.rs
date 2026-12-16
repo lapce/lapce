@@ -254,7 +254,7 @@ fn file_node_input_view(data: FileExplorerData, err: Option<String>) -> Stack {
         .is_focused(is_focused)
         .key_focus(text_input_file_explorer_data)
         .build_editor(naming_editor_data.clone())
-        .keyboard_navigable()
+        .style(|s| s.keyboard_navigable())
         .on_event_stop(listener::FocusLost, move |_, _| {
             data.finish_naming();
             data.naming.set(Naming::None);
@@ -439,21 +439,21 @@ fn file_explorer_view(
                     let double_click_path = path.clone();
                     let secondary_click_path = path.clone();
                     let aux_click_path = path.clone();
-                    view.on_click_stop({
+                    view.on_event_stop(listener::Click, {
                         let kind = kind.clone();
-                        move |_| {
+                        move |_, _| {
                             click_data.click(&click_path, config);
                             select.update(|x| *x = Some(kind.clone()));
                             focus.set(Focus::Panel(PanelKind::FileExplorer));
                         }
                     })
-                    .on_double_click({
-                        move |_| {
+                    .on_event(listener::DoubleClick, {
+                        move |_, _| {
                             double_click_data
                                 .double_click(&double_click_path, config)
                         }
                     })
-                    .on_secondary_click_stop(move |_| {
+                    .on_event_stop(listener::SecondaryClick, move |_, _| {
                         secondary_click_data.secondary_click(&secondary_click_path);
                     })
                     .on_event_stop(
@@ -475,7 +475,7 @@ fn file_explorer_view(
         .style(|s| s.absolute().flex_col().min_width_full()),
     )
     .style(|s| s.absolute().size_full().line_height(1.8))
-    .on_secondary_click_stop(move |_| {
+    .on_event_stop(listener::SecondaryClick, move |_, _| {
         if let Naming::None = naming.get_untracked() {
             if let Some(path) = &secondary_click_data.common.workspace.path {
                 secondary_click_data.secondary_click(path);

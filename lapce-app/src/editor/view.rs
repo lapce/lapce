@@ -1433,7 +1433,7 @@ fn editor_gutter_breakpoint_view(
                         .apply_if(!hovered.get(), |s| s.hide())
                 }),
         )
-        .on_click_stop(move |_| {
+        .on_event_stop(listener::Click, move |_, _| {
             let screen_lines = screen_lines.get_untracked();
             let line = screen_lines.lines.get(i).map(|r| r.line).unwrap_or(0);
             // let line = (viewport.get_untracked().y0
@@ -1678,8 +1678,8 @@ fn editor_gutter_code_lens_view(
                     )
                 })
         })
-        .on_click_stop({
-            move |_| {
+        .on_event_stop(listener::Click, {
+            move |_, _| {
                 let (plugin_id, offset, lens) = lens.clone();
                 window_tab_data.show_code_lens(true, plugin_id, offset, lens);
             }
@@ -1812,8 +1812,8 @@ fn editor_gutter_folding_range(
                     viewport,
                     item,
                 )
-                .on_click_stop({
-                    move |_| {
+                .on_event_stop(listener::Click, {
+                    move |_, _| {
                         doc.get_untracked().folding_ranges.update(|x| match item {
                             FoldingDisplayItem::UnfoldStart(pos)
                             | FoldingDisplayItem::Folded(pos) => {
@@ -1892,7 +1892,7 @@ fn editor_gutter_code_actions(
                                 .color(config.color(LapceColor::LAPCE_WARN))
                         }),
                 )
-                .on_click_stop(move |_| {
+                .on_event_stop(listener::Click, move |_, _| {
                     e_data.get_untracked().show_code_actions(true);
                 })
                 .style(move |s| {

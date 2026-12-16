@@ -1,5 +1,6 @@
 use floem::{
     View,
+    event::listener,
     peniko::Color,
     style::CursorStyle,
     views::{Decorators, Label},
@@ -14,7 +15,7 @@ pub fn web_link(
     internal_command: Listener<InternalCommand>,
 ) -> impl View {
     Label::new(text)
-        .on_click_stop(move |_| {
+        .on_event_stop(listener::Click, move |_, _| {
             internal_command.send(InternalCommand::OpenWebUri { uri: uri() });
         })
         .style(move |s| {

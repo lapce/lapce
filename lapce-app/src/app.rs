@@ -659,7 +659,7 @@ impl AppData {
         view_id.request_focus();
 
         view.window_scale(move || window_scale.get())
-            .keyboard_navigable()
+            .style(|s| s.keyboard_navigable())
             .on_event_stop(listener::KeyDown, move |cx, key_event| {
                 // Lapce's keymaps own every key, so floem's focus moves and
                 // Space/Enter clicks stay off.
@@ -921,7 +921,7 @@ fn editor_tab_header(
         Stack::new()
             .children((
                 child_view
-                    .on_double_click_stop(move |_| {
+                    .on_event_stop(listener::DoubleClick, move |_, _| {
                         if let Some(confirmed) = confirmed {
                             confirmed.set(true);
                         }
@@ -944,7 +944,7 @@ fn editor_tab_header(
                             EventPropagation::Continue
                         }
                     })
-                    .on_secondary_click_stop(move |_| {
+                    .on_event_stop(listener::SecondaryClick, move |_, _| {
                         let editor_tab_id =
                             editor_tab.with_untracked(|t| t.editor_tab_id);
 
@@ -2225,9 +2225,9 @@ pub fn clickable_icon_base(
                                 .cursor(CursorStyle::Default)
                         })
                 })
-                .disabled(disabled_fn),
+                .style(move |s| s.set_disabled(disabled_fn())),
         )
-        .disabled(disabled_fn)
+        .style(move |s| s.set_disabled(disabled_fn()))
         .style(move |s| {
             let config = config.get();
             s.padding(4.0)
@@ -2250,7 +2250,7 @@ pub fn clickable_icon_base(
         });
 
     if let Some(on_click) = on_click {
-        view.on_click_stop(move |_| {
+        view.on_event_stop(listener::Click, move |_, _| {
             on_click();
         })
     } else {
@@ -2914,7 +2914,7 @@ fn palette_content(
                                 config,
                                 keymap,
                             ))
-                            .on_click_stop(move |_| {
+                            .on_event_stop(listener::Click, move |_, _| {
                                 clicked_index.set(Some(i));
                             })
                             .style(move |s| {
@@ -3111,14 +3111,14 @@ fn window_message_view(
                     )
                     .style(|s| s.margin_left(6.0)),
                 ))
-                .on_double_click_stop(move |_| {
+                .on_event_stop(listener::DoubleClick, move |_, _| {
                     messages.update(|messages| {
                         messages.remove(i);
                     });
                 })
-                .on_secondary_click_stop({
+                .on_event_stop(listener::SecondaryClick, {
                     let message = message.message.clone();
-                    move |_| {
+                    move |_, _| {
                         let mut clipboard = SystemClipboard::new();
                         if !message.is_empty() {
                             clipboard.put_string(&message);
@@ -3343,7 +3343,7 @@ fn completion(window_tab_data: Rc<WindowTabData>) -> impl View {
                             move || item.indices.clone(),
                             move || config.get().color(LapceColor::EDITOR_FOCUS),
                         )
-                        .on_click_stop(move |_| {
+                        .on_event_stop(listener::Click, move |_, _| {
                             active.set(i);
                             if let Some(editor) = active_editor.get_untracked() {
                                 editor.select_completion();
@@ -3446,7 +3446,7 @@ fn code_action(window_tab_data: Rc<WindowTabData>) -> impl View {
                                     Label::new(item.title().replace('\n', " "))
                                         .style(|s| s.text_ellipsis().min_width(0.0)),
                                 )
-                                .on_click_stop(move |_| {
+                                .on_event_stop(listener::Click, move |_, _| {
                                     let code_action = code_action.get_untracked();
                                     code_action.active.set(i);
                                     code_action.select();
@@ -3853,7 +3853,7 @@ fn workspace_tab_header(window_data: WindowData) -> impl View {
                                     .multiply_alpha(0.7),
                             )
                     })
-                    .on_click_stop(move |_| {
+                    .on_event_stop(listener::Click, move |_, _| {
                         active.set(index.get_untracked());
                     })
                     .style(move |s| s.size_full()),

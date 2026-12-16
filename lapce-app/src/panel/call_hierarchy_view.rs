@@ -2,6 +2,7 @@ use std::{ops::AddAssign, rc::Rc};
 
 use floem::{
     IntoView, ParentView, View, ViewId,
+    event::listener,
     reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith},
     style::CursorStyle,
     views::{
@@ -155,9 +156,9 @@ pub fn show_hierarchy_panel(
                         })
                     )
                     .style(|s| s.padding(4.0).margin_left(6.0).margin_right(2.0))
-                    .on_click_stop({
+                    .on_event_stop(listener::Click, {
                         let window_tab_data = window_tab_data.clone();
-                        move |_x| {
+                        move |_x, _| {
                             open.update(|x| {
                                 *x = !*x;
                             });
@@ -210,10 +211,10 @@ pub fn show_hierarchy_panel(
                             .cursor(CursorStyle::Pointer)
                         })
                 })
-                .on_click_stop({
+                .on_event_stop(listener::Click, {
                     let window_tab_data = window_tab_data.clone();
                     let data = rw_data;
-                    move |_| {
+                    move |_, _| {
                         if !rw_data.get_untracked().init {
                             window_tab_data.common.internal_command.send(
                                 InternalCommand::CallHierarchyIncoming { item_id: rw_data.get_untracked().view_id },

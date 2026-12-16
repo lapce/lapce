@@ -280,7 +280,7 @@ fn middle(
                         .style(|s| s.align_items(AlignItems::CENTER)),
                 )
                 .on_event_stop(listener::PointerDown, |_, _| {})
-                .on_click_stop(move |_| {
+                .on_event_stop(listener::Click, move |_, _| {
                     if workspace.clone().path.is_some() {
                         workbench_command
                             .send(LapceWorkbenchCommand::PaletteHelpAndFile);

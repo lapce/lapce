@@ -380,7 +380,7 @@ pub fn diff_show_more_section_view(
                             .style(|s| s.margin_left(6.0)),
                     ))
                     .on_event_stop(listener::PointerDown, move |_, _| {})
-                    .on_click_stop(move |_event| {
+                    .on_event_stop(listener::Click, move |_event, _| {
                         left_editor_view.update(|editor_view| {
                             if let EditorViewKind::Diff(diff_info) = editor_view {
                                 expand_diff_lines(
@@ -423,7 +423,7 @@ pub fn diff_show_more_section_view(
                             .style(|s| s.margin_left(6.0)),
                     ))
                     .on_event_stop(listener::PointerDown, move |_, _| {})
-                    .on_click_stop(move |_event| {
+                    .on_event_stop(listener::Click, move |_event, _| {
                         left_editor_view.update(|editor_view| {
                             if let EditorViewKind::Diff(diff_info) = editor_view {
                                 expand_diff_lines(
@@ -466,7 +466,7 @@ pub fn diff_show_more_section_view(
                             .style(|s| s.margin_left(6.0)),
                     ))
                     .on_event_stop(listener::PointerDown, move |_, _| {})
-                    .on_click_stop(move |_event| {
+                    .on_event_stop(listener::Click, move |_event, _| {
                         left_editor_view.update(|editor_view| {
                             if let EditorViewKind::Diff(diff_info) = editor_view {
                                 expand_diff_lines(

@@ -224,7 +224,7 @@ pub fn status(
                                         .selectable(false)
                                 }),
                             ))
-                            .on_click_stop(move |_| {
+                            .on_event_stop(listener::Click, move |_, _| {
                                 panel.show_panel(&PanelKind::Problem);
                             })
                             .style(move |s| {
@@ -380,9 +380,12 @@ pub fn status(
                         }
                         String::new()
                     })
-                    .on_click_stop(move |_| {
-                        palette_clone.run(PaletteKind::Line);
-                    });
+                    .on_event_stop(
+                        listener::Click,
+                        move |_, _| {
+                            palette_clone.run(PaletteKind::Line);
+                        },
+                    );
                     let palette_clone = palette.clone();
                     let line_ending_info = status_text(config, editor, move || {
                         if let Some(editor) = editor.get() {
@@ -392,9 +395,12 @@ pub fn status(
                             ""
                         }
                     })
-                    .on_click_stop(move |_| {
-                        palette_clone.run(PaletteKind::LineEnding);
-                    });
+                    .on_event_stop(
+                        listener::Click,
+                        move |_, _| {
+                            palette_clone.run(PaletteKind::LineEnding);
+                        },
+                    );
                     let palette_clone = palette.clone();
                     let language_info = status_text(config, editor, move || {
                         if let Some(editor) = editor.get() {
@@ -404,9 +410,12 @@ pub fn status(
                             "unknown"
                         }
                     })
-                    .on_click_stop(move |_| {
-                        palette_clone.run(PaletteKind::Language);
-                    });
+                    .on_event_stop(
+                        listener::Click,
+                        move |_, _| {
+                            palette_clone.run(PaletteKind::Language);
+                        },
+                    );
                     (cursor_info, line_ending_info, language_info)
                 })
                 .style(|s| {
