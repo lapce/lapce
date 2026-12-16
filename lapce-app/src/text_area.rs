@@ -1,10 +1,10 @@
 use floem::context::LayoutChangedListener;
 use floem::{
-    View,
+    ParentView, View,
     peniko::kurbo::Rect,
     reactive::{Effect, RwSignal, SignalGet, SignalUpdate, SignalWith},
     text::{Affinity, Attrs, AttrsList, LineHeightValue, TextLayout},
-    views::{Decorators, Scroll, container, label, rich_text, stack},
+    views::{Decorators, Label, RichText, Scroll, Stack},
 };
 
 use crate::{config::color::LapceColor, editor::EditorData};
@@ -92,38 +92,40 @@ pub fn text_area(
         })
     };
 
-    container(
-        Scroll::new(
-            stack((
-                rich_text(String::new(), AttrsList::new(Attrs::new()), move || {
-                    text_and_attrs.get()
-                })
-                .on_event_stop(LayoutChangedListener, move |_, e| {
-                    let rect = e.new_box;
-                    text_area_rect.set(rect);
-                })
-                .style(|s| s.width_pct(100.0)),
-                label(|| " ".to_string()).style(move |s| {
-                    let cursor_pos = cursor_pos();
-                    s.absolute()
-                        .line_height(line_height)
-                        .margin_left(cursor_pos.x as f32 - 1.0)
-                        .margin_top(cursor_pos.y as f32)
-                        .border_left(2.0)
-                        .border_color(config.get().color(LapceColor::EDITOR_CARET))
-                        .apply_if(!is_active(), |s| s.hide())
-                }),
-            ))
-            .style(|s| s.width_pct(100.0).padding(6.0)),
+    Stack::new()
+        .children(
+            Scroll::new(
+                Stack::new()
+                    .children((
+                        RichText::new(move || text_and_attrs.get())
+                            .on_event_stop(LayoutChangedListener, move |_, e| {
+                                let rect = e.new_box;
+                                text_area_rect.set(rect);
+                            })
+                            .style(|s| s.width_pct(100.0)),
+                        Label::new(|| " ".to_string()).style(move |s| {
+                            let cursor_pos = cursor_pos();
+                            s.absolute()
+                                .line_height(line_height)
+                                .margin_left(cursor_pos.x as f32 - 1.0)
+                                .margin_top(cursor_pos.y as f32)
+                                .border_left(2.0)
+                                .border_color(
+                                    config.get().color(LapceColor::EDITOR_CARET),
+                                )
+                                .apply_if(!is_active(), |s| s.hide())
+                        }),
+                    ))
+                    .style(|s| s.width_pct(100.0).padding(6.0)),
+            )
+            .style(|s| s.overflow_x(floem::taffy::Overflow::Hidden))
+            .style(|s| s.absolute().size_pct(100.0, 100.0)),
         )
-        .style(|s| s.overflow_x(floem::taffy::Overflow::Hidden))
-        .style(|s| s.absolute().size_pct(100.0, 100.0)),
-    )
-    .style(move |s| {
-        let config = config.get();
-        s.border(1.0)
-            .border_radius(6.0)
-            .border_color(config.color(LapceColor::LAPCE_BORDER))
-            .background(config.color(LapceColor::EDITOR_BACKGROUND))
-    })
+        .style(move |s| {
+            let config = config.get();
+            s.border(1.0)
+                .border_radius(6.0)
+                .border_color(config.color(LapceColor::LAPCE_BORDER))
+                .background(config.color(LapceColor::EDITOR_BACKGROUND))
+        })
 }

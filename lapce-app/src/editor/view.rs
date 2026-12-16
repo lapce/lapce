@@ -6,7 +6,7 @@ use std::{
 };
 
 use floem::{
-    Renderer, View, ViewId,
+    ParentView, Renderer, View, ViewId,
     action::{set_ime_allowed, set_ime_cursor_area},
     context::{PaintCx, StyleCx},
     event::{EventPropagation, ImeEvent, listener},
@@ -23,7 +23,7 @@ use floem::{
     taffy,
     ui_events::keyboard::Modifiers,
     views::{
-        Decorators, clip, container, dyn_stack,
+        Clip, Decorators, Empty, Label, Stack, Svg,
         editor::{
             CurrentLineColor, CursorSurroundingLines, Editor, EditorStyle,
             IndentGuideColor, IndentStyleProp, Modal, ModalRelativeLine,
@@ -37,9 +37,7 @@ use floem::{
             },
             visual_line::{RVLine, VLine},
         },
-        empty, label,
-        scroll::{PropagatePointerWheel, scroll},
-        stack, svg,
+        scroll::{PropagatePointerWheel, Scroll},
     },
 };
 use itertools::Itertools;
@@ -1340,74 +1338,77 @@ pub fn editor_container_view(
     let viewport = ed.viewport;
     let screen_lines = ed.screen_lines;
 
-    stack((
-        editor_breadcrumbs(workspace, editor.get_untracked(), config),
-        stack((
-            editor_gutter(window_tab_data.clone(), editor),
-            editor_gutter_folding_range(
-                window_tab_data.clone(),
-                doc,
-                screen_lines,
-                viewport,
-            ),
-            editor_content(editor, debug_breakline, is_active),
-            empty().style(move |s| {
-                let config = config.get();
-                s.absolute()
-                    .width_pct(100.0)
-                    .height(sticky_header_height.get() as f32)
-                    // .box_shadow_blur(5.0)
-                    // .border_bottom(1.0)
-                    // .border_color(
-                    //     config.get_color(LapceColor::LAPCE_BORDER),
-                    // )
-                    .apply_if(
-                        !config.editor.sticky_header
-                            || sticky_header_height.get() == 0.0
-                            || !editor_view.get().is_normal(),
-                        |s| s.hide(),
+    Stack::new()
+        .children((
+            editor_breadcrumbs(workspace, editor.get_untracked(), config),
+            Stack::new()
+                .children((
+                    editor_gutter(window_tab_data.clone(), editor),
+                    editor_gutter_folding_range(
+                        window_tab_data.clone(),
+                        doc,
+                        screen_lines,
+                        viewport,
+                    ),
+                    editor_content(editor, debug_breakline, is_active),
+                    Empty::new().style(move |s| {
+                        let config = config.get();
+                        s.absolute()
+                            .width_pct(100.0)
+                            .height(sticky_header_height.get() as f32)
+                            // .box_shadow_blur(5.0)
+                            // .border_bottom(1.0)
+                            // .border_color(
+                            //     config.get_color(LapceColor::LAPCE_BORDER),
+                            // )
+                            .apply_if(
+                                !config.editor.sticky_header
+                                    || sticky_header_height.get() == 0.0
+                                    || !editor_view.get().is_normal(),
+                                |s| s.hide(),
+                            )
+                    }),
+                    find_view(
+                        editor,
+                        find_editor,
+                        find_focus,
+                        replace_editor,
+                        replace_active,
+                        replace_focus,
+                        is_active,
                     )
-            }),
-            find_view(
-                editor,
-                find_editor,
-                find_focus,
-                replace_editor,
-                replace_active,
-                replace_focus,
-                is_active,
-            )
-            .debug_name("find view"),
+                    .debug_name("find view"),
+                ))
+                .style(|s| s.width_full().flex_basis(0).flex_grow(1.0f32)),
         ))
-        .style(|s| s.width_full().flex_basis(0).flex_grow(1.0f32)),
-    ))
-    .on_cleanup(move || {
-        let editor = editor.get_untracked();
-        editor.cancel_completion();
-        editor.cancel_inline_completion();
-        if editors.contains_untracked(editor_id) {
-            // editor still exist, so it might be moved to a different editor tab
-            return;
-        }
-        let doc = editor.doc();
-        editor.scope.dispose();
+        .on_cleanup(move || {
+            let editor = editor.get_untracked();
+            editor.cancel_completion();
+            editor.cancel_inline_completion();
+            if editors.contains_untracked(editor_id) {
+                // editor still exist, so it might be moved to a different editor tab
+                return;
+            }
+            let doc = editor.doc();
+            editor.scope.dispose();
 
-        let scratch_doc_name =
-            if let DocContent::Scratch { name, .. } = doc.content.get_untracked() {
+            let scratch_doc_name = if let DocContent::Scratch { name, .. } =
+                doc.content.get_untracked()
+            {
                 Some(name.to_string())
             } else {
                 None
             };
-        if let Some(name) = scratch_doc_name {
-            if !scratch_docs
-                .with_untracked(|scratch_docs| scratch_docs.contains_key(&name))
-            {
-                doc.scope.dispose();
+            if let Some(name) = scratch_doc_name {
+                if !scratch_docs
+                    .with_untracked(|scratch_docs| scratch_docs.contains_key(&name))
+                {
+                    doc.scope.dispose();
+                }
             }
-        }
-    })
-    .style(|s| s.flex_col().absolute().size_pct(100.0, 100.0))
-    .debug_name("Editor Container")
+        })
+        .style(|s| s.flex_col().absolute().size_pct(100.0, 100.0))
+        .debug_name("Editor Container")
 }
 
 fn editor_gutter_breakpoint_view(
@@ -1421,98 +1422,99 @@ fn editor_gutter_breakpoint_view(
 ) -> impl View {
     let hovered = RwSignal::new(false);
     let config = common.config;
-    container(
-        svg(move || config.get().ui_svg(LapceIcons::DEBUG_BREAKPOINT)).style(
-            move |s| {
-                let config = config.get();
-                let size = config.ui.icon_size() as f32 + 2.0;
-                s.size(size, size)
-                    .color(config.color(LapceColor::DEBUG_BREAKPOINT_HOVER))
-                    .apply_if(!hovered.get(), |s| s.hide())
-            },
-        ),
-    )
-    .on_click_stop(move |_| {
-        let screen_lines = screen_lines.get_untracked();
-        let line = screen_lines.lines.get(i).map(|r| r.line).unwrap_or(0);
-        // let line = (viewport.get_untracked().y0
-        //     / config.get_untracked().editor.line_height() as f64)
-        //     .floor() as usize
-        //     + i;
-        let doc = doc.get_untracked();
-        let offset = doc.buffer.with_untracked(|b| b.offset_of_line(line));
-        if let Some(path) = doc.content.get_untracked().path() {
-            let path_breakpoints = breakpoints
-                .try_update(|breakpoints| {
-                    let breakpoints = breakpoints.entry(path.clone()).or_default();
-                    if let std::collections::btree_map::Entry::Vacant(e) =
-                        breakpoints.entry(line)
-                    {
-                        e.insert(LapceBreakpoint {
-                            id: None,
-                            verified: false,
-                            message: None,
-                            line,
-                            offset,
-                            dap_line: None,
-                            active: true,
-                        });
-                    } else {
-                        let mut toggle_active = false;
-                        if let Some(breakpoint) = breakpoints.get_mut(&line) {
-                            if !breakpoint.active {
-                                breakpoint.active = true;
-                                toggle_active = true;
+    Stack::new()
+        .children(
+            Svg::new(move || config.get().ui_svg(LapceIcons::DEBUG_BREAKPOINT))
+                .style(move |s| {
+                    let config = config.get();
+                    let size = config.ui.icon_size() as f32 + 2.0;
+                    s.size(size, size)
+                        .color(config.color(LapceColor::DEBUG_BREAKPOINT_HOVER))
+                        .apply_if(!hovered.get(), |s| s.hide())
+                }),
+        )
+        .on_click_stop(move |_| {
+            let screen_lines = screen_lines.get_untracked();
+            let line = screen_lines.lines.get(i).map(|r| r.line).unwrap_or(0);
+            // let line = (viewport.get_untracked().y0
+            //     / config.get_untracked().editor.line_height() as f64)
+            //     .floor() as usize
+            //     + i;
+            let doc = doc.get_untracked();
+            let offset = doc.buffer.with_untracked(|b| b.offset_of_line(line));
+            if let Some(path) = doc.content.get_untracked().path() {
+                let path_breakpoints = breakpoints
+                    .try_update(|breakpoints| {
+                        let breakpoints =
+                            breakpoints.entry(path.clone()).or_default();
+                        if let std::collections::btree_map::Entry::Vacant(e) =
+                            breakpoints.entry(line)
+                        {
+                            e.insert(LapceBreakpoint {
+                                id: None,
+                                verified: false,
+                                message: None,
+                                line,
+                                offset,
+                                dap_line: None,
+                                active: true,
+                            });
+                        } else {
+                            let mut toggle_active = false;
+                            if let Some(breakpoint) = breakpoints.get_mut(&line) {
+                                if !breakpoint.active {
+                                    breakpoint.active = true;
+                                    toggle_active = true;
+                                }
+                            }
+                            if !toggle_active {
+                                breakpoints.remove(&line);
                             }
                         }
-                        if !toggle_active {
-                            breakpoints.remove(&line);
+                        breakpoints.clone()
+                    })
+                    .unwrap();
+                let source_breakpoints: Vec<SourceBreakpoint> = path_breakpoints
+                    .iter()
+                    .filter_map(|(_, b)| {
+                        if b.active {
+                            Some(SourceBreakpoint {
+                                line: b.line + 1,
+                                column: None,
+                                condition: None,
+                                hit_condition: None,
+                                log_message: None,
+                            })
+                        } else {
+                            None
                         }
-                    }
-                    breakpoints.clone()
-                })
-                .unwrap();
-            let source_breakpoints: Vec<SourceBreakpoint> = path_breakpoints
-                .iter()
-                .filter_map(|(_, b)| {
-                    if b.active {
-                        Some(SourceBreakpoint {
-                            line: b.line + 1,
-                            column: None,
-                            condition: None,
-                            hit_condition: None,
-                            log_message: None,
-                        })
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-            let daps: Vec<DapId> =
-                daps.with_untracked(|daps| daps.keys().cloned().collect());
-            for dap_id in daps {
-                common.proxy.dap_set_breakpoints(
-                    dap_id,
-                    path.to_path_buf(),
-                    source_breakpoints.clone(),
-                );
+                    })
+                    .collect();
+                let daps: Vec<DapId> =
+                    daps.with_untracked(|daps| daps.keys().cloned().collect());
+                for dap_id in daps {
+                    common.proxy.dap_set_breakpoints(
+                        dap_id,
+                        path.to_path_buf(),
+                        source_breakpoints.clone(),
+                    );
+                }
             }
-        }
-    })
-    .on_event_stop(listener::PointerEnter, move |_, _| {
-        hovered.set(true);
-    })
-    .on_event_stop(listener::PointerLeave, move |_, _| {
-        hovered.set(false);
-    })
-    .style(move |s| {
-        let config = config.get();
-        s.width(config.ui.icon_size() as f32 + icon_padding * 2.0)
-            .height(config.editor.line_height() as f32)
-            .justify_center()
-            .items_center()
-            .cursor(CursorStyle::Pointer)
-    })
+        })
+        .on_event_stop(listener::PointerEnter, move |_, _| {
+            hovered.set(true);
+        })
+        .on_event_stop(listener::PointerLeave, move |_, _| {
+            hovered.set(false);
+        })
+        .style(move |s| {
+            let config = config.get();
+            s.width(config.ui.icon_size() as f32 + icon_padding * 2.0)
+                .height(config.editor.line_height() as f32)
+                .justify_center()
+                .items_center()
+                .cursor(CursorStyle::Pointer)
+        })
 }
 
 fn editor_gutter_breakpoints(
@@ -1537,90 +1539,108 @@ fn editor_gutter_breakpoints(
         // (viewport.height() / line_height).ceil() as usize + 1
     });
 
-    clip(
-        stack((
-            dyn_stack(
-                move || {
-                    let num = num_display_lines.get();
-                    0..num
-                },
-                move |i| *i,
-                move |i| {
-                    editor_gutter_breakpoint_view(
-                        i,
-                        doc,
-                        daps,
-                        breakpoints,
-                        screen_lines,
-                        common.clone(),
-                        icon_padding,
-                    )
-                },
-            )
-            .style(move |s| {
-                s.absolute().flex_col().margin_top(
-                    -(viewport.get().y0 % config.get().editor.line_height() as f64)
-                        as f32,
-                )
-            })
-            .debug_name("Breakpoint Stack"),
-            dyn_stack(
-                move || {
-                    let e_data = e_data.get();
-                    let doc = e_data.doc_signal().get();
-                    let content = doc.content.get();
-                    let breakpoints = if let Some(path) = content.path() {
-                        breakpoints
-                            .with(|b| b.get(path).cloned())
-                            .unwrap_or_default()
-                    } else {
-                        Default::default()
-                    };
-                    breakpoints.into_iter()
-                },
-                move |(line, b)| (*line, b.active),
-                move |(line, breakpoint)| {
-                    let active = breakpoint.active;
-                    container(
-                        svg(move || {
-                            config.get().ui_svg(LapceIcons::DEBUG_BREAKPOINT)
-                        })
+    Clip::new()
+        .children(
+            Stack::new()
+                .children((
+                    Stack::new()
+                        .keyed_children(
+                            move || {
+                                let num = num_display_lines.get();
+                                0..num
+                            },
+                            move |i| *i,
+                            move |i| {
+                                editor_gutter_breakpoint_view(
+                                    i,
+                                    doc,
+                                    daps,
+                                    breakpoints,
+                                    screen_lines,
+                                    common.clone(),
+                                    icon_padding,
+                                )
+                            },
+                        )
                         .style(move |s| {
-                            let config = config.get();
-                            let size = config.ui.icon_size() as f32 + 2.0;
-                            let color = if active {
-                                LapceColor::DEBUG_BREAKPOINT
-                            } else {
-                                LapceColor::EDITOR_DIM
-                            };
-                            let color = config.color(color);
-                            s.size(size, size).color(color)
-                        }),
-                    )
-                    .style(move |s| {
-                        let config = config.get();
-                        let line_y = screen_lines
-                            .with(|s| s.info_for_line(line))
-                            .map(|l| l.y)
-                            .unwrap_or_default();
-                        s.absolute()
-                            .width(config.ui.icon_size() as f32 + icon_padding * 2.0)
-                            .height(config.editor.line_height() as f32)
-                            .justify_center()
-                            .items_center()
-                            .margin_top(line_y as f32 - viewport.get().y0 as f32)
-                    })
-                },
-            )
-            .style(|s| s.absolute().size_pct(100.0, 100.0)),
-        ))
-        .style(|s| s.size_pct(100.0, 100.0)),
-    )
-    .style(move |s| {
-        s.absolute()
-            .size_pct(100.0, 100.0)
-            .background(config.get().color(LapceColor::EDITOR_BACKGROUND))
-    })
+                            s.absolute().flex_col().margin_top(
+                                -(viewport.get().y0
+                                    % config.get().editor.line_height() as f64)
+                                    as f32,
+                            )
+                        })
+                        .debug_name("Breakpoint Stack"),
+                    Stack::new()
+                        .keyed_children(
+                            move || {
+                                let e_data = e_data.get();
+                                let doc = e_data.doc_signal().get();
+                                let content = doc.content.get();
+                                let breakpoints = if let Some(path) = content.path()
+                                {
+                                    breakpoints
+                                        .with(|b| b.get(path).cloned())
+                                        .unwrap_or_default()
+                                } else {
+                                    Default::default()
+                                };
+                                breakpoints.into_iter()
+                            },
+                            move |(line, b)| (*line, b.active),
+                            move |(line, breakpoint)| {
+                                let active = breakpoint.active;
+                                Stack::new()
+                                    .children(
+                                        Svg::new(move || {
+                                            config
+                                                .get()
+                                                .ui_svg(LapceIcons::DEBUG_BREAKPOINT)
+                                        })
+                                        .style(move |s| {
+                                            let config = config.get();
+                                            let size =
+                                                config.ui.icon_size() as f32 + 2.0;
+                                            let color = if active {
+                                                LapceColor::DEBUG_BREAKPOINT
+                                            } else {
+                                                LapceColor::EDITOR_DIM
+                                            };
+                                            let color = config.color(color);
+                                            s.size(size, size).color(color)
+                                        }),
+                                    )
+                                    .style(move |s| {
+                                        let config = config.get();
+                                        let line_y = screen_lines
+                                            .with(|s| s.info_for_line(line))
+                                            .map(|l| l.y)
+                                            .unwrap_or_default();
+                                        s.absolute()
+                                            .width(
+                                                config.ui.icon_size() as f32
+                                                    + icon_padding * 2.0,
+                                            )
+                                            .height(
+                                                config.editor.line_height() as f32
+                                            )
+                                            .justify_center()
+                                            .items_center()
+                                            .margin_top(
+                                                line_y as f32
+                                                    - viewport.get().y0 as f32,
+                                            )
+                                    })
+                            },
+                        )
+                        .style(|s| s.absolute().size_pct(100.0, 100.0)),
+                ))
+                .style(|s| s.size_pct(100.0, 100.0)),
+        )
+        .style(move |s| {
+            s.absolute()
+                .size_pct(100.0, 100.0)
+                .background(config.get().color(LapceColor::EDITOR_BACKGROUND))
+        })
 }
 
 fn editor_gutter_code_lens_view(
@@ -1632,35 +1652,39 @@ fn editor_gutter_code_lens_view(
     icon_padding: f32,
 ) -> impl View {
     let config = window_tab_data.common.config;
-    let view = container(svg(move || config.get().ui_svg(LapceIcons::START)).style(
-        move |s| {
+    let view = Stack::new()
+        .children(
+            Svg::new(move || config.get().ui_svg(LapceIcons::START)).style(
+                move |s| {
+                    let config = config.get();
+                    let size = config.ui.icon_size() as f32;
+                    s.size(size, size)
+                        .color(config.color(LapceColor::LAPCE_ICON_ACTIVE))
+                },
+            ),
+        )
+        .style(move |s| {
             let config = config.get();
-            let size = config.ui.icon_size() as f32;
-            s.size(size, size)
-                .color(config.color(LapceColor::LAPCE_ICON_ACTIVE))
-        },
-    ))
-    .style(move |s| {
-        let config = config.get();
-        s.padding(4.0)
-            .border_radius(6.0)
-            .hover(|s| {
-                s.cursor(CursorStyle::Pointer)
-                    .background(config.color(LapceColor::PANEL_HOVERED_BACKGROUND))
-            })
-            .active(|s| {
-                s.background(
-                    config.color(LapceColor::PANEL_HOVERED_ACTIVE_BACKGROUND),
-                )
-            })
-    })
-    .on_click_stop({
-        move |_| {
-            let (plugin_id, offset, lens) = lens.clone();
-            window_tab_data.show_code_lens(true, plugin_id, offset, lens);
-        }
-    });
-    container(view).style(move |s| {
+            s.padding(4.0)
+                .border_radius(6.0)
+                .hover(|s| {
+                    s.cursor(CursorStyle::Pointer).background(
+                        config.color(LapceColor::PANEL_HOVERED_BACKGROUND),
+                    )
+                })
+                .active(|s| {
+                    s.background(
+                        config.color(LapceColor::PANEL_HOVERED_ACTIVE_BACKGROUND),
+                    )
+                })
+        })
+        .on_click_stop({
+            move |_| {
+                let (plugin_id, offset, lens) = lens.clone();
+                window_tab_data.show_code_lens(true, plugin_id, offset, lens);
+            }
+        });
+    Stack::new().children(view).style(move |s| {
         let line_info = screen_lines.with(|s| s.info_for_line(line));
         let line_y = line_info.clone().map(|l| l.y).unwrap_or(-100.0);
         let rect = viewport.get();
@@ -1683,37 +1707,39 @@ fn editor_gutter_folding_view(
     folding_display_item: FoldingDisplayItem,
 ) -> impl View {
     let config = window_tab_data.common.config;
-    let view = container(
-        svg(move || {
-            let icon_str = match folding_display_item {
-                FoldingDisplayItem::UnfoldStart(_) => LapceIcons::FOLD_DOWN,
-                FoldingDisplayItem::Folded(_) => LapceIcons::FOLD,
-                FoldingDisplayItem::UnfoldEnd(_) => LapceIcons::FOLD_UP,
-            };
-            config.get().ui_svg(icon_str)
-        })
+    let view = Stack::new()
+        .children(
+            Svg::new(move || {
+                let icon_str = match folding_display_item {
+                    FoldingDisplayItem::UnfoldStart(_) => LapceIcons::FOLD_DOWN,
+                    FoldingDisplayItem::Folded(_) => LapceIcons::FOLD,
+                    FoldingDisplayItem::UnfoldEnd(_) => LapceIcons::FOLD_UP,
+                };
+                config.get().ui_svg(icon_str)
+            })
+            .style(move |s| {
+                let config = config.get();
+                let size = config.ui.icon_size() as f32;
+                s.size(size, size)
+                    .color(config.color(LapceColor::LAPCE_ICON_ACTIVE))
+            }),
+        )
         .style(move |s| {
             let config = config.get();
-            let size = config.ui.icon_size() as f32;
-            s.size(size, size)
-                .color(config.color(LapceColor::LAPCE_ICON_ACTIVE))
-        }),
-    )
-    .style(move |s| {
-        let config = config.get();
-        s.padding(4.0)
-            .border_radius(6.0)
-            .hover(|s| {
-                s.cursor(CursorStyle::Pointer)
-                    .background(config.color(LapceColor::PANEL_HOVERED_BACKGROUND))
-            })
-            .active(|s| {
-                s.background(
-                    config.color(LapceColor::PANEL_HOVERED_ACTIVE_BACKGROUND),
-                )
-            })
-    });
-    container(view).style(move |s| {
+            s.padding(4.0)
+                .border_radius(6.0)
+                .hover(|s| {
+                    s.cursor(CursorStyle::Pointer).background(
+                        config.color(LapceColor::PANEL_HOVERED_BACKGROUND),
+                    )
+                })
+                .active(|s| {
+                    s.background(
+                        config.color(LapceColor::PANEL_HOVERED_ACTIVE_BACKGROUND),
+                    )
+                })
+        });
+    Stack::new().children(view).style(move |s| {
         let line = folding_display_item.position().line;
         let line_info = screen_lines.with(|s| s.info_for_line(line as usize));
         let line_y = line_info.clone().map(|l| l.y).unwrap_or(-100.0);
@@ -1739,32 +1765,33 @@ fn editor_gutter_code_lens(
 ) -> impl View {
     let config = window_tab_data.common.config;
 
-    dyn_stack(
-        move || {
-            let doc = doc.get();
-            doc.code_lens.get()
-        },
-        move |(line, _)| (*line, doc.with_untracked(|doc| doc.rev())),
-        move |(line, lens)| {
-            editor_gutter_code_lens_view(
-                window_tab_data.clone(),
-                line,
-                lens,
-                screen_lines,
-                viewport,
-                icon_padding,
-            )
-        },
-    )
-    .style(move |s| {
-        let config = config.get();
-        let width = config.ui.icon_size() as f32 + icon_padding * 2.0;
-        s.absolute()
-            .width(width)
-            .height_full()
-            .margin_left(width - 8.0)
-    })
-    .debug_name("CodeLens Stack")
+    Stack::new()
+        .keyed_children(
+            move || {
+                let doc = doc.get();
+                doc.code_lens.get()
+            },
+            move |(line, _)| (*line, doc.with_untracked(|doc| doc.rev())),
+            move |(line, lens)| {
+                editor_gutter_code_lens_view(
+                    window_tab_data.clone(),
+                    line,
+                    lens,
+                    screen_lines,
+                    viewport,
+                    icon_padding,
+                )
+            },
+        )
+        .style(move |s| {
+            let config = config.get();
+            let width = config.ui.icon_size() as f32 + icon_padding * 2.0;
+            s.absolute()
+                .width(width)
+                .height_full()
+                .margin_left(width - 8.0)
+        })
+        .debug_name("CodeLens Stack")
 }
 
 fn editor_gutter_folding_range(
@@ -1774,57 +1801,58 @@ fn editor_gutter_folding_range(
     viewport: RwSignal<Rect>,
 ) -> impl View {
     let config = window_tab_data.common.config;
-    dyn_stack(
-        move || doc.get().folding_ranges.get().to_display_items(),
-        move |item| *item,
-        move |item| {
-            editor_gutter_folding_view(
-                window_tab_data.clone(),
-                screen_lines,
-                viewport,
-                item,
-            )
-            .on_click_stop({
-                move |_| {
-                    doc.get_untracked().folding_ranges.update(|x| match item {
-                        FoldingDisplayItem::UnfoldStart(pos)
-                        | FoldingDisplayItem::Folded(pos) => {
-                            x.0.iter_mut().find_map(|mut range| {
-                                let range = range.deref_mut();
-                                if range.start == pos {
-                                    range.status.click();
-                                    Some(())
-                                } else {
-                                    None
-                                }
-                            });
-                        }
-                        FoldingDisplayItem::UnfoldEnd(pos) => {
-                            x.0.iter_mut().find_map(|mut range| {
-                                let range = range.deref_mut();
-                                if range.end == pos {
-                                    range.status.click();
-                                    Some(())
-                                } else {
-                                    None
-                                }
-                            });
-                        }
-                    })
-                }
-            })
-        },
-    )
-    .style(move |s| {
-        let config = config.get();
-        let width = config.ui.icon_size() as f32;
-        // hide for now
-        s.width(width)
-            .height_full()
-            .margin_left(-width / 2.0)
-            .hide()
-    })
-    .debug_name("Folding Range Stack")
+    Stack::new()
+        .keyed_children(
+            move || doc.get().folding_ranges.get().to_display_items(),
+            move |item| *item,
+            move |item| {
+                editor_gutter_folding_view(
+                    window_tab_data.clone(),
+                    screen_lines,
+                    viewport,
+                    item,
+                )
+                .on_click_stop({
+                    move |_| {
+                        doc.get_untracked().folding_ranges.update(|x| match item {
+                            FoldingDisplayItem::UnfoldStart(pos)
+                            | FoldingDisplayItem::Folded(pos) => {
+                                x.0.iter_mut().find_map(|mut range| {
+                                    let range = range.deref_mut();
+                                    if range.start == pos {
+                                        range.status.click();
+                                        Some(())
+                                    } else {
+                                        None
+                                    }
+                                });
+                            }
+                            FoldingDisplayItem::UnfoldEnd(pos) => {
+                                x.0.iter_mut().find_map(|mut range| {
+                                    let range = range.deref_mut();
+                                    if range.end == pos {
+                                        range.status.click();
+                                        Some(())
+                                    } else {
+                                        None
+                                    }
+                                });
+                            }
+                        })
+                    }
+                })
+            },
+        )
+        .style(move |s| {
+            let config = config.get();
+            let width = config.ui.icon_size() as f32;
+            // hide for now
+            s.width(width)
+                .height_full()
+                .margin_left(-width / 2.0)
+                .hide()
+        })
+        .debug_name("Folding Range Stack")
 }
 
 fn editor_gutter_code_actions(
@@ -1852,59 +1880,62 @@ fn editor_gutter_code_actions(
         }
     });
 
-    container(
-        container(
-            svg(move || config.get().ui_svg(LapceIcons::LIGHTBULB)).style(
-                move |s| {
+    Stack::new()
+        .children(
+            Stack::new()
+                .children(
+                    Svg::new(move || config.get().ui_svg(LapceIcons::LIGHTBULB))
+                        .style(move |s| {
+                            let config = config.get();
+                            let size = config.ui.icon_size() as f32;
+                            s.size(size, size)
+                                .color(config.color(LapceColor::LAPCE_WARN))
+                        }),
+                )
+                .on_click_stop(move |_| {
+                    e_data.get_untracked().show_code_actions(true);
+                })
+                .style(move |s| {
                     let config = config.get();
-                    let size = config.ui.icon_size() as f32;
-                    s.size(size, size)
-                        .color(config.color(LapceColor::LAPCE_WARN))
-                },
-            ),
+                    s.padding(4.0)
+                        .border_radius(6.0)
+                        .hover(|s| {
+                            s.cursor(CursorStyle::Pointer).background(
+                                config.color(LapceColor::PANEL_HOVERED_BACKGROUND),
+                            )
+                        })
+                        .active(|s| {
+                            s.background(
+                                config.color(
+                                    LapceColor::PANEL_HOVERED_ACTIVE_BACKGROUND,
+                                ),
+                            )
+                        })
+                }),
         )
-        .on_click_stop(move |_| {
-            e_data.get_untracked().show_code_actions(true);
-        })
         .style(move |s| {
             let config = config.get();
-            s.padding(4.0)
-                .border_radius(6.0)
-                .hover(|s| {
-                    s.cursor(CursorStyle::Pointer).background(
-                        config.color(LapceColor::PANEL_HOVERED_BACKGROUND),
-                    )
-                })
-                .active(|s| {
-                    s.background(
-                        config.color(LapceColor::PANEL_HOVERED_ACTIVE_BACKGROUND),
-                    )
-                })
-        }),
-    )
-    .style(move |s| {
-        let config = config.get();
-        let viewport = viewport.get();
-        let gutter_width = gutter_width.get();
-        let code_action_vline = code_action_vline.get();
-        let size = config.ui.icon_size() as f32;
-        let line_height = config.editor.line_height();
-        let margin_top = if let Some(vline) = code_action_vline {
-            (vline.get() * line_height) as f32 - viewport.y0 as f32
-        } else {
-            0.0
-        };
-        let width = size + icon_padding * 2.0;
-        s.absolute()
-            .items_center()
-            .justify_center()
-            .margin_left(gutter_width as f32 - width + 1.0)
-            .margin_top(margin_top)
-            .width(width)
-            .height(line_height as f32)
-            .apply_if(code_action_vline.is_none(), |s| s.hide())
-    })
-    .debug_name("Code Action LightBulb")
+            let viewport = viewport.get();
+            let gutter_width = gutter_width.get();
+            let code_action_vline = code_action_vline.get();
+            let size = config.ui.icon_size() as f32;
+            let line_height = config.editor.line_height();
+            let margin_top = if let Some(vline) = code_action_vline {
+                (vline.get() * line_height) as f32 - viewport.y0 as f32
+            } else {
+                0.0
+            };
+            let width = size + icon_padding * 2.0;
+            s.absolute()
+                .items_center()
+                .justify_center()
+                .margin_left(gutter_width as f32 - width + 1.0)
+                .margin_top(margin_top)
+                .width(width)
+                .height(line_height as f32)
+                .apply_if(code_action_vline.is_none(), |s| s.hide())
+        })
+        .debug_name("Code Action LightBulb")
 }
 
 fn editor_gutter(
@@ -1929,45 +1960,62 @@ fn editor_gutter(
 
     let gutter_padding_right = Memo::new(move |_| icon_total_width() + 6.0);
 
-    stack((
-        stack((
-            empty().style(move |s| s.width(icon_total_width() * 2.0 - 8.0)),
-            label(move || {
-                let doc = doc.get();
-                doc.buffer.with(|b| b.last_line() + 1).to_string()
-            }),
-            empty().style(move |s| s.width(gutter_padding_right.get())),
+    Stack::new()
+        .children((
+            Stack::new()
+                .children((
+                    Empty::new()
+                        .style(move |s| s.width(icon_total_width() * 2.0 - 8.0)),
+                    Label::new(move || {
+                        let doc = doc.get();
+                        doc.buffer.with(|b| b.last_line() + 1).to_string()
+                    }),
+                    Empty::new().style(move |s| s.width(gutter_padding_right.get())),
+                ))
+                .debug_name("Centered Last Line Count")
+                .style(|s| s.height_pct(100.0)),
+            editor_gutter_breakpoints(window_tab_data.clone(), e_data, icon_padding),
+            Clip::new()
+                .children(
+                    Stack::new()
+                        .children((
+                            editor_gutter_code_lens(
+                                window_tab_data.clone(),
+                                doc,
+                                screen_lines,
+                                viewport,
+                                icon_padding,
+                            ),
+                            editor_gutter_view(
+                                e_data.get_untracked(),
+                                gutter_padding_right,
+                            )
+                            .on_event_stop(LayoutChangedListener, move |_, e| {
+                                let rect = e.new_box;
+                                gutter_rect.set(rect);
+                            })
+                            .on_event_stop(
+                                listener::PointerWheel,
+                                move |_, event| {
+                                    let pointer_event = event;
+                                    scroll_delta.set(crate::pointer::wheel_delta(
+                                        pointer_event,
+                                    ));
+                                },
+                            )
+                            .style(|s| s.size_pct(100.0, 100.0)),
+                            editor_gutter_code_actions(
+                                e_data,
+                                gutter_width,
+                                icon_padding,
+                            ),
+                        ))
+                        .style(|s| s.size_pct(100.0, 100.0)),
+                )
+                .style(move |s| s.absolute().size_pct(100.0, 100.0)),
         ))
-        .debug_name("Centered Last Line Count")
-        .style(|s| s.height_pct(100.0)),
-        editor_gutter_breakpoints(window_tab_data.clone(), e_data, icon_padding),
-        clip(
-            stack((
-                editor_gutter_code_lens(
-                    window_tab_data.clone(),
-                    doc,
-                    screen_lines,
-                    viewport,
-                    icon_padding,
-                ),
-                editor_gutter_view(e_data.get_untracked(), gutter_padding_right)
-                    .on_event_stop(LayoutChangedListener, move |_, e| {
-                        let rect = e.new_box;
-                        gutter_rect.set(rect);
-                    })
-                    .on_event_stop(listener::PointerWheel, move |_, event| {
-                        let pointer_event = event;
-                        scroll_delta.set(crate::pointer::wheel_delta(pointer_event));
-                    })
-                    .style(|s| s.size_pct(100.0, 100.0)),
-                editor_gutter_code_actions(e_data, gutter_width, icon_padding),
-            ))
-            .style(|s| s.size_pct(100.0, 100.0)),
-        )
-        .style(move |s| s.absolute().size_pct(100.0, 100.0)),
-    ))
-    .style(|s| s.height_pct(100.0))
-    .debug_name("Editor Gutter")
+        .style(|s| s.height_pct(100.0))
+        .debug_name("Editor Gutter")
 }
 
 fn editor_breadcrumbs(
@@ -1985,106 +2033,114 @@ fn editor_breadcrumbs(
             content.path().cloned()
         }
     });
-    container(
-        scroll(
-            stack((
-                {
-                    let workspace = workspace.clone();
-                    dyn_stack(
-                        move || {
-                            let full_path = doc_path.get().unwrap_or_default();
-                            let mut path = full_path;
-                            if let Some(workspace_path) =
-                                workspace.clone().path.as_ref()
-                            {
-                                path = path
-                                    .strip_prefix(workspace_path)
-                                    .unwrap_or(&path)
-                                    .to_path_buf();
-                            }
-                            path.ancestors()
-                                .filter_map(|path| {
-                                    Some(
-                                        path.file_name()?
-                                            .to_string_lossy()
-                                            .into_owned(),
-                                    )
-                                })
-                                .collect::<Vec<_>>()
-                                .into_iter()
-                                .rev()
-                                .enumerate()
-                        },
-                        |(i, section)| (*i, section.to_string()),
-                        move |(i, section)| {
-                            stack((
-                                svg(move || {
-                                    config
+    Stack::new()
+        .children(
+            Scroll::new(
+                Stack::new()
+                    .children((
+                        {
+                            let workspace = workspace.clone();
+                            Stack::new()
+                                .keyed_children(
+                                    move || {
+                                        let full_path =
+                                            doc_path.get().unwrap_or_default();
+                                        let mut path = full_path;
+                                        if let Some(workspace_path) =
+                                            workspace.clone().path.as_ref()
+                                        {
+                                            path = path
+                                                .strip_prefix(workspace_path)
+                                                .unwrap_or(&path)
+                                                .to_path_buf();
+                                        }
+                                        path.ancestors()
+                                            .filter_map(|path| {
+                                                Some(
+                                                    path.file_name()?
+                                                        .to_string_lossy()
+                                                        .into_owned(),
+                                                )
+                                            })
+                                            .collect::<Vec<_>>()
+                                            .into_iter()
+                                            .rev()
+                                            .enumerate()
+                                    },
+                                    |(i, section)| (*i, section.to_string()),
+                                    move |(i, section)| {
+                                        Stack::new()
+                                            .children((
+                                                Svg::new(move || {
+                                                    config
                                         .get()
                                         .ui_svg(LapceIcons::BREADCRUMB_SEPARATOR)
-                                })
-                                .style(move |s| {
-                                    let config = config.get();
-                                    let size = config.ui.icon_size() as f32;
-                                    s.apply_if(i == 0, |s| s.hide())
+                                                })
+                                                .style(move |s| {
+                                                    let config = config.get();
+                                                    let size =
+                                                        config.ui.icon_size() as f32;
+                                                    s.apply_if(i == 0, |s| s.hide())
                                         .size(size, size)
                                         .color(
                                             config.color(
                                                 LapceColor::LAPCE_ICON_ACTIVE,
                                             ),
                                         )
-                                }),
-                                label(move || section.clone())
-                                    .style(move |s| s.selectable(false)),
-                            ))
-                            .style(|s| s.items_center())
+                                                }),
+                                                Label::new(move || section.clone())
+                                                    .style(move |s| {
+                                                        s.selectable(false)
+                                                    }),
+                                            ))
+                                            .style(|s| s.items_center())
+                                    },
+                                )
+                                .style(|s| s.padding_horiz(10.0))
                         },
-                    )
-                    .style(|s| s.padding_horiz(10.0))
-                },
-                label(move || {
-                    let doc = doc.get();
-                    if let DocContent::History(history) = doc.content.get() {
-                        format!("({})", history.version)
-                    } else {
-                        "".to_string()
-                    }
-                })
-                .style(move |s| {
-                    let doc = doc.get();
-                    let is_history = doc.content.with_untracked(|content| {
-                        matches!(content, DocContent::History(_))
-                    });
+                        Label::new(move || {
+                            let doc = doc.get();
+                            if let DocContent::History(history) = doc.content.get() {
+                                format!("({})", history.version)
+                            } else {
+                                "".to_string()
+                            }
+                        })
+                        .style(move |s| {
+                            let doc = doc.get();
+                            let is_history = doc.content.with_untracked(|content| {
+                                matches!(content, DocContent::History(_))
+                            });
 
-                    s.padding_right(10.0).apply_if(!is_history, |s| s.hide())
-                }),
-            ))
-            .style(|s| s.items_center()),
+                            s.padding_right(10.0).apply_if(!is_history, |s| s.hide())
+                        }),
+                    ))
+                    .style(|s| s.items_center()),
+            )
+            .scroll_to(move || {
+                doc.track();
+                Some(Point::new(3000.0, 0.0))
+            })
+            .custom_style(|s| s.hide_bars(true))
+            .style(move |s| {
+                s.absolute()
+                    .size_pct(100.0, 100.0)
+                    .scrollbar_width(0.0)
+                    .border_bottom(1.0)
+                    .border_color(config.get().color(LapceColor::LAPCE_BORDER))
+                    .items_center()
+            }),
         )
-        .scroll_to(move || {
-            doc.track();
-            Some(Point::new(3000.0, 0.0))
-        })
-        .custom_style(|s| s.hide_bars(true))
         .style(move |s| {
-            s.absolute()
-                .size_pct(100.0, 100.0)
-                .scrollbar_width(0.0)
-                .border_bottom(1.0)
-                .border_color(config.get().color(LapceColor::LAPCE_BORDER))
-                .items_center()
-        }),
-    )
-    .style(move |s| {
-        let config = config.get_untracked();
-        let line_height = config.editor.line_height();
-        s.items_center()
-            .width_pct(100.0)
-            .height(line_height as f32)
-            .apply_if(doc_path.get().is_none(), |s| s.hide())
-            .apply_if(!config.editor.show_bread_crumbs, |s| s.hide())
-    })
-    .debug_name("Editor BreadCrumbs")
+            let config = config.get_untracked();
+            let line_height = config.editor.line_height();
+            s.items_center()
+                .width_pct(100.0)
+                .height(line_height as f32)
+                .apply_if(doc_path.get().is_none(), |s| s.hide())
+                .apply_if(!config.editor.show_bread_crumbs, |s| s.hide())
+        })
+        .debug_name("Editor BreadCrumbs")
 }
 
 fn editor_content(
@@ -2125,7 +2181,7 @@ fn editor_content(
 
     let current_scroll = RwSignal::new(Rect::ZERO);
 
-    scroll({
+    Scroll::new({
         let editor_content_view =
             editor_view(e_data.get_untracked(), debug_breakline, is_active).style(
                 move |s| {
@@ -2256,71 +2312,72 @@ fn search_editor_view(
     let is_regex = find_editor.common.find.is_regex;
     let visual = find_editor.common.find.visual;
 
-    stack((
-        TextInputBuilder::new()
-            .is_focused(move || {
-                is_active(true)
-                    && visual.get()
-                    && find_focus.get()
-                    && !replace_focus.get()
-            })
-            .build_editor(find_editor)
-            .on_event_cont(listener::PointerDown, move |_, _| {
-                find_focus.set(true);
-                replace_focus.set(false);
-            })
-            .style(|s| s.width_pct(100.0)),
-        clickable_icon(
-            || LapceIcons::SEARCH_CASE_SENSITIVE,
-            move || {
-                let new = match case_matching.get_untracked() {
-                    CaseMatching::Exact => CaseMatching::CaseInsensitive,
-                    CaseMatching::CaseInsensitive => CaseMatching::Exact,
-                };
-                case_matching.set(new);
-            },
-            move || case_matching.get() == CaseMatching::Exact,
-            || false,
-            || "Case Sensitive",
-            config,
-        )
-        .style(|s| s.padding_vert(4.0)),
-        clickable_icon(
-            || LapceIcons::SEARCH_WHOLE_WORD,
-            move || {
-                whole_word.update(|whole_word| {
-                    *whole_word = !*whole_word;
-                });
-            },
-            move || whole_word.get(),
-            || false,
-            || "Whole Word",
-            config,
-        )
-        .style(|s| s.padding_left(6.0)),
-        clickable_icon(
-            || LapceIcons::SEARCH_REGEX,
-            move || {
-                is_regex.update(|is_regex| {
-                    *is_regex = !*is_regex;
-                });
-            },
-            move || is_regex.get(),
-            || false,
-            || "Use Regex",
-            config,
-        )
-        .style(|s| s.padding_horiz(6.0)),
-    ))
-    .style(move |s| {
-        let config = config.get();
-        s.width(200.0)
-            .items_center()
-            .border(1.0)
-            .border_radius(6.0)
-            .border_color(config.color(LapceColor::LAPCE_BORDER))
-            .background(config.color(LapceColor::EDITOR_BACKGROUND))
-    })
+    Stack::new()
+        .children((
+            TextInputBuilder::new()
+                .is_focused(move || {
+                    is_active(true)
+                        && visual.get()
+                        && find_focus.get()
+                        && !replace_focus.get()
+                })
+                .build_editor(find_editor)
+                .on_event_cont(listener::PointerDown, move |_, _| {
+                    find_focus.set(true);
+                    replace_focus.set(false);
+                })
+                .style(|s| s.width_pct(100.0)),
+            clickable_icon(
+                || LapceIcons::SEARCH_CASE_SENSITIVE,
+                move || {
+                    let new = match case_matching.get_untracked() {
+                        CaseMatching::Exact => CaseMatching::CaseInsensitive,
+                        CaseMatching::CaseInsensitive => CaseMatching::Exact,
+                    };
+                    case_matching.set(new);
+                },
+                move || case_matching.get() == CaseMatching::Exact,
+                || false,
+                || "Case Sensitive",
+                config,
+            )
+            .style(|s| s.padding_vert(4.0)),
+            clickable_icon(
+                || LapceIcons::SEARCH_WHOLE_WORD,
+                move || {
+                    whole_word.update(|whole_word| {
+                        *whole_word = !*whole_word;
+                    });
+                },
+                move || whole_word.get(),
+                || false,
+                || "Whole Word",
+                config,
+            )
+            .style(|s| s.padding_left(6.0)),
+            clickable_icon(
+                || LapceIcons::SEARCH_REGEX,
+                move || {
+                    is_regex.update(|is_regex| {
+                        *is_regex = !*is_regex;
+                    });
+                },
+                move || is_regex.get(),
+                || false,
+                || "Use Regex",
+                config,
+            )
+            .style(|s| s.padding_horiz(6.0)),
+        ))
+        .style(move |s| {
+            let config = config.get();
+            s.width(200.0)
+                .items_center()
+                .border(1.0)
+                .border_radius(6.0)
+                .border_color(config.color(LapceColor::LAPCE_BORDER))
+                .background(config.color(LapceColor::EDITOR_BACKGROUND))
+        })
 }
 
 fn replace_editor_view(
@@ -2333,36 +2390,37 @@ fn replace_editor_view(
     let config = replace_editor.common.config;
     let visual = replace_editor.common.find.visual;
 
-    stack((
-        TextInputBuilder::new()
-            .is_focused(move || {
-                is_active(true)
-                    && visual.get()
-                    && find_focus.get()
-                    && replace_active.get()
-                    && replace_focus.get()
-            })
-            .build_editor(replace_editor)
-            .on_event_cont(listener::PointerDown, move |_, _| {
-                find_focus.set(true);
-                replace_focus.set(true);
-            })
-            .style(|s| s.width_pct(100.0)),
-        empty().style(move |s| {
+    Stack::new()
+        .children((
+            TextInputBuilder::new()
+                .is_focused(move || {
+                    is_active(true)
+                        && visual.get()
+                        && find_focus.get()
+                        && replace_active.get()
+                        && replace_focus.get()
+                })
+                .build_editor(replace_editor)
+                .on_event_cont(listener::PointerDown, move |_, _| {
+                    find_focus.set(true);
+                    replace_focus.set(true);
+                })
+                .style(|s| s.width_pct(100.0)),
+            Empty::new().style(move |s| {
+                let config = config.get();
+                let size = config.ui.icon_size() as f32 + 10.0;
+                s.size(0.0, size).padding_vert(4.0)
+            }),
+        ))
+        .style(move |s| {
             let config = config.get();
-            let size = config.ui.icon_size() as f32 + 10.0;
-            s.size(0.0, size).padding_vert(4.0)
-        }),
-    ))
-    .style(move |s| {
-        let config = config.get();
-        s.width(200.0)
-            .items_center()
-            .border(1.0)
-            .border_radius(6.0)
-            .border_color(config.color(LapceColor::LAPCE_BORDER))
-            .background(config.color(LapceColor::EDITOR_BACKGROUND))
-    })
+            s.width(200.0)
+                .items_center()
+                .border(1.0)
+                .border_radius(6.0)
+                .border_color(config.color(LapceColor::LAPCE_BORDER))
+                .background(config.color(LapceColor::EDITOR_BACKGROUND))
+        })
 }
 
 fn find_view(
@@ -2399,167 +2457,178 @@ fn find_view(
         })
     });
 
-    container(
-        stack((
-            stack((
-                clickable_icon(
-                    move || {
-                        if replace_active.get() {
-                            LapceIcons::ITEM_OPENED
-                        } else {
-                            LapceIcons::ITEM_CLOSED
-                        }
-                    },
-                    move || {
-                        replace_active.update(|active| *active = !*active);
-                    },
-                    move || false,
-                    || false,
-                    || "Toggle Replace",
-                    config,
-                )
-                .style(|s| s.padding_horiz(6.0)),
-                search_editor_view(
-                    find_editor,
-                    find_focus,
-                    is_active,
-                    replace_focus,
-                ),
-                label(move || {
-                    let (current, all) = find_pos.get();
-                    if all == 0 {
-                        "No Results".to_string()
-                    } else {
-                        format!("{current} of {all}")
-                    }
-                })
-                .style(|s| s.margin_left(6.0).min_width(70.0)),
-                clickable_icon(
-                    || LapceIcons::SEARCH_BACKWARD,
-                    move || {
-                        editor.get_untracked().search_backward(Modifiers::empty());
-                    },
-                    move || false,
-                    || false,
-                    || "Previous Match",
-                    config,
-                )
-                .style(|s| s.padding_left(6.0)),
-                clickable_icon(
-                    || LapceIcons::SEARCH_FORWARD,
-                    move || {
-                        editor.get_untracked().search_forward(Modifiers::empty());
-                    },
-                    move || false,
-                    || false,
-                    || "Next Match",
-                    config,
-                )
-                .style(|s| s.padding_left(6.0)),
-                clickable_icon(
-                    || LapceIcons::CLOSE,
-                    move || {
-                        editor.get_untracked().clear_search();
-                    },
-                    move || false,
-                    || false,
-                    || "Close",
-                    config,
-                )
-                .style(|s| s.padding_horiz(6.0)),
-            ))
-            .style(|s| s.items_center()),
-            stack((
-                empty().style(move |s| {
+    Stack::new()
+        .children(
+            Stack::new()
+                .children((
+                    Stack::new()
+                        .children((
+                            clickable_icon(
+                                move || {
+                                    if replace_active.get() {
+                                        LapceIcons::ITEM_OPENED
+                                    } else {
+                                        LapceIcons::ITEM_CLOSED
+                                    }
+                                },
+                                move || {
+                                    replace_active
+                                        .update(|active| *active = !*active);
+                                },
+                                move || false,
+                                || false,
+                                || "Toggle Replace",
+                                config,
+                            )
+                            .style(|s| s.padding_horiz(6.0)),
+                            search_editor_view(
+                                find_editor,
+                                find_focus,
+                                is_active,
+                                replace_focus,
+                            ),
+                            Label::new(move || {
+                                let (current, all) = find_pos.get();
+                                if all == 0 {
+                                    "No Results".to_string()
+                                } else {
+                                    format!("{current} of {all}")
+                                }
+                            })
+                            .style(|s| s.margin_left(6.0).min_width(70.0)),
+                            clickable_icon(
+                                || LapceIcons::SEARCH_BACKWARD,
+                                move || {
+                                    editor
+                                        .get_untracked()
+                                        .search_backward(Modifiers::empty());
+                                },
+                                move || false,
+                                || false,
+                                || "Previous Match",
+                                config,
+                            )
+                            .style(|s| s.padding_left(6.0)),
+                            clickable_icon(
+                                || LapceIcons::SEARCH_FORWARD,
+                                move || {
+                                    editor
+                                        .get_untracked()
+                                        .search_forward(Modifiers::empty());
+                                },
+                                move || false,
+                                || false,
+                                || "Next Match",
+                                config,
+                            )
+                            .style(|s| s.padding_left(6.0)),
+                            clickable_icon(
+                                || LapceIcons::CLOSE,
+                                move || {
+                                    editor.get_untracked().clear_search();
+                                },
+                                move || false,
+                                || false,
+                                || "Close",
+                                config,
+                            )
+                            .style(|s| s.padding_horiz(6.0)),
+                        ))
+                        .style(|s| s.items_center()),
+                    Stack::new()
+                        .children((
+                            Empty::new().style(move |s| {
+                                let config = config.get();
+                                let width =
+                                    config.ui.icon_size() as f32 + 10.0 + 6.0 * 2.0;
+                                s.width(width)
+                            }),
+                            replace_editor_view(
+                                replace_editor,
+                                replace_active,
+                                replace_focus,
+                                is_active,
+                                find_focus,
+                            ),
+                            clickable_icon(
+                                || LapceIcons::SEARCH_REPLACE,
+                                move || {
+                                    let text = replace_doc
+                                        .get_untracked()
+                                        .buffer
+                                        .with_untracked(|b| b.to_string());
+                                    editor.get_untracked().replace_next(&text);
+                                },
+                                move || false,
+                                || false,
+                                || "Replace Next",
+                                config,
+                            )
+                            .style(|s| s.padding_left(6.0)),
+                            clickable_icon(
+                                || LapceIcons::SEARCH_REPLACE_ALL,
+                                move || {
+                                    let text = replace_doc
+                                        .get_untracked()
+                                        .buffer
+                                        .with_untracked(|b| b.to_string());
+                                    editor.get_untracked().replace_all(&text);
+                                },
+                                move || false,
+                                || false,
+                                || "Replace All",
+                                config,
+                            )
+                            .style(|s| s.padding_left(6.0)),
+                        ))
+                        .style(move |s| {
+                            s.items_center()
+                                .margin_top(4.0)
+                                .apply_if(!replace_active.get(), |s| s.hide())
+                        }),
+                ))
+                .style(move |s| {
                     let config = config.get();
-                    let width = config.ui.icon_size() as f32 + 10.0 + 6.0 * 2.0;
-                    s.width(width)
+                    s.margin_right(50.0)
+                        .background(config.color(LapceColor::PANEL_BACKGROUND))
+                        .border_radius(6.0)
+                        .border(1.0)
+                        .border_color(config.color(LapceColor::LAPCE_BORDER))
+                        .padding_vert(4.0)
+                        .cursor(CursorStyle::Default)
+                        .flex_col()
+                })
+                .on_event_stop(listener::PointerDown, move |_, _| {
+                    // Shift the editor tab focus to the editor the find search is attached to
+                    // So that if you have two tabs open side-by-side (and thus two find views),
+                    // clicking on one will shift the focus to the editor it's attached to
+                    let editor = editor.get_untracked();
+                    if let Some(editor_tab_id) = editor.editor_tab_id.get_untracked()
+                    {
+                        editor
+                            .common
+                            .internal_command
+                            .send(InternalCommand::FocusEditorTab { editor_tab_id });
+                    }
+                    focus.set(Focus::Workbench);
+                    // Request focus on the app view, as our current method of dispatching pointer events
+                    // is from the app_view to the actual editor. That's also why this stops the pointer
+                    // event is stopped here, as otherwise our default handling would make it go through to
+                    // the editor.
+                    common
+                        .window_common
+                        .app_view_id
+                        .get_untracked()
+                        .request_focus();
                 }),
-                replace_editor_view(
-                    replace_editor,
-                    replace_active,
-                    replace_focus,
-                    is_active,
-                    find_focus,
-                ),
-                clickable_icon(
-                    || LapceIcons::SEARCH_REPLACE,
-                    move || {
-                        let text = replace_doc
-                            .get_untracked()
-                            .buffer
-                            .with_untracked(|b| b.to_string());
-                        editor.get_untracked().replace_next(&text);
-                    },
-                    move || false,
-                    || false,
-                    || "Replace Next",
-                    config,
-                )
-                .style(|s| s.padding_left(6.0)),
-                clickable_icon(
-                    || LapceIcons::SEARCH_REPLACE_ALL,
-                    move || {
-                        let text = replace_doc
-                            .get_untracked()
-                            .buffer
-                            .with_untracked(|b| b.to_string());
-                        editor.get_untracked().replace_all(&text);
-                    },
-                    move || false,
-                    || false,
-                    || "Replace All",
-                    config,
-                )
-                .style(|s| s.padding_left(6.0)),
-            ))
-            .style(move |s| {
-                s.items_center()
-                    .margin_top(4.0)
-                    .apply_if(!replace_active.get(), |s| s.hide())
-            }),
-        ))
+        )
         .style(move |s| {
-            let config = config.get();
-            s.margin_right(50.0)
-                .background(config.color(LapceColor::PANEL_BACKGROUND))
-                .border_radius(6.0)
-                .border(1.0)
-                .border_color(config.color(LapceColor::LAPCE_BORDER))
-                .padding_vert(4.0)
-                .cursor(CursorStyle::Default)
-                .flex_col()
+            s.absolute()
+                .margin_top(-1.0)
+                .width_pct(100.0)
+                .justify_end()
+                .apply_if(!find_visual.get(), |s| s.hide())
         })
-        .on_event_stop(listener::PointerDown, move |_, _| {
-            // Shift the editor tab focus to the editor the find search is attached to
-            // So that if you have two tabs open side-by-side (and thus two find views),
-            // clicking on one will shift the focus to the editor it's attached to
-            let editor = editor.get_untracked();
-            if let Some(editor_tab_id) = editor.editor_tab_id.get_untracked() {
-                editor
-                    .common
-                    .internal_command
-                    .send(InternalCommand::FocusEditorTab { editor_tab_id });
-            }
-            focus.set(Focus::Workbench);
-            // Request focus on the app view, as our current method of dispatching pointer events
-            // is from the app_view to the actual editor. That's also why this stops the pointer
-            // event is stopped here, as otherwise our default handling would make it go through to
-            // the editor.
-            common
-                .window_common
-                .app_view_id
-                .get_untracked()
-                .request_focus();
-        }),
-    )
-    .style(move |s| {
-        s.absolute()
-            .margin_top(-1.0)
-            .width_pct(100.0)
-            .justify_end()
-            .apply_if(!find_visual.get(), |s| s.hide())
-    })
 }
 
 /// Iterator over (len, color, modified) for each change in the diff

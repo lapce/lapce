@@ -20,7 +20,7 @@ use std::{
 use anyhow::{Context, Result, anyhow};
 use clap::Parser;
 use floem::{
-    IntoView, View,
+    IntoView, ParentView, View,
     action::show_context_menu,
     event::{EventPropagation, listener},
     ext_event::create_ext_action,
@@ -46,12 +46,10 @@ use floem::{
     text::{FontStyle, FontWeight, TextBoxEdge},
     unit::PxPctAuto,
     views::{
-        Decorators, VirtualVector, clip, container, drag_resize_window_area,
-        drag_window_area, dyn_stack,
+        Clip, Decorators, DragResizeWindowArea, DragWindowArea, Empty, Label,
+        RichText, Stack, Svg, Tab, Tooltip, VirtualStack, VirtualVector,
         editor::{core::register::Clipboard, text::SystemClipboard},
-        empty, label, rich_text,
-        scroll::{PropagatePointerWheel, VerticalScrollAsHorizontal, scroll},
-        stack, svg, tab, text, tooltip, virtual_stack,
+        scroll::{PropagatePointerWheel, Scroll, VerticalScrollAsHorizontal},
     },
     window::{ResizeDirection, WindowConfig, WindowId},
 };
@@ -509,110 +507,152 @@ impl AppData {
         let config = window_data.config;
         // The KeyDown and PointerDown event handlers both need ownership of a WindowData object.
         let key_down_window_data = window_data.clone();
-        let view = stack((
-            workspace_tab_header(window_data.clone()),
-            window(window_data.clone()),
-            stack((
-                drag_resize_window_area(ResizeDirection::West, empty()).style(|s| {
-                    s.absolute().width(4.0).height_full().pointer_events_auto()
-                }),
-                drag_resize_window_area(ResizeDirection::North, empty()).style(
-                    |s| s.absolute().width_full().height(4.0).pointer_events_auto(),
-                ),
-                drag_resize_window_area(ResizeDirection::East, empty()).style(
-                    move |s| {
+        let view = Stack::new()
+            .children((
+                workspace_tab_header(window_data.clone()),
+                window(window_data.clone()),
+                Stack::new()
+                    .children((
+                        DragResizeWindowArea::new(ResizeDirection::West)
+                            .children(Empty::new())
+                            .style(|s| {
+                                s.absolute()
+                                    .width(4.0)
+                                    .height_full()
+                                    .pointer_events_auto()
+                            }),
+                        DragResizeWindowArea::new(ResizeDirection::North)
+                            .children(Empty::new())
+                            .style(|s| {
+                                s.absolute()
+                                    .width_full()
+                                    .height(4.0)
+                                    .pointer_events_auto()
+                            }),
+                        DragResizeWindowArea::new(ResizeDirection::East)
+                            .children(Empty::new())
+                            .style(move |s| {
+                                s.absolute()
+                                    .margin_left(
+                                        window_size.get().width as f32 - 4.0,
+                                    )
+                                    .width(4.0)
+                                    .height_full()
+                                    .pointer_events_auto()
+                            }),
+                        DragResizeWindowArea::new(ResizeDirection::South)
+                            .children(Empty::new())
+                            .style(move |s| {
+                                s.absolute()
+                                    .margin_top(
+                                        window_size.get().height as f32 - 4.0,
+                                    )
+                                    .width_full()
+                                    .height(4.0)
+                                    .pointer_events_auto()
+                            }),
+                        DragResizeWindowArea::new(ResizeDirection::NorthWest)
+                            .children(Empty::new())
+                            .style(|s| {
+                                s.absolute()
+                                    .width(20.0)
+                                    .height(4.0)
+                                    .pointer_events_auto()
+                            }),
+                        DragResizeWindowArea::new(ResizeDirection::NorthWest)
+                            .children(Empty::new())
+                            .style(|s| {
+                                s.absolute()
+                                    .width(4.0)
+                                    .height(20.0)
+                                    .pointer_events_auto()
+                            }),
+                        DragResizeWindowArea::new(ResizeDirection::NorthEast)
+                            .children(Empty::new())
+                            .style(move |s| {
+                                s.absolute()
+                                    .margin_left(
+                                        window_size.get().width as f32 - 20.0,
+                                    )
+                                    .width(20.0)
+                                    .height(4.0)
+                                    .pointer_events_auto()
+                            }),
+                        DragResizeWindowArea::new(ResizeDirection::NorthEast)
+                            .children(Empty::new())
+                            .style(move |s| {
+                                s.absolute()
+                                    .margin_left(
+                                        window_size.get().width as f32 - 4.0,
+                                    )
+                                    .width(4.0)
+                                    .height(20.0)
+                                    .pointer_events_auto()
+                            }),
+                        DragResizeWindowArea::new(ResizeDirection::SouthWest)
+                            .children(Empty::new())
+                            .style(move |s| {
+                                s.absolute()
+                                    .margin_top(
+                                        window_size.get().height as f32 - 4.0,
+                                    )
+                                    .width(20.0)
+                                    .height(4.0)
+                                    .pointer_events_auto()
+                            }),
+                        DragResizeWindowArea::new(ResizeDirection::SouthWest)
+                            .children(Empty::new())
+                            .style(move |s| {
+                                s.absolute()
+                                    .margin_top(
+                                        window_size.get().height as f32 - 20.0,
+                                    )
+                                    .width(4.0)
+                                    .height(20.0)
+                                    .pointer_events_auto()
+                            }),
+                        DragResizeWindowArea::new(ResizeDirection::SouthEast)
+                            .children(Empty::new())
+                            .style(move |s| {
+                                s.absolute()
+                                    .margin_left(
+                                        window_size.get().width as f32 - 20.0,
+                                    )
+                                    .margin_top(
+                                        window_size.get().height as f32 - 4.0,
+                                    )
+                                    .width(20.0)
+                                    .height(4.0)
+                                    .pointer_events_auto()
+                            }),
+                        DragResizeWindowArea::new(ResizeDirection::SouthEast)
+                            .children(Empty::new())
+                            .style(move |s| {
+                                s.absolute()
+                                    .margin_left(
+                                        window_size.get().width as f32 - 4.0,
+                                    )
+                                    .margin_top(
+                                        window_size.get().height as f32 - 20.0,
+                                    )
+                                    .width(4.0)
+                                    .height(20.0)
+                                    .pointer_events_auto()
+                            }),
+                    ))
+                    .debug_name("Drag Resize Areas")
+                    .style(move |s| {
                         s.absolute()
-                            .margin_left(window_size.get().width as f32 - 4.0)
-                            .width(4.0)
-                            .height_full()
-                            .pointer_events_auto()
-                    },
-                ),
-                drag_resize_window_area(ResizeDirection::South, empty()).style(
-                    move |s| {
-                        s.absolute()
-                            .margin_top(window_size.get().height as f32 - 4.0)
-                            .width_full()
-                            .height(4.0)
-                            .pointer_events_auto()
-                    },
-                ),
-                drag_resize_window_area(ResizeDirection::NorthWest, empty()).style(
-                    |s| s.absolute().width(20.0).height(4.0).pointer_events_auto(),
-                ),
-                drag_resize_window_area(ResizeDirection::NorthWest, empty()).style(
-                    |s| s.absolute().width(4.0).height(20.0).pointer_events_auto(),
-                ),
-                drag_resize_window_area(ResizeDirection::NorthEast, empty()).style(
-                    move |s| {
-                        s.absolute()
-                            .margin_left(window_size.get().width as f32 - 20.0)
-                            .width(20.0)
-                            .height(4.0)
-                            .pointer_events_auto()
-                    },
-                ),
-                drag_resize_window_area(ResizeDirection::NorthEast, empty()).style(
-                    move |s| {
-                        s.absolute()
-                            .margin_left(window_size.get().width as f32 - 4.0)
-                            .width(4.0)
-                            .height(20.0)
-                            .pointer_events_auto()
-                    },
-                ),
-                drag_resize_window_area(ResizeDirection::SouthWest, empty()).style(
-                    move |s| {
-                        s.absolute()
-                            .margin_top(window_size.get().height as f32 - 4.0)
-                            .width(20.0)
-                            .height(4.0)
-                            .pointer_events_auto()
-                    },
-                ),
-                drag_resize_window_area(ResizeDirection::SouthWest, empty()).style(
-                    move |s| {
-                        s.absolute()
-                            .margin_top(window_size.get().height as f32 - 20.0)
-                            .width(4.0)
-                            .height(20.0)
-                            .pointer_events_auto()
-                    },
-                ),
-                drag_resize_window_area(ResizeDirection::SouthEast, empty()).style(
-                    move |s| {
-                        s.absolute()
-                            .margin_left(window_size.get().width as f32 - 20.0)
-                            .margin_top(window_size.get().height as f32 - 4.0)
-                            .width(20.0)
-                            .height(4.0)
-                            .pointer_events_auto()
-                    },
-                ),
-                drag_resize_window_area(ResizeDirection::SouthEast, empty()).style(
-                    move |s| {
-                        s.absolute()
-                            .margin_left(window_size.get().width as f32 - 4.0)
-                            .margin_top(window_size.get().height as f32 - 20.0)
-                            .width(4.0)
-                            .height(20.0)
-                            .pointer_events_auto()
-                    },
-                ),
+                            .size_full()
+                            .apply_if(
+                                cfg!(target_os = "macos")
+                                    || !config.get_untracked().core.custom_titlebar,
+                                |s| s.hide(),
+                            )
+                            .pointer_events_none()
+                    }),
             ))
-            .debug_name("Drag Resize Areas")
-            .style(move |s| {
-                s.absolute()
-                    .size_full()
-                    .apply_if(
-                        cfg!(target_os = "macos")
-                            || !config.get_untracked().core.custom_titlebar,
-                        |s| s.hide(),
-                    )
-                    .pointer_events_none()
-            }),
-        ))
-        .style(|s| s.flex_col().size_full());
+            .style(|s| s.flex_col().size_full());
         let view_id = view.id();
         app_view_id.set(view_id);
 
@@ -731,41 +771,46 @@ fn editor_tab_header(
 
             use crate::config::ui::TabCloseButton;
 
-            let tab_icon = container({
-                svg("")
-                    .update_value(move || info.with(|info| info.icon.clone()))
-                    .style(move |s| {
-                        let config = config.get();
-                        let size = config.ui.icon_size() as f32;
-                        s.size(size, size)
-                            .apply_opt(info.with(|info| info.color), |s, c| {
-                                s.color(c)
-                            })
-                            .apply_if(
-                                !info.with(|info| info.is_pristine)
-                                    && config.ui.tab_close_button
-                                        == TabCloseButton::Off,
-                                |s| s.color(config.color(LapceColor::LAPCE_WARN)),
-                            )
-                    })
-            })
-            .style(|s| s.padding(4.));
+            let tab_icon = Stack::new()
+                .children({
+                    Svg::new("")
+                        .update_value(move || info.with(|info| info.icon.clone()))
+                        .style(move |s| {
+                            let config = config.get();
+                            let size = config.ui.icon_size() as f32;
+                            s.size(size, size)
+                                .apply_opt(info.with(|info| info.color), |s, c| {
+                                    s.color(c)
+                                })
+                                .apply_if(
+                                    !info.with(|info| info.is_pristine)
+                                        && config.ui.tab_close_button
+                                            == TabCloseButton::Off,
+                                    |s| {
+                                        s.color(config.color(LapceColor::LAPCE_WARN))
+                                    },
+                                )
+                        })
+                })
+                .style(|s| s.padding(4.));
 
-            let tab_content = tooltip(
-                label(move || info.with(|info| info.name.clone())).style(move |s| {
-                    s.apply_if(
-                        !info
-                            .with(|info| info.confirmed)
-                            .map(|confirmed| confirmed.get())
-                            .unwrap_or(true),
-                        |s| s.font_style(FontStyle::Italic),
-                    )
-                    .selectable(false)
-                }),
+            let tab_content = Tooltip::new(
+                Label::new(move || info.with(|info| info.name.clone())).style(
+                    move |s| {
+                        s.apply_if(
+                            !info
+                                .with(|info| info.confirmed)
+                                .map(|confirmed| confirmed.get())
+                                .unwrap_or(true),
+                            |s| s.font_style(FontStyle::Italic),
+                        )
+                        .selectable(false)
+                    },
+                ),
                 move || {
                     tooltip_tip(
                         config,
-                        text(info.with(|info| {
+                        Label::new(info.with(|info| {
                             info.path
                                 .clone()
                                 .map(|path| path.display().to_string())
@@ -804,55 +849,58 @@ fn editor_tab_header(
                 hovered.set(false);
             });
 
-            stack((
-                tab_icon.style(move |s| {
-                    let tab_close_button = config.get().ui.tab_close_button;
-                    s.apply_if(tab_close_button == TabCloseButton::Left, |s| {
-                        s.grid_column(Line {
-                            start: style_helpers::line(3),
-                            end: style_helpers::span(1),
+            Stack::new()
+                .children((
+                    tab_icon.style(move |s| {
+                        let tab_close_button = config.get().ui.tab_close_button;
+                        s.apply_if(tab_close_button == TabCloseButton::Left, |s| {
+                            s.grid_column(Line {
+                                start: style_helpers::line(3),
+                                end: style_helpers::span(1),
+                            })
                         })
-                    })
-                }),
-                tab_content.style(move |s| {
-                    let tab_close_button = config.get().ui.tab_close_button;
-                    s.apply_if(tab_close_button == TabCloseButton::Left, |s| {
-                        s.grid_column(Line {
-                            start: style_helpers::line(2),
-                            end: style_helpers::span(1),
+                    }),
+                    tab_content.style(move |s| {
+                        let tab_close_button = config.get().ui.tab_close_button;
+                        s.apply_if(tab_close_button == TabCloseButton::Left, |s| {
+                            s.grid_column(Line {
+                                start: style_helpers::line(2),
+                                end: style_helpers::span(1),
+                            })
                         })
-                    })
-                    .apply_if(tab_close_button == TabCloseButton::Off, |s| {
-                        s.padding_right(4.)
-                    })
-                }),
-                tab_close_button.style(move |s| {
-                    let tab_close_button = config.get().ui.tab_close_button;
-                    s.apply_if(tab_close_button == TabCloseButton::Left, |s| {
-                        s.grid_column(Line {
-                            start: style_helpers::line(1),
-                            end: style_helpers::span(1),
+                        .apply_if(tab_close_button == TabCloseButton::Off, |s| {
+                            s.padding_right(4.)
                         })
-                    })
-                    .apply_if(tab_close_button == TabCloseButton::Off, |s| s.hide())
-                }),
-            ))
-            .style(move |s| {
-                s.items_center()
-                    .justify_center()
-                    .border_left(if i.get() == 0 { 1.0 } else { 0.0 })
-                    .border_right(1.0)
-                    .border_color(config.get().color(LapceColor::LAPCE_BORDER))
-                    .padding_horiz(6.)
-                    .gap(6.)
-                    .grid()
-                    .grid_template_columns(vec![auto(), fr(1_f32), auto()])
-                    .apply_if(
-                        config.get().ui.tab_separator_height
-                            == TabSeparatorHeight::Full,
-                        |s| s.height_full(),
-                    )
-            })
+                    }),
+                    tab_close_button.style(move |s| {
+                        let tab_close_button = config.get().ui.tab_close_button;
+                        s.apply_if(tab_close_button == TabCloseButton::Left, |s| {
+                            s.grid_column(Line {
+                                start: style_helpers::line(1),
+                                end: style_helpers::span(1),
+                            })
+                        })
+                        .apply_if(tab_close_button == TabCloseButton::Off, |s| {
+                            s.hide()
+                        })
+                    }),
+                ))
+                .style(move |s| {
+                    s.items_center()
+                        .justify_center()
+                        .border_left(if i.get() == 0 { 1.0 } else { 0.0 })
+                        .border_right(1.0)
+                        .border_color(config.get().color(LapceColor::LAPCE_BORDER))
+                        .padding_horiz(6.)
+                        .gap(6.)
+                        .grid()
+                        .grid_template_columns(vec![auto(), fr(1_f32), auto()])
+                        .apply_if(
+                            config.get().ui.tab_separator_height
+                                == TabSeparatorHeight::Full,
+                            |s| s.height_full(),
+                        )
+                })
         };
 
         let confirmed = match local_child {
@@ -870,354 +918,383 @@ fn editor_tab_header(
 
         let header_content_size = RwSignal::new(Size::ZERO);
         let drag_over_left: RwSignal<Option<bool>> = RwSignal::new(None);
-        stack((
-            child_view
-                .on_double_click_stop(move |_| {
-                    if let Some(confirmed) = confirmed {
-                        confirmed.set(true);
-                    }
-                })
-                .on_event(listener::PointerDown, move |_, pointer_event| {
-                    if pointer_event.button == Some(PointerButton::Auxiliary) {
+        Stack::new()
+            .children((
+                child_view
+                    .on_double_click_stop(move |_| {
+                        if let Some(confirmed) = confirmed {
+                            confirmed.set(true);
+                        }
+                    })
+                    .on_event(listener::PointerDown, move |_, pointer_event| {
+                        if pointer_event.button == Some(PointerButton::Auxiliary) {
+                            let editor_tab_id =
+                                editor_tab.with_untracked(|t| t.editor_tab_id);
+                            internal_command.send(
+                                InternalCommand::EditorTabChildClose {
+                                    editor_tab_id,
+                                    child: child_for_mouse_close.clone(),
+                                },
+                            );
+                            EventPropagation::Stop
+                        } else {
+                            editor_tab.update(|editor_tab| {
+                                editor_tab.active = i.get_untracked();
+                            });
+                            EventPropagation::Continue
+                        }
+                    })
+                    .on_secondary_click_stop(move |_| {
                         let editor_tab_id =
                             editor_tab.with_untracked(|t| t.editor_tab_id);
-                        internal_command.send(
-                            InternalCommand::EditorTabChildClose {
-                                editor_tab_id,
-                                child: child_for_mouse_close.clone(),
-                            },
-                        );
-                        EventPropagation::Stop
-                    } else {
-                        editor_tab.update(|editor_tab| {
-                            editor_tab.active = i.get_untracked();
-                        });
-                        EventPropagation::Continue
-                    }
-                })
-                .on_secondary_click_stop(move |_| {
-                    let editor_tab_id =
-                        editor_tab.with_untracked(|t| t.editor_tab_id);
 
-                    tab_secondary_click(
-                        internal_command,
-                        editor_tab_id,
-                        child_for_mouse_close_2.clone(),
-                    );
-                })
-                .on_event_stop(listener::DragStart, move |_, _| {
-                    dragging.set(Some((i, editor_tab_id)));
-                })
-                .on_event_stop(listener::DragEnd, move |_, _| {
-                    dragging.set(None);
-                })
-                .on_event_stop(listener::DragCancel, move |_, _| {
-                    dragging.set(None);
-                })
-                .on_event_stop(LayoutChangedListener, move |_, e| {
-                    let rect = e.new_box;
-                    header_content_size.set(rect.size());
-                })
-                .draggable()
-                .dragging_style(move |s| {
-                    let config = config.get();
-                    s.border(1.0)
-                        .border_radius(6.0)
-                        .background(
-                            config
-                                .color(LapceColor::PANEL_BACKGROUND)
-                                .multiply_alpha(0.7),
-                        )
-                        .border_color(config.color(LapceColor::LAPCE_BORDER))
-                })
-                .style(|s| s.align_items(AlignItems::CENTER).flex_grow(1.0f32)),
-            empty()
-                .style(move |s| {
-                    s.size_full()
-                        .border_bottom(if editor_tab_active.get() == i.get() {
-                            2.0
-                        } else {
-                            0.0
-                        })
-                        .border_color(config.get().color(if is_focused() {
-                            LapceColor::LAPCE_TAB_ACTIVE_UNDERLINE
-                        } else {
-                            LapceColor::LAPCE_TAB_INACTIVE_UNDERLINE
-                        }))
-                })
-                .style(|s| {
-                    s.absolute()
-                        .padding_horiz(3.0)
-                        .size_full()
-                        .pointer_events_none()
-                })
-                .debug_name("Drop Indicator"),
-            empty()
-                .style(move |s| {
-                    let i = i.get();
-                    let drag_over_left = drag_over_left.get();
-                    s.absolute()
-                        .margin_left(if i == 0 { 0.0 } else { -2.0 })
-                        .height_full()
-                        .width(
-                            header_content_size.get().width as f32
-                                + if i == 0 { 1.0 } else { 3.0 },
-                        )
-                        .apply_if(drag_over_left.is_none(), |s| s.hide())
-                        .apply_if(drag_over_left.is_some(), |s| {
-                            if let Some(drag_over_left) = drag_over_left {
-                                if drag_over_left {
-                                    s.border_left(3.0)
-                                } else {
-                                    s.border_right(3.0)
-                                }
+                        tab_secondary_click(
+                            internal_command,
+                            editor_tab_id,
+                            child_for_mouse_close_2.clone(),
+                        );
+                    })
+                    .on_event_stop(listener::DragStart, move |_, _| {
+                        dragging.set(Some((i, editor_tab_id)));
+                    })
+                    .on_event_stop(listener::DragEnd, move |_, _| {
+                        dragging.set(None);
+                    })
+                    .on_event_stop(listener::DragCancel, move |_, _| {
+                        dragging.set(None);
+                    })
+                    .on_event_stop(LayoutChangedListener, move |_, e| {
+                        let rect = e.new_box;
+                        header_content_size.set(rect.size());
+                    })
+                    .draggable()
+                    .dragging_style(move |s| {
+                        let config = config.get();
+                        s.border(1.0)
+                            .border_radius(6.0)
+                            .background(
+                                config
+                                    .color(LapceColor::PANEL_BACKGROUND)
+                                    .multiply_alpha(0.7),
+                            )
+                            .border_color(config.color(LapceColor::LAPCE_BORDER))
+                    })
+                    .style(|s| s.align_items(AlignItems::CENTER).flex_grow(1.0f32)),
+                Empty::new()
+                    .style(move |s| {
+                        s.size_full()
+                            .border_bottom(if editor_tab_active.get() == i.get() {
+                                2.0
                             } else {
-                                s
-                            }
-                        })
-                        .border_color(
-                            config
-                                .get()
-                                .color(LapceColor::LAPCE_TAB_ACTIVE_UNDERLINE)
-                                .multiply_alpha(0.5),
-                        )
-                })
-                .debug_name("Active Tab Indicator"),
-        ))
-        .on_event_stop(LayoutChangedListener, move |_, e| {
-            let rect = e.new_box;
-            layout_rect.set(rect);
-        })
-        .style(move |s| {
-            let config = config.get();
-            s.height_full()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .cursor(CursorStyle::Pointer)
-                .hover(|s| s.background(config.color(LapceColor::HOVER_BACKGROUND)))
-        })
-        .debug_name("Tab and Active Indicator")
-        .on_event_stop(listener::DragTargetMove, move |_, drag_event| {
-            if dragging.with_untracked(|dragging| dragging.is_some()) {
-                let new_left = drag_event.current_state.logical_point().x
-                    < header_content_size.get_untracked().width / 2.0;
-                if drag_over_left.get_untracked() != Some(new_left) {
-                    drag_over_left.set(Some(new_left));
+                                0.0
+                            })
+                            .border_color(config.get().color(if is_focused() {
+                                LapceColor::LAPCE_TAB_ACTIVE_UNDERLINE
+                            } else {
+                                LapceColor::LAPCE_TAB_INACTIVE_UNDERLINE
+                            }))
+                    })
+                    .style(|s| {
+                        s.absolute()
+                            .padding_horiz(3.0)
+                            .size_full()
+                            .pointer_events_none()
+                    })
+                    .debug_name("Drop Indicator"),
+                Empty::new()
+                    .style(move |s| {
+                        let i = i.get();
+                        let drag_over_left = drag_over_left.get();
+                        s.absolute()
+                            .margin_left(if i == 0 { 0.0 } else { -2.0 })
+                            .height_full()
+                            .width(
+                                header_content_size.get().width as f32
+                                    + if i == 0 { 1.0 } else { 3.0 },
+                            )
+                            .apply_if(drag_over_left.is_none(), |s| s.hide())
+                            .apply_if(drag_over_left.is_some(), |s| {
+                                if let Some(drag_over_left) = drag_over_left {
+                                    if drag_over_left {
+                                        s.border_left(3.0)
+                                    } else {
+                                        s.border_right(3.0)
+                                    }
+                                } else {
+                                    s
+                                }
+                            })
+                            .border_color(
+                                config
+                                    .get()
+                                    .color(LapceColor::LAPCE_TAB_ACTIVE_UNDERLINE)
+                                    .multiply_alpha(0.5),
+                            )
+                    })
+                    .debug_name("Active Tab Indicator"),
+            ))
+            .on_event_stop(LayoutChangedListener, move |_, e| {
+                let rect = e.new_box;
+                layout_rect.set(rect);
+            })
+            .style(move |s| {
+                let config = config.get();
+                s.height_full()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .cursor(CursorStyle::Pointer)
+                    .hover(|s| {
+                        s.background(config.color(LapceColor::HOVER_BACKGROUND))
+                    })
+            })
+            .debug_name("Tab and Active Indicator")
+            .on_event_stop(listener::DragTargetMove, move |_, drag_event| {
+                if dragging.with_untracked(|dragging| dragging.is_some()) {
+                    let new_left = drag_event.current_state.logical_point().x
+                        < header_content_size.get_untracked().width / 2.0;
+                    if drag_over_left.get_untracked() != Some(new_left) {
+                        drag_over_left.set(Some(new_left));
+                    }
                 }
-            }
-        })
-        .on_event(listener::DragTargetDrop, move |cx, drag_event| {
-            if let Some((from_index, from_editor_tab_id)) = dragging.get_untracked()
-            {
-                cx.prevent_default();
+            })
+            .on_event(listener::DragTargetDrop, move |cx, drag_event| {
+                if let Some((from_index, from_editor_tab_id)) =
+                    dragging.get_untracked()
+                {
+                    cx.prevent_default();
+                    drag_over_left.set(None);
+                    let left = drag_event.current_state.logical_point().x
+                        < header_content_size.get_untracked().width / 2.0;
+                    let index = i.get_untracked();
+                    let new_index = if left { index } else { index + 1 };
+                    main_split.move_editor_tab_child(
+                        from_editor_tab_id,
+                        editor_tab_id,
+                        from_index.get_untracked(),
+                        new_index,
+                    );
+                    EventPropagation::Stop
+                } else {
+                    EventPropagation::Continue
+                }
+            })
+            .on_event_stop(listener::DragTargetLeave, move |_, _| {
                 drag_over_left.set(None);
-                let left = drag_event.current_state.logical_point().x
-                    < header_content_size.get_untracked().width / 2.0;
-                let index = i.get_untracked();
-                let new_index = if left { index } else { index + 1 };
-                main_split.move_editor_tab_child(
-                    from_editor_tab_id,
-                    editor_tab_id,
-                    from_index.get_untracked(),
-                    new_index,
-                );
-                EventPropagation::Stop
-            } else {
-                EventPropagation::Continue
-            }
-        })
-        .on_event_stop(listener::DragTargetLeave, move |_, _| {
-            drag_over_left.set(None);
-        })
+            })
     };
 
     let content_size = RwSignal::new(Size::ZERO);
     let scroll_offset = RwSignal::new(Rect::ZERO);
-    stack((
-        stack({
-            let size = RwSignal::new(Size::ZERO);
-            (
-                clip(empty().style(move |s| {
-                    let config = config.get();
-                    s.absolute()
-                        .height_full()
-                        .width(size.get().width as f32)
-                        .background(config.color(LapceColor::PANEL_BACKGROUND))
-                        .box_shadow_blur(3.0)
-                        .box_shadow_color(
-                            config.color(LapceColor::LAPCE_DROPDOWN_SHADOW),
-                        )
-                }))
-                .style(move |s| {
-                    let scroll_offset = scroll_offset.get();
-                    s.absolute()
-                        .width(size.get().width as f32 + 30.0)
-                        .height_full()
-                        .apply_if(scroll_offset.x0 == 0.0, |s| s.hide())
-                }),
-                stack((
-                    clickable_icon(
-                        || LapceIcons::TAB_PREVIOUS,
-                        move || {
-                            workbench_command
-                                .send(LapceWorkbenchCommand::PreviousEditorTab);
-                        },
-                        || false,
-                        || false,
-                        || "Previous Tab",
-                        config,
+    Stack::new()
+        .children((
+            Stack::new()
+                .children({
+                    let size = RwSignal::new(Size::ZERO);
+                    (
+                        Clip::new()
+                            .children(Empty::new().style(move |s| {
+                                let config = config.get();
+                                s.absolute()
+                                    .height_full()
+                                    .width(size.get().width as f32)
+                                    .background(
+                                        config.color(LapceColor::PANEL_BACKGROUND),
+                                    )
+                                    .box_shadow_blur(3.0)
+                                    .box_shadow_color(
+                                        config.color(
+                                            LapceColor::LAPCE_DROPDOWN_SHADOW,
+                                        ),
+                                    )
+                            }))
+                            .style(move |s| {
+                                let scroll_offset = scroll_offset.get();
+                                s.absolute()
+                                    .width(size.get().width as f32 + 30.0)
+                                    .height_full()
+                                    .apply_if(scroll_offset.x0 == 0.0, |s| s.hide())
+                            }),
+                        Stack::new()
+                            .children((
+                                clickable_icon(
+                                    || LapceIcons::TAB_PREVIOUS,
+                                    move || {
+                                        workbench_command.send(
+                                            LapceWorkbenchCommand::PreviousEditorTab,
+                                        );
+                                    },
+                                    || false,
+                                    || false,
+                                    || "Previous Tab",
+                                    config,
+                                )
+                                .style(|s| s.margin_horiz(6.0).margin_vert(7.0)),
+                                clickable_icon(
+                                    || LapceIcons::TAB_NEXT,
+                                    move || {
+                                        workbench_command.send(
+                                            LapceWorkbenchCommand::NextEditorTab,
+                                        );
+                                    },
+                                    || false,
+                                    || false,
+                                    || "Next Tab",
+                                    config,
+                                )
+                                .style(|s| s.margin_right(6.0)),
+                            ))
+                            .on_event_stop(LayoutChangedListener, move |_, e| {
+                                let rect = e.new_box;
+                                size.set(rect.size());
+                            })
+                            .debug_name("Next/Previoius Tab Buttons")
+                            .style(move |s| s.items_center()),
                     )
-                    .style(|s| s.margin_horiz(6.0).margin_vert(7.0)),
-                    clickable_icon(
-                        || LapceIcons::TAB_NEXT,
-                        move || {
-                            workbench_command
-                                .send(LapceWorkbenchCommand::NextEditorTab);
-                        },
-                        || false,
-                        || false,
-                        || "Next Tab",
-                        config,
+                })
+                .style(|s| s.flex_shrink(0f32)),
+            Stack::new()
+                .children(
+                    Scroll::new({
+                        Stack::new()
+                            .keyed_children(items, key, view_fn)
+                            .on_event_stop(LayoutChangedListener, move |_, e| {
+                                let rect = e.new_box;
+                                let size = rect.size();
+                                if content_size.get_untracked() != size {
+                                    content_size.set(size);
+                                }
+                            })
+                            .debug_name("Horizontal Tab Stack")
+                            .style(|s| s.height_full().items_center())
+                    })
+                    .on_viewport(move |rect| {
+                        scroll_offset.set(rect);
+                    })
+                    .ensure_visible(move || {
+                        let active = editor_tab_active.get();
+                        editor_tab
+                            .with_untracked(|editor_tab| {
+                                editor_tab.children[active].1
+                            })
+                            .get_untracked()
+                    })
+                    .custom_style(|s| s.hide_bars(true))
+                    .style(|s| {
+                        s.set(VerticalScrollAsHorizontal, true)
+                            .absolute()
+                            .size_full()
+                            .scrollbar_width(0.0)
+                    }),
+                )
+                .style(|s| {
+                    s.height_full()
+                        .flex_grow(1.0f32)
+                        .flex_basis(0.)
+                        .min_width(10.)
+                })
+                .debug_name("Tab scroll"),
+            Stack::new()
+                .children({
+                    let size = RwSignal::new(Size::ZERO);
+                    (
+                        Clip::new()
+                            .children({
+                                Empty::new().style(move |s| {
+                                    let config = config.get();
+                                    s.absolute()
+                                        .height_full()
+                                        .margin_left(30.0)
+                                        .width(size.get().width as f32)
+                                        .background(
+                                            config
+                                                .color(LapceColor::PANEL_BACKGROUND),
+                                        )
+                                        .box_shadow_blur(3.0)
+                                        .box_shadow_color(config.color(
+                                            LapceColor::LAPCE_DROPDOWN_SHADOW,
+                                        ))
+                                })
+                            })
+                            .style(move |s| {
+                                let content_size = content_size.get();
+                                let scroll_offset = scroll_offset.get();
+                                s.absolute()
+                                    .margin_left(-30.0)
+                                    .width(size.get().width as f32 + 30.0)
+                                    .height_full()
+                                    .apply_if(
+                                        scroll_offset.x1 >= content_size.width,
+                                        |s| s.hide(),
+                                    )
+                            }),
+                        Stack::new()
+                            .children((
+                                clickable_icon(
+                                    || LapceIcons::SPLIT_HORIZONTAL,
+                                    move || {
+                                        let editor_tab_id = editor_tab
+                                            .with_untracked(|t| t.editor_tab_id);
+                                        internal_command.send(
+                                            InternalCommand::Split {
+                                                direction: SplitDirection::Vertical,
+                                                editor_tab_id,
+                                            },
+                                        );
+                                    },
+                                    || false,
+                                    || false,
+                                    || "Split Horizontally",
+                                    config,
+                                )
+                                .style(|s| s.margin_left(6.0)),
+                                clickable_icon(
+                                    || LapceIcons::CLOSE,
+                                    move || {
+                                        let editor_tab_id = editor_tab
+                                            .with_untracked(|t| t.editor_tab_id);
+                                        internal_command.send(
+                                            InternalCommand::EditorTabClose {
+                                                editor_tab_id,
+                                            },
+                                        );
+                                    },
+                                    || false,
+                                    || false,
+                                    || "Close All",
+                                    config,
+                                )
+                                .style(|s| s.margin_horiz(6.0)),
+                            ))
+                            .on_event_stop(LayoutChangedListener, move |_, e| {
+                                let rect = e.new_box;
+                                size.set(rect.size());
+                            })
+                            .style(|s| s.items_center().height_full()),
                     )
-                    .style(|s| s.margin_right(6.0)),
-                ))
-                .on_event_stop(LayoutChangedListener, move |_, e| {
-                    let rect = e.new_box;
-                    size.set(rect.size());
                 })
-                .debug_name("Next/Previoius Tab Buttons")
-                .style(move |s| s.items_center()),
-            )
-        })
-        .style(|s| s.flex_shrink(0f32)),
-        container(
-            scroll({
-                dyn_stack(items, key, view_fn)
-                    .on_event_stop(LayoutChangedListener, move |_, e| {
-                        let rect = e.new_box;
-                        let size = rect.size();
-                        if content_size.get_untracked() != size {
-                            content_size.set(size);
-                        }
-                    })
-                    .debug_name("Horizontal Tab Stack")
-                    .style(|s| s.height_full().items_center())
-            })
-            .on_viewport(move |rect| {
-                scroll_offset.set(rect);
-            })
-            .ensure_visible(move || {
-                let active = editor_tab_active.get();
-                editor_tab
-                    .with_untracked(|editor_tab| editor_tab.children[active].1)
-                    .get_untracked()
-            })
-            .custom_style(|s| s.hide_bars(true))
-            .style(|s| {
-                s.set(VerticalScrollAsHorizontal, true)
-                    .absolute()
-                    .size_full()
-                    .scrollbar_width(0.0)
-            }),
-        )
-        .style(|s| {
-            s.height_full()
-                .flex_grow(1.0f32)
-                .flex_basis(0.)
-                .min_width(10.)
-        })
-        .debug_name("Tab scroll"),
-        stack({
-            let size = RwSignal::new(Size::ZERO);
-            (
-                clip({
-                    empty().style(move |s| {
-                        let config = config.get();
-                        s.absolute()
-                            .height_full()
-                            .margin_left(30.0)
-                            .width(size.get().width as f32)
-                            .background(config.color(LapceColor::PANEL_BACKGROUND))
-                            .box_shadow_blur(3.0)
-                            .box_shadow_color(
-                                config.color(LapceColor::LAPCE_DROPDOWN_SHADOW),
-                            )
-                    })
-                })
+                .debug_name("Split/Close Panel Buttons")
                 .style(move |s| {
                     let content_size = content_size.get();
                     let scroll_offset = scroll_offset.get();
-                    s.absolute()
-                        .margin_left(-30.0)
-                        .width(size.get().width as f32 + 30.0)
-                        .height_full()
-                        .apply_if(scroll_offset.x1 >= content_size.width, |s| {
-                            s.hide()
+                    s.height_full()
+                        .flex_shrink(0f32)
+                        .margin_left(PxPctAuto::Auto)
+                        .apply_if(scroll_offset.x1 < content_size.width, |s| {
+                            s.margin_left(0.)
                         })
                 }),
-                stack((
-                    clickable_icon(
-                        || LapceIcons::SPLIT_HORIZONTAL,
-                        move || {
-                            let editor_tab_id =
-                                editor_tab.with_untracked(|t| t.editor_tab_id);
-                            internal_command.send(InternalCommand::Split {
-                                direction: SplitDirection::Vertical,
-                                editor_tab_id,
-                            });
-                        },
-                        || false,
-                        || false,
-                        || "Split Horizontally",
-                        config,
-                    )
-                    .style(|s| s.margin_left(6.0)),
-                    clickable_icon(
-                        || LapceIcons::CLOSE,
-                        move || {
-                            let editor_tab_id =
-                                editor_tab.with_untracked(|t| t.editor_tab_id);
-                            internal_command.send(InternalCommand::EditorTabClose {
-                                editor_tab_id,
-                            });
-                        },
-                        || false,
-                        || false,
-                        || "Close All",
-                        config,
-                    )
-                    .style(|s| s.margin_horiz(6.0)),
-                ))
-                .on_event_stop(LayoutChangedListener, move |_, e| {
-                    let rect = e.new_box;
-                    size.set(rect.size());
-                })
-                .style(|s| s.items_center().height_full()),
-            )
-        })
-        .debug_name("Split/Close Panel Buttons")
+        ))
         .style(move |s| {
-            let content_size = content_size.get();
-            let scroll_offset = scroll_offset.get();
-            s.height_full()
-                .flex_shrink(0f32)
-                .margin_left(PxPctAuto::Auto)
-                .apply_if(scroll_offset.x1 < content_size.width, |s| {
-                    s.margin_left(0.)
-                })
-        }),
-    ))
-    .style(move |s| {
-        let config = config.get();
-        s.items_center()
-            .max_width_full()
-            .border_bottom(1.0)
-            .border_color(config.color(LapceColor::LAPCE_BORDER))
-            .background(config.color(LapceColor::PANEL_BACKGROUND))
-            .height(config.ui.header_height() as i32)
-    })
-    .debug_name("Editor Tab Header")
+            let config = config.get();
+            s.items_center()
+                .max_width_full()
+                .border_bottom(1.0)
+                .border_color(config.color(LapceColor::LAPCE_BORDER))
+                .background(config.color(LapceColor::PANEL_BACKGROUND))
+                .height(config.ui.header_height() as i32)
+        })
+        .debug_name("Editor Tab Header")
 }
 
 fn editor_tab_content(
@@ -1280,7 +1357,7 @@ fn editor_tab_content(
                     )
                     .into_any()
                 } else {
-                    text("empty editor").into_any()
+                    Label::new("empty editor").into_any()
                 }
             }
             EditorTabChild::DiffEditor(diff_editor_id) => {
@@ -1333,69 +1410,74 @@ fn editor_tab_content(
                     });
                     let left_editor = RwSignal::new(diff_editor_data.left.clone());
                     let right_editor = RwSignal::new(diff_editor_data.right.clone());
-                    stack((
-                        container(
-                            editor_container_view(
-                                window_tab_data.clone(),
-                                workspace.clone(),
-                                move |track| {
-                                    is_active(track)
-                                        && if track {
-                                            !focus_right.get()
-                                        } else {
-                                            !focus_right.get_untracked()
-                                        }
-                                },
-                                left_editor,
-                            )
-                            .debug_name("Left Editor"),
-                        )
-                        .on_event_cont(listener::PointerDown, move |_, _| {
-                            focus_right.set(false);
-                        })
-                        .style(move |s| {
-                            s.height_full()
-                                .flex_grow(1.0f32)
-                                .flex_basis(0.0)
-                                .border_right(1.0)
-                                .border_color(
-                                    config.get().color(LapceColor::LAPCE_BORDER),
+                    Stack::new()
+                        .children((
+                            Stack::new()
+                                .children(
+                                    editor_container_view(
+                                        window_tab_data.clone(),
+                                        workspace.clone(),
+                                        move |track| {
+                                            is_active(track)
+                                                && if track {
+                                                    !focus_right.get()
+                                                } else {
+                                                    !focus_right.get_untracked()
+                                                }
+                                        },
+                                        left_editor,
+                                    )
+                                    .debug_name("Left Editor"),
                                 )
-                        }),
-                        container(
-                            editor_container_view(
-                                window_tab_data.clone(),
-                                workspace.clone(),
-                                move |track| {
-                                    is_active(track)
-                                        && if track {
-                                            focus_right.get()
-                                        } else {
-                                            focus_right.get_untracked()
-                                        }
-                                },
-                                right_editor,
-                            )
-                            .debug_name("Right Editor"),
-                        )
-                        .on_event_cont(listener::PointerDown, move |_, _| {
-                            focus_right.set(true);
+                                .on_event_cont(listener::PointerDown, move |_, _| {
+                                    focus_right.set(false);
+                                })
+                                .style(move |s| {
+                                    s.height_full()
+                                        .flex_grow(1.0f32)
+                                        .flex_basis(0.0)
+                                        .border_right(1.0)
+                                        .border_color(
+                                            config
+                                                .get()
+                                                .color(LapceColor::LAPCE_BORDER),
+                                        )
+                                }),
+                            Stack::new()
+                                .children(
+                                    editor_container_view(
+                                        window_tab_data.clone(),
+                                        workspace.clone(),
+                                        move |track| {
+                                            is_active(track)
+                                                && if track {
+                                                    focus_right.get()
+                                                } else {
+                                                    focus_right.get_untracked()
+                                                }
+                                        },
+                                        right_editor,
+                                    )
+                                    .debug_name("Right Editor"),
+                                )
+                                .on_event_cont(listener::PointerDown, move |_, _| {
+                                    focus_right.set(true);
+                                })
+                                .style(|s| {
+                                    s.height_full().flex_grow(1.0f32).flex_basis(0.0)
+                                }),
+                            diff_show_more_section_view(
+                                &diff_editor_data.left,
+                                &diff_editor_data.right,
+                            ),
+                        ))
+                        .style(|s: Style| s.size_full())
+                        .on_cleanup(move || {
+                            diff_editor_scope.dispose();
                         })
-                        .style(|s| {
-                            s.height_full().flex_grow(1.0f32).flex_basis(0.0)
-                        }),
-                        diff_show_more_section_view(
-                            &diff_editor_data.left,
-                            &diff_editor_data.right,
-                        ),
-                    ))
-                    .style(|s: Style| s.size_full())
-                    .on_cleanup(move || {
-                        diff_editor_scope.dispose();
-                    })
-                    .into_any()
+                        .into_any()
                 } else {
-                    text("empty diff editor").into_any()
+                    Label::new("empty diff editor").into_any()
                 }
             }
             EditorTabChild::Settings(_) => {
@@ -1413,7 +1495,7 @@ fn editor_tab_content(
     };
     let active = move || editor_tab.with(|t| t.active);
 
-    tab(move || Some(active()), items, key, view_fn)
+    Tab::new(move || Some(active()), items, key, view_fn)
         .style(|s| s.size_full())
         .debug_name("Editor Tab Content")
 }
@@ -1444,193 +1526,205 @@ fn editor_tab(
     let internal_command = main_split.common.internal_command;
     let tab_size = RwSignal::new(Size::ZERO);
     let drag_over: RwSignal<Option<DragOverPosition>> = RwSignal::new(None);
-    stack((
-        editor_tab_header(
-            window_tab_data.clone(),
-            active_editor_tab,
-            editor_tab,
-            dragging,
-        ),
-        stack((
-            editor_tab_content(
+    Stack::new()
+        .children((
+            editor_tab_header(
                 window_tab_data.clone(),
-                plugin.clone(),
                 active_editor_tab,
                 editor_tab,
+                dragging,
             ),
-            empty()
-                .style(move |s| {
-                    let pos = drag_over.get();
-                    let width = match pos {
-                        Some(pos) => match pos {
-                            DragOverPosition::Top => 100.0,
-                            DragOverPosition::Bottom => 100.0,
-                            DragOverPosition::Left => 50.0,
-                            DragOverPosition::Right => 50.0,
-                            DragOverPosition::Middle => 100.0,
-                        },
-                        None => 100.0,
-                    };
-                    let height = match pos {
-                        Some(pos) => match pos {
-                            DragOverPosition::Top => 50.0,
-                            DragOverPosition::Bottom => 50.0,
-                            DragOverPosition::Left => 100.0,
-                            DragOverPosition::Right => 100.0,
-                            DragOverPosition::Middle => 100.0,
-                        },
-                        None => 100.0,
-                    };
-                    let size = tab_size.get_untracked();
-                    let margin_left = match pos {
-                        Some(pos) => match pos {
-                            DragOverPosition::Top => 0.0,
-                            DragOverPosition::Bottom => 0.0,
-                            DragOverPosition::Left => 0.0,
-                            DragOverPosition::Right => size.width / 2.0,
-                            DragOverPosition::Middle => 0.0,
-                        },
-                        None => 0.0,
-                    };
-                    let margin_top = match pos {
-                        Some(pos) => match pos {
-                            DragOverPosition::Top => 0.0,
-                            DragOverPosition::Bottom => size.height / 2.0,
-                            DragOverPosition::Left => 0.0,
-                            DragOverPosition::Right => 0.0,
-                            DragOverPosition::Middle => 0.0,
-                        },
-                        None => 0.0,
-                    };
-                    s.absolute()
-                        .size_pct(width, height)
-                        .margin_top(margin_top as f32)
-                        .margin_left(margin_left as f32)
-                        .apply_if(pos.is_none(), |s| s.hide())
-                        .background(
-                            config
-                                .get()
-                                .color(LapceColor::EDITOR_DRAG_DROP_BACKGROUND),
-                        )
-                })
-                .debug_name("Drag Over Handle"),
-            empty()
-                .on_event_stop(listener::DragTargetMove, move |_, event| {
-                    if dragging.with_untracked(|dragging| dragging.is_some()) {
-                        {
-                            let pointer_event = event;
-                            let size = tab_size.get_untracked();
-                            let pos = pointer_event.current_state.logical_point();
-                            let new_drag_over = if pos.x < size.width / 4.0 {
-                                DragOverPosition::Left
-                            } else if pos.x > size.width * 3.0 / 4.0 {
-                                DragOverPosition::Right
-                            } else if pos.y < size.height / 4.0 {
-                                DragOverPosition::Top
-                            } else if pos.y > size.height * 3.0 / 4.0 {
-                                DragOverPosition::Bottom
-                            } else {
-                                DragOverPosition::Middle
+            Stack::new()
+                .children((
+                    editor_tab_content(
+                        window_tab_data.clone(),
+                        plugin.clone(),
+                        active_editor_tab,
+                        editor_tab,
+                    ),
+                    Empty::new()
+                        .style(move |s| {
+                            let pos = drag_over.get();
+                            let width = match pos {
+                                Some(pos) => match pos {
+                                    DragOverPosition::Top => 100.0,
+                                    DragOverPosition::Bottom => 100.0,
+                                    DragOverPosition::Left => 50.0,
+                                    DragOverPosition::Right => 50.0,
+                                    DragOverPosition::Middle => 100.0,
+                                },
+                                None => 100.0,
                             };
-                            if drag_over.get_untracked() != Some(new_drag_over) {
-                                drag_over.set(Some(new_drag_over));
-                            }
-                        }
-                    }
-                })
-                .on_event_stop(listener::DragTargetLeave, move |_, _| {
-                    drag_over.set(None);
-                })
-                .on_event(listener::DragTargetDrop, move |_, _| {
-                    if let Some((from_index, from_editor_tab_id)) =
-                        dragging.get_untracked()
-                    {
-                        if let Some(pos) = drag_over.get_untracked() {
-                            match pos {
-                                DragOverPosition::Top => {
-                                    main_split.move_editor_tab_child_to_new_split(
-                                        from_editor_tab_id,
-                                        from_index.get_untracked(),
-                                        editor_tab_id,
-                                        SplitMoveDirection::Up,
-                                    );
-                                }
-                                DragOverPosition::Bottom => {
-                                    main_split.move_editor_tab_child_to_new_split(
-                                        from_editor_tab_id,
-                                        from_index.get_untracked(),
-                                        editor_tab_id,
-                                        SplitMoveDirection::Down,
-                                    );
-                                }
-                                DragOverPosition::Left => {
-                                    main_split.move_editor_tab_child_to_new_split(
-                                        from_editor_tab_id,
-                                        from_index.get_untracked(),
-                                        editor_tab_id,
-                                        SplitMoveDirection::Left,
-                                    );
-                                }
-                                DragOverPosition::Right => {
-                                    main_split.move_editor_tab_child_to_new_split(
-                                        from_editor_tab_id,
-                                        from_index.get_untracked(),
-                                        editor_tab_id,
-                                        SplitMoveDirection::Right,
-                                    );
-                                }
-                                DragOverPosition::Middle => {
-                                    main_split.move_editor_tab_child(
-                                        from_editor_tab_id,
-                                        editor_tab_id,
-                                        from_index.get_untracked(),
-                                        editor_tab.with_untracked(|editor_tab| {
-                                            editor_tab.active + 1
-                                        }),
-                                    );
-                                }
-                            }
-                        }
-                        drag_over.set(None);
-                        EventPropagation::Stop
-                    } else {
-                        EventPropagation::Continue
-                    }
-                })
-                .on_event_stop(LayoutChangedListener, move |_, e| {
-                    let rect = e.new_box;
-                    tab_size.set(rect.size());
-                })
-                .style(move |s| {
-                    s.absolute()
-                        .size_full()
-                        .apply_if(dragging.get().is_none(), |s| {
-                            s.pointer_events_none()
+                            let height = match pos {
+                                Some(pos) => match pos {
+                                    DragOverPosition::Top => 50.0,
+                                    DragOverPosition::Bottom => 50.0,
+                                    DragOverPosition::Left => 100.0,
+                                    DragOverPosition::Right => 100.0,
+                                    DragOverPosition::Middle => 100.0,
+                                },
+                                None => 100.0,
+                            };
+                            let size = tab_size.get_untracked();
+                            let margin_left = match pos {
+                                Some(pos) => match pos {
+                                    DragOverPosition::Top => 0.0,
+                                    DragOverPosition::Bottom => 0.0,
+                                    DragOverPosition::Left => 0.0,
+                                    DragOverPosition::Right => size.width / 2.0,
+                                    DragOverPosition::Middle => 0.0,
+                                },
+                                None => 0.0,
+                            };
+                            let margin_top = match pos {
+                                Some(pos) => match pos {
+                                    DragOverPosition::Top => 0.0,
+                                    DragOverPosition::Bottom => size.height / 2.0,
+                                    DragOverPosition::Left => 0.0,
+                                    DragOverPosition::Right => 0.0,
+                                    DragOverPosition::Middle => 0.0,
+                                },
+                                None => 0.0,
+                            };
+                            s.absolute()
+                                .size_pct(width, height)
+                                .margin_top(margin_top as f32)
+                                .margin_left(margin_left as f32)
+                                .apply_if(pos.is_none(), |s| s.hide())
+                                .background(
+                                    config.get().color(
+                                        LapceColor::EDITOR_DRAG_DROP_BACKGROUND,
+                                    ),
+                                )
                         })
-                }),
+                        .debug_name("Drag Over Handle"),
+                    Empty::new()
+                        .on_event_stop(listener::DragTargetMove, move |_, event| {
+                            if dragging.with_untracked(|dragging| dragging.is_some())
+                            {
+                                {
+                                    let pointer_event = event;
+                                    let size = tab_size.get_untracked();
+                                    let pos =
+                                        pointer_event.current_state.logical_point();
+                                    let new_drag_over = if pos.x < size.width / 4.0 {
+                                        DragOverPosition::Left
+                                    } else if pos.x > size.width * 3.0 / 4.0 {
+                                        DragOverPosition::Right
+                                    } else if pos.y < size.height / 4.0 {
+                                        DragOverPosition::Top
+                                    } else if pos.y > size.height * 3.0 / 4.0 {
+                                        DragOverPosition::Bottom
+                                    } else {
+                                        DragOverPosition::Middle
+                                    };
+                                    if drag_over.get_untracked()
+                                        != Some(new_drag_over)
+                                    {
+                                        drag_over.set(Some(new_drag_over));
+                                    }
+                                }
+                            }
+                        })
+                        .on_event_stop(listener::DragTargetLeave, move |_, _| {
+                            drag_over.set(None);
+                        })
+                        .on_event(listener::DragTargetDrop, move |_, _| {
+                            if let Some((from_index, from_editor_tab_id)) =
+                                dragging.get_untracked()
+                            {
+                                if let Some(pos) = drag_over.get_untracked() {
+                                    match pos {
+                                        DragOverPosition::Top => {
+                                            main_split
+                                                .move_editor_tab_child_to_new_split(
+                                                    from_editor_tab_id,
+                                                    from_index.get_untracked(),
+                                                    editor_tab_id,
+                                                    SplitMoveDirection::Up,
+                                                );
+                                        }
+                                        DragOverPosition::Bottom => {
+                                            main_split
+                                                .move_editor_tab_child_to_new_split(
+                                                    from_editor_tab_id,
+                                                    from_index.get_untracked(),
+                                                    editor_tab_id,
+                                                    SplitMoveDirection::Down,
+                                                );
+                                        }
+                                        DragOverPosition::Left => {
+                                            main_split
+                                                .move_editor_tab_child_to_new_split(
+                                                    from_editor_tab_id,
+                                                    from_index.get_untracked(),
+                                                    editor_tab_id,
+                                                    SplitMoveDirection::Left,
+                                                );
+                                        }
+                                        DragOverPosition::Right => {
+                                            main_split
+                                                .move_editor_tab_child_to_new_split(
+                                                    from_editor_tab_id,
+                                                    from_index.get_untracked(),
+                                                    editor_tab_id,
+                                                    SplitMoveDirection::Right,
+                                                );
+                                        }
+                                        DragOverPosition::Middle => {
+                                            main_split.move_editor_tab_child(
+                                                from_editor_tab_id,
+                                                editor_tab_id,
+                                                from_index.get_untracked(),
+                                                editor_tab.with_untracked(
+                                                    |editor_tab| {
+                                                        editor_tab.active + 1
+                                                    },
+                                                ),
+                                            );
+                                        }
+                                    }
+                                }
+                                drag_over.set(None);
+                                EventPropagation::Stop
+                            } else {
+                                EventPropagation::Continue
+                            }
+                        })
+                        .on_event_stop(LayoutChangedListener, move |_, e| {
+                            let rect = e.new_box;
+                            tab_size.set(rect.size());
+                        })
+                        .style(move |s| {
+                            s.absolute()
+                                .size_full()
+                                .apply_if(dragging.get().is_none(), |s| {
+                                    s.pointer_events_none()
+                                })
+                        }),
+                ))
+                .debug_name("Editor Content and Drag Over")
+                .style(|s| s.size_full()),
         ))
-        .debug_name("Editor Content and Drag Over")
-        .style(|s| s.size_full()),
-    ))
-    .on_event_cont(listener::PointerDown, move |_, _| {
-        if focus.get_untracked() != Focus::Workbench {
-            focus.set(Focus::Workbench);
-        }
-        let editor_tab_id = editor_tab.with_untracked(|t| t.editor_tab_id);
-        internal_command.send(InternalCommand::FocusEditorTab { editor_tab_id });
-    })
-    .on_cleanup(move || {
-        if editor_tabs
-            .with_untracked(|editor_tabs| editor_tabs.contains_key(&editor_tab_id))
-        {
-            return;
-        }
-        editor_tab
-            .with_untracked(|editor_tab| editor_tab.scope)
-            .dispose();
-    })
-    .style(|s| s.flex_col().size_full())
-    .debug_name("Editor Tab (Content + Header)")
+        .on_event_cont(listener::PointerDown, move |_, _| {
+            if focus.get_untracked() != Focus::Workbench {
+                focus.set(Focus::Workbench);
+            }
+            let editor_tab_id = editor_tab.with_untracked(|t| t.editor_tab_id);
+            internal_command.send(InternalCommand::FocusEditorTab { editor_tab_id });
+        })
+        .on_cleanup(move || {
+            if editor_tabs.with_untracked(|editor_tabs| {
+                editor_tabs.contains_key(&editor_tab_id)
+            }) {
+                return;
+            }
+            editor_tab
+                .with_untracked(|editor_tab| editor_tab.scope)
+                .dispose();
+        })
+        .style(|s| s.flex_col().size_full())
+        .debug_name("Editor Tab (Content + Header)")
 }
 
 fn split_resize_border(
@@ -1692,133 +1786,136 @@ fn split_resize_border(
             split.with_untracked(|split| split.direction)
         }
     };
-    dyn_stack(
-        move || {
-            let data = split.get();
-            data.children.into_iter().enumerate().skip(1)
-        },
-        |(index, (_, content))| (*index, content.id()),
-        move |(index, (_, content))| {
-            let drag_start: RwSignal<Option<Point>> = RwSignal::new(None);
-            let view = empty();
-            view.on_event_stop(listener::PointerDown, move |cx, event| {
-                crate::pointer::capture_pointer(cx, event);
-                {
+    Stack::new()
+        .keyed_children(
+            move || {
+                let data = split.get();
+                data.children.into_iter().enumerate().skip(1)
+            },
+            |(index, (_, content))| (*index, content.id()),
+            move |(index, (_, content))| {
+                let drag_start: RwSignal<Option<Point>> = RwSignal::new(None);
+                let view = Empty::new();
+                view.on_event_stop(listener::PointerDown, move |cx, event| {
+                    crate::pointer::capture_pointer(cx, event);
+                    {
+                        let pointer_event = event;
+                        drag_start.set(Some(pointer_event.state.logical_point()));
+                    }
+                })
+                .on_event_stop(listener::PointerUp, move |_, _| {
+                    drag_start.set(None);
+                })
+                .on_event_stop(listener::PointerMove, move |_, event| {
                     let pointer_event = event;
-                    drag_start.set(Some(pointer_event.state.logical_point()));
-                }
-            })
-            .on_event_stop(listener::PointerUp, move |_, _| {
-                drag_start.set(None);
-            })
-            .on_event_stop(listener::PointerMove, move |_, event| {
-                let pointer_event = event;
-                if let Some(drag_start_point) = drag_start.get_untracked() {
-                    let rects = split.with_untracked(|split| {
-                        split
-                            .children
-                            .iter()
-                            .map(|(_, c)| content_rect(c, false))
-                            .collect::<Vec<Rect>>()
-                    });
-                    let direction = direction(false);
-                    match direction {
-                        SplitDirection::Vertical => {
-                            let left = rects[index - 1].width();
-                            let right = rects[index].width();
-                            let shift = pointer_event.current.logical_point().x
-                                - drag_start_point.x;
-                            let left = left + shift;
-                            let right = right - shift;
-                            let total_width =
-                                rects.iter().map(|r| r.width()).sum::<f64>();
-                            split.with_untracked(|split| {
-                                for (i, (size, _)) in
-                                    split.children.iter().enumerate()
-                                {
-                                    if i == index - 1 {
-                                        size.set(left / total_width);
-                                    } else if i == index {
-                                        size.set(right / total_width);
-                                    } else {
-                                        size.set(rects[i].width() / total_width);
+                    if let Some(drag_start_point) = drag_start.get_untracked() {
+                        let rects = split.with_untracked(|split| {
+                            split
+                                .children
+                                .iter()
+                                .map(|(_, c)| content_rect(c, false))
+                                .collect::<Vec<Rect>>()
+                        });
+                        let direction = direction(false);
+                        match direction {
+                            SplitDirection::Vertical => {
+                                let left = rects[index - 1].width();
+                                let right = rects[index].width();
+                                let shift = pointer_event.current.logical_point().x
+                                    - drag_start_point.x;
+                                let left = left + shift;
+                                let right = right - shift;
+                                let total_width =
+                                    rects.iter().map(|r| r.width()).sum::<f64>();
+                                split.with_untracked(|split| {
+                                    for (i, (size, _)) in
+                                        split.children.iter().enumerate()
+                                    {
+                                        if i == index - 1 {
+                                            size.set(left / total_width);
+                                        } else if i == index {
+                                            size.set(right / total_width);
+                                        } else {
+                                            size.set(rects[i].width() / total_width);
+                                        }
                                     }
-                                }
-                            })
-                        }
-                        SplitDirection::Horizontal => {
-                            let up = rects[index - 1].height();
-                            let down = rects[index].height();
-                            let shift = pointer_event.current.logical_point().y
-                                - drag_start_point.y;
-                            let up = up + shift;
-                            let down = down - shift;
-                            let total_height =
-                                rects.iter().map(|r| r.height()).sum::<f64>();
-                            split.with_untracked(|split| {
-                                for (i, (size, _)) in
-                                    split.children.iter().enumerate()
-                                {
-                                    if i == index - 1 {
-                                        size.set(up / total_height);
-                                    } else if i == index {
-                                        size.set(down / total_height);
-                                    } else {
-                                        size.set(rects[i].height() / total_height);
+                                })
+                            }
+                            SplitDirection::Horizontal => {
+                                let up = rects[index - 1].height();
+                                let down = rects[index].height();
+                                let shift = pointer_event.current.logical_point().y
+                                    - drag_start_point.y;
+                                let up = up + shift;
+                                let down = down - shift;
+                                let total_height =
+                                    rects.iter().map(|r| r.height()).sum::<f64>();
+                                split.with_untracked(|split| {
+                                    for (i, (size, _)) in
+                                        split.children.iter().enumerate()
+                                    {
+                                        if i == index - 1 {
+                                            size.set(up / total_height);
+                                        } else if i == index {
+                                            size.set(down / total_height);
+                                        } else {
+                                            size.set(
+                                                rects[i].height() / total_height,
+                                            );
+                                        }
                                     }
-                                }
-                            })
+                                })
+                            }
                         }
                     }
-                }
-            })
-            .style(move |s| {
-                let rect = content_rect(&content, true);
-                let is_dragging = drag_start.get().is_some();
-                let direction = direction(true);
-                s.position(Position::Absolute)
-                    .apply_if(direction == SplitDirection::Vertical, |style| {
-                        style.margin_left(rect.x0 as f32 - 0.0)
-                    })
-                    .apply_if(direction == SplitDirection::Horizontal, |style| {
-                        style.margin_top(rect.y0 as f32 - 0.0)
-                    })
-                    .width(match direction {
-                        SplitDirection::Vertical => PxPctAuto::Px(4.0),
-                        SplitDirection::Horizontal => PxPctAuto::Pct(100.0),
-                    })
-                    .height(match direction {
-                        SplitDirection::Vertical => PxPctAuto::Pct(100.0),
-                        SplitDirection::Horizontal => PxPctAuto::Px(4.0),
-                    })
-                    .flex_direction(match direction {
-                        SplitDirection::Vertical => FlexDirection::Row,
-                        SplitDirection::Horizontal => FlexDirection::Column,
-                    })
-                    .apply_if(is_dragging, |s| {
-                        s.cursor(match direction {
-                            SplitDirection::Vertical => CursorStyle::ColResize,
-                            SplitDirection::Horizontal => CursorStyle::RowResize,
+                })
+                .style(move |s| {
+                    let rect = content_rect(&content, true);
+                    let is_dragging = drag_start.get().is_some();
+                    let direction = direction(true);
+                    s.position(Position::Absolute)
+                        .apply_if(direction == SplitDirection::Vertical, |style| {
+                            style.margin_left(rect.x0 as f32 - 0.0)
                         })
-                        .background(config.get().color(LapceColor::EDITOR_CARET))
-                    })
-                    .hover(|s| {
-                        s.cursor(match direction {
-                            SplitDirection::Vertical => CursorStyle::ColResize,
-                            SplitDirection::Horizontal => CursorStyle::RowResize,
+                        .apply_if(direction == SplitDirection::Horizontal, |style| {
+                            style.margin_top(rect.y0 as f32 - 0.0)
                         })
-                        .background(config.get().color(LapceColor::EDITOR_CARET))
-                    })
-                    .pointer_events_auto()
-            })
-        },
-    )
-    .style(|s| {
-        s.position(Position::Absolute)
-            .size_full()
-            .pointer_events_none()
-    })
-    .debug_name("Split Resize Border")
+                        .width(match direction {
+                            SplitDirection::Vertical => PxPctAuto::Px(4.0),
+                            SplitDirection::Horizontal => PxPctAuto::Pct(100.0),
+                        })
+                        .height(match direction {
+                            SplitDirection::Vertical => PxPctAuto::Pct(100.0),
+                            SplitDirection::Horizontal => PxPctAuto::Px(4.0),
+                        })
+                        .flex_direction(match direction {
+                            SplitDirection::Vertical => FlexDirection::Row,
+                            SplitDirection::Horizontal => FlexDirection::Column,
+                        })
+                        .apply_if(is_dragging, |s| {
+                            s.cursor(match direction {
+                                SplitDirection::Vertical => CursorStyle::ColResize,
+                                SplitDirection::Horizontal => CursorStyle::RowResize,
+                            })
+                            .background(config.get().color(LapceColor::EDITOR_CARET))
+                        })
+                        .hover(|s| {
+                            s.cursor(match direction {
+                                SplitDirection::Vertical => CursorStyle::ColResize,
+                                SplitDirection::Horizontal => CursorStyle::RowResize,
+                            })
+                            .background(config.get().color(LapceColor::EDITOR_CARET))
+                        })
+                        .pointer_events_auto()
+                })
+            },
+        )
+        .style(|s| {
+            s.position(Position::Absolute)
+                .size_full()
+                .pointer_events_none()
+        })
+        .debug_name("Split Resize Border")
 }
 
 fn split_border(
@@ -1828,73 +1925,78 @@ fn split_border(
     config: ReadSignal<Arc<LapceConfig>>,
 ) -> impl View {
     let direction = move || split.with(|split| split.direction);
-    dyn_stack(
-        move || split.get().children.into_iter().skip(1),
-        |(_, content)| content.id(),
-        move |(_, content)| {
-            container(empty().style(move |s| {
-                let direction = direction();
-                s.width(match direction {
-                    SplitDirection::Vertical => PxPctAuto::Px(1.0),
-                    SplitDirection::Horizontal => PxPctAuto::Pct(100.0),
-                })
-                .height(match direction {
-                    SplitDirection::Vertical => PxPctAuto::Pct(100.0),
-                    SplitDirection::Horizontal => PxPctAuto::Px(1.0),
-                })
-                .background(config.get().color(LapceColor::LAPCE_BORDER))
-            }))
-            .style(move |s| {
-                let rect = match &content {
-                    SplitContent::EditorTab(editor_tab_id) => {
-                        let editor_tab_data = editor_tabs
-                            .with(|tabs| tabs.get(editor_tab_id).cloned());
-                        if let Some(editor_tab_data) = editor_tab_data {
-                            editor_tab_data.with(|editor_tab| editor_tab.layout_rect)
-                        } else {
-                            Rect::ZERO
-                        }
-                    }
-                    SplitContent::Split(split_id) => {
-                        if let Some(split) =
-                            splits.with(|splits| splits.get(split_id).cloned())
-                        {
-                            split.with(|split| split.layout_rect)
-                        } else {
-                            Rect::ZERO
-                        }
-                    }
-                };
-                let direction = direction();
-                s.position(Position::Absolute)
-                    .apply_if(direction == SplitDirection::Vertical, |style| {
-                        style.margin_left(rect.x0 as f32 - 2.0)
+    Stack::new()
+        .keyed_children(
+            move || split.get().children.into_iter().skip(1),
+            |(_, content)| content.id(),
+            move |(_, content)| {
+                Stack::new()
+                    .children(Empty::new().style(move |s| {
+                        let direction = direction();
+                        s.width(match direction {
+                            SplitDirection::Vertical => PxPctAuto::Px(1.0),
+                            SplitDirection::Horizontal => PxPctAuto::Pct(100.0),
+                        })
+                        .height(match direction {
+                            SplitDirection::Vertical => PxPctAuto::Pct(100.0),
+                            SplitDirection::Horizontal => PxPctAuto::Px(1.0),
+                        })
+                        .background(config.get().color(LapceColor::LAPCE_BORDER))
+                    }))
+                    .style(move |s| {
+                        let rect = match &content {
+                            SplitContent::EditorTab(editor_tab_id) => {
+                                let editor_tab_data = editor_tabs
+                                    .with(|tabs| tabs.get(editor_tab_id).cloned());
+                                if let Some(editor_tab_data) = editor_tab_data {
+                                    editor_tab_data
+                                        .with(|editor_tab| editor_tab.layout_rect)
+                                } else {
+                                    Rect::ZERO
+                                }
+                            }
+                            SplitContent::Split(split_id) => {
+                                if let Some(split) = splits
+                                    .with(|splits| splits.get(split_id).cloned())
+                                {
+                                    split.with(|split| split.layout_rect)
+                                } else {
+                                    Rect::ZERO
+                                }
+                            }
+                        };
+                        let direction = direction();
+                        s.position(Position::Absolute)
+                            .apply_if(
+                                direction == SplitDirection::Vertical,
+                                |style| style.margin_left(rect.x0 as f32 - 2.0),
+                            )
+                            .apply_if(
+                                direction == SplitDirection::Horizontal,
+                                |style| style.margin_top(rect.y0 as f32 - 2.0),
+                            )
+                            .width(match direction {
+                                SplitDirection::Vertical => PxPctAuto::Px(4.0),
+                                SplitDirection::Horizontal => PxPctAuto::Pct(100.0),
+                            })
+                            .height(match direction {
+                                SplitDirection::Vertical => PxPctAuto::Pct(100.0),
+                                SplitDirection::Horizontal => PxPctAuto::Px(4.0),
+                            })
+                            .flex_direction(match direction {
+                                SplitDirection::Vertical => FlexDirection::Row,
+                                SplitDirection::Horizontal => FlexDirection::Column,
+                            })
+                            .justify_content(JustifyContent::CENTER)
                     })
-                    .apply_if(direction == SplitDirection::Horizontal, |style| {
-                        style.margin_top(rect.y0 as f32 - 2.0)
-                    })
-                    .width(match direction {
-                        SplitDirection::Vertical => PxPctAuto::Px(4.0),
-                        SplitDirection::Horizontal => PxPctAuto::Pct(100.0),
-                    })
-                    .height(match direction {
-                        SplitDirection::Vertical => PxPctAuto::Pct(100.0),
-                        SplitDirection::Horizontal => PxPctAuto::Px(4.0),
-                    })
-                    .flex_direction(match direction {
-                        SplitDirection::Vertical => FlexDirection::Row,
-                        SplitDirection::Horizontal => FlexDirection::Column,
-                    })
-                    .justify_content(JustifyContent::CENTER)
-            })
-        },
-    )
-    .style(|s| {
-        s.position(Position::Absolute)
-            .size_full()
-            .pointer_events_none()
-    })
-    .debug_name("Split Border")
+            },
+        )
+        .style(|s| {
+            s.position(Position::Absolute)
+                .size_full()
+                .pointer_events_none()
+        })
+        .debug_name("Split Border")
 }
 
 fn split_list(
@@ -1937,7 +2039,7 @@ fn split_list(
                         )
                         .into_any()
                     } else {
-                        text("empty editor tab").into_any()
+                        Label::new("empty editor tab").into_any()
                     }
                 }
                 SplitContent::Split(split_id) => {
@@ -1952,7 +2054,7 @@ fn split_list(
                         )
                         .into_any()
                     } else {
-                        text("empty split").into_any()
+                        Label::new("empty split").into_any()
                     }
                 }
             };
@@ -2004,29 +2106,33 @@ fn split_list(
                 .style(move |s| s.flex_grow(split_size.get() as f32).flex_basis(0.0))
         }
     };
-    container(
-        stack((
-            dyn_stack(items, key, view_fn).style(move |s| {
-                s.flex_direction(match direction() {
-                    SplitDirection::Vertical => FlexDirection::Row,
-                    SplitDirection::Horizontal => FlexDirection::Column,
-                })
-                .size_full()
-            }),
-            split_border(splits, editor_tabs, split, config),
-            split_resize_border(splits, editor_tabs, split, config),
-        ))
-        .style(|s| s.size_full()),
-    )
-    .on_cleanup(move || {
-        if splits.with_untracked(|splits| splits.contains_key(&split_id)) {
-            return;
-        }
-        split
-            .with_untracked(|split_data| split_data.scope)
-            .dispose();
-    })
-    .debug_name("Split List")
+    Stack::new()
+        .children(
+            Stack::new()
+                .children((
+                    Stack::new().keyed_children(items, key, view_fn).style(
+                        move |s| {
+                            s.flex_direction(match direction() {
+                                SplitDirection::Vertical => FlexDirection::Row,
+                                SplitDirection::Horizontal => FlexDirection::Column,
+                            })
+                            .size_full()
+                        },
+                    ),
+                    split_border(splits, editor_tabs, split, config),
+                    split_resize_border(splits, editor_tabs, split, config),
+                ))
+                .style(|s| s.size_full()),
+        )
+        .on_cleanup(move || {
+            if splits.with_untracked(|splits| splits.contains_key(&split_id)) {
+                return;
+            }
+            split
+                .with_untracked(|split_data| split_data.scope)
+                .dispose();
+        })
+        .debug_name("Split List")
 }
 
 fn main_split(window_tab_data: Rc<WindowTabData>) -> impl View {
@@ -2106,40 +2212,42 @@ pub fn clickable_icon_base(
     disabled_fn: impl Fn() -> bool + 'static + Copy,
     config: ReadSignal<Arc<LapceConfig>>,
 ) -> impl View {
-    let view = container(
-        svg(move || config.get().ui_svg(icon()))
-            .style(move |s| {
-                let config = config.get();
-                let size = config.ui.icon_size() as f32;
-                s.size(size, size)
-                    .color(config.color(LapceColor::LAPCE_ICON_ACTIVE))
-                    .disabled(|s| {
-                        s.color(config.color(LapceColor::LAPCE_ICON_INACTIVE))
-                            .cursor(CursorStyle::Default)
-                    })
-            })
-            .disabled(disabled_fn),
-    )
-    .disabled(disabled_fn)
-    .style(move |s| {
-        let config = config.get();
-        s.padding(4.0)
-            .border_radius(6.0)
-            .border(1.0)
-            .border_color(Color::TRANSPARENT)
-            .apply_if(active_fn(), |s| {
-                s.border_color(config.color(LapceColor::EDITOR_CARET))
-            })
-            .hover(|s| {
-                s.cursor(CursorStyle::Pointer)
-                    .background(config.color(LapceColor::PANEL_HOVERED_BACKGROUND))
-            })
-            .active(|s| {
-                s.background(
-                    config.color(LapceColor::PANEL_HOVERED_ACTIVE_BACKGROUND),
-                )
-            })
-    });
+    let view = Stack::new()
+        .children(
+            Svg::new(move || config.get().ui_svg(icon()))
+                .style(move |s| {
+                    let config = config.get();
+                    let size = config.ui.icon_size() as f32;
+                    s.size(size, size)
+                        .color(config.color(LapceColor::LAPCE_ICON_ACTIVE))
+                        .disabled(|s| {
+                            s.color(config.color(LapceColor::LAPCE_ICON_INACTIVE))
+                                .cursor(CursorStyle::Default)
+                        })
+                })
+                .disabled(disabled_fn),
+        )
+        .disabled(disabled_fn)
+        .style(move |s| {
+            let config = config.get();
+            s.padding(4.0)
+                .border_radius(6.0)
+                .border(1.0)
+                .border_color(Color::TRANSPARENT)
+                .apply_if(active_fn(), |s| {
+                    s.border_color(config.color(LapceColor::EDITOR_CARET))
+                })
+                .hover(|s| {
+                    s.cursor(CursorStyle::Pointer).background(
+                        config.color(LapceColor::PANEL_HOVERED_BACKGROUND),
+                    )
+                })
+                .active(|s| {
+                    s.background(
+                        config.color(LapceColor::PANEL_HOVERED_ACTIVE_BACKGROUND),
+                    )
+                })
+        });
 
     if let Some(on_click) = on_click {
         view.on_click_stop(move |_| {
@@ -2159,10 +2267,10 @@ pub fn tooltip_label<S: std::fmt::Display + 'static, V: View + 'static>(
     child: V,
     text: impl Fn() -> S + 'static + Clone,
 ) -> impl View {
-    tooltip(child, move || {
+    Tooltip::new(child, move || {
         tooltip_tip(
             config,
-            label(text.clone()).style(move |s| s.selectable(false)),
+            Label::new(text.clone()).style(move |s| s.selectable(false)),
         )
     })
 }
@@ -2171,7 +2279,7 @@ fn tooltip_tip<V: View + 'static>(
     config: ReadSignal<Arc<LapceConfig>>,
     child: V,
 ) -> impl IntoView {
-    container(child).style(move |s| {
+    Stack::new().children(child).style(move |s| {
         let config = config.get();
         s.padding_horiz(10.0)
             .padding_vert(5.0)
@@ -2193,38 +2301,49 @@ fn tooltip_tip<V: View + 'static>(
 fn workbench(window_tab_data: Rc<WindowTabData>) -> impl View {
     let workbench_size = window_tab_data.common.workbench_size;
     let main_split_width = window_tab_data.main_split.width;
-    stack((
-        panel_container_view(window_tab_data.clone(), PanelContainerPosition::Left),
-        {
-            let window_tab_data = window_tab_data.clone();
-            stack((
-                main_split(window_tab_data.clone()),
-                panel_container_view(
-                    window_tab_data,
-                    PanelContainerPosition::Bottom,
-                ),
-            ))
-            .on_event_stop(LayoutChangedListener, move |_, e| {
-                let rect = e.new_box;
-                let width = rect.size().width;
-                if main_split_width.get_untracked() != width {
-                    main_split_width.set(width);
-                }
-            })
-            .style(|s| s.flex_col().flex_grow(1.0f32))
-        },
-        panel_container_view(window_tab_data.clone(), PanelContainerPosition::Right),
-        window_message_view(window_tab_data.messages, window_tab_data.common.config),
-    ))
-    .on_event_stop(LayoutChangedListener, move |_, e| {
-        let rect = e.new_box;
-        let size = rect.size();
-        if size != workbench_size.get_untracked() {
-            workbench_size.set(size);
-        }
-    })
-    .style(move |s| s.size_full())
-    .debug_name("Workbench")
+    Stack::new()
+        .children((
+            panel_container_view(
+                window_tab_data.clone(),
+                PanelContainerPosition::Left,
+            ),
+            {
+                let window_tab_data = window_tab_data.clone();
+                Stack::new()
+                    .children((
+                        main_split(window_tab_data.clone()),
+                        panel_container_view(
+                            window_tab_data,
+                            PanelContainerPosition::Bottom,
+                        ),
+                    ))
+                    .on_event_stop(LayoutChangedListener, move |_, e| {
+                        let rect = e.new_box;
+                        let width = rect.size().width;
+                        if main_split_width.get_untracked() != width {
+                            main_split_width.set(width);
+                        }
+                    })
+                    .style(|s| s.flex_col().flex_grow(1.0f32))
+            },
+            panel_container_view(
+                window_tab_data.clone(),
+                PanelContainerPosition::Right,
+            ),
+            window_message_view(
+                window_tab_data.messages,
+                window_tab_data.common.config,
+            ),
+        ))
+        .on_event_stop(LayoutChangedListener, move |_, e| {
+            let rect = e.new_box;
+            let size = rect.size();
+            if size != workbench_size.get_untracked() {
+                workbench_size.set(size);
+            }
+        })
+        .style(move |s| s.size_full())
+        .debug_name("Workbench")
 }
 
 fn palette_item(
@@ -2276,36 +2395,39 @@ fn palette_item(
 
             let path = path.to_path_buf();
             let style_path = path.clone();
-            container(
-                stack((
-                    svg(move || config.get().file_svg(&path).0).style(move |s| {
-                        let config = config.get();
-                        let size = config.ui.icon_size() as f32;
-                        let color = config.file_svg(&style_path).1;
-                        s.min_width(size)
-                            .size(size, size)
-                            .margin_right(5.0)
-                            .apply_opt(color, Style::color)
-                    }),
-                    focus_text(
-                        move || file_name.clone(),
-                        move || file_name_indices.clone(),
-                        move || config.get().color(LapceColor::EDITOR_FOCUS),
-                    )
-                    .style(|s| s.margin_right(6.0).max_width_full()),
-                    focus_text(
-                        move || folder.clone(),
-                        move || folder_indices.clone(),
-                        move || config.get().color(LapceColor::EDITOR_FOCUS),
-                    )
-                    .style(move |s| {
-                        s.color(config.get().color(LapceColor::EDITOR_DIM))
-                            .min_width(0.0)
-                            .flex_grow(1.0f32)
-                            .flex_basis(0.0)
-                    }),
-                ))
-                .style(|s| s.align_items(AlignItems::CENTER).max_width_full()),
+            Stack::new().children(
+                Stack::new()
+                    .children((
+                        Svg::new(move || config.get().file_svg(&path).0).style(
+                            move |s| {
+                                let config = config.get();
+                                let size = config.ui.icon_size() as f32;
+                                let color = config.file_svg(&style_path).1;
+                                s.min_width(size)
+                                    .size(size, size)
+                                    .margin_right(5.0)
+                                    .apply_opt(color, Style::color)
+                            },
+                        ),
+                        focus_text(
+                            move || file_name.clone(),
+                            move || file_name_indices.clone(),
+                            move || config.get().color(LapceColor::EDITOR_FOCUS),
+                        )
+                        .style(|s| s.margin_right(6.0).max_width_full()),
+                        focus_text(
+                            move || folder.clone(),
+                            move || folder_indices.clone(),
+                            move || config.get().color(LapceColor::EDITOR_FOCUS),
+                        )
+                        .style(move |s| {
+                            s.color(config.get().color(LapceColor::EDITOR_DIM))
+                                .min_width(0.0)
+                                .flex_grow(1.0f32)
+                                .flex_basis(0.0)
+                        }),
+                    ))
+                    .style(|s| s.align_items(AlignItems::CENTER).max_width_full()),
             )
         }
         PaletteItemContent::DocumentSymbol {
@@ -2337,42 +2459,44 @@ fn palette_item(
                     }
                 })
                 .collect();
-            container(
-                stack((
-                    svg(move || {
-                        let config = config.get();
-                        config
-                            .symbol_svg(&kind)
-                            .unwrap_or_else(|| config.ui_svg(LapceIcons::FILE))
-                    })
-                    .style(move |s| {
-                        let config = config.get();
-                        let size = config.ui.icon_size() as f32;
-                        s.min_width(size).size(size, size).margin_right(5.0).color(
-                            config.symbol_color(&kind).unwrap_or_else(|| {
-                                config.color(LapceColor::LAPCE_ICON_ACTIVE)
-                            }),
+            Stack::new().children(
+                Stack::new()
+                    .children((
+                        Svg::new(move || {
+                            let config = config.get();
+                            config
+                                .symbol_svg(&kind)
+                                .unwrap_or_else(|| config.ui_svg(LapceIcons::FILE))
+                        })
+                        .style(move |s| {
+                            let config = config.get();
+                            let size = config.ui.icon_size() as f32;
+                            s.min_width(size)
+                                .size(size, size)
+                                .margin_right(5.0)
+                                .color(config.symbol_color(&kind).unwrap_or_else(
+                                    || config.color(LapceColor::LAPCE_ICON_ACTIVE),
+                                ))
+                        }),
+                        focus_text(
+                            move || text.clone(),
+                            move || text_indices.clone(),
+                            move || config.get().color(LapceColor::EDITOR_FOCUS),
                         )
-                    }),
-                    focus_text(
-                        move || text.clone(),
-                        move || text_indices.clone(),
-                        move || config.get().color(LapceColor::EDITOR_FOCUS),
-                    )
-                    .style(|s| s.margin_right(6.0).max_width_full()),
-                    focus_text(
-                        move || hint.clone(),
-                        move || hint_indices.clone(),
-                        move || config.get().color(LapceColor::EDITOR_FOCUS),
-                    )
-                    .style(move |s| {
-                        s.color(config.get().color(LapceColor::EDITOR_DIM))
-                            .min_width(0.0)
-                            .flex_grow(1.0f32)
-                            .flex_basis(0.0)
-                    }),
-                ))
-                .style(|s| s.align_items(AlignItems::CENTER).max_width_full()),
+                        .style(|s| s.margin_right(6.0).max_width_full()),
+                        focus_text(
+                            move || hint.clone(),
+                            move || hint_indices.clone(),
+                            move || config.get().color(LapceColor::EDITOR_FOCUS),
+                        )
+                        .style(move |s| {
+                            s.color(config.get().color(LapceColor::EDITOR_DIM))
+                                .min_width(0.0)
+                                .flex_grow(1.0f32)
+                                .flex_basis(0.0)
+                        }),
+                    ))
+                    .style(|s| s.align_items(AlignItems::CENTER).max_width_full()),
             )
         }
         PaletteItemContent::WorkspaceSymbol {
@@ -2415,41 +2539,42 @@ fn palette_item(
                     }
                 })
                 .collect();
-            container(
-                stack((
-                    svg(move || {
-                        let config = config.get();
-                        config
-                            .symbol_svg(&kind)
-                            .unwrap_or_else(|| config.ui_svg(LapceIcons::FILE))
-                    })
-                    .style(move |s| {
-                        let config = config.get();
-                        let size = config.ui.icon_size() as f32;
-                        s.min_width(size)
-                            .size(size, size)
-                            .margin_right(5.0)
-                            .color(config.color(LapceColor::LAPCE_ICON_ACTIVE))
-                    }),
-                    focus_text(
-                        move || text.clone(),
-                        move || text_indices.clone(),
-                        move || config.get().color(LapceColor::EDITOR_FOCUS),
-                    )
-                    .style(|s| s.margin_right(6.0).max_width_full()),
-                    focus_text(
-                        move || hint.clone(),
-                        move || hint_indices.clone(),
-                        move || config.get().color(LapceColor::EDITOR_FOCUS),
-                    )
-                    .style(move |s| {
-                        s.color(config.get().color(LapceColor::EDITOR_DIM))
-                            .min_width(0.0)
-                            .flex_grow(1.0f32)
-                            .flex_basis(0.0)
-                    }),
-                ))
-                .style(|s| s.align_items(AlignItems::CENTER).max_width_full()),
+            Stack::new().children(
+                Stack::new()
+                    .children((
+                        Svg::new(move || {
+                            let config = config.get();
+                            config
+                                .symbol_svg(&kind)
+                                .unwrap_or_else(|| config.ui_svg(LapceIcons::FILE))
+                        })
+                        .style(move |s| {
+                            let config = config.get();
+                            let size = config.ui.icon_size() as f32;
+                            s.min_width(size)
+                                .size(size, size)
+                                .margin_right(5.0)
+                                .color(config.color(LapceColor::LAPCE_ICON_ACTIVE))
+                        }),
+                        focus_text(
+                            move || text.clone(),
+                            move || text_indices.clone(),
+                            move || config.get().color(LapceColor::EDITOR_FOCUS),
+                        )
+                        .style(|s| s.margin_right(6.0).max_width_full()),
+                        focus_text(
+                            move || hint.clone(),
+                            move || hint_indices.clone(),
+                            move || config.get().color(LapceColor::EDITOR_FOCUS),
+                        )
+                        .style(move |s| {
+                            s.color(config.get().color(LapceColor::EDITOR_DIM))
+                                .min_width(0.0)
+                                .flex_grow(1.0f32)
+                                .flex_basis(0.0)
+                        }),
+                    ))
+                    .style(|s| s.align_items(AlignItems::CENTER).max_width_full()),
             )
         }
         PaletteItemContent::RunAndDebug {
@@ -2483,42 +2608,47 @@ fn palette_item(
                     }
                 })
                 .collect();
-            container(
-                stack((
-                    svg(move || {
-                        let config = config.get();
-                        match mode {
-                            RunDebugMode::Run => config.ui_svg(LapceIcons::START),
-                            RunDebugMode::Debug => config.ui_svg(LapceIcons::DEBUG),
-                        }
-                    })
-                    .style(move |s| {
-                        let config = config.get();
-                        let size = config.ui.icon_size() as f32;
-                        s.min_width(size)
-                            .size(size, size)
-                            .margin_right(5.0)
-                            .color(config.color(LapceColor::LAPCE_ICON_ACTIVE))
-                    }),
-                    focus_text(
-                        move || text.clone(),
-                        move || text_indices.clone(),
-                        move || config.get().color(LapceColor::EDITOR_FOCUS),
-                    )
-                    .style(|s| s.margin_right(6.0).max_width_full()),
-                    focus_text(
-                        move || hint.clone(),
-                        move || hint_indices.clone(),
-                        move || config.get().color(LapceColor::EDITOR_FOCUS),
-                    )
-                    .style(move |s| {
-                        s.color(config.get().color(LapceColor::EDITOR_DIM))
-                            .min_width(0.0)
-                            .flex_grow(1.0f32)
-                            .flex_basis(0.0)
-                    }),
-                ))
-                .style(|s| s.align_items(AlignItems::CENTER).max_width_full()),
+            Stack::new().children(
+                Stack::new()
+                    .children((
+                        Svg::new(move || {
+                            let config = config.get();
+                            match mode {
+                                RunDebugMode::Run => {
+                                    config.ui_svg(LapceIcons::START)
+                                }
+                                RunDebugMode::Debug => {
+                                    config.ui_svg(LapceIcons::DEBUG)
+                                }
+                            }
+                        })
+                        .style(move |s| {
+                            let config = config.get();
+                            let size = config.ui.icon_size() as f32;
+                            s.min_width(size)
+                                .size(size, size)
+                                .margin_right(5.0)
+                                .color(config.color(LapceColor::LAPCE_ICON_ACTIVE))
+                        }),
+                        focus_text(
+                            move || text.clone(),
+                            move || text_indices.clone(),
+                            move || config.get().color(LapceColor::EDITOR_FOCUS),
+                        )
+                        .style(|s| s.margin_right(6.0).max_width_full()),
+                        focus_text(
+                            move || hint.clone(),
+                            move || hint_indices.clone(),
+                            move || config.get().color(LapceColor::EDITOR_FOCUS),
+                        )
+                        .style(move |s| {
+                            s.color(config.get().color(LapceColor::EDITOR_DIM))
+                                .min_width(0.0)
+                                .flex_grow(1.0f32)
+                                .flex_basis(0.0)
+                        }),
+                    ))
+                    .style(|s| s.align_items(AlignItems::CENTER).max_width_full()),
             )
         }
         PaletteItemContent::PaletteHelp { .. }
@@ -2535,37 +2665,40 @@ fn palette_item(
             } else {
                 vec![]
             };
-            container(
-                stack((
-                    focus_text(
-                        move || text.clone(),
-                        move || indices.clone(),
-                        move || config.get().color(LapceColor::EDITOR_FOCUS),
-                    )
-                    .style(|s| {
-                        s.flex_row()
-                            .flex_grow(1.0f32)
-                            .align_items(AlignItems::CENTER)
-                    }),
-                    stack((dyn_stack(
-                        move || keys.clone(),
-                        |k| k.clone(),
-                        move |key| {
-                            label(move || key.clone()).style(move |s| {
-                                s.padding_horiz(5.0)
-                                    .padding_vert(1.0)
-                                    .margin_right(5.0)
-                                    .border(1.0)
-                                    .border_radius(3.0)
-                                    .border_color(
-                                        config.get().color(LapceColor::LAPCE_BORDER),
-                                    )
-                                    .selectable(false)
-                            })
-                        },
-                    ),)),
-                ))
-                .style(|s| s.width_full().items_center()),
+            Stack::new().children(
+                Stack::new()
+                    .children((
+                        focus_text(
+                            move || text.clone(),
+                            move || indices.clone(),
+                            move || config.get().color(LapceColor::EDITOR_FOCUS),
+                        )
+                        .style(|s| {
+                            s.flex_row()
+                                .flex_grow(1.0f32)
+                                .align_items(AlignItems::CENTER)
+                        }),
+                        Stack::new().children((Stack::new().keyed_children(
+                            move || keys.clone(),
+                            |k| k.clone(),
+                            move |key| {
+                                Label::new(move || key.clone()).style(move |s| {
+                                    s.padding_horiz(5.0)
+                                        .padding_vert(1.0)
+                                        .margin_right(5.0)
+                                        .border(1.0)
+                                        .border_radius(3.0)
+                                        .border_color(
+                                            config
+                                                .get()
+                                                .color(LapceColor::LAPCE_BORDER),
+                                        )
+                                        .selectable(false)
+                                })
+                            },
+                        ),)),
+                    ))
+                    .style(|s| s.width_full().items_center()),
             )
         }
         PaletteItemContent::Line { .. }
@@ -2579,7 +2712,7 @@ fn palette_item(
         | PaletteItemContent::IconTheme { .. } => {
             let text = item.filter_text;
             let indices = item.indices;
-            container(
+            Stack::new().children(
                 focus_text(
                     move || text.clone(),
                     move || indices.clone(),
@@ -2600,25 +2733,26 @@ fn palette_item(
                 }),
                 Some(config.get().color(LapceColor::LAPCE_ICON_ACTIVE)),
             );
-            container(
-                stack((
-                    svg(move || svg_path.clone()).style(move |s| {
-                        let config = config.get();
-                        let size = config.ui.icon_size() as f32;
-                        let color = svg_color;
-                        s.min_width(size)
-                            .size(size, size)
-                            .margin_right(5.0)
-                            .apply_opt(color, Style::color)
-                    }),
-                    focus_text(
-                        move || file_name.clone(),
-                        move || indices.clone(),
-                        move || config.get().color(LapceColor::EDITOR_FOCUS),
-                    )
-                    .style(|s| s.margin_right(6.0).max_width_full()),
-                ))
-                .style(|s| s.align_items(AlignItems::CENTER).max_width_full()),
+            Stack::new().children(
+                Stack::new()
+                    .children((
+                        Svg::new(move || svg_path.clone()).style(move |s| {
+                            let config = config.get();
+                            let size = config.ui.icon_size() as f32;
+                            let color = svg_color;
+                            s.min_width(size)
+                                .size(size, size)
+                                .margin_right(5.0)
+                                .apply_opt(color, Style::color)
+                        }),
+                        focus_text(
+                            move || file_name.clone(),
+                            move || indices.clone(),
+                            move || config.get().color(LapceColor::EDITOR_FOCUS),
+                        )
+                        .style(|s| s.margin_right(6.0).max_width_full()),
+                    ))
+                    .style(|s| s.align_items(AlignItems::CENTER).max_width_full()),
             )
         }
         PaletteItemContent::ConfirmFileChooserEntry { .. } => {
@@ -2630,25 +2764,26 @@ fn palette_item(
                 Some(config.get().color(LapceColor::LAPCE_ICON_ACTIVE)),
             );
 
-            container(
-                stack((
-                    svg(move || svg_path.clone()).style(move |s| {
-                        let config = config.get();
-                        let size = config.ui.icon_size() as f32;
-                        let color = svg_color;
-                        s.min_width(size)
-                            .size(size, size)
-                            .margin_right(5.0)
-                            .apply_opt(color, Style::color)
-                    }),
-                    focus_text(
-                        move || text.clone(),
-                        move || indices.clone(),
-                        move || config.get().color(LapceColor::EDITOR_FOCUS),
-                    )
-                    .style(|s| s.margin_right(6.0).max_width_full()),
-                ))
-                .style(|s| s.align_items(AlignItems::CENTER).max_width_full()),
+            Stack::new().children(
+                Stack::new()
+                    .children((
+                        Svg::new(move || svg_path.clone()).style(move |s| {
+                            let config = config.get();
+                            let size = config.ui.icon_size() as f32;
+                            let color = svg_color;
+                            s.min_width(size)
+                                .size(size, size)
+                                .margin_right(5.0)
+                                .apply_opt(color, Style::color)
+                        }),
+                        focus_text(
+                            move || text.clone(),
+                            move || indices.clone(),
+                            move || config.get().color(LapceColor::EDITOR_FOCUS),
+                        )
+                        .style(|s| s.margin_right(6.0).max_width_full()),
+                    ))
+                    .style(|s| s.align_items(AlignItems::CENTER).max_width_full()),
             )
         }
         #[cfg(windows)]
@@ -2689,16 +2824,17 @@ fn palette_input(window_tab_data: Rc<WindowTabData>) -> impl View {
         .placeholder(move || window_tab_data.palette.placeholder_text().to_owned())
         .style(|s| s.width_full());
 
-    container(container(input).style(move |s| {
-        let config = config.get();
-        s.width_full()
-            .height(25.0)
-            .items_center()
-            .border_bottom(1.0)
-            .border_color(config.color(LapceColor::LAPCE_BORDER))
-            .background(config.color(LapceColor::EDITOR_BACKGROUND))
-    }))
-    .style(|s| s.padding_bottom(5.0))
+    Stack::new()
+        .children(Stack::new().children(input).style(move |s| {
+            let config = config.get();
+            s.width_full()
+                .height(25.0)
+                .items_center()
+                .border_bottom(1.0)
+                .border_color(config.color(LapceColor::LAPCE_BORDER))
+                .background(config.color(LapceColor::EDITOR_BACKGROUND))
+        }))
+        .style(|s| s.padding_bottom(5.0))
 }
 
 struct PaletteItems(im::Vector<PaletteItem>);
@@ -2742,90 +2878,89 @@ fn palette_content(
     let input = window_tab_data.palette.input.read_only();
     let palette_item_height = 25.0;
     let workspace = window_tab_data.workspace.clone();
-    stack((
-        scroll({
-            let workspace = workspace.clone();
-            virtual_stack(
-                move || PaletteItems(items.get()),
-                move |(i, _item)| {
-                    (run_id.get_untracked(), *i, input.get_untracked().input)
-                },
-                move |(i, item)| {
-                    let workspace = workspace.clone();
-                    let keymap = {
-                        let cmd_kind = match &item.content {
-                            PaletteItemContent::PaletteHelp { cmd } => {
-                                Some(CommandKind::Workbench(cmd.clone()))
-                            }
-                            PaletteItemContent::Command {
-                                cmd: LapceCommand { kind, .. },
-                            } => Some(kind.clone()),
-                            _ => None,
-                        };
+    Stack::new()
+        .children((
+            Scroll::new({
+                let workspace = workspace.clone();
+                VirtualStack::full(
+                    move || PaletteItems(items.get()),
+                    move |(i, _item)| {
+                        (run_id.get_untracked(), *i, input.get_untracked().input)
+                    },
+                    move |(i, item)| {
+                        let workspace = workspace.clone();
+                        let keymap = {
+                            let cmd_kind = match &item.content {
+                                PaletteItemContent::PaletteHelp { cmd } => {
+                                    Some(CommandKind::Workbench(cmd.clone()))
+                                }
+                                PaletteItemContent::Command {
+                                    cmd: LapceCommand { kind, .. },
+                                } => Some(kind.clone()),
+                                _ => None,
+                            };
 
-                        cmd_kind
-                            .and_then(|kind| keymaps.get(kind.str()))
-                            .and_then(|maps| maps.first())
-                    };
-                    container(palette_item(
-                        workspace,
-                        i,
-                        item,
-                        index,
-                        palette_item_height,
-                        config,
-                        keymap,
-                    ))
-                    .on_click_stop(move |_| {
-                        clicked_index.set(Some(i));
-                    })
-                    .style(move |s| {
-                        s.width_full().cursor(CursorStyle::Pointer).hover(|s| {
-                            s.background(
-                                config
-                                    .get()
-                                    .color(LapceColor::PANEL_HOVERED_BACKGROUND),
-                            )
-                        })
-                    })
-                },
-            )
-            .item_size_fixed(move || palette_item_height)
-            .style(|s| s.width_full().flex_col())
-        })
-        .style(|s| s.overflow_x(floem::taffy::Overflow::Hidden))
-        .ensure_visible(move || {
-            Size::new(1.0, palette_item_height)
-                .to_rect()
-                .with_origin(Point::new(
-                    0.0,
-                    index.get() as f64 * palette_item_height,
-                ))
-        })
-        .style(|s| {
-            s.width_full()
-                .min_height(0.0)
-                .set(PropagatePointerWheel, false)
-        }),
-        text("No matching results").style(move |s| {
-            s.display(if items.with(|items| items.is_empty()) {
-                Display::Flex
-            } else {
-                Display::None
+                            cmd_kind
+                                .and_then(|kind| keymaps.get(kind.str()))
+                                .and_then(|maps| maps.first())
+                        };
+                        Stack::new()
+                            .children(palette_item(
+                                workspace,
+                                i,
+                                item,
+                                index,
+                                palette_item_height,
+                                config,
+                                keymap,
+                            ))
+                            .on_click_stop(move |_| {
+                                clicked_index.set(Some(i));
+                            })
+                            .style(move |s| {
+                                s.width_full().cursor(CursorStyle::Pointer).hover(
+                                    |s| {
+                                        s.background(config.get().color(
+                                            LapceColor::PANEL_HOVERED_BACKGROUND,
+                                        ))
+                                    },
+                                )
+                            })
+                    },
+                )
+                .item_size_fixed(move || palette_item_height)
+                .style(|s| s.width_full().flex_col())
             })
-            .padding_horiz(10.0)
-            .align_items(AlignItems::CENTER)
-            .height(palette_item_height as f32)
-        }),
-    ))
-    .style(move |s| {
-        s.flex_col()
+            .style(|s| s.overflow_x(floem::taffy::Overflow::Hidden))
+            .ensure_visible(move || {
+                Size::new(1.0, palette_item_height).to_rect().with_origin(
+                    Point::new(0.0, index.get() as f64 * palette_item_height),
+                )
+            })
+            .style(|s| {
+                s.width_full()
+                    .min_height(0.0)
+                    .set(PropagatePointerWheel, false)
+            }),
+            Label::new("No matching results").style(move |s| {
+                s.display(if items.with(|items| items.is_empty()) {
+                    Display::Flex
+                } else {
+                    Display::None
+                })
+                .padding_horiz(10.0)
+                .align_items(AlignItems::CENTER)
+                .height(palette_item_height as f32)
+            }),
+        ))
+        .style(move |s| {
+            s.flex_col()
             .width_full()
             .min_height(0.0)
             .max_height((layout_rect.get().height() * 0.45 - 36.0).round() as f32)
             .padding_bottom(5.0)
             .padding_bottom(5.0)
-    })
+        })
 }
 
 fn palette_preview(window_tab_data: Rc<WindowTabData>) -> impl View {
@@ -2835,30 +2970,32 @@ fn palette_preview(window_tab_data: Rc<WindowTabData>) -> impl View {
     let has_preview = palette_data.has_preview;
     let config = palette_data.common.config;
     let preview_editor = RwSignal::new(preview_editor);
-    container(
-        container(editor_container_view(
-            window_tab_data,
-            workspace,
-            |_tracked: bool| true,
-            preview_editor,
-        ))
+    Stack::new()
+        .children(
+            Stack::new()
+                .children(editor_container_view(
+                    window_tab_data,
+                    workspace,
+                    |_tracked: bool| true,
+                    preview_editor,
+                ))
+                .style(move |s| {
+                    let config = config.get();
+                    s.position(Position::Absolute)
+                        .border_top(1.0)
+                        .border_color(config.color(LapceColor::LAPCE_BORDER))
+                        .size_full()
+                        .background(config.color(LapceColor::EDITOR_BACKGROUND))
+                }),
+        )
         .style(move |s| {
-            let config = config.get();
-            s.position(Position::Absolute)
-                .border_top(1.0)
-                .border_color(config.color(LapceColor::LAPCE_BORDER))
-                .size_full()
-                .background(config.color(LapceColor::EDITOR_BACKGROUND))
-        }),
-    )
-    .style(move |s| {
-        s.display(if has_preview.get() {
-            Display::Flex
-        } else {
-            Display::None
+            s.display(if has_preview.get() {
+                Display::Flex
+            } else {
+                Display::None
+            })
+            .flex_grow(1.0f32)
         })
-        .flex_grow(1.0f32)
-    })
 }
 
 fn palette(window_tab_data: Rc<WindowTabData>) -> impl View {
@@ -2867,49 +3004,51 @@ fn palette(window_tab_data: Rc<WindowTabData>) -> impl View {
     let status = palette_data.status.read_only();
     let config = palette_data.common.config;
     let has_preview = palette_data.has_preview.read_only();
-    container(
-        stack((
-            palette_input(window_tab_data.clone()),
-            palette_content(window_tab_data.clone(), layout_rect),
-            palette_preview(window_tab_data.clone()),
-        ))
-        .on_event_stop(listener::PointerDown, move |_, _| {})
+    Stack::new()
+        .children(
+            Stack::new()
+                .children((
+                    palette_input(window_tab_data.clone()),
+                    palette_content(window_tab_data.clone(), layout_rect),
+                    palette_preview(window_tab_data.clone()),
+                ))
+                .on_event_stop(listener::PointerDown, move |_, _| {})
+                .style(move |s| {
+                    let config = config.get();
+                    s.width(config.ui.palette_width() as f64)
+                        .max_width_full()
+                        .max_height(if has_preview.get() {
+                            PxPctAuto::Auto
+                        } else {
+                            PxPctAuto::Pct(100.0)
+                        })
+                        .height(if has_preview.get() {
+                            PxPctAuto::Px(layout_rect.get().height() - 10.0)
+                        } else {
+                            PxPctAuto::Auto
+                        })
+                        .margin_top(4.0)
+                        .border(1.0)
+                        .border_radius(6.0)
+                        .border_color(config.color(LapceColor::LAPCE_BORDER))
+                        .flex_col()
+                        .background(config.color(LapceColor::PALETTE_BACKGROUND))
+                        .pointer_events_auto()
+                }),
+        )
         .style(move |s| {
-            let config = config.get();
-            s.width(config.ui.palette_width() as f64)
-                .max_width_full()
-                .max_height(if has_preview.get() {
-                    PxPctAuto::Auto
-                } else {
-                    PxPctAuto::Pct(100.0)
-                })
-                .height(if has_preview.get() {
-                    PxPctAuto::Px(layout_rect.get().height() - 10.0)
-                } else {
-                    PxPctAuto::Auto
-                })
-                .margin_top(4.0)
-                .border(1.0)
-                .border_radius(6.0)
-                .border_color(config.color(LapceColor::LAPCE_BORDER))
-                .flex_col()
-                .background(config.color(LapceColor::PALETTE_BACKGROUND))
-                .pointer_events_auto()
-        }),
-    )
-    .style(move |s| {
-        s.display(if status.get() == PaletteStatus::Inactive {
-            Display::None
-        } else {
-            Display::Flex
+            s.display(if status.get() == PaletteStatus::Inactive {
+                Display::None
+            } else {
+                Display::Flex
+            })
+            .position(Position::Absolute)
+            .size_full()
+            .flex_col()
+            .items_center()
+            .pointer_events_none()
         })
-        .position(Position::Absolute)
-        .size_full()
-        .flex_col()
-        .items_center()
-        .pointer_events_none()
-    })
-    .debug_name("Palette Layer")
+        .debug_name("Palette Layer")
 }
 
 fn window_message_view(
@@ -2918,121 +3057,132 @@ fn window_message_view(
 ) -> impl View {
     let view_fn =
         move |(i, (title, message)): (usize, (String, ShowMessageParams))| {
-            stack((
-                svg(move || {
-                    if let MessageType::ERROR = message.typ {
-                        config.get().ui_svg(LapceIcons::ERROR)
-                    } else {
-                        config.get().ui_svg(LapceIcons::WARNING)
+            Stack::new()
+                .children((
+                    Svg::new(move || {
+                        if let MessageType::ERROR = message.typ {
+                            config.get().ui_svg(LapceIcons::ERROR)
+                        } else {
+                            config.get().ui_svg(LapceIcons::WARNING)
+                        }
+                    })
+                    .style(move |s| {
+                        let config = config.get();
+                        let size = config.ui.icon_size() as f32;
+                        let color = if let MessageType::ERROR = message.typ {
+                            config.color(LapceColor::LAPCE_ERROR)
+                        } else {
+                            config.color(LapceColor::LAPCE_WARN)
+                        };
+                        s.min_width(size)
+                            .size(size, size)
+                            .margin_right(10.0)
+                            .margin_top(4.0)
+                            .color(color)
+                    }),
+                    Stack::new()
+                        .children((
+                            Label::new(title.clone()).style(|s| {
+                                s.min_width(0.0)
+                                    .line_height(1.8)
+                                    .font_weight(FontWeight::BOLD)
+                            }),
+                            Label::new(message.message.clone()).style(|s| {
+                                s.min_width(0.0).line_height(1.8).margin_top(5.0)
+                            }),
+                        ))
+                        .style(move |s| {
+                            s.flex_col()
+                                .min_width(0.0)
+                                .flex_basis(0.0)
+                                .flex_grow(1.0f32)
+                        }),
+                    clickable_icon(
+                        || LapceIcons::CLOSE,
+                        move || {
+                            messages.update(|messages| {
+                                messages.remove(i);
+                            });
+                        },
+                        || false,
+                        || false,
+                        || "Close",
+                        config,
+                    )
+                    .style(|s| s.margin_left(6.0)),
+                ))
+                .on_double_click_stop(move |_| {
+                    messages.update(|messages| {
+                        messages.remove(i);
+                    });
+                })
+                .on_secondary_click_stop({
+                    let message = message.message.clone();
+                    move |_| {
+                        let mut clipboard = SystemClipboard::new();
+                        if !message.is_empty() {
+                            clipboard.put_string(&message);
+                        }
                     }
                 })
+                .on_event_stop(listener::PointerDown, |_, _| {})
                 .style(move |s| {
                     let config = config.get();
-                    let size = config.ui.icon_size() as f32;
-                    let color = if let MessageType::ERROR = message.typ {
-                        config.color(LapceColor::LAPCE_ERROR)
-                    } else {
-                        config.color(LapceColor::LAPCE_WARN)
-                    };
-                    s.min_width(size)
-                        .size(size, size)
-                        .margin_right(10.0)
-                        .margin_top(4.0)
-                        .color(color)
-                }),
-                stack((
-                    text(title.clone()).style(|s| {
-                        s.min_width(0.0)
-                            .line_height(1.8)
-                            .font_weight(FontWeight::BOLD)
-                    }),
-                    text(message.message.clone()).style(|s| {
-                        s.min_width(0.0).line_height(1.8).margin_top(5.0)
-                    }),
-                ))
-                .style(move |s| {
-                    s.flex_col()
-                        .min_width(0.0)
-                        .flex_basis(0.0)
-                        .flex_grow(1.0f32)
-                }),
-                clickable_icon(
-                    || LapceIcons::CLOSE,
-                    move || {
-                        messages.update(|messages| {
-                            messages.remove(i);
-                        });
-                    },
-                    || false,
-                    || false,
-                    || "Close",
-                    config,
-                )
-                .style(|s| s.margin_left(6.0)),
-            ))
-            .on_double_click_stop(move |_| {
-                messages.update(|messages| {
-                    messages.remove(i);
-                });
-            })
-            .on_secondary_click_stop({
-                let message = message.message.clone();
-                move |_| {
-                    let mut clipboard = SystemClipboard::new();
-                    if !message.is_empty() {
-                        clipboard.put_string(&message);
-                    }
-                }
-            })
-            .on_event_stop(listener::PointerDown, |_, _| {})
-            .style(move |s| {
-                let config = config.get();
-                s.width_full()
-                    .items_start()
-                    .padding(10.0)
-                    .border(1.0)
-                    .border_radius(6.0)
-                    .border_color(config.color(LapceColor::LAPCE_BORDER))
-                    .background(config.color(LapceColor::PANEL_BACKGROUND))
-                    .apply_if(i > 0, |s| s.margin_top(10.0))
-            })
+                    s.width_full()
+                        .items_start()
+                        .padding(10.0)
+                        .border(1.0)
+                        .border_radius(6.0)
+                        .border_color(config.color(LapceColor::LAPCE_BORDER))
+                        .background(config.color(LapceColor::PANEL_BACKGROUND))
+                        .apply_if(i > 0, |s| s.margin_top(10.0))
+                })
         };
 
     let id = AtomicU64::new(0);
-    container(
-        container(
-            container(
-                scroll(
-                    dyn_stack(
-                        move || messages.get().into_iter().enumerate(),
-                        move |_| {
-                            id.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-                        },
-                        view_fn,
-                    )
-                    .style(|s| s.flex_col().width_full()),
+    Stack::new()
+        .children(
+            Stack::new()
+                .children(
+                    Stack::new()
+                        .children(
+                            Scroll::new(
+                                Stack::new()
+                                    .keyed_children(
+                                        move || {
+                                            messages.get().into_iter().enumerate()
+                                        },
+                                        move |_| {
+                                            id.fetch_add(
+                                                1,
+                                                std::sync::atomic::Ordering::Relaxed,
+                                            )
+                                        },
+                                        view_fn,
+                                    )
+                                    .style(|s| s.flex_col().width_full()),
+                            )
+                            .style(|s| s.overflow_x(floem::taffy::Overflow::Hidden))
+                            .style(|s| {
+                                s.absolute()
+                                    .pointer_events_auto()
+                                    .width_full()
+                                    .min_height(0.0)
+                                    .max_height_full()
+                                    .set(PropagatePointerWheel, false)
+                            }),
+                        )
+                        .style(|s| s.size_full()),
                 )
-                .style(|s| s.overflow_x(floem::taffy::Overflow::Hidden))
                 .style(|s| {
-                    s.absolute()
-                        .pointer_events_auto()
-                        .width_full()
-                        .min_height(0.0)
-                        .max_height_full()
-                        .set(PropagatePointerWheel, false)
+                    s.width(360.0)
+                        .max_width_pct(80.0)
+                        .padding(10.0)
+                        .height_full()
                 }),
-            )
-            .style(|s| s.size_full()),
         )
-        .style(|s| {
-            s.width(360.0)
-                .max_width_pct(80.0)
-                .padding(10.0)
-                .height_full()
-        }),
-    )
-    .style(|s| s.absolute().size_full().justify_end().pointer_events_none())
-    .debug_name("Window Message View")
+        .style(|s| s.absolute().size_full().justify_end().pointer_events_none())
+        .debug_name("Window Message View")
 }
 
 struct VectorItems<V>(im::Vector<V>);
@@ -3080,28 +3230,31 @@ fn hover(window_tab_data: Rc<WindowTabData>) -> impl View {
     let id = AtomicU64::new(0);
     let layout_rect = window_tab_data.common.hover.layout_rect;
 
-    scroll(
-        dyn_stack(
-            move || hover_data.content.get(),
-            move |_| id.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-            move |content| match content {
-                MarkdownContent::Text(text, attrs) => container(
-                    rich_text(text.clone(), attrs.clone(), move || {
-                        (text.clone(), attrs.clone())
-                    })
-                    .style(|s| s.max_width(600.0)),
-                )
-                .style(|s| s.max_width_full()),
-                MarkdownContent::Image { .. } => container(empty()),
-                MarkdownContent::Separator => container(empty().style(move |s| {
-                    s.width_full()
-                        .margin_vert(5.0)
-                        .height(1.0)
-                        .background(config.get().color(LapceColor::LAPCE_BORDER))
-                })),
-            },
-        )
-        .style(|s| s.flex_col().padding_horiz(10.0).padding_vert(5.0)),
+    Scroll::new(
+        Stack::new()
+            .keyed_children(
+                move || hover_data.content.get(),
+                move |_| id.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+                move |content| match content {
+                    MarkdownContent::Text(text, attrs) => Stack::new()
+                        .children(
+                            RichText::new(move || (text.clone(), attrs.clone()))
+                                .style(|s| s.max_width(600.0)),
+                        )
+                        .style(|s| s.max_width_full()),
+                    MarkdownContent::Image { .. } => {
+                        Stack::new().children(Empty::new())
+                    }
+                    MarkdownContent::Separator => {
+                        Stack::new().children(Empty::new().style(move |s| {
+                            s.width_full().margin_vert(5.0).height(1.0).background(
+                                config.get().color(LapceColor::LAPCE_BORDER),
+                            )
+                        }))
+                    }
+                },
+            )
+            .style(|s| s.flex_col().padding_horiz(10.0).padding_vert(5.0)),
     )
     .on_event_stop(LayoutChangedListener, move |_, e| {
         let rect = e.new_box;
@@ -3140,79 +3293,89 @@ fn completion(window_tab_data: Rc<WindowTabData>) -> impl View {
     let active = completion_data.with_untracked(|c| c.active);
     let request_id =
         move || completion_data.with_untracked(|c| (c.request_id, c.input_id));
-    scroll(
-        virtual_stack(
+    Scroll::new(
+        VirtualStack::full(
             move || completion_data.with(|c| VectorItems(c.filtered_items.clone())),
             move |(i, _item)| (request_id(), *i),
             move |(i, item)| {
-                stack((
-                    container(
-                        text(
-                            item.item.kind.map(completion_kind_to_str).unwrap_or(""),
-                        )
-                        .style(move |s| {
-                            s.width_full().justify_content(JustifyContent::CENTER)
-                        }),
-                    )
-                    .style(move |s| {
-                        let config = config.get();
-                        let width = config.editor.line_height() as f32;
-                        s.width(width)
-                            .min_width(width)
-                            .height_full()
-                            .align_items(AlignItems::CENTER)
-                            .font_weight(FontWeight::BOLD)
-                            .apply_opt(
-                                config.completion_color(item.item.kind),
-                                |s, c| s.color(c).background(c.multiply_alpha(0.3)),
+                Stack::new()
+                    .children((
+                        Stack::new()
+                            .children(
+                                Label::new(
+                                    item.item
+                                        .kind
+                                        .map(completion_kind_to_str)
+                                        .unwrap_or(""),
+                                )
+                                .style(move |s| {
+                                    s.width_full()
+                                        .justify_content(JustifyContent::CENTER)
+                                }),
                             )
-                    }),
-                    focus_text(
-                        move || {
-                            if config.get().editor.completion_item_show_detail {
-                                item.item
-                                    .detail
-                                    .clone()
-                                    .unwrap_or(item.item.label.clone())
-                            } else {
-                                item.item.label.clone()
+                            .style(move |s| {
+                                let config = config.get();
+                                let width = config.editor.line_height() as f32;
+                                s.width(width)
+                                    .min_width(width)
+                                    .height_full()
+                                    .align_items(AlignItems::CENTER)
+                                    .font_weight(FontWeight::BOLD)
+                                    .apply_opt(
+                                        config.completion_color(item.item.kind),
+                                        |s, c| {
+                                            s.color(c)
+                                                .background(c.multiply_alpha(0.3))
+                                        },
+                                    )
+                            }),
+                        focus_text(
+                            move || {
+                                if config.get().editor.completion_item_show_detail {
+                                    item.item
+                                        .detail
+                                        .clone()
+                                        .unwrap_or(item.item.label.clone())
+                                } else {
+                                    item.item.label.clone()
+                                }
+                            },
+                            move || item.indices.clone(),
+                            move || config.get().color(LapceColor::EDITOR_FOCUS),
+                        )
+                        .on_click_stop(move |_| {
+                            active.set(i);
+                            if let Some(editor) = active_editor.get_untracked() {
+                                editor.select_completion();
                             }
-                        },
-                        move || item.indices.clone(),
-                        move || config.get().color(LapceColor::EDITOR_FOCUS),
-                    )
-                    .on_click_stop(move |_| {
-                        active.set(i);
-                        if let Some(editor) = active_editor.get_untracked() {
-                            editor.select_completion();
-                        }
-                    })
-                    .on_event_stop(listener::PointerDown, |_, _| {})
+                        })
+                        .on_event_stop(listener::PointerDown, |_, _| {})
+                        .style(move |s| {
+                            let config = config.get();
+                            s.padding_horiz(5.0)
+                                .min_width(0.0)
+                                .align_items(AlignItems::CENTER)
+                                .size_full()
+                                .cursor(CursorStyle::Pointer)
+                                .apply_if(active.get() == i, |s| {
+                                    s.background(
+                                        config.color(LapceColor::COMPLETION_CURRENT),
+                                    )
+                                })
+                                .hover(move |s| {
+                                    s.background(
+                                        config.color(
+                                            LapceColor::PANEL_HOVERED_BACKGROUND,
+                                        ),
+                                    )
+                                })
+                        }),
+                    ))
                     .style(move |s| {
-                        let config = config.get();
-                        s.padding_horiz(5.0)
-                            .min_width(0.0)
-                            .align_items(AlignItems::CENTER)
-                            .size_full()
-                            .cursor(CursorStyle::Pointer)
-                            .apply_if(active.get() == i, |s| {
-                                s.background(
-                                    config.color(LapceColor::COMPLETION_CURRENT),
-                                )
-                            })
-                            .hover(move |s| {
-                                s.background(
-                                    config
-                                        .color(LapceColor::PANEL_HOVERED_BACKGROUND),
-                                )
-                            })
-                    }),
-                ))
-                .style(move |s| {
-                    s.align_items(AlignItems::CENTER)
-                        .width_full()
-                        .height(config.get().editor.line_height() as f32)
-                })
+                        s.align_items(AlignItems::CENTER)
+                            .width_full()
+                            .height(config.get().editor.line_height() as f32)
+                    })
             },
         )
         .item_size_fixed(move || config.get().editor.line_height() as f64)
@@ -3262,52 +3425,58 @@ fn code_action(window_tab_data: Rc<WindowTabData>) -> impl View {
         .with_untracked(|code_action| (code_action.status, code_action.active));
     let request_id =
         move || code_action.with_untracked(|code_action| code_action.request_id);
-    scroll(
-        container(
-            dyn_stack(
-                move || {
-                    code_action.with(|code_action| {
-                        code_action.filtered_items.clone().into_iter().enumerate()
-                    })
-                },
-                move |(i, _item)| (request_id(), *i),
-                move |(i, item)| {
-                    container(
-                        text(item.title().replace('\n', " "))
-                            .style(|s| s.text_ellipsis().min_width(0.0)),
+    Scroll::new(
+        Stack::new()
+            .children(
+                Stack::new()
+                    .keyed_children(
+                        move || {
+                            code_action.with(|code_action| {
+                                code_action
+                                    .filtered_items
+                                    .clone()
+                                    .into_iter()
+                                    .enumerate()
+                            })
+                        },
+                        move |(i, _item)| (request_id(), *i),
+                        move |(i, item)| {
+                            Stack::new()
+                                .children(
+                                    Label::new(item.title().replace('\n', " "))
+                                        .style(|s| s.text_ellipsis().min_width(0.0)),
+                                )
+                                .on_click_stop(move |_| {
+                                    let code_action = code_action.get_untracked();
+                                    code_action.active.set(i);
+                                    code_action.select();
+                                })
+                                .on_event_stop(listener::PointerDown, |_, _| {})
+                                .style(move |s| {
+                                    let config = config.get();
+                                    s.padding_horiz(10.0)
+                                        .align_items(AlignItems::CENTER)
+                                        .min_width(0.0)
+                                        .width_full()
+                                        .line_height(1.8)
+                                        .border_radius(6.0)
+                                        .cursor(CursorStyle::Pointer)
+                                        .apply_if(active.get() == i, |s| {
+                                            s.background(config.color(
+                                                LapceColor::COMPLETION_CURRENT,
+                                            ))
+                                        })
+                                        .hover(move |s| {
+                                            s.background(config.color(
+                                                LapceColor::PANEL_HOVERED_BACKGROUND,
+                                            ))
+                                        })
+                                })
+                        },
                     )
-                    .on_click_stop(move |_| {
-                        let code_action = code_action.get_untracked();
-                        code_action.active.set(i);
-                        code_action.select();
-                    })
-                    .on_event_stop(listener::PointerDown, |_, _| {})
-                    .style(move |s| {
-                        let config = config.get();
-                        s.padding_horiz(10.0)
-                            .align_items(AlignItems::CENTER)
-                            .min_width(0.0)
-                            .width_full()
-                            .line_height(1.8)
-                            .border_radius(6.0)
-                            .cursor(CursorStyle::Pointer)
-                            .apply_if(active.get() == i, |s| {
-                                s.background(
-                                    config.color(LapceColor::COMPLETION_CURRENT),
-                                )
-                            })
-                            .hover(move |s| {
-                                s.background(
-                                    config
-                                        .color(LapceColor::PANEL_HOVERED_BACKGROUND),
-                                )
-                            })
-                    })
-                },
+                    .style(|s| s.width_full().flex_col()),
             )
-            .style(|s| s.width_full().flex_col()),
-        )
-        .style(|s| s.width_full().padding_vert(4.0)),
+            .style(|s| s.width_full().padding_vert(4.0)),
     )
     .style(|s| s.overflow_x(floem::taffy::Overflow::Hidden))
     .ensure_visible(move || {
@@ -3350,40 +3519,42 @@ fn rename(window_tab_data: Rc<WindowTabData>) -> impl View {
     let layout_rect = window_tab_data.rename.layout_rect;
     let config = window_tab_data.common.config;
 
-    container(
-        container(
-            TextInputBuilder::new()
-                .is_focused(move || active.get())
-                .build_editor(editor)
-                .style(|s| s.width(150.0)),
+    Stack::new()
+        .children(
+            Stack::new()
+                .children(
+                    TextInputBuilder::new()
+                        .is_focused(move || active.get())
+                        .build_editor(editor)
+                        .style(|s| s.width(150.0)),
+                )
+                .style(move |s| {
+                    let config = config.get();
+                    s.font_family(config.editor.font_family.clone())
+                        .font_size(config.editor.font_size() as f32)
+                        .border(1.0)
+                        .border_radius(6.0)
+                        .border_color(config.color(LapceColor::LAPCE_BORDER))
+                        .background(config.color(LapceColor::EDITOR_BACKGROUND))
+                }),
         )
+        .on_event_stop(LayoutChangedListener, move |_, e| {
+            let rect = e.new_box;
+            layout_rect.set(rect);
+        })
+        .on_event_stop(listener::PointerMove, |_, _| {})
+        .on_event_stop(listener::PointerDown, |_, _| {})
         .style(move |s| {
-            let config = config.get();
-            s.font_family(config.editor.font_family.clone())
-                .font_size(config.editor.font_size() as f32)
-                .border(1.0)
+            let origin = window_tab_data.rename_origin();
+            s.position(Position::Absolute)
+                .apply_if(!active.get(), |s| s.hide())
+                .margin_left(origin.x as f32)
+                .margin_top(origin.y as f32)
+                .background(config.get().color(LapceColor::PANEL_BACKGROUND))
                 .border_radius(6.0)
-                .border_color(config.color(LapceColor::LAPCE_BORDER))
-                .background(config.color(LapceColor::EDITOR_BACKGROUND))
-        }),
-    )
-    .on_event_stop(LayoutChangedListener, move |_, e| {
-        let rect = e.new_box;
-        layout_rect.set(rect);
-    })
-    .on_event_stop(listener::PointerMove, |_, _| {})
-    .on_event_stop(listener::PointerDown, |_, _| {})
-    .style(move |s| {
-        let origin = window_tab_data.rename_origin();
-        s.position(Position::Absolute)
-            .apply_if(!active.get(), |s| s.hide())
-            .margin_left(origin.x as f32)
-            .margin_top(origin.y as f32)
-            .background(config.get().color(LapceColor::PANEL_BACKGROUND))
-            .border_radius(6.0)
-            .padding(6.0)
-    })
-    .debug_name("Rename Layer")
+                .padding(6.0)
+        })
+        .debug_name("Rename Layer")
 }
 
 fn window_tab(window_tab_data: Rc<WindowTabData>) -> impl View {
@@ -3396,58 +3567,60 @@ fn window_tab(window_tab_data: Rc<WindowTabData>) -> impl View {
     let hover_active = window_tab_data.common.hover.active;
     let status_height = window_tab_data.status_height;
 
-    let view = stack((
-        stack((
-            title(window_tab_data.clone()),
-            workbench(window_tab_data.clone()),
-            status(
-                window_tab_data.clone(),
-                source_control,
-                workbench_command,
-                status_height,
-                config,
-            ),
+    let view = Stack::new()
+        .children((
+            Stack::new()
+                .children((
+                    title(window_tab_data.clone()),
+                    workbench(window_tab_data.clone()),
+                    status(
+                        window_tab_data.clone(),
+                        source_control,
+                        workbench_command,
+                        status_height,
+                        config,
+                    ),
+                ))
+                .on_event_stop(LayoutChangedListener, move |_, e| {
+                    let rect = e.new_box;
+                    layout_rect.set(rect);
+                })
+                .on_event_stop(VisualChangedListener, move |_, e| {
+                    let point = e.visual_window_origin();
+                    window_origin.set(point);
+                })
+                .style(|s| s.size_full().flex_col())
+                .debug_name("Base Layer"),
+            completion(window_tab_data.clone()),
+            hover(window_tab_data.clone()),
+            code_action(window_tab_data.clone()),
+            rename(window_tab_data.clone()),
+            palette(window_tab_data.clone()),
+            about::about_popup(window_tab_data.clone()),
+            alert::alert_box(window_tab_data.alert_data.clone()),
         ))
-        .on_event_stop(LayoutChangedListener, move |_, e| {
-            let rect = e.new_box;
-            layout_rect.set(rect);
+        .on_cleanup(move || {
+            window_tab_scope.dispose();
         })
-        .on_event_stop(VisualChangedListener, move |_, e| {
-            let point = e.visual_window_origin();
-            window_origin.set(point);
+        .on_event_cont(listener::PointerMove, move |_, _| {
+            if hover_active.get_untracked() {
+                hover_active.set(false);
+            }
         })
-        .style(|s| s.size_full().flex_col())
-        .debug_name("Base Layer"),
-        completion(window_tab_data.clone()),
-        hover(window_tab_data.clone()),
-        code_action(window_tab_data.clone()),
-        rename(window_tab_data.clone()),
-        palette(window_tab_data.clone()),
-        about::about_popup(window_tab_data.clone()),
-        alert::alert_box(window_tab_data.alert_data.clone()),
-    ))
-    .on_cleanup(move || {
-        window_tab_scope.dispose();
-    })
-    .on_event_cont(listener::PointerMove, move |_, _| {
-        if hover_active.get_untracked() {
-            hover_active.set(false);
-        }
-    })
-    .style(move |s| {
-        let config = config.get();
-        s.size_full()
-            .color(config.color(LapceColor::EDITOR_FOREGROUND))
-            .background(config.color(LapceColor::EDITOR_BACKGROUND))
-            .font_size(config.ui.font_size() as f32)
-            .apply_if(!config.ui.font_family.is_empty(), |s| {
-                s.font_family(config.ui.font_family.clone())
-            })
-            .class(floem::views::scroll::Handle, |s| {
-                s.background(config.color(LapceColor::LAPCE_SCROLL_BAR))
-            })
-    })
-    .debug_name("Window Tab");
+        .style(move |s| {
+            let config = config.get();
+            s.size_full()
+                .color(config.color(LapceColor::EDITOR_FOREGROUND))
+                .background(config.color(LapceColor::EDITOR_BACKGROUND))
+                .font_size(config.ui.font_size() as f32)
+                .apply_if(!config.ui.font_family.is_empty(), |s| {
+                    s.font_family(config.ui.font_family.clone())
+                })
+                .class(floem::views::scroll::Handle, |s| {
+                    s.background(config.color(LapceColor::LAPCE_SCROLL_BAR))
+                })
+        })
+        .debug_name("Window Tab");
 
     let view_id = view.id();
     window_tab_data.common.view_id.set(view_id);
@@ -3503,96 +3676,139 @@ fn workspace_tab_header(window_data: WindowData) -> impl View {
     let view_fn = move |(index, tab): (RwSignal<usize>, Rc<WindowTabData>)| {
         let drag_over_left = RwSignal::new(None);
         let window_data = local_window_data.clone();
-        stack((
-            container({
-                stack((
-                    stack((
-                        text(
-                            workspace_title(&tab.workspace)
-                                .unwrap_or_else(|| String::from("New Tab")),
-                        )
-                        .style(|s| {
-                            s.margin_left(10.0)
-                                .min_width(0.0)
-                                .flex_basis(0.0)
-                                .flex_grow(1.0f32)
-                                .selectable(false)
-                                .text_ellipsis()
-                        }),
-                        {
-                            let window_data = local_window_data.clone();
-                            clickable_icon(
-                                || LapceIcons::WINDOW_CLOSE,
-                                move || {
-                                    window_data.run_window_command(
+        Stack::new()
+            .children((
+                Stack::new()
+                    .children({
+                        Stack::new()
+                            .children((
+                                Stack::new()
+                                    .children((
+                                        Label::new(
+                                            workspace_title(&tab.workspace)
+                                                .unwrap_or_else(|| {
+                                                    String::from("New Tab")
+                                                }),
+                                        )
+                                        .style(|s| {
+                                            s.margin_left(10.0)
+                                                .min_width(0.0)
+                                                .flex_basis(0.0)
+                                                .flex_grow(1.0f32)
+                                                .selectable(false)
+                                                .text_ellipsis()
+                                        }),
+                                        {
+                                            let window_data =
+                                                local_window_data.clone();
+                                            clickable_icon(
+                                                || LapceIcons::WINDOW_CLOSE,
+                                                move || {
+                                                    window_data.run_window_command(
                                         WindowCommand::CloseWorkspaceTab {
                                             index: Some(index.get_untracked()),
                                         },
                                     );
-                                },
-                                || false,
-                                || false,
-                                || "Close",
-                                config.read_only(),
-                            )
-                            .style(|s| s.margin_horiz(6.0))
-                        },
-                    ))
-                    .on_event_stop(listener::DragTargetMove, move |_, event| {
-                        if dragging_index.get_untracked().is_some() {
-                            {
-                                let pointer_event = event;
-                                let left =
-                                    pointer_event.current_state.logical_point().x
-                                        < tab_width.get_untracked() / 2.0;
-                                if drag_over_left.get_untracked() != Some(left) {
-                                    drag_over_left.set(Some(left));
-                                }
-                            }
-                        }
-                    })
-                    .on_event(listener::DragTargetDrop, move |_, event| {
-                        if dragging_index.get_untracked().is_some() {
-                            drag_over_left.set(None);
-                            {
-                                let pointer_event = event;
-                                let left =
-                                    pointer_event.current_state.logical_point().x
-                                        < tab_width.get_untracked() / 2.0;
-                                let index = index.get_untracked();
-                                let new_index = if left { index } else { index + 1 };
-                                if let Some(from_index) =
-                                    dragging_index.get_untracked()
-                                {
-                                    window_data.move_tab(
-                                        from_index.get_untracked(),
-                                        new_index,
-                                    );
-                                }
-                                dragging_index.set(None);
-                            }
-                            EventPropagation::Stop
-                        } else {
-                            EventPropagation::Continue
-                        }
-                    })
-                    .on_event_stop(listener::DragTargetLeave, move |_, _| {
-                        drag_over_left.set(None);
-                    })
-                    .style(move |s| {
-                        let config = config.get();
-                        s.width_full()
-                            .min_width(0.0)
-                            .items_center()
-                            .border_right(1.0)
-                            .border_color(config.color(LapceColor::LAPCE_BORDER))
-                            .apply_if(
-                                cfg!(target_os = "macos") && index.get() == 0,
-                                |s| s.border_left(1.0),
-                            )
-                    }),
-                    container(empty().style(move |s| {
-                        s.size_full()
+                                                },
+                                                || false,
+                                                || false,
+                                                || "Close",
+                                                config.read_only(),
+                                            )
+                                            .style(|s| s.margin_horiz(6.0))
+                                        },
+                                    ))
+                                    .on_event_stop(
+                                        listener::DragTargetMove,
+                                        move |_, event| {
+                                            if dragging_index
+                                                .get_untracked()
+                                                .is_some()
+                                            {
+                                                {
+                                                    let pointer_event = event;
+                                                    let left = pointer_event
+                                                        .current_state
+                                                        .logical_point()
+                                                        .x
+                                                        < tab_width.get_untracked()
+                                                            / 2.0;
+                                                    if drag_over_left.get_untracked()
+                                                        != Some(left)
+                                                    {
+                                                        drag_over_left
+                                                            .set(Some(left));
+                                                    }
+                                                }
+                                            }
+                                        },
+                                    )
+                                    .on_event(
+                                        listener::DragTargetDrop,
+                                        move |_, event| {
+                                            if dragging_index
+                                                .get_untracked()
+                                                .is_some()
+                                            {
+                                                drag_over_left.set(None);
+                                                {
+                                                    let pointer_event = event;
+                                                    let left = pointer_event
+                                                        .current_state
+                                                        .logical_point()
+                                                        .x
+                                                        < tab_width.get_untracked()
+                                                            / 2.0;
+                                                    let index =
+                                                        index.get_untracked();
+                                                    let new_index = if left {
+                                                        index
+                                                    } else {
+                                                        index + 1
+                                                    };
+                                                    if let Some(from_index) =
+                                                        dragging_index
+                                                            .get_untracked()
+                                                    {
+                                                        window_data.move_tab(
+                                                            from_index
+                                                                .get_untracked(),
+                                                            new_index,
+                                                        );
+                                                    }
+                                                    dragging_index.set(None);
+                                                }
+                                                EventPropagation::Stop
+                                            } else {
+                                                EventPropagation::Continue
+                                            }
+                                        },
+                                    )
+                                    .on_event_stop(
+                                        listener::DragTargetLeave,
+                                        move |_, _| {
+                                            drag_over_left.set(None);
+                                        },
+                                    )
+                                    .style(move |s| {
+                                        let config = config.get();
+                                        s.width_full()
+                                            .min_width(0.0)
+                                            .items_center()
+                                            .border_right(1.0)
+                                            .border_color(
+                                                config
+                                                    .color(LapceColor::LAPCE_BORDER),
+                                            )
+                                            .apply_if(
+                                                cfg!(target_os = "macos")
+                                                    && index.get() == 0,
+                                                |s| s.border_left(1.0),
+                                            )
+                                    }),
+                                Stack::new()
+                                    .children(Empty::new().style(move |s| {
+                                        s.size_full()
                             .apply_if(active.get() == index.get(), |s| {
                                 s.border_bottom(2.0)
                             })
@@ -3601,159 +3817,169 @@ fn workspace_tab_header(window_data: WindowData) -> impl View {
                                     .get()
                                     .color(LapceColor::LAPCE_TAB_ACTIVE_UNDERLINE),
                             )
-                    }))
-                    .style(move |s| {
-                        s.position(Position::Absolute)
-                            .padding_horiz(3.0)
-                            .size_full()
-                            .pointer_events_none()
-                    }),
-                ))
-                .style(move |s| s.size_full().items_center())
-            })
-            .draggable()
-            .on_event_stop(listener::DragStart, move |_, _| {
-                dragging_index.set(Some(index));
-            })
-            .on_event_stop(listener::DragEnd, move |_, _| {
-                dragging_index.set(None);
-            })
-            .on_event_stop(listener::DragCancel, move |_, _| {
-                dragging_index.set(None);
-            })
-            .dragging_style(move |s| {
-                let config = config.get();
-                s.border(1.0)
-                    .border_radius(6.0)
-                    .border_color(config.color(LapceColor::LAPCE_BORDER))
-                    .color(
-                        config
-                            .color(LapceColor::EDITOR_FOREGROUND)
-                            .multiply_alpha(0.7),
-                    )
-                    .background(
-                        config
-                            .color(LapceColor::PANEL_BACKGROUND)
-                            .multiply_alpha(0.7),
-                    )
-            })
-            .on_click_stop(move |_| {
-                active.set(index.get_untracked());
-            })
-            .style(move |s| s.size_full()),
-            empty().style(move |s| {
-                let index = index.get();
-                s.absolute()
-                    .margin_left(if index == 0 { 0.0 } else { -2.0 })
-                    .width(
-                        tab_width.get() as f32 + if index == 0 { 1.0 } else { 3.0 },
-                    )
-                    .height_full()
-                    .border_color(
-                        config.get().color(LapceColor::LAPCE_TAB_ACTIVE_UNDERLINE),
-                    )
-                    .apply_if(drag_over_left.get().is_some(), move |s| {
-                        let drag_over_left = drag_over_left.get_untracked().unwrap();
-                        if drag_over_left {
-                            s.border_left(3.0)
-                        } else {
-                            s.border_right(3.0)
-                        }
+                                    }))
+                                    .style(move |s| {
+                                        s.position(Position::Absolute)
+                                            .padding_horiz(3.0)
+                                            .size_full()
+                                            .pointer_events_none()
+                                    }),
+                            ))
+                            .style(move |s| s.size_full().items_center())
                     })
-                    .apply_if(drag_over_left.get().is_none(), move |s| s.hide())
-            }),
-        ))
-        .style(move |s| s.height_full().width(tab_width.get() as f32))
+                    .draggable()
+                    .on_event_stop(listener::DragStart, move |_, _| {
+                        dragging_index.set(Some(index));
+                    })
+                    .on_event_stop(listener::DragEnd, move |_, _| {
+                        dragging_index.set(None);
+                    })
+                    .on_event_stop(listener::DragCancel, move |_, _| {
+                        dragging_index.set(None);
+                    })
+                    .dragging_style(move |s| {
+                        let config = config.get();
+                        s.border(1.0)
+                            .border_radius(6.0)
+                            .border_color(config.color(LapceColor::LAPCE_BORDER))
+                            .color(
+                                config
+                                    .color(LapceColor::EDITOR_FOREGROUND)
+                                    .multiply_alpha(0.7),
+                            )
+                            .background(
+                                config
+                                    .color(LapceColor::PANEL_BACKGROUND)
+                                    .multiply_alpha(0.7),
+                            )
+                    })
+                    .on_click_stop(move |_| {
+                        active.set(index.get_untracked());
+                    })
+                    .style(move |s| s.size_full()),
+                Empty::new().style(move |s| {
+                    let index = index.get();
+                    s.absolute()
+                        .margin_left(if index == 0 { 0.0 } else { -2.0 })
+                        .width(
+                            tab_width.get() as f32
+                                + if index == 0 { 1.0 } else { 3.0 },
+                        )
+                        .height_full()
+                        .border_color(
+                            config
+                                .get()
+                                .color(LapceColor::LAPCE_TAB_ACTIVE_UNDERLINE),
+                        )
+                        .apply_if(drag_over_left.get().is_some(), move |s| {
+                            let drag_over_left =
+                                drag_over_left.get_untracked().unwrap();
+                            if drag_over_left {
+                                s.border_left(3.0)
+                            } else {
+                                s.border_right(3.0)
+                            }
+                        })
+                        .apply_if(drag_over_left.get().is_none(), move |s| s.hide())
+                }),
+            ))
+            .style(move |s| s.height_full().width(tab_width.get() as f32))
     };
 
-    stack((
-        empty().style(move |s| {
-            let is_macos = cfg!(target_os = "macos");
-            s.min_width(75.0)
-                .width(75.0)
-                .apply_if(!is_macos, |s| s.hide())
-        }),
-        dyn_stack(
-            move || {
-                let tabs = tabs.get();
-                for (i, (index, _)) in tabs.iter().enumerate() {
-                    if index.get_untracked() != i {
-                        index.set(i);
+    Stack::new()
+        .children((
+            Empty::new().style(move |s| {
+                let is_macos = cfg!(target_os = "macos");
+                s.min_width(75.0)
+                    .width(75.0)
+                    .apply_if(!is_macos, |s| s.hide())
+            }),
+            Stack::new()
+                .keyed_children(
+                    move || {
+                        let tabs = tabs.get();
+                        for (i, (index, _)) in tabs.iter().enumerate() {
+                            if index.get_untracked() != i {
+                                index.set(i);
+                            }
+                        }
+                        tabs
+                    },
+                    |(_, tab)| tab.window_tab_id,
+                    view_fn,
+                )
+                .style(|s| s.height_full()),
+            Stack::new()
+                .children(clickable_icon(
+                    || LapceIcons::ADD,
+                    move || {
+                        window_data.run_window_command(
+                            WindowCommand::NewWorkspaceTab {
+                                workspace: LapceWorkspace::default(),
+                                end: true,
+                            },
+                        );
+                    },
+                    || false,
+                    || false,
+                    || "New Workspace Tab",
+                    config.read_only(),
+                ))
+                .on_event_stop(LayoutChangedListener, move |_, e| {
+                    let rect = e.new_box;
+                    let current = add_icon_width.get_untracked();
+                    if rect.width() != current {
+                        add_icon_width.set(rect.width());
                     }
+                })
+                .style(|s| {
+                    s.height_full()
+                        .padding_left(10.0)
+                        .padding_right(10.0)
+                        .items_center()
+                }),
+            DragWindowArea::new()
+                .children(Empty::new())
+                .style(|s| s.height_full().flex_basis(0.0).flex_grow(1.0f32)),
+            window_controls_view(
+                window_command,
+                false,
+                num_window_tabs,
+                window_maximized,
+                config.read_only(),
+            )
+            .on_event_stop(LayoutChangedListener, move |_, e| {
+                let rect = e.new_box;
+                let width = rect.width();
+                if window_control_width.get_untracked() != width {
+                    window_control_width.set(width);
                 }
-                tabs
-            },
-            |(_, tab)| tab.window_tab_id,
-            view_fn,
-        )
-        .style(|s| s.height_full()),
-        container(clickable_icon(
-            || LapceIcons::ADD,
-            move || {
-                window_data.run_window_command(WindowCommand::NewWorkspaceTab {
-                    workspace: LapceWorkspace::default(),
-                    end: true,
-                });
-            },
-            || false,
-            || false,
-            || "New Workspace Tab",
-            config.read_only(),
+            }),
         ))
         .on_event_stop(LayoutChangedListener, move |_, e| {
             let rect = e.new_box;
-            let current = add_icon_width.get_untracked();
+            let current = available_width.get_untracked();
             if rect.width() != current {
-                add_icon_width.set(rect.width());
+                available_width.set(rect.width());
             }
+            window_tab_header_height.set(rect.height());
         })
-        .style(|s| {
-            s.height_full()
-                .padding_left(10.0)
-                .padding_right(10.0)
+        .style(move |s| {
+            let config = config.get();
+            s.border_bottom(1.0)
+                .width_full()
+                .height(37.0)
+                .font_size(config.ui.font_size() as f32)
+                .apply_if(!config.ui.font_family.is_empty(), |s| {
+                    s.font_family(config.ui.font_family.clone())
+                })
+                .apply_if(tabs.with(|tabs| tabs.len() < 2), |s| s.hide())
+                .color(config.color(LapceColor::EDITOR_FOREGROUND))
+                .border_color(config.color(LapceColor::LAPCE_BORDER))
+                .background(config.color(LapceColor::PANEL_BACKGROUND))
                 .items_center()
-        }),
-        drag_window_area(empty())
-            .style(|s| s.height_full().flex_basis(0.0).flex_grow(1.0f32)),
-        window_controls_view(
-            window_command,
-            false,
-            num_window_tabs,
-            window_maximized,
-            config.read_only(),
-        )
-        .on_event_stop(LayoutChangedListener, move |_, e| {
-            let rect = e.new_box;
-            let width = rect.width();
-            if window_control_width.get_untracked() != width {
-                window_control_width.set(width);
-            }
-        }),
-    ))
-    .on_event_stop(LayoutChangedListener, move |_, e| {
-        let rect = e.new_box;
-        let current = available_width.get_untracked();
-        if rect.width() != current {
-            available_width.set(rect.width());
-        }
-        window_tab_header_height.set(rect.height());
-    })
-    .style(move |s| {
-        let config = config.get();
-        s.border_bottom(1.0)
-            .width_full()
-            .height(37.0)
-            .font_size(config.ui.font_size() as f32)
-            .apply_if(!config.ui.font_family.is_empty(), |s| {
-                s.font_family(config.ui.font_family.clone())
-            })
-            .apply_if(tabs.with(|tabs| tabs.len() < 2), |s| s.hide())
-            .color(config.color(LapceColor::EDITOR_FOREGROUND))
-            .border_color(config.color(LapceColor::LAPCE_BORDER))
-            .background(config.color(LapceColor::PANEL_BACKGROUND))
-            .items_center()
-    })
-    .debug_name("Workspace Tab Header")
+        })
+        .debug_name("Workspace Tab Header")
 }
 
 fn window(window_data: WindowData) -> impl View {
@@ -3768,7 +3994,7 @@ fn window(window_data: WindowData) -> impl View {
     let ime_enabled = window_data.ime_enabled;
     let window_maximized = window_data.common.window_maximized;
 
-    tab(
+    Tab::new(
         move || Some(active()),
         items,
         key,

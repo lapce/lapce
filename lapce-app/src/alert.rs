@@ -5,11 +5,11 @@ use std::{
 };
 
 use floem::{
-    View,
+    ParentView, View,
     event::listener,
     reactive::{ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate},
     style::CursorStyle,
-    views::{Decorators, container, dyn_stack, label, stack, svg},
+    views::{Decorators, Label, Stack, Svg},
 };
 
 use crate::{
@@ -60,36 +60,47 @@ pub fn alert_box(alert_data: AlertBoxData) -> impl View {
     let buttons = alert_data.buttons;
     let button_id = AtomicU64::new(0);
 
-    container({
-        container({
-            stack((
-                svg(move || config.get().ui_svg(LapceIcons::WARNING)).style(
-                    move |s| {
-                        s.size(50.0, 50.0)
-                            .color(config.get().color(LapceColor::LAPCE_WARN))
-                    },
-                ),
-                label(move || title.get()).style(move |s| {
-                    s.margin_top(20.0)
-                        .width_pct(100.0)
-                        .font_bold()
-                        .font_size((config.get().ui.font_size() + 1) as f32)
-                }),
-                label(move || msg.get())
-                    .style(move |s| s.width_pct(100.0).margin_top(10.0)),
-                dyn_stack(
-                    move || buttons.get(),
-                    move |_button| {
-                        button_id.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-                    },
-                    move |button| {
-                        label(move || button.text.clone())
-                            .on_click_stop(move |_| {
-                                (button.action)();
+    Stack::new()
+        .children({
+            Stack::new()
+                .children({
+                    Stack::new()
+                        .children((
+                            Svg::new(move || {
+                                config.get().ui_svg(LapceIcons::WARNING)
                             })
                             .style(move |s| {
-                                let config = config.get();
-                                s.margin_top(10.0)
+                                s.size(50.0, 50.0).color(
+                                    config.get().color(LapceColor::LAPCE_WARN),
+                                )
+                            }),
+                            Label::new(move || title.get()).style(move |s| {
+                                s.margin_top(20.0)
+                                    .width_pct(100.0)
+                                    .font_bold()
+                                    .font_size(
+                                        (config.get().ui.font_size() + 1) as f32,
+                                    )
+                            }),
+                            Label::new(move || msg.get())
+                                .style(move |s| s.width_pct(100.0).margin_top(10.0)),
+                            Stack::new()
+                                .keyed_children(
+                                    move || buttons.get(),
+                                    move |_button| {
+                                        button_id.fetch_add(
+                                            1,
+                                            std::sync::atomic::Ordering::Relaxed,
+                                        )
+                                    },
+                                    move |button| {
+                                        Label::new(move || button.text.clone())
+                                            .on_click_stop(move |_| {
+                                                (button.action)();
+                                            })
+                                            .style(move |s| {
+                                                let config = config.get();
+                                                s.margin_top(10.0)
                                     .width_pct(100.0)
                                     .justify_center()
                                     .font_size((config.ui.font_size() + 1) as f32)
@@ -111,64 +122,70 @@ pub fn alert_box(alert_data: AlertBoxData) -> impl View {
                                     LapceColor::PANEL_HOVERED_ACTIVE_BACKGROUND,
                                 ))
                                     })
-                            })
-                    },
-                )
-                .style(|s| s.flex_col().width_pct(100.0).margin_top(10.0)),
-                label(|| "Cancel".to_string())
-                    .on_click_stop(move |_| {
-                        active.set(false);
-                    })
-                    .style(move |s| {
-                        let config = config.get();
-                        s.margin_top(20.0)
-                            .width_pct(100.0)
-                            .justify_center()
-                            .font_size((config.ui.font_size() + 1) as f32)
-                            .line_height(1.5)
-                            .border(1.0)
-                            .border_radius(6.0)
-                            .border_color(config.color(LapceColor::LAPCE_BORDER))
-                            .hover(|s| {
-                                s.cursor(CursorStyle::Pointer).background(
-                                    config
-                                        .color(LapceColor::PANEL_HOVERED_BACKGROUND),
+                                            })
+                                    },
                                 )
-                            })
-                            .active(|s| {
-                                s.background(config.color(
+                                .style(|s| {
+                                    s.flex_col().width_pct(100.0).margin_top(10.0)
+                                }),
+                            Label::new(|| "Cancel".to_string())
+                                .on_click_stop(move |_| {
+                                    active.set(false);
+                                })
+                                .style(move |s| {
+                                    let config = config.get();
+                                    s.margin_top(20.0)
+                                        .width_pct(100.0)
+                                        .justify_center()
+                                        .font_size(
+                                            (config.ui.font_size() + 1) as f32,
+                                        )
+                                        .line_height(1.5)
+                                        .border(1.0)
+                                        .border_radius(6.0)
+                                        .border_color(
+                                            config.color(LapceColor::LAPCE_BORDER),
+                                        )
+                                        .hover(|s| {
+                                            s.cursor(CursorStyle::Pointer)
+                                                .background(config.color(
+                                                LapceColor::PANEL_HOVERED_BACKGROUND,
+                                            ))
+                                        })
+                                        .active(|s| {
+                                            s.background(config.color(
                                     LapceColor::PANEL_HOVERED_ACTIVE_BACKGROUND,
                                 ))
-                            })
-                    }),
-            ))
-            .style(|s| s.flex_col().items_center().width_pct(100.0))
+                                        })
+                                }),
+                        ))
+                        .style(|s| s.flex_col().items_center().width_pct(100.0))
+                })
+                .on_event_stop(listener::PointerDown, |_, _| {})
+                .style(move |s| {
+                    let config = config.get();
+                    s.padding(20.0)
+                        .width(250.0)
+                        .border(1.0)
+                        .border_radius(6.0)
+                        .border_color(config.color(LapceColor::LAPCE_BORDER))
+                        .color(config.color(LapceColor::EDITOR_FOREGROUND))
+                        .background(config.color(LapceColor::PANEL_BACKGROUND))
+                })
         })
-        .on_event_stop(listener::PointerDown, |_, _| {})
+        .on_event_stop(listener::PointerDown, move |_, _| {})
         .style(move |s| {
-            let config = config.get();
-            s.padding(20.0)
-                .width(250.0)
-                .border(1.0)
-                .border_radius(6.0)
-                .border_color(config.color(LapceColor::LAPCE_BORDER))
-                .color(config.color(LapceColor::EDITOR_FOREGROUND))
-                .background(config.color(LapceColor::PANEL_BACKGROUND))
+            s.absolute()
+                .size_pct(100.0, 100.0)
+                .items_center()
+                .justify_center()
+                .apply_if(!active.get(), |s| s.hide())
+                .background(
+                    config
+                        .get()
+                        .color(LapceColor::LAPCE_DROPDOWN_SHADOW)
+                        .multiply_alpha(0.5),
+                )
         })
-    })
-    .on_event_stop(listener::PointerDown, move |_, _| {})
-    .style(move |s| {
-        s.absolute()
-            .size_pct(100.0, 100.0)
-            .items_center()
-            .justify_center()
-            .apply_if(!active.get(), |s| s.hide())
-            .background(
-                config
-                    .get()
-                    .color(LapceColor::LAPCE_DROPDOWN_SHADOW)
-                    .multiply_alpha(0.5),
-            )
-    })
-    .debug_name("Alert Box")
+        .debug_name("Alert Box")
 }

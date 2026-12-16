@@ -1,14 +1,12 @@
 use std::{rc::Rc, sync::atomic};
 
 use floem::{
-    View,
+    ParentView, View,
     event::listener,
     ext_event::create_ext_action,
     reactive::{RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
     style::CursorStyle,
-    views::{
-        Decorators, clip, dyn_stack, editor::id::EditorId, empty, label, stack, svg,
-    },
+    views::{Clip, Decorators, Empty, Label, Stack, Svg, editor::id::EditorId},
 };
 use lapce_core::buffer::{
     diff::{DiffExpand, DiffLines, expand_diff_lines, rope_diff},
@@ -359,192 +357,204 @@ pub fn diff_show_more_section_view(
     };
 
     let view_fn = move |section: DiffShowMoreSection| {
-        stack((
-            wave_box().style(move |s| {
-                s.absolute()
-                    .size_pct(100.0, 100.0)
-                    .color(config.get().color(LapceColor::PANEL_BACKGROUND))
-            }),
-            label(move || format!("{} Hidden Lines", section.lines)),
-            label(|| "|".to_string()).style(|s| s.margin_left(10.0)),
-            stack((
-                svg(move || config.get().ui_svg(LapceIcons::FOLD)).style(move |s| {
-                    let config = config.get();
-                    let size = config.ui.icon_size() as f32;
-                    s.size(size, size)
-                        .color(config.color(LapceColor::EDITOR_FOREGROUND))
+        Stack::new()
+            .children((
+                wave_box().style(move |s| {
+                    s.absolute()
+                        .size_pct(100.0, 100.0)
+                        .color(config.get().color(LapceColor::PANEL_BACKGROUND))
                 }),
-                label(|| "Expand All".to_string()).style(|s| s.margin_left(6.0)),
+                Label::new(move || format!("{} Hidden Lines", section.lines)),
+                Label::new(|| "|".to_string()).style(|s| s.margin_left(10.0)),
+                Stack::new()
+                    .children((
+                        Svg::new(move || config.get().ui_svg(LapceIcons::FOLD))
+                            .style(move |s| {
+                                let config = config.get();
+                                let size = config.ui.icon_size() as f32;
+                                s.size(size, size).color(
+                                    config.color(LapceColor::EDITOR_FOREGROUND),
+                                )
+                            }),
+                        Label::new(|| "Expand All".to_string())
+                            .style(|s| s.margin_left(6.0)),
+                    ))
+                    .on_event_stop(listener::PointerDown, move |_, _| {})
+                    .on_click_stop(move |_event| {
+                        left_editor_view.update(|editor_view| {
+                            if let EditorViewKind::Diff(diff_info) = editor_view {
+                                expand_diff_lines(
+                                    &mut diff_info.changes,
+                                    section.left_actual_line,
+                                    DiffExpand::All,
+                                    false,
+                                );
+                            }
+                        });
+                        right_editor_view.update(|editor_view| {
+                            if let EditorViewKind::Diff(diff_info) = editor_view {
+                                expand_diff_lines(
+                                    &mut diff_info.changes,
+                                    section.right_actual_line,
+                                    DiffExpand::All,
+                                    true,
+                                );
+                            }
+                        });
+                    })
+                    .style(|s| {
+                        s.margin_left(10.0)
+                            .height_pct(100.0)
+                            .items_center()
+                            .hover(|s| s.cursor(CursorStyle::Pointer))
+                    }),
+                Label::new(|| "|".to_string()).style(|s| s.margin_left(10.0)),
+                Stack::new()
+                    .children((
+                        Svg::new(move || config.get().ui_svg(LapceIcons::FOLD_UP))
+                            .style(move |s| {
+                                let config = config.get();
+                                let size = config.ui.icon_size() as f32;
+                                s.size(size, size).color(
+                                    config.color(LapceColor::EDITOR_FOREGROUND),
+                                )
+                            }),
+                        Label::new(|| "Expand Up".to_string())
+                            .style(|s| s.margin_left(6.0)),
+                    ))
+                    .on_event_stop(listener::PointerDown, move |_, _| {})
+                    .on_click_stop(move |_event| {
+                        left_editor_view.update(|editor_view| {
+                            if let EditorViewKind::Diff(diff_info) = editor_view {
+                                expand_diff_lines(
+                                    &mut diff_info.changes,
+                                    section.left_actual_line,
+                                    DiffExpand::Up(10),
+                                    false,
+                                );
+                            }
+                        });
+                        right_editor_view.update(|editor_view| {
+                            if let EditorViewKind::Diff(diff_info) = editor_view {
+                                expand_diff_lines(
+                                    &mut diff_info.changes,
+                                    section.right_actual_line,
+                                    DiffExpand::Up(10),
+                                    true,
+                                );
+                            }
+                        });
+                    })
+                    .style(move |s| {
+                        s.margin_left(10.0)
+                            .height_pct(100.0)
+                            .items_center()
+                            .hover(|s| s.cursor(CursorStyle::Pointer))
+                    }),
+                Label::new(|| "|".to_string()).style(|s| s.margin_left(10.0)),
+                Stack::new()
+                    .children((
+                        Svg::new(move || config.get().ui_svg(LapceIcons::FOLD_DOWN))
+                            .style(move |s| {
+                                let config = config.get();
+                                let size = config.ui.icon_size() as f32;
+                                s.size(size, size).color(
+                                    config.color(LapceColor::EDITOR_FOREGROUND),
+                                )
+                            }),
+                        Label::new(|| "Expand Down".to_string())
+                            .style(|s| s.margin_left(6.0)),
+                    ))
+                    .on_event_stop(listener::PointerDown, move |_, _| {})
+                    .on_click_stop(move |_event| {
+                        left_editor_view.update(|editor_view| {
+                            if let EditorViewKind::Diff(diff_info) = editor_view {
+                                expand_diff_lines(
+                                    &mut diff_info.changes,
+                                    section.left_actual_line,
+                                    DiffExpand::Down(10),
+                                    false,
+                                );
+                            }
+                        });
+                        right_editor_view.update(|editor_view| {
+                            if let EditorViewKind::Diff(diff_info) = editor_view {
+                                expand_diff_lines(
+                                    &mut diff_info.changes,
+                                    section.right_actual_line,
+                                    DiffExpand::Down(10),
+                                    true,
+                                );
+                            }
+                        });
+                    })
+                    .style(move |s| {
+                        s.margin_left(10.0)
+                            .height_pct(100.0)
+                            .items_center()
+                            .hover(|s| s.cursor(CursorStyle::Pointer))
+                    }),
             ))
-            .on_event_stop(listener::PointerDown, move |_, _| {})
-            .on_click_stop(move |_event| {
-                left_editor_view.update(|editor_view| {
-                    if let EditorViewKind::Diff(diff_info) = editor_view {
-                        expand_diff_lines(
-                            &mut diff_info.changes,
-                            section.left_actual_line,
-                            DiffExpand::All,
-                            false,
-                        );
-                    }
-                });
-                right_editor_view.update(|editor_view| {
-                    if let EditorViewKind::Diff(diff_info) = editor_view {
-                        expand_diff_lines(
-                            &mut diff_info.changes,
-                            section.right_actual_line,
-                            DiffExpand::All,
-                            true,
-                        );
-                    }
-                });
-            })
-            .style(|s| {
-                s.margin_left(10.0)
-                    .height_pct(100.0)
-                    .items_center()
-                    .hover(|s| s.cursor(CursorStyle::Pointer))
-            }),
-            label(|| "|".to_string()).style(|s| s.margin_left(10.0)),
-            stack((
-                svg(move || config.get().ui_svg(LapceIcons::FOLD_UP)).style(
-                    move |s| {
-                        let config = config.get();
-                        let size = config.ui.icon_size() as f32;
-                        s.size(size, size)
-                            .color(config.color(LapceColor::EDITOR_FOREGROUND))
-                    },
-                ),
-                label(|| "Expand Up".to_string()).style(|s| s.margin_left(6.0)),
-            ))
-            .on_event_stop(listener::PointerDown, move |_, _| {})
-            .on_click_stop(move |_event| {
-                left_editor_view.update(|editor_view| {
-                    if let EditorViewKind::Diff(diff_info) = editor_view {
-                        expand_diff_lines(
-                            &mut diff_info.changes,
-                            section.left_actual_line,
-                            DiffExpand::Up(10),
-                            false,
-                        );
-                    }
-                });
-                right_editor_view.update(|editor_view| {
-                    if let EditorViewKind::Diff(diff_info) = editor_view {
-                        expand_diff_lines(
-                            &mut diff_info.changes,
-                            section.right_actual_line,
-                            DiffExpand::Up(10),
-                            true,
-                        );
-                    }
-                });
+            .on_event_cont(listener::PointerWheel, move |_, event| {
+                right_scroll_delta.set(crate::pointer::wheel_delta(event));
             })
             .style(move |s| {
-                s.margin_left(10.0)
-                    .height_pct(100.0)
+                let right_screen_lines = right_screen_lines.get();
+
+                let mut right_line = section.right_actual_line + section.skip_start;
+                let is_before_skip = if right_line > 0 {
+                    right_line -= 1;
+                    true
+                } else {
+                    right_line += section.lines;
+                    false
+                };
+
+                let Some(line_info) = right_screen_lines.info_for_line(right_line)
+                else {
+                    return s.hide();
+                };
+
+                let config = config.get();
+                let line_height = config.editor.line_height();
+
+                let mut y = line_info.y - viewport.get().y0;
+
+                if is_before_skip {
+                    y += line_height as f64
+                } else {
+                    y -= line_height as f64
+                }
+
+                s.absolute()
+                    .width_pct(100.0)
+                    .height(line_height as f32)
+                    .justify_center()
                     .items_center()
-                    .hover(|s| s.cursor(CursorStyle::Pointer))
-            }),
-            label(|| "|".to_string()).style(|s| s.margin_left(10.0)),
-            stack((
-                svg(move || config.get().ui_svg(LapceIcons::FOLD_DOWN)).style(
-                    move |s| {
-                        let config = config.get();
-                        let size = config.ui.icon_size() as f32;
-                        s.size(size, size)
-                            .color(config.color(LapceColor::EDITOR_FOREGROUND))
-                    },
-                ),
-                label(|| "Expand Down".to_string()).style(|s| s.margin_left(6.0)),
-            ))
-            .on_event_stop(listener::PointerDown, move |_, _| {})
-            .on_click_stop(move |_event| {
-                left_editor_view.update(|editor_view| {
-                    if let EditorViewKind::Diff(diff_info) = editor_view {
-                        expand_diff_lines(
-                            &mut diff_info.changes,
-                            section.left_actual_line,
-                            DiffExpand::Down(10),
-                            false,
-                        );
-                    }
-                });
-                right_editor_view.update(|editor_view| {
-                    if let EditorViewKind::Diff(diff_info) = editor_view {
-                        expand_diff_lines(
-                            &mut diff_info.changes,
-                            section.right_actual_line,
-                            DiffExpand::Down(10),
-                            true,
-                        );
-                    }
-                });
+                    .margin_top(y)
+                    .pointer_events_auto()
+                    .hover(|s| s.cursor(CursorStyle::Default))
             })
-            .style(move |s| {
-                s.margin_left(10.0)
-                    .height_pct(100.0)
-                    .items_center()
-                    .hover(|s| s.cursor(CursorStyle::Pointer))
-            }),
-        ))
-        .on_event_cont(listener::PointerWheel, move |_, event| {
-            right_scroll_delta.set(crate::pointer::wheel_delta(event));
-        })
-        .style(move |s| {
-            let right_screen_lines = right_screen_lines.get();
-
-            let mut right_line = section.right_actual_line + section.skip_start;
-            let is_before_skip = if right_line > 0 {
-                right_line -= 1;
-                true
-            } else {
-                right_line += section.lines;
-                false
-            };
-
-            let Some(line_info) = right_screen_lines.info_for_line(right_line)
-            else {
-                return s.hide();
-            };
-
-            let config = config.get();
-            let line_height = config.editor.line_height();
-
-            let mut y = line_info.y - viewport.get().y0;
-
-            if is_before_skip {
-                y += line_height as f64
-            } else {
-                y -= line_height as f64
-            }
-
-            s.absolute()
-                .width_pct(100.0)
-                .height(line_height as f32)
-                .justify_center()
-                .items_center()
-                .margin_top(y)
-                .pointer_events_auto()
-                .hover(|s| s.cursor(CursorStyle::Default))
-        })
     };
 
-    stack((
-        empty().style(move |s| {
-            s.height(config.get().editor.line_height() as f32 + 1.0)
-        }),
-        clip(
-            dyn_stack(each_fn, key_fn, view_fn)
-                .style(|s| s.flex_col().size_pct(100.0, 100.0)),
-        )
-        .style(|s| s.size_pct(100.0, 100.0)),
-    ))
-    .style(|s| {
-        s.absolute()
-            .flex_col()
-            .size_pct(100.0, 100.0)
-            .pointer_events_none()
-    })
-    .debug_name("Diff Show More Section")
+    Stack::new()
+        .children((
+            Empty::new().style(move |s| {
+                s.height(config.get().editor.line_height() as f32 + 1.0)
+            }),
+            Clip::new()
+                .children(
+                    Stack::new()
+                        .keyed_children(each_fn, key_fn, view_fn)
+                        .style(|s| s.flex_col().size_pct(100.0, 100.0)),
+                )
+                .style(|s| s.size_pct(100.0, 100.0)),
+        ))
+        .style(|s| {
+            s.absolute()
+                .flex_col()
+                .size_pct(100.0, 100.0)
+                .pointer_events_none()
+        })
+        .debug_name("Diff Show More Section")
 }

@@ -2,17 +2,14 @@ use floem::context::LayoutChangedListener;
 use std::{rc::Rc, sync::Arc};
 
 use floem::{
-    AnyView, IntoView, View,
+    AnyView, IntoView, ParentView, View,
     event::{EventPropagation, listener},
     kurbo::{Point, Size},
     reactive::{ReadSignal, RwSignal, SignalGet, SignalUpdate, SignalWith},
     style::{CursorStyle, Style},
     taffy::AlignItems,
     unit::PxPctAuto,
-    views::{
-        Decorators, container, dyn_stack, empty, h_stack, label, stack,
-        stack_from_iter, tab, text,
-    },
+    views::{Decorators, Empty, Label, Stack, Tab},
 };
 
 use super::{
@@ -43,33 +40,35 @@ pub fn foldable_panel_section(
     open: RwSignal<bool>,
     config: ReadSignal<Arc<LapceConfig>>,
 ) -> impl View {
-    stack((
-        h_stack((
-            clickable_icon_base(
-                move || {
-                    if open.get() {
-                        LapceIcons::PANEL_FOLD_DOWN
-                    } else {
-                        LapceIcons::PANEL_FOLD_UP
-                    }
-                },
-                None::<Box<dyn Fn()>>,
-                || false,
-                || false,
-                config,
-            ),
-            header.style(|s| s.align_items(AlignItems::CENTER).padding_left(3.0)),
-        ))
-        .style(move |s| {
-            s.padding_horiz(10.0)
-                .padding_vert(6.0)
-                .width_pct(100.0)
-                .cursor(CursorStyle::Pointer)
-                .background(config.get().color(LapceColor::EDITOR_BACKGROUND))
-        })
-        .on_click_stop(move |_| {
-            open.update(|open| *open = !*open);
-        }),
+    Stack::new().children((
+        Stack::horizontal()
+            .children((
+                clickable_icon_base(
+                    move || {
+                        if open.get() {
+                            LapceIcons::PANEL_FOLD_DOWN
+                        } else {
+                            LapceIcons::PANEL_FOLD_UP
+                        }
+                    },
+                    None::<Box<dyn Fn()>>,
+                    || false,
+                    || false,
+                    config,
+                ),
+                header
+                    .style(|s| s.align_items(AlignItems::CENTER).padding_left(3.0)),
+            ))
+            .style(move |s| {
+                s.padding_horiz(10.0)
+                    .padding_vert(6.0)
+                    .width_pct(100.0)
+                    .cursor(CursorStyle::Pointer)
+                    .background(config.get().color(LapceColor::EDITOR_BACKGROUND))
+            })
+            .on_click_stop(move |_| {
+                open.update(|open| *open = !*open);
+            }),
         child.style(move |s| s.apply_if(!open.get(), |s| s.hide())),
     ))
 }
@@ -102,7 +101,7 @@ impl PanelBuilder {
     ) -> Self {
         let position = self.position;
         let view = foldable_panel_section(
-            text(name).style(move |s| s.selectable(false)),
+            Label::new(name).style(move |s| s.selectable(false)),
             view,
             open,
             self.config,
@@ -199,7 +198,7 @@ impl PanelBuilder {
 
     /// Build the panel into a view
     pub fn build(self) -> impl View {
-        stack_from_iter(self.views).style(move |s| {
+        Stack::new().children(self.views).style(move |s| {
             s.width_full()
                 .apply_if(!self.position.is_bottom(), |s| s.flex_col())
         })
@@ -225,7 +224,7 @@ pub fn panel_container_view(
         move |position: PanelPosition| {
             let panel = panel.clone();
             let dragging_over = RwSignal::new(false);
-            empty()
+            Empty::new()
                 .on_event(listener::DragTargetEnter, move |_, _| {
                     if is_dragging_panel() {
                         dragging_over.set(true);
@@ -269,7 +268,7 @@ pub fn panel_container_view(
         let panel_size = panel.size;
         move |position: PanelContainerPosition| {
             panel.panel_info();
-            let view = empty();
+            let view = Empty::new();
             let drag_start: RwSignal<Option<Point>> = RwSignal::new(None);
             view.on_event_stop(listener::PointerDown, move |cx, event| {
                 crate::pointer::capture_pointer(cx, event);
@@ -392,62 +391,66 @@ pub fn panel_container_view(
     };
 
     let is_bottom = position.is_bottom();
-    stack((
-        panel_picker(window_tab_data.clone(), position.first()),
-        panel_view(window_tab_data.clone(), position.first()),
-        panel_view(window_tab_data.clone(), position.second()),
-        panel_picker(window_tab_data.clone(), position.second()),
-        resize_drag_view(position),
-        stack((drop_view(position.first()), drop_view(position.second()))).style(
-            move |s| {
-                let is_dragging_panel = is_dragging_panel();
-                s.absolute()
-                    .size_pct(100.0, 100.0)
-                    .apply_if(!is_bottom, |s| s.flex_col())
-                    .apply_if(!is_dragging_panel, |s| s.pointer_events_none())
-            },
-        ),
-    ))
-    .on_event_stop(LayoutChangedListener, move |_, e| {
-        let rect = e.new_box;
-        let size = rect.size();
-        if size != current_size.get_untracked() {
-            current_size.set(size);
-        }
-    })
-    .style(move |s| {
-        let size = panel.size.with(|s| match position {
-            PanelContainerPosition::Left => s.left,
-            PanelContainerPosition::Bottom => s.bottom,
-            PanelContainerPosition::Right => s.right,
-        });
-        let is_maximized = panel.panel_bottom_maximized(true);
-        let config = config.get();
-        s.apply_if(!panel.is_container_shown(&position, true), |s| s.hide())
-            .apply_if(position == PanelContainerPosition::Bottom, |s| {
-                s.width_pct(100.0)
-                    .apply_if(!is_maximized, |s| {
-                        s.border_top(1.0).height(size as f32)
-                    })
-                    .apply_if(is_maximized, |s| s.flex_grow(1.0f32))
-            })
-            .apply_if(position == PanelContainerPosition::Left, |s| {
-                s.border_right(1.0)
-                    .width(size as f32)
-                    .height_pct(100.0)
-                    .background(config.color(LapceColor::PANEL_BACKGROUND))
-            })
-            .apply_if(position == PanelContainerPosition::Right, |s| {
-                s.border_left(1.0)
-                    .width(size as f32)
-                    .height_pct(100.0)
-                    .background(config.color(LapceColor::PANEL_BACKGROUND))
-            })
-            .apply_if(!is_bottom, |s| s.flex_col())
-            .border_color(config.color(LapceColor::LAPCE_BORDER))
-            .color(config.color(LapceColor::PANEL_FOREGROUND))
-    })
-    .debug_name(format!("{:?} Panel Container View", position))
+    Stack::new()
+        .children((
+            panel_picker(window_tab_data.clone(), position.first()),
+            panel_view(window_tab_data.clone(), position.first()),
+            panel_view(window_tab_data.clone(), position.second()),
+            panel_picker(window_tab_data.clone(), position.second()),
+            resize_drag_view(position),
+            Stack::new()
+                .children((
+                    drop_view(position.first()),
+                    drop_view(position.second()),
+                ))
+                .style(move |s| {
+                    let is_dragging_panel = is_dragging_panel();
+                    s.absolute()
+                        .size_pct(100.0, 100.0)
+                        .apply_if(!is_bottom, |s| s.flex_col())
+                        .apply_if(!is_dragging_panel, |s| s.pointer_events_none())
+                }),
+        ))
+        .on_event_stop(LayoutChangedListener, move |_, e| {
+            let rect = e.new_box;
+            let size = rect.size();
+            if size != current_size.get_untracked() {
+                current_size.set(size);
+            }
+        })
+        .style(move |s| {
+            let size = panel.size.with(|s| match position {
+                PanelContainerPosition::Left => s.left,
+                PanelContainerPosition::Bottom => s.bottom,
+                PanelContainerPosition::Right => s.right,
+            });
+            let is_maximized = panel.panel_bottom_maximized(true);
+            let config = config.get();
+            s.apply_if(!panel.is_container_shown(&position, true), |s| s.hide())
+                .apply_if(position == PanelContainerPosition::Bottom, |s| {
+                    s.width_pct(100.0)
+                        .apply_if(!is_maximized, |s| {
+                            s.border_top(1.0).height(size as f32)
+                        })
+                        .apply_if(is_maximized, |s| s.flex_grow(1.0f32))
+                })
+                .apply_if(position == PanelContainerPosition::Left, |s| {
+                    s.border_right(1.0)
+                        .width(size as f32)
+                        .height_pct(100.0)
+                        .background(config.color(LapceColor::PANEL_BACKGROUND))
+                })
+                .apply_if(position == PanelContainerPosition::Right, |s| {
+                    s.border_left(1.0)
+                        .width(size as f32)
+                        .height_pct(100.0)
+                        .background(config.color(LapceColor::PANEL_BACKGROUND))
+                })
+                .apply_if(!is_bottom, |s| s.flex_col())
+                .border_color(config.color(LapceColor::LAPCE_BORDER))
+                .color(config.color(LapceColor::PANEL_FOREGROUND))
+        })
+        .debug_name(format!("{:?} Panel Container View", position))
 }
 
 fn panel_view(
@@ -465,7 +468,7 @@ fn panel_view(
             .styles
             .with(|s| s.get(&position).map(|s| s.active).unwrap_or(0))
     };
-    tab(
+    Tab::new(
         move || Some(active_fn()),
         panels,
         |p| *p,
@@ -524,12 +527,14 @@ pub fn panel_header(
     header: String,
     config: ReadSignal<Arc<LapceConfig>>,
 ) -> impl View {
-    container(label(move || header.clone())).style(move |s| {
-        s.padding_horiz(10.0)
-            .padding_vert(6.0)
-            .width_pct(100.0)
-            .background(config.get().color(LapceColor::EDITOR_BACKGROUND))
-    })
+    Stack::new()
+        .children(Label::new(move || header.clone()))
+        .style(move |s| {
+            s.padding_horiz(10.0)
+                .padding_vert(6.0)
+                .width_pct(100.0)
+                .background(config.get().color(LapceColor::EDITOR_BACKGROUND))
+        })
 }
 
 fn panel_picker(
@@ -542,117 +547,133 @@ fn panel_picker(
     let dragging = window_tab_data.common.dragging;
     let is_bottom = position.is_bottom();
     let is_first = position.is_first();
-    dyn_stack(
-        move || {
-            panel
-                .panels
-                .with(|panels| panels.get(&position).cloned().unwrap_or_default())
-        },
-        |p| *p,
-        move |p| {
-            let window_tab_data = window_tab_data.clone();
-            let tooltip = match p {
-                PanelKind::Terminal => "Terminal",
-                PanelKind::FileExplorer => "File Explorer",
-                PanelKind::SourceControl => "Source Control",
-                PanelKind::Plugin => "Plugins",
-                PanelKind::Search => "Search",
-                PanelKind::Problem => "Problems",
-                PanelKind::Debug => "Debug",
-                PanelKind::CallHierarchy => "Call Hierarchy",
-                PanelKind::DocumentSymbol => "Document Symbol",
-                PanelKind::References => "References",
-                PanelKind::Implementation => "Implementation",
-            };
-            let icon = p.svg_name();
-            let is_active = {
+    Stack::new()
+        .keyed_children(
+            move || {
+                panel.panels.with(|panels| {
+                    panels.get(&position).cloned().unwrap_or_default()
+                })
+            },
+            |p| *p,
+            move |p| {
                 let window_tab_data = window_tab_data.clone();
-                move || {
-                    if let Some((active_panel, shown)) = window_tab_data
-                        .panel
-                        .active_panel_at_position(&position, true)
-                    {
-                        shown && active_panel == p
-                    } else {
-                        false
-                    }
-                }
-            };
-            container(stack((
-                clickable_icon(
-                    || icon,
+                let tooltip = match p {
+                    PanelKind::Terminal => "Terminal",
+                    PanelKind::FileExplorer => "File Explorer",
+                    PanelKind::SourceControl => "Source Control",
+                    PanelKind::Plugin => "Plugins",
+                    PanelKind::Search => "Search",
+                    PanelKind::Problem => "Problems",
+                    PanelKind::Debug => "Debug",
+                    PanelKind::CallHierarchy => "Call Hierarchy",
+                    PanelKind::DocumentSymbol => "Document Symbol",
+                    PanelKind::References => "References",
+                    PanelKind::Implementation => "Implementation",
+                };
+                let icon = p.svg_name();
+                let is_active = {
+                    let window_tab_data = window_tab_data.clone();
                     move || {
-                        window_tab_data.toggle_panel_visual(p);
-                    },
-                    || false,
-                    || false,
-                    move || tooltip,
-                    config,
+                        if let Some((active_panel, shown)) = window_tab_data
+                            .panel
+                            .active_panel_at_position(&position, true)
+                        {
+                            shown && active_panel == p
+                        } else {
+                            false
+                        }
+                    }
+                };
+                Stack::new()
+                    .children(
+                        Stack::new().children((
+                            clickable_icon(
+                                || icon,
+                                move || {
+                                    window_tab_data.toggle_panel_visual(p);
+                                },
+                                || false,
+                                || false,
+                                move || tooltip,
+                                config,
+                            )
+                            .draggable()
+                            .on_event_stop(listener::DragStart, move |_, _| {
+                                dragging.set(Some(DragContent::Panel(p)));
+                            })
+                            .on_event_stop(listener::DragEnd, move |_, _| {
+                                dragging.set(None);
+                            })
+                            .on_event_stop(listener::DragCancel, move |_, _| {
+                                dragging.set(None);
+                            })
+                            .dragging_style(move |s| {
+                                let config = config.get();
+                                s.border(1.0)
+                                    .border_radius(6.0)
+                                    .border_color(
+                                        config.color(LapceColor::LAPCE_BORDER),
+                                    )
+                                    .padding(6.0)
+                                    .background(
+                                        config
+                                            .color(LapceColor::PANEL_BACKGROUND)
+                                            .multiply_alpha(0.7),
+                                    )
+                            })
+                            .style(|s| s.padding(1.0)),
+                            Label::new(|| "".to_string()).style(move |s| {
+                                s.selectable(false)
+                                    .pointer_events_none()
+                                    .absolute()
+                                    .size_pct(100.0, 100.0)
+                                    .apply_if(!is_bottom && is_first, |s| {
+                                        s.margin_top(2.0)
+                                    })
+                                    .apply_if(!is_bottom && !is_first, |s| {
+                                        s.margin_top(-2.0)
+                                    })
+                                    .apply_if(is_bottom && is_first, |s| {
+                                        s.margin_left(-2.0)
+                                    })
+                                    .apply_if(is_bottom && !is_first, |s| {
+                                        s.margin_left(2.0)
+                                    })
+                                    .apply_if(is_active(), |s| {
+                                        s.apply_if(!is_bottom && is_first, |s| {
+                                            s.border_bottom(2.0)
+                                        })
+                                        .apply_if(!is_bottom && !is_first, |s| {
+                                            s.border_top(2.0)
+                                        })
+                                        .apply_if(is_bottom && is_first, |s| {
+                                            s.border_left(2.0)
+                                        })
+                                        .apply_if(is_bottom && !is_first, |s| {
+                                            s.border_right(2.0)
+                                        })
+                                    })
+                                    .border_color(config.get().color(
+                                        LapceColor::LAPCE_TAB_ACTIVE_UNDERLINE,
+                                    ))
+                            }),
+                        )),
+                    )
+                    .style(|s| s.padding(6.0))
+            },
+        )
+        .style(move |s| {
+            s.border_color(config.get().color(LapceColor::LAPCE_BORDER))
+                .apply_if(
+                    panels.with(|p| {
+                        p.get(&position).map(|p| p.is_empty()).unwrap_or(true)
+                    }),
+                    |s| s.hide(),
                 )
-                .draggable()
-                .on_event_stop(listener::DragStart, move |_, _| {
-                    dragging.set(Some(DragContent::Panel(p)));
-                })
-                .on_event_stop(listener::DragEnd, move |_, _| {
-                    dragging.set(None);
-                })
-                .on_event_stop(listener::DragCancel, move |_, _| {
-                    dragging.set(None);
-                })
-                .dragging_style(move |s| {
-                    let config = config.get();
-                    s.border(1.0)
-                        .border_radius(6.0)
-                        .border_color(config.color(LapceColor::LAPCE_BORDER))
-                        .padding(6.0)
-                        .background(
-                            config
-                                .color(LapceColor::PANEL_BACKGROUND)
-                                .multiply_alpha(0.7),
-                        )
-                })
-                .style(|s| s.padding(1.0)),
-                label(|| "".to_string()).style(move |s| {
-                    s.selectable(false)
-                        .pointer_events_none()
-                        .absolute()
-                        .size_pct(100.0, 100.0)
-                        .apply_if(!is_bottom && is_first, |s| s.margin_top(2.0))
-                        .apply_if(!is_bottom && !is_first, |s| s.margin_top(-2.0))
-                        .apply_if(is_bottom && is_first, |s| s.margin_left(-2.0))
-                        .apply_if(is_bottom && !is_first, |s| s.margin_left(2.0))
-                        .apply_if(is_active(), |s| {
-                            s.apply_if(!is_bottom && is_first, |s| {
-                                s.border_bottom(2.0)
-                            })
-                            .apply_if(!is_bottom && !is_first, |s| s.border_top(2.0))
-                            .apply_if(is_bottom && is_first, |s| s.border_left(2.0))
-                            .apply_if(is_bottom && !is_first, |s| {
-                                s.border_right(2.0)
-                            })
-                        })
-                        .border_color(
-                            config
-                                .get()
-                                .color(LapceColor::LAPCE_TAB_ACTIVE_UNDERLINE),
-                        )
-                }),
-            )))
-            .style(|s| s.padding(6.0))
-        },
-    )
-    .style(move |s| {
-        s.border_color(config.get().color(LapceColor::LAPCE_BORDER))
-            .apply_if(
-                panels.with(|p| {
-                    p.get(&position).map(|p| p.is_empty()).unwrap_or(true)
-                }),
-                |s| s.hide(),
-            )
-            .apply_if(is_bottom, |s| s.flex_col())
-            .apply_if(is_bottom && is_first, |s| s.border_right(1.0))
-            .apply_if(is_bottom && !is_first, |s| s.border_left(1.0))
-            .apply_if(!is_bottom && is_first, |s| s.border_bottom(1.0))
-            .apply_if(!is_bottom && !is_first, |s| s.border_top(1.0))
-    })
+                .apply_if(is_bottom, |s| s.flex_col())
+                .apply_if(is_bottom && is_first, |s| s.border_right(1.0))
+                .apply_if(is_bottom && !is_first, |s| s.border_left(1.0))
+                .apply_if(!is_bottom && is_first, |s| s.border_bottom(1.0))
+                .apply_if(!is_bottom && !is_first, |s| s.border_top(1.0))
+        })
 }
