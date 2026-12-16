@@ -20,7 +20,8 @@ impl KeyPress {
 
     /// The press the shortcut recorder writes: the typed form when it loads back as itself, or a
     /// lone modifier, which the recorder shows while the rest of the press is held. A letter key
-    /// whose own character is not Latin is written as its US letter, whatever the modifiers.
+    /// whose own character is not Latin is written as its US letter, whatever the modifiers, and
+    /// a dead key or a key with no character as its physical code.
     pub fn recorded(&self) -> Option<KeyMapPress> {
         self.recorded_on(Os::CURRENT)
     }
@@ -28,12 +29,13 @@ impl KeyPress {
     pub(super) fn recorded_on(&self, os: Os) -> Option<KeyMapPress> {
         self.us_letter()
             .or_else(|| self.typed_and_base(os).0)
+            .or_else(|| self.physical())
             .filter(|press| press.reads_back() || press.is_modifiers())
     }
 
     /// Every press a binding can match this one by, in order: the typed form, the base form when
-    /// it differs, then a non-Latin letter key's US letter unless the focus takes the text a
-    /// plain or Shift-only press types.
+    /// it differs, a non-Latin letter key's US letter unless the focus takes the text a plain or
+    /// Shift-only press types, then the key's physical code.
     pub fn forms(&self, takes_text: bool) -> Vec<KeyMapPress> {
         self.forms_in(Os::CURRENT, takes_text)
     }
@@ -49,7 +51,44 @@ impl KeyPress {
         {
             forms.push(letter);
         }
+        if let Some(physical) = self.physical()
+            && !forms.contains(&physical)
+        {
+            forms.push(physical);
+        }
         forms
+    }
+
+    /// The key's code with the modifiers as reported, or `None` for a pointer button, a key the
+    /// platform did not identify, or a repeated modifier.
+    fn physical(&self) -> Option<KeyMapPress> {
+        match &self.key {
+            KeyInput::Keyboard { physical, .. }
+                if *physical != Code::Unidentified && !self.repeated_modifier() =>
+            {
+                Some(KeyMapPress {
+                    key: KeyMapKey::Physical(*physical),
+                    mods: self.mods,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    fn repeated_modifier(&self) -> bool {
+        matches!(
+            &self.key,
+            KeyInput::Keyboard {
+                repeat: true,
+                logical: Key::Named(
+                    NamedKey::Meta
+                        | NamedKey::Shift
+                        | NamedKey::Alt
+                        | NamedKey::Control
+                ),
+                ..
+            }
+        )
     }
 
     /// The US letter of a KeyA to KeyZ press whose own character is not ASCII, with every
@@ -89,6 +128,9 @@ impl KeyPress {
 
     fn typed_and_base(&self, os: Os) -> (Option<KeyMapPress>, Option<KeyMapPress>) {
         let mods = self.mods;
+        if self.repeated_modifier() {
+            return (None, None);
+        }
         let (physical, logical, own) = match &self.key {
             KeyInput::Pointer(button) => {
                 let press = KeyMapPress {
@@ -97,17 +139,6 @@ impl KeyPress {
                 };
                 return (Some(press), None);
             }
-            KeyInput::Keyboard {
-                repeat: true,
-                logical:
-                    Key::Named(
-                        NamedKey::Meta
-                        | NamedKey::Shift
-                        | NamedKey::Alt
-                        | NamedKey::Control,
-                    ),
-                ..
-            } => return (None, None),
             KeyInput::Keyboard {
                 physical,
                 logical,
@@ -240,18 +271,25 @@ mod tests {
         Key::Character(c.into())
     }
 
-    /// Each binding's press; `[Backquote]`, which no binding names yet, is the physical key.
+    /// Each binding's press.
     fn bindings(written: &[&str]) -> Vec<KeyMapPress> {
         written
             .iter()
-            .map(|w| match w.strip_suffix("[Backquote]") {
-                Some(mods) => KeyMapPress {
-                    key: KeyMapKey::Physical(Code::Backquote),
-                    ..KeyMapPress::parse(&format!("{mods}a")).unwrap().remove(0)
-                },
-                None => KeyMapPress::parse(w).unwrap().remove(0),
-            })
+            .map(|w| KeyMapPress::parse(w).unwrap().remove(0))
             .collect()
+    }
+
+    /// `forms` with the press's physical form after them, when it is not among them.
+    fn and_physical(
+        press: &KeyPress,
+        mut forms: Vec<KeyMapPress>,
+    ) -> Vec<KeyMapPress> {
+        if let Some(physical) = press.physical()
+            && !forms.contains(&physical)
+        {
+            forms.push(physical);
+        }
+        forms
     }
 
     #[test]
@@ -397,14 +435,14 @@ mod tests {
                 Some(KeyMapPress::parse("ctrl+/").unwrap().remove(0)),
             ),
             (
-                "German dead Backquote",
+                "German dead Backquote, by its code",
                 press(
                     Code::Backquote,
                     Key::Named(NamedKey::Dead),
                     unidentified,
                     Modifiers::empty(),
                 ),
-                None,
+                Some(KeyMapPress::parse("[Backquote]").unwrap().remove(0)),
             ),
             (
                 "Turkish Shift+I, which types `İ`",
@@ -925,7 +963,11 @@ mod tests {
             }
             let (typed, base) = press.typed_and_base(os);
             for form in &forms {
-                if vscode.contains(form) {
+                // VS Code matches the physical code too, by its dispatching string.
+                if vscode.contains(form)
+                    || (Some(form) == press.physical().as_ref()
+                        && Some(form) != base.as_ref())
+                {
                     continue;
                 }
                 if Some(form) == typed.as_ref() && unnameable(os, &press, form) {
@@ -1070,8 +1112,9 @@ mod tests {
                     press.forms_in(Os::Linux, false),
                     press.forms_in(Os::Linux, true),
                 );
-                (got != (not_text, text))
-                    .then(|| format!("{case}: {got:?}, want {forms:?}"))
+                let want =
+                    (and_physical(press, not_text), and_physical(press, text));
+                (got != want).then(|| format!("{case}: {got:?}, want {forms:?}"))
             })
             .collect();
         assert!(wrong.is_empty(), "{wrong:#?}");
@@ -1082,7 +1125,7 @@ mod tests {
         let wrong: Vec<_> = probed()
             .iter()
             .filter_map(|(layout, case, press, _)| {
-                let forms = press.forms_on(Os::Linux);
+                let forms = and_physical(press, press.forms_on(Os::Linux));
                 let in_focus =
                     [false, true].map(|text| press.forms_in(Os::Linux, text));
                 (in_focus != [forms.clone(), forms])
@@ -1103,14 +1146,20 @@ mod tests {
         let turkish_i = press(Code::KeyI, chr("ı"), chr("ı"), Modifiers::empty());
         assert_eq!(
             greek_ctrl_q.forms_in(Os::Linux, false),
-            bindings(&["ctrl+;"])
+            bindings(&["ctrl+;", "ctrl+[KeyQ]"])
         );
         assert_eq!(
             turkish_ctrl_i.forms_in(Os::Linux, true),
-            bindings(&["ctrl+ı", "ctrl+i"])
+            bindings(&["ctrl+ı", "ctrl+i", "ctrl+[KeyI]"])
         );
-        assert_eq!(turkish_i.forms_in(Os::Linux, true), bindings(&["ı"]));
-        assert_eq!(turkish_i.forms_in(Os::Linux, false), bindings(&["ı", "i"]));
+        assert_eq!(
+            turkish_i.forms_in(Os::Linux, true),
+            bindings(&["ı", "[KeyI]"])
+        );
+        assert_eq!(
+            turkish_i.forms_in(Os::Linux, false),
+            bindings(&["ı", "i", "[KeyI]"])
+        );
     }
 
     #[test]
