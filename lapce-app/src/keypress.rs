@@ -1456,6 +1456,19 @@ command = "goto_definition"
                 vec![de_dead()],
                 vec![false],
             ),
+            (
+                "a named key that is not dead",
+                user_data(&binding("end")),
+                vec![key(
+                    Key::Named(NamedKey::End),
+                    Code::End,
+                    Location::Standard,
+                    Key::Named(NamedKey::End),
+                    false,
+                    none,
+                )],
+                vec![false],
+            ),
         ] {
             let normal = Focus::new(Mode::Normal);
             let got: Vec<bool> = presses
