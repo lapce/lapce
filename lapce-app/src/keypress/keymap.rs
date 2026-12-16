@@ -100,8 +100,14 @@ impl KeyMapPress {
         keys
     }
 
-    pub fn parse(key: &str) -> Vec<Self> {
-        key.split(' ')
+    pub fn parse(key: &str) -> anyhow::Result<Vec<Self>> {
+        Self::parse_binding(key).map(|parsed| parsed.presses)
+    }
+
+    /// Parses a binding's key, and says whether it was written in a form that loads as another.
+    pub fn parse_binding(key: &str) -> anyhow::Result<ParsedKeys> {
+        let presses = key
+            .split(' ')
             .filter_map(|k| {
                 let (modifiers, key) = if k == "+" {
                     ("", "+")
@@ -138,8 +144,20 @@ impl KeyMapPress {
 
                 Some(KeyMapPress { key, mods })
             })
-            .collect()
+            .collect();
+        Ok(ParsedKeys {
+            presses,
+            rewritten: false,
+        })
     }
+}
+
+/// A binding's key as the loader reads it.
+#[derive(Debug, PartialEq)]
+pub struct ParsedKeys {
+    pub presses: Vec<KeyMapPress>,
+    /// The key was written in an older form; `presses` is what it means now.
+    pub rewritten: bool,
 }
 
 impl FromStr for KeyMapKey {
@@ -724,14 +742,14 @@ mod tests {
     fn brackets_as_keys_and_unbracketed_names_parse_as_logical_keys() {
         let char_key = |c: &str| KeyMapKey::Logical(Key::Character(c.into()));
         assert_eq!(
-            KeyMapPress::parse("alt+["),
+            KeyMapPress::parse("alt+[").unwrap(),
             vec![KeyMapPress {
                 key: char_key("["),
                 mods: Modifiers::ALT,
             }]
         );
         assert_eq!(
-            KeyMapPress::parse("[ shift+9"),
+            KeyMapPress::parse("[ shift+9").unwrap(),
             vec![
                 press(char_key("[")),
                 KeyMapPress {
@@ -740,9 +758,9 @@ mod tests {
                 },
             ]
         );
-        assert_eq!(KeyMapPress::parse("a"), vec![press(char_key("a"))]);
+        assert_eq!(KeyMapPress::parse("a").unwrap(), vec![press(char_key("a"))]);
         assert_eq!(
-            KeyMapPress::parse("esc"),
+            KeyMapPress::parse("esc").unwrap(),
             vec![press(KeyMapKey::Logical(Key::Named(NamedKey::Escape)))]
         );
     }

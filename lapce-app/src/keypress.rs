@@ -575,23 +575,32 @@ impl KeyPressData {
 
         let mut loader = KeyMapLoader::new();
 
-        if let Err(err) = loader.load_from_str(DEFAULT_KEYMAPS_COMMON, is_modal) {
+        if let Err(err) = loader.load_from_str(
+            DEFAULT_KEYMAPS_COMMON,
+            is_modal,
+            "defaults/keymaps-common.toml",
+        ) {
             trace!(TraceLevel::ERROR, "Failed to load common defaults: {err}");
         }
 
-        let os_keymaps = if std::env::consts::OS == "macos" {
-            DEFAULT_KEYMAPS_MACOS
+        let (os_keymaps, os_keymaps_name) = if std::env::consts::OS == "macos" {
+            (DEFAULT_KEYMAPS_MACOS, "defaults/keymaps-macos.toml")
         } else {
-            DEFAULT_KEYMAPS_NONMACOS
+            (DEFAULT_KEYMAPS_NONMACOS, "defaults/keymaps-nonmacos.toml")
         };
 
-        if let Err(err) = loader.load_from_str(os_keymaps, is_modal) {
+        if let Err(err) = loader.load_from_str(os_keymaps, is_modal, os_keymaps_name)
+        {
             trace!(TraceLevel::ERROR, "Failed to load OS defaults: {err}");
         }
 
         if let Some(path) = Self::file() {
             if let Ok(content) = std::fs::read_to_string(&path) {
-                if let Err(err) = loader.load_from_str(&content, is_modal) {
+                if let Err(err) = loader.load_from_str(
+                    &content,
+                    is_modal,
+                    &path.display().to_string(),
+                ) {
                     trace!(TraceLevel::WARN, "Failed to load from {path:?}: {err}");
                 }
             }
@@ -627,7 +636,7 @@ impl KeyPressData {
                     == value
                         .get("key")
                         .and_then(|v| v.as_str())
-                        .map(KeyMapPress::parse)
+                        .and_then(|key| KeyMapPress::parse(key).ok())
         });
 
         if let Some(index) = index {
@@ -946,7 +955,7 @@ command = "goto_definition"
             DEFAULT_KEYMAPS_NONMACOS,
             TEST_KEYMAPS,
         ] {
-            loader.load_from_str(keymaps, false).unwrap();
+            loader.load_from_str(keymaps, false, "test").unwrap();
         }
         let (keymaps, command_keymaps) = loader.finalize();
         let cx = Scope::new();

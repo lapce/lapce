@@ -1,13 +1,14 @@
 use anyhow::{Result, anyhow};
 use indexmap::IndexMap;
 use lapce_core::mode::Modes;
-use tracing::{debug, error};
+use tracing::{debug, warn};
 
 use super::keymap::{KeyMap, KeyMapPress};
 
 pub struct KeyMapLoader {
     keymaps: IndexMap<Vec<KeyMapPress>, Vec<KeyMap>>,
     command_keymaps: IndexMap<String, Vec<KeyMap>>,
+    warnings: Vec<String>,
 }
 
 impl KeyMapLoader {
@@ -15,13 +16,16 @@ impl KeyMapLoader {
         Self {
             keymaps: Default::default(),
             command_keymaps: Default::default(),
+            warnings: Vec::new(),
         }
     }
 
+    /// Loads the keymaps in `s`; `source` names it in warnings.
     pub fn load_from_str<'a>(
         &'a mut self,
         s: &str,
         modal: bool,
+        source: &str,
     ) -> Result<&'a mut Self> {
         let toml_keymaps: toml_edit::Document = s.parse()?;
         let toml_keymaps = toml_keymaps
@@ -37,7 +41,7 @@ impl KeyMapLoader {
                     continue;
                 }
                 Err(err) => {
-                    error!("Could not parse keymap: {err}");
+                    self.warn(format!("{source}: {err}"));
                     continue;
                 }
             };
@@ -76,6 +80,16 @@ impl KeyMapLoader {
         Ok(self)
     }
 
+    /// The warnings logged while loading, in order.
+    pub fn warnings(&self) -> &[String] {
+        &self.warnings
+    }
+
+    fn warn(&mut self, warning: String) {
+        warn!("{warning}");
+        self.warnings.push(warning);
+    }
+
     #[allow(clippy::type_complexity)]
     pub fn finalize(
         self,
@@ -86,6 +100,7 @@ impl KeyMapLoader {
         let Self {
             keymaps: map,
             command_keymaps: command_map,
+            ..
         } = self;
 
         (map, command_map)
@@ -112,7 +127,7 @@ impl KeyMapLoader {
         }
 
         Ok(Some(KeyMap {
-            key: KeyMapPress::parse(key),
+            key: KeyMapPress::parse(key)?,
             modes,
             when: toml_keymap
                 .get("when")
@@ -244,63 +259,63 @@ key = "Ctrl+MouseMiddle"
 command = "goto_definition"
         "#;
         let mut loader = KeyMapLoader::new();
-        loader.load_from_str(keymaps, true).unwrap();
+        loader.load_from_str(keymaps, true, "test").unwrap();
 
         let (keymaps, _) = loader.finalize();
 
         // Lower case modifiers
-        let keypress = KeyMapPress::parse("ctrl+w");
+        let keypress = KeyMapPress::parse("ctrl+w").unwrap();
         assert_eq!(keymaps.get(&keypress).unwrap().len(), 4);
 
-        let keypress = KeyMapPress::parse("ctrl+w l");
+        let keypress = KeyMapPress::parse("ctrl+w l").unwrap();
         assert_eq!(keymaps.get(&keypress).unwrap().len(), 2);
 
-        let keypress = KeyMapPress::parse("ctrl+w h");
+        let keypress = KeyMapPress::parse("ctrl+w h").unwrap();
         assert_eq!(keymaps.get(&keypress).unwrap().len(), 1);
 
-        let keypress = KeyMapPress::parse("ctrl+w l l");
+        let keypress = KeyMapPress::parse("ctrl+w l l").unwrap();
         assert_eq!(keymaps.get(&keypress).unwrap().len(), 1);
 
-        let keypress = KeyMapPress::parse("end");
+        let keypress = KeyMapPress::parse("end").unwrap();
         assert_eq!(keymaps.get(&keypress).unwrap().len(), 1);
 
         // Upper case modifiers
-        let keypress = KeyMapPress::parse("Ctrl+w");
+        let keypress = KeyMapPress::parse("Ctrl+w").unwrap();
         assert_eq!(keymaps.get(&keypress).unwrap().len(), 4);
 
-        let keypress = KeyMapPress::parse("Ctrl+w l");
+        let keypress = KeyMapPress::parse("Ctrl+w l").unwrap();
         assert_eq!(keymaps.get(&keypress).unwrap().len(), 2);
 
-        let keypress = KeyMapPress::parse("Ctrl+w h");
+        let keypress = KeyMapPress::parse("Ctrl+w h").unwrap();
         assert_eq!(keymaps.get(&keypress).unwrap().len(), 1);
 
-        let keypress = KeyMapPress::parse("Ctrl+w l l");
+        let keypress = KeyMapPress::parse("Ctrl+w l l").unwrap();
         assert_eq!(keymaps.get(&keypress).unwrap().len(), 1);
 
-        let keypress = KeyMapPress::parse("End");
+        let keypress = KeyMapPress::parse("End").unwrap();
         assert_eq!(keymaps.get(&keypress).unwrap().len(), 1);
 
         // No modifier
-        let keypress = KeyMapPress::parse("shift+i");
+        let keypress = KeyMapPress::parse("shift+i").unwrap();
         assert_eq!(keymaps.get(&keypress).unwrap().len(), 1);
 
         // Mouse keys
-        let keypress = KeyMapPress::parse("MouseForward");
+        let keypress = KeyMapPress::parse("MouseForward").unwrap();
         assert_eq!(keymaps.get(&keypress).unwrap().len(), 1);
 
-        let keypress = KeyMapPress::parse("mousebackward");
+        let keypress = KeyMapPress::parse("mousebackward").unwrap();
         assert_eq!(keymaps.get(&keypress).unwrap().len(), 1);
 
-        let keypress = KeyMapPress::parse("Ctrl+MouseMiddle");
+        let keypress = KeyMapPress::parse("Ctrl+MouseMiddle").unwrap();
         assert_eq!(keymaps.get(&keypress).unwrap().len(), 1);
 
-        let keypress = KeyMapPress::parse("Ctrl++");
+        let keypress = KeyMapPress::parse("Ctrl++").unwrap();
         assert_eq!(
             keypress[0].key,
             KeyMapKey::Logical(Key::Character("+".into()))
         );
 
-        let keypress = KeyMapPress::parse("+");
+        let keypress = KeyMapPress::parse("+").unwrap();
         assert_eq!(
             keypress[0].key,
             KeyMapKey::Logical(Key::Character("+".into()))
