@@ -135,7 +135,9 @@ impl KeyMapPress {
                         "shift" => mods.set(Modifiers::SHIFT, true),
                         "alt" | "option" => mods.set(Modifiers::ALT, true),
                         "" => (),
-                        other => anyhow::bail!("unknown modifier `{other}` in `{k}`"),
+                        other => {
+                            anyhow::bail!("unknown modifier `{other}` in `{k}`")
+                        }
                     }
                 }
 

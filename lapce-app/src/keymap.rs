@@ -566,7 +566,7 @@ fn keyboard_picker_view(
             let key_event = event;
             if let Some(keypress) = KeyPressData::keypress(key_event) {
                 if let Some(keypress) = keypress
-                    .keymap_press()
+                    .typed_form()
                     .filter(|press| press.reads_back() || press.is_modifiers())
                 {
                     picker.keys.update(|keys| {

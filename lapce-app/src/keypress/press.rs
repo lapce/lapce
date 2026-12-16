@@ -87,7 +87,8 @@ fn character(c: String) -> KeyMapKey {
 }
 
 /// The character `c` with the modifiers that did not make it. A character that is the key's own
-/// apart from case keeps every modifier, so Caps Lock does not change it.
+/// apart from case keeps every modifier, so Caps Lock does not change it. Another upper-case
+/// letter is lower-cased and keeps Shift.
 fn typed(c: &str, own: &Key, mods: Modifiers, os: Os) -> KeyMapPress {
     let lower = c.to_lowercase();
     if matches!(own, Key::Character(own) if own.to_lowercase() == lower) {
@@ -96,7 +97,14 @@ fn typed(c: &str, own: &Key, mods: Modifiers, os: Os) -> KeyMapPress {
             mods,
         };
     }
-    let mut made = Modifiers::SHIFT;
+    // An upper-case letter whose lower case is one character: Turkish `İ` lower-cases to two,
+    // which no binding can name.
+    let upper = c.chars().count() == 1 && lower != c && lower.chars().count() == 1;
+    let (c, mut made) = if upper {
+        (lower, Modifiers::empty())
+    } else {
+        (c.to_string(), Modifiers::SHIFT)
+    };
     match os {
         Os::MacOs if !mods.intersects(Modifiers::CONTROL | Modifiers::META) => {
             made |= Modifiers::ALT;
@@ -107,7 +115,7 @@ fn typed(c: &str, own: &Key, mods: Modifiers, os: Os) -> KeyMapPress {
         _ => {}
     }
     KeyMapPress {
-        key: character(c.to_string()),
+        key: character(c),
         mods: mods.difference(made),
     }
 }
@@ -148,10 +156,17 @@ mod tests {
         Key::Character(c.into())
     }
 
+    /// Each binding's press; `[Backquote]`, which no binding names yet, is the physical key.
     fn bindings(written: &[&str]) -> Vec<KeyMapPress> {
         written
             .iter()
-            .map(|w| KeyMapPress::parse(w).unwrap().remove(0))
+            .map(|w| match w.strip_suffix("[Backquote]") {
+                Some(mods) => KeyMapPress {
+                    key: KeyMapKey::Physical(Code::Backquote),
+                    ..KeyMapPress::parse(&format!("{mods}a")).unwrap().remove(0)
+                },
+                None => KeyMapPress::parse(w).unwrap().remove(0),
+            })
             .collect()
     }
 
@@ -160,6 +175,7 @@ mod tests {
         let shift = Modifiers::SHIFT;
         let ctrl = Modifiers::CONTROL;
         let alt = Modifiers::ALT;
+        let meta = Modifiers::META;
         let unidentified = Key::Named(NamedKey::Unidentified);
         for (what, os, press, forms) in [
             (
@@ -247,6 +263,24 @@ mod tests {
                 &["{", "ctrl+alt+8"],
             ),
             (
+                "US macOS Option+Shift+A",
+                Os::MacOs,
+                press(Code::KeyA, chr("Å"), chr("a"), alt | shift),
+                &["shift+å", "alt+shift+a"],
+            ),
+            (
+                "Bopomofo macOS Shift+A",
+                Os::MacOs,
+                press(Code::KeyA, chr("A"), chr("ㄇ"), shift),
+                &["shift+a", "shift+ㄇ"],
+            ),
+            (
+                "Bopomofo macOS Cmd+Shift+A",
+                Os::MacOs,
+                press(Code::KeyA, chr("A"), chr("ㄇ"), meta | shift),
+                &["meta+shift+a", "meta+shift+ㄇ"],
+            ),
+            (
                 "German Linux Ctrl+Alt+8",
                 Os::Linux,
                 press(Code::Digit8, chr("8"), chr("8"), ctrl | alt),
@@ -255,6 +289,23 @@ mod tests {
         ] {
             assert_eq!(press.forms_on(os), bindings(forms), "{what}");
         }
+    }
+
+    #[test]
+    fn an_upper_case_letter_that_lower_cases_to_two_keeps_its_case_and_drops_shift()
+    {
+        // Turkish Shift+I types `İ`, whose lower case is `i` and a combining dot.
+        let press = press(Code::Quote, chr("İ"), chr("i"), Modifiers::SHIFT);
+        assert_eq!(
+            press.forms_on(Os::Linux),
+            vec![
+                KeyMapPress {
+                    key: KeyMapKey::Logical(chr("İ")),
+                    mods: Modifiers::empty(),
+                },
+                KeyMapPress::parse("shift+i").unwrap().remove(0),
+            ]
+        );
     }
 
     #[test]

@@ -23,7 +23,7 @@ pub use self::press::KeyPress;
 use self::{
     key::KeyInput,
     keymap::{KeyMap, KeyMapKey, KeyMapPress},
-    loader::KeyMapLoader,
+    loader::{KeyMapLoader, KeyMaps},
 };
 use crate::{
     command::{CommandExecuted, CommandKind, LapceCommand, lapce_internal_commands},
@@ -152,7 +152,7 @@ pub struct KeyPressData {
     count: RwSignal<Option<usize>>,
     pending_keypress: RwSignal<(Vec<KeyPress>, Option<SystemTime>)>,
     pub commands: Rc<IndexMap<String, LapceCommand>>,
-    pub keymaps: Rc<IndexMap<Vec<KeyMapPress>, Vec<KeyMap>>>,
+    pub keymaps: Rc<KeyMaps>,
     pub command_keymaps: Rc<IndexMap<String, Vec<KeyMap>>>,
     pub commands_with_keymap: Rc<Vec<KeyMap>>,
     pub commands_without_keymap: Rc<Vec<LapceCommand>>,
@@ -225,7 +225,7 @@ impl KeyPressData {
         if let Some(KeyMapPress {
             key: KeyMapKey::Logical(Key::Character(c)),
             mods,
-        }) = keypress.keymap_press()
+        }) = keypress.typed_form()
         {
             if !mods.is_empty() {
                 return false;
@@ -264,6 +264,7 @@ impl KeyPressData {
                 key: KeyInput::Keyboard {
                     logical: ev.key.clone(),
                     physical: ev.code,
+                    key_without_modifiers: ev.key_without_modifiers.clone(),
                     repeat: ev.repeat,
                 },
                 mods: Self::get_key_modifiers(ev),
@@ -400,10 +401,13 @@ impl KeyPressData {
                     });
                 if focus.get_mode() == Mode::Insert {
                     let old_keypress = keypress.clone();
-                    let mut keypress = keypress.clone();
-                    keypress.mods.set(Modifiers::SHIFT, false);
+                    let mut forms = keypress.forms();
+                    for form in &mut forms {
+                        form.mods.set(Modifiers::SHIFT, false);
+                    }
+                    forms.dedup();
                     if let KeymapMatch::Full(command) =
-                        self.match_keymap(&[keypress], focus)
+                        self.match_forms(&[forms], focus)
                     {
                         if let Some(cmd) = self.commands.get(&command) {
                             if let CommandKind::Move(_) = cmd.kind {
@@ -474,46 +478,71 @@ impl KeyPressData {
         keypresses: &[KeyPress],
         check: &T,
     ) -> KeymapMatch {
-        let keypresses: Vec<KeyMapPress> =
-            keypresses.iter().filter_map(|k| k.keymap_press()).collect();
-        let matches: Vec<_> = self
-            .keymaps
-            .get(&keypresses)
-            .map(|keymaps| {
-                keymaps
-                    .iter()
-                    .filter(|keymap| {
-                        if check.expect_char()
-                            && keypresses.len() == 1
-                            && keypresses[0].is_char()
-                        {
-                            return false;
-                        }
-                        if !keymap.modes.is_empty()
-                            && !keymap.modes.contains(check.get_mode().into())
-                        {
-                            return false;
-                        }
-                        if let Some(condition) = &keymap.when {
-                            if !Self::check_condition(condition, check) {
-                                return false;
-                            }
-                        }
-                        true
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let forms: Vec<Vec<KeyMapPress>> = keypresses
+            .iter()
+            .map(|k| k.forms())
+            .filter(|forms| !forms.is_empty())
+            .collect();
+        self.match_forms(&forms, check)
+    }
 
+    /// Matches a sequence given each press's forms: a binding matches when each of its presses
+    /// equals one of that press's forms. The candidates of every combination of forms are
+    /// taken in load order before today's rules for one key.
+    fn match_forms<T: KeyPressFocus + ?Sized>(
+        &self,
+        forms: &[Vec<KeyMapPress>],
+        check: &T,
+    ) -> KeymapMatch {
+        if forms.is_empty() {
+            return KeymapMatch::None;
+        }
+        let mut matches: Vec<(usize, &KeyMap)> = forms
+            .iter()
+            .multi_cartesian_product()
+            .filter_map(|sequence| {
+                let sequence: Vec<KeyMapPress> =
+                    sequence.into_iter().cloned().collect();
+                let keymaps = self.keymaps.get(&sequence)?;
+                let expects_char = check.expect_char()
+                    && sequence.len() == 1
+                    && sequence[0].is_char();
+                Some(
+                    keymaps
+                        .iter()
+                        .filter(move |_| !expects_char)
+                        .map(|(order, keymap)| (*order, keymap)),
+                )
+            })
+            .flatten()
+            .filter(|(_, keymap)| {
+                if !keymap.modes.is_empty()
+                    && !keymap.modes.contains(check.get_mode().into())
+                {
+                    return false;
+                }
+                if let Some(condition) = &keymap.when {
+                    if !Self::check_condition(condition, check) {
+                        return false;
+                    }
+                }
+                true
+            })
+            .collect();
+        matches.sort_by_key(|(order, _)| *order);
+
+        let full = |keymap: &KeyMap| keymap.key.len() == forms.len();
         if matches.is_empty() {
             KeymapMatch::None
-        } else if matches.len() == 1 && matches[0].key == keypresses {
-            KeymapMatch::Full(matches[0].command.clone())
-        } else if matches.len() > 1
-            && matches.iter().filter(|m| m.key != keypresses).count() == 0
-        {
+        } else if matches.len() == 1 && full(matches[0].1) {
+            KeymapMatch::Full(matches[0].1.command.clone())
+        } else if matches.len() > 1 && matches.iter().all(|(_, m)| full(m)) {
             KeymapMatch::Multiple(
-                matches.iter().rev().map(|m| m.command.clone()).collect(),
+                matches
+                    .iter()
+                    .rev()
+                    .map(|(_, m)| m.command.clone())
+                    .collect(),
             )
         } else {
             KeymapMatch::Prefix
@@ -561,13 +590,9 @@ impl KeyPressData {
         }
     }
 
-    #[allow(clippy::type_complexity)]
     fn get_keymaps(
         config: &LapceConfig,
-    ) -> Result<(
-        IndexMap<Vec<KeyMapPress>, Vec<KeyMap>>,
-        IndexMap<String, Vec<KeyMap>>,
-    )> {
+    ) -> Result<(KeyMaps, IndexMap<String, Vec<KeyMap>>)> {
         let is_modal = config.core.modal;
 
         let mut loader = KeyMapLoader::new();
@@ -623,6 +648,21 @@ impl KeyPressData {
 
     pub fn update_file(keymap: &KeyMap, keys: &[KeyMapPress]) -> Option<()> {
         let mut array = Self::get_file_array().unwrap_or_default();
+        Self::rebind(&mut array, keymap, keys)?;
+        let mut table = toml_edit::Document::new();
+        table.insert("keymaps", toml_edit::Item::ArrayOfTables(array));
+        let path = Self::file()?;
+        std::fs::write(path, table.to_string().as_bytes()).ok()?;
+        None
+    }
+
+    /// Binds `keymap`'s command to `keys` in the user's `array`, or unbinds it when `keys` is
+    /// empty.
+    fn rebind(
+        array: &mut toml_edit::ArrayOfTables,
+        keymap: &KeyMap,
+        keys: &[KeyMapPress],
+    ) -> Option<()> {
         let index = array.iter().position(|value| {
             Some(keymap.command.as_str())
                 == value.get("command").and_then(|c| c.as_str())
@@ -691,12 +731,7 @@ impl KeyPressData {
                 array.push(table.clone());
             }
         }
-
-        let mut table = toml_edit::Document::new();
-        table.insert("keymaps", toml_edit::Item::ArrayOfTables(array));
-        let path = Self::file()?;
-        std::fs::write(path, table.to_string().as_bytes()).ok()?;
-        None
+        Some(())
     }
 }
 
@@ -1035,7 +1070,8 @@ command = "goto_definition"
         let cx = Scope::new();
         // German Shift+Period types `:`.
         let german_colon = || typing(":", Code::Period, ".", Modifiers::SHIFT);
-        let user = "[[keymaps]]\nkey = \"shift+.\"\ncommand = \"save\"\nmode = \"n\"\n";
+        let user =
+            "[[keymaps]]\nkey = \"shift+.\"\ncommand = \"save\"\nmode = \"n\"\n";
         assert_eq!(
             ran_in_normal(&modal_data(user), vec![german_colon()]),
             ["save"]
@@ -1057,7 +1093,8 @@ command = "goto_definition"
                 typing(")", Code::Digit0, "0", Modifiers::SHIFT),
             ]
         };
-        let user = "[[keymaps]]\nkey = \"] shift+0\"\ncommand = \"save\"\nmode = \"n\"\n";
+        let user =
+            "[[keymaps]]\nkey = \"] shift+0\"\ncommand = \"save\"\nmode = \"n\"\n";
         assert_eq!(ran_in_normal(&modal_data(user), presses()), ["save"]);
         assert_eq!(
             ran_in_normal(&modal_data(""), presses()),
@@ -1069,13 +1106,16 @@ command = "goto_definition"
     #[test]
     fn a_default_is_unbound_by_its_old_spelling() {
         let cx = Scope::new();
-        let user =
-            "[[keymaps]]\nkey = \"Shift+4\"\ncommand = \"-line_end\"\nmode = \"nv\"\n";
+        let user = "[[keymaps]]\nkey = \"Shift+4\"\ncommand = \"-line_end\"\nmode = \"nv\"\n";
         let data = modal_data(user);
         let us_dollar = typing("$", Code::Digit4, "4", Modifiers::SHIFT);
         assert_eq!(ran_in_normal(&data, vec![us_dollar]), Vec::<String>::new());
         let dollar = crate::keypress::keymap::KeyMapPress::parse("$").unwrap();
-        assert!(data.command_keymaps["line_end"].iter().all(|k| k.key != dollar));
+        assert!(
+            data.command_keymaps["line_end"]
+                .iter()
+                .all(|k| k.key != dollar)
+        );
         cx.dispose();
     }
 
