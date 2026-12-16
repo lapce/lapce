@@ -1105,6 +1105,21 @@ command = "goto_definition"
     }
 
     #[test]
+    fn a_non_latin_letter_runs_the_latin_binding_of_its_key() {
+        let cx = Scope::new();
+        let data = user_data(
+            "[[keymaps]]\nkey = \"ctrl+a\"\ncommand = \"select_all\"\n\n\
+             [[keymaps]]\nkey = \"j\"\ncommand = \"down\"\nmode = \"n\"\n",
+        );
+        // Russian KeyA types `ф` with Ctrl held; KeyJ types `о`.
+        let russian_ctrl_a = typing("ф", Code::KeyA, "ф", Modifiers::CONTROL);
+        let russian_j = typing("о", Code::KeyJ, "о", Modifiers::empty());
+        assert_eq!(ran_in_normal(&data, vec![russian_ctrl_a]), ["select_all"]);
+        assert_eq!(ran_in_normal(&data, vec![russian_j]), ["down"]);
+        cx.dispose();
+    }
+
+    #[test]
     fn saving_a_new_key_twice_leaves_one_user_entry() {
         let cx = Scope::new();
         let keys = |written: &str| KeyMapPress::parse(written).unwrap();
