@@ -1006,6 +1006,13 @@ mod tests {
         }
         for row in &rows {
             let named: NamedKey = row[0].parse().unwrap();
+            if matches!(
+                named,
+                NamedKey::Control | NamedKey::Shift | NamedKey::Alt | NamedKey::Meta
+            ) {
+                // A modifier key shows as its modifier instead.
+                continue;
+            }
             let pressed = press(KeyMapKey::Logical(Key::Named(named.clone())));
             for os in [Os::Linux, Os::MacOs, Os::Windows] {
                 // VS Code's usLayoutResolvedKeybinding draws the arrows on macOS.
@@ -1044,6 +1051,7 @@ mod tests {
                 "MouseMiddle",
             ),
             (KeyMapKey::Logical(Key::Named(NamedKey::Copy)), "Copy"),
+            (KeyMapKey::Logical(Key::Character("ß".into())), "ß"),
         ] {
             for os in [Os::Linux, Os::MacOs, Os::Windows] {
                 assert_eq!(press(key.clone()).label_on(os), label, "{os:?}");
@@ -1052,7 +1060,36 @@ mod tests {
     }
 
     #[test]
-    fn a_binding_is_found_by_its_label_or_its_text() {
+    fn a_lone_modifier_key_labels_as_its_modifier_once() {
+        for (key, written) in [
+            (NamedKey::Control, "ctrl"),
+            (NamedKey::Shift, "shift"),
+            (NamedKey::Alt, "alt"),
+            (NamedKey::Meta, "meta"),
+        ] {
+            for (os, label) in [
+                (Os::MacOs, ["⌃", "⇧", "⌥", "⌘"]),
+                (Os::Windows, ["Ctrl", "Shift", "Alt", "Windows"]),
+                (Os::Linux, ["Ctrl", "Shift", "Alt", "Super"]),
+            ] {
+                let expected = match key {
+                    NamedKey::Control => label[0],
+                    NamedKey::Shift => label[1],
+                    NamedKey::Alt => label[2],
+                    _ => label[3],
+                };
+                let alone = press(KeyMapKey::Logical(Key::Named(key.clone())));
+                assert_eq!(alone.label_on(os), expected, "{os:?} {key:?}");
+                let held = KeyMapPress::parse(&format!("{written}+{key}"))
+                    .unwrap()
+                    .remove(0);
+                assert_eq!(held.label_on(os), expected, "{os:?} {written}+{key}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_binding_is_found_by_its_label_its_text_or_vscodes_settings_form() {
         let binding = |written: &str| KeyMap {
             key: KeyMapPress::parse(written).unwrap(),
             modes: Modes::empty(),
@@ -1064,7 +1101,11 @@ mod tests {
             (Os::MacOs, "meta+shift+p", "⇧⌘p", true),
             (Os::MacOs, "meta+shift+p", "meta+shift+p", true),
             (Os::MacOs, "meta+shift+p", "Meta+Shift+P", true),
+            (Os::MacOs, "meta+shift+p", "shift+cmd+p", true),
             (Os::MacOs, "meta+shift+p", "ctrl+shift+p", false),
+            (Os::Windows, "meta+shift+p", "shift+win+p", true),
+            (Os::Linux, "ctrl+alt+meta+k", "ctrl+alt+meta+k", true),
+            (Os::Linux, "meta+shift+delete", "shift+meta+delete", true),
             (Os::Windows, "ctrl+shift+p", "ctrl+shift+p", true),
             (Os::Linux, "ctrl+shift+p", "Ctrl+Shift+P", true),
             (Os::Linux, "ctrl+shift+p", "ctrl+shift", true),
