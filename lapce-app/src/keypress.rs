@@ -797,6 +797,19 @@ command = "goto_definition"
         mode: Mode,
         ran: RefCell<Vec<String>>,
         text: RefCell<String>,
+        /// Waiting for a character, as after vim's `f`.
+        expect_char: std::cell::Cell<bool>,
+    }
+
+    impl Focus {
+        fn new(mode: Mode) -> Self {
+            Self {
+                mode,
+                ran: Default::default(),
+                text: Default::default(),
+                expect_char: Default::default(),
+            }
+        }
     }
 
     impl KeyPressFocus for Focus {
@@ -820,6 +833,10 @@ command = "goto_definition"
 
         fn receive_char(&self, c: &str) {
             self.text.borrow_mut().push_str(c);
+        }
+
+        fn expect_char(&self) -> bool {
+            self.expect_char.get()
         }
     }
 
@@ -1009,6 +1026,7 @@ command = "goto_definition"
                 mode,
                 ran: Default::default(),
                 text: Default::default(),
+                expect_char: Default::default(),
             };
             let handle = data.key_press_down(press, &focus);
             let _ = writeln!(
@@ -1050,6 +1068,7 @@ command = "goto_definition"
             mode: Mode::Normal,
             ran: Default::default(),
             text: Default::default(),
+            expect_char: Default::default(),
         };
         for press in presses {
             data.key_press_down(press, &focus);
@@ -1119,6 +1138,40 @@ command = "goto_definition"
         let russian_j = typing("о", Code::KeyJ, "о", Modifiers::empty());
         assert_eq!(ran_in_normal(&data, vec![russian_ctrl_a]), ["select_all"]);
         assert_eq!(ran_in_normal(&data, vec![russian_j]), ["down"]);
+        cx.dispose();
+    }
+
+    #[test]
+    fn typing_a_non_latin_letter_runs_no_latin_binding() {
+        let cx = Scope::new();
+        let user =
+            "[[keymaps]]\nkey = \"j k\"\ncommand = \"normal_mode\"\nmode = \"i\"\n";
+        let data = modal_data(user);
+        let insert = Focus::new(Mode::Insert);
+        // Russian KeyJ types `о`, KeyK `л`.
+        for press in [
+            typing("о", Code::KeyJ, "о", Modifiers::empty()),
+            typing("л", Code::KeyK, "л", Modifiers::empty()),
+        ] {
+            data.key_press_down(press, &insert);
+        }
+        assert_eq!(insert.ran.take(), Vec::<String>::new());
+        assert_eq!(insert.text.take(), "ол");
+
+        // Russian KeyF types `а` and runs `f`; then KeyA types the `ф` to find.
+        let normal = Focus::new(Mode::Normal);
+        data.key_press_down(
+            typing("а", Code::KeyF, "а", Modifiers::empty()),
+            &normal,
+        );
+        assert_eq!(normal.ran.take(), ["inline_find_right"]);
+        normal.expect_char.set(true);
+        data.key_press_down(
+            typing("ф", Code::KeyA, "ф", Modifiers::empty()),
+            &normal,
+        );
+        assert_eq!(normal.ran.take(), Vec::<String>::new());
+        assert_eq!(normal.text.take(), "ф");
         cx.dispose();
     }
 
