@@ -75,7 +75,8 @@ impl KeyMapLoader {
                 None => (keymap.command.clone(), true),
             };
 
-            let current_keymaps = self.command_keymaps.entry(command).or_default();
+            let current_keymaps =
+                self.command_keymaps.entry(command.clone()).or_default();
             if bind {
                 current_keymaps.push(keymap.clone());
                 let order = self.loaded;
@@ -104,12 +105,12 @@ impl KeyMapLoader {
                     current_keymaps.remove(index);
                 }
                 for i in 1..key.len() + 1 {
-                    if let Some(keymaps) = self.keymaps.get_mut(&key[..i]) {
-                        if let Some(index) =
-                            keymaps.iter().position(|(_, k)| is_keymap(k, &key))
-                        {
-                            keymaps.remove(index);
-                        }
+                    if let Some(keymaps) = self.keymaps.get_mut(&key[..i])
+                        && let Some(index) = keymaps.iter().position(|(_, k)| {
+                            k.command == command && is_keymap(k, &key)
+                        })
+                    {
+                        keymaps.remove(index);
                     }
                 }
             }
