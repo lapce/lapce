@@ -614,22 +614,41 @@ impl Lapce {
     #[cfg(feature = "automation")]
     #[track_caller]
     pub fn quit(&mut self) {
-        // The process that reports diagnostics is gone once it has quit.
+        self.press_and_exit("Quit Editor", |lapce| {
+            lapce.press_command_key("p", &["shift"]);
+            lapce.settle();
+            lapce.type_keys("Quit Editor");
+            lapce.settle();
+            lapce
+                .mcp
+                .call_ending("press_key", json!({ "key": "Enter" }));
+        });
+    }
+
+    /// Presses `key`, bound to close the window, in Lapce's only window and waits for Lapce to
+    /// exit, as it does when its last window closes.
+    #[cfg(all(feature = "automation", not(target_os = "macos")))]
+    #[track_caller]
+    pub fn close_the_last_window_by_key(&mut self, key: &str, modifiers: &[&str]) {
+        self.press_and_exit("closing the last window", |lapce| {
+            lapce.mcp.call_ending(
+                "press_key",
+                json!({ "key": key, "modifiers": modifiers }),
+            );
+        });
+    }
+
+    #[cfg(feature = "automation")]
+    #[track_caller]
+    fn press_and_exit(&mut self, what: &str, press: impl FnOnce(&mut Lapce)) {
+        // The process that reports diagnostics is gone once it has exited.
         let failures = self.diagnostic_failures();
-        self.press_command_key("p", &["shift"]);
-        self.settle();
-        self.type_keys("Quit Editor");
-        self.settle();
-        // Lapce may exit before it replies.
-        let _ = self.mcp.call("press_key", json!({ "key": "Enter" }));
+        press(self);
         let status = loop {
             if let Some(status) = self.process().try_wait().unwrap() {
                 break status;
             }
-            assert!(
-                !remaining().is_zero(),
-                "Lapce did not exit after Quit Editor"
-            );
+            assert!(!remaining().is_zero(), "Lapce did not exit after {what}");
             std::thread::sleep(Duration::from_millis(100));
         };
         self.window = None;
@@ -638,10 +657,7 @@ impl Lapce {
             "floem diagnostics:\n{}",
             failures.join("\n")
         );
-        assert!(
-            status.success(),
-            "Lapce exited with {status} after Quit Editor"
-        );
+        assert!(status.success(), "Lapce exited with {status} after {what}");
     }
 
     /// Runs `read` with Lapce's app state on its own thread. Headless only.
@@ -923,6 +939,30 @@ impl Mcp {
                 .build()
                 .unwrap(),
         }
+    }
+
+    /// Calls a tool that ends Lapce, which may exit before or while it replies: the reply, and
+    /// any failure to read it, is dropped.
+    #[cfg(feature = "automation")]
+    fn call_ending(&mut self, tool: &str, mut arguments: Value) {
+        if let Some(window) = self.window {
+            arguments["window"] = json!(window);
+        }
+        let mut request = self
+            .http
+            .post(&self.url)
+            .bearer_auth(&self.token)
+            .header("Accept", "application/json, text/event-stream")
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": { "name": tool, "arguments": arguments },
+            }));
+        if let Some(session) = &self.session {
+            request = request.header("Mcp-Session-Id", session);
+        }
+        let _ = request.send().and_then(|response| response.text());
     }
 
     /// Posts one JSON-RPC message and returns the response's message, if it has one.
