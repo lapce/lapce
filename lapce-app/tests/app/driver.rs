@@ -253,6 +253,7 @@ impl Lapce {
     }
 
     /// Waits until Lapce has no work left, failing with what is pending at the test's bound.
+    #[track_caller]
     pub fn settle(&mut self) {
         let timeout_ms = remaining().as_millis() as u64;
         if let Err(err) =
@@ -311,6 +312,7 @@ impl Lapce {
     }
 
     /// Clicks the middle of the first node starting with `role_and_name`.
+    #[track_caller]
     pub fn click_node(&mut self, role_and_name: &str) {
         let outline = self.snapshot();
         let (x, y, w, h) = find_node(&outline, role_and_name)
@@ -343,6 +345,13 @@ impl Lapce {
         })
     }
 
+    /// Clicks into the editor: at the fixed 800x600 it spans x 330 to 800 and y 90 to 275,
+    /// above the bottom panel.
+    pub fn focus_editor(&mut self) {
+        self.click_at(550.0, 180.0);
+        self.settle();
+    }
+
     /// Runs a command from the palette by its name.
     pub fn run_command(&mut self, name: &str) {
         self.press_command_key("p", &["shift"]);
@@ -357,6 +366,7 @@ impl Lapce {
 
     /// Polls the outline until `done` holds for it, for what Lapce cannot know is coming, and
     /// returns it; fails at the test's bound.
+    #[track_caller]
     pub fn wait_for(&mut self, what: &str, done: impl Fn(&str) -> bool) -> String {
         let mut last = String::new();
         while !remaining().is_zero() {
@@ -372,6 +382,7 @@ impl Lapce {
 
     /// Waits until `done` holds, settling Lapce meanwhile, for something outside it; fails at the
     /// test's bound.
+    #[track_caller]
     pub fn wait_until(&mut self, what: &str, done: impl Fn() -> bool) {
         while !remaining().is_zero() {
             let _ = self.mcp.call("settle", json!({ "timeout_ms": 1000 }));
@@ -384,6 +395,7 @@ impl Lapce {
     }
 
     /// Keeps Lapce running for `period`, settling it, and asserts `wrong` never holds.
+    #[track_caller]
     pub fn never(&mut self, period: Duration, what: &str, wrong: impl Fn() -> bool) {
         let until = Instant::now() + period;
         while Instant::now() < until {

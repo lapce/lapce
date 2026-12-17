@@ -17,11 +17,47 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// One test: a name, its body, and whether it reads Lapce's own state and so runs headless only.
+/// One test: a name, its body, and where it runs.
 pub struct Test {
     pub name: &'static str,
     pub body: fn(),
-    pub headless_only: bool,
+    pub kind: Kind,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// Runs in both backends.
+    Both,
+    /// Reads Lapce's own state, so runs headless only.
+    HeadlessOnly,
+    /// Run only by another test, which checks how it fails; never listed or run on its own.
+    Inner,
+}
+
+impl Test {
+    pub const fn both(name: &'static str, body: fn()) -> Test {
+        Test {
+            name,
+            body,
+            kind: Kind::Both,
+        }
+    }
+
+    pub const fn headless_only(name: &'static str, body: fn()) -> Test {
+        Test {
+            name,
+            body,
+            kind: Kind::HeadlessOnly,
+        }
+    }
+
+    pub const fn inner(name: &'static str, body: fn()) -> Test {
+        Test {
+            name,
+            body,
+            kind: Kind::Inner,
+        }
+    }
 }
 
 /// How long one test's process may run before it and every process it started are killed.
@@ -57,6 +93,7 @@ fn main() {
     let backend = driver::Backend::from_env();
     let selected: Vec<&Test> = tests::ALL
         .iter()
+        .filter(|test| test.kind != Kind::Inner)
         .filter(|test| {
             filters.is_empty()
                 || filters.iter().any(|f| {
@@ -101,7 +138,9 @@ fn main() {
                     let Some(test) = queue.lock().unwrap().next() else {
                         return;
                     };
-                    if test.headless_only && backend == driver::Backend::Window {
+                    if test.kind == Kind::HeadlessOnly
+                        && backend == driver::Backend::Window
+                    {
                         println!(
                             "test {} ... ignored, reads Lapce's state",
                             test.name
@@ -143,7 +182,7 @@ fn main() {
 
 /// Runs `name` in a new process of this binary, in a process group of its own, and kills the
 /// group when the test ends or at [`PROCESS_BOUND`]. Returns the process's output.
-fn run_in_child(name: &str) -> Result<String, String> {
+pub fn run_in_child(name: &str) -> Result<String, String> {
     let mut command = Command::new(std::env::current_exe().unwrap());
     command
         .env(RUN_ONE, name)
