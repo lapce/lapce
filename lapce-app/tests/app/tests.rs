@@ -102,10 +102,13 @@ pub const ALL: &[Test] = &[
         "closing_an_editor_with_its_diagnostic_expected_passes",
         closing_an_editor_with_its_diagnostic_expected_passes,
     ),
+    // The process-tree check lists processes with ps; on Windows only the test process is killed.
+    #[cfg(unix)]
     Test::headless_only(
         "a_test_that_never_settles_fails_at_its_bound_and_leaves_no_process",
         a_test_that_never_settles_fails_at_its_bound_and_leaves_no_process,
     ),
+    #[cfg(unix)]
     Test::inner(
         "inner_holding_pending_work_forever",
         inner_holding_pending_work_forever,
@@ -262,8 +265,10 @@ fn a_diagnostic_lapce_raises_fails_the_test_unless_expected() {
 }
 
 /// Where the inner test writes the pids of the processes it started.
+#[cfg(unix)]
 const PIDS_FILE: &str = "LAPCE_TEST_PIDS_FILE";
 
+#[cfg(unix)]
 fn inner_holding_pending_work_forever() {
     let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
     let me = std::process::id();
@@ -288,6 +293,7 @@ fn inner_holding_pending_work_forever() {
     lapce.settle();
 }
 
+#[cfg(unix)]
 fn a_test_that_never_settles_fails_at_its_bound_and_leaves_no_process() {
     let pids = tempfile::NamedTempFile::new().unwrap();
     let started = std::time::Instant::now();
