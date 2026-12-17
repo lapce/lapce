@@ -167,6 +167,10 @@ pub fn status(
                             workbench_command
                                 .send(LapceWorkbenchCommand::PaletteSCMReferences);
                         })
+                        .on_event_stop(listener::SecondaryClick, move |_, _| {
+                            workbench_command
+                                .send(LapceWorkbenchCommand::PaletteSCMReferences);
+                        })
                         .semantics(move |node| {
                             node.set_role(Role::Button);
                             node.set_label("Source Control");
