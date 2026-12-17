@@ -2769,14 +2769,17 @@ pub fn changes_colors_all(
     colors
 }
 
-/// Runs `cancel` when the editor's active state changes.
+/// Runs `cancel` when the editor stops being active.
 fn cancel_when_inactive(
     is_active: impl Fn() -> bool + 'static,
     cancel: impl Fn() + 'static,
 ) {
-    Effect::new(move |_| {
-        is_active();
-        cancel();
+    Effect::new(move |was_active: Option<bool>| {
+        let active = is_active();
+        if !active && was_active != Some(false) {
+            cancel();
+        }
+        active
     });
 }
 
