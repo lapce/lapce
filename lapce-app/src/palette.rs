@@ -58,6 +58,30 @@ use crate::{
 pub mod item;
 pub mod kind;
 
+/// Calls `on_input` with the last input and the new one each time the palette's input text
+/// changes while it is not inactive. The last input is `None` at the start of each run.
+fn watch_input(
+    cx: Scope,
+    runs: ReadSignal<u64>,
+    status: ReadSignal<PaletteStatus>,
+    text: impl Fn() -> String + 'static,
+    on_input: impl Fn(Option<&str>, &str) + 'static,
+) {
+    let _ = runs;
+    cx.create_effect(move |last_input: Option<Option<String>>| {
+        // TODO(minor, perf): this could have perf issues if the user accidentally pasted a huge amount of text into the palette.
+        let new_input = text();
+        if status.get_untracked() == PaletteStatus::Inactive {
+            return None;
+        }
+        let last_input = last_input.flatten();
+        if last_input.as_deref() != Some(new_input.as_str()) {
+            on_input(last_input.as_deref(), &new_input);
+        }
+        Some(new_input)
+    });
+}
+
 pub const DEFAULT_RUN_TOML: &str = include_str!("../../defaults/run.toml");
 
 #[derive(Clone, PartialEq, Eq)]
@@ -87,6 +111,8 @@ pub struct PaletteData {
     pub run_id: RwSignal<u64>,
     pub workspace: Arc<LapceWorkspace>,
     pub status: RwSignal<PaletteStatus>,
+    /// Counts the palette's runs, so a run reads its input afresh.
+    runs: RwSignal<u64>,
     pub index: RwSignal<usize>,
     pub preselect_index: RwSignal<Option<usize>>,
     pub items: RwSignal<im::Vector<PaletteItem>>,
@@ -125,6 +151,7 @@ impl PaletteData {
         common: Rc<CommonData>,
     ) -> Self {
         let status = cx.create_rw_signal(PaletteStatus::Inactive);
+        let runs = cx.create_rw_signal(0u64);
         let items = cx.create_rw_signal(im::Vector::new());
         let preselect_index = cx.create_rw_signal(None);
         let index = cx.create_rw_signal(0);
@@ -222,6 +249,7 @@ impl PaletteData {
             run_id,
             workspace,
             status,
+            runs,
             index,
             preselect_index,
             items,
@@ -260,32 +288,18 @@ impl PaletteData {
             let input = palette.input;
             let status = palette.status.read_only();
             let preset_kind = palette.kind.read_only();
-            // Monitors when the palette's input changes, so that it can update the stored input
-            // and kind of palette.
-            cx.create_effect(move |last_input| {
-                // TODO(minor, perf): this could have perf issues if the user accidentally pasted a huge amount of text into the palette.
-                let new_input = doc.buffer.with(|buffer| buffer.to_string());
-
-                let status = status.get_untracked();
-                if status == PaletteStatus::Inactive {
-                    // If the status is inactive, we set the input to None,
-                    // so that when we actually run the palette, the input
-                    // can be compared with this None.
-                    return None;
-                }
-
-                let last_input = last_input.flatten();
-
-                // If the input is not equivalent to the current input, or not initialized, then we
-                // need to update the information about the palette.
-                let changed = last_input.as_deref() != Some(new_input.as_str());
-
-                if changed {
+            let runs = palette.runs;
+            watch_input(
+                cx,
+                runs.read_only(),
+                status,
+                move || doc.buffer.with(|buffer| buffer.to_string()),
+                move |last_input, new_input| {
                     let new_kind = input
                         .try_update(|input| {
                             let kind = input.kind;
                             input.update_input(
-                                new_input.clone(),
+                                new_input.to_string(),
                                 preset_kind.get_untracked(),
                             );
                             if last_input.is_none() || kind != input.kind {
@@ -302,9 +316,8 @@ impl PaletteData {
                     {
                         palette.run_inner(PaletteKind::WorkspaceSymbol);
                     }
-                }
-                Some(new_input)
-            });
+                },
+            );
         }
 
         {
@@ -1806,5 +1819,51 @@ impl KeyPressFocus for PaletteData {
 
     fn receive_char(&self, c: &str) {
         self.input_editor.receive_char(c);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::RefCell, rc::Rc};
+
+    use floem::reactive::{Effect, Scope, SignalGet, SignalUpdate};
+
+    use super::{PaletteStatus, watch_input};
+
+    #[test]
+    fn a_close_and_a_run_in_one_batch_reach_the_input_handler_as_a_fresh_run() {
+        let cx = Scope::new();
+        let runs = cx.create_rw_signal(0u64);
+        let status = cx.create_rw_signal(PaletteStatus::Inactive);
+        let text = cx.create_rw_signal(String::new());
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        watch_input(
+            cx,
+            runs.read_only(),
+            status.read_only(),
+            move || text.get(),
+            {
+                let seen = seen.clone();
+                move |last, new| {
+                    seen.borrow_mut()
+                        .push((last.map(str::to_string), new.to_string()))
+                }
+            },
+        );
+        let run = || {
+            runs.update(|n| *n += 1);
+            status.set(PaletteStatus::Started);
+            text.set(String::new());
+        };
+        Effect::batch(run);
+        Effect::batch(|| {
+            status.set(PaletteStatus::Inactive);
+            text.set(String::new());
+            run();
+        });
+        assert_eq!(
+            *seen.borrow(),
+            [(None, String::new()), (None, String::new())]
+        );
     }
 }
