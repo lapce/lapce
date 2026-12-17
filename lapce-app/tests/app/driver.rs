@@ -240,6 +240,14 @@ impl Fixture {
         })
     }
 
+    /// Writes `toml` as the profile's keymaps.toml.
+    pub fn keymaps(self, toml: &str) -> Fixture {
+        let config = self.profile.path().join("config");
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::write(config.join("keymaps.toml"), toml).unwrap();
+        self
+    }
+
     /// Adds `toml` to the profile's settings.toml.
     pub fn settings(mut self, toml: &str) -> Fixture {
         self.settings.push('\n');
@@ -573,19 +581,37 @@ impl Lapce {
     #[cfg(feature = "automation")]
     #[track_caller]
     pub fn quit(&mut self) {
-        // The process that reports diagnostics is gone once it has quit.
+        self.press_and_exit("Quit Editor", |lapce| {
+            lapce.press_command_key("p", &["shift"]);
+            lapce.settle();
+            lapce.type_keys("Quit Editor");
+            lapce.settle();
+            // Lapce may exit before it replies.
+            let _ = lapce.mcp.call("press_key", json!({ "key": "Enter" }));
+        });
+    }
+
+    /// Presses `key`, bound to close the window, in Lapce's only window and waits for Lapce to
+    /// exit, as it does when its last window closes.
+    #[cfg(feature = "automation")]
+    #[track_caller]
+    pub fn close_the_last_window_by_key(&mut self, key: &str, modifiers: &[&str]) {
+        self.press_and_exit("closing the last window", |lapce| {
+            // Lapce may exit before it replies.
+            let _ = lapce
+                .mcp
+                .call("press_key", json!({ "key": key, "modifiers": modifiers }));
+        });
+    }
+
+    #[cfg(feature = "automation")]
+    #[track_caller]
+    fn press_and_exit(&mut self, what: &str, press: impl FnOnce(&mut Lapce)) {
+        // The process that reports diagnostics is gone once it has exited.
         let failures = self.diagnostic_failures();
-        self.press_command_key("p", &["shift"]);
-        self.settle();
-        self.type_keys("Quit Editor");
-        self.settle();
-        // Lapce may exit before it replies.
-        let _ = self.mcp.call("press_key", json!({ "key": "Enter" }));
+        press(self);
         while self.process().try_wait().unwrap().is_none() {
-            assert!(
-                !remaining().is_zero(),
-                "Lapce did not exit after Quit Editor"
-            );
+            assert!(!remaining().is_zero(), "Lapce did not exit after {what}");
             std::thread::sleep(Duration::from_millis(100));
         }
         self.window = None;
