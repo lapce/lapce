@@ -43,7 +43,11 @@ pub struct Notice {
 
 impl Notice {
     /// Marks the notification as applied.
-    pub fn applied(&self) {}
+    pub fn applied(&self) {
+        if let Ok(mut token) = self.token.lock() {
+            token.take();
+        }
+    }
 }
 
 #[derive(Clone)]
