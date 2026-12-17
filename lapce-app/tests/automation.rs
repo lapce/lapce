@@ -10,6 +10,7 @@ use std::{
     io::{BufRead, BufReader},
     path::Path,
     process::{Child, Command, Stdio},
+    rc::Rc,
     time::{Duration, Instant},
 };
 
@@ -25,8 +26,8 @@ struct Lapce {
     token: String,
     session: Option<String>,
     http: reqwest::blocking::Client,
-    profile: tempfile::TempDir,
-    home: tempfile::TempDir,
+    profile: Rc<tempfile::TempDir>,
+    home: Rc<tempfile::TempDir>,
 }
 
 impl Lapce {
@@ -44,6 +45,19 @@ impl Lapce {
             std::fs::create_dir_all(&config).unwrap();
             std::fs::write(config.join("settings.toml"), settings).unwrap();
         }
+        Lapce::start(workspace, Rc::new(profile), Rc::new(home))
+    }
+
+    /// Starts another Lapce on `workspace` with the same profile folder and home as `other`.
+    fn beside(other: &Lapce, workspace: &Path) -> Lapce {
+        Lapce::start(workspace, other.profile.clone(), other.home.clone())
+    }
+
+    fn start(
+        workspace: &Path,
+        profile: Rc<tempfile::TempDir>,
+        home: Rc<tempfile::TempDir>,
+    ) -> Lapce {
         let mut child = Command::new(env!("CARGO_BIN_EXE_lapce"))
             .arg("--automation")
             .arg("--profile-dir")
@@ -389,14 +403,48 @@ fn the_server_listens_on_loopback_needs_its_token_and_keeps_it_out_of_the_log() 
         .unwrap()
         .status();
     assert_eq!(refused, reqwest::StatusCode::UNAUTHORIZED);
-    let logs = lapce.profile.path().join("data").join("logs");
-    let names = files(&logs);
-    assert!(!names.is_empty(), "no log in {logs:?}");
+    assert!(
+        lapce.child.try_wait().unwrap().is_none(),
+        "lapce left the foreground"
+    );
+    let _ = lapce.child.kill();
+    let _ = lapce.child.wait();
+    let profile = lapce.profile.path();
+    let names = files(profile);
+    assert!(
+        names.iter().any(|name| name.starts_with("data/logs/")),
+        "no log in {profile:?}: {names:?}"
+    );
     for name in names {
-        let text =
-            String::from_utf8_lossy(&std::fs::read(logs.join(&name)).unwrap())
-                .into_owned();
-        assert!(!text.contains(&lapce.token), "the token is in {name}");
+        // The single-instance socket is not a file that can be read.
+        let Ok(bytes) = std::fs::read(profile.join(&name)) else {
+            continue;
+        };
+        assert!(
+            !String::from_utf8_lossy(&bytes).contains(&lapce.token),
+            "the token is in {name}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "needs a display"]
+fn an_automation_lapce_on_a_profile_in_use_opens_its_own_window_and_server() {
+    let repo = repository(false);
+    let mut first = Lapce::open(repo.path());
+    first.wait_for("the first window", |o| {
+        has_node(o, "Label value=\"kept.txt\"")
+    });
+    let mut second = Lapce::beside(&first, repo.path());
+    assert_ne!(first.url, second.url);
+    second.wait_for("the second window", |o| {
+        has_node(o, "Label value=\"kept.txt\"")
+    });
+    for lapce in [&mut first, &mut second] {
+        let windows: Value =
+            serde_json::from_str(&lapce.call("list_windows", json!({})).unwrap())
+                .unwrap();
+        assert_eq!(windows.as_array().map(Vec::len), Some(1), "{windows}");
     }
 }
 
