@@ -588,6 +588,23 @@ impl Lapce {
         })
     }
 
+    /// Runs `job` with the headless Lapce on its own thread. Headless only.
+    pub fn with_headless<T: Send + 'static>(
+        &self,
+        job: impl FnOnce(&mut lapce_app::test_support::HeadlessLapce) -> T
+        + Send
+        + 'static,
+    ) -> T {
+        assert_eq!(
+            self.backend,
+            Backend::Headless,
+            "the headless app is reached headless only"
+        );
+        on_main(move |state| {
+            job(&mut state.lapce.as_mut().expect("Lapce is running").lapce)
+        })
+    }
+
     /// Expects a floem diagnostic of `kind` before the test ends.
     pub fn expect_diagnostic(&mut self, kind: floem::diagnostics::DiagnosticKind) {
         match self.backend {
