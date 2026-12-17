@@ -665,7 +665,7 @@ impl Lapce {
     /// The window backend's diagnostics that fail the test: raised and not expected, expected
     /// and not raised, or dropped.
     #[cfg(feature = "automation")]
-    fn diagnostic_failures(&self) -> Vec<String> {
+    fn diagnostic_failures(&mut self) -> Vec<String> {
         let window = self.window.as_ref().expect("Lapce is running");
         let report: Value = serde_json::from_str(
             &self
