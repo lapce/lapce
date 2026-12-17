@@ -248,16 +248,39 @@ mod tests {
         assert!(socket.starts_with(profile), "socket: {socket:?}");
     }
 
-    #[test]
-    fn a_profile_folder_holds_every_lapce_directory() {
+    /// The variable the flag test's child reads its profile folder from.
+    const FLAG_TEST_DIR: &str = "LAPCE_TEST_PROFILE_FLAG";
+
+    /// Runs the ignored test `name` in a child process with `var` set to a new profile folder.
+    /// A profile folder set in this process would stay set for every later test in it.
+    fn in_child(name: &str, var: &str) {
         let profile = tempfile::tempdir().unwrap();
         let profile = std::fs::canonicalize(profile.path()).unwrap();
-        assert!(Directory::set_profile_dir(profile.clone()));
-        assert_every_directory_is_under(&profile);
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--ignored", "--nocapture"])
+            .env_remove(PROFILE_DIR_VAR)
+            .env_remove(FLAG_TEST_DIR)
+            .env(var, &profile)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 
-    /// Run in its own process by `the_profile_variable_holds_every_lapce_directory`, since a
-    /// profile folder set by another test in this process would win over the variable.
+    #[test]
+    #[ignore = "run in a child process"]
+    fn every_directory_is_under_the_profile_flag() {
+        let Some(profile) = std::env::var_os(FLAG_TEST_DIR) else {
+            return;
+        };
+        assert!(Directory::set_profile_dir(PathBuf::from(&profile)));
+        assert_every_directory_is_under(Path::new(&profile));
+    }
+
     #[test]
     #[ignore = "run in a child process"]
     fn every_directory_is_under_the_profile_variable() {
@@ -268,24 +291,18 @@ mod tests {
     }
 
     #[test]
+    fn a_profile_folder_holds_every_lapce_directory() {
+        in_child(
+            "directory::tests::every_directory_is_under_the_profile_flag",
+            FLAG_TEST_DIR,
+        );
+    }
+
+    #[test]
     fn the_profile_variable_holds_every_lapce_directory() {
-        let profile = tempfile::tempdir().unwrap();
-        let profile = std::fs::canonicalize(profile.path()).unwrap();
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "directory::tests::every_directory_is_under_the_profile_variable",
-                "--ignored",
-                "--nocapture",
-            ])
-            .env(PROFILE_DIR_VAR, &profile)
-            .output()
-            .unwrap();
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(
-            output.status.success() && stdout.contains("1 passed"),
-            "{stdout}{}",
-            String::from_utf8_lossy(&output.stderr)
+        in_child(
+            "directory::tests::every_directory_is_under_the_profile_variable",
+            PROFILE_DIR_VAR,
         );
     }
 

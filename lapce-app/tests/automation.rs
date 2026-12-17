@@ -58,16 +58,9 @@ impl Lapce {
         profile: Rc<tempfile::TempDir>,
         home: Rc<tempfile::TempDir>,
     ) -> Lapce {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_lapce"))
+        let mut child = lapce_command(profile.path(), home.path())
             .arg("--automation")
-            .arg("--profile-dir")
-            .arg(profile.path())
             .arg(workspace)
-            .env("HOME", home.path())
-            .env("XDG_CONFIG_HOME", home.path().join(".config"))
-            .env("XDG_DATA_HOME", home.path().join(".local/share"))
-            .env("XDG_CACHE_HOME", home.path().join(".cache"))
-            .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .spawn()
             .expect("lapce starts");
@@ -181,9 +174,30 @@ impl Lapce {
             .unwrap();
     }
 
-    /// Runs a command from the palette by its name. Palette rows carry no names yet, so this
-    /// waits for the list to shrink to the typed name's matches before pressing Enter.
+    /// Runs a command from the palette by its name.
     fn run_command(&mut self, name: &str) {
+        self.type_command(name);
+        self.press_key("Enter", &[]);
+    }
+
+    /// Quits Lapce from the palette, as a user does, and waits for the process to exit.
+    fn quit(&mut self) {
+        self.type_command("Quit Editor");
+        // Lapce may exit before it replies.
+        let _ = self.call("press_key", json!({ "key": "Enter" }));
+        let until = Instant::now() + PATIENCE;
+        while self.child.try_wait().unwrap().is_none() {
+            assert!(
+                Instant::now() < until,
+                "lapce did not exit after Quit Editor"
+            );
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    }
+
+    /// Opens the palette and types a command's name. Palette rows carry no names yet, so this
+    /// waits for the list to shrink to the typed name's matches.
+    fn type_command(&mut self, name: &str) {
         self.press_key("p", &["ctrl", "shift"]);
         let outline =
             self.wait_for("the palette opens", |o| palette_list(o).is_some());
@@ -198,7 +212,6 @@ impl Lapce {
                 .and_then(bounds)
                 .is_some_and(|(_, _, _, height)| height < before)
         });
-        self.press_key("Enter", &[]);
     }
 
     /// Clicks the left panel's Source Control tab: the third of the unnamed buttons along its
@@ -247,6 +260,29 @@ impl Drop for Lapce {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+/// The Lapce binary on its own profile folder, with HOME and the XDG folders under `home`.
+fn lapce_command(profile: &Path, home: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_lapce"));
+    command
+        .arg("--profile-dir")
+        .arg(profile)
+        .env("HOME", home)
+        .env("XDG_CONFIG_HOME", home.join(".config"))
+        .env("XDG_DATA_HOME", home.join(".local/share"))
+        .env("XDG_CACHE_HOME", home.join(".cache"))
+        .stdin(Stdio::null());
+    command
+}
+
+struct KillOnDrop(Child);
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
     }
 }
 
@@ -464,8 +500,7 @@ fn a_run_writes_only_to_its_profile_folder_and_its_settings_take_effect() {
     let settings = lapce.profile.path().join("config").join("settings.toml");
     let settings = std::fs::read_to_string(settings).unwrap();
     assert!(settings.contains("modal = false"), "{settings}");
-    let _ = lapce.child.kill();
-    let _ = lapce.child.wait();
+    lapce.quit();
     // Mesa, the GL driver, keeps its shader cache in XDG_CACHE_HOME; Lapce writes nothing there.
     let home = files(lapce.home.path())
         .into_iter()
@@ -490,14 +525,27 @@ fn a_lapce_on_another_profile_opens_its_own_window() {
     first.wait_for("the first window", |o| {
         has_node(o, "Label value=\"kept.txt\"")
     });
-    let mut second = Lapce::open(repo.path());
-    second.wait_for("the second window", |o| {
-        has_node(o, "Label value=\"kept.txt\"")
-    });
-    for lapce in [&mut first, &mut second] {
+    // Without --automation, which implies --new: a Lapce that finds a running instance on its
+    // profile's socket hands its paths over and exits.
+    let other = tempfile::tempdir().unwrap();
+    let mut second = KillOnDrop(
+        lapce_command(other.path(), first.home.path())
+            .arg("--wait")
+            .arg(repo.path())
+            .stdout(Stdio::null())
+            .spawn()
+            .expect("lapce starts"),
+    );
+    let until = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < until {
+        assert!(
+            second.0.try_wait().unwrap().is_none(),
+            "the second lapce exited, handing its paths to the first"
+        );
         let windows: Value =
-            serde_json::from_str(&lapce.call("list_windows", json!({})).unwrap())
+            serde_json::from_str(&first.call("list_windows", json!({})).unwrap())
                 .unwrap();
         assert_eq!(windows.as_array().map(Vec::len), Some(1), "{windows}");
+        std::thread::sleep(Duration::from_millis(250));
     }
 }
