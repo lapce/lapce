@@ -69,8 +69,8 @@ jobs:
         if: startsWith(matrix.os, 'windows')
         run: cargo clean
 
-      - name: Run doc tests
-        run: cargo test --profile ci --doc --workspace
+      - name: Run tests
+        run: cargo test --profile ci --workspace --frozen
 
   fmt:
     name: Formatting and spellchecking
