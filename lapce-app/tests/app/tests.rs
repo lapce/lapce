@@ -31,7 +31,7 @@ pub const ALL: &[Test] = &[
         "ime_text_reaches_the_find_input",
         ime_text_reaches_the_find_input,
     ),
-    Test::headless_only(
+    Test::both(
         "ime_text_reaches_the_focused_editor",
         ime_text_reaches_the_focused_editor,
     ),
@@ -849,10 +849,12 @@ fn ime_text_reaches_the_focused_editor() {
     lapce.settle();
     lapce.type_keys("k");
     lapce.settle();
+    lapce.press_command_key("s", &[]);
+    lapce.settle();
     assert_eq!(
-        lapce.document_text("a.txt").as_deref(),
-        Some("alpha\n你好ék"),
-        "a.txt's document"
+        std::fs::read_to_string(lapce.fixture.workspace().join("a.txt")).unwrap(),
+        "alpha\n你好ék",
+        "a.txt saved"
     );
 }
 
