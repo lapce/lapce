@@ -241,6 +241,7 @@ impl Fixture {
     }
 
     /// Writes `toml` as the profile's keymaps.toml.
+    #[cfg(not(target_os = "macos"))]
     pub fn keymaps(self, toml: &str) -> Fixture {
         let config = self.profile.path().join("config");
         std::fs::create_dir_all(&config).unwrap();
@@ -594,7 +595,7 @@ impl Lapce {
 
     /// Presses `key`, bound to close the window, in Lapce's only window and waits for Lapce to
     /// exit, as it does when its last window closes.
-    #[cfg(feature = "automation")]
+    #[cfg(all(feature = "automation", not(target_os = "macos")))]
     #[track_caller]
     pub fn close_the_last_window_by_key(&mut self, key: &str, modifiers: &[&str]) {
         self.press_and_exit("closing the last window", |lapce| {
