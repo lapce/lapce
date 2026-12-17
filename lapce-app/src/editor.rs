@@ -124,10 +124,12 @@ impl EditorInfo {
                     doc,
                     Some(editor_tab_id),
                     None,
-                    self.confirmed
-                        .map(|confirmed| data.scope.create_rw_signal(confirmed)),
+                    None,
                     common,
                 );
+                if let Some(confirmed) = self.confirmed {
+                    editor.confirmed.set(confirmed);
+                }
                 editor.go_to_location(
                     EditorLocation {
                         path: path.clone(),
