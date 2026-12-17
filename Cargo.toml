@@ -80,6 +80,11 @@ git      = "https://github.com/lapce/floem"
 rev      = "8c6f9d1c380f51656a2cce1d4553a2f72aed85c2"
 features = ["editor", "serde", "default-image-formats"]
 
+[workspace.dependencies.floem_mcp]
+# path = "../floem/crates/mcp/"
+git = "https://github.com/lapce/floem"
+rev = "8c6f9d1c380f51656a2cce1d4553a2f72aed85c2"
+
 [workspace.dependencies.floem-editor-core]
 # path = "../floem/crates/editor_core/"
 git      = "https://github.com/lapce/floem"

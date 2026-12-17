@@ -138,6 +138,18 @@ struct Cli {
     #[clap(long, action)]
     plugin_path: Vec<PathBuf>,
 
+    /// Keep every Lapce folder (settings, keymaps, data, logs, plugins, themes) under this
+    /// folder instead of the usual ones. LAPCE_PROFILE_DIR sets it too.
+    #[clap(long, value_name = "DIR")]
+    profile_dir: Option<PathBuf>,
+
+    /// Start floem's MCP automation server, which reads and drives Lapce's windows. It listens
+    /// on 127.0.0.1 only and needs the token Lapce prints to standard output with its URL.
+    /// Lapce stays in the foreground and opens its own window, as with --wait and --new.
+    #[cfg(feature = "automation")]
+    #[clap(long, action)]
+    automation: bool,
+
     /// Paths to file(s) and/or folder(s) to open.
     /// When path is a file (that exists or not),
     /// it accepts `path:line:column` syntax
@@ -4035,10 +4047,38 @@ fn window(window_data: WindowData) -> impl View {
     .debug_name("Window")
 }
 
+/// Starts floem's MCP server and prints how to reach it, on standard output only.
+#[cfg(feature = "automation")]
+fn start_automation() -> floem_mcp::McpServer {
+    match floem_mcp::start(floem_mcp::Config::default()) {
+        Ok(server) => {
+            use std::io::Write;
+            let mut out = std::io::stdout().lock();
+            let _ = writeln!(out, "LAPCE_AUTOMATION_URL={}", server.url());
+            let _ = writeln!(out, "LAPCE_AUTOMATION_TOKEN={}", server.token());
+            let _ = out.flush();
+            server
+        }
+        Err(err) => {
+            eprintln!("the automation server did not start: {err}");
+            std::process::exit(1);
+        }
+    }
+}
+
 pub fn launch() {
     let cli = Cli::parse();
+    if let Some(dir) = &cli.profile_dir {
+        Directory::set_profile_dir(dir.clone());
+    }
+    // The detached relaunch writes standard output to a log file, and the token must not land
+    // in a file.
+    #[cfg(feature = "automation")]
+    let (wait, new) = (cli.wait || cli.automation, cli.new || cli.automation);
+    #[cfg(not(feature = "automation"))]
+    let (wait, new) = (cli.wait, cli.new);
 
-    if !cli.wait {
+    if !wait {
         logging::panic_hook();
     }
 
@@ -4075,7 +4115,7 @@ pub fn launch() {
 
     // small hack to unblock terminal if launched from it
     // launch it as a separate process that waits
-    if !cli.wait {
+    if !wait {
         let mut args = std::env::args().collect::<Vec<_>>();
         args.push("--wait".to_string());
         let mut cmd = std::process::Command::new(&args[0]);
@@ -4119,7 +4159,7 @@ pub fn launch() {
 
     // If the cli is not requesting a new window, and we're not developing a plugin, we try to open
     // in the existing Lapce process
-    if !cli.new {
+    if !new {
         match get_socket() {
             Ok(socket) => {
                 if let Err(e) = try_open_in_existing_process(socket, &cli.paths) {
@@ -4202,6 +4242,9 @@ pub fn launch() {
         config,
         plugin_paths,
     };
+
+    #[cfg(feature = "automation")]
+    let _automation = cli.automation.then(start_automation);
 
     let app = app_data.create_windows(db.clone(), cli.paths);
 
