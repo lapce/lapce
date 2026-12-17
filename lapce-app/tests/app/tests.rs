@@ -166,6 +166,10 @@ pub const ALL: &[Test] = &[
         "a_closed_editor_and_its_editor_tab_end_and_the_file_document_stays",
         a_closed_editor_and_its_editor_tab_end_and_the_file_document_stays,
     ),
+    Test::headless_only(
+        "a_closed_restored_editor_ends",
+        a_closed_restored_editor_ends,
+    ),
     Test::headless_only("a_closed_split_editor_ends", a_closed_split_editor_ends),
     Test::headless_only(
         "a_closed_untitled_file_and_its_document_end",
@@ -752,6 +756,23 @@ fn a_closed_editor_and_its_editor_tab_end_and_the_file_document_stays() {
         file_document(&lapce, "a.txt"),
         Some(document),
         "a.txt's document after reopening it"
+    );
+}
+
+fn a_closed_restored_editor_ends() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    open_confirmed(&mut lapce, "a.txt");
+    let open = count_nodes(&lapce.snapshot(), "Label value=\"a.txt\"");
+    lapce.run_command("Reload Window");
+    lapce.wait_for("the reloaded window tab shows a.txt's editor", |o| {
+        count_nodes(o, "Label value=\"a.txt\"") == open
+    });
+    hold_active_editor(&lapce);
+    close_focused_editor(&mut lapce);
+    assert_eq!(
+        still_alive(&lapce),
+        Vec::<&str>::new(),
+        "state alive after the close"
     );
 }
 
