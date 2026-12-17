@@ -145,7 +145,9 @@ struct Cli {
 
     /// Start floem's MCP automation server, which reads and drives Lapce's windows. It listens
     /// on 127.0.0.1 only and needs the token Lapce prints to standard output with its URL.
-    /// Lapce stays in the foreground and opens its own window, as with --wait and --new.
+    /// Lapce stays in the foreground and opens its own window, as with --wait and --new. Its
+    /// windows open without taking focus from the app in front, and its own focus requests do
+    /// nothing.
     #[cfg(feature = "automation")]
     #[clap(long, action)]
     automation: bool,
@@ -321,8 +323,9 @@ impl AppData {
         &self,
         db: Arc<LapceDb>,
         paths: Vec<PathObject>,
+        config: floem::AppConfig,
     ) -> floem::Application {
-        let mut app = floem::Application::new();
+        let mut app = floem::Application::new_with_config(config);
 
         let mut initial_windows = 0;
 
@@ -4246,7 +4249,10 @@ pub fn launch() {
     #[cfg(feature = "automation")]
     let _automation = cli.automation.then(start_automation);
 
-    let app = app_data.create_windows(db.clone(), cli.paths);
+    let config = floem::AppConfig::default();
+    #[cfg(feature = "automation")]
+    let config = config.activate(!cli.automation);
+    let app = app_data.create_windows(db.clone(), cli.paths, config);
 
     {
         let app_data = app_data.clone();

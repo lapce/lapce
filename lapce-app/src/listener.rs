@@ -4,14 +4,16 @@ use std::{
     rc::{Rc, Weak},
 };
 
-use floem::reactive::{RwSignal, Scope, SignalGet, Trigger};
+use floem::reactive::{Effect, RwSignal, Scope, SignalGet, Trigger};
 
 /// A listener that receives 'events' from the outside and runs its handlers on each.
 ///
 /// Every value sent reaches every handler that exists when it is sent, once and in send order,
 /// including values sent in one `Effect::batch` or one effect run. Handlers run in an effect:
-/// inside a run or a batch, after it ends; outside both, before `send` returns. A handler added
-/// later runs once with the last value sent before it, then gets every later value.
+/// inside a run, after it ends; inside a batch and outside any run, `send` flushes, so they run
+/// before it returns, along with the other effects queued so far; outside both, before `send`
+/// returns. A handler added later runs once with the last value sent before it, then gets every
+/// later value.
 ///
 /// A plain signal holding the last value is not a listener: sends that share a batch or a run
 /// reach its readers as the last one alone.
@@ -135,6 +137,7 @@ impl<T: Clone + 'static> Listener<T> {
             state.prune();
         }
         self.sent.notify();
+        Effect::flush();
     }
 }
 
@@ -190,17 +193,42 @@ mod tests {
     }
 
     #[test]
-    fn values_sent_in_one_batch_reach_every_handler_in_order_after_it_ends() {
+    fn values_sent_in_one_batch_reach_every_handler_in_order() {
         let (listener, first, second) = two_handlers();
         Effect::batch(|| {
             for v in 0..150 {
                 listener.send(v);
             }
-            assert!(first.borrow().is_empty(), "ran inside the batch");
         });
         let all: Vec<u32> = (0..150).collect();
         assert_eq!(*first.borrow(), all, "first handler");
         assert_eq!(*second.borrow(), all, "second handler");
+    }
+
+    #[test]
+    fn a_value_sent_in_a_batch_reaches_every_handler_before_send_returns() {
+        let (listener, first, second) = two_handlers();
+        Effect::batch(|| {
+            for v in 1..=3 {
+                listener.send(v);
+                assert_eq!(first.borrow().last(), Some(&v), "first handler");
+                assert_eq!(second.borrow().last(), Some(&v), "second handler");
+            }
+        });
+        assert_eq!(*first.borrow(), [1, 2, 3]);
+        assert_eq!(*second.borrow(), [1, 2, 3]);
+    }
+
+    #[test]
+    fn in_a_batch_a_write_after_a_send_lands_after_the_handlers_write() {
+        let focus = RwSignal::new("none");
+        let listener =
+            Listener::new(Scope::new(), move |_: u32| focus.set("handler"));
+        Effect::batch(|| {
+            listener.send(1);
+            focus.set("callback");
+        });
+        assert_eq!(focus.get_untracked(), "callback");
     }
 
     #[test]
