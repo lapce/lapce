@@ -8,6 +8,14 @@ use crate::{
 
 pub const ALL: &[Test] = &[
     Test::headless_only(
+        "ime_text_reaches_the_palette_input",
+        ime_text_reaches_the_palette_input,
+    ),
+    Test::headless_only(
+        "ime_text_reaches_the_find_input",
+        ime_text_reaches_the_find_input,
+    ),
+    Test::headless_only(
         "ime_text_reaches_the_focused_editor",
         ime_text_reaches_the_focused_editor,
     ),
@@ -787,6 +795,75 @@ fn ime_text_reaches_the_focused_editor() {
     assert_eq!(
         lapce.document_text("a.txt").as_deref(),
         Some("alpha\n你好ék"),
+        "a.txt's document"
+    );
+}
+
+/// The text of an editor of the first window tab, picked by `editor`. Headless only.
+fn tab_editor_text(
+    lapce: &Lapce,
+    editor: impl Fn(
+        &lapce_app::window_tab::WindowTabData,
+    ) -> lapce_app::editor::EditorData
+    + Send
+    + 'static,
+) -> String {
+    use floem::reactive::{SignalGet, SignalWith};
+    lapce.with_app(move |app| {
+        let windows = app.windows.get_untracked();
+        let window = windows.values().next().expect("a window");
+        let tabs = window.window_tabs.get_untracked();
+        let (_, tab) = tabs.iter().next().expect("a window tab");
+        editor(tab)
+            .doc()
+            .buffer
+            .with_untracked(|buffer| buffer.to_string())
+    })
+}
+
+fn ime_text_reaches_the_palette_input() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    lapce.settle();
+    lapce.press_command_key("p", &["shift"]);
+    lapce.settle();
+    lapce.type_text("modal");
+    lapce.settle();
+    let text = tab_editor_text(&lapce, |tab| tab.palette.input_editor.clone());
+    assert_eq!(
+        text, ":modal",
+        "the palette's input, after its command prefix"
+    );
+    let (shown, all) = lapce.with_app(|app| {
+        use floem::reactive::{SignalGet, SignalWith};
+        let windows = app.windows.get_untracked();
+        let tabs = windows.values().next().unwrap().window_tabs.get_untracked();
+        let palette = &tabs.iter().next().unwrap().1.palette;
+        (
+            palette.filtered_items.with_untracked(|items| items.len()),
+            palette.items.with_untracked(|items| items.len()),
+        )
+    });
+    assert!(
+        shown < all,
+        "the typed text filters the items: {shown} of {all} shown"
+    );
+}
+
+fn ime_text_reaches_the_find_input() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    lapce.settle();
+    lapce.click_node("Label value=\"a.txt\"");
+    lapce.settle();
+    lapce.focus_editor();
+    lapce.press_command_key("f", &[]);
+    lapce.settle();
+    lapce.type_text("alp");
+    lapce.settle();
+    let text = tab_editor_text(&lapce, |tab| tab.main_split.find_editor.clone());
+    assert_eq!(text, "alp", "the find input");
+    assert_eq!(
+        lapce.document_text("a.txt").as_deref(),
+        Some("alpha\n"),
         "a.txt's document"
     );
 }
