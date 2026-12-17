@@ -416,6 +416,21 @@ impl Lapce {
         })
     }
 
+    /// Sends an input method event to Lapce's first window, as the platform delivers it.
+    /// Headless only: floem's automation sends commits, not preedits.
+    pub fn send_ime(&mut self, ime: winit::event::Ime) {
+        assert_eq!(
+            self.backend,
+            Backend::Headless,
+            "IME events are sent headless only"
+        );
+        on_main(move |state| {
+            let app = &mut state.lapce.as_mut().expect("Lapce is running").lapce.app;
+            let window = app.windows()[0];
+            app.send_window_event(window, winit::event::WindowEvent::Ime(ime));
+        });
+    }
+
     /// Types `text` into the focused view one key press per character, for views that take key
     /// presses rather than text input.
     pub fn type_keys(&mut self, text: &str) {

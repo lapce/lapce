@@ -84,6 +84,8 @@ vendored-fonts = []
 
 [dev-dependencies]
 criterion = "0.5"
+# The tests send an input method's preedit as a window event; floem pins this version.
+winit = "=0.31.0-beta.5"
 
 [target.'cfg(unix)'.dev-dependencies]
 libc = "0.2"
