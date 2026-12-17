@@ -514,6 +514,10 @@ impl ResponseHandler {
     }
 }
 
+/// Makes a token that marks work as pending while it lives; the label names the work.
+pub type PendingHook =
+    Arc<dyn Fn(String) -> Box<dyn std::any::Any + Send> + Send + Sync>;
+
 pub trait ProxyHandler {
     fn handle_notification(&mut self, rpc: ProxyNotification);
     fn handle_request(&mut self, id: RequestId, rpc: ProxyRequest);
@@ -525,6 +529,7 @@ pub struct ProxyRpcHandler {
     rx: Receiver<ProxyRpc>,
     id: Arc<AtomicU64>,
     pending: Arc<Mutex<HashMap<u64, ResponseHandler>>>,
+    pending_hook: Arc<Mutex<Option<PendingHook>>>,
 }
 
 impl ProxyRpcHandler {
@@ -535,7 +540,14 @@ impl ProxyRpcHandler {
             rx,
             id: Arc::new(AtomicU64::new(0)),
             pending: Arc::new(Mutex::new(HashMap::new())),
+            pending_hook: Arc::new(Mutex::new(None)),
         }
+    }
+
+    /// Marks each request sent from now on as pending, with a token from `hook`, until its
+    /// response handler has run.
+    pub fn set_pending_hook(&self, hook: PendingHook) {
+        *self.pending_hook.lock() = Some(hook);
     }
 
     pub fn rx(&self) -> &Receiver<ProxyRpc> {
@@ -1243,5 +1255,67 @@ impl ProxyRpcHandler {
 impl Default for ProxyRpcHandler {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    use super::{ProxyRequest, ProxyRpc, ProxyRpcHandler};
+    use crate::RpcError;
+
+    /// A handler whose hook counts the live tokens it made.
+    fn counted() -> (ProxyRpcHandler, Arc<AtomicUsize>) {
+        struct Token(Arc<AtomicUsize>);
+        impl Drop for Token {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+        let rpc = ProxyRpcHandler::new();
+        let live = Arc::new(AtomicUsize::new(0));
+        let made = live.clone();
+        rpc.set_pending_hook(Arc::new(move |_label| {
+            made.fetch_add(1, Ordering::SeqCst);
+            Box::new(Token(made.clone()))
+        }));
+        (rpc, live)
+    }
+
+    #[test]
+    fn a_request_is_pending_from_sent_until_its_response_handler_has_run() {
+        let (rpc, live) = counted();
+        let during = Arc::new(AtomicUsize::new(usize::MAX));
+        let (seen, counter) = (during.clone(), live.clone());
+        rpc.request_async(
+            ProxyRequest::BufferHead {
+                path: "a.txt".into(),
+            },
+            move |_| seen.store(counter.load(Ordering::SeqCst), Ordering::SeqCst),
+        );
+        let after_send = live.load(Ordering::SeqCst);
+        let Ok(ProxyRpc::Request(id, _)) = rpc.rx().try_recv() else {
+            panic!("the request was not sent");
+        };
+        rpc.handle_response(
+            id,
+            Err(RpcError {
+                code: 0,
+                message: "test".to_string(),
+            }),
+        );
+        assert_eq!(
+            (
+                after_send,
+                during.load(Ordering::SeqCst),
+                live.load(Ordering::SeqCst)
+            ),
+            (1, 1, 0),
+            "pending requests (once sent, while its handler runs, after it)"
+        );
     }
 }
