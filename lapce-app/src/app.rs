@@ -116,7 +116,7 @@ use crate::{
 };
 
 mod grammars;
-mod logging;
+pub(crate) mod logging;
 
 #[derive(Parser)]
 #[clap(name = "Lapce")]
@@ -221,6 +221,42 @@ impl AppData {
             .or_else(|| windows.iter().next().map(|(_, window)| window.clone()))
     }
 
+    /// Lapce's app state, and its windows for `paths` (or the last session's) added to `app`,
+    /// with `db` as the global database and app commands run as they come.
+    pub(crate) fn start(
+        app: floem::Application,
+        db: Arc<LapceDb>,
+        paths: Vec<PathObject>,
+        plugin_paths: Arc<Vec<PathBuf>>,
+        tracing_handle: Handle<Targets>,
+        watcher: notify::RecommendedWatcher,
+    ) -> (AppData, floem::Application) {
+        let scope = Scope::new();
+        LapceDb::set_global(db.clone());
+        let config =
+            LapceConfig::load(&LapceWorkspace::default(), &[], &plugin_paths);
+        let app_data = AppData {
+            windows: scope.create_rw_signal(im::HashMap::new()),
+            active_window: scope.create_rw_signal(WindowId::from_raw(0)),
+            window_scale: scope.create_rw_signal(config.ui.scale()),
+            app_terminated: scope.create_rw_signal(false),
+            watcher: Arc::new(watcher),
+            latest_release: scope.create_rw_signal(Arc::new(None)),
+            app_command: Listener::new_empty(scope),
+            tracing_handle,
+            config: scope.create_rw_signal(Arc::new(config)),
+            plugin_paths,
+        };
+        let app = app_data.create_windows(app, db, paths);
+        {
+            let app_data = app_data.clone();
+            app_data.app_command.listen(move |command| {
+                app_data.run_app_command(command);
+            });
+        }
+        (app_data, app)
+    }
+
     fn default_window_config(&self) -> WindowConfig {
         WindowConfig::default()
             .apply_default_theme(false)
@@ -321,12 +357,10 @@ impl AppData {
 
     fn create_windows(
         &self,
+        mut app: floem::Application,
         db: Arc<LapceDb>,
         paths: Vec<PathObject>,
-        config: floem::AppConfig,
     ) -> floem::Application {
-        let mut app = floem::Application::new_with_config(config);
-
         let mut initial_windows = 0;
 
         // Split user input into known existing directors and
@@ -4069,25 +4103,8 @@ fn start_automation() -> floem_mcp::McpServer {
     }
 }
 
-pub fn launch() {
-    let cli = Cli::parse();
-    if let Some(dir) = &cli.profile_dir {
-        Directory::set_profile_dir(dir.clone());
-    }
-    // The detached relaunch writes standard output to a log file, and the token must not land
-    // in a file.
-    #[cfg(feature = "automation")]
-    let (wait, new) = (cli.wait || cli.automation, cli.new || cli.automation);
-    #[cfg(not(feature = "automation"))]
-    let (wait, new) = (cli.wait, cli.new);
-
-    if !wait {
-        logging::panic_hook();
-    }
-
-    let (reload_handle, _guard) = logging::logging();
-    trace!(TraceLevel::INFO, "Starting up Lapce..");
-
+/// Registers the fonts Lapce ships, so text renders the same whatever the system has.
+pub(crate) fn register_vendored_fonts() {
     #[cfg(feature = "vendored-fonts")]
     {
         use floem::text::FONT_CONTEXT;
@@ -4109,6 +4126,28 @@ pub fn launch() {
             .collection
             .register_fonts(FONT_DEJAVU_SANS_MONO_REGULAR.to_vec().into(), None);
     }
+}
+
+pub fn launch() {
+    let cli = Cli::parse();
+    if let Some(dir) = &cli.profile_dir {
+        Directory::set_profile_dir(dir.clone());
+    }
+    // The detached relaunch writes standard output to a log file, and the token must not land
+    // in a file.
+    #[cfg(feature = "automation")]
+    let (wait, new) = (cli.wait || cli.automation, cli.new || cli.automation);
+    #[cfg(not(feature = "automation"))]
+    let (wait, new) = (cli.wait, cli.new);
+
+    if !wait {
+        logging::panic_hook();
+    }
+
+    let (reload_handle, _guard) = logging::logging();
+    trace!(TraceLevel::INFO, "Starting up Lapce..");
+
+    register_vendored_fonts();
 
     let stdin = std::io::stdin();
     if !stdin.is_terminal() {
@@ -4192,13 +4231,6 @@ pub fn launch() {
             std::process::exit(1);
         }
     };
-    let scope = Scope::new();
-    LapceDb::set_global(db.clone());
-
-    let window_scale = scope.create_rw_signal(1.0);
-    let latest_release = scope.create_rw_signal(Arc::new(None));
-    let app_command = Listener::new_empty(scope);
-
     let plugin_paths = Arc::new(cli.plugin_path);
 
     let (tx, rx) = channel();
@@ -4226,33 +4258,20 @@ pub fn launch() {
         }
     }
 
-    let windows = scope.create_rw_signal(im::HashMap::new());
-    let config = LapceConfig::load(&LapceWorkspace::default(), &[], &plugin_paths);
-
-    // Restore scale from config
-    window_scale.set(config.ui.scale());
-
-    let config = scope.create_rw_signal(Arc::new(config));
-    let app_data = AppData {
-        windows,
-        active_window: scope.create_rw_signal(WindowId::from_raw(0)),
-        window_scale,
-        app_terminated: scope.create_rw_signal(false),
-        watcher: Arc::new(watcher),
-        latest_release,
-        app_command,
-        tracing_handle: reload_handle,
-        config,
-        plugin_paths,
-    };
-
     #[cfg(feature = "automation")]
     let _automation = cli.automation.then(start_automation);
 
     let config = floem::AppConfig::default();
     #[cfg(feature = "automation")]
     let config = config.activate(!cli.automation);
-    let app = app_data.create_windows(db.clone(), cli.paths, config);
+    let (app_data, app) = AppData::start(
+        floem::Application::new_with_config(config),
+        db.clone(),
+        cli.paths,
+        plugin_paths,
+        reload_handle,
+        watcher,
+    );
 
     {
         let app_data = app_data.clone();
@@ -4373,13 +4392,6 @@ pub fn launch() {
                 }
             })
             .unwrap();
-    }
-
-    {
-        let app_data = app_data.clone();
-        app_data.app_command.listen(move |command| {
-            app_data.run_app_command(command);
-        });
     }
 
     app.on_event(move |event| match event {

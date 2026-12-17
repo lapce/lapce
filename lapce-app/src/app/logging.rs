@@ -6,7 +6,7 @@ use tracing_subscriber::{filter::Targets, reload::Handle};
 use crate::tracing::*;
 
 #[inline(always)]
-pub(super) fn logging() -> (Handle<Targets>, Option<WorkerGuard>) {
+pub(crate) fn logging() -> (Handle<Targets>, Option<WorkerGuard>) {
     use tracing_subscriber::{filter, fmt, prelude::*, reload};
 
     let (log_file, guard) = match Directory::logs_directory()
