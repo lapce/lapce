@@ -240,6 +240,14 @@ impl Fixture {
         })
     }
 
+    /// Writes `toml` as the profile's keymaps.toml.
+    pub fn keymaps(self, toml: &str) -> Fixture {
+        let config = self.profile.path().join("config");
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::write(config.join("keymaps.toml"), toml).unwrap();
+        self
+    }
+
     /// Adds `toml` to the profile's settings.toml.
     pub fn settings(mut self, toml: &str) -> Fixture {
         self.settings.push('\n');
@@ -379,6 +387,16 @@ impl Lapce {
         self.mcp
             .call("press_key", json!({ "key": key, "modifiers": modifiers }))
             .unwrap();
+    }
+
+    /// Presses a key that closes the current window, which may be gone before the press replies.
+    pub fn press_key_closing_window(&mut self, key: &str, modifiers: &[&str]) {
+        if let Err(err) = self
+            .mcp
+            .call("press_key", json!({ "key": key, "modifiers": modifiers }))
+        {
+            assert!(err.contains("no open window"), "{err}");
+        }
     }
 
     /// Presses `key` with the platform's command modifier (Cmd on macOS, Ctrl elsewhere) and

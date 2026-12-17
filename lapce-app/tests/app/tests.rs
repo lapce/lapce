@@ -587,14 +587,17 @@ fn opening_another_folder_in_the_window_tab_raises_no_diagnostic() {
 
 #[cfg(feature = "automation")]
 fn closing_one_of_two_windows_raises_no_diagnostic_and_leaves_the_other_working() {
-    let mut lapce = Lapce::start(two_files());
+    // The palette ranks Close Current Window Tab first for any query that matches Close Window.
+    let fixture = two_files()
+        .keymaps("[[keymaps]]\ncommand = \"close_window\"\nkey = \"Ctrl+Alt+F4\"\n");
+    let mut lapce = Lapce::start(fixture);
     open_confirmed(&mut lapce, "a.txt");
     let first = lapce.windows();
     lapce.run_command("New Window");
     let both = lapce.wait_for_windows(2);
     let new = both.iter().copied().find(|w| !first.contains(w)).unwrap();
     lapce.switch_to_window(new);
-    lapce.run_command("Close Window");
+    lapce.press_key_closing_window("F4", &["ctrl", "alt"]);
     assert_eq!(lapce.wait_for_windows(1), first, "the first window is left");
     lapce.switch_to_window(first[0]);
     palette_still_works(&mut lapce);
