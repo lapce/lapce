@@ -145,6 +145,14 @@ impl KeyPressFocus for PluginData {
     fn receive_char(&self, c: &str) {
         self.available.query_editor.receive_char(c);
     }
+
+    fn ime_preedit(&self, text: &str, cursor: Option<(usize, usize)>) {
+        self.available.query_editor.ime_preedit(text, cursor);
+    }
+
+    fn ime_commit(&self, text: &str) {
+        self.available.query_editor.ime_commit(text);
+    }
 }
 
 impl PluginData {

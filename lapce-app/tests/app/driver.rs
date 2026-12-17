@@ -416,6 +416,21 @@ impl Lapce {
         })
     }
 
+    /// Sends an input method event to Lapce's first window, as the platform delivers it.
+    /// Headless only: floem's automation sends commits, not preedits.
+    pub fn send_ime(&mut self, ime: winit::event::Ime) {
+        assert_eq!(
+            self.backend,
+            Backend::Headless,
+            "IME events are sent headless only"
+        );
+        on_main(move |state| {
+            let app = &mut state.lapce.as_mut().expect("Lapce is running").lapce.app;
+            let window = app.windows()[0];
+            app.send_window_event(window, winit::event::WindowEvent::Ime(ime));
+        });
+    }
+
     /// Types `text` into the focused view one key press per character, for views that take key
     /// presses rather than text input.
     pub fn type_keys(&mut self, text: &str) {
@@ -429,10 +444,7 @@ impl Lapce {
         }
     }
 
-    /// Types `text` into the focused view, as one IME commit. No Lapce view takes it yet: floem
-    /// sends IME events to the focused view, and Lapce keeps focus on its window root, so the
-    /// editor and the palette's input never see them. Use [`Lapce::type_keys`] until they do.
-    #[expect(dead_code, reason = "no Lapce view takes IME text yet")]
+    /// Types `text` as one IME commit, which Lapce sends to what has its keyboard focus.
     pub fn type_text(&mut self, text: &str) {
         self.mcp.call("type_text", json!({ "text": text })).unwrap();
     }

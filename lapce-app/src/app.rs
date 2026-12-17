@@ -727,6 +727,18 @@ impl AppData {
                     view_id.request_focus();
                 }
             })
+            // floem sends IME events to the focused view, which is this one while Lapce routes
+            // keyboard input by its own focus.
+            .on_event_stop(listener::ImePreedit, {
+                let window_data = window_data.clone();
+                move |_, event| window_data.ime(event)
+            })
+            .on_event_stop(listener::ImeCommit, {
+                let window_data = window_data.clone();
+                move |_, text| {
+                    window_data.ime(&floem::event::ImeEvent::Commit(text.clone()))
+                }
+            })
             .on_event_stop(listener::PointerDown, {
                 let window_data = window_data.clone();
                 move |_, pointer_event| {

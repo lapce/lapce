@@ -506,6 +506,15 @@ impl MainSplitData {
         event: impl Into<EventRef<'a>>,
         keypress: &KeyPressData,
     ) -> Option<KeyPressHandle> {
+        let editor = self.key_editor()?;
+        let handle = keypress.key_down(event, &editor);
+        editor.get_code_actions();
+        Some(handle)
+    }
+
+    /// The editor key presses and input method text go to: the active tab's editor, or the
+    /// focused side of its diff editor.
+    pub fn key_editor(&self) -> Option<EditorData> {
         let active_editor_tab = self.active_editor_tab.get_untracked()?;
         let editor_tab = self.editor_tabs.with_untracked(|editor_tabs| {
             editor_tabs.get(&active_editor_tab).copied()
@@ -515,24 +524,18 @@ impl MainSplitData {
         })?;
         match child {
             EditorTabChild::Editor(editor_id) => {
-                let editor = self.editors.editor_untracked(editor_id)?;
-                let handle = keypress.key_down(event, &editor);
-                editor.get_code_actions();
-                Some(handle)
+                self.editors.editor_untracked(editor_id)
             }
             EditorTabChild::DiffEditor(diff_editor_id) => {
                 let diff_editor =
                     self.diff_editors.with_untracked(|diff_editors| {
                         diff_editors.get(&diff_editor_id).cloned()
                     })?;
-                let editor = if diff_editor.focus_right.get_untracked() {
-                    &diff_editor.right
+                Some(if diff_editor.focus_right.get_untracked() {
+                    diff_editor.right
                 } else {
-                    &diff_editor.left
-                };
-                let handle = keypress.key_down(event, editor);
-                editor.get_code_actions();
-                Some(handle)
+                    diff_editor.left
+                })
             }
             EditorTabChild::Settings(_) => None,
             EditorTabChild::ThemeColorSettings(_) => None,

@@ -1840,6 +1840,14 @@ impl KeyPressFocus for PaletteData {
     fn receive_char(&self, c: &str) {
         self.input_editor.receive_char(c);
     }
+
+    fn ime_preedit(&self, text: &str, cursor: Option<(usize, usize)>) {
+        self.input_editor.ime_preedit(text, cursor);
+    }
+
+    fn ime_commit(&self, text: &str) {
+        self.input_editor.ime_commit(text);
+    }
 }
 
 #[cfg(test)]

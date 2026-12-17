@@ -14,6 +14,7 @@ use alacritty_terminal::vte::ansi::Handler;
 use floem::{
     ViewId,
     action::{TimerToken, open_file, remove_overlay},
+    event::ImeEvent,
     ext_event::create_ext_action,
     file::FileDialogOptions,
     kurbo::Size,
@@ -2370,6 +2371,43 @@ impl WindowTabData {
             CoreNotification::WorkspaceFileChange => {
                 self.file_explorer.reload();
             }
+            _ => {}
+        }
+    }
+
+    /// Sends an input method's event to what has Lapce's keyboard focus, as [`Self::key_down`]
+    /// sends key presses; dropped when that takes no text.
+    pub fn ime(&self, event: &ImeEvent) {
+        if self.alert_data.active.get_untracked() {
+            return;
+        }
+        let send = |focus: &dyn KeyPressFocus| match event {
+            ImeEvent::Preedit { text, cursor } => focus.ime_preedit(text, *cursor),
+            ImeEvent::Commit(text) => focus.ime_commit(text),
+            _ => {}
+        };
+        match self.common.focus.get_untracked() {
+            Focus::Workbench => {
+                let Some(editor) = self.main_split.key_editor() else {
+                    return;
+                };
+                let find = &self.common.find;
+                if find.visual.get_untracked() && editor.find_focus.get_untracked() {
+                    if find.replace_focus.get_untracked() {
+                        send(&self.main_split.replace_editor);
+                    } else {
+                        send(&self.main_split.find_editor);
+                    }
+                } else {
+                    send(&editor);
+                }
+            }
+            Focus::Palette => send(&self.palette),
+            Focus::Rename => send(&self.rename),
+            Focus::Panel(PanelKind::Search) => send(&self.global_search),
+            Focus::Panel(PanelKind::Plugin) => send(&self.plugin),
+            Focus::Panel(PanelKind::SourceControl) => send(&self.source_control),
+            Focus::Panel(PanelKind::FileExplorer) => send(&self.file_explorer),
             _ => {}
         }
     }
