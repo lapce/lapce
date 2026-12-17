@@ -352,6 +352,29 @@ impl Lapce {
             .collect()
     }
 
+    /// Polls until Lapce has `count` windows and returns their ids; fails at the test's bound.
+    #[track_caller]
+    pub fn wait_for_windows(&mut self, count: usize) -> Vec<u64> {
+        let mut last = Vec::new();
+        while !remaining().is_zero() {
+            let _ = self.mcp.call("settle", json!({ "timeout_ms": 1000 }));
+            last = self.windows();
+            if last.len() == count {
+                return last;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        panic!(
+            "Lapce did not reach {count} windows in {:?}; it has {last:?}",
+            test_bound()
+        );
+    }
+
+    /// Sends every later tool call but `list_windows` and `diagnostics` to `window`.
+    pub fn switch_to_window(&mut self, window: u64) {
+        self.mcp.window = Some(window);
+    }
+
     pub fn press_key(&mut self, key: &str, modifiers: &[&str]) {
         self.mcp
             .call("press_key", json!({ "key": key, "modifiers": modifiers }))

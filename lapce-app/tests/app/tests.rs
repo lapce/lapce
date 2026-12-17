@@ -149,7 +149,8 @@ pub const ALL: &[Test] = &[
         "opening_another_folder_in_the_window_tab_raises_no_diagnostic",
         opening_another_folder_in_the_window_tab_raises_no_diagnostic,
     ),
-    Test::both(
+    #[cfg(feature = "automation")]
+    Test::window_only(
         "closing_one_of_two_windows_raises_no_diagnostic_and_leaves_the_other_working",
         closing_one_of_two_windows_raises_no_diagnostic_and_leaves_the_other_working,
     ),
@@ -500,19 +501,12 @@ fn two_files() -> Fixture {
         .file("b.txt", "beta\n")
 }
 
-/// Opens the palette and checks it lists a command, then closes it.
+/// Runs New File from the palette and waits for its tab.
 fn palette_still_works(lapce: &mut Lapce) {
-    lapce.press_command_key("p", &["shift"]);
-    lapce.settle();
-    lapce.type_keys("Split Vertical");
-    lapce.settle();
-    let outline = lapce.snapshot();
-    assert!(
-        outline.contains("Split Vertical"),
-        "the palette lists Split Vertical; outline:\n{outline}"
-    );
-    lapce.press_key("Escape", &[]);
-    lapce.settle();
+    lapce.run_command("New File");
+    lapce.wait_for("New File from the palette opens Untitled-1", |o| {
+        has_node(o, "Label value=\"Untitled-1\"")
+    });
 }
 
 #[cfg(feature = "automation")]
@@ -591,13 +585,18 @@ fn opening_another_folder_in_the_window_tab_raises_no_diagnostic() {
     palette_still_works(&mut lapce);
 }
 
+#[cfg(feature = "automation")]
 fn closing_one_of_two_windows_raises_no_diagnostic_and_leaves_the_other_working() {
     let mut lapce = Lapce::start(two_files());
     open_confirmed(&mut lapce, "a.txt");
+    let first = lapce.windows();
     lapce.run_command("New Window");
-    assert_eq!(lapce.windows().len(), 2, "windows after New Window");
+    let both = lapce.wait_for_windows(2);
+    let new = both.iter().copied().find(|w| !first.contains(w)).unwrap();
+    lapce.switch_to_window(new);
     lapce.run_command("Close Window");
-    assert_eq!(lapce.windows().len(), 1, "windows after Close Window");
+    assert_eq!(lapce.wait_for_windows(1), first, "the first window is left");
+    lapce.switch_to_window(first[0]);
     palette_still_works(&mut lapce);
 }
 
