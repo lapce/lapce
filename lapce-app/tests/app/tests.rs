@@ -8,6 +8,10 @@ use crate::{
 
 pub const ALL: &[Test] = &[
     Test::headless_only(
+        "an_ime_preedit_shows_in_the_find_and_replace_inputs",
+        an_ime_preedit_shows_in_the_find_and_replace_inputs,
+    ),
+    Test::headless_only(
         "ime_text_reaches_the_explorer_naming_box",
         ime_text_reaches_the_explorer_naming_box,
     ),
@@ -951,16 +955,16 @@ fn an_ime_preedit_shows_in_the_editor_until_committed_or_cleared() {
                 .expect("a.txt's document");
             doc.preedit
                 .preedit
-                .with_untracked(|p| p.as_ref().map(|p| p.text.clone()))
+                .with_untracked(|p| p.as_ref().map(|p| (p.text.clone(), p.offset)))
         })
     };
 
     lapce.send_ime(Ime::Preedit("你".to_string(), Some((0, 3))));
     lapce.settle();
     assert_eq!(
-        preedit(&lapce).as_deref(),
-        Some("你"),
-        "the preedit while composing"
+        preedit(&lapce),
+        Some(("你".to_string(), 6)),
+        "the preedit and its offset while composing"
     );
     lapce.send_ime(Ime::Commit("你".to_string()));
     lapce.settle();
@@ -969,11 +973,124 @@ fn an_ime_preedit_shows_in_the_editor_until_committed_or_cleared() {
 
     lapce.send_ime(Ime::Preedit("x".to_string(), Some((1, 1))));
     lapce.settle();
-    assert_eq!(preedit(&lapce).as_deref(), Some("x"), "a second preedit");
+    assert_eq!(
+        preedit(&lapce),
+        Some(("x".to_string(), 9)),
+        "a second preedit and its offset"
+    );
     lapce.send_ime(Ime::Preedit(String::new(), None));
     lapce.settle();
     assert_eq!(preedit(&lapce), None, "the preedit after an empty one");
     assert_eq!(lapce.document_text("a.txt").as_deref(), Some("alpha\n你"));
+}
+
+fn an_ime_preedit_shows_in_the_find_and_replace_inputs() {
+    use winit::event::Ime;
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    lapce.settle();
+    lapce.click_node("Label value=\"a.txt\"");
+    lapce.settle();
+    lapce.focus_editor();
+    lapce.press_command_key("f", &[]);
+    lapce.settle();
+    let find = |tab: &lapce_app::window_tab::WindowTabData| {
+        tab.main_split.find_editor.clone()
+    };
+    let replace = |tab: &lapce_app::window_tab::WindowTabData| {
+        tab.main_split.replace_editor.clone()
+    };
+
+    lapce.send_ime(Ime::Preedit("你".to_string(), Some((0, 3))));
+    lapce.settle();
+    assert_eq!(
+        (
+            tab_editor_preedit(&lapce, find),
+            active_editor_preedit(&lapce)
+        ),
+        (Some(("你".to_string(), 0)), None),
+        "the preedit (find input, a.txt's editor) while composing in the find input"
+    );
+    lapce.send_ime(Ime::Commit("你".to_string()));
+    lapce.settle();
+    assert_eq!(
+        tab_editor_preedit(&lapce, find),
+        None,
+        "the find input's preedit after the commit"
+    );
+    assert_eq!(tab_editor_text(&lapce, find), "你", "the find input");
+
+    lapce.with_app(|app| {
+        use floem::reactive::{SignalGet, SignalUpdate};
+        let windows = app.windows.get_untracked();
+        let tabs = windows.values().next().unwrap().window_tabs.get_untracked();
+        tabs.iter()
+            .next()
+            .unwrap()
+            .1
+            .common
+            .find
+            .replace_active
+            .set(true);
+    });
+    lapce.press_key("Tab", &[]);
+    lapce.settle();
+    lapce.send_ime(Ime::Preedit("好".to_string(), Some((0, 3))));
+    lapce.settle();
+    assert_eq!(
+        (
+            tab_editor_preedit(&lapce, replace),
+            tab_editor_preedit(&lapce, find)
+        ),
+        (Some(("好".to_string(), 0)), None),
+        "the preedit (replace input, find input) while composing in the replace input"
+    );
+    lapce.send_ime(Ime::Commit("好".to_string()));
+    lapce.settle();
+    assert_eq!(
+        tab_editor_preedit(&lapce, replace),
+        None,
+        "the replace input's preedit after the commit"
+    );
+    assert_eq!(tab_editor_text(&lapce, replace), "好", "the replace input");
+    assert_eq!(
+        lapce.document_text("a.txt").as_deref(),
+        Some("alpha\n"),
+        "a.txt's document"
+    );
+}
+
+/// The preedit of the editor `editor` picks from the first window tab, with its offset.
+fn tab_editor_preedit(
+    lapce: &Lapce,
+    editor: impl Fn(
+        &lapce_app::window_tab::WindowTabData,
+    ) -> lapce_app::editor::EditorData
+    + Send
+    + 'static,
+) -> Option<(String, usize)> {
+    use floem::reactive::{SignalGet, SignalWith};
+    lapce.with_app(move |app| {
+        let windows = app.windows.get_untracked();
+        let window = windows.values().next().expect("a window");
+        let tabs = window.window_tabs.get_untracked();
+        let (_, tab) = tabs.iter().next().expect("a window tab");
+        editor(tab)
+            .doc()
+            .preedit
+            .preedit
+            .with_untracked(|p| p.as_ref().map(|p| (p.text.clone(), p.offset)))
+    })
+}
+
+/// The preedit of the main split's active editor, with its offset.
+fn active_editor_preedit(lapce: &Lapce) -> Option<(String, usize)> {
+    use floem::reactive::SignalGet;
+    tab_editor_preedit(lapce, |tab| {
+        tab.main_split
+            .active_editor
+            .get_untracked()
+            .expect("an active editor")
+    })
 }
 
 fn ime_text_reaches_the_explorer_naming_box() {
