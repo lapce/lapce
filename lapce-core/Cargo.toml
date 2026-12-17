@@ -30,6 +30,9 @@ remain      = { workspace = true }
 hashbrown   = { workspace = true, features = ["raw"] }
 
 
+[dev-dependencies]
+tempfile = { workspace = true }
+
 [features]
 default      = []
 portable     = []

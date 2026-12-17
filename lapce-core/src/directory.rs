@@ -190,3 +190,48 @@ impl Directory {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::{ffi::OsString, path::PathBuf};
+
+    use super::{Directory, profile_dir_from};
+
+    #[test]
+    fn a_profile_folder_holds_every_lapce_directory() {
+        let profile = tempfile::tempdir().unwrap();
+        let profile = std::fs::canonicalize(profile.path()).unwrap();
+        assert!(Directory::set_profile_dir(profile.clone()));
+        let config = Directory::config_directory().unwrap();
+        let data = Directory::data_local_directory().unwrap();
+        assert_ne!(config, data, "config and data share a folder");
+        for (name, dir) in [
+            ("config", Some(config)),
+            ("data", Some(data)),
+            ("logs", Directory::logs_directory()),
+            ("cache", Directory::cache_directory()),
+            ("proxy", Directory::proxy_directory()),
+            ("themes", Directory::themes_directory()),
+            ("plugins", Directory::plugins_directory()),
+            ("updates", Directory::updates_directory()),
+            ("queries", Directory::queries_directory()),
+            ("grammars", Directory::grammars_directory()),
+        ] {
+            let dir = dir.unwrap();
+            assert!(dir.starts_with(&profile), "{name}: {dir:?}");
+            assert!(dir.is_dir(), "{name}: {dir:?} was not made");
+        }
+        let socket = Directory::local_socket().unwrap();
+        assert!(socket.starts_with(&profile), "socket: {socket:?}");
+    }
+
+    #[test]
+    fn the_flag_wins_over_the_variable_and_an_empty_variable_is_unset() {
+        let flag = PathBuf::from("/flag");
+        let var = || Some(OsString::from("/var"));
+        assert_eq!(profile_dir_from(Some(&flag), var()), Some(flag.clone()));
+        assert_eq!(profile_dir_from(None, var()), Some(PathBuf::from("/var")));
+        assert_eq!(profile_dir_from(None, Some(OsString::new())), None);
+        assert_eq!(profile_dir_from(None, None), None);
+    }
+}

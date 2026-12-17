@@ -3093,6 +3093,7 @@ dependencies = [
  "slotmap",
  "strum",
  "strum_macros",
+ "tempfile",
  "thiserror 1.0.69",
  "tracing 0.2.0",
  "tree-sitter",
