@@ -8,6 +8,14 @@ use crate::{
 
 pub const ALL: &[Test] = &[
     Test::headless_only(
+        "ime_text_reaches_the_explorer_naming_box",
+        ime_text_reaches_the_explorer_naming_box,
+    ),
+    Test::both(
+        "ime_text_reaches_the_keyboard_shortcuts_search",
+        ime_text_reaches_the_keyboard_shortcuts_search,
+    ),
+    Test::headless_only(
         "an_ime_preedit_shows_in_the_editor_until_committed_or_cleared",
         an_ime_preedit_shows_in_the_editor_until_committed_or_cleared,
     ),
@@ -925,4 +933,41 @@ fn an_ime_preedit_shows_in_the_editor_until_committed_or_cleared() {
     lapce.settle();
     assert_eq!(preedit(&lapce), None, "the preedit after an empty one");
     assert_eq!(lapce.document_text("a.txt").as_deref(), Some("alpha\n你"));
+}
+
+fn ime_text_reaches_the_explorer_naming_box() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    lapce.settle();
+    lapce.click_node("Label value=\"a.txt\"");
+    lapce.settle();
+    lapce.run_command("Rename File");
+    lapce.settle();
+    lapce.type_text("b");
+    lapce.settle();
+    let text =
+        tab_editor_text(&lapce, |tab| tab.file_explorer.naming_editor_data.clone());
+    assert_eq!(
+        text, "b.txt",
+        "the naming box, its file stem selected when it opened"
+    );
+}
+
+fn ime_text_reaches_the_keyboard_shortcuts_search() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    lapce.settle();
+    lapce.run_command("Open Keyboard Shortcuts");
+    lapce.settle();
+    let outline = lapce.snapshot();
+    assert!(
+        has_node(&outline, "Label value=\"Command Palette\""),
+        "the shortcuts before the search; outline:\n{outline}"
+    );
+    lapce.type_text("close modal");
+    lapce.settle();
+    let outline = lapce.snapshot();
+    assert!(
+        has_node(&outline, "Label value=\"Close Modal\"")
+            && !has_node(&outline, "Label value=\"Command Palette\""),
+        "the search filters the shortcuts; outline:\n{outline}"
+    );
 }
