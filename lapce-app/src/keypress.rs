@@ -1004,6 +1004,9 @@ command = "goto_definition"
                     Modifiers::SHIFT,
                 ),
             ),
+            // macOS has no AltGr: winit reports either Option key as Alt, and floem sets
+            // ALT_GRAPH only while a key whose logical key is AltGraph is held.
+            #[cfg(not(target_os = "macos"))]
             (
                 "altgr_q_typing_at",
                 Mode::Insert,
@@ -1834,9 +1837,21 @@ command = "goto_definition"
         );
         let got = resolve_all();
         if std::env::var_os("LAPCE_RECORD_KEY_RESOLUTION").is_some() {
+            assert!(
+                !cfg!(target_os = "macos"),
+                "record on Linux or Windows, where every row is a press"
+            );
             std::fs::write(path, &got).unwrap();
         }
         let want = std::fs::read_to_string(path).unwrap();
+        let want: String = want
+            .lines()
+            .filter(|line| {
+                !(cfg!(target_os = "macos")
+                    && line.starts_with("altgr_q_typing_at\t"))
+            })
+            .map(|line| format!("{line}\n"))
+            .collect();
         assert_eq!(got, want);
     }
 }
