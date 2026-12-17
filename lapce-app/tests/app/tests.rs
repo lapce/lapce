@@ -45,6 +45,12 @@ pub const ALL: &[Test] = &[
     // Without --automation Lapce takes focus, which on the Mac is the user's.
     #[cfg(all(feature = "automation", target_os = "linux"))]
     Test::window_only(
+        "the_login_shell_runs_without_automation_and_not_with_it",
+        the_login_shell_runs_without_automation_and_not_with_it,
+    ),
+    // Without --automation Lapce takes focus, which on the Mac is the user's.
+    #[cfg(all(feature = "automation", target_os = "linux"))]
+    Test::window_only(
         "a_lapce_on_another_profile_opens_its_own_window",
         a_lapce_on_another_profile_opens_its_own_window,
     ),
@@ -696,5 +702,57 @@ fn a_file_opened_by_its_accessibility_click_shows_its_tab() {
     assert!(
         count_nodes(&outline, label) > 1,
         "a.txt opened no tab; outline:\n{outline}"
+    );
+}
+
+#[cfg(all(feature = "automation", target_os = "linux"))]
+fn the_login_shell_runs_without_automation_and_not_with_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let scripts = tempfile::tempdir().unwrap();
+    let marker = scripts.path().join("ran");
+    let shell = scripts.path().join("shell");
+    std::fs::write(
+        &shell,
+        format!("#!/bin/sh\ntouch '{}'\nexec printenv\n", marker.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755))
+        .unwrap();
+    let shell = shell.to_str().unwrap();
+
+    let mut lapce =
+        Lapce::start(Fixture::new().file("a.txt", "alpha\n").env("SHELL", shell));
+    lapce.wait_for("the explorer lists a.txt", |o| {
+        has_node(o, "Label value=\"a.txt\"")
+    });
+    assert!(
+        !marker.exists(),
+        "Lapce under --automation ran the login shell"
+    );
+
+    let profile = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let mut plain = std::process::Command::new(env!("CARGO_BIN_EXE_lapce"))
+        .args(["--offline", "--disable-plugins", "--wait", "--profile-dir"])
+        .arg(profile.path())
+        .arg(lapce.fixture.workspace())
+        .env("SHELL", shell)
+        .env("HOME", home.path())
+        .env("XDG_CONFIG_HOME", home.path())
+        .env("XDG_DATA_HOME", home.path())
+        .env("XDG_CACHE_HOME", home.path())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .expect("lapce starts");
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !marker.exists() && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let _ = plain.kill();
+    let _ = plain.wait();
+    assert!(
+        marker.exists(),
+        "Lapce without --automation did not run the login shell"
     );
 }
