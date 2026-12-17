@@ -55,6 +55,10 @@ pub const ALL: &[Test] = &[
         "a_test_passes_with_home_empty_and_unwritable",
         a_test_passes_with_home_empty_and_unwritable,
     ),
+    Test::both(
+        "a_test_writes_nothing_to_home",
+        a_test_writes_nothing_to_home,
+    ),
     Test::inner("inner_opens_a_file", inner_opens_a_file),
     Test::both(
         "a_git_fixture_shows_its_branch_and_that_it_has_changes",
@@ -338,14 +342,10 @@ fn inner_opens_a_file() {
     );
 }
 
-#[cfg(unix)]
-fn a_test_passes_with_home_empty_and_unwritable() {
-    use std::os::unix::fs::PermissionsExt;
-    let home = tempfile::tempdir().unwrap();
-    std::fs::set_permissions(home.path(), std::fs::Permissions::from_mode(0o555))
-        .unwrap();
-    let path = home.path().to_str().unwrap();
-    let outcome = crate::run_in_child_with(
+/// Runs `inner_opens_a_file` with `HOME` and the XDG folders at `home`.
+fn opens_a_file_with_home_at(home: &std::path::Path) -> Result<String, String> {
+    let path = home.to_str().unwrap();
+    crate::run_in_child_with(
         "inner_opens_a_file",
         &[
             ("HOME", path),
@@ -353,15 +353,42 @@ fn a_test_passes_with_home_empty_and_unwritable() {
             ("XDG_DATA_HOME", path),
             ("XDG_CACHE_HOME", path),
         ],
-    );
-    let left: Vec<_> = std::fs::read_dir(home.path()).unwrap().flatten().collect();
+    )
+}
+
+#[cfg(unix)]
+fn a_test_passes_with_home_empty_and_unwritable() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(home.path(), std::fs::Permissions::from_mode(0o555))
+        .unwrap();
+    let outcome = opens_a_file_with_home_at(home.path());
     std::fs::set_permissions(home.path(), std::fs::Permissions::from_mode(0o755))
         .unwrap();
     assert!(
         outcome.is_ok(),
         "the test failed with HOME unwritable: {outcome:?}"
     );
-    assert!(left.is_empty(), "written to HOME: {left:?}");
+}
+
+fn a_test_writes_nothing_to_home() {
+    let home = tempfile::tempdir().unwrap();
+    let outcome = opens_a_file_with_home_at(home.path());
+    assert!(outcome.is_ok(), "the test failed: {outcome:?}");
+    let written: Vec<_> = walkdir(home.path());
+    assert!(written.is_empty(), "written under HOME: {written:?}");
+}
+
+fn walkdir(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            found.extend(walkdir(&path));
+        }
+        found.push(path);
+    }
+    found
 }
 
 fn a_git_fixture_shows_its_branch_and_that_it_has_changes() {
