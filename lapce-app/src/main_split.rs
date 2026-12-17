@@ -1196,9 +1196,7 @@ impl MainSplitData {
                     self.remove_editor(*editor_id);
                 }
                 EditorTabChild::DiffEditor(diff_editor_id) => {
-                    self.diff_editors.update(|diff_editors| {
-                        diff_editors.remove(diff_editor_id);
-                    });
+                    self.remove_diff_editor(*diff_editor_id);
                 }
                 EditorTabChild::Settings(_) => {}
                 EditorTabChild::ThemeColorSettings(_) => {}
@@ -1321,6 +1319,19 @@ impl MainSplitData {
         });
 
         child
+    }
+
+    /// Removes a diff editor and its two editors, whose scopes end with its own.
+    fn remove_diff_editor(&self, diff_editor_id: DiffEditorId) {
+        let removed = self
+            .diff_editors
+            .try_update(|diff_editors| diff_editors.remove(&diff_editor_id))
+            .unwrap();
+        if let Some(diff_editor) = removed {
+            diff_editor.right.save_doc_position();
+            self.editors.remove(diff_editor.right.editor.id());
+            self.editors.remove(diff_editor.left.editor.id());
+        }
     }
 
     pub fn remove_editor(&self, editor_id: EditorId) {
@@ -2149,15 +2160,7 @@ impl MainSplitData {
                 self.remove_editor(editor_id);
             }
             EditorTabChild::DiffEditor(diff_editor_id) => {
-                let removed_diff_editor = self
-                    .diff_editors
-                    .try_update(|diff_editors| diff_editors.remove(&diff_editor_id))
-                    .unwrap();
-                if let Some(diff_editor) = removed_diff_editor {
-                    diff_editor.right.save_doc_position();
-                    self.editors.remove(diff_editor.right.editor.id());
-                    self.editors.remove(diff_editor.left.editor.id());
-                }
+                self.remove_diff_editor(diff_editor_id);
             }
             EditorTabChild::Settings(_) => {}
             EditorTabChild::ThemeColorSettings(_) => {}
