@@ -8,6 +8,10 @@ use crate::{
 
 pub const ALL: &[Test] = &[
     Test::headless_only(
+        "closing_the_last_window_by_request_and_starting_again_reopens_the_file",
+        closing_the_last_window_by_request_and_starting_again_reopens_the_file,
+    ),
+    Test::headless_only(
         "an_ime_preedit_shows_in_the_find_and_replace_inputs",
         an_ime_preedit_shows_in_the_find_and_replace_inputs,
     ),
@@ -1721,7 +1725,6 @@ fn ime_text_reaches_the_keyboard_shortcuts_search() {
 
 /// Starts Lapce again on `fixture`'s profile and waits for it to show `open` labels of a.txt,
 /// as it did before it ended.
-#[cfg(feature = "automation")]
 fn a_txt_is_open_again(fixture: Fixture, open: usize) {
     let mut lapce = Lapce::start(fixture);
     lapce.wait_for("a.txt open again", |o| {
@@ -1750,6 +1753,18 @@ fn closing_the_last_window_and_starting_again_reopens_the_file() {
     open_confirmed(&mut lapce, "a.txt");
     let open = count_nodes(&lapce.snapshot(), "Label value=\"a.txt\"");
     lapce.close_the_last_window_by_key("F4", &["ctrl", "alt"]);
+    drop(lapce);
+    a_txt_is_open_again(fixture, open);
+}
+
+/// Closes the last window by the platform's close request, with no Lapce command and so no
+/// command's own session save, then starts Lapce again on the same profile.
+fn closing_the_last_window_by_request_and_starting_again_reopens_the_file() {
+    let fixture = Fixture::new().file("a.txt", "alpha\n");
+    let mut lapce = Lapce::start(fixture.clone());
+    open_confirmed(&mut lapce, "a.txt");
+    let open = count_nodes(&lapce.snapshot(), "Label value=\"a.txt\"");
+    lapce.close_the_last_window_by_request();
     drop(lapce);
     a_txt_is_open_again(fixture, open);
 }

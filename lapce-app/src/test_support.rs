@@ -1,7 +1,10 @@
 //! Lapce's app on a floem headless app, for integration tests: the windows `lapce` opens for a
 //! folder, built by the same code, with no display and none of `launch()`'s start-up work.
 
-use std::{path::Path, sync::Arc};
+use std::{
+    path::Path,
+    sync::{Arc, OnceLock},
+};
 
 use floem::{
     HeadlessApp,
@@ -9,6 +12,8 @@ use floem::{
 };
 use lapce_core::directory::Directory;
 use lapce_rpc::file::PathObject;
+use tracing_appender::non_blocking::WorkerGuard;
+use tracing_subscriber::{filter::Targets, reload::Handle};
 
 use crate::{app::AppData, db::LapceDb};
 
@@ -35,11 +40,15 @@ impl Default for Flags {
     }
 }
 
+/// Lapce's logging, set up by the first start in a process: tracing takes one global subscriber
+/// per process. Its log writer is never dropped, so lines still queued when the process exits
+/// are lost.
+static LOGGING: OnceLock<(Handle<Targets>, Option<WorkerGuard>)> = OnceLock::new();
+
 /// Lapce running headless on a profile folder, with one window on a workspace folder.
 pub struct HeadlessLapce {
     pub app: HeadlessApp,
     pub app_data: AppData,
-    _log: Option<tracing_appender::non_blocking::WorkerGuard>,
 }
 
 impl HeadlessLapce {
@@ -57,7 +66,8 @@ impl HeadlessLapce {
         );
         crate::app::set_start_flags(flags.offline, flags.disable_plugins);
         crate::app::register_vendored_fonts();
-        let (tracing_handle, log) = crate::app::logging::logging();
+        let tracing_handle =
+            LOGGING.get_or_init(crate::app::logging::logging).0.clone();
         let db = Arc::new(
             LapceDb::new().expect("Lapce's database in the profile folder"),
         );
@@ -79,7 +89,6 @@ impl HeadlessLapce {
         HeadlessLapce {
             app: app.run_headless(),
             app_data,
-            _log: log,
         }
     }
 }
