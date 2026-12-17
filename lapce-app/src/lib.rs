@@ -38,6 +38,8 @@ pub mod snippet;
 pub mod source_control;
 pub mod status;
 pub mod terminal;
+#[cfg(feature = "test-support")]
+pub mod test_support;
 pub mod text_area;
 pub mod text_input;
 pub mod title;

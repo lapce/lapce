@@ -78,10 +78,22 @@ portable       = ["lapce-core/portable"]
 # floem's MCP automation server, started by `--automation`.
 automation     = ["dep:floem_mcp"]
 updater        = []
+# Builds Lapce's app headless, for its integration tests.
+test-support   = []
 vendored-fonts = []
 
 [dev-dependencies]
 criterion = "0.5"
+floem_mcp = { workspace = true }
+
+[target.'cfg(unix)'.dev-dependencies]
+libc = "0.2"
+
+[[test]]
+name              = "app"
+path              = "tests/app/main.rs"
+harness           = false
+required-features = ["test-support"]
 
 [[bench]]
 name    = "visual_line"

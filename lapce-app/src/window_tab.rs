@@ -539,8 +539,9 @@ impl WindowTabData {
                             TermNotification::SetTitle { term_id, title } => {
                                 terminal.set_title(term_id, title);
                             }
-                            TermNotification::RequestPaint => {
+                            TermNotification::RequestPaint(unpainted) => {
                                 view_id.get_untracked().request_paint();
+                                unpainted.painted();
                             }
                         }
                     }
@@ -627,8 +628,9 @@ impl WindowTabData {
             let notification = window_tab_data.proxy.notification;
             cx.create_effect(move |_| {
                 notification.with(|rpc| {
-                    if let Some(rpc) = rpc.as_ref() {
-                        window_tab_data.handle_core_notification(rpc);
+                    if let Some(notice) = rpc.as_ref() {
+                        window_tab_data.handle_core_notification(&notice.rpc);
+                        notice.applied();
                     }
                 });
             });

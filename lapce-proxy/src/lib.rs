@@ -186,10 +186,34 @@ fn listen_local_socket(proxy_rpc: ProxyRpcHandler) -> Result<()> {
     Ok(())
 }
 
+static OFFLINE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Makes every request Lapce makes in this process fail without connecting.
+pub fn set_offline() {
+    OFFLINE.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Every request Lapce makes goes through here.
 pub fn get_url<T: reqwest::IntoUrl + Clone>(
     url: T,
     user_agent: Option<&str>,
 ) -> Result<reqwest::blocking::Response> {
+    fetch(
+        OFFLINE.load(std::sync::atomic::Ordering::Relaxed),
+        url,
+        user_agent,
+    )
+}
+
+fn fetch<T: reqwest::IntoUrl + Clone>(
+    offline: bool,
+    url: T,
+    user_agent: Option<&str>,
+) -> Result<reqwest::blocking::Response> {
+    if offline {
+        return Err(anyhow!("Lapce runs offline and makes no network requests"));
+    }
     let mut builder = if let Ok(proxy) = std::env::var("https_proxy") {
         let proxy = reqwest::Proxy::all(proxy)?;
         reqwest::blocking::Client::builder()
@@ -211,5 +235,68 @@ pub fn get_url<T: reqwest::IntoUrl + Clone>(
         } else {
             try_time += 1;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+    };
+
+    /// A listener on loopback that answers each connection with an empty 200, and the URL to
+    /// reach it.
+    fn listener() -> (TcpListener, String) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        (listener, url)
+    }
+
+    /// Whether a connection is waiting on `listener`, answering it if so.
+    fn connected(listener: &TcpListener) -> bool {
+        listener.set_nonblocking(true).unwrap();
+        match listener.accept() {
+            Ok((mut stream, _)) => {
+                let _ = stream
+                    .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n");
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    #[test]
+    fn offline_a_request_fails_without_connecting() {
+        let (listener, url) = listener();
+        let result = super::fetch(true, url.as_str(), None);
+        let reached = connected(&listener);
+        assert_eq!(
+            (result.is_err(), reached),
+            (true, false),
+            "offline: (the request failed, the listener got a connection)"
+        );
+    }
+
+    #[test]
+    fn online_a_request_reaches_the_listener() {
+        let (listener, url) = listener();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            // Closing with the request unread resets the connection before the client reads the
+            // reply, and the client's retry then finds the listener gone.
+            let mut request = Vec::new();
+            let mut byte = [0; 1];
+            while !request.ends_with(b"\r\n\r\n")
+                && stream.read(&mut byte).unwrap() == 1
+            {
+                request.push(byte[0]);
+            }
+            let _ =
+                stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n");
+        });
+        let result = super::fetch(false, url.as_str(), None);
+        server.join().unwrap();
+        assert!(result.is_ok(), "online: {result:?}");
     }
 }
