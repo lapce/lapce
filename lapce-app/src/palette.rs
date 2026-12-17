@@ -67,18 +67,21 @@ fn watch_input(
     text: impl Fn() -> String + 'static,
     on_input: impl Fn(Option<&str>, &str) + 'static,
 ) {
-    let _ = runs;
-    cx.create_effect(move |last_input: Option<Option<String>>| {
+    cx.create_effect(move |last: Option<Option<(u64, String)>>| {
         // TODO(minor, perf): this could have perf issues if the user accidentally pasted a huge amount of text into the palette.
         let new_input = text();
+        let run = runs.get();
         if status.get_untracked() == PaletteStatus::Inactive {
             return None;
         }
-        let last_input = last_input.flatten();
+        let last_input = last
+            .flatten()
+            .filter(|(last_run, _)| *last_run == run)
+            .map(|(_, input)| input);
         if last_input.as_deref() != Some(new_input.as_str()) {
             on_input(last_input.as_deref(), &new_input);
         }
-        Some(new_input)
+        Some((run, new_input))
     });
 }
 
@@ -345,6 +348,7 @@ impl PaletteData {
 
     /// Start and focus the palette for the given kind.
     pub fn run(&self, kind: PaletteKind) {
+        self.runs.update(|n| *n += 1);
         self.common.focus.set(Focus::Palette);
         self.status.set(PaletteStatus::Started);
         let symbol = kind.symbol();
