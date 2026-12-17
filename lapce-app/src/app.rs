@@ -138,6 +138,18 @@ struct Cli {
     #[clap(long, action)]
     plugin_path: Vec<PathBuf>,
 
+    /// Keep every Lapce folder (settings, keymaps, data, logs, plugins, themes) under this
+    /// folder instead of the usual ones. LAPCE_PROFILE_DIR sets it too.
+    #[clap(long, value_name = "DIR")]
+    profile_dir: Option<PathBuf>,
+
+    /// Start floem's MCP automation server, which reads and drives Lapce's windows. It listens
+    /// on 127.0.0.1 only and needs the token Lapce prints to standard output with its URL.
+    /// Lapce stays in the foreground, as with --wait.
+    #[cfg(feature = "automation")]
+    #[clap(long, action)]
+    automation: bool,
+
     /// Paths to file(s) and/or folder(s) to open.
     /// When path is a file (that exists or not),
     /// it accepts `path:line:column` syntax
@@ -4035,8 +4047,36 @@ fn window(window_data: WindowData) -> impl View {
     .debug_name("Window")
 }
 
+/// Starts floem's MCP server and prints how to reach it, on standard output only.
+#[cfg(feature = "automation")]
+fn start_automation() -> floem_mcp::McpServer {
+    match floem_mcp::start(floem_mcp::Config::default()) {
+        Ok(server) => {
+            use std::io::Write;
+            let mut out = std::io::stdout().lock();
+            let _ = writeln!(out, "LAPCE_AUTOMATION_URL={}", server.url());
+            let _ = writeln!(out, "LAPCE_AUTOMATION_TOKEN={}", server.token());
+            let _ = out.flush();
+            server
+        }
+        Err(err) => {
+            eprintln!("the automation server did not start: {err}");
+            std::process::exit(1);
+        }
+    }
+}
+
 pub fn launch() {
-    let cli = Cli::parse();
+    let mut cli = Cli::parse();
+    if let Some(dir) = &cli.profile_dir {
+        Directory::set_profile_dir(dir.clone());
+    }
+    // The detached relaunch writes standard output to a log file, and the token must not land
+    // in a file.
+    #[cfg(feature = "automation")]
+    if cli.automation {
+        cli.wait = true;
+    }
 
     if !cli.wait {
         logging::panic_hook();
@@ -4202,6 +4242,9 @@ pub fn launch() {
         config,
         plugin_paths,
     };
+
+    #[cfg(feature = "automation")]
+    let _automation = cli.automation.then(start_automation);
 
     let app = app_data.create_windows(db.clone(), cli.paths);
 
