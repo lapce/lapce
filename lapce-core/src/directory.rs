@@ -1,12 +1,52 @@
-use std::path::PathBuf;
+use std::{ffi::OsString, path::PathBuf, sync::OnceLock};
 
 use directories::{BaseDirs, ProjectDirs};
 
 use crate::meta::NAME;
 
+/// The environment variable that names a profile folder when `--profile-dir` is not given.
+pub const PROFILE_DIR_VAR: &str = "LAPCE_PROFILE_DIR";
+
+static PROFILE_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+/// The profile folder: the one set by the command line, else the variable's when it is not empty.
+fn profile_dir_from(
+    set: Option<&PathBuf>,
+    var: Option<OsString>,
+) -> Option<PathBuf> {
+    set.cloned()
+        .or_else(|| var.filter(|v| !v.is_empty()).map(PathBuf::from))
+}
+
+fn profile_dir() -> Option<PathBuf> {
+    profile_dir_from(PROFILE_DIR.get(), std::env::var_os(PROFILE_DIR_VAR))
+}
+
+fn created(dir: PathBuf) -> PathBuf {
+    if !dir.exists() {
+        if let Err(err) = std::fs::create_dir_all(&dir) {
+            tracing::error!("{:?}", err);
+        }
+    }
+    dir
+}
+
 pub struct Directory {}
 
 impl Directory {
+    /// Puts every Lapce directory under `dir`, config in `config` and everything else in `data`,
+    /// for this process. Call it before any directory is read. Returns false if a profile folder
+    /// was already set.
+    pub fn set_profile_dir(dir: PathBuf) -> bool {
+        let dir = std::path::absolute(&dir).unwrap_or(dir);
+        PROFILE_DIR.set(dir).is_ok()
+    }
+
+    /// The profile folder in use, if any.
+    pub fn profile_dir() -> Option<PathBuf> {
+        profile_dir()
+    }
+
     pub fn home_dir() -> Option<PathBuf> {
         BaseDirs::new().map(|d| PathBuf::from(d.home_dir()))
     }
@@ -33,18 +73,10 @@ impl Directory {
     // on some platforms and is not transferred across
     // machines
     pub fn data_local_directory() -> Option<PathBuf> {
-        match Self::project_dirs() {
-            Some(dir) => {
-                let dir = dir.data_local_dir();
-                if !dir.exists() {
-                    if let Err(err) = std::fs::create_dir_all(dir) {
-                        tracing::error!("{:?}", err);
-                    }
-                }
-                Some(dir.to_path_buf())
-            }
-            None => None,
+        if let Some(profile) = profile_dir() {
+            return Some(created(profile.join("data")));
         }
+        Self::project_dirs().map(|dir| created(dir.data_local_dir().to_path_buf()))
     }
 
     /// Get the path to logs directory
@@ -128,18 +160,10 @@ impl Directory {
 
     // Config directory contain only configuration files
     pub fn config_directory() -> Option<PathBuf> {
-        match Self::project_dirs() {
-            Some(dir) => {
-                let dir = dir.config_dir();
-                if !dir.exists() {
-                    if let Err(err) = std::fs::create_dir_all(dir) {
-                        tracing::error!("{:?}", err);
-                    }
-                }
-                Some(dir.to_path_buf())
-            }
-            None => None,
+        if let Some(profile) = profile_dir() {
+            return Some(created(profile.join("config")));
         }
+        Self::project_dirs().map(|dir| created(dir.config_dir().to_path_buf()))
     }
 
     pub fn local_socket() -> Option<PathBuf> {
