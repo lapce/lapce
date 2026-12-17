@@ -362,6 +362,7 @@ impl Lapce {
     }
 
     /// Polls until Lapce has `count` windows and returns their ids; fails at the test's bound.
+    #[cfg(feature = "automation")]
     #[track_caller]
     pub fn wait_for_windows(&mut self, count: usize) -> Vec<u64> {
         let mut last = Vec::new();
@@ -380,6 +381,7 @@ impl Lapce {
     }
 
     /// Sends every later tool call but `list_windows` and `diagnostics` to `window`.
+    #[cfg(feature = "automation")]
     pub fn switch_to_window(&mut self, window: u64) {
         self.mcp.window = Some(window);
     }
@@ -391,6 +393,7 @@ impl Lapce {
     }
 
     /// Presses a key that closes the current window, which may be gone before the press replies.
+    #[cfg(feature = "automation")]
     pub fn press_key_closing_window(&mut self, key: &str, modifiers: &[&str]) {
         if let Err(err) = self
             .mcp
