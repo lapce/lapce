@@ -257,13 +257,31 @@ impl AppData {
             config: scope.create_rw_signal(Arc::new(config)),
             plugin_paths,
         };
-        let app = app_data.create_windows(app, db, paths);
+        let app = app_data.create_windows(app, db.clone(), paths);
         {
             let app_data = app_data.clone();
             app_data.app_command.listen(move |command| {
                 app_data.run_app_command(command);
             });
         }
+        let app = {
+            let app_data = app_data.clone();
+            app.on_event(move |event| match event {
+                floem::AppEvent::WillTerminate => {
+                    app_data.app_terminated.set(true);
+                    if let Err(err) = db.insert_app(app_data.clone()) {
+                        tracing::error!("{:?}", err);
+                    }
+                }
+                floem::AppEvent::Reopen {
+                    has_visible_windows,
+                } => {
+                    if !has_visible_windows {
+                        app_data.new_window(None);
+                    }
+                }
+            })
+        };
         #[cfg(feature = "test-support")]
         crate::test_support::raise_diagnostic_if_asked();
         (app_data, app)
@@ -4435,22 +4453,7 @@ pub fn launch() {
             .unwrap();
     }
 
-    app.on_event(move |event| match event {
-        floem::AppEvent::WillTerminate => {
-            app_data.app_terminated.set(true);
-            if let Err(err) = db.insert_app(app_data.clone()) {
-                tracing::error!("{:?}", err);
-            }
-        }
-        floem::AppEvent::Reopen {
-            has_visible_windows,
-        } => {
-            if !has_visible_windows {
-                app_data.new_window(None);
-            }
-        }
-    })
-    .run();
+    app.run();
 }
 
 /// Uses a login shell to load the correct shell environment for the current user.
