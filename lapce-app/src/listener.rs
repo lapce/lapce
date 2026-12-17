@@ -204,6 +204,31 @@ mod tests {
     }
 
     #[test]
+    fn a_value_sent_in_a_batch_reaches_every_handler_before_send_returns() {
+        let (listener, first, second) = two_handlers();
+        Effect::batch(|| {
+            for v in 1..=3 {
+                listener.send(v);
+                assert_eq!(first.borrow().last(), Some(&v), "first handler");
+                assert_eq!(second.borrow().last(), Some(&v), "second handler");
+            }
+        });
+        assert_eq!(*first.borrow(), [1, 2, 3]);
+        assert_eq!(*second.borrow(), [1, 2, 3]);
+    }
+
+    #[test]
+    fn in_a_batch_a_write_after_a_send_lands_after_the_handlers_write() {
+        let focus = RwSignal::new("none");
+        let listener = Listener::new(Scope::new(), move |_: u32| focus.set("handler"));
+        Effect::batch(|| {
+            listener.send(1);
+            focus.set("callback");
+        });
+        assert_eq!(focus.get_untracked(), "callback");
+    }
+
+    #[test]
     fn a_value_sent_outside_a_batch_reaches_every_handler_before_send_returns() {
         let (listener, first, second) = two_handlers();
         for v in 1..=3 {
