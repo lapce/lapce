@@ -586,8 +586,9 @@ impl Lapce {
             lapce.settle();
             lapce.type_keys("Quit Editor");
             lapce.settle();
-            // Lapce may exit before it replies.
-            let _ = lapce.mcp.call("press_key", json!({ "key": "Enter" }));
+            lapce
+                .mcp
+                .call_ending("press_key", json!({ "key": "Enter" }));
         });
     }
 
@@ -597,10 +598,10 @@ impl Lapce {
     #[track_caller]
     pub fn close_the_last_window_by_key(&mut self, key: &str, modifiers: &[&str]) {
         self.press_and_exit("closing the last window", |lapce| {
-            // Lapce may exit before it replies.
-            let _ = lapce
-                .mcp
-                .call("press_key", json!({ "key": key, "modifiers": modifiers }));
+            lapce.mcp.call_ending(
+                "press_key",
+                json!({ "key": key, "modifiers": modifiers }),
+            );
         });
     }
 
@@ -901,6 +902,30 @@ impl Mcp {
                 .build()
                 .unwrap(),
         }
+    }
+
+    /// Calls a tool that ends Lapce, which may exit before or while it replies: the reply, and
+    /// any failure to read it, is dropped.
+    #[cfg(feature = "automation")]
+    fn call_ending(&mut self, tool: &str, mut arguments: Value) {
+        if let Some(window) = self.window {
+            arguments["window"] = json!(window);
+        }
+        let mut request = self
+            .http
+            .post(&self.url)
+            .bearer_auth(&self.token)
+            .header("Accept", "application/json, text/event-stream")
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": { "name": tool, "arguments": arguments },
+            }));
+        if let Some(session) = &self.session {
+            request = request.header("Mcp-Session-Id", session);
+        }
+        let _ = request.send().and_then(|response| response.text());
     }
 
     /// Posts one JSON-RPC message and returns the response's message, if it has one.
