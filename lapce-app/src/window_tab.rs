@@ -289,13 +289,22 @@ impl KeyPressFocus for WindowTabData {
 }
 
 impl WindowTabData {
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         cx: Scope,
         workspace: Arc<LapceWorkspace>,
         window_common: Rc<WindowCommonData>,
     ) -> Self {
         let cx = cx.create_child();
+        // Signals made without a scope (`ChannelSignal`, `RwSignal::new`) join the current one,
+        // which is the caller's: another window tab's when its palette runs New Window Tab.
+        cx.enter(|| Self::new_in(cx, workspace, window_common))
+    }
+
+    fn new_in(
+        cx: Scope,
+        workspace: Arc<LapceWorkspace>,
+        window_common: Rc<WindowCommonData>,
+    ) -> Self {
         let db = LapceDb::global();
 
         let disabled_volts = db.get_disabled_volts().unwrap_or_default();

@@ -349,7 +349,7 @@ impl AppData {
                     .try_update(|windows| windows.remove(&window_id))
                     .unwrap();
                 if let Some(window_data) = window_data {
-                    window_data.scope.dispose();
+                    dispose_after_update(window_data.scope);
                 }
                 if let Err(err) = db.save_app(self) {
                     tracing::error!("{:?}", err);
@@ -3661,7 +3661,7 @@ fn window_tab(window_tab_data: Rc<WindowTabData>) -> impl View {
             alert::alert_box(window_tab_data.alert_data.clone()),
         ))
         .on_cleanup(move || {
-            window_tab_scope.dispose();
+            dispose_after_update(window_tab_scope);
         })
         .on_event_cont(listener::PointerMove, move |_, _| {
             if hover_active.get_untracked() {
