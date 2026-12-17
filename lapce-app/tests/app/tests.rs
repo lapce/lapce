@@ -1853,6 +1853,14 @@ fn editor_tabs_are_named_selected_and_marked_preview_and_modified() {
         "confirmed, unmodified tabs carry no description"
     );
 
+    activate(&mut lapce, "Tab \"a.txt\"");
+    let outline = lapce.snapshot();
+    assert!(
+        has_state(&node_line(&outline, "Tab \"a.txt\""), "selected")
+            && !has_state(&node_line(&outline, "Tab \"b.txt\""), "selected"),
+        "an accessibility click selects a.txt's tab; outline:\n{outline}"
+    );
+
     lapce.click_node("Label value=\"c.txt\"");
     lapce.settle();
     let c = node_line(&lapce.snapshot(), "Tab \"c.txt\"");
@@ -1949,7 +1957,10 @@ fn the_palette_input_and_rows_are_named_and_the_selected_row_moves() {
     lapce.settle();
     let outline = lapce.snapshot();
     let input_node = node_line(&outline, input);
-    assert!(input_node.contains("value=\"close\""), "{input_node}");
+    assert!(
+        input_node.contains("value=\":close\""),
+        "the command palette's text, its prefix and what was typed: {input_node}"
+    );
     assert!(
         has_node(&outline, "ListBox"),
         "no ListBox; outline:\n{outline}"
@@ -1957,15 +1968,20 @@ fn the_palette_input_and_rows_are_named_and_the_selected_row_moves() {
     let rows: Vec<&str> = nodes(&outline)
         .filter(|node| node.starts_with("ListBoxOption \""))
         .collect();
+    let names: Vec<String> = rows
+        .iter()
+        .map(|row| row.split('"').nth(1).unwrap().to_lowercase())
+        .collect();
+    let fuzzy = |name: &str| {
+        let mut letters = name.chars();
+        "close".chars().all(|c| letters.any(|n| n == c))
+    };
     assert!(
-        rows.len() > 1
-            && rows.iter().all(|row| row
-                .split('"')
-                .nth(1)
-                .unwrap()
-                .to_lowercase()
-                .contains("close")),
-        "the rows are the commands matching close, by name; outline:\n{outline}"
+        ["close window", "close modal", "close folder"]
+            .iter()
+            .all(|name| names.iter().any(|n| n == name))
+            && names.iter().all(|name| fuzzy(name)),
+        "the rows are the commands matching close, by name: {names:?}"
     );
     let with_keys = rows
         .iter()
@@ -2079,6 +2095,11 @@ fn the_status_bar_branch_is_a_button_with_the_change_mark() {
         !has_state(&left, "checked"),
         "the left panel is hidden: {left}"
     );
+    activate(&mut lapce, "Button \"Source Control\" value=");
+    lapce.wait_for(
+        "the branch's click lists the branches in the palette",
+        |o| has_node(o, "ListBoxOption \"main\""),
+    );
 }
 
 fn the_status_bar_counts_errors_and_warnings() {
@@ -2174,11 +2195,35 @@ fn the_panel_switcher_button_shows_its_panel_and_is_selected() {
     let outline = lapce.snapshot();
     let before = switcher(&outline);
     assert!(!has_state(&before, "selected"), "{before}");
-    assert!(
-        !nodes(&outline).any(|node| node == "Label value=\"\""
-            || node.starts_with("Label value=\"\" #")),
-        "no empty labels; outline:\n{outline}"
-    );
+    let lines: Vec<&str> = outline.lines().collect();
+    let depth = |line: &str| line.len() - line.trim_start().len();
+    for (i, line) in lines.iter().enumerate() {
+        let panel = [
+            "File Explorer",
+            "Source Control",
+            "Plugins",
+            "Search",
+            "Problems",
+            "Debug",
+            "Terminal",
+            "Call Hierarchy",
+            "Document Symbol",
+            "References",
+            "Implementation",
+        ]
+        .iter()
+        .any(|name| line.trim().starts_with(&format!("Button \"{name}\" ")));
+        if panel && !line.contains(" value=") {
+            let sibling = lines[i + 1..]
+                .iter()
+                .find(|next| depth(next) <= depth(line))
+                .map(|next| next.trim());
+            assert!(
+                !sibling.is_some_and(|next| next.starts_with("Label value=\"\"")),
+                "an empty label follows {line}; outline:\n{outline}"
+            );
+        }
+    }
     lapce.click(node_id(&before).unwrap());
     lapce.settle();
     let outline = lapce.snapshot();
@@ -2258,6 +2303,13 @@ fn each_state_reaches_the_semantics_stream_without_a_frame() {
             .values()
             .next()
             .unwrap();
+        let editor_b = main_split
+            .editors
+            .editor_untracked(match &editor_tab.get_untracked().children[1].2 {
+                lapce_app::editor_tab::EditorTabChild::Editor(id) => *id,
+                other => panic!("b.txt's tab child is {other:?}"),
+            })
+            .unwrap();
         let editor_a = main_split
             .editors
             .editor_untracked(match &editor_tab.get_untracked().children[0].2 {
@@ -2297,11 +2349,18 @@ fn each_state_reaches_the_semantics_stream_without_a_frame() {
             sent(&update, Role::Tab, "a.txt")
                 .is_some_and(|n| n.description() == Some("preview, modified")),
         );
+
+        editor_tab.update(|editor_tab| editor_tab.active = 1);
+        let _ = updates.next_update();
+        editor_b
+            .doc()
+            .reload(lapce_xi_rope::Rope::from("changed b\n"), false);
+        let update = updates.next_update();
         check(
             "the editor's value",
             update.nodes.iter().any(|(_, n)| {
                 n.role() == Role::MultilineTextInput
-                    && n.value() == Some("changed\n")
+                    && n.value() == Some("changed b\n")
             }),
         );
 

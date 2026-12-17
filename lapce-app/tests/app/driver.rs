@@ -567,7 +567,7 @@ impl Lapce {
 
     /// Opens Source Control from the left panel's buttons.
     pub fn open_source_control(&mut self) {
-        self.click_left_panel_button(2);
+        self.click_panel_switcher("Source Control");
         self.wait_for("the explorer gives way to Source Control", |o| {
             !has_node(o, "Label value=\"File Explorer\"")
         });
@@ -575,27 +575,26 @@ impl Lapce {
 
     /// Opens the File Explorer from the left panel's buttons.
     pub fn open_file_explorer(&mut self) {
-        self.click_left_panel_button(0);
+        self.click_panel_switcher("File Explorer");
         self.wait_for("the File Explorer shows", |o| {
             has_node(o, "Label value=\"File Explorer\"")
         });
     }
 
-    /// Clicks the `index`th of the unnamed 25x25 buttons along the left panel's top, left to right.
+    /// Clicks the panel switcher's button for `panel` with the pointer. The status bar's
+    /// "Source Control" button is told apart by its value, the branch.
     #[track_caller]
-    fn click_left_panel_button(&mut self, index: usize) {
+    fn click_panel_switcher(&mut self, panel: &str) {
         let outline = self.snapshot();
-        let mut tabs = nodes(&outline)
-            .filter(|n| n.starts_with("Label value=\"\" #"))
-            .filter_map(bounds)
-            .filter(|&(_, _, w, h)| w == 25.0 && h == 25.0)
-            .collect::<Vec<_>>();
-        let top = tabs.iter().map(|t| t.1).fold(f64::INFINITY, f64::min);
-        tabs.retain(|t| t.1 == top);
-        tabs.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let (x, y, w, h) = tabs.get(index).copied().unwrap_or_else(|| {
-            panic!("no left panel button {index}; outline:\n{outline}")
-        });
+        let (x, y, w, h) = nodes(&outline)
+            .find(|n| {
+                n.starts_with(&format!("Button \"{panel}\""))
+                    && !n.contains(" value=")
+            })
+            .and_then(bounds)
+            .unwrap_or_else(|| {
+                panic!("no {panel} switcher button; outline:\n{outline}")
+            });
         self.click_at(x + w / 2.0, y + h / 2.0);
     }
 
