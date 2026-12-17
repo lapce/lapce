@@ -1,6 +1,6 @@
 use crate::{
     Test,
-    driver::{CountingListener, Fixture, Lapce, count_nodes, has_node},
+    driver::{CountingListener, Fixture, Lapce, count_nodes, has_node, logged},
 };
 
 pub const ALL: &[Test] = &[
@@ -35,6 +35,14 @@ pub const ALL: &[Test] = &[
     Test::inner(
         "inner_holding_pending_work_forever",
         inner_holding_pending_work_forever,
+    ),
+    Test::both(
+        "with_plugins_disabled_a_matching_plugin_is_not_activated",
+        with_plugins_disabled_a_matching_plugin_is_not_activated,
+    ),
+    Test::both(
+        "without_the_flags_a_matching_plugin_is_activated",
+        without_the_flags_a_matching_plugin_is_activated,
     ),
     Test::both(
         "with_the_flags_lapce_makes_no_connection_to_the_proxy",
@@ -221,4 +229,43 @@ fn a_test_that_never_settles_fails_at_its_bound_and_leaves_no_process() {
         left.is_empty(),
         "processes left behind: {left:?} of {pids:?}"
     );
+}
+
+/// A plugin that activates in any workspace with a .txt file, whose wasm cannot load, so its
+/// activation logs an error.
+const ACTIVATING_PLUGIN: &[(&str, &[u8])] = &[
+    (
+        "volt.toml",
+        b"name = \"activates-on-txt\"\nversion = \"0.1.0\"\ndisplay-name = \"Activates on txt\"\nauthor = \"test\"\ndescription = \"test\"\nwasm = \"lapce.wasm\"\n[activation]\nworkspace-contains = [\"**/*.txt\"]\n",
+    ),
+    ("lapce.wasm", b"not wasm"),
+];
+
+/// Logged when Lapce starts the plugin's wasm, which fails to load.
+const ACTIVATED: &str = "test.activates-on-txt/lapce.wasm:1:1";
+
+fn with_plugins_disabled_a_matching_plugin_is_not_activated() {
+    let mut lapce = Lapce::start(
+        Fixture::new()
+            .file("a.txt", "alpha\n")
+            .plugin("test.activates-on-txt", ACTIVATING_PLUGIN),
+    );
+    lapce.settle();
+    let profile = lapce.fixture.profile().to_path_buf();
+    lapce.never(QUIET, "the plugin was loaded", move || {
+        logged(&profile).contains("activates-on-txt")
+    });
+}
+
+fn without_the_flags_a_matching_plugin_is_activated() {
+    let mut lapce = Lapce::start(
+        Fixture::new()
+            .without_flags()
+            .file("a.txt", "alpha\n")
+            .plugin("test.activates-on-txt", ACTIVATING_PLUGIN),
+    );
+    let profile = lapce.fixture.profile().to_path_buf();
+    lapce.wait_until("the plugin's activation", move || {
+        logged(&profile).contains(ACTIVATED)
+    });
 }

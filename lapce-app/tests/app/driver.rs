@@ -169,6 +169,16 @@ impl Fixture {
         fixture
     }
 
+    /// Installs a plugin in the profile: `volt.toml` and its files, by name.
+    pub fn plugin(self, folder: &str, files: &[(&str, &[u8])]) -> Fixture {
+        let dir = self.profile.path().join("data/plugins").join(folder);
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, contents) in files {
+            std::fs::write(dir.join(name), contents).unwrap();
+        }
+        self
+    }
+
     /// Sets an environment variable for Lapce.
     pub fn env(mut self, key: &str, value: &str) -> Fixture {
         self.env.push((key.to_string(), value.to_string()));
@@ -674,4 +684,17 @@ impl CountingListener {
     pub fn connections(&self) -> usize {
         self.connections.load(std::sync::atomic::Ordering::SeqCst)
     }
+}
+
+/// Everything Lapce has logged so far to the log files of the profile at `profile`.
+pub fn logged(profile: &Path) -> String {
+    let mut text = String::new();
+    for entry in std::fs::read_dir(profile.join("data/logs"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        text.push_str(&std::fs::read_to_string(entry.path()).unwrap_or_default());
+    }
+    text
 }
