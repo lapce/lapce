@@ -1094,6 +1094,19 @@ pub fn find_node<'a>(outline: &'a str, role_and_name: &str) -> Option<&'a str> {
     nodes(outline).find(|node| node.starts_with(role_and_name))
 }
 
+/// The nodes under the first node starting with `role_and_name`, trimmed, or None without it.
+pub fn subtree<'a>(outline: &'a str, role_and_name: &str) -> Option<Vec<&'a str>> {
+    let depth = |line: &str| line.len() - line.trim_start().len();
+    let mut lines = outline.lines();
+    let top = lines.find(|line| line.trim().starts_with(role_and_name))?;
+    Some(
+        lines
+            .take_while(|line| depth(line) > depth(top))
+            .map(str::trim)
+            .collect(),
+    )
+}
+
 /// A TCP listener on loopback that counts the connections made to it and closes each.
 pub struct CountingListener {
     url: String,

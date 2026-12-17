@@ -2,7 +2,7 @@ use crate::{
     Test,
     driver::{
         CountingListener, Fixture, Lapce, count_nodes, find_node, has_node, logged,
-        node_id,
+        node_id, nodes, subtree,
     },
 };
 
@@ -252,6 +252,46 @@ pub const ALL: &[Test] = &[
     Test::window_only(
         "closing_the_last_window_and_starting_again_reopens_the_file",
         closing_the_last_window_and_starting_again_reopens_the_file,
+    ),
+    Test::both(
+        "editor_tabs_are_named_selected_and_marked_preview_and_modified",
+        editor_tabs_are_named_selected_and_marked_preview_and_modified,
+    ),
+    Test::both(
+        "the_explorer_is_a_tree_of_named_rows_with_expansion_and_git_status",
+        the_explorer_is_a_tree_of_named_rows_with_expansion_and_git_status,
+    ),
+    Test::both(
+        "the_palette_input_and_rows_are_named_and_the_selected_row_moves",
+        the_palette_input_and_rows_are_named_and_the_selected_row_moves,
+    ),
+    Test::both(
+        "the_keyboard_shortcuts_rows_are_named_and_hold_their_key_labels",
+        the_keyboard_shortcuts_rows_are_named_and_hold_their_key_labels,
+    ),
+    Test::both(
+        "the_status_bar_branch_is_a_button_with_the_change_mark",
+        the_status_bar_branch_is_a_button_with_the_change_mark,
+    ),
+    Test::headless_only(
+        "the_status_bar_counts_errors_and_warnings",
+        the_status_bar_counts_errors_and_warnings,
+    ),
+    Test::both(
+        "source_control_files_are_named_with_status_and_their_checkbox_toggles",
+        source_control_files_are_named_with_status_and_their_checkbox_toggles,
+    ),
+    Test::both(
+        "the_panel_switcher_button_shows_its_panel_and_is_selected",
+        the_panel_switcher_button_shows_its_panel_and_is_selected,
+    ),
+    Test::both(
+        "the_editor_value_is_the_documents_text",
+        the_editor_value_is_the_documents_text,
+    ),
+    Test::headless_only(
+        "each_state_reaches_the_semantics_stream_without_a_frame",
+        each_state_reaches_the_semantics_stream_without_a_frame,
     ),
 ];
 
@@ -1752,4 +1792,584 @@ fn closing_the_last_window_and_starting_again_reopens_the_file() {
     lapce.close_the_last_window_by_key("F4", &["ctrl", "alt"]);
     drop(lapce);
     a_txt_is_open_again(fixture, open);
+}
+
+/// Clicks the first node starting with `role_and_name` by its accessibility action.
+#[track_caller]
+fn activate(lapce: &mut Lapce, role_and_name: &str) {
+    let outline = lapce.snapshot();
+    let node = find_node(&outline, role_and_name)
+        .and_then(node_id)
+        .unwrap_or_else(|| panic!("no {role_and_name}; outline:\n{outline}"));
+    lapce.click(node);
+    lapce.settle();
+}
+
+/// The first node starting with `role_and_name`, owned.
+#[track_caller]
+fn node_line(outline: &str, role_and_name: &str) -> String {
+    find_node(outline, role_and_name)
+        .unwrap_or_else(|| panic!("no {role_and_name}; outline:\n{outline}"))
+        .to_string()
+}
+
+fn description_of(node: &str) -> Option<&str> {
+    let rest = node.split(" description=\"").nth(1)?;
+    rest.split('"').next()
+}
+
+fn has_state(node: &str, state: &str) -> bool {
+    let end = node.find(" #").unwrap_or(node.len());
+    node[..end].split(' ').any(|word| word == state)
+}
+
+fn three_files() -> Fixture {
+    Fixture::new()
+        .file("a.txt", "alpha\n")
+        .file("b.txt", "beta\n")
+        .file("c.txt", "gamma\n")
+}
+
+fn editor_tabs_are_named_selected_and_marked_preview_and_modified() {
+    let mut lapce = Lapce::start(three_files());
+    open_confirmed(&mut lapce, "a.txt");
+    open_confirmed(&mut lapce, "b.txt");
+    let outline = lapce.snapshot();
+    assert!(
+        has_node(&outline, "TabList"),
+        "no TabList; outline:\n{outline}"
+    );
+    let (a, b) = (
+        node_line(&outline, "Tab \"a.txt\""),
+        node_line(&outline, "Tab \"b.txt\""),
+    );
+    assert!(
+        !has_state(&a, "selected") && has_state(&b, "selected"),
+        "b.txt's tab, opened last, is the selected one: {a} / {b}"
+    );
+    assert_eq!(
+        (description_of(&a), description_of(&b)),
+        (None, None),
+        "confirmed, unmodified tabs carry no description"
+    );
+
+    lapce.click_node("Label value=\"c.txt\"");
+    lapce.settle();
+    let c = node_line(&lapce.snapshot(), "Tab \"c.txt\"");
+    assert_eq!(description_of(&c), Some("preview"), "{c}");
+    lapce.focus_editor();
+    lapce.run_command("Go to Location");
+    let c = node_line(&lapce.snapshot(), "Tab \"c.txt\"");
+    assert_eq!(
+        description_of(&c),
+        None,
+        "confirmed, c.txt is no preview: {c}"
+    );
+
+    lapce.focus_editor();
+    lapce.type_text("x");
+    lapce.settle();
+    let c = node_line(&lapce.snapshot(), "Tab \"c.txt\"");
+    assert_eq!(description_of(&c), Some("modified"), "{c}");
+    lapce.press_command_key("s", &[]);
+    lapce.wait_for("saving c.txt clears modified", |o| {
+        find_node(o, "Tab \"c.txt\"").is_some_and(|c| description_of(c).is_none())
+    });
+
+    let outline = lapce.snapshot();
+    let close = subtree(&outline, "Tab \"c.txt\"")
+        .and_then(|nodes| {
+            nodes
+                .into_iter()
+                .find(|node| node.starts_with("Button \"Close\""))
+        })
+        .and_then(node_id)
+        .unwrap_or_else(|| {
+            panic!("no Close button in c.txt's tab; outline:\n{outline}")
+        });
+    lapce.click(close);
+    lapce.settle();
+    let outline = lapce.snapshot();
+    assert!(
+        !has_node(&outline, "Tab \"c.txt\"") && has_node(&outline, "Tab \"a.txt\""),
+        "the Close button closes its own tab; outline:\n{outline}"
+    );
+}
+
+fn a_changed_folder() -> Fixture {
+    Fixture::new()
+        .file("kept.txt", "kept\n")
+        .file("dir/changed.txt", "before\n")
+        .git("main", &[("dir/changed.txt", "after\n")])
+}
+
+fn the_explorer_is_a_tree_of_named_rows_with_expansion_and_git_status() {
+    let mut lapce = Lapce::start(a_changed_folder());
+    let outline = lapce.wait_for("dir contains changes", |o| {
+        find_node(o, "TreeItem \"dir\"")
+            .is_some_and(|dir| description_of(dir) == Some("contains changes"))
+    });
+    assert!(has_node(&outline, "Tree"), "no Tree; outline:\n{outline}");
+    let dir = node_line(&outline, "TreeItem \"dir\"");
+    assert!(has_state(&dir, "collapsed"), "{dir}");
+    let kept = node_line(&outline, "TreeItem \"kept.txt\"");
+    assert_eq!(
+        description_of(&kept),
+        None,
+        "kept.txt has no change: {kept}"
+    );
+    assert!(
+        !has_node(&outline, "TreeItem \"changed.txt\""),
+        "a collapsed folder hides its children; outline:\n{outline}"
+    );
+
+    activate(&mut lapce, "TreeItem \"dir\"");
+    let outline = lapce.snapshot();
+    let dir = node_line(&outline, "TreeItem \"dir\"");
+    assert!(
+        has_state(&dir, "expanded") && has_state(&dir, "selected"),
+        "{dir}"
+    );
+    let changed = node_line(&outline, "TreeItem \"changed.txt\"");
+    assert_eq!(description_of(&changed), Some("modified"), "{changed}");
+}
+
+fn the_palette_input_and_rows_are_named_and_the_selected_row_moves() {
+    let mut lapce = Lapce::start(three_files());
+    lapce.settle();
+    lapce.press_command_key("p", &["shift"]);
+    lapce.settle();
+    let input = "TextInput \"Type to narrow down results.\"";
+    assert!(
+        has_node(&lapce.snapshot(), input),
+        "no palette input by name; outline:\n{}",
+        lapce.snapshot()
+    );
+    lapce.type_keys("close");
+    lapce.settle();
+    let outline = lapce.snapshot();
+    let input_node = node_line(&outline, input);
+    assert!(input_node.contains("value=\"close\""), "{input_node}");
+    assert!(
+        has_node(&outline, "ListBox"),
+        "no ListBox; outline:\n{outline}"
+    );
+    let rows: Vec<&str> = nodes(&outline)
+        .filter(|node| node.starts_with("ListBoxOption \""))
+        .collect();
+    assert!(
+        rows.len() > 1
+            && rows.iter().all(|row| row
+                .split('"')
+                .nth(1)
+                .unwrap()
+                .to_lowercase()
+                .contains("close")),
+        "the rows are the commands matching close, by name; outline:\n{outline}"
+    );
+    let with_keys = rows
+        .iter()
+        .filter(|row| {
+            subtree(&outline, row).is_some_and(|under| {
+                under.iter().any(|node| node.starts_with("Label value="))
+            })
+        })
+        .count();
+    assert!(
+        with_keys > 0,
+        "a command row holds its key label; outline:\n{outline}"
+    );
+    let selected = |outline: &str| {
+        nodes(outline)
+            .filter(|node| {
+                node.starts_with("ListBoxOption \"") && has_state(node, "selected")
+            })
+            .map(|node| node.split('"').nth(1).unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+    let first = selected(&outline);
+    assert_eq!(first.len(), 1, "one selected row; outline:\n{outline}");
+    lapce.press_key("ArrowDown", &[]);
+    lapce.settle();
+    let outline = lapce.snapshot();
+    let second = selected(&outline);
+    assert!(
+        second.len() == 1 && second != first,
+        "ArrowDown moves the selected row from {first:?}; outline:\n{outline}"
+    );
+
+    lapce.press_key("Escape", &[]);
+    lapce.settle();
+    lapce.press_command_key("p", &["shift"]);
+    lapce.settle();
+    lapce.type_keys("new file");
+    lapce.settle();
+    activate(&mut lapce, "ListBoxOption \"New File\"");
+    lapce.wait_for("clicking New File opens Untitled-1", |o| {
+        has_node(o, "Tab \"Untitled-1\"")
+    });
+}
+
+fn the_keyboard_shortcuts_rows_are_named_and_hold_their_key_labels() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    lapce.settle();
+    lapce.run_command("Open Keyboard Shortcuts");
+    lapce.settle();
+    let outline = lapce.snapshot();
+    let search = "TextInput \"Search Key Bindings\"";
+    assert!(
+        has_node(&outline, search),
+        "no search box; outline:\n{outline}"
+    );
+    let label = if cfg!(target_os = "macos") {
+        "⇧⌘P"
+    } else {
+        "Ctrl+Shift+P"
+    };
+    let palette_rows: Vec<&str> = nodes(&outline)
+        .filter(|node| node.starts_with("ListItem \"Command Palette\""))
+        .collect();
+    assert!(
+        palette_rows.iter().any(|row| {
+            subtree(&outline, row).is_some_and(|under| {
+                under.iter().any(|node| {
+                    node.starts_with(&format!("Label value=\"{label}\""))
+                })
+            })
+        }),
+        "a Command Palette row holds {label}; outline:\n{outline}"
+    );
+    lapce.type_text("close modal");
+    lapce.settle();
+    let outline = lapce.snapshot();
+    assert!(
+        has_node(&outline, "ListItem \"Close Modal\"")
+            && !has_node(&outline, "ListItem \"Command Palette\""),
+        "the search filters the rows; outline:\n{outline}"
+    );
+    assert!(
+        node_line(&outline, search).contains("value=\"close modal\""),
+        "the search box's value is the typed text; outline:\n{outline}"
+    );
+}
+
+fn the_status_bar_branch_is_a_button_with_the_change_mark() {
+    let mut lapce = Lapce::start(repository(true));
+    let outline = lapce.wait_for("the branch shows main*", |o| {
+        has_node(o, "Button \"Source Control\" value=\"main*\"")
+    });
+    for name in [
+        "Toggle Left Panel",
+        "Toggle Bottom Panel",
+        "Toggle Right Panel",
+    ] {
+        assert!(
+            has_node(&outline, &format!("Button \"{name}\"")),
+            "no {name} button; outline:\n{outline}"
+        );
+    }
+    let left = node_line(&outline, "Button \"Toggle Left Panel\"");
+    assert!(
+        has_state(&left, "checked"),
+        "the left panel is shown: {left}"
+    );
+    activate(&mut lapce, "Button \"Toggle Left Panel\"");
+    let left = node_line(&lapce.snapshot(), "Button \"Toggle Left Panel\"");
+    assert!(
+        !has_state(&left, "checked"),
+        "the left panel is hidden: {left}"
+    );
+}
+
+fn the_status_bar_counts_errors_and_warnings() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    lapce.settle();
+    let outline = lapce.snapshot();
+    assert!(
+        has_node(&outline, "Label \"Errors\" value=\"0\"")
+            && has_node(&outline, "Label \"Warnings\" value=\"0\""),
+        "no diagnostics; outline:\n{outline}"
+    );
+    let path = lapce.fixture.workspace().join("a.txt");
+    lapce.with_headless(move |lapce| {
+        use floem::reactive::SignalUpdate;
+        use lsp_types::{Diagnostic, DiagnosticSeverity};
+        let diagnostic = |severity| Diagnostic {
+            severity: Some(severity),
+            ..Diagnostic::default()
+        };
+        first_tab(lapce)
+            .main_split
+            .get_diagnostic_data(&path)
+            .diagnostics
+            .set(im::vector![
+                diagnostic(DiagnosticSeverity::ERROR),
+                diagnostic(DiagnosticSeverity::WARNING),
+                diagnostic(DiagnosticSeverity::WARNING),
+            ]);
+    });
+    lapce.settle();
+    let outline = lapce.snapshot();
+    assert!(
+        has_node(&outline, "Label \"Errors\" value=\"1\"")
+            && has_node(&outline, "Label \"Warnings\" value=\"2\""),
+        "one error and two warnings; outline:\n{outline}"
+    );
+}
+
+fn source_control_files_are_named_with_status_and_their_checkbox_toggles() {
+    let mut lapce = Lapce::start(repository(true));
+    lapce.open_source_control();
+    let outline = lapce.wait_for("Source Control lists changed.txt", |o| {
+        has_node(o, "ListBoxOption \"changed.txt\"")
+    });
+    let row = "ListBoxOption \"changed.txt\"";
+    assert_eq!(
+        description_of(&node_line(&outline, row)),
+        Some("modified"),
+        "outline:\n{outline}"
+    );
+    assert!(
+        !has_node(&outline, "ListBoxOption \"kept.txt\""),
+        "{outline}"
+    );
+    let checkbox = |outline: &str| {
+        subtree(outline, row)
+            .and_then(|under| {
+                under
+                    .into_iter()
+                    .find(|node| node.starts_with("CheckBox"))
+                    .map(str::to_string)
+            })
+            .unwrap_or_else(|| panic!("no CheckBox in the row; outline:\n{outline}"))
+    };
+    let before = checkbox(&outline);
+    assert!(
+        has_state(&before, "checked"),
+        "included by default: {before}"
+    );
+    lapce.click(node_id(&before).unwrap());
+    lapce.settle();
+    let after = checkbox(&lapce.snapshot());
+    assert!(
+        !has_state(&after, "checked"),
+        "excluded after a click: {after}"
+    );
+}
+
+fn the_panel_switcher_button_shows_its_panel_and_is_selected() {
+    let mut lapce = Lapce::start(repository(true));
+    lapce.settle();
+    let switcher = |outline: &str| {
+        nodes(outline)
+            .find(|node| {
+                node.starts_with("Button \"Source Control\"")
+                    && !node.contains("value=")
+            })
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                panic!("no Source Control switcher; outline:\n{outline}")
+            })
+    };
+    let outline = lapce.snapshot();
+    let before = switcher(&outline);
+    assert!(!has_state(&before, "selected"), "{before}");
+    assert!(
+        !nodes(&outline).any(|node| node == "Label value=\"\""
+            || node.starts_with("Label value=\"\" #")),
+        "no empty labels; outline:\n{outline}"
+    );
+    lapce.click(node_id(&before).unwrap());
+    lapce.settle();
+    let outline = lapce.snapshot();
+    let after = switcher(&outline);
+    assert!(has_state(&after, "selected"), "{after}");
+    assert!(
+        has_node(&outline, "ListBoxOption \"changed.txt\""),
+        "the Source Control panel shows; outline:\n{outline}"
+    );
+}
+
+fn the_editor_value_is_the_documents_text() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    open_confirmed(&mut lapce, "a.txt");
+    let outline = lapce.snapshot();
+    assert!(
+        has_node(&outline, "MultilineTextInput value=\"alpha\\n\""),
+        "outline:\n{outline}"
+    );
+    lapce.focus_editor();
+    lapce.press_key("Home", &[]);
+    lapce.type_text("x");
+    lapce.settle();
+    let outline = lapce.snapshot();
+    assert!(
+        nodes(&outline).any(|node| node.starts_with("MultilineTextInput value=\"")
+            && node.contains('x')
+            && node.contains("alpha")),
+        "the typed text is in the value; outline:\n{outline}"
+    );
+}
+
+/// A node in a stream update, by role and name.
+fn sent<'a>(
+    update: &'a floem::accesskit::TreeUpdate,
+    role: floem::accesskit::Role,
+    name: &str,
+) -> Option<&'a floem::accesskit::Node> {
+    update
+        .nodes
+        .iter()
+        .map(|(_, node)| node)
+        .find(|node| node.role() == role && node.label() == Some(name))
+}
+
+fn each_state_reaches_the_semantics_stream_without_a_frame() {
+    let mut lapce = Lapce::start(
+        Fixture::new()
+            .file("a.txt", "alpha\n")
+            .file("b.txt", "beta\n")
+            .git("main", &[]),
+    );
+    open_confirmed(&mut lapce, "a.txt");
+    open_confirmed(&mut lapce, "b.txt");
+    lapce.press_command_key("p", &["shift"]);
+    lapce.settle();
+    let (a, b) = (
+        lapce.fixture.workspace().join("a.txt"),
+        lapce.fixture.workspace().join("b.txt"),
+    );
+    let failures = lapce.with_headless(move |lapce| {
+        use floem::{
+            accessibility::TreeUpdates,
+            accesskit::{Role, Toggled},
+            reactive::{SignalGet, SignalUpdate},
+            window::WindowIdExt,
+        };
+        use lapce_rpc::{file::FileNodeViewKind, source_control::FileDiff};
+        let root = lapce.app.windows()[0].root_view().expect("a root view");
+        let mut updates = TreeUpdates::new(root);
+        let _ = updates.next_update();
+        let tab = first_tab(lapce);
+        let main_split = &tab.main_split;
+        let editor_tab = *main_split
+            .editor_tabs
+            .get_untracked()
+            .values()
+            .next()
+            .unwrap();
+        let editor_a = main_split
+            .editors
+            .editor_untracked(match &editor_tab.get_untracked().children[0].2 {
+                lapce_app::editor_tab::EditorTabChild::Editor(id) => *id,
+                other => panic!("a.txt's tab child is {other:?}"),
+            })
+            .unwrap();
+        let mut failures = Vec::new();
+        let mut check = |what: &str, ok: bool| {
+            if !ok {
+                failures.push(what.to_string());
+            }
+        };
+
+        editor_tab.update(|editor_tab| editor_tab.active = 0);
+        let update = updates.next_update();
+        check(
+            "a.txt's tab selected",
+            sent(&update, Role::Tab, "a.txt")
+                .is_some_and(|n| n.is_selected() == Some(true)),
+        );
+
+        editor_a.confirmed.set(false);
+        let update = updates.next_update();
+        check(
+            "a.txt's tab preview",
+            sent(&update, Role::Tab, "a.txt")
+                .is_some_and(|n| n.description() == Some("preview")),
+        );
+
+        editor_a
+            .doc()
+            .reload(lapce_xi_rope::Rope::from("changed\n"), false);
+        let update = updates.next_update();
+        check(
+            "a.txt's tab modified",
+            sent(&update, Role::Tab, "a.txt")
+                .is_some_and(|n| n.description() == Some("preview, modified")),
+        );
+        check(
+            "the editor's value",
+            update.nodes.iter().any(|(_, n)| {
+                n.role() == Role::MultilineTextInput
+                    && n.value() == Some("changed\n")
+            }),
+        );
+
+        tab.file_explorer
+            .select
+            .set(Some(FileNodeViewKind::Path(b.clone())));
+        let update = updates.next_update();
+        check(
+            "b.txt's explorer row selected",
+            sent(&update, Role::TreeItem, "b.txt")
+                .is_some_and(|n| n.is_selected() == Some(true)),
+        );
+
+        tab.source_control.file_diffs.update(|diffs| {
+            diffs.insert(a.clone(), (FileDiff::Modified(a.clone()), true));
+        });
+        let update = updates.next_update();
+        check(
+            "a.txt's explorer row modified",
+            sent(&update, Role::TreeItem, "a.txt")
+                .is_some_and(|n| n.description() == Some("modified")),
+        );
+        check(
+            "the branch's change mark",
+            sent(&update, Role::Button, "Source Control")
+                .is_some_and(|n| n.value() == Some("main*")),
+        );
+
+        main_split
+            .get_diagnostic_data(&a)
+            .diagnostics
+            .set(im::vector![lsp_types::Diagnostic {
+                severity: Some(lsp_types::DiagnosticSeverity::ERROR),
+                ..lsp_types::Diagnostic::default()
+            }]);
+        let update = updates.next_update();
+        check(
+            "the error count",
+            sent(&update, Role::Label, "Errors")
+                .is_some_and(|n| n.value() == Some("1")),
+        );
+
+        tab.palette.index.set(1);
+        let update = updates.next_update();
+        check(
+            "the palette's selected row",
+            update.nodes.iter().any(|(_, n)| {
+                n.role() == Role::ListBoxOption && n.is_selected() == Some(true)
+            }),
+        );
+
+        tab.panel
+            .hide_panel(&lapce_app::panel::kind::PanelKind::FileExplorer);
+        let update = updates.next_update();
+        check(
+            "the left panel toggle",
+            sent(&update, Role::Button, "Toggle Left Panel")
+                .is_some_and(|n| n.toggled() == Some(Toggled::False)),
+        );
+        check(
+            "the File Explorer switcher",
+            sent(&update, Role::Button, "File Explorer")
+                .is_some_and(|n| n.is_selected() != Some(true)),
+        );
+        failures
+    });
+    assert!(
+        failures.is_empty(),
+        "changes the stream did not report: {failures:?}"
+    );
 }
