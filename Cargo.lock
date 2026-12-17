@@ -3301,6 +3301,7 @@ dependencies = [
  "lapce-proxy",
  "lapce-rpc",
  "lapce-xi-rope",
+ "libc",
  "lsp-types",
  "notify",
  "nucleo",

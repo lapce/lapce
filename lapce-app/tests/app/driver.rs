@@ -1,0 +1,449 @@
+//! The test driver. A test builds a [`Fixture`], starts [`Lapce`] on it, and drives it through
+//! floem's MCP tools in either backend: it reads the semantics tree ([`Lapce::snapshot`]),
+//! clicks, presses keys and types, waits with [`Lapce::settle`] for the work its input started,
+//! and with [`Lapce::wait_for`] for what the app does not know is coming. Floem diagnostics
+//! fail the test unless it expects them ([`Lapce::expect_diagnostic`]). A test that reads
+//! Lapce's own state with [`Lapce::with_app`] is headless only.
+//!
+//! Headless, the default: Lapce's app runs on this process's main thread on a floem headless
+//! app, serving floem's MCP tools on loopback, and the test body runs on another thread.
+//! Window: the Lapce binary, started with `--automation`.
+
+use std::{
+    path::Path,
+    sync::{OnceLock, mpsc},
+    time::{Duration, Instant},
+};
+
+use serde_json::{Value, json};
+
+use crate::Test;
+
+/// How long a test may take, from its start, before a wait or settle fails.
+pub const TEST_BOUND: Duration = Duration::from_secs(60);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Backend {
+    Headless,
+    Window,
+}
+
+impl Backend {
+    pub fn from_env() -> Backend {
+        match std::env::var("LAPCE_TEST_BACKEND").as_deref() {
+            Ok("window") => Backend::Window,
+            Ok("headless") | Err(_) => Backend::Headless,
+            Ok(other) => {
+                panic!("LAPCE_TEST_BACKEND is headless or window, not {other}")
+            }
+        }
+    }
+}
+
+/// Work for the main thread, which runs the headless app.
+type Job = Box<dyn FnOnce(&mut MainState) + Send>;
+
+static MAIN: OnceLock<mpsc::Sender<Job>> = OnceLock::new();
+static STARTED: OnceLock<Instant> = OnceLock::new();
+
+/// What the main thread holds while a headless Lapce runs.
+#[derive(Default)]
+pub struct MainState {
+    lapce: Option<HeadlessMain>,
+}
+
+struct HeadlessMain {
+    // Dropped first: it checks the diagnostics raised while Lapce ran.
+    diagnostics: floem::diagnostics::DiagnosticsGuard,
+    _server: floem_mcp::McpServer,
+    lapce: lapce_app::test_support::HeadlessLapce,
+}
+
+/// Runs `test` on a thread of its own while this thread serves the headless app, then exits
+/// the process: 0 if the test passed, 101 if it failed.
+pub fn run_in_this_process(test: &Test) -> ! {
+    STARTED.get_or_init(Instant::now);
+    let (sender, jobs) = mpsc::channel::<Job>();
+    MAIN.set(sender).unwrap();
+    let body = test.body;
+    let worker = std::thread::Builder::new()
+        .name(test.name.to_string())
+        .spawn(body)
+        .unwrap();
+    let mut state = MainState::default();
+    while !worker.is_finished() {
+        // floem's headless app has no wait for its next event, so the loop runs it on a tick
+        // and between jobs: each run answers the MCP requests queued so far.
+        if let Ok(job) = jobs.recv_timeout(Duration::from_millis(2)) {
+            job(&mut state);
+        }
+        if let Some(main) = &mut state.lapce {
+            let _ = main.lapce.app.settle_within(Duration::ZERO);
+        }
+    }
+    let passed = worker.join().is_ok();
+    // A failed test reports its own panic; the diagnostics check is for one that passed.
+    if !passed {
+        if let Some(mut main) = state.lapce.take() {
+            main.diagnostics.ignore();
+        }
+        std::process::exit(101);
+    }
+    let checked =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(state)));
+    std::process::exit(if checked.is_ok() { 0 } else { 101 });
+}
+
+/// Runs `job` on the main thread and returns its result.
+fn on_main<T: Send + 'static>(
+    job: impl FnOnce(&mut MainState) -> T + Send + 'static,
+) -> T {
+    let (done, result) = mpsc::channel();
+    MAIN.get()
+        .expect("the test runs in its own process")
+        .send(Box::new(move |state| {
+            let _ = done.send(job(state));
+        }))
+        .unwrap();
+    result.recv().expect("the main thread ran the job")
+}
+
+/// The time left until [`TEST_BOUND`].
+fn remaining() -> Duration {
+    TEST_BOUND.saturating_sub(STARTED.get_or_init(Instant::now).elapsed())
+}
+
+/// A workspace folder and a profile folder, both fresh, under the OS temp folder.
+pub struct Fixture {
+    workspace: tempfile::TempDir,
+    profile: tempfile::TempDir,
+}
+
+impl Fixture {
+    pub fn new() -> Fixture {
+        Fixture {
+            workspace: tempfile::tempdir().unwrap(),
+            profile: tempfile::tempdir().unwrap(),
+        }
+    }
+
+    /// Adds a file at `path`, relative to the workspace.
+    pub fn file(self, path: &str, contents: &str) -> Fixture {
+        let path = self.workspace.path().join(path);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(path, contents).unwrap();
+        self
+    }
+
+    /// Writes the profile's settings.toml.
+    pub fn settings(self, toml: &str) -> Fixture {
+        let config = self.profile.path().join("config");
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::write(config.join("settings.toml"), toml).unwrap();
+        self
+    }
+
+    pub fn workspace(&self) -> &Path {
+        self.workspace.path()
+    }
+
+    pub fn profile(&self) -> &Path {
+        self.profile.path()
+    }
+}
+
+/// Lapce under test, in either backend.
+pub struct Lapce {
+    pub fixture: Fixture,
+    backend: Backend,
+    mcp: Mcp,
+}
+
+impl Lapce {
+    /// Starts Lapce on `fixture`, in the backend `LAPCE_TEST_BACKEND` names.
+    pub fn start(fixture: Fixture) -> Lapce {
+        let backend = Backend::from_env();
+        let (url, token) = match backend {
+            Backend::Headless => {
+                let (profile, workspace) = (
+                    fixture.profile().to_path_buf(),
+                    fixture.workspace().to_path_buf(),
+                );
+                on_main(move |state| start_headless(state, &profile, &workspace))
+            }
+            Backend::Window => panic!("the window backend is not built yet"),
+        };
+        let mut lapce = Lapce {
+            fixture,
+            backend,
+            mcp: Mcp::new(url, token),
+        };
+        lapce.mcp.initialize();
+        lapce
+    }
+
+    pub fn backend(&self) -> Backend {
+        self.backend
+    }
+
+    /// Waits until Lapce has no work left, failing with what is pending at the test's bound.
+    pub fn settle(&mut self) {
+        let timeout_ms = remaining().as_millis() as u64;
+        if let Err(err) =
+            self.mcp.call("settle", json!({ "timeout_ms": timeout_ms }))
+        {
+            panic!("Lapce did not settle: {err}");
+        }
+    }
+
+    /// The window's outline, as floem_mcp's snapshot tool writes it.
+    pub fn snapshot(&mut self) -> String {
+        self.mcp.call("snapshot", json!({})).expect("a snapshot")
+    }
+
+    /// The ids of Lapce's open windows.
+    pub fn windows(&mut self) -> Vec<u64> {
+        let listed: Value =
+            serde_json::from_str(&self.mcp.call("list_windows", json!({})).unwrap())
+                .unwrap();
+        listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|window| window["id"].as_u64().unwrap())
+            .collect()
+    }
+
+    pub fn press_key(&mut self, key: &str, modifiers: &[&str]) {
+        self.mcp
+            .call("press_key", json!({ "key": key, "modifiers": modifiers }))
+            .unwrap();
+    }
+
+    /// Presses `key` with the platform's command modifier (Cmd on macOS, Ctrl elsewhere) and
+    /// `others` held.
+    pub fn press_command_key(&mut self, key: &str, others: &[&str]) {
+        let command = if cfg!(target_os = "macos") {
+            "meta"
+        } else {
+            "ctrl"
+        };
+        let mut modifiers = vec![command];
+        modifiers.extend_from_slice(others);
+        self.press_key(key, &modifiers);
+    }
+
+    /// Clicks a node, as keyboard activation does.
+    pub fn click(&mut self, node: u64) {
+        self.mcp.call("click", json!({ "node": node })).unwrap();
+    }
+
+    pub fn click_at(&mut self, x: f64, y: f64) {
+        self.mcp
+            .call("click_at", json!({ "x": x, "y": y }))
+            .unwrap();
+    }
+
+    /// Runs a command from the palette by its name.
+    pub fn run_command(&mut self, name: &str) {
+        self.press_command_key("p", &["shift"]);
+        self.settle();
+        for c in name.chars() {
+            self.press_key(&c.to_string(), &[]);
+        }
+        self.settle();
+        self.press_key("Enter", &[]);
+        self.settle();
+    }
+
+    /// Polls the outline until `done` holds for it, for what Lapce cannot know is coming, and
+    /// returns it; fails at the test's bound.
+    pub fn wait_for(&mut self, what: &str, done: impl Fn(&str) -> bool) -> String {
+        let mut last = String::new();
+        while !remaining().is_zero() {
+            let _ = self.mcp.call("settle", json!({ "timeout_ms": 1000 }));
+            last = self.snapshot();
+            if done(&last) {
+                return last;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        panic!("{what} did not happen in {TEST_BOUND:?}; last outline:\n{last}");
+    }
+
+    /// Runs `read` with Lapce's app state on its own thread. Headless only.
+    pub fn with_app<T: Send + 'static>(
+        &self,
+        read: impl FnOnce(&lapce_app::app::AppData) -> T + Send + 'static,
+    ) -> T {
+        assert_eq!(
+            self.backend,
+            Backend::Headless,
+            "app state is read headless only"
+        );
+        on_main(move |state| {
+            let main = state.lapce.as_ref().expect("Lapce is running");
+            read(&main.lapce.app_data)
+        })
+    }
+
+    /// Expects a floem diagnostic of `kind` before the test ends.
+    pub fn expect_diagnostic(&mut self, kind: floem::diagnostics::DiagnosticKind) {
+        match self.backend {
+            Backend::Headless => on_main(move |state| {
+                state
+                    .lapce
+                    .as_mut()
+                    .expect("Lapce is running")
+                    .diagnostics
+                    .expect(kind);
+            }),
+            Backend::Window => panic!("the window backend is not built yet"),
+        }
+    }
+}
+
+fn start_headless(
+    state: &mut MainState,
+    profile: &Path,
+    workspace: &Path,
+) -> (String, String) {
+    assert!(state.lapce.is_none(), "one Lapce per test");
+    let lapce = lapce_app::test_support::HeadlessLapce::start(profile, workspace);
+    let diagnostics = floem::diagnostics::DiagnosticsGuard::new();
+    let server = floem_mcp::start_with(
+        floem::automation::AutomationHandle::new(),
+        floem_mcp::Config::default(),
+    )
+    .expect("floem's MCP server starts");
+    let reach = (server.url().to_string(), server.token().to_string());
+    state.lapce = Some(HeadlessMain {
+        diagnostics,
+        _server: server,
+        lapce,
+    });
+    reach
+}
+
+/// A client of floem's MCP server.
+struct Mcp {
+    url: String,
+    token: String,
+    session: Option<String>,
+    http: reqwest::blocking::Client,
+}
+
+impl Mcp {
+    fn new(url: String, token: String) -> Mcp {
+        Mcp {
+            url,
+            token,
+            session: None,
+            // The tests point proxy variables at their own listeners; this client talks to
+            // loopback directly.
+            http: reqwest::blocking::Client::builder()
+                .no_proxy()
+                .timeout(TEST_BOUND)
+                .build()
+                .unwrap(),
+        }
+    }
+
+    /// Posts one JSON-RPC message and returns the response's message, if it has one.
+    fn post(&mut self, message: Value) -> Option<Value> {
+        let mut request = self
+            .http
+            .post(&self.url)
+            .bearer_auth(&self.token)
+            .header("Accept", "application/json, text/event-stream")
+            .json(&message);
+        if let Some(session) = &self.session {
+            request = request.header("Mcp-Session-Id", session);
+        }
+        let response = request.send().expect("the automation server answers");
+        assert!(
+            response.status().is_success(),
+            "{} for {message}",
+            response.status()
+        );
+        if let Some(session) = response.headers().get("Mcp-Session-Id") {
+            self.session = Some(session.to_str().unwrap().to_string());
+        }
+        let body = response.text().unwrap();
+        // A streamed response carries each message on a `data:` line.
+        let json = body
+            .lines()
+            .filter_map(|line| line.strip_prefix("data:"))
+            .map(str::trim)
+            .find(|data| !data.is_empty())
+            .unwrap_or(body.trim());
+        (!json.is_empty()).then(|| serde_json::from_str(json).unwrap())
+    }
+
+    fn initialize(&mut self) {
+        let response = self.post(json!({
+            "jsonrpc": "2.0",
+            "id": 0,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": { "name": "lapce-test", "version": "0" },
+            },
+        }));
+        assert!(
+            response.as_ref().is_some_and(|r| r.get("result").is_some()),
+            "{response:?}"
+        );
+        self.post(
+            json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+        );
+    }
+
+    /// Calls a tool and returns its text, or the tool's error message as `Err`.
+    fn call(&mut self, tool: &str, arguments: Value) -> Result<String, String> {
+        let response = self
+            .post(json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": { "name": tool, "arguments": arguments },
+            }))
+            .expect("a tool call has a response");
+        let result = &response["result"];
+        let text = result["content"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|c| c["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        if result["isError"].as_bool() == Some(true) || result.is_null() {
+            Err(format!("{text}{}", response["error"]))
+        } else {
+            Ok(text)
+        }
+    }
+}
+
+/// The outline's nodes, one per line.
+pub fn nodes(outline: &str) -> impl Iterator<Item = &str> {
+    outline.lines().map(str::trim)
+}
+
+/// Whether a node starts with `role_and_name`, such as `Label value="a.txt"`.
+pub fn has_node(outline: &str, role_and_name: &str) -> bool {
+    nodes(outline).any(|node| node.starts_with(role_and_name))
+}
+
+/// A node's id, from its `#id`.
+pub fn node_id(node: &str) -> Option<u64> {
+    node.split(" #").nth(1)?.split(' ').next()?.parse().ok()
+}
+
+/// The first node starting with `role_and_name`.
+pub fn find_node<'a>(outline: &'a str, role_and_name: &str) -> Option<&'a str> {
+    nodes(outline).find(|node| node.starts_with(role_and_name))
+}
