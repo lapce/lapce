@@ -47,10 +47,24 @@ pub fn terminal_update_process(
     let mut terminals = HashMap::new();
     let mut last_redraw = Instant::now();
     let mut last_event = None;
+    let mut unpainted = Vec::new();
+    let request_paint = |unpainted: &mut Vec<PendingToken>| {
+        let tokens = Unpainted(Mutex::new(std::mem::take(unpainted)));
+        if let Err(err) =
+            term_notification_tx.send(TermNotification::RequestPaint(tokens))
+        {
+            tracing::error!("{:?}", err);
+        }
+    };
     loop {
         let (term_id, event) = if let Some((term_id, event)) = last_event.take() {
             (term_id, event)
         } else {
+            // Output applied in a burst that ended without a paint, as when its terminal closed.
+            if !unpainted.is_empty() {
+                last_redraw = Instant::now();
+                request_paint(&mut unpainted);
+            }
             match receiver.recv() {
                 Ok((term_id, event)) => (term_id, event),
                 Err(_) => return,
@@ -63,28 +77,17 @@ pub fn terminal_update_process(
             TermEvent::NewTerminal(raw) => {
                 terminals.insert(term_id, raw);
             }
-            TermEvent::UpdateContent(content, _token) => {
+            TermEvent::UpdateContent(content, token) => {
                 if let Some(raw) = terminals.get(&term_id) {
                     {
                         raw.write().update_content(content);
                     }
+                    unpainted.push(token);
                     last_event = receiver.try_recv().ok();
-                    if last_event.is_some() {
-                        if last_redraw.elapsed().as_millis() > 10 {
-                            last_redraw = Instant::now();
-                            if let Err(err) = term_notification_tx.send(
-                                TermNotification::RequestPaint(Unpainted::default()),
-                            ) {
-                                tracing::error!("{:?}", err);
-                            }
-                        }
-                    } else {
+                    if last_event.is_none() || last_redraw.elapsed().as_millis() > 10
+                    {
                         last_redraw = Instant::now();
-                        if let Err(err) = term_notification_tx.send(
-                            TermNotification::RequestPaint(Unpainted::default()),
-                        ) {
-                            tracing::error!("{:?}", err);
-                        }
+                        request_paint(&mut unpainted);
                     }
                 }
             }
