@@ -278,6 +278,10 @@ pub const ALL: &[Test] = &[
         the_status_bar_branch_is_a_button_with_the_change_mark,
     ),
     Test::headless_only(
+        "a_right_click_on_the_status_bar_branch_lists_the_branches",
+        a_right_click_on_the_status_bar_branch_lists_the_branches,
+    ),
+    Test::headless_only(
         "the_status_bar_counts_errors_and_warnings",
         the_status_bar_counts_errors_and_warnings,
     ),
@@ -2101,6 +2105,19 @@ fn the_status_bar_branch_is_a_button_with_the_change_mark() {
     activate(&mut lapce, "Button \"Source Control\" value=");
     lapce.wait_for(
         "the branch's click lists the branches in the palette",
+        |o| has_node(o, "ListBoxOption \"main\""),
+    );
+}
+
+fn a_right_click_on_the_status_bar_branch_lists_the_branches() {
+    let mut lapce = Lapce::start(repository(true));
+    lapce.wait_for("the branch shows main*", |o| {
+        has_node(o, "Button \"Source Control\" value=\"main*\"")
+    });
+    let (x, y, w, h) = lapce.node_bounds("Button \"Source Control\" value=");
+    lapce.click_at_with(winit::event::MouseButton::Right, x + w / 2.0, y + h / 2.0);
+    lapce.wait_for(
+        "the branch's right-click lists the branches in the palette",
         |o| has_node(o, "ListBoxOption \"main\""),
     );
 }

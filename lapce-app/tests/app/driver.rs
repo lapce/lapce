@@ -427,6 +427,67 @@ impl Lapce {
             .unwrap();
     }
 
+    /// Clicks at `x`, `y` in Lapce's first window with `button`, sent as a mouse's move, press
+    /// and release window events. Headless only: floem's automation clicks with the primary
+    /// button.
+    pub fn click_at_with(
+        &mut self,
+        button: winit::event::MouseButton,
+        x: f64,
+        y: f64,
+    ) {
+        assert_eq!(
+            self.backend,
+            Backend::Headless,
+            "a click with a button is sent headless only"
+        );
+        let listed: Value =
+            serde_json::from_str(&self.mcp.call("list_windows", json!({})).unwrap())
+                .unwrap();
+        let scale = listed[0]["scale"].as_f64().expect("the window's scale");
+        on_main(move |state| {
+            use winit::event::{
+                ButtonSource, ElementState, PointerSource, WindowEvent,
+            };
+            let app = &mut state.lapce.as_mut().expect("Lapce is running").lapce.app;
+            let window = app.windows()[0];
+            let position = winit::dpi::PhysicalPosition::new(x * scale, y * scale);
+            app.send_window_event(
+                window,
+                WindowEvent::PointerMoved {
+                    device_id: None,
+                    position,
+                    primary: true,
+                    source: PointerSource::Mouse,
+                },
+            );
+            for state in [ElementState::Pressed, ElementState::Released] {
+                app.send_window_event(
+                    window,
+                    WindowEvent::PointerButton {
+                        device_id: None,
+                        state,
+                        position,
+                        primary: true,
+                        button: ButtonSource::Mouse(button),
+                        is_macos_activation_click: false,
+                    },
+                );
+            }
+        });
+    }
+
+    /// The bounds of the first node starting with `role_and_name`.
+    #[track_caller]
+    pub fn node_bounds(&mut self, role_and_name: &str) -> (f64, f64, f64, f64) {
+        let outline = self.snapshot();
+        find_node(&outline, role_and_name)
+            .and_then(bounds)
+            .unwrap_or_else(|| {
+                panic!("no {role_and_name} with bounds; outline:\n{outline}")
+            })
+    }
+
     /// Clicks the middle of the first node starting with `role_and_name`.
     #[track_caller]
     pub fn click_node(&mut self, role_and_name: &str) {
