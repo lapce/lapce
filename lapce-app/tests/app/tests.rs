@@ -118,6 +118,10 @@ pub const ALL: &[Test] = &[
         "opening_a_file_over_a_preview_tab_raises_no_diagnostic",
         opening_a_file_over_a_preview_tab_raises_no_diagnostic,
     ),
+    Test::both(
+        "closing_an_edited_file_after_it_replaced_a_diff_preview_asks_to_save",
+        closing_an_edited_file_after_it_replaced_a_diff_preview_asks_to_save,
+    ),
     Test::headless_only(
         "a_closed_editor_and_its_editor_tab_end_and_the_file_document_stays",
         a_closed_editor_and_its_editor_tab_end_and_the_file_document_stays,
@@ -424,6 +428,19 @@ fn opening_a_file_over_a_preview_tab_raises_no_diagnostic() {
         (closed, open),
         "a.txt's and b.txt's labels: b.txt took a.txt's preview tab; outline:\n{outline}"
     );
+}
+
+fn closing_an_edited_file_after_it_replaced_a_diff_preview_asks_to_save() {
+    let mut lapce = Lapce::start(repository(true));
+    open_a_diff_editor(&mut lapce);
+    lapce.open_file_explorer();
+    open_confirmed(&mut lapce, "kept.txt");
+    lapce.type_keys("x");
+    lapce.settle();
+    close_focused_editor(&mut lapce);
+    lapce.wait_for("the save prompt for kept.txt", |o| {
+        o.contains("Do you want to save the changes you made to kept.txt?")
+    });
 }
 
 /// A handle's name, and whether the state it reads still lives.
