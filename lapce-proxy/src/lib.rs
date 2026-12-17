@@ -207,10 +207,13 @@ pub fn get_url<T: reqwest::IntoUrl + Clone>(
 }
 
 fn fetch<T: reqwest::IntoUrl + Clone>(
-    _offline: bool,
+    offline: bool,
     url: T,
     user_agent: Option<&str>,
 ) -> Result<reqwest::blocking::Response> {
+    if offline {
+        return Err(anyhow!("Lapce runs offline and makes no network requests"));
+    }
     let mut builder = if let Ok(proxy) = std::env::var("https_proxy") {
         let proxy = reqwest::Proxy::all(proxy)?;
         reqwest::blocking::Client::builder()
