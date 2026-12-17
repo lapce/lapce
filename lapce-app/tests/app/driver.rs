@@ -432,7 +432,6 @@ impl Lapce {
     /// Types `text` into the focused view, as one IME commit. No Lapce view takes it yet: floem
     /// sends IME events to the focused view, and Lapce keeps focus on its window root, so the
     /// editor and the palette's input never see them. Use [`Lapce::type_keys`] until they do.
-    #[expect(dead_code, reason = "no Lapce view takes IME text yet")]
     pub fn type_text(&mut self, text: &str) {
         self.mcp.call("type_text", json!({ "text": text })).unwrap();
     }

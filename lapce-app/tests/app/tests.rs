@@ -7,6 +7,10 @@ use crate::{
 };
 
 pub const ALL: &[Test] = &[
+    Test::headless_only(
+        "ime_text_reaches_the_focused_editor",
+        ime_text_reaches_the_focused_editor,
+    ),
     Test::both(
         "a_file_opened_by_its_accessibility_click_shows_its_tab",
         a_file_opened_by_its_accessibility_click_shows_its_tab,
@@ -764,5 +768,25 @@ fn the_login_shell_runs_without_automation_and_not_with_it() {
     assert!(
         marker.exists(),
         "Lapce without --automation did not run the login shell"
+    );
+}
+
+fn ime_text_reaches_the_focused_editor() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    lapce.settle();
+    lapce.click_node("Label value=\"a.txt\"");
+    lapce.settle();
+    lapce.focus_editor();
+    lapce.press_command_key("End", &[]);
+    lapce.settle();
+    lapce.type_text("你好");
+    lapce.type_text("é");
+    lapce.settle();
+    lapce.type_keys("k");
+    lapce.settle();
+    assert_eq!(
+        lapce.document_text("a.txt").as_deref(),
+        Some("alpha\n你好ék"),
+        "a.txt's document"
     );
 }
