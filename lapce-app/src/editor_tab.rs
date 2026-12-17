@@ -238,7 +238,7 @@ impl EditorTabChild {
                                 .unwrap_or_default()
                                 .to_string_lossy()
                                 .into_owned(),
-                            confirmed,
+                            Some(confirmed),
                             is_pritine,
                         )
                     }
@@ -246,7 +246,7 @@ impl EditorTabChild {
                         config.ui_svg(LapceIcons::FILE),
                         Some(config.color(LapceColor::LAPCE_ICON_ACTIVE)),
                         "local".to_string(),
-                        RwSignal::new(true),
+                        None,
                         true,
                     ),
                 };
@@ -255,7 +255,7 @@ impl EditorTabChild {
                     color,
                     name,
                     path: path.map(|opt| opt.0),
-                    confirmed: Some(confirmed),
+                    confirmed,
                     is_pristine,
                 }
             }),
