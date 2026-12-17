@@ -1530,7 +1530,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1633,7 +1633,7 @@ checksum = "98de4bbd547a563b716d8dfa9aad1cb19bfab00f4fa09a6a4ed21dbcf44ce9c4"
 [[package]]
 name = "floem"
 version = "0.2.0"
-source = "git+https://github.com/lapce/floem?rev=8c6f9d1c380f51656a2cce1d4553a2f72aed85c2#8c6f9d1c380f51656a2cce1d4553a2f72aed85c2"
+source = "git+https://github.com/lapce/floem?rev=c29cf929eb9bdf81ce5ab85afa6c0a1605a6d131#c29cf929eb9bdf81ce5ab85afa6c0a1605a6d131"
 dependencies = [
  "accesskit",
  "bitflags 2.13.2",
@@ -1693,7 +1693,7 @@ dependencies = [
 [[package]]
 name = "floem-editor-core"
 version = "0.2.0"
-source = "git+https://github.com/lapce/floem?rev=8c6f9d1c380f51656a2cce1d4553a2f72aed85c2#8c6f9d1c380f51656a2cce1d4553a2f72aed85c2"
+source = "git+https://github.com/lapce/floem?rev=c29cf929eb9bdf81ce5ab85afa6c0a1605a6d131#c29cf929eb9bdf81ce5ab85afa6c0a1605a6d131"
 dependencies = [
  "bitflags 2.13.2",
  "floem_style",
@@ -1709,7 +1709,7 @@ dependencies = [
 [[package]]
 name = "floem-vger"
 version = "0.3.2"
-source = "git+https://github.com/lapce/floem?rev=8c6f9d1c380f51656a2cce1d4553a2f72aed85c2#8c6f9d1c380f51656a2cce1d4553a2f72aed85c2"
+source = "git+https://github.com/lapce/floem?rev=c29cf929eb9bdf81ce5ab85afa6c0a1605a6d131#c29cf929eb9bdf81ce5ab85afa6c0a1605a6d131"
 dependencies = [
  "euclid",
  "linebender_resource_handle",
@@ -1720,7 +1720,7 @@ dependencies = [
 [[package]]
 name = "floem_box_tree"
 version = "0.0.1"
-source = "git+https://github.com/lapce/floem?rev=8c6f9d1c380f51656a2cce1d4553a2f72aed85c2#8c6f9d1c380f51656a2cce1d4553a2f72aed85c2"
+source = "git+https://github.com/lapce/floem?rev=c29cf929eb9bdf81ce5ab85afa6c0a1605a6d131#c29cf929eb9bdf81ce5ab85afa6c0a1605a6d131"
 dependencies = [
  "bitflags 2.13.2",
  "floem_index",
@@ -1730,7 +1730,7 @@ dependencies = [
 [[package]]
 name = "floem_event_state"
 version = "0.1.0"
-source = "git+https://github.com/lapce/floem?rev=8c6f9d1c380f51656a2cce1d4553a2f72aed85c2#8c6f9d1c380f51656a2cce1d4553a2f72aed85c2"
+source = "git+https://github.com/lapce/floem?rev=c29cf929eb9bdf81ce5ab85afa6c0a1605a6d131#c29cf929eb9bdf81ce5ab85afa6c0a1605a6d131"
 dependencies = [
  "kurbo",
 ]
@@ -1738,7 +1738,7 @@ dependencies = [
 [[package]]
 name = "floem_focus"
 version = "0.1.0"
-source = "git+https://github.com/lapce/floem?rev=8c6f9d1c380f51656a2cce1d4553a2f72aed85c2#8c6f9d1c380f51656a2cce1d4553a2f72aed85c2"
+source = "git+https://github.com/lapce/floem?rev=c29cf929eb9bdf81ce5ab85afa6c0a1605a6d131#c29cf929eb9bdf81ce5ab85afa6c0a1605a6d131"
 dependencies = [
  "kurbo",
 ]
@@ -1746,7 +1746,7 @@ dependencies = [
 [[package]]
 name = "floem_index"
 version = "0.0.1"
-source = "git+https://github.com/lapce/floem?rev=8c6f9d1c380f51656a2cce1d4553a2f72aed85c2#8c6f9d1c380f51656a2cce1d4553a2f72aed85c2"
+source = "git+https://github.com/lapce/floem?rev=c29cf929eb9bdf81ce5ab85afa6c0a1605a6d131#c29cf929eb9bdf81ce5ab85afa6c0a1605a6d131"
 dependencies = [
  "hashbrown 0.17.1",
  "smallvec",
@@ -1755,7 +1755,7 @@ dependencies = [
 [[package]]
 name = "floem_mcp"
 version = "0.2.0"
-source = "git+https://github.com/lapce/floem?rev=8c6f9d1c380f51656a2cce1d4553a2f72aed85c2#8c6f9d1c380f51656a2cce1d4553a2f72aed85c2"
+source = "git+https://github.com/lapce/floem?rev=c29cf929eb9bdf81ce5ab85afa6c0a1605a6d131#c29cf929eb9bdf81ce5ab85afa6c0a1605a6d131"
 dependencies = [
  "accesskit_consumer",
  "base64 0.22.0",
@@ -1778,7 +1778,7 @@ dependencies = [
 [[package]]
 name = "floem_reactive"
 version = "0.2.0"
-source = "git+https://github.com/lapce/floem?rev=8c6f9d1c380f51656a2cce1d4553a2f72aed85c2#8c6f9d1c380f51656a2cce1d4553a2f72aed85c2"
+source = "git+https://github.com/lapce/floem?rev=c29cf929eb9bdf81ce5ab85afa6c0a1605a6d131#c29cf929eb9bdf81ce5ab85afa6c0a1605a6d131"
 dependencies = [
  "parking_lot",
  "rustc-hash 2.1.1",
@@ -1789,7 +1789,7 @@ dependencies = [
 [[package]]
 name = "floem_renderer"
 version = "0.2.0"
-source = "git+https://github.com/lapce/floem?rev=8c6f9d1c380f51656a2cce1d4553a2f72aed85c2#8c6f9d1c380f51656a2cce1d4553a2f72aed85c2"
+source = "git+https://github.com/lapce/floem?rev=c29cf929eb9bdf81ce5ab85afa6c0a1605a6d131#c29cf929eb9bdf81ce5ab85afa6c0a1605a6d131"
 dependencies = [
  "floem_style",
  "fontique",
@@ -1806,7 +1806,7 @@ dependencies = [
 [[package]]
 name = "floem_style"
 version = "0.2.0"
-source = "git+https://github.com/lapce/floem?rev=8c6f9d1c380f51656a2cce1d4553a2f72aed85c2#8c6f9d1c380f51656a2cce1d4553a2f72aed85c2"
+source = "git+https://github.com/lapce/floem?rev=c29cf929eb9bdf81ce5ab85afa6c0a1605a6d131#c29cf929eb9bdf81ce5ab85afa6c0a1605a6d131"
 dependencies = [
  "bitflags 2.13.2",
  "floem_reactive",
@@ -1822,7 +1822,7 @@ dependencies = [
 [[package]]
 name = "floem_tiny_skia_renderer"
 version = "0.2.0"
-source = "git+https://github.com/lapce/floem?rev=8c6f9d1c380f51656a2cce1d4553a2f72aed85c2#8c6f9d1c380f51656a2cce1d4553a2f72aed85c2"
+source = "git+https://github.com/lapce/floem?rev=c29cf929eb9bdf81ce5ab85afa6c0a1605a6d131#c29cf929eb9bdf81ce5ab85afa6c0a1605a6d131"
 dependencies = [
  "anyhow",
  "floem_renderer",
@@ -1838,7 +1838,7 @@ dependencies = [
 [[package]]
 name = "floem_ui_events_winit"
 version = "0.2.0"
-source = "git+https://github.com/lapce/floem?rev=8c6f9d1c380f51656a2cce1d4553a2f72aed85c2#8c6f9d1c380f51656a2cce1d4553a2f72aed85c2"
+source = "git+https://github.com/lapce/floem?rev=c29cf929eb9bdf81ce5ab85afa6c0a1605a6d131#c29cf929eb9bdf81ce5ab85afa6c0a1605a6d131"
 dependencies = [
  "dpi",
  "ui-events",
@@ -1849,7 +1849,7 @@ dependencies = [
 [[package]]
 name = "floem_vger_renderer"
 version = "0.2.0"
-source = "git+https://github.com/lapce/floem?rev=8c6f9d1c380f51656a2cce1d4553a2f72aed85c2#8c6f9d1c380f51656a2cce1d4553a2f72aed85c2"
+source = "git+https://github.com/lapce/floem?rev=c29cf929eb9bdf81ce5ab85afa6c0a1605a6d131#c29cf929eb9bdf81ce5ab85afa6c0a1605a6d131"
 dependencies = [
  "anyhow",
  "floem-vger",
@@ -3330,7 +3330,7 @@ dependencies = [
  "tracing-subscriber",
  "unicode-width",
  "url",
- "windows-sys 0.45.0",
+ "windows-sys 0.61.2",
  "zip",
  "zstd",
 ]
@@ -5159,7 +5159,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5643,7 +5643,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6c82ecb6d3ec0fdcb95f7888314ae961077031c05fb6977ed0f27dab5433f17b"
 dependencies = [
  "libc",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
