@@ -86,6 +86,10 @@ pub const ALL: &[Test] = &[
         "a_file_opened_from_the_explorer_shows_after_one_settle",
         a_file_opened_from_the_explorer_shows_after_one_settle,
     ),
+    Test::headless_only(
+        "a_proxy_request_is_pending_until_its_response_handler_has_run",
+        a_proxy_request_is_pending_until_its_response_handler_has_run,
+    ),
     Test::both(
         "new_window_opens_a_second_window",
         new_window_opens_a_second_window,
@@ -200,6 +204,37 @@ fn a_file_opened_from_the_explorer_shows_after_one_settle() {
         Some("alpha\n"),
         "a.txt's document"
     );
+}
+
+fn a_proxy_request_is_pending_until_its_response_handler_has_run() {
+    use floem::prelude::SignalGet;
+
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    lapce.settle();
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let (ran, handler_ran) = std::sync::mpsc::channel::<()>();
+    let while_held = lapce.with_headless(move |lapce| {
+        let window = lapce.app_data.windows.get_untracked();
+        let tab = window.values().next().unwrap().window_tabs.get_untracked();
+        tab[0].1.common.proxy.get_files(move |_| {
+            let _ = held.recv();
+            let _ = ran.send(());
+        });
+        lapce
+            .app
+            .settle_within(std::time::Duration::ZERO)
+            .map_err(|err| err.to_string())
+    });
+    let pending = while_held.expect_err("settled while a response handler was held");
+    assert!(
+        pending.contains("proxy request"),
+        "a proxy request among the pending work:\n{pending}"
+    );
+    release.send(()).unwrap();
+    lapce.settle();
+    handler_ran
+        .try_recv()
+        .expect("the response handler ran before the settle returned");
 }
 
 /// How long a test watches for something that should not happen.

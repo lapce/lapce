@@ -169,9 +169,10 @@ pub fn new_proxy(
 impl CoreHandler for Proxy {
     fn handle_notification(&mut self, rpc: lapce_rpc::core::CoreNotification) {
         if let CoreNotification::UpdateTerminal { term_id, content } = &rpc {
+            let token = (self.pending)("terminal output".to_string());
             if let Err(err) = self
                 .term_tx
-                .send((*term_id, TermEvent::UpdateContent(content.to_vec())))
+                .send((*term_id, TermEvent::UpdateContent(content.to_vec(), token)))
             {
                 tracing::error!("{:?}", err);
             }
@@ -216,18 +217,21 @@ mod tests {
     use lapce_rpc::{
         core::{CoreHandler, CoreNotification},
         proxy::ProxyStatus,
+        terminal::TermId,
     };
 
     use super::Proxy;
 
+    struct Token(Arc<AtomicUsize>);
+
+    impl Drop for Token {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
     #[test]
     fn a_notification_is_pending_until_applied_or_dropped() {
-        struct Token(Arc<AtomicUsize>);
-        impl Drop for Token {
-            fn drop(&mut self) {
-                self.0.fetch_sub(1, Ordering::SeqCst);
-            }
-        }
         let live = Arc::new(AtomicUsize::new(0));
         let made = live.clone();
         let (tx, rx) = std::sync::mpsc::channel();
@@ -257,5 +261,32 @@ mod tests {
             "pending notifications (both received, one applied, the other dropped)"
         );
         drop(copy);
+    }
+
+    #[test]
+    fn terminal_output_is_pending_while_its_event_lives() {
+        let live = Arc::new(AtomicUsize::new(0));
+        let made = live.clone();
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let (term_tx, term_rx) = std::sync::mpsc::channel();
+        let mut proxy = Proxy {
+            tx,
+            term_tx,
+            pending: Arc::new(move |_label| {
+                made.fetch_add(1, Ordering::SeqCst);
+                Box::new(Token(made.clone()))
+            }),
+        };
+        proxy.handle_notification(CoreNotification::UpdateTerminal {
+            term_id: TermId::next(),
+            content: b"a".to_vec(),
+        });
+        let sent = live.load(Ordering::SeqCst);
+        drop(term_rx.recv().unwrap());
+        assert_eq!(
+            (sent, live.load(Ordering::SeqCst)),
+            (1, 0),
+            "pending output (sent to the update loop, dropped there)"
+        );
     }
 }

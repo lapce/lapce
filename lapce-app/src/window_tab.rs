@@ -540,8 +540,9 @@ impl WindowTabData {
                             TermNotification::SetTitle { term_id, title } => {
                                 terminal.set_title(term_id, title);
                             }
-                            TermNotification::RequestPaint => {
+                            TermNotification::RequestPaint(unpainted) => {
                                 view_id.get_untracked().request_paint();
+                                unpainted.painted();
                             }
                         }
                     }

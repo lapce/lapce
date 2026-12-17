@@ -31,7 +31,7 @@ impl EventListener for EventProxy {
             alacritty_terminal::event::Event::MouseCursorDirty => {
                 if let Err(err) = self
                     .term_notification_tx
-                    .send(TermNotification::RequestPaint)
+                    .send(TermNotification::RequestPaint(Default::default()))
                 {
                     tracing::error!("{:?}", err);
                 }

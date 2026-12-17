@@ -79,11 +79,12 @@ portable       = ["lapce-core/portable"]
 automation     = ["dep:floem_mcp"]
 updater        = []
 # Builds Lapce's app headless, for its integration tests.
-test-support   = ["dep:floem_mcp"]
+test-support   = []
 vendored-fonts = []
 
 [dev-dependencies]
 criterion = "0.5"
+floem_mcp = { workspace = true }
 # The tests send an input method's preedit as a window event; floem pins this version.
 winit = "=0.31.0-beta.5"
 
