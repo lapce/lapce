@@ -945,7 +945,8 @@ impl Mcp {
     }
 
     /// Calls a tool that ends Lapce, which may exit before or while it replies: a failure to
-    /// send the call or read its reply is dropped, and a reply that is an error fails the test.
+    /// send the call or read its reply is dropped, as is the error for a window that closed
+    /// before the reply, and any other error fails the test.
     #[cfg(feature = "automation")]
     #[track_caller]
     fn call_ending(&mut self, tool: &str, arguments: Value) {
@@ -955,7 +956,9 @@ impl Mcp {
             .send()
             .and_then(|response| response.text());
         let response = body.ok().and_then(|body| message_in(&body).ok().flatten());
-        if let Some(Err(err)) = response.as_ref().map(tool_result) {
+        if let Some(Err(err)) = response.as_ref().map(tool_result)
+            && !err.contains("no open window")
+        {
             panic!("{tool} failed: {err}");
         }
     }
