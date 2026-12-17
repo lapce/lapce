@@ -145,6 +145,7 @@ pub struct Fixture {
     profile: tempfile::TempDir,
     settings: String,
     flags: lapce_app::test_support::Flags,
+    env: Vec<(String, String)>,
 }
 
 impl Fixture {
@@ -154,9 +155,16 @@ impl Fixture {
             profile: tempfile::tempdir().unwrap(),
             settings: SHELL_SETTINGS.to_string(),
             flags: lapce_app::test_support::Flags::default(),
+            env: Vec::new(),
         };
         fixture.write_settings();
         fixture
+    }
+
+    /// Sets an environment variable for Lapce.
+    pub fn env(mut self, key: &str, value: &str) -> Fixture {
+        self.env.push((key.to_string(), value.to_string()));
+        self
     }
 
     /// Starts Lapce without `--offline` and `--disable-plugins`.
@@ -214,12 +222,18 @@ impl Lapce {
         let backend = Backend::from_env();
         let (url, token) = match backend {
             Backend::Headless => {
-                let (profile, workspace, flags) = (
+                let (profile, workspace, flags, env) = (
                     fixture.profile().to_path_buf(),
                     fixture.workspace().to_path_buf(),
                     fixture.flags,
+                    fixture.env.clone(),
                 );
                 on_main(move |state| {
+                    for (key, value) in env {
+                        // SAFETY: Lapce has not started, and the only other thread, the test's,
+                        // is blocked waiting for this job, so nothing reads the environment.
+                        unsafe { std::env::set_var(key, value) };
+                    }
                     start_headless(state, &profile, &workspace, flags)
                 })
             }
@@ -354,6 +368,29 @@ impl Lapce {
             std::thread::sleep(Duration::from_millis(100));
         }
         panic!("{what} did not happen in {TEST_BOUND:?}; last outline:\n{last}");
+    }
+
+    /// Waits until `done` holds, settling Lapce meanwhile, for something outside it; fails at the
+    /// test's bound.
+    pub fn wait_until(&mut self, what: &str, done: impl Fn() -> bool) {
+        while !remaining().is_zero() {
+            let _ = self.mcp.call("settle", json!({ "timeout_ms": 1000 }));
+            if done() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        panic!("{what} did not happen in {TEST_BOUND:?}");
+    }
+
+    /// Keeps Lapce running for `period`, settling it, and asserts `wrong` never holds.
+    pub fn never(&mut self, period: Duration, what: &str, wrong: impl Fn() -> bool) {
+        let until = Instant::now() + period;
+        while Instant::now() < until {
+            let _ = self.mcp.call("settle", json!({ "timeout_ms": 1000 }));
+            assert!(!wrong(), "{what}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
     }
 
     /// Runs `read` with Lapce's app state on its own thread. Headless only.
@@ -558,4 +595,35 @@ pub fn count_nodes(outline: &str, role_and_name: &str) -> usize {
 /// The first node starting with `role_and_name`.
 pub fn find_node<'a>(outline: &'a str, role_and_name: &str) -> Option<&'a str> {
     nodes(outline).find(|node| node.starts_with(role_and_name))
+}
+
+/// A TCP listener on loopback that counts the connections made to it and closes each.
+pub struct CountingListener {
+    url: String,
+    connections: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl CountingListener {
+    pub fn start() -> CountingListener {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let connections =
+            std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = connections.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                drop(stream);
+            }
+        });
+        CountingListener { url, connections }
+    }
+
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+
+    pub fn connections(&self) -> usize {
+        self.connections.load(std::sync::atomic::Ordering::SeqCst)
+    }
 }

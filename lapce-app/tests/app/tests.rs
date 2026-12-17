@@ -1,9 +1,19 @@
 use crate::{
     Test,
-    driver::{Fixture, Lapce, count_nodes, has_node},
+    driver::{CountingListener, Fixture, Lapce, count_nodes, has_node},
 };
 
 pub const ALL: &[Test] = &[
+    Test {
+        name: "with_the_flags_lapce_makes_no_connection_to_the_proxy",
+        body: with_the_flags_lapce_makes_no_connection_to_the_proxy,
+        headless_only: false,
+    },
+    Test {
+        name: "without_the_flags_lapce_reaches_the_proxy",
+        body: without_the_flags_lapce_reaches_the_proxy,
+        headless_only: false,
+    },
     Test {
         name: "a_file_opened_from_the_explorer_shows_after_one_settle",
         body: a_file_opened_from_the_explorer_shows_after_one_settle,
@@ -66,4 +76,33 @@ fn a_file_opened_from_the_explorer_shows_after_one_settle() {
         Some("alpha\n"),
         "a.txt's document"
     );
+}
+
+/// How long a test watches for a connection that should not come.
+const QUIET: std::time::Duration = std::time::Duration::from_secs(5);
+
+fn with_the_flags_lapce_makes_no_connection_to_the_proxy() {
+    let proxy = CountingListener::start();
+    let mut lapce = Lapce::start(
+        Fixture::new()
+            .file("a.txt", "alpha\n")
+            .env("https_proxy", proxy.url())
+            .env("HTTPS_PROXY", proxy.url()),
+    );
+    lapce.settle();
+    lapce.never(QUIET, "Lapce connected to the proxy", || {
+        proxy.connections() > 0
+    });
+}
+
+fn without_the_flags_lapce_reaches_the_proxy() {
+    let proxy = CountingListener::start();
+    let mut lapce = Lapce::start(
+        Fixture::new()
+            .without_flags()
+            .file("a.txt", "alpha\n")
+            .env("https_proxy", proxy.url())
+            .env("HTTPS_PROXY", proxy.url()),
+    );
+    lapce.wait_until("a connection to the proxy", || proxy.connections() > 0);
 }
