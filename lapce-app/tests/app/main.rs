@@ -95,25 +95,36 @@ fn main() {
         .filter(|(i, a)| {
             !a.starts_with('-')
                 && args.get(i.wrapping_sub(1)).is_none_or(|before| {
-                    before != "--format" && before != "--test-threads"
+                    !["--format", "--test-threads", "--skip"]
+                        .contains(&before.as_str())
                 })
         })
         .map(|(_, a)| a)
         .collect();
+    let skips: Vec<&str> = args
+        .iter()
+        .enumerate()
+        .filter_map(|(i, a)| match a.strip_prefix("--skip=") {
+            Some(value) => Some(value),
+            None if a == "--skip" => args.get(i + 1).map(String::as_str),
+            None => None,
+        })
+        .collect();
+    let matches = |name: &str, pattern: &str| {
+        if exact {
+            name == pattern
+        } else {
+            name.contains(pattern)
+        }
+    };
     let backend = driver::Backend::from_env();
     let selected: Vec<&Test> = tests::ALL
         .iter()
         .filter(|test| test.kind != Kind::Inner)
         .filter(|test| {
-            filters.is_empty()
-                || filters.iter().any(|f| {
-                    if exact {
-                        test.name == f.as_str()
-                    } else {
-                        test.name.contains(f.as_str())
-                    }
-                })
+            filters.is_empty() || filters.iter().any(|f| matches(test.name, f))
         })
+        .filter(|test| !skips.iter().any(|skip| matches(test.name, skip)))
         .collect();
 
     if flag("--list") {
