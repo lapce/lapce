@@ -2810,13 +2810,15 @@ mod tests {
     fn an_editor_already_inactive_keeps_the_completion_another_editor_starts() {
         let focus = RwSignal::new("none");
         let started = RwSignal::new(false);
+        // The window's command listener exists before any editor view, so its handler runs
+        // first in a flush.
+        let command = Listener::new(Scope::new(), move |()| started.set(true));
         for editor in ["a", "b"] {
             cancel_when_inactive(
                 move || focus.get() == editor,
                 move || started.set(false),
             );
         }
-        let command = Listener::new(Scope::new(), move |()| started.set(true));
         Effect::batch(|| {
             focus.set("b");
             command.send(());
