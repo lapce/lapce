@@ -241,6 +241,7 @@ impl Fixture {
     }
 
     /// Writes `toml` as the profile's keymaps.toml.
+    #[cfg(feature = "automation")]
     pub fn keymaps(self, toml: &str) -> Fixture {
         let config = self.profile.path().join("config");
         std::fs::create_dir_all(&config).unwrap();
@@ -361,6 +362,7 @@ impl Lapce {
     }
 
     /// Polls until Lapce has `count` windows and returns their ids; fails at the test's bound.
+    #[cfg(feature = "automation")]
     #[track_caller]
     pub fn wait_for_windows(&mut self, count: usize) -> Vec<u64> {
         let mut last = Vec::new();
@@ -379,6 +381,7 @@ impl Lapce {
     }
 
     /// Sends every later tool call but `list_windows` and `diagnostics` to `window`.
+    #[cfg(feature = "automation")]
     pub fn switch_to_window(&mut self, window: u64) {
         self.mcp.window = Some(window);
     }
@@ -390,6 +393,7 @@ impl Lapce {
     }
 
     /// Presses a key that closes the current window, which may be gone before the press replies.
+    #[cfg(feature = "automation")]
     pub fn press_key_closing_window(&mut self, key: &str, modifiers: &[&str]) {
         if let Err(err) = self
             .mcp
@@ -941,42 +945,58 @@ impl Mcp {
         }
     }
 
-    /// Calls a tool that ends Lapce, which may exit before or while it replies: the reply, and
-    /// any failure to read it, is dropped.
+    /// Calls a tool that ends Lapce, which may exit before or while it replies: a failure to
+    /// send the call or read its reply is dropped, and a reply that is an error fails the test.
     #[cfg(feature = "automation")]
-    fn call_ending(&mut self, tool: &str, mut arguments: Value) {
-        if let Some(window) = self.window {
-            arguments["window"] = json!(window);
+    #[track_caller]
+    fn call_ending(&mut self, tool: &str, arguments: Value) {
+        let message = self.tool_call(tool, arguments);
+        let body = self
+            .request(&message)
+            .send()
+            .and_then(|response| response.text());
+        let response = body.ok().and_then(|body| message_in(&body).ok().flatten());
+        if let Some(Err(err)) = response.as_ref().map(tool_result) {
+            panic!("{tool} failed: {err}");
         }
+    }
+
+    /// The HTTP request that posts one JSON-RPC message.
+    fn request(&self, message: &Value) -> reqwest::blocking::RequestBuilder {
         let mut request = self
             .http
             .post(&self.url)
             .bearer_auth(&self.token)
             .header("Accept", "application/json, text/event-stream")
-            .json(&json!({
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "tools/call",
-                "params": { "name": tool, "arguments": arguments },
-            }));
+            .json(message);
         if let Some(session) = &self.session {
             request = request.header("Mcp-Session-Id", session);
         }
-        let _ = request.send().and_then(|response| response.text());
+        request
+    }
+
+    /// The JSON-RPC message that calls `tool`, sent to the current window unless the tool
+    /// spans windows.
+    fn tool_call(&self, tool: &str, mut arguments: Value) -> Value {
+        if let Some(window) = self.window
+            && !matches!(tool, "list_windows" | "diagnostics")
+        {
+            arguments["window"] = json!(window);
+        }
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": { "name": tool, "arguments": arguments },
+        })
     }
 
     /// Posts one JSON-RPC message and returns the response's message, if it has one.
     fn post(&mut self, message: Value) -> Option<Value> {
-        let mut request = self
-            .http
-            .post(&self.url)
-            .bearer_auth(&self.token)
-            .header("Accept", "application/json, text/event-stream")
-            .json(&message);
-        if let Some(session) = &self.session {
-            request = request.header("Mcp-Session-Id", session);
-        }
-        let response = request.send().expect("the automation server answers");
+        let response = self
+            .request(&message)
+            .send()
+            .expect("the automation server answers");
         assert!(
             response.status().is_success(),
             "{} for {message}",
@@ -985,15 +1005,7 @@ impl Mcp {
         if let Some(session) = response.headers().get("Mcp-Session-Id") {
             self.session = Some(session.to_str().unwrap().to_string());
         }
-        let body = response.text().unwrap();
-        // A streamed response carries each message on a `data:` line.
-        let json = body
-            .lines()
-            .filter_map(|line| line.strip_prefix("data:"))
-            .map(str::trim)
-            .find(|data| !data.is_empty())
-            .unwrap_or(body.trim());
-        (!json.is_empty()).then(|| serde_json::from_str(json).unwrap())
+        message_in(&response.text().unwrap()).unwrap()
     }
 
     fn initialize(&mut self) {
@@ -1017,33 +1029,10 @@ impl Mcp {
     }
 
     /// Calls a tool and returns its text, or the tool's error message as `Err`.
-    fn call(&mut self, tool: &str, mut arguments: Value) -> Result<String, String> {
-        if let Some(window) = self.window
-            && !matches!(tool, "list_windows" | "diagnostics")
-        {
-            arguments["window"] = json!(window);
-        }
-        let response = self
-            .post(json!({
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "tools/call",
-                "params": { "name": tool, "arguments": arguments },
-            }))
-            .expect("a tool call has a response");
-        let result = &response["result"];
-        let text = result["content"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|c| c["text"].as_str())
-            .collect::<Vec<_>>()
-            .join("\n");
-        if result["isError"].as_bool() == Some(true) || result.is_null() {
-            Err(format!("{text}{}", response["error"]))
-        } else {
-            Ok(text)
-        }
+    fn call(&mut self, tool: &str, arguments: Value) -> Result<String, String> {
+        let message = self.tool_call(tool, arguments);
+        let response = self.post(message).expect("a tool call has a response");
+        tool_result(&response)
     }
 }
 
@@ -1136,4 +1125,35 @@ pub fn logged(profile: &Path) -> String {
         text.push_str(&std::fs::read_to_string(entry.path()).unwrap_or_default());
     }
     text
+}
+
+/// The JSON-RPC message in a response body: a streamed response carries each on a `data:` line.
+fn message_in(body: &str) -> serde_json::Result<Option<Value>> {
+    let json = body
+        .lines()
+        .filter_map(|line| line.strip_prefix("data:"))
+        .map(str::trim)
+        .find(|data| !data.is_empty())
+        .unwrap_or(body.trim());
+    if json.is_empty() {
+        return Ok(None);
+    }
+    serde_json::from_str(json).map(Some)
+}
+
+/// A tool call's text, or the tool's error message as `Err`.
+fn tool_result(response: &Value) -> Result<String, String> {
+    let result = &response["result"];
+    let text = result["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| c["text"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    if result["isError"].as_bool() == Some(true) || result.is_null() {
+        Err(format!("{text}{}", response["error"]))
+    } else {
+        Ok(text)
+    }
 }
