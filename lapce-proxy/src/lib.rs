@@ -240,7 +240,10 @@ fn fetch<T: reqwest::IntoUrl + Clone>(
 
 #[cfg(test)]
 mod tests {
-    use std::{io::Write, net::TcpListener};
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+    };
 
     /// A listener on loopback that answers each connection with an empty 200, and the URL to
     /// reach it.
@@ -280,6 +283,15 @@ mod tests {
         let (listener, url) = listener();
         let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
+            // Closing with the request unread resets the connection before the client reads the
+            // reply, and the client's retry then finds the listener gone.
+            let mut request = Vec::new();
+            let mut byte = [0; 1];
+            while !request.ends_with(b"\r\n\r\n")
+                && stream.read(&mut byte).unwrap() == 1
+            {
+                request.push(byte[0]);
+            }
             let _ =
                 stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n");
         });
