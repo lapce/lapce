@@ -2162,14 +2162,14 @@ fn editor_content(
         )
     });
 
-    {
-        Effect::new(move |_| {
-            is_active(true);
+    cancel_when_inactive(
+        move || is_active(true),
+        move || {
             let e_data = e_data.get_untracked();
             e_data.cancel_completion();
             e_data.cancel_inline_completion();
-        });
-    }
+        },
+    );
 
     let current_scroll = RwSignal::new(Rect::ZERO);
 
@@ -2767,4 +2767,52 @@ pub fn changes_colors_all(
     }
 
     colors
+}
+
+/// Runs `cancel` when the editor's active state changes.
+fn cancel_when_inactive(
+    is_active: impl Fn() -> bool + 'static,
+    cancel: impl Fn() + 'static,
+) {
+    Effect::new(move |_| {
+        is_active();
+        cancel();
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use floem::reactive::{Effect, RwSignal, Scope, SignalGet, SignalUpdate};
+
+    use super::cancel_when_inactive;
+    use crate::listener::Listener;
+
+    #[test]
+    fn a_completion_a_command_starts_as_its_editor_becomes_active_is_kept() {
+        let active = RwSignal::new(false);
+        let started = RwSignal::new(false);
+        let command = Listener::new(Scope::new(), move |()| started.set(true));
+        cancel_when_inactive(move || active.get(), move || started.set(false));
+        Effect::batch(|| {
+            active.set(true);
+            command.send(());
+        });
+        assert!(
+            started.get_untracked(),
+            "the started completion was cancelled"
+        );
+    }
+
+    #[test]
+    fn a_completion_is_cancelled_when_its_editor_stops_being_active() {
+        let active = RwSignal::new(true);
+        let started = RwSignal::new(true);
+        cancel_when_inactive(move || active.get(), move || started.set(false));
+        started.set(true);
+        Effect::batch(|| active.set(false));
+        assert!(
+            !started.get_untracked(),
+            "the completion outlived its editor"
+        );
+    }
 }
