@@ -63,6 +63,15 @@ pub trait KeyPressFocus: std::fmt::Debug {
     }
 
     fn receive_char(&self, c: &str);
+
+    /// Shows an input method's uncommitted text at the cursor, or clears it when `text` is
+    /// empty. `cursor` is the byte range of the input method's cursor within `text`.
+    fn ime_preedit(&self, _text: &str, _cursor: Option<(usize, usize)>) {}
+
+    /// Inserts an input method's committed text.
+    fn ime_commit(&self, text: &str) {
+        self.receive_char(text);
+    }
 }
 impl KeyPressFocus for () {
     fn get_mode(&self) -> Mode {
@@ -120,6 +129,14 @@ impl KeyPressFocus for Box<dyn KeyPressFocus> {
 
     fn receive_char(&self, c: &str) {
         (**self).receive_char(c)
+    }
+
+    fn ime_preedit(&self, text: &str, cursor: Option<(usize, usize)>) {
+        (**self).ime_preedit(text, cursor)
+    }
+
+    fn ime_commit(&self, text: &str) {
+        (**self).ime_commit(text)
     }
 }
 

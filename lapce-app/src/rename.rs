@@ -64,6 +64,14 @@ impl KeyPressFocus for RenameData {
     fn receive_char(&self, c: &str) {
         self.editor.receive_char(c);
     }
+
+    fn ime_preedit(&self, text: &str, cursor: Option<(usize, usize)>) {
+        self.editor.ime_preedit(text, cursor);
+    }
+
+    fn ime_commit(&self, text: &str) {
+        self.editor.ime_commit(text);
+    }
 }
 
 impl RenameData {

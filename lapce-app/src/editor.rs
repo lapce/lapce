@@ -3529,6 +3529,24 @@ impl KeyPressFocus for EditorData {
             }
         }
     }
+
+    fn ime_preedit(&self, text: &str, cursor: Option<(usize, usize)>) {
+        if self.common.find.visual.get_untracked() && self.find_focus.get_untracked()
+        {
+            return;
+        }
+        if text.is_empty() {
+            self.editor.clear_preedit();
+        } else {
+            let offset = self.cursor().with_untracked(|c| c.offset());
+            self.editor.set_preedit(text.to_string(), cursor, offset);
+        }
+    }
+
+    fn ime_commit(&self, text: &str) {
+        self.editor.clear_preedit();
+        self.receive_char(text);
+    }
 }
 
 /// Custom signal wrapper for [`Doc`], because [`Editor`] only knows it as a

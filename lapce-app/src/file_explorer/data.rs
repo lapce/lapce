@@ -119,6 +119,17 @@ impl KeyPressFocus for FileExplorerData {
             }
         }
     }
+
+    fn ime_preedit(&self, text: &str, cursor: Option<(usize, usize)>) {
+        if self.naming.with_untracked(Naming::is_accepting_input) {
+            self.naming_editor_data.ime_preedit(text, cursor);
+        }
+    }
+
+    fn ime_commit(&self, text: &str) {
+        self.naming_editor_data.editor.clear_preedit();
+        self.receive_char(text);
+    }
 }
 
 impl FileExplorerData {

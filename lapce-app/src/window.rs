@@ -332,6 +332,20 @@ impl WindowData {
         self.app_command.send(AppCommand::SaveApp);
     }
 
+    /// Sends an input method's event to the active window tab.
+    pub fn ime(&self, event: &floem::event::ImeEvent) {
+        let active = self.active.get_untracked();
+        let window_tab = self.window_tabs.with_untracked(|window_tabs| {
+            window_tabs
+                .get(active)
+                .or_else(|| window_tabs.last())
+                .cloned()
+        });
+        if let Some((_, window_tab)) = window_tab {
+            window_tab.ime(event);
+        }
+    }
+
     pub fn key_down<'a>(&self, event: impl Into<EventRef<'a>> + Copy) -> bool {
         let active = self.active.get_untracked();
         let window_tab = self.window_tabs.with_untracked(|window_tabs| {
