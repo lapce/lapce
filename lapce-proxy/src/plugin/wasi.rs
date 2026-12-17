@@ -295,11 +295,11 @@ pub fn plugins_disabled() -> bool {
 }
 
 fn find_volts(
-    _disabled: bool,
+    disabled: bool,
     plugin_dir: Option<PathBuf>,
     extra_plugin_paths: &[PathBuf],
 ) -> Vec<VoltMetadata> {
-    let Some(plugin_dir) = plugin_dir else {
+    let Some(plugin_dir) = plugin_dir.filter(|_| !disabled) else {
         return Vec::new();
     };
 
