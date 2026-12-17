@@ -15,6 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use floem::reactive::{SignalGet, SignalWith};
 use serde_json::{Value, json};
 
 use crate::Test;
@@ -246,6 +247,39 @@ impl Lapce {
             .unwrap();
     }
 
+    /// Clicks the middle of the first node starting with `role_and_name`.
+    pub fn click_node(&mut self, role_and_name: &str) {
+        let outline = self.snapshot();
+        let (x, y, w, h) = find_node(&outline, role_and_name)
+            .and_then(bounds)
+            .unwrap_or_else(|| {
+                panic!("no {role_and_name} with bounds; outline:\n{outline}")
+            });
+        self.click_at(x + w / 2.0, y + h / 2.0);
+    }
+
+    /// The text of the open document for `path`, relative to the workspace. Headless only.
+    pub fn document_text(&self, path: &str) -> Option<String> {
+        let path = self.fixture.workspace().join(path);
+        self.with_app(move |app| {
+            app.windows.get_untracked().values().find_map(|window| {
+                window
+                    .window_tabs
+                    .get_untracked()
+                    .iter()
+                    .find_map(|(_, tab)| {
+                        let docs = tab.main_split.docs.get_untracked();
+                        let doc = docs
+                            .iter()
+                            .find(|(p, _)| same_file(p, &path))?
+                            .1
+                            .clone();
+                        Some(doc.buffer.with_untracked(|buffer| buffer.to_string()))
+                    })
+            })
+        })
+    }
+
     /// Runs a command from the palette by its name.
     pub fn run_command(&mut self, name: &str) {
         self.press_command_key("p", &["shift"]);
@@ -428,6 +462,13 @@ impl Mcp {
     }
 }
 
+/// Whether `a` and `b` name one file, however each spells its folders (macOS's temp folder is
+/// reached through a symlink).
+fn same_file(a: &Path, b: &Path) -> bool {
+    a == b
+        || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
+}
+
 /// The outline's nodes, one per line.
 pub fn nodes(outline: &str) -> impl Iterator<Item = &str> {
     outline.lines().map(str::trim)
@@ -441,6 +482,26 @@ pub fn has_node(outline: &str, role_and_name: &str) -> bool {
 /// A node's id, from its `#id`.
 pub fn node_id(node: &str) -> Option<u64> {
     node.split(" #").nth(1)?.split(' ').next()?.parse().ok()
+}
+
+/// A node's bounds, from its `@x,y widthxheight`.
+pub fn bounds(node: &str) -> Option<(f64, f64, f64, f64)> {
+    let mut at = node.split(" @").nth(1)?.split(' ');
+    let (x, y) = at.next()?.split_once(',')?;
+    let (w, h) = at.next()?.split_once('x')?;
+    Some((
+        x.parse().ok()?,
+        y.parse().ok()?,
+        w.parse().ok()?,
+        h.parse().ok()?,
+    ))
+}
+
+/// How many nodes start with `role_and_name`.
+pub fn count_nodes(outline: &str, role_and_name: &str) -> usize {
+    nodes(outline)
+        .filter(|node| node.starts_with(role_and_name))
+        .count()
 }
 
 /// The first node starting with `role_and_name`.
