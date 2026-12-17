@@ -1,0 +1,10 @@
+# From microsoft/vscode 653339a0686fe15e17354b1550901c65a9df8b4f, src/vs/platform/keybinding/test/common/keybindingLabels.test.ts,
+# MIT License, Copyright (c) Microsoft Corporation: see vscode-LICENSE.txt.
+# The 'User Settings label' rows: OS, the keybinding as a Lapce binding (Cmd and the
+# Windows/Super key are meta), and VS Code's settings form of it.
+windows	ctrl+shift+alt+meta+a	ctrl+shift+alt+win+a
+linux	ctrl+shift+alt+meta+a	ctrl+shift+alt+meta+a
+macos	meta+shift+alt+ctrl+a	ctrl+shift+alt+cmd+a
+windows	ctrl+a ctrl+b	ctrl+a ctrl+b
+linux	ctrl+a ctrl+b	ctrl+a ctrl+b
+macos	meta+a meta+b	cmd+a cmd+b

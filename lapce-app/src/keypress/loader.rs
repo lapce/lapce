@@ -200,7 +200,7 @@ fn get_modes(toml_keymap: &toml_edit::Table) -> Modes {
 mod tests {
     use std::fmt::Write as _;
 
-    use floem::ui_events::keyboard::Key;
+    use floem::ui_events::keyboard::{Key, Modifiers};
     use itertools::Itertools;
 
     use super::*;
@@ -484,7 +484,8 @@ command = "line_end"
     }
 
     #[test]
-    fn every_default_binding_loads_without_warning_and_reads_back_from_its_label() {
+    fn every_default_binding_loads_without_warning_reads_back_from_its_text_and_is_labelled_by_the_rules()
+     {
         let mut loader = KeyMapLoader::new();
         for (name, file) in [
             (
@@ -511,14 +512,62 @@ command = "line_end"
                 Some(&keymap.key),
                 "{written}"
             );
-            for os in [Os::Linux, Os::MacOs, Os::Windows] {
-                let label = keymap.key.iter().map(|k| k.label_on(os)).join(" ");
-                assert_eq!(
-                    KeyMapPress::parse(&label).ok().as_ref(),
-                    Some(&keymap.key),
-                    "{os:?}: {label}"
-                );
+            for press in &keymap.key {
+                for os in [Os::Linux, Os::MacOs, Os::Windows] {
+                    if let Some(wrong) = label_breaks_a_rule(press, os) {
+                        panic!("{os:?} {press}: {wrong}");
+                    }
+                }
             }
         }
+    }
+
+    /// Which of the label rules `press`'s label on `os` breaks, if any.
+    fn label_breaks_a_rule(press: &KeyMapPress, os: Os) -> Option<String> {
+        let label = press.label_on(os);
+        let (names, separator) = match os {
+            Os::MacOs => (["⌃", "⇧", "⌥", "⌘"], ""),
+            Os::Windows => (["Ctrl", "Shift", "Alt", "Windows"], "+"),
+            Os::Linux => (["Ctrl", "Shift", "Alt", "Super"], "+"),
+        };
+        let mut key = label.as_str();
+        for (modifier, name) in [
+            Modifiers::CONTROL,
+            Modifiers::SHIFT,
+            Modifiers::ALT,
+            Modifiers::META,
+        ]
+        .into_iter()
+        .zip(names)
+        {
+            if press.mods.contains(modifier) {
+                let Some(rest) = key.strip_prefix(name) else {
+                    return Some(format!("{label} lacks {name} in order"));
+                };
+                key = rest.strip_prefix(separator).unwrap_or(rest);
+            }
+        }
+        let plus_key = press.key == KeyMapKey::Logical(Key::Character("+".into()));
+        if os == Os::MacOs && label.contains('+') && !plus_key {
+            return Some(format!("{label} has a +"));
+        }
+        if let KeyMapKey::Logical(Key::Character(c)) = &press.key {
+            if c.chars().all(char::is_alphabetic) && key != c.to_uppercase() {
+                return Some(format!(
+                    "{label} does not end in {}",
+                    c.to_uppercase()
+                ));
+            }
+            if press.mods.contains(Modifiers::SHIFT) {
+                let unshifted = KeyMapPress {
+                    key: press.key.clone(),
+                    mods: press.mods - Modifiers::SHIFT,
+                };
+                if unshifted.label_on(os) == label {
+                    return Some(format!("{label} is also the label without Shift"));
+                }
+            }
+        }
+        None
     }
 }

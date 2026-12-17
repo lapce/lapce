@@ -13,12 +13,13 @@ use floem::{
 use lapce_core::mode::Modes;
 
 use crate::{
+    app::tooltip_label,
     command::LapceCommand,
     config::{LapceConfig, color::LapceColor},
     keyed_stack::keyed_stack,
     keypress::{
         KeyPress, KeyPressData,
-        keymap::{KeyMap, KeyMapPress},
+        keymap::{KeyMap, KeyMapPress, Os},
     },
     main_split::Editors,
     text_input::TextInputBuilder,
@@ -65,10 +66,8 @@ pub fn keymap_view(editors: Editors, common: Rc<CommonData>) -> impl View {
                     .desc()
                     .map(|desc| desc.to_lowercase().contains(&pattern))
                     .unwrap_or(false);
-                let shortcut_contains_pattern = keymap
-                    .key
-                    .iter()
-                    .any(|k| k.label().trim().to_lowercase().contains(&pattern));
+                let shortcut_contains_pattern =
+                    keymap.keys_match_on(&pattern, Os::CURRENT);
                 let when_contains_pattern = keymap
                     .when
                     .as_ref()
@@ -147,29 +146,35 @@ pub fn keymap_view(editors: Editors, common: Rc<CommonData>) -> impl View {
                                 keymap
                                     .as_ref()
                                     .map(|keymap| {
+                                        let text = keymap.text();
                                         keymap
                                             .key
                                             .iter()
                                             .map(|key| key.label())
                                             .filter(|l| !l.is_empty())
-                                            .collect::<Vec<String>>()
+                                            .map(|l| (l, text.clone()))
+                                            .collect::<Vec<(String, String)>>()
                                     })
                                     .unwrap_or_default()
                             },
                             |k| k.clone(),
-                            move |key| {
-                                Label::new(key.clone()).style(move |s| {
-                                    s.padding_horiz(5.0)
-                                        .padding_vert(1.0)
-                                        .margin_right(5.0)
-                                        .border(1.0)
-                                        .border_radius(3.0)
-                                        .border_color(
-                                            config
-                                                .get()
-                                                .color(LapceColor::LAPCE_BORDER),
-                                        )
-                                })
+                            move |(label, text)| {
+                                tooltip_label(
+                                    config,
+                                    Label::new(label).style(move |s| {
+                                        s.padding_horiz(5.0)
+                                            .padding_vert(1.0)
+                                            .border(1.0)
+                                            .border_radius(3.0)
+                                            .border_color(
+                                                config
+                                                    .get()
+                                                    .color(LapceColor::LAPCE_BORDER),
+                                            )
+                                    }),
+                                    move || text.clone(),
+                                )
+                                .style(|s| s.margin_right(5.0))
                             },
                         )
                         .style(move |s| {
