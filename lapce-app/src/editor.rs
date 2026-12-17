@@ -3531,10 +3531,6 @@ impl KeyPressFocus for EditorData {
     }
 
     fn ime_preedit(&self, text: &str, cursor: Option<(usize, usize)>) {
-        if self.common.find.visual.get_untracked() && self.find_focus.get_untracked()
-        {
-            return;
-        }
         if text.is_empty() {
             self.editor.clear_preedit();
         } else {

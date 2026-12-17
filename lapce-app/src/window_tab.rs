@@ -2388,7 +2388,17 @@ impl WindowTabData {
         };
         match self.common.focus.get_untracked() {
             Focus::Workbench => {
-                if let Some(editor) = self.main_split.key_editor() {
+                let Some(editor) = self.main_split.key_editor() else {
+                    return;
+                };
+                let find = &self.common.find;
+                if find.visual.get_untracked() && editor.find_focus.get_untracked() {
+                    if find.replace_focus.get_untracked() {
+                        send(&self.main_split.replace_editor);
+                    } else {
+                        send(&self.main_split.find_editor);
+                    }
+                } else {
                     send(&editor);
                 }
             }
