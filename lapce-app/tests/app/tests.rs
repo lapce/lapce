@@ -425,7 +425,16 @@ fn a_test_writes_nothing_to_home() {
     let home = tempfile::tempdir().unwrap();
     let outcome = opens_a_file_with_home_at(home.path());
     assert!(outcome.is_ok(), "the test failed: {outcome:?}");
-    let written: Vec<_> = walkdir(home.path());
+    // Mesa, the GL driver, keeps its shader cache in XDG_CACHE_HOME; Lapce writes nothing there.
+    let written: Vec<_> = walkdir(home.path())
+        .into_iter()
+        .filter(|path| {
+            !path.strip_prefix(home.path()).is_ok_and(|p| {
+                p.starts_with("mesa_shader_cache_db")
+                    || p.starts_with("mesa_shader_cache")
+            })
+        })
+        .collect();
     assert!(written.is_empty(), "written under HOME: {written:?}");
 }
 
