@@ -551,6 +551,7 @@ fn the_server_listens_on_loopback_and_needs_its_token() {
 }
 
 /// Every file under `dir`, relative to it.
+#[cfg(feature = "automation")]
 fn files(dir: &std::path::Path) -> Vec<String> {
     let mut found: Vec<String> = walkdir(dir)
         .into_iter()
