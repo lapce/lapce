@@ -58,6 +58,8 @@ static STARTED: OnceLock<Instant> = OnceLock::new();
 #[derive(Default)]
 pub struct MainState {
     lapce: Option<HeadlessMain>,
+    /// Set when the test's `Lapce` is dropped: the app is no longer run.
+    stopped: bool,
 }
 
 struct HeadlessMain {
@@ -85,7 +87,9 @@ pub fn run_in_this_process(test: &Test) -> ! {
         if let Ok(job) = jobs.recv_timeout(Duration::from_millis(2)) {
             job(&mut state);
         }
-        if let Some(main) = &mut state.lapce {
+        if let Some(main) = &mut state.lapce
+            && !state.stopped
+        {
             let _ = main.lapce.app.settle_within(Duration::ZERO);
         }
     }
@@ -603,12 +607,26 @@ impl Lapce {
     }
 }
 
-#[cfg(feature = "automation")]
 impl Drop for Lapce {
-    /// In the window backend, fails the test on a floem diagnostic Lapce raised that it did not
-    /// expect, or an expected one it did not raise, as the headless backend's guard does.
+    /// Stops Lapce before the fixture's folders are deleted, which Lapce would otherwise see
+    /// and act on after the test: it closes the editors of deleted files.
     fn drop(&mut self) {
-        let Some(window) = &self.window else {
+        match self.backend {
+            Backend::Headless => on_main(|state| state.stopped = true),
+            #[cfg(feature = "automation")]
+            Backend::Window => self.stop_window(),
+            #[cfg(not(feature = "automation"))]
+            Backend::Window => {}
+        }
+    }
+}
+
+impl Lapce {
+    /// Fails the test on a floem diagnostic the Lapce binary raised that it did not expect, or
+    /// an expected one it did not raise, as the headless backend's guard does, and ends it.
+    #[cfg(feature = "automation")]
+    fn stop_window(&mut self) {
+        let Some(window) = self.window.take() else {
             return;
         };
         if std::thread::panicking() {
@@ -660,6 +678,7 @@ impl Drop for Lapce {
                 report["dropped"]
             ));
         }
+        drop(window);
         assert!(
             failures.is_empty(),
             "floem diagnostics:\n{}",
