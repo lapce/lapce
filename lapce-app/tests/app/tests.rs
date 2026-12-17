@@ -133,12 +133,12 @@ pub const ALL: &[Test] = &[
         a_diagnostic_lapce_raises_fails_the_test_unless_expected,
     ),
     Test::inner(
-        "inner_closing_an_editor_without_expecting_its_diagnostic",
-        inner_closing_an_editor_without_expecting_its_diagnostic,
+        "inner_a_raised_diagnostic_not_expected",
+        inner_a_raised_diagnostic_not_expected,
     ),
     Test::both(
-        "closing_an_editor_with_its_diagnostic_expected_passes",
-        closing_an_editor_with_its_diagnostic_expected_passes,
+        "a_raised_diagnostic_expected_passes",
+        a_raised_diagnostic_expected_passes,
     ),
     // The process-tree check lists processes with ps; on Windows only the test process is killed.
     #[cfg(unix)]
@@ -587,30 +587,26 @@ fn a_closed_diff_editor_ends() {
     );
 }
 
-fn open_and_close_an_editor(lapce: &mut Lapce) {
-    lapce.settle();
-    lapce.click_node("Label value=\"a.txt\"");
-    lapce.settle();
-    lapce.focus_editor();
-    lapce.press_command_key("w", &[]);
+/// A fixture whose Lapce raises one floem diagnostic as it starts.
+fn raising_a_diagnostic() -> Fixture {
+    Fixture::new()
+        .file("a.txt", "alpha\n")
+        .env(lapce_app::test_support::RAISE_DIAGNOSTIC_VAR, "1")
+}
+
+fn inner_a_raised_diagnostic_not_expected() {
+    let mut lapce = Lapce::start(raising_a_diagnostic());
     lapce.settle();
 }
 
-fn inner_closing_an_editor_without_expecting_its_diagnostic() {
-    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
-    open_and_close_an_editor(&mut lapce);
-}
-
-fn closing_an_editor_with_its_diagnostic_expected_passes() {
-    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+fn a_raised_diagnostic_expected_passes() {
+    let mut lapce = Lapce::start(raising_a_diagnostic());
     lapce.expect_diagnostic(floem::diagnostics::DiagnosticKind::DisposedReader);
-    open_and_close_an_editor(&mut lapce);
+    lapce.settle();
 }
 
 fn a_diagnostic_lapce_raises_fails_the_test_unless_expected() {
-    let outcome = crate::run_in_child(
-        "inner_closing_an_editor_without_expecting_its_diagnostic",
-    );
+    let outcome = crate::run_in_child("inner_a_raised_diagnostic_not_expected");
     let output = outcome.expect_err("the test passed with an unexpected diagnostic");
     assert!(
         output.contains("unexpected diagnostic: an effect stops updating because a signal it read was disposed"),

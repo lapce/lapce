@@ -9,6 +9,10 @@ use lapce_rpc::file::PathObject;
 
 use crate::{app::AppData, db::LapceDb};
 
+/// Set, Lapce raises one floem disposed-reader diagnostic as it starts, a source for tests of the
+/// diagnostics check that no fix to Lapce removes.
+pub const RAISE_DIAGNOSTIC_VAR: &str = "LAPCE_TEST_RAISE_DIAGNOSTIC";
+
 /// The start flags a test runs Lapce with, as `lapce` takes them on its command line.
 #[derive(Clone, Copy, Debug)]
 pub struct Flags {
