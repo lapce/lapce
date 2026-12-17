@@ -58,20 +58,38 @@ use crate::{
 pub mod item;
 pub mod kind;
 
+/// The palette's status and a count of its runs, so a run reads its input afresh even when a
+/// close and the run share one batch.
+#[derive(Clone, Copy)]
+struct PaletteRuns {
+    count: RwSignal<u64>,
+    status: RwSignal<PaletteStatus>,
+}
+
+impl PaletteRuns {
+    fn start(&self) {
+        self.count.update(|n| *n += 1);
+        self.status.set(PaletteStatus::Started);
+    }
+
+    fn stop(&self) {
+        self.status.set(PaletteStatus::Inactive);
+    }
+}
+
 /// Calls `on_input` with the last input and the new one each time the palette's input text
 /// changes while it is not inactive. The last input is `None` at the start of each run.
 fn watch_input(
     cx: Scope,
-    runs: ReadSignal<u64>,
-    status: ReadSignal<PaletteStatus>,
+    runs: PaletteRuns,
     text: impl Fn() -> String + 'static,
     on_input: impl Fn(Option<&str>, &str) + 'static,
 ) {
     cx.create_effect(move |last: Option<Option<(u64, String)>>| {
         // TODO(minor, perf): this could have perf issues if the user accidentally pasted a huge amount of text into the palette.
         let new_input = text();
-        let run = runs.get();
-        if status.get_untracked() == PaletteStatus::Inactive {
+        let run = runs.count.get();
+        if runs.status.get_untracked() == PaletteStatus::Inactive {
             return None;
         }
         let last_input = last
@@ -114,8 +132,7 @@ pub struct PaletteData {
     pub run_id: RwSignal<u64>,
     pub workspace: Arc<LapceWorkspace>,
     pub status: RwSignal<PaletteStatus>,
-    /// Counts the palette's runs, so a run reads its input afresh.
-    runs: RwSignal<u64>,
+    runs: PaletteRuns,
     pub index: RwSignal<usize>,
     pub preselect_index: RwSignal<Option<usize>>,
     pub items: RwSignal<im::Vector<PaletteItem>>,
@@ -154,7 +171,10 @@ impl PaletteData {
         common: Rc<CommonData>,
     ) -> Self {
         let status = cx.create_rw_signal(PaletteStatus::Inactive);
-        let runs = cx.create_rw_signal(0u64);
+        let runs = PaletteRuns {
+            count: cx.create_rw_signal(0u64),
+            status,
+        };
         let items = cx.create_rw_signal(im::Vector::new());
         let preselect_index = cx.create_rw_signal(None);
         let index = cx.create_rw_signal(0);
@@ -289,13 +309,10 @@ impl PaletteData {
             let palette = palette.clone();
             let doc = palette.input_editor.doc();
             let input = palette.input;
-            let status = palette.status.read_only();
             let preset_kind = palette.kind.read_only();
-            let runs = palette.runs;
             watch_input(
                 cx,
-                runs.read_only(),
-                status,
+                palette.runs,
                 move || doc.buffer.with(|buffer| buffer.to_string()),
                 move |last_input, new_input| {
                     let new_kind = input
@@ -348,9 +365,8 @@ impl PaletteData {
 
     /// Start and focus the palette for the given kind.
     pub fn run(&self, kind: PaletteKind) {
-        self.runs.update(|n| *n += 1);
         self.common.focus.set(Focus::Palette);
-        self.status.set(PaletteStatus::Started);
+        self.runs.start();
         let symbol = kind.symbol();
         self.kind.set(kind);
         // Refresh the palette input with only the symbol prefix, losing old content.
@@ -1609,7 +1625,7 @@ impl PaletteData {
 
     /// Close the palette, reverting focus back to the workbench.
     fn close(&self) {
-        self.status.set(PaletteStatus::Inactive);
+        self.runs.stop();
         if self.common.focus.get_untracked() == Focus::Palette {
             self.common.focus.set(Focus::Workbench);
         }
@@ -1832,36 +1848,31 @@ mod tests {
 
     use floem::reactive::{Effect, Scope, SignalGet, SignalUpdate};
 
-    use super::{PaletteStatus, watch_input};
+    use super::{PaletteRuns, PaletteStatus, watch_input};
 
     #[test]
     fn a_close_and_a_run_in_one_batch_reach_the_input_handler_as_a_fresh_run() {
         let cx = Scope::new();
-        let runs = cx.create_rw_signal(0u64);
-        let status = cx.create_rw_signal(PaletteStatus::Inactive);
+        let runs = PaletteRuns {
+            count: cx.create_rw_signal(0u64),
+            status: cx.create_rw_signal(PaletteStatus::Inactive),
+        };
         let text = cx.create_rw_signal(String::new());
         let seen = Rc::new(RefCell::new(Vec::new()));
-        watch_input(
-            cx,
-            runs.read_only(),
-            status.read_only(),
-            move || text.get(),
-            {
-                let seen = seen.clone();
-                move |last, new| {
-                    seen.borrow_mut()
-                        .push((last.map(str::to_string), new.to_string()))
-                }
-            },
-        );
+        watch_input(cx, runs, move || text.get(), {
+            let seen = seen.clone();
+            move |last, new| {
+                seen.borrow_mut()
+                    .push((last.map(str::to_string), new.to_string()))
+            }
+        });
         let run = || {
-            runs.update(|n| *n += 1);
-            status.set(PaletteStatus::Started);
+            runs.start();
             text.set(String::new());
         };
         Effect::batch(run);
         Effect::batch(|| {
-            status.set(PaletteStatus::Inactive);
+            runs.stop();
             text.set(String::new());
             run();
         });
