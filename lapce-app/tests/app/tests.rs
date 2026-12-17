@@ -99,6 +99,36 @@ pub const ALL: &[Test] = &[
         new_window_opens_a_second_window,
     ),
     Test::both(
+        "closing_a_confirmed_editor_tab_raises_no_diagnostic",
+        closing_a_confirmed_editor_tab_raises_no_diagnostic,
+    ),
+    Test::both(
+        "closing_one_of_two_splits_of_a_file_raises_no_diagnostic",
+        closing_one_of_two_splits_of_a_file_raises_no_diagnostic,
+    ),
+    Test::both(
+        "closing_an_untitled_file_raises_no_diagnostic",
+        closing_an_untitled_file_raises_no_diagnostic,
+    ),
+    Test::both(
+        "closing_a_diff_editor_tab_raises_no_diagnostic",
+        closing_a_diff_editor_tab_raises_no_diagnostic,
+    ),
+    Test::both(
+        "opening_a_file_over_a_preview_tab_raises_no_diagnostic",
+        opening_a_file_over_a_preview_tab_raises_no_diagnostic,
+    ),
+    Test::headless_only(
+        "a_closed_editor_and_its_editor_tab_end_and_the_file_document_stays",
+        a_closed_editor_and_its_editor_tab_end_and_the_file_document_stays,
+    ),
+    Test::headless_only("a_closed_split_editor_ends", a_closed_split_editor_ends),
+    Test::headless_only(
+        "a_closed_untitled_file_and_its_document_end",
+        a_closed_untitled_file_and_its_document_end,
+    ),
+    Test::headless_only("a_closed_diff_editor_ends", a_closed_diff_editor_ends),
+    Test::both(
         "a_diagnostic_lapce_raises_fails_the_test_unless_expected",
         a_diagnostic_lapce_raises_fails_the_test_unless_expected,
     ),
@@ -272,6 +302,291 @@ fn without_the_flags_lapce_reaches_the_proxy() {
 
 /// Opens a.txt from the explorer and closes its editor, which raises floem's disposed-reader
 /// diagnostic: the editor's effects outlive the scope of the signals they read.
+/// Opens `name` from the explorer and confirms its tab, so another file opens beside it.
+fn open_confirmed(lapce: &mut Lapce, name: &str) {
+    lapce.settle();
+    lapce.click_node(&format!("Label value=\"{name}\""));
+    lapce.settle();
+    lapce.focus_editor();
+    lapce.run_command("Go to Location");
+}
+
+/// Closes the focused editor tab child, as the user's Cmd/Ctrl+W does.
+fn close_focused_editor(lapce: &mut Lapce) {
+    lapce.focus_editor();
+    lapce.press_command_key("w", &[]);
+    lapce.settle();
+}
+
+fn close_a_confirmed_editor_tab(lapce: &mut Lapce) {
+    open_confirmed(lapce, "a.txt");
+    close_focused_editor(lapce);
+}
+
+fn split_a_file(lapce: &mut Lapce) {
+    open_confirmed(lapce, "a.txt");
+    lapce.run_command("Split Vertical");
+}
+
+fn open_an_untitled_file(lapce: &mut Lapce) {
+    lapce.settle();
+    lapce.run_command("New File");
+}
+
+fn open_a_diff_editor(lapce: &mut Lapce) {
+    lapce.wait_for("the explorer lists changed.txt", |o| {
+        has_node(o, "Label value=\"changed.txt\"")
+    });
+    lapce.open_source_control();
+    lapce.wait_for("Source Control lists changed.txt", |o| {
+        has_node(o, "Label value=\"changed.txt\"")
+    });
+    lapce.click_node("Label value=\"changed.txt\"");
+    lapce.settle();
+}
+
+fn closing_a_confirmed_editor_tab_raises_no_diagnostic() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    lapce.settle();
+    let closed = count_nodes(&lapce.snapshot(), "Label value=\"a.txt\"");
+    close_a_confirmed_editor_tab(&mut lapce);
+    assert_eq!(
+        count_nodes(&lapce.snapshot(), "Label value=\"a.txt\""),
+        closed,
+        "a.txt's labels after the close, as before it opened"
+    );
+}
+
+fn closing_one_of_two_splits_of_a_file_raises_no_diagnostic() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    let label = "Label value=\"a.txt\"";
+    open_confirmed(&mut lapce, "a.txt");
+    let one = count_nodes(&lapce.snapshot(), label);
+    lapce.run_command("Split Vertical");
+    let two = count_nodes(&lapce.snapshot(), label);
+    assert!(
+        two > one,
+        "a.txt's labels: {one} with one editor, {two} after the split"
+    );
+    close_focused_editor(&mut lapce);
+    assert_eq!(
+        count_nodes(&lapce.snapshot(), label),
+        one,
+        "a.txt's labels after closing one split, as with one editor"
+    );
+}
+
+fn closing_an_untitled_file_raises_no_diagnostic() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    open_an_untitled_file(&mut lapce);
+    assert!(
+        has_node(&lapce.snapshot(), "Label value=\"Untitled-1\""),
+        "an Untitled-1 tab"
+    );
+    close_focused_editor(&mut lapce);
+    let outline = lapce.snapshot();
+    assert!(
+        !has_node(&outline, "Label value=\"Untitled-1\""),
+        "no Untitled-1 tab after the close; outline:\n{outline}"
+    );
+}
+
+fn closing_a_diff_editor_tab_raises_no_diagnostic() {
+    let mut lapce = Lapce::start(repository(true));
+    let label = "Label value=\"changed.txt\"";
+    open_a_diff_editor(&mut lapce);
+    let open = count_nodes(&lapce.snapshot(), label);
+    close_focused_editor(&mut lapce);
+    let outline = lapce.snapshot();
+    assert!(
+        count_nodes(&outline, label) < open,
+        "changed.txt's labels: {open} with the diff open, fewer after it closes; outline:\n{outline}"
+    );
+}
+
+fn opening_a_file_over_a_preview_tab_raises_no_diagnostic() {
+    let mut lapce = Lapce::start(
+        Fixture::new()
+            .file("a.txt", "alpha\n")
+            .file("b.txt", "beta\n"),
+    );
+    lapce.settle();
+    let (a, b) = ("Label value=\"a.txt\"", "Label value=\"b.txt\"");
+    let closed = count_nodes(&lapce.snapshot(), a);
+    lapce.click_node(a);
+    lapce.settle();
+    let open = count_nodes(&lapce.snapshot(), a);
+    lapce.click_node(b);
+    lapce.settle();
+    let outline = lapce.snapshot();
+    assert_eq!(
+        (count_nodes(&outline, a), count_nodes(&outline, b)),
+        (closed, open),
+        "a.txt's and b.txt's labels: b.txt took a.txt's preview tab; outline:\n{outline}"
+    );
+}
+
+thread_local! {
+    /// Handles to state Lapce should end, kept on Lapce's thread: a name and whether it lives.
+    static HELD: std::cell::RefCell<Vec<(&'static str, Box<dyn Fn() -> bool>)>> =
+        Default::default();
+}
+
+/// Keeps a handle to `signal` under `name`, to check later whether it was disposed. Runs on
+/// Lapce's thread.
+fn hold<T: 'static>(name: &'static str, signal: floem::reactive::RwSignal<T>) {
+    use floem::reactive::SignalWith;
+    HELD.with_borrow_mut(|held| {
+        held.push((
+            name,
+            Box::new(move || signal.try_with_untracked(|v| v.is_some())),
+        ))
+    });
+}
+
+/// The held handles whose state still lives.
+fn still_alive(lapce: &Lapce) -> Vec<&'static str> {
+    lapce.with_headless(|_| {
+        HELD.with_borrow(|held| {
+            held.iter()
+                .filter(|(_, alive)| alive())
+                .map(|(name, _)| *name)
+                .collect()
+        })
+    })
+}
+
+/// The first window tab.
+fn first_tab(
+    lapce: &lapce_app::test_support::HeadlessLapce,
+) -> std::rc::Rc<lapce_app::window_tab::WindowTabData> {
+    use floem::reactive::SignalGet;
+    let windows = lapce.app_data.windows.get_untracked();
+    let tabs = windows.values().next().unwrap().window_tabs.get_untracked();
+    tabs.iter().next().unwrap().1.clone()
+}
+
+/// Holds the active editor's signals, its floem editor's, and its editor tab's.
+fn hold_active_editor(lapce: &Lapce) {
+    lapce.with_headless(|lapce| {
+        use floem::reactive::SignalGet;
+        let tab = first_tab(lapce);
+        let editor = tab
+            .main_split
+            .active_editor
+            .get_untracked()
+            .expect("an active editor");
+        hold("the editor's kind", editor.kind);
+        hold("the editor's confirmed", editor.confirmed);
+        hold("the floem editor's cursor", editor.editor.cursor);
+        if let Some(id) = editor.editor_tab_id.get_untracked() {
+            let editor_tab = tab.main_split.editor_tabs.get_untracked()[&id];
+            hold("the editor tab", editor_tab);
+            hold(
+                "the editor tab's locations",
+                editor_tab.get_untracked().locations,
+            );
+        }
+    });
+}
+
+/// The address of `name`'s document in the main split's documents, if it is there.
+fn file_document(lapce: &Lapce, name: &str) -> Option<usize> {
+    let path = lapce.fixture.workspace().join(name);
+    lapce.with_headless(move |lapce| {
+        use floem::reactive::SignalGet;
+        first_tab(lapce)
+            .main_split
+            .docs
+            .get_untracked()
+            .iter()
+            .find(|(p, _)| p.ends_with(path.file_name().unwrap()))
+            .map(|(_, doc)| std::rc::Rc::as_ptr(doc) as usize)
+    })
+}
+
+fn a_closed_editor_and_its_editor_tab_end_and_the_file_document_stays() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    open_confirmed(&mut lapce, "a.txt");
+    hold_active_editor(&lapce);
+    let document =
+        file_document(&lapce, "a.txt").expect("a.txt's document while open");
+    close_focused_editor(&mut lapce);
+    assert_eq!(
+        still_alive(&lapce),
+        Vec::<&str>::new(),
+        "state alive after the close"
+    );
+    assert_eq!(
+        file_document(&lapce, "a.txt"),
+        Some(document),
+        "a.txt's document after its last editor closed"
+    );
+    open_confirmed(&mut lapce, "a.txt");
+    assert_eq!(
+        file_document(&lapce, "a.txt"),
+        Some(document),
+        "a.txt's document after reopening it"
+    );
+}
+
+fn a_closed_split_editor_ends() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    split_a_file(&mut lapce);
+    lapce.focus_editor();
+    hold_active_editor(&lapce);
+    close_focused_editor(&mut lapce);
+    assert_eq!(
+        still_alive(&lapce),
+        Vec::<&str>::new(),
+        "state alive after the close"
+    );
+}
+
+fn a_closed_untitled_file_and_its_document_end() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    open_an_untitled_file(&mut lapce);
+    hold_active_editor(&lapce);
+    lapce.with_headless(|lapce| {
+        use floem::reactive::SignalGet;
+        let editor = first_tab(lapce)
+            .main_split
+            .active_editor
+            .get_untracked()
+            .unwrap();
+        hold("the untitled document's buffer", editor.doc().buffer);
+    });
+    close_focused_editor(&mut lapce);
+    assert_eq!(
+        still_alive(&lapce),
+        Vec::<&str>::new(),
+        "state alive after the close"
+    );
+}
+
+fn a_closed_diff_editor_ends() {
+    let mut lapce = Lapce::start(repository(true));
+    open_a_diff_editor(&mut lapce);
+    lapce.with_headless(|lapce| {
+        use floem::reactive::SignalGet;
+        let tab = first_tab(lapce);
+        let diff_editors = tab.main_split.diff_editors.get_untracked();
+        let (_, diff) = diff_editors.iter().next().expect("a diff editor");
+        hold("the diff editor's focus", diff.focus_right);
+        hold("the diff editor's confirmed", diff.confirmed);
+        hold("the left editor's kind", diff.left.kind);
+        hold("the left floem editor's cursor", diff.left.editor.cursor);
+        hold("the right editor's kind", diff.right.kind);
+        hold("the right floem editor's cursor", diff.right.editor.cursor);
+    });
+    close_focused_editor(&mut lapce);
+    assert_eq!(
+        still_alive(&lapce),
+        Vec::<&str>::new(),
+        "state alive after the close"
+    );
+}
+
 fn open_and_close_an_editor(lapce: &mut Lapce) {
     lapce.settle();
     lapce.click_node("Label value=\"a.txt\"");
