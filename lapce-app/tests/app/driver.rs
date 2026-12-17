@@ -476,6 +476,30 @@ impl Lapce {
         });
     }
 
+    /// Asks Lapce's only window to close, as a window manager's close button does, and waits for
+    /// it to close: Lapce ends then, except on macOS. Headless only.
+    #[track_caller]
+    pub fn close_the_last_window_by_request(&mut self) {
+        assert_eq!(
+            self.backend,
+            Backend::Headless,
+            "a close request is sent headless only"
+        );
+        on_main(|state| {
+            let app = &mut state.lapce.as_mut().expect("Lapce is running").lapce.app;
+            let window = app.windows()[0];
+            app.send_window_event(window, winit::event::WindowEvent::CloseRequested);
+        });
+        self.wait_until("Lapce's last window closes", || {
+            on_main(|state| {
+                state
+                    .lapce
+                    .as_ref()
+                    .is_some_and(|main| closed(&main.lapce.app))
+            })
+        });
+    }
+
     /// Types `text` into the focused view one key press per character, for views that take key
     /// presses rather than text input.
     pub fn type_keys(&mut self, text: &str) {
@@ -899,7 +923,16 @@ fn start_headless(
     workspace: &Path,
     flags: lapce_app::test_support::Flags,
 ) -> (String, String) {
-    assert!(state.lapce.is_none(), "one Lapce per test");
+    if state
+        .lapce
+        .as_ref()
+        .is_some_and(|main| closed(&main.lapce.app))
+    {
+        // Dropping it checks the diagnostics it raised.
+        state.lapce = None;
+    }
+    assert!(state.lapce.is_none(), "one running Lapce per test");
+    state.stopped = false;
     let diagnostics = floem::diagnostics::DiagnosticsGuard::new();
     let lapce =
         lapce_app::test_support::HeadlessLapce::start(profile, workspace, flags);
@@ -1171,4 +1204,10 @@ fn tool_result(response: &Value) -> Result<String, String> {
     } else {
         Ok(text)
     }
+}
+
+/// Whether a headless app has ended or, where closing its last window does not end it, has no
+/// window left.
+fn closed(app: &floem::HeadlessApp) -> bool {
+    app.exited() || app.windows().is_empty()
 }
