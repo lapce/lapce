@@ -384,8 +384,12 @@ const ACTIVATING_PLUGIN: &[(&str, &[u8])] = &[
     ("lapce.wasm", b"not wasm"),
 ];
 
-/// Logged when Lapce starts the plugin's wasm, which fails to load.
-const ACTIVATED: &str = "test.activates-on-txt/lapce.wasm:1:1";
+/// Whether `log` has the line Lapce logs when it starts the plugin's wasm, which fails to load.
+/// The line names the wasm's path, in the platform's separators.
+fn activated(log: &str) -> bool {
+    let wasm = std::path::Path::new("test.activates-on-txt").join("lapce.wasm");
+    log.contains(&format!("{}:1:1", wasm.display()))
+}
 
 fn with_plugins_disabled_a_matching_plugin_is_not_activated() {
     let mut lapce = Lapce::start(
@@ -409,7 +413,7 @@ fn without_the_flags_a_matching_plugin_is_activated() {
     );
     let profile = lapce.fixture.profile().to_path_buf();
     lapce.wait_until("the plugin's activation", move || {
-        logged(&profile).contains(ACTIVATED)
+        activated(&logged(&profile))
     });
 }
 
