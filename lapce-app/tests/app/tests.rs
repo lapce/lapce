@@ -45,6 +45,26 @@ pub const ALL: &[Test] = &[
         without_the_flags_a_matching_plugin_is_activated,
     ),
     Test::both(
+        "two_tests_in_parallel_each_see_their_own_settings",
+        two_tests_in_parallel_each_see_their_own_settings,
+    ),
+    Test::inner("inner_modal_on", inner_modal_on),
+    Test::inner("inner_modal_off", inner_modal_off),
+    #[cfg(unix)]
+    Test::both(
+        "a_test_passes_with_home_empty_and_unwritable",
+        a_test_passes_with_home_empty_and_unwritable,
+    ),
+    Test::inner("inner_opens_a_file", inner_opens_a_file),
+    Test::both(
+        "a_git_fixture_shows_its_branch_and_that_it_has_changes",
+        a_git_fixture_shows_its_branch_and_that_it_has_changes,
+    ),
+    Test::both(
+        "a_workspace_without_git_shows_no_branch",
+        a_workspace_without_git_shows_no_branch,
+    ),
+    Test::both(
         "with_the_flags_lapce_makes_no_connection_to_the_proxy",
         with_the_flags_lapce_makes_no_connection_to_the_proxy,
     ),
@@ -101,7 +121,7 @@ fn a_file_opened_from_the_explorer_shows_after_one_settle() {
     );
 }
 
-/// How long a test watches for a connection that should not come.
+/// How long a test watches for something that should not happen.
 const QUIET: std::time::Duration = std::time::Duration::from_secs(5);
 
 fn with_the_flags_lapce_makes_no_connection_to_the_proxy() {
@@ -268,4 +288,115 @@ fn without_the_flags_a_matching_plugin_is_activated() {
     lapce.wait_until("the plugin's activation", move || {
         logged(&profile).contains(ACTIVATED)
     });
+}
+
+fn inner_modal_on() {
+    let mut lapce = Lapce::start(
+        Fixture::new()
+            .file("a.txt", "alpha\n")
+            .settings("[core]\nmodal = true\n"),
+    );
+    lapce.settle();
+    lapce.wait_for("modal editing from this profile", |o| {
+        has_node(o, "Label value=\"Normal\"")
+    });
+}
+
+fn inner_modal_off() {
+    let mut lapce = Lapce::start(
+        Fixture::new()
+            .file("a.txt", "alpha\n")
+            .settings("[core]\nmodal = false\n"),
+    );
+    lapce.settle();
+    let outline = lapce.snapshot();
+    assert!(
+        !has_node(&outline, "Label value=\"Normal\""),
+        "modal editing in a profile without it; outline:\n{outline}"
+    );
+}
+
+fn two_tests_in_parallel_each_see_their_own_settings() {
+    let on = std::thread::spawn(|| crate::run_in_child("inner_modal_on"));
+    let off = std::thread::spawn(|| crate::run_in_child("inner_modal_off"));
+    let (on, off) = (on.join().unwrap(), off.join().unwrap());
+    assert!(
+        on.is_ok() && off.is_ok(),
+        "modal on: {on:?}\nmodal off: {off:?}"
+    );
+}
+
+fn inner_opens_a_file() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    lapce.settle();
+    lapce.click_node("Label value=\"a.txt\"");
+    lapce.settle();
+    let outline = lapce.snapshot();
+    assert!(
+        count_nodes(&outline, "Label value=\"a.txt\"") > 1,
+        "a.txt did not open; outline:\n{outline}"
+    );
+}
+
+#[cfg(unix)]
+fn a_test_passes_with_home_empty_and_unwritable() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(home.path(), std::fs::Permissions::from_mode(0o555))
+        .unwrap();
+    let path = home.path().to_str().unwrap();
+    let outcome = crate::run_in_child_with(
+        "inner_opens_a_file",
+        &[
+            ("HOME", path),
+            ("XDG_CONFIG_HOME", path),
+            ("XDG_DATA_HOME", path),
+            ("XDG_CACHE_HOME", path),
+        ],
+    );
+    let left: Vec<_> = std::fs::read_dir(home.path()).unwrap().flatten().collect();
+    std::fs::set_permissions(home.path(), std::fs::Permissions::from_mode(0o755))
+        .unwrap();
+    assert!(
+        outcome.is_ok(),
+        "the test failed with HOME unwritable: {outcome:?}"
+    );
+    assert!(left.is_empty(), "written to HOME: {left:?}");
+}
+
+fn a_git_fixture_shows_its_branch_and_that_it_has_changes() {
+    let mut lapce = Lapce::start(
+        Fixture::new()
+            .file("a.txt", "alpha\n")
+            .git("fixture-branch", &[("a.txt", "changed\n")]),
+    );
+    lapce.settle();
+    lapce.wait_for("the fixture's branch with changes in the status bar", |o| {
+        has_node(o, "Label value=\"fixture-branch*\"")
+    });
+}
+
+fn a_workspace_without_git_shows_no_branch() {
+    let branch = std::process::Command::new("git")
+        .args(["rev-parse", "--abbrev-ref", "HEAD"])
+        .output()
+        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+        .unwrap_or_default();
+    assert!(
+        !branch.is_empty(),
+        "the tests run inside the Lapce checkout's git repository"
+    );
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    lapce.settle();
+    let until = std::time::Instant::now() + QUIET;
+    while std::time::Instant::now() < until {
+        lapce.settle();
+        let outline = lapce.snapshot();
+        assert!(
+            !has_node(&outline, &format!("Label value=\"{branch}\""))
+                && !has_node(&outline, &format!("Label value=\"{branch}*\"")),
+            "the checkout's branch {branch} shows for a workspace without git; outline:\n{outline}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
 }

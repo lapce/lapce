@@ -210,6 +210,31 @@ impl Fixture {
         self
     }
 
+    /// Makes the workspace a git repository on `branch`, its files committed, then writes
+    /// `uncommitted` over its paths.
+    pub fn git(self, branch: &str, uncommitted: &[(&str, &str)]) -> Fixture {
+        let git = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .args(args)
+                .current_dir(self.workspace.path())
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_AUTHOR_NAME", "Fixture")
+                .env("GIT_AUTHOR_EMAIL", "fixture@example.invalid")
+                .env("GIT_COMMITTER_NAME", "Fixture")
+                .env("GIT_COMMITTER_EMAIL", "fixture@example.invalid")
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?} failed");
+        };
+        git(&["init", "--quiet", "--initial-branch", branch]);
+        git(&["add", "--all"]);
+        git(&["commit", "--quiet", "--allow-empty", "--message", "fixture"]);
+        uncommitted.iter().fold(self, |fixture, (path, contents)| {
+            fixture.file(path, contents)
+        })
+    }
+
     /// Adds `toml` to the profile's settings.toml.
     pub fn settings(mut self, toml: &str) -> Fixture {
         self.settings.push('\n');
