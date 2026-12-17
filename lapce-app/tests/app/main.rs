@@ -183,8 +183,17 @@ fn main() {
 /// Runs `name` in a new process of this binary, in a process group of its own, and kills the
 /// group when the test ends or at [`PROCESS_BOUND`]. Returns the process's output.
 pub fn run_in_child(name: &str) -> Result<String, String> {
+    run_in_child_with(name, &[])
+}
+
+/// [`run_in_child`], with `env` set for the test's process.
+pub fn run_in_child_with(
+    name: &str,
+    env: &[(&str, &str)],
+) -> Result<String, String> {
     let mut command = Command::new(std::env::current_exe().unwrap());
     command
+        .envs(env.iter().copied())
         .env(RUN_ONE, name)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -199,6 +208,7 @@ pub fn run_in_child(name: &str) -> Result<String, String> {
             break Some(status);
         }
         if started.elapsed() >= PROCESS_BOUND {
+            kill_tree(child.id());
             break None;
         }
         std::thread::sleep(Duration::from_millis(20));
@@ -233,6 +243,45 @@ fn collect_output(child: &mut std::process::Child) -> mpsc::Receiver<String> {
         let _ = sender.send(text);
     });
     receiver
+}
+
+/// The processes descended from `pid`, children first, as `ps` lists them now.
+#[cfg(unix)]
+pub fn descendants(pid: u32) -> Vec<u32> {
+    let listed = Command::new("ps")
+        .args(["-A", "-o", "pid=,ppid="])
+        .output()
+        .expect("ps runs");
+    let pairs: Vec<(u32, u32)> = String::from_utf8_lossy(&listed.stdout)
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            Some((fields.next()?.parse().ok()?, fields.next()?.parse().ok()?))
+        })
+        .collect();
+    let mut found = Vec::new();
+    let mut parents = vec![pid];
+    while let Some(parent) = parents.pop() {
+        for &(child, _) in pairs.iter().filter(|(_, ppid)| *ppid == parent) {
+            found.push(child);
+            parents.push(child);
+        }
+    }
+    found
+}
+
+/// Kills `pid`'s descendants: a terminal's shell starts a session of its own, so it leaves the
+/// test's process group, and once the test's process ends it is no longer its descendant.
+pub fn kill_tree(pid: u32) {
+    #[cfg(unix)]
+    for descendant in descendants(pid) {
+        // SAFETY: kill only sends a signal, to a pid `ps` listed as a descendant just now.
+        unsafe {
+            libc::kill(descendant as libc::pid_t, libc::SIGKILL);
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = pid;
 }
 
 /// Kills the test's process and every process in its group: the shells and the Lapce binary it

@@ -20,8 +20,15 @@ use serde_json::{Value, json};
 
 use crate::Test;
 
-/// How long a test may take, from its start, before a wait or settle fails.
-pub const TEST_BOUND: Duration = Duration::from_secs(60);
+/// How long a test may take, from its start, before a wait or settle fails:
+/// `LAPCE_TEST_BOUND_SECS`, or 60 seconds.
+pub fn test_bound() -> Duration {
+    let secs = std::env::var("LAPCE_TEST_BOUND_SECS")
+        .ok()
+        .and_then(|secs| secs.parse().ok())
+        .unwrap_or(60);
+    Duration::from_secs(secs)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Backend {
@@ -83,6 +90,7 @@ pub fn run_in_this_process(test: &Test) -> ! {
         }
     }
     let passed = worker.join().is_ok();
+    crate::kill_tree(std::process::id());
     // A failed test reports its own panic; the diagnostics check is for one that passed.
     if !passed {
         if let Some(mut main) = state.lapce.take() {
@@ -109,9 +117,9 @@ fn on_main<T: Send + 'static>(
     result.recv().expect("the main thread ran the job")
 }
 
-/// The time left until [`TEST_BOUND`].
+/// The time left until [`test_bound`].
 fn remaining() -> Duration {
-    TEST_BOUND.saturating_sub(STARTED.get_or_init(Instant::now).elapsed())
+    test_bound().saturating_sub(STARTED.get_or_init(Instant::now).elapsed())
 }
 
 /// The terminal panel's shell: a fixed command, never the user's shell.
@@ -377,7 +385,10 @@ impl Lapce {
             }
             std::thread::sleep(Duration::from_millis(100));
         }
-        panic!("{what} did not happen in {TEST_BOUND:?}; last outline:\n{last}");
+        panic!(
+            "{what} did not happen in {:?}; last outline:\n{last}",
+            test_bound()
+        );
     }
 
     /// Waits until `done` holds, settling Lapce meanwhile, for something outside it; fails at the
@@ -391,7 +402,7 @@ impl Lapce {
             }
             std::thread::sleep(Duration::from_millis(100));
         }
-        panic!("{what} did not happen in {TEST_BOUND:?}");
+        panic!("{what} did not happen in {:?}", test_bound());
     }
 
     /// Keeps Lapce running for `period`, settling it, and asserts `wrong` never holds.
@@ -479,7 +490,7 @@ impl Mcp {
             // loopback directly.
             http: reqwest::blocking::Client::builder()
                 .no_proxy()
-                .timeout(TEST_BOUND)
+                .timeout(test_bound())
                 .build()
                 .unwrap(),
         }
