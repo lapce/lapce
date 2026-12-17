@@ -96,10 +96,15 @@ impl<T: Clone + 'static> Listener<T> {
             next
         };
         let sent = self.sent;
+        // Gone once `cx` is disposed, which a handler can do while it runs.
+        let in_scope = cx.create_rw_signal(());
         cx.create_effect(move |_| {
             let _alive = &alive;
             sent.track();
             loop {
+                if in_scope.try_get_untracked().is_none() {
+                    break;
+                }
                 let value = {
                     let state = state.borrow();
                     let at = *next.borrow();
