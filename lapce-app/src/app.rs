@@ -145,7 +145,7 @@ struct Cli {
 
     /// Start floem's MCP automation server, which reads and drives Lapce's windows. It listens
     /// on 127.0.0.1 only and needs the token Lapce prints to standard output with its URL.
-    /// Lapce stays in the foreground, as with --wait.
+    /// Lapce stays in the foreground and opens its own window, as with --wait and --new.
     #[cfg(feature = "automation")]
     #[clap(long, action)]
     automation: bool,
@@ -4074,9 +4074,9 @@ pub fn launch() {
     // The detached relaunch writes standard output to a log file, and the token must not land
     // in a file.
     #[cfg(feature = "automation")]
-    let wait = cli.wait || cli.automation;
+    let (wait, new) = (cli.wait || cli.automation, cli.new || cli.automation);
     #[cfg(not(feature = "automation"))]
-    let wait = cli.wait;
+    let (wait, new) = (cli.wait, cli.new);
 
     if !wait {
         logging::panic_hook();
@@ -4159,7 +4159,7 @@ pub fn launch() {
 
     // If the cli is not requesting a new window, and we're not developing a plugin, we try to open
     // in the existing Lapce process
-    if !cli.new {
+    if !new {
         match get_socket() {
             Ok(socket) => {
                 if let Err(e) = try_open_in_existing_process(socket, &cli.paths) {
