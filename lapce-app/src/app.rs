@@ -4067,18 +4067,18 @@ fn start_automation() -> floem_mcp::McpServer {
 }
 
 pub fn launch() {
-    let mut cli = Cli::parse();
+    let cli = Cli::parse();
     if let Some(dir) = &cli.profile_dir {
         Directory::set_profile_dir(dir.clone());
     }
     // The detached relaunch writes standard output to a log file, and the token must not land
     // in a file.
     #[cfg(feature = "automation")]
-    if cli.automation {
-        cli.wait = true;
-    }
+    let wait = cli.wait || cli.automation;
+    #[cfg(not(feature = "automation"))]
+    let wait = cli.wait;
 
-    if !cli.wait {
+    if !wait {
         logging::panic_hook();
     }
 
@@ -4115,7 +4115,7 @@ pub fn launch() {
 
     // small hack to unblock terminal if launched from it
     // launch it as a separate process that waits
-    if !cli.wait {
+    if !wait {
         let mut args = std::env::args().collect::<Vec<_>>();
         args.push("--wait".to_string());
         let mut cmd = std::process::Command::new(&args[0]);
