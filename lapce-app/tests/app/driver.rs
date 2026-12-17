@@ -148,9 +148,10 @@ arguments = []
 
 /// A workspace folder and a profile folder, both fresh, under the OS temp folder, and the start
 /// flags: `--offline` and `--disable-plugins` unless the test turns them off.
+#[derive(Clone)]
 pub struct Fixture {
-    workspace: tempfile::TempDir,
-    profile: tempfile::TempDir,
+    workspace: std::rc::Rc<tempfile::TempDir>,
+    profile: std::rc::Rc<tempfile::TempDir>,
     settings: String,
     flags: lapce_app::test_support::Flags,
     env: Vec<(String, String)>,
@@ -159,8 +160,8 @@ pub struct Fixture {
 impl Fixture {
     pub fn new() -> Fixture {
         let fixture = Fixture {
-            workspace: tempfile::tempdir().unwrap(),
-            profile: tempfile::tempdir().unwrap(),
+            workspace: std::rc::Rc::new(tempfile::tempdir().unwrap()),
+            profile: std::rc::Rc::new(tempfile::tempdir().unwrap()),
             settings: SHELL_SETTINGS.to_string(),
             flags: lapce_app::test_support::Flags::default(),
             env: Vec::new(),
@@ -316,10 +317,6 @@ impl Lapce {
         };
         lapce.mcp.window = Some(first);
         lapce
-    }
-
-    pub fn backend(&self) -> Backend {
-        self.backend
     }
 
     /// Waits until Lapce has no work left, failing with what is pending at the test's bound.
@@ -503,6 +500,65 @@ impl Lapce {
         }
     }
 
+    /// The automation server's address and token.
+    pub fn server(&self) -> (&str, &str) {
+        (&self.mcp.url, &self.mcp.token)
+    }
+
+    /// Clicks the left panel's Source Control tab: the third of the unnamed 25x25 buttons along
+    /// its top.
+    #[track_caller]
+    pub fn open_source_control(&mut self) {
+        let outline = self.snapshot();
+        let mut tabs = nodes(&outline)
+            .filter(|n| n.starts_with("Label value=\"\" #"))
+            .filter_map(bounds)
+            .filter(|&(_, _, w, h)| w == 25.0 && h == 25.0)
+            .collect::<Vec<_>>();
+        let top = tabs.iter().map(|t| t.1).fold(f64::INFINITY, f64::min);
+        tabs.retain(|t| t.1 == top);
+        tabs.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let (x, y, w, h) = tabs.get(2).copied().unwrap_or_else(|| {
+            panic!("no Source Control tab among the left panel's buttons; outline:\n{outline}")
+        });
+        self.click_at(x + w / 2.0, y + h / 2.0);
+        self.wait_for("the explorer gives way to Source Control", |o| {
+            !has_node(o, "Label value=\"File Explorer\"")
+        });
+    }
+
+    /// The Lapce binary's process. Window backend only.
+    #[cfg(feature = "automation")]
+    pub fn process(&mut self) -> &mut std::process::Child {
+        &mut self
+            .window
+            .as_mut()
+            .expect("the window backend runs the Lapce binary")
+            .child
+    }
+
+    /// Quits Lapce from the palette, as a user does, and waits for its process to exit. Window
+    /// backend only.
+    #[cfg(feature = "automation")]
+    #[track_caller]
+    pub fn quit(&mut self) {
+        self.press_command_key("p", &["shift"]);
+        self.settle();
+        self.type_keys("Quit Editor");
+        self.settle();
+        // Lapce may exit before it replies.
+        let _ = self.mcp.call("press_key", json!({ "key": "Enter" }));
+        while self.process().try_wait().unwrap().is_none() {
+            assert!(
+                !remaining().is_zero(),
+                "Lapce did not exit after Quit Editor"
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        // Nothing is left to report diagnostics.
+        self.window = None;
+    }
+
     /// Runs `read` with Lapce's app state on its own thread. Headless only.
     pub fn with_app<T: Send + 'static>(
         &self,
@@ -620,7 +676,7 @@ mod window {
 
     /// The Lapce binary under `--automation`.
     pub struct LapceProcess {
-        child: Child,
+        pub child: Child,
         pub url: String,
         pub token: String,
         pub expected: Vec<floem::diagnostics::DiagnosticKind>,

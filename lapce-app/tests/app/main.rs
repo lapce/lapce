@@ -30,6 +30,8 @@ pub enum Kind {
     Both,
     /// Reads Lapce's own state, so runs headless only.
     HeadlessOnly,
+    /// Starts or watches Lapce's process, so runs in the window backend only.
+    WindowOnly,
     /// Run only by another test, which checks how it fails; never listed or run on its own.
     Inner,
 }
@@ -48,6 +50,14 @@ impl Test {
             name,
             body,
             kind: Kind::HeadlessOnly,
+        }
+    }
+
+    pub const fn window_only(name: &'static str, body: fn()) -> Test {
+        Test {
+            name,
+            body,
+            kind: Kind::WindowOnly,
         }
     }
 
@@ -143,6 +153,16 @@ fn main() {
                     {
                         println!(
                             "test {} ... ignored, reads Lapce's state",
+                            test.name
+                        );
+                        *skipped.lock().unwrap() += 1;
+                        continue;
+                    }
+                    if test.kind == Kind::WindowOnly
+                        && backend == driver::Backend::Headless
+                    {
+                        println!(
+                            "test {} ... ignored, drives the Lapce binary",
                             test.name
                         );
                         *skipped.lock().unwrap() += 1;

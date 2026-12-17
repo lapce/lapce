@@ -1,9 +1,53 @@
 use crate::{
     Test,
-    driver::{CountingListener, Fixture, Lapce, count_nodes, has_node, logged},
+    driver::{
+        CountingListener, Fixture, Lapce, count_nodes, find_node, has_node, logged,
+        node_id,
+    },
 };
 
 pub const ALL: &[Test] = &[
+    Test::both(
+        "a_file_opened_by_its_accessibility_click_shows_its_tab",
+        a_file_opened_by_its_accessibility_click_shows_its_tab,
+    ),
+    Test::both(
+        "the_explorer_status_bar_and_source_control_show_an_uncommitted_change",
+        the_explorer_status_bar_and_source_control_show_an_uncommitted_change,
+    ),
+    Test::both(
+        "a_clean_repository_shows_no_change_mark_and_no_changed_file",
+        a_clean_repository_shows_no_change_mark_and_no_changed_file,
+    ),
+    Test::both(
+        "the_server_listens_on_loopback_and_needs_its_token",
+        the_server_listens_on_loopback_and_needs_its_token,
+    ),
+    #[cfg(feature = "automation")]
+    Test::window_only(
+        "the_token_stays_out_of_the_profile_folder",
+        the_token_stays_out_of_the_profile_folder,
+    ),
+    #[cfg(feature = "automation")]
+    Test::window_only(
+        "an_automation_lapce_on_a_profile_in_use_opens_its_own_window_and_server",
+        an_automation_lapce_on_a_profile_in_use_opens_its_own_window_and_server,
+    ),
+    #[cfg(feature = "automation")]
+    Test::window_only(
+        "a_run_writes_only_to_its_profile_folder_and_its_settings_take_effect",
+        a_run_writes_only_to_its_profile_folder_and_its_settings_take_effect,
+    ),
+    Test::both(
+        "a_setting_changed_from_the_palette_is_saved_to_the_profile",
+        a_setting_changed_from_the_palette_is_saved_to_the_profile,
+    ),
+    // Without --automation Lapce takes focus, which on the Mac is the user's.
+    #[cfg(all(feature = "automation", target_os = "linux"))]
+    Test::window_only(
+        "a_lapce_on_another_profile_opens_its_own_window",
+        a_lapce_on_another_profile_opens_its_own_window,
+    ),
     Test::both(
         "the_explorer_lists_the_fixtures_files",
         the_explorer_lists_the_fixtures_files,
@@ -426,4 +470,231 @@ fn a_workspace_without_git_shows_no_branch() {
         );
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
+}
+
+/// A git repository on branch `main` with `kept.txt` and `changed.txt` committed, and, if
+/// `change`, `changed.txt` edited since.
+fn repository(change: bool) -> Fixture {
+    let edits: &[(&str, &str)] = if change {
+        &[("changed.txt", "after\n")]
+    } else {
+        &[]
+    };
+    Fixture::new()
+        .file("kept.txt", "kept\n")
+        .file("changed.txt", "before\n")
+        .git("main", edits)
+}
+
+fn the_explorer_status_bar_and_source_control_show_an_uncommitted_change() {
+    let mut lapce = Lapce::start(repository(true));
+    lapce.wait_for("the explorer lists both files", |o| {
+        has_node(o, "Label value=\"changed.txt\"")
+            && has_node(o, "Label value=\"kept.txt\"")
+    });
+    lapce.wait_for("the status bar shows main with the change mark", |o| {
+        has_node(o, "Label value=\"main*\"")
+    });
+    lapce.open_source_control();
+    lapce.wait_for("Source Control lists changed.txt alone", |o| {
+        has_node(o, "Label value=\"changed.txt\"")
+            && !has_node(o, "Label value=\"kept.txt\"")
+    });
+}
+
+fn a_clean_repository_shows_no_change_mark_and_no_changed_file() {
+    let mut lapce = Lapce::start(repository(false));
+    lapce.wait_for("the explorer lists both files", |o| {
+        has_node(o, "Label value=\"changed.txt\"")
+            && has_node(o, "Label value=\"kept.txt\"")
+    });
+    lapce.wait_for("the status bar shows main", |o| {
+        has_node(o, "Label value=\"main\"")
+    });
+    lapce.open_source_control();
+    let until = std::time::Instant::now() + QUIET;
+    while std::time::Instant::now() < until {
+        lapce.settle();
+        let outline = lapce.snapshot();
+        assert!(
+            !has_node(&outline, "Label value=\"main*\"")
+                && !has_node(&outline, "Label value=\"changed.txt\"")
+                && !has_node(&outline, "Label value=\"kept.txt\""),
+            "a change mark or a changed file shows; outline:\n{outline}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+fn the_server_listens_on_loopback_and_needs_its_token() {
+    let mut lapce = Lapce::start(repository(false));
+    lapce.settle();
+    let (url, _) = lapce.server();
+    assert!(url.starts_with("http://127.0.0.1:"), "{url}");
+    let refused = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap()
+        .post(url)
+        .header("Accept", "application/json, text/event-stream")
+        .json(&serde_json::json!({ "jsonrpc": "2.0", "id": 9, "method": "tools/list" }))
+        .send()
+        .unwrap()
+        .status();
+    assert_eq!(refused, reqwest::StatusCode::UNAUTHORIZED);
+}
+
+/// Every file under `dir`, relative to it.
+fn files(dir: &std::path::Path) -> Vec<String> {
+    let mut found: Vec<String> = walkdir(dir)
+        .into_iter()
+        .filter(|path| !path.is_dir())
+        .map(|path| path.strip_prefix(dir).unwrap().display().to_string())
+        .collect();
+    found.sort();
+    found
+}
+
+#[cfg(feature = "automation")]
+fn the_token_stays_out_of_the_profile_folder() {
+    let mut lapce = Lapce::start(repository(false));
+    lapce.wait_for("the explorer lists the files", |o| {
+        has_node(o, "Label value=\"kept.txt\"")
+    });
+    assert!(
+        lapce.process().try_wait().unwrap().is_none(),
+        "lapce left the foreground"
+    );
+    let token = lapce.server().1.to_string();
+    lapce.quit();
+    let profile = lapce.fixture.profile();
+    let names = files(profile);
+    assert!(
+        names.iter().any(|name| name.starts_with("data/logs/")),
+        "no log in {profile:?}: {names:?}"
+    );
+    for name in names {
+        // The single-instance socket is not a file that can be read.
+        let Ok(bytes) = std::fs::read(profile.join(&name)) else {
+            continue;
+        };
+        assert!(
+            !String::from_utf8_lossy(&bytes).contains(&token),
+            "the token is in {name}"
+        );
+    }
+}
+
+#[cfg(feature = "automation")]
+fn an_automation_lapce_on_a_profile_in_use_opens_its_own_window_and_server() {
+    let fixture = repository(false);
+    let mut first = Lapce::start(fixture.clone());
+    first.wait_for("the first window", |o| {
+        has_node(o, "Label value=\"kept.txt\"")
+    });
+    let mut second = Lapce::start(fixture);
+    assert_ne!(first.server().0, second.server().0);
+    second.wait_for("the second window", |o| {
+        has_node(o, "Label value=\"kept.txt\"")
+    });
+    assert_eq!(first.windows().len(), 1, "the first Lapce's windows");
+    assert_eq!(second.windows().len(), 1, "the second Lapce's windows");
+}
+
+fn a_setting_changed_from_the_palette_is_saved_to_the_profile() {
+    let mut lapce =
+        Lapce::start(repository(false).settings("[core]\nmodal = true\n"));
+    lapce.wait_for("modal editing from the profile's settings", |o| {
+        has_node(o, "Label value=\"Normal\"")
+    });
+    lapce.run_command("Disable Modal Editing");
+    // The headless backend runs no config watcher, so the saved file is what both can see.
+    let settings = lapce.fixture.profile().join("config").join("settings.toml");
+    lapce.wait_until("modal = false in the profile's settings.toml", || {
+        std::fs::read_to_string(&settings).is_ok_and(|s| s.contains("modal = false"))
+    });
+}
+
+#[cfg(feature = "automation")]
+fn a_run_writes_only_to_its_profile_folder_and_its_settings_take_effect() {
+    let mut lapce =
+        Lapce::start(repository(false).settings("[core]\nmodal = true\n"));
+    lapce.wait_for("modal editing from the profile's settings", |o| {
+        has_node(o, "Label value=\"Normal\"")
+    });
+    lapce.run_command("Disable Modal Editing");
+    lapce.wait_for("modal editing off", |o| {
+        !has_node(o, "Label value=\"Normal\"")
+    });
+    lapce.quit();
+    let git = [".git/", "changed.txt", "kept.txt"];
+    let workspace = files(lapce.fixture.workspace());
+    assert!(
+        workspace
+            .iter()
+            .all(|f| git.iter().any(|g| f.starts_with(g))),
+        "written to the workspace: {workspace:?}"
+    );
+}
+
+#[cfg(all(feature = "automation", target_os = "linux"))]
+fn a_lapce_on_another_profile_opens_its_own_window() {
+    let mut first = Lapce::start(repository(false));
+    first.wait_for("the first window", |o| {
+        has_node(o, "Label value=\"kept.txt\"")
+    });
+    // Without --automation, which implies --new: a Lapce that finds a running instance on its
+    // profile's socket hands its paths over and exits.
+    let other = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let mut second = std::process::Command::new(env!("CARGO_BIN_EXE_lapce"))
+        .args(["--offline", "--disable-plugins", "--wait", "--profile-dir"])
+        .arg(other.path())
+        .arg(first.fixture.workspace())
+        .env("HOME", home.path())
+        .env("XDG_CONFIG_HOME", home.path())
+        .env("XDG_DATA_HOME", home.path())
+        .env("XDG_CACHE_HOME", home.path())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .expect("lapce starts");
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while std::time::Instant::now() < until {
+        let running = second.try_wait().unwrap().is_none();
+        let windows = first.windows().len();
+        if !running || windows != 1 {
+            let _ = second.kill();
+        }
+        assert!(
+            running,
+            "the second lapce exited, handing its paths to the first"
+        );
+        assert_eq!(windows, 1, "the first Lapce's windows");
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    let _ = second.kill();
+    let _ = second.wait();
+}
+
+fn a_file_opened_by_its_accessibility_click_shows_its_tab() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    lapce.settle();
+    let label = "Label value=\"a.txt\"";
+    let outline = lapce.snapshot();
+    assert_eq!(
+        count_nodes(&outline, label),
+        1,
+        "a.txt in the explorer only"
+    );
+    let node = find_node(&outline, label)
+        .and_then(node_id)
+        .unwrap_or_else(|| panic!("no {label}; outline:\n{outline}"));
+    lapce.click(node);
+    lapce.settle();
+    let outline = lapce.snapshot();
+    assert!(
+        count_nodes(&outline, label) > 1,
+        "a.txt opened no tab; outline:\n{outline}"
+    );
 }
