@@ -3,7 +3,10 @@
 
 use std::{path::Path, sync::Arc};
 
-use floem::HeadlessApp;
+use floem::{
+    HeadlessApp,
+    reactive::{Effect, Scope, SignalGet},
+};
 use lapce_core::directory::Directory;
 use lapce_rpc::file::PathObject;
 
@@ -79,4 +82,18 @@ impl HeadlessLapce {
             _log: log,
         }
     }
+}
+
+/// Raises one floem disposed-reader diagnostic if [`RAISE_DIAGNOSTIC_VAR`] is set: an effect
+/// reads a signal whose scope is then disposed.
+pub(crate) fn raise_diagnostic_if_asked() {
+    if std::env::var_os(RAISE_DIAGNOSTIC_VAR).is_none() {
+        return;
+    }
+    let owner = Scope::new();
+    let signal = owner.create_rw_signal(0);
+    Effect::new(move |_| {
+        signal.get();
+    });
+    owner.dispose();
 }

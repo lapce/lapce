@@ -264,6 +264,8 @@ impl AppData {
                 app_data.run_app_command(command);
             });
         }
+        #[cfg(feature = "test-support")]
+        crate::test_support::raise_diagnostic_if_asked();
         (app_data, app)
     }
 
