@@ -549,6 +549,8 @@ impl Lapce {
     #[cfg(feature = "automation")]
     #[track_caller]
     pub fn quit(&mut self) {
+        // The process that reports diagnostics is gone once it has quit.
+        let failures = self.diagnostic_failures();
         self.press_command_key("p", &["shift"]);
         self.settle();
         self.type_keys("Quit Editor");
@@ -562,8 +564,12 @@ impl Lapce {
             );
             std::thread::sleep(Duration::from_millis(100));
         }
-        // Nothing is left to report diagnostics.
         self.window = None;
+        assert!(
+            failures.is_empty(),
+            "floem diagnostics:\n{}",
+            failures.join("\n")
+        );
     }
 
     /// Runs `read` with Lapce's app state on its own thread. Headless only.
@@ -626,12 +632,24 @@ impl Lapce {
     /// an expected one it did not raise, as the headless backend's guard does, and ends it.
     #[cfg(feature = "automation")]
     fn stop_window(&mut self) {
-        let Some(window) = self.window.take() else {
-            return;
-        };
-        if std::thread::panicking() {
+        if self.window.is_none() || std::thread::panicking() {
+            self.window = None;
             return;
         }
+        let failures = self.diagnostic_failures();
+        self.window = None;
+        assert!(
+            failures.is_empty(),
+            "floem diagnostics:\n{}",
+            failures.join("\n")
+        );
+    }
+
+    /// The window backend's diagnostics that fail the test: raised and not expected, expected
+    /// and not raised, or dropped.
+    #[cfg(feature = "automation")]
+    fn diagnostic_failures(&self) -> Vec<String> {
+        let window = self.window.as_ref().expect("Lapce is running");
         let report: Value = serde_json::from_str(
             &self
                 .mcp
@@ -678,12 +696,7 @@ impl Lapce {
                 report["dropped"]
             ));
         }
-        drop(window);
-        assert!(
-            failures.is_empty(),
-            "floem diagnostics:\n{}",
-            failures.join("\n")
-        );
+        failures
     }
 }
 
@@ -779,9 +792,9 @@ fn start_headless(
     flags: lapce_app::test_support::Flags,
 ) -> (String, String) {
     assert!(state.lapce.is_none(), "one Lapce per test");
+    let diagnostics = floem::diagnostics::DiagnosticsGuard::new();
     let lapce =
         lapce_app::test_support::HeadlessLapce::start(profile, workspace, flags);
-    let diagnostics = floem::diagnostics::DiagnosticsGuard::new();
     let server = floem_mcp::start_with(
         floem::automation::AutomationHandle::new(),
         floem_mcp::Config::default(),
