@@ -2807,6 +2807,27 @@ mod tests {
     }
 
     #[test]
+    fn an_editor_already_inactive_keeps_the_completion_another_editor_starts() {
+        let focus = RwSignal::new("none");
+        let started = RwSignal::new(false);
+        for editor in ["a", "b"] {
+            cancel_when_inactive(
+                move || focus.get() == editor,
+                move || started.set(false),
+            );
+        }
+        let command = Listener::new(Scope::new(), move |()| started.set(true));
+        Effect::batch(|| {
+            focus.set("b");
+            command.send(());
+        });
+        assert!(
+            started.get_untracked(),
+            "the completion b started was cancelled"
+        );
+    }
+
+    #[test]
     fn a_completion_is_cancelled_when_its_editor_stops_being_active() {
         let active = RwSignal::new(true);
         let started = RwSignal::new(true);
