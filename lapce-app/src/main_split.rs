@@ -2,10 +2,11 @@ use std::{
     collections::HashMap,
     path::{Path, PathBuf},
     rc::Rc,
+    time::Duration,
 };
 
 use floem::{
-    action::save_as,
+    action::{exec_after, save_as},
     ext_event::create_ext_action,
     file::{FileDialogOptions, FileInfo},
     peniko::kurbo::{Point, Rect, Vec2},
@@ -3110,4 +3111,29 @@ pub enum TabCloseKind {
     CloseOther,
     CloseToLeft,
     CloseToRight,
+}
+
+thread_local! {
+    /// Scopes waiting for [`dispose_after_update`], in the order given.
+    static ENDING: std::cell::RefCell<Vec<Scope>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Disposes `scope` once the current update has finished: after the views removed with it and
+/// after the effects that rerun on its removal, which still read its signals until then.
+/// Disposing it earlier stops those readers, and floem reports each one. Scopes given in one
+/// update are disposed together, in the order given, since a later one's signals may be read
+/// by an earlier one's effects: views clean up children first, so pass a scope from the view
+/// that reads it.
+pub fn dispose_after_update(scope: Scope) {
+    let first = ENDING.with_borrow_mut(|ending| {
+        ending.push(scope);
+        ending.len() == 1
+    });
+    if first {
+        exec_after(Duration::ZERO, |_| {
+            for scope in ENDING.take() {
+                scope.dispose();
+            }
+        });
+    }
 }

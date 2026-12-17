@@ -233,6 +233,8 @@ impl PartialEq for EditorData {
 }
 
 impl EditorData {
+    /// `cx` is the editor's own scope, which `editor` was built in: disposing it ends the
+    /// editor.
     fn new(
         cx: Scope,
         editor: Editor,
@@ -241,8 +243,6 @@ impl EditorData {
         confirmed: Option<RwSignal<bool>>,
         common: Rc<CommonData>,
     ) -> Self {
-        let cx = cx.create_child();
-
         let confirmed = confirmed.unwrap_or_else(|| cx.create_rw_signal(false));
         EditorData {
             scope: cx,
@@ -301,6 +301,7 @@ impl EditorData {
         confirmed: Option<RwSignal<bool>>,
         common: Rc<CommonData>,
     ) -> Self {
+        let cx = cx.create_child();
         let editor = doc.create_editor(cx, EditorId::next(), false);
         Self::new(cx, editor, editor_tab_id, diff_editor_id, confirmed, common)
     }
@@ -319,18 +320,17 @@ impl EditorData {
         diff_editor_id: Option<(EditorTabId, DiffEditorId)>,
         confirmed: Option<RwSignal<bool>>,
     ) -> Self {
-        let cx = cx.create_child();
-
-        let confirmed = confirmed.unwrap_or_else(|| cx.create_rw_signal(true));
-
         let editor = Self::new_doc(
             cx,
             self.doc(),
             editor_tab_id,
             diff_editor_id,
-            Some(confirmed),
+            confirmed,
             self.common.clone(),
         );
+        if confirmed.is_none() {
+            editor.confirmed.set(true);
+        }
         editor.editor.cursor.set(self.editor.cursor.get_untracked());
         editor
             .editor
