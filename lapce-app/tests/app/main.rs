@@ -248,10 +248,13 @@ fn collect_output(child: &mut std::process::Child) -> mpsc::Receiver<String> {
 /// The processes descended from `pid`, children first, as `ps` lists them now.
 #[cfg(unix)]
 pub fn descendants(pid: u32) -> Vec<u32> {
-    let listed = Command::new("ps")
+    let ps = Command::new("ps")
         .args(["-A", "-o", "pid=,ppid="])
-        .output()
+        .stdout(Stdio::piped())
+        .spawn()
         .expect("ps runs");
+    let ps_pid = ps.id();
+    let listed = ps.wait_with_output().expect("ps runs");
     let pairs: Vec<(u32, u32)> = String::from_utf8_lossy(&listed.stdout)
         .lines()
         .filter_map(|line| {
@@ -262,7 +265,10 @@ pub fn descendants(pid: u32) -> Vec<u32> {
     let mut found = Vec::new();
     let mut parents = vec![pid];
     while let Some(parent) = parents.pop() {
-        for &(child, _) in pairs.iter().filter(|(_, ppid)| *ppid == parent) {
+        for &(child, _) in pairs
+            .iter()
+            .filter(|(pid, ppid)| *ppid == parent && *pid != ps_pid)
+        {
             found.push(child);
             parents.push(child);
         }

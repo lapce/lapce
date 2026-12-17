@@ -353,6 +353,31 @@ impl Lapce {
         })
     }
 
+    /// Types `text` into the focused view one key press per character, for views that take key
+    /// presses rather than text input.
+    pub fn type_keys(&mut self, text: &str) {
+        for c in text.chars() {
+            let key = if c == ' ' {
+                "Space".to_string()
+            } else {
+                c.to_string()
+            };
+            self.press_key(&key, &[]);
+        }
+    }
+
+    /// Types `text` into the focused view, as one IME commit.
+    pub fn type_text(&mut self, text: &str) {
+        self.mcp.call("type_text", json!({ "text": text })).unwrap();
+    }
+
+    /// Clicks into the terminal panel: at the fixed 800x600 the bottom panel spans x 290 to
+    /// 800 and y 320 to 570.
+    pub fn focus_terminal(&mut self) {
+        self.click_at(550.0, 450.0);
+        self.settle();
+    }
+
     /// Clicks into the editor: at the fixed 800x600 it spans x 330 to 800 and y 90 to 275,
     /// above the bottom panel.
     pub fn focus_editor(&mut self) {

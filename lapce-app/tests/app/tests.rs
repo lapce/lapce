@@ -164,6 +164,11 @@ fn inner_holding_pending_work_forever() {
     lapce.wait_until("the terminal's shell starts", || {
         !crate::descendants(me).is_empty()
     });
+    // A command that outlives the shell's hangup, as a test's terminal command may.
+    lapce.focus_terminal();
+    lapce.type_keys("nohup sleep 600 >/dev/null 2>&1 &");
+    lapce.press_key("Enter", &[]);
+    lapce.wait_until("the command starts", || crate::descendants(me).len() > 1);
     let pids: Vec<String> = crate::descendants(me)
         .into_iter()
         .map(|pid| pid.to_string())
