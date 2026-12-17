@@ -1128,6 +1128,12 @@ impl View for EditorView {
         self.id
     }
 
+    fn semantics(&self, node: &mut floem::accesskit::Node) {
+        node.set_role(floem::accesskit::Role::MultilineTextInput);
+        let doc = self.editor.doc_signal().get();
+        node.set_value(doc.buffer.with(|buffer| buffer.to_string()));
+    }
+
     fn style_pass(&mut self, cx: &mut StyleCx<'_>) {
         let editor = &self.editor.editor;
         if editor.es.try_update(|s| s.read(cx)).unwrap() {

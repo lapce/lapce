@@ -8,6 +8,7 @@ use std::{path::PathBuf, rc::Rc};
 
 use floem::{
     ParentView, View,
+    accesskit::Role,
     action::show_context_menu,
     event::listener,
     menu::Menu,
@@ -271,6 +272,13 @@ fn file_diffs_view(source_control: SourceControlData) -> impl View {
             .unwrap_or("")
             .to_string();
         let style_path = path.clone();
+        let row_name = file_name.clone();
+        let status = match &diff {
+            FileDiff::Modified(_) => "modified",
+            FileDiff::Added(_) => "added",
+            FileDiff::Deleted(_) => "deleted",
+            FileDiff::Renamed(_, _) => "renamed",
+        };
         Stack::new()
             .children((
                 checkbox(move || checked, config).on_event_stop(
@@ -366,6 +374,11 @@ fn file_diffs_view(source_control: SourceControlData) -> impl View {
                     path: path_for_click.clone(),
                 });
             })
+            .semantics(move |node| {
+                node.set_role(Role::ListBoxOption);
+                node.set_label(row_name.clone());
+                node.set_description(status);
+            })
             .on_event_cont(listener::PointerDown, move |_, event| {
                 let diff_for_menu = diff_for_menu.clone();
 
@@ -413,6 +426,7 @@ fn file_diffs_view(source_control: SourceControlData) -> impl View {
                     },
                     view_fn,
                 )
+                .accessible_role(Role::ListBox)
                 .style(|s| s.line_height(1.6).flex_col().width_pct(100.0))
             })
             .style(|s| s.overflow_x(floem::taffy::Overflow::Hidden))

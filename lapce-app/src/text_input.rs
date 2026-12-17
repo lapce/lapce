@@ -602,6 +602,14 @@ impl View for TextInput {
         self.id
     }
 
+    fn semantics(&self, node: &mut floem::accesskit::Node) {
+        node.set_role(floem::accesskit::Role::TextInput);
+        if !self.placeholder.is_empty() {
+            node.set_label(self.placeholder.clone());
+        }
+        node.set_value(self.content.clone());
+    }
+
     fn update(
         &mut self,
         _cx: &mut floem::context::UpdateCx,

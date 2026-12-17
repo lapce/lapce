@@ -4,6 +4,7 @@ use std::{path::Path, rc::Rc, sync::Arc};
 
 use floem::{
     ParentView, View,
+    accesskit::Role,
     event::listener,
     kurbo::Rect,
     peniko::Color,
@@ -123,12 +124,12 @@ fn initialize_naming_editor(
         .update(|naming| naming.set_editor_needs_reset(false));
 }
 
-fn file_node_text_color(
-    config: ReadSignal<Arc<LapceConfig>>,
-    node: FileNodeViewData,
-    source_control: SourceControlData,
-) -> Color {
-    let diff = source_control.file_diffs.with(|file_diffs| {
+/// The node's change against git: a folder's is Modified when anything under it changed.
+fn file_node_diff(
+    node: &FileNodeViewData,
+    source_control: &SourceControlData,
+) -> Option<FileDiffKind> {
+    source_control.file_diffs.with(|file_diffs| {
         let FileNodeViewKind::Path(path) = &node.kind else {
             return None;
         };
@@ -141,7 +142,33 @@ fn file_node_text_color(
         } else {
             file_diffs.get(path).map(|(diff, _)| diff.kind())
         }
-    });
+    })
+}
+
+/// The node's change in words, as VS Code's explorer labels it.
+fn file_node_diff_words(
+    node: &FileNodeViewData,
+    source_control: &SourceControlData,
+) -> Option<&'static str> {
+    let diff = file_node_diff(node, source_control)?;
+    Some(if node.is_dir {
+        "contains changes"
+    } else {
+        match diff {
+            FileDiffKind::Modified => "modified",
+            FileDiffKind::Added => "added",
+            FileDiffKind::Deleted => "deleted",
+            FileDiffKind::Renamed => "renamed",
+        }
+    })
+}
+
+fn file_node_text_color(
+    config: ReadSignal<Arc<LapceConfig>>,
+    node: FileNodeViewData,
+    source_control: SourceControlData,
+) -> Color {
+    let diff = file_node_diff(&node, &source_control);
 
     let color = match diff {
         Some(FileDiffKind::Modified | FileDiffKind::Renamed) => {
@@ -251,10 +278,23 @@ fn file_node_input_view(data: FileExplorerData, err: Option<String>) -> Stack {
     let is_focused = move || {
         focus.with_untracked(|focus| focus == &Focus::Panel(PanelKind::FileExplorer))
     };
+    let naming = data.naming;
     let text_input_view = TextInputBuilder::new()
         .is_focused(is_focused)
         .key_focus(text_input_file_explorer_data)
         .build_editor(naming_editor_data.clone())
+        .semantics(move |node| {
+            let name = naming.with(|naming| match naming {
+                Naming::None => None,
+                Naming::Renaming(_) => Some("Rename"),
+                Naming::NewNode(new) if new.is_dir => Some("New Folder"),
+                Naming::NewNode(_) => Some("New File"),
+                Naming::Duplicating(_) => Some("Duplicate"),
+            });
+            if let Some(name) = name {
+                node.set_label(name);
+            }
+        })
         .style(|s| s.keyboard_navigable())
         .on_event_stop(listener::FocusLost, move |_, _| {
             data.finish_naming();
@@ -338,101 +378,133 @@ fn file_explorer_view(
                 let kind = node.kind.clone();
                 let open = node.open;
                 let is_dir = node.is_dir;
+                let row_name = node
+                    .kind
+                    .path()
+                    .filter(|_| matches!(node.kind, FileNodeViewKind::Path(_)))
+                    .and_then(|path| path.file_name())
+                    .map(|name| name.to_string_lossy().into_owned());
+                let row_node = node.clone();
+                let row_source_control = source_control.clone();
 
-                let view =
-                    Stack::new()
-                        .children((
+                let view = Stack::new()
+                    .children((
+                        Svg::new(move || {
+                            let config = config.get();
+                            let svg_str = match open {
+                                true => LapceIcons::ITEM_OPENED,
+                                false => LapceIcons::ITEM_CLOSED,
+                            };
+                            config.ui_svg(svg_str)
+                        })
+                        .style(move |s| {
+                            let config = config.get();
+                            let size = config.ui.icon_size() as f32;
+
+                            let color = if is_dir {
+                                config.color(LapceColor::LAPCE_ICON_ACTIVE)
+                            } else {
+                                Color::TRANSPARENT
+                            };
+                            s.size(size, size)
+                                .flex_shrink(0.0f32)
+                                .margin_left(10.0)
+                                .color(color)
+                        }),
+                        {
+                            let kind = kind.clone();
+                            let kind_for_style = kind.clone();
+                            // TODO: use the current naming input as the path for the file svg
                             Svg::new(move || {
                                 let config = config.get();
-                                let svg_str = match open {
-                                    true => LapceIcons::ITEM_OPENED,
-                                    false => LapceIcons::ITEM_CLOSED,
-                                };
-                                config.ui_svg(svg_str)
+                                if is_dir {
+                                    let svg_str = match open {
+                                        true => LapceIcons::DIRECTORY_OPENED,
+                                        false => LapceIcons::DIRECTORY_CLOSED,
+                                    };
+                                    config.ui_svg(svg_str)
+                                } else if let Some(path) = kind.path() {
+                                    config.file_svg(path).0
+                                } else {
+                                    config.ui_svg(LapceIcons::FILE)
+                                }
                             })
                             .style(move |s| {
                                 let config = config.get();
                                 let size = config.ui.icon_size() as f32;
 
-                                let color = if is_dir {
-                                    config.color(LapceColor::LAPCE_ICON_ACTIVE)
-                                } else {
-                                    Color::TRANSPARENT
-                                };
                                 s.size(size, size)
                                     .flex_shrink(0.0f32)
-                                    .margin_left(10.0)
-                                    .color(color)
-                            }),
-                            {
-                                let kind = kind.clone();
-                                let kind_for_style = kind.clone();
-                                // TODO: use the current naming input as the path for the file svg
-                                Svg::new(move || {
-                                    let config = config.get();
-                                    if is_dir {
-                                        let svg_str = match open {
-                                            true => LapceIcons::DIRECTORY_OPENED,
-                                            false => LapceIcons::DIRECTORY_CLOSED,
-                                        };
-                                        config.ui_svg(svg_str)
-                                    } else if let Some(path) = kind.path() {
-                                        config.file_svg(path).0
-                                    } else {
-                                        config.ui_svg(LapceIcons::FILE)
-                                    }
-                                })
-                                .style(move |s| {
-                                    let config = config.get();
-                                    let size = config.ui.icon_size() as f32;
-
-                                    s.size(size, size)
-                                        .flex_shrink(0.0f32)
-                                        .margin_horiz(6.0)
-                                        .apply_if(is_dir, |s| {
-                                            s.color(config.color(
+                                    .margin_horiz(6.0)
+                                    .apply_if(is_dir, |s| {
+                                        s.color(
+                                            config.color(
                                                 LapceColor::LAPCE_ICON_ACTIVE,
-                                            ))
-                                        })
-                                        .apply_if(!is_dir, |s| {
-                                            s.apply_opt(
-                                                kind_for_style.path().and_then(
-                                                    |p| config.file_svg(p).1,
-                                                ),
-                                                Style::color,
-                                            )
-                                        })
-                                })
-                            },
-                            file_node_text_view(data, node, source_control.clone()),
-                        ))
-                        .style({
-                            let kind = kind.clone();
-                            move |s| {
-                                s.padding_right(15.0)
-                                    .min_width_full()
-                                    .padding_left((level * 10) as f32)
-                                    .align_items(AlignItems::CENTER)
-                                    .hover(|s| {
-                                        s.background(config.get().color(
-                                            LapceColor::PANEL_HOVERED_BACKGROUND,
-                                        ))
-                                        .cursor(CursorStyle::Pointer)
+                                            ),
+                                        )
                                     })
-                                    .apply_if(
-                                        select
-                                            .get()
-                                            .map(|x| x == kind)
-                                            .unwrap_or_default(),
-                                        |x| {
-                                            x.background(config.get().color(
-                                                LapceColor::PANEL_CURRENT_BACKGROUND,
-                                            ))
-                                        },
+                                    .apply_if(!is_dir, |s| {
+                                        s.apply_opt(
+                                            kind_for_style
+                                                .path()
+                                                .and_then(|p| config.file_svg(p).1),
+                                            Style::color,
+                                        )
+                                    })
+                            })
+                        },
+                        file_node_text_view(data, node, source_control.clone()),
+                    ))
+                    .style({
+                        let kind = kind.clone();
+                        move |s| {
+                            s.padding_right(15.0)
+                                .min_width_full()
+                                .padding_left((level * 10) as f32)
+                                .align_items(AlignItems::CENTER)
+                                .hover(|s| {
+                                    s.background(
+                                        config.get().color(
+                                            LapceColor::PANEL_HOVERED_BACKGROUND,
+                                        ),
                                     )
+                                    .cursor(CursorStyle::Pointer)
+                                })
+                                .apply_if(
+                                    select
+                                        .get()
+                                        .map(|x| x == kind)
+                                        .unwrap_or_default(),
+                                    |x| {
+                                        x.background(config.get().color(
+                                            LapceColor::PANEL_CURRENT_BACKGROUND,
+                                        ))
+                                    },
+                                )
+                        }
+                    })
+                    .debug_name("file item")
+                    .semantics({
+                        let kind = kind.clone();
+                        move |node| {
+                            node.set_role(Role::TreeItem);
+                            if let Some(name) = &row_name {
+                                node.set_label(name.clone());
                             }
-                        })
-                        .debug_name("file item");
+                            node.set_level(level + 1);
+                            if is_dir {
+                                node.set_expanded(open);
+                            }
+                            node.set_selected(
+                                select.with(|select| select.as_ref() == Some(&kind)),
+                            );
+                            if let Some(words) =
+                                file_node_diff_words(&row_node, &row_source_control)
+                            {
+                                node.set_description(words);
+                            }
+                        }
+                    });
 
                 // Only handle click events if we are not naming the file node
                 if let FileNodeViewKind::Path(path) = &kind {
@@ -473,6 +545,7 @@ fn file_explorer_view(
             },
         )
         .item_size_fixed(move || ui_line_height.get())
+        .accessible_role(Role::Tree)
         .style(|s| s.absolute().flex_col().min_width_full()),
     )
     .style(|s| s.absolute().size_full().line_height(1.8))

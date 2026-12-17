@@ -21,6 +21,7 @@ use anyhow::{Context, Result, anyhow};
 use clap::Parser;
 use floem::{
     IntoView, ParentView, View,
+    accesskit::Role,
     action::show_context_menu,
     event::{EventPropagation, listener},
     ext_event::create_ext_action,
@@ -839,8 +840,8 @@ fn editor_tab_header(
         let child_for_mouse_close_2 = child.clone();
         let main_split = main_split.clone();
         let plugin = plugin.clone();
+        let info = child.view_info(editors, diff_editors, plugin, config);
         let child_view = {
-            let info = child.view_info(editors, diff_editors, plugin, config);
             let hovered = RwSignal::new(false);
 
             use crate::config::ui::TabCloseButton;
@@ -1123,6 +1124,21 @@ fn editor_tab_header(
                     })
             })
             .debug_name("Tab and Active Indicator")
+            .on_event_stop(listener::Click, move |_, _| {
+                editor_tab.update(|editor_tab| {
+                    editor_tab.active = i.get_untracked();
+                });
+            })
+            .semantics(move |node| {
+                node.set_role(Role::Tab);
+                info.with(|info| {
+                    node.set_label(info.name.clone());
+                    if let Some(description) = info.description() {
+                        node.set_description(description);
+                    }
+                });
+                node.set_selected(editor_tab_active.get() == i.get());
+            })
             .on_event_stop(listener::DragTargetMove, move |_, drag_event| {
                 if dragging.with_untracked(|dragging| dragging.is_some()) {
                     let new_left = drag_event.current_state.logical_point().x
@@ -1239,6 +1255,7 @@ fn editor_tab_header(
                                 }
                             })
                             .debug_name("Horizontal Tab Stack")
+                            .accessible_role(Role::TabList)
                             .style(|s| s.height_full().items_center())
                     })
                     .on_viewport(move |rect| {
@@ -2263,9 +2280,36 @@ pub fn clickable_icon<S: std::fmt::Display + 'static>(
     tooltip_: impl Fn() -> S + 'static + Clone,
     config: ReadSignal<Arc<LapceConfig>>,
 ) -> impl View {
+    clickable_icon_with_state(
+        icon,
+        on_click,
+        active_fn,
+        disabled_fn,
+        tooltip_,
+        |_| {},
+        config,
+    )
+}
+
+/// A [`clickable_icon`] whose button node also takes `state`, such as toggled or selected.
+pub fn clickable_icon_with_state<S: std::fmt::Display + 'static>(
+    icon: impl Fn() -> &'static str + 'static,
+    on_click: impl Fn() + 'static,
+    active_fn: impl Fn() -> bool + 'static,
+    disabled_fn: impl Fn() -> bool + 'static + Copy,
+    tooltip_: impl Fn() -> S + 'static + Clone,
+    state: impl Fn(&mut floem::accesskit::Node) + 'static,
+    config: ReadSignal<Arc<LapceConfig>>,
+) -> impl View {
+    let name = tooltip_.clone();
     tooltip_label(
         config,
-        clickable_icon_base(icon, Some(on_click), active_fn, disabled_fn, config),
+        clickable_icon_base(icon, Some(on_click), active_fn, disabled_fn, config)
+            .semantics(move |node| {
+                node.set_role(Role::Button);
+                node.set_label(name().to_string());
+                state(node);
+            }),
         tooltip_,
     )
 }
@@ -2409,6 +2453,31 @@ fn workbench(window_tab_data: Rc<WindowTabData>) -> impl View {
         })
         .style(move |s| s.size_full())
         .debug_name("Workbench")
+}
+
+/// The text `palette_item` draws for `item`, a file's folder after a comma.
+fn palette_item_name(item: &PaletteItem) -> String {
+    match &item.content {
+        PaletteItemContent::File { path, .. }
+        | PaletteItemContent::Reference { path, .. } => {
+            let file_name = path.file_name().unwrap_or_default().to_string_lossy();
+            match path.parent().map(|folder| folder.to_string_lossy()) {
+                Some(folder) if !folder.is_empty() => {
+                    format!("{file_name}, {folder}")
+                }
+                _ => file_name.into_owned(),
+            }
+        }
+        PaletteItemContent::DocumentSymbol { name, .. }
+        | PaletteItemContent::WorkspaceSymbol { name, .. } => name.clone(),
+        PaletteItemContent::RunAndDebug { mode, config } => {
+            format!("{mode} {}", config.name)
+        }
+        PaletteItemContent::ConfirmFileChooserEntry { .. } => {
+            format!("Open {}", item.filter_text)
+        }
+        _ => item.filter_text.clone(),
+    }
 }
 
 fn palette_item(
@@ -2883,10 +2952,16 @@ fn palette_input(window_tab_data: Rc<WindowTabData>) -> impl View {
     let focus = window_tab_data.common.focus;
     let is_focused = move || focus.get() == Focus::Palette;
 
+    let palette = window_tab_data.palette.clone();
     let input = TextInputBuilder::new()
         .is_focused(is_focused)
         .build_editor(editor)
         .placeholder(move || window_tab_data.palette.placeholder_text().to_owned())
+        .semantics(move |node| {
+            if palette.placeholder_text().is_empty() {
+                node.set_label("Type to narrow down results.");
+            }
+        })
         .style(|s| s.width_full());
 
     Stack::new()
@@ -2969,6 +3044,7 @@ fn palette_content(
                                 .and_then(|kind| keymaps.get(kind.str()))
                                 .and_then(|maps| maps.first())
                         };
+                        let name = palette_item_name(&item);
                         Stack::new()
                             .children(palette_item(
                                 workspace,
@@ -2982,6 +3058,11 @@ fn palette_content(
                             .on_event_stop(listener::Click, move |_, _| {
                                 clicked_index.set(Some(i));
                             })
+                            .semantics(move |node| {
+                                node.set_role(Role::ListBoxOption);
+                                node.set_label(name.clone());
+                                node.set_selected(index.get() == i);
+                            })
                             .style(move |s| {
                                 s.width_full().cursor(CursorStyle::Pointer).hover(
                                     |s| {
@@ -2994,6 +3075,7 @@ fn palette_content(
                     },
                 )
                 .item_size_fixed(move || palette_item_height)
+                .accessible_role(Role::ListBox)
                 .style(|s| s.width_full().flex_col())
             })
             .style(|s| s.overflow_x(floem::taffy::Overflow::Hidden))

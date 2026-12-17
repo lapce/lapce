@@ -4,6 +4,7 @@ use std::{collections::BTreeMap, rc::Rc, sync::Arc, time::Duration};
 
 use floem::{
     IntoView, ParentView, View,
+    accesskit::{Role, Toggled},
     action::{TimerToken, add_overlay, exec_after, remove_overlay},
     event::listener,
     peniko::kurbo::{Point, Rect, Size},
@@ -803,20 +804,31 @@ pub fn checkbox(
     config: ReadSignal<Arc<LapceConfig>>,
 ) -> impl View {
     const CHECKBOX_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="-2 -2 16 16"><polygon points="5.19,11.83 0.18,7.44 1.82,5.56 4.81,8.17 10,1.25 12,2.75" /></svg>"#;
-    let svg_str = move || if checked() { CHECKBOX_SVG } else { "" }.to_string();
+    let checked = Rc::new(checked);
+    let svg_checked = checked.clone();
+    let svg_str = move || if svg_checked() { CHECKBOX_SVG } else { "" }.to_string();
 
-    Svg::new(svg_str).style(move |s| {
-        let config = config.get();
-        let size = config.ui.font_size() as f32;
-        let color = config.color(LapceColor::EDITOR_FOREGROUND);
+    Svg::new(svg_str)
+        .semantics(move |node| {
+            node.set_role(Role::CheckBox);
+            node.set_toggled(if checked() {
+                Toggled::True
+            } else {
+                Toggled::False
+            });
+        })
+        .style(move |s| {
+            let config = config.get();
+            let size = config.ui.font_size() as f32;
+            let color = config.color(LapceColor::EDITOR_FOREGROUND);
 
-        s.min_width(size)
-            .size(size, size)
-            .color(color)
-            .border_color(color)
-            .border(1.)
-            .border_radius(2.)
-    })
+            s.min_width(size)
+                .size(size, size)
+                .color(color)
+                .border_color(color)
+                .border(1.)
+                .border_radius(2.)
+        })
 }
 
 struct BTreeMapVirtualList(BTreeMap<String, String>);

@@ -152,6 +152,19 @@ pub struct EditorTabChildViewInfo {
     pub is_pristine: bool,
 }
 
+impl EditorTabChildViewInfo {
+    /// The tab's states in words, "preview" and "modified", while they hold.
+    pub fn description(&self) -> Option<String> {
+        let preview = self.confirmed.is_some_and(|confirmed| !confirmed.get());
+        let states: Vec<&str> =
+            [(preview, "preview"), (!self.is_pristine, "modified")]
+                .into_iter()
+                .filter_map(|(on, state)| on.then_some(state))
+                .collect();
+        (!states.is_empty()).then(|| states.join(", "))
+    }
+}
+
 impl EditorTabChild {
     pub fn id(&self) -> u64 {
         match self {
