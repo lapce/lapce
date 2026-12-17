@@ -62,6 +62,7 @@ use crate::{
     doc::DocContent,
     editor::gutter::FoldingDisplayItem,
     keyed_stack::keyed_stack,
+    main_split::dispose_after_update,
     text_input::TextInputBuilder,
     window_tab::{CommonData, Focus, WindowTabData},
     workspace::LapceWorkspace,
@@ -1391,7 +1392,10 @@ pub fn editor_container_view(
                 return;
             }
             let doc = editor.doc();
-            editor.scope.dispose();
+            // A diff editor's sides are in its scope, and its effects read them: they end with it.
+            if editor.diff_editor_id.get_untracked().is_none() {
+                dispose_after_update(editor.scope);
+            }
 
             let scratch_doc_name = if let DocContent::Scratch { name, .. } =
                 doc.content.get_untracked()
@@ -1404,7 +1408,7 @@ pub fn editor_container_view(
                 if !scratch_docs
                     .with_untracked(|scratch_docs| scratch_docs.contains_key(&name))
                 {
-                    doc.scope.dispose();
+                    dispose_after_update(doc.scope);
                 }
             }
         })

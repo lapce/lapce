@@ -2,10 +2,11 @@ use std::{
     collections::HashMap,
     path::{Path, PathBuf},
     rc::Rc,
+    time::Duration,
 };
 
 use floem::{
-    action::save_as,
+    action::{exec_after, save_as},
     ext_event::create_ext_action,
     file::{FileDialogOptions, FileInfo},
     peniko::kurbo::{Point, Rect, Vec2},
@@ -1195,9 +1196,7 @@ impl MainSplitData {
                     self.remove_editor(*editor_id);
                 }
                 EditorTabChild::DiffEditor(diff_editor_id) => {
-                    self.diff_editors.update(|diff_editors| {
-                        diff_editors.remove(diff_editor_id);
-                    });
+                    self.remove_diff_editor(*diff_editor_id);
                 }
                 EditorTabChild::Settings(_) => {}
                 EditorTabChild::ThemeColorSettings(_) => {}
@@ -1320,6 +1319,19 @@ impl MainSplitData {
         });
 
         child
+    }
+
+    /// Removes a diff editor and its two editors, whose scopes end with its own.
+    fn remove_diff_editor(&self, diff_editor_id: DiffEditorId) {
+        let removed = self
+            .diff_editors
+            .try_update(|diff_editors| diff_editors.remove(&diff_editor_id))
+            .unwrap();
+        if let Some(diff_editor) = removed {
+            diff_editor.right.save_doc_position();
+            self.editors.remove(diff_editor.right.editor.id());
+            self.editors.remove(diff_editor.left.editor.id());
+        }
     }
 
     pub fn remove_editor(&self, editor_id: EditorId) {
@@ -2148,15 +2160,7 @@ impl MainSplitData {
                 self.remove_editor(editor_id);
             }
             EditorTabChild::DiffEditor(diff_editor_id) => {
-                let removed_diff_editor = self
-                    .diff_editors
-                    .try_update(|diff_editors| diff_editors.remove(&diff_editor_id))
-                    .unwrap();
-                if let Some(diff_editor) = removed_diff_editor {
-                    diff_editor.right.save_doc_position();
-                    self.editors.remove(diff_editor.right.editor.id());
-                    self.editors.remove(diff_editor.left.editor.id());
-                }
+                self.remove_diff_editor(diff_editor_id);
             }
             EditorTabChild::Settings(_) => {}
             EditorTabChild::ThemeColorSettings(_) => {}
@@ -3110,4 +3114,29 @@ pub enum TabCloseKind {
     CloseOther,
     CloseToLeft,
     CloseToRight,
+}
+
+thread_local! {
+    /// Scopes waiting for [`dispose_after_update`], in the order given.
+    static ENDING: std::cell::RefCell<Vec<Scope>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Disposes `scope` once the current update has finished: after the views removed with it and
+/// after the effects that rerun on its removal, which still read its signals until then.
+/// Disposing it earlier stops those readers, and floem reports each one. Scopes given in one
+/// update are disposed together, in the order given, since a later one's signals may be read
+/// by an earlier one's effects: views clean up children first, so pass a scope from the view
+/// that reads it.
+pub fn dispose_after_update(scope: Scope) {
+    let first = ENDING.with_borrow_mut(|ending| {
+        ending.push(scope);
+        ending.len() == 1
+    });
+    if first {
+        exec_after(Duration::ZERO, |_| {
+            for scope in ENDING.take() {
+                scope.dispose();
+            }
+        });
+    }
 }

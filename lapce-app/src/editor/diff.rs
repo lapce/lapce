@@ -155,7 +155,6 @@ impl DiffEditorData {
         let cx = cx.create_child();
         let confirmed = cx.create_rw_signal(false);
 
-        // TODO: ensure that left/right are cleaned up
         let [left, right] = [left_doc, right_doc].map(|doc| {
             editors.make_from_doc(
                 cx,

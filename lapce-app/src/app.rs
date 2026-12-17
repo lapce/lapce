@@ -96,6 +96,7 @@ use crate::{
     listener::Listener,
     main_split::{
         SplitContent, SplitData, SplitDirection, SplitMoveDirection, TabCloseKind,
+        dispose_after_update,
     },
     markdown::MarkdownContent,
     palette::{
@@ -263,6 +264,8 @@ impl AppData {
                 app_data.run_app_command(command);
             });
         }
+        #[cfg(feature = "test-support")]
+        crate::test_support::raise_diagnostic_if_asked();
         (app_data, app)
     }
 
@@ -1543,7 +1546,7 @@ fn editor_tab_content(
                         ))
                         .style(|s: Style| s.size_full())
                         .on_cleanup(move || {
-                            diff_editor_scope.dispose();
+                            dispose_after_update(diff_editor_scope);
                         })
                         .into_any()
                 } else {
@@ -1789,9 +1792,9 @@ fn editor_tab(
             }) {
                 return;
             }
-            editor_tab
-                .with_untracked(|editor_tab| editor_tab.scope)
-                .dispose();
+            dispose_after_update(
+                editor_tab.with_untracked(|editor_tab| editor_tab.scope),
+            );
         })
         .style(|s| s.flex_col().size_full())
         .debug_name("Editor Tab (Content + Header)")
