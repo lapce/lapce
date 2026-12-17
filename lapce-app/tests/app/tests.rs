@@ -114,6 +114,10 @@ pub const ALL: &[Test] = &[
         "closing_a_diff_editor_tab_raises_no_diagnostic",
         closing_a_diff_editor_tab_raises_no_diagnostic,
     ),
+    Test::headless_only(
+        "splitting_a_confirmed_tab_gives_a_confirmed_tab",
+        splitting_a_confirmed_tab_gives_a_confirmed_tab,
+    ),
     Test::both(
         "opening_a_file_over_a_preview_tab_raises_no_diagnostic",
         opening_a_file_over_a_preview_tab_raises_no_diagnostic,
@@ -340,8 +344,6 @@ fn without_the_flags_lapce_reaches_the_proxy() {
     lapce.wait_until("a connection to the proxy", || proxy.connections() > 0);
 }
 
-/// Opens a.txt from the explorer and closes its editor, which raises floem's disposed-reader
-/// diagnostic: the editor's effects outlive the scope of the signals they read.
 /// Opens `name` from the explorer and confirms its tab, so another file opens beside it.
 fn open_confirmed(lapce: &mut Lapce, name: &str) {
     lapce.settle();
@@ -442,6 +444,28 @@ fn closing_a_diff_editor_tab_raises_no_diagnostic() {
         count_nodes(&outline, label) < open,
         "changed.txt's labels: {open} with the diff open, fewer after it closes; outline:\n{outline}"
     );
+}
+
+fn splitting_a_confirmed_tab_gives_a_confirmed_tab() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    split_a_file(&mut lapce);
+    let confirmed = lapce.with_headless(|lapce| {
+        use floem::reactive::SignalGet;
+        let tab = first_tab(lapce);
+        let editor_tabs = tab.main_split.editor_tabs.get_untracked();
+        let mut confirmed = Vec::new();
+        for editor_tab in editor_tabs.values() {
+            for (_, _, child) in editor_tab.get_untracked().children {
+                if let lapce_app::editor_tab::EditorTabChild::Editor(id) = child {
+                    let editor =
+                        tab.main_split.editors.editor_untracked(id).unwrap();
+                    confirmed.push(editor.confirmed.get_untracked());
+                }
+            }
+        }
+        confirmed
+    });
+    assert_eq!(confirmed, [true, true], "each split's tab is confirmed");
 }
 
 fn opening_a_file_over_a_preview_tab_raises_no_diagnostic() {
