@@ -122,6 +122,41 @@ pub const ALL: &[Test] = &[
         "closing_an_edited_file_after_it_replaced_a_diff_preview_asks_to_save",
         closing_an_edited_file_after_it_replaced_a_diff_preview_asks_to_save,
     ),
+    #[cfg(feature = "automation")]
+    Test::window_only(
+        "quitting_with_no_editor_open_exits_cleanly",
+        quitting_with_no_editor_open_exits_cleanly,
+    ),
+    #[cfg(feature = "automation")]
+    Test::window_only(
+        "quitting_with_two_files_in_a_vertical_split_exits_cleanly",
+        quitting_with_two_files_in_a_vertical_split_exits_cleanly,
+    ),
+    #[cfg(feature = "automation")]
+    Test::window_only(
+        "quitting_and_starting_again_restores_two_files_in_a_split",
+        quitting_and_starting_again_restores_two_files_in_a_split,
+    ),
+    Test::both(
+        "closing_a_window_tab_raises_no_diagnostic_and_leaves_the_other_working",
+        closing_a_window_tab_raises_no_diagnostic_and_leaves_the_other_working,
+    ),
+    Test::both(
+        "reloading_the_window_raises_no_diagnostic",
+        reloading_the_window_raises_no_diagnostic,
+    ),
+    Test::headless_only(
+        "opening_another_folder_in_the_window_tab_raises_no_diagnostic",
+        opening_another_folder_in_the_window_tab_raises_no_diagnostic,
+    ),
+    Test::both(
+        "closing_one_of_two_windows_raises_no_diagnostic_and_leaves_the_other_working",
+        closing_one_of_two_windows_raises_no_diagnostic_and_leaves_the_other_working,
+    ),
+    Test::headless_only(
+        "a_closed_window_tab_ends_its_main_split_and_panels",
+        a_closed_window_tab_ends_its_main_split_and_panels,
+    ),
     Test::headless_only(
         "a_closed_editor_and_its_editor_tab_end_and_the_file_document_stays",
         a_closed_editor_and_its_editor_tab_end_and_the_file_document_stays,
@@ -441,6 +476,151 @@ fn closing_an_edited_file_after_it_replaced_a_diff_preview_asks_to_save() {
     lapce.wait_for("the save prompt for kept.txt", |o| {
         o.contains("Do you want to save the changes you made to kept.txt?")
     });
+}
+
+/// Opens a.txt and b.txt side by side in a vertical split.
+fn open_two_files_in_a_split(lapce: &mut Lapce) {
+    open_confirmed(lapce, "a.txt");
+    lapce.run_command("Split Vertical");
+    lapce.click_node("Label value=\"b.txt\"");
+    lapce.settle();
+    lapce.run_command("Go to Location");
+}
+
+/// A workspace with editors in a split, the terminal open, and the palette used.
+fn a_busy_window_tab(lapce: &mut Lapce) {
+    open_two_files_in_a_split(lapce);
+    lapce.focus_terminal();
+    lapce.settle();
+}
+
+fn two_files() -> Fixture {
+    Fixture::new()
+        .file("a.txt", "alpha\n")
+        .file("b.txt", "beta\n")
+}
+
+/// Opens the palette and checks it lists a command, then closes it.
+fn palette_still_works(lapce: &mut Lapce) {
+    lapce.press_command_key("p", &["shift"]);
+    lapce.settle();
+    lapce.type_keys("Split Vertical");
+    lapce.settle();
+    let outline = lapce.snapshot();
+    assert!(
+        outline.contains("Split Vertical"),
+        "the palette lists Split Vertical; outline:\n{outline}"
+    );
+    lapce.press_key("Escape", &[]);
+    lapce.settle();
+}
+
+#[cfg(feature = "automation")]
+fn quitting_with_no_editor_open_exits_cleanly() {
+    let mut lapce = Lapce::start(two_files());
+    lapce.settle();
+    lapce.quit();
+}
+
+#[cfg(feature = "automation")]
+fn quitting_with_two_files_in_a_vertical_split_exits_cleanly() {
+    let mut lapce = Lapce::start(two_files());
+    open_two_files_in_a_split(&mut lapce);
+    lapce.quit();
+}
+
+#[cfg(feature = "automation")]
+fn quitting_and_starting_again_restores_two_files_in_a_split() {
+    let fixture = two_files();
+    let mut lapce = Lapce::start(fixture.clone());
+    open_two_files_in_a_split(&mut lapce);
+    let labels = |o: &str| {
+        (
+            count_nodes(o, "Label value=\"a.txt\""),
+            count_nodes(o, "Label value=\"b.txt\""),
+        )
+    };
+    let before = labels(&lapce.snapshot());
+    lapce.quit();
+    drop(lapce);
+    let mut lapce = Lapce::start(fixture);
+    lapce.wait_for("a.txt and b.txt open again in their split", |o| {
+        labels(o) == before
+    });
+}
+
+fn closing_a_window_tab_raises_no_diagnostic_and_leaves_the_other_working() {
+    let mut lapce = Lapce::start(two_files());
+    a_busy_window_tab(&mut lapce);
+    lapce.run_command("Create New Window Tab");
+    lapce.run_command("Go To Previous Window Tab");
+    lapce.run_command("Close Current Window Tab");
+    palette_still_works(&mut lapce);
+}
+
+fn reloading_the_window_raises_no_diagnostic() {
+    let mut lapce = Lapce::start(two_files());
+    a_busy_window_tab(&mut lapce);
+    lapce.run_command("Reload Window");
+    lapce.wait_for("the explorer lists a.txt again", |o| {
+        has_node(o, "Label value=\"a.txt\"")
+    });
+    palette_still_works(&mut lapce);
+}
+
+fn opening_another_folder_in_the_window_tab_raises_no_diagnostic() {
+    let fixture = two_files().file("other/c.txt", "gamma\n");
+    let other = fixture.workspace().join("other");
+    let mut lapce = Lapce::start(fixture);
+    a_busy_window_tab(&mut lapce);
+    lapce.with_headless(move |lapce| {
+        use floem::reactive::SignalGet;
+        let windows = lapce.app_data.windows.get_untracked();
+        let window = windows.values().next().unwrap();
+        window.run_window_command(lapce_app::command::WindowCommand::SetWorkspace {
+            workspace: lapce_app::workspace::LapceWorkspace {
+                kind: lapce_app::workspace::LapceWorkspaceType::Local,
+                path: Some(other),
+                last_open: 0,
+            },
+        });
+    });
+    lapce.wait_for("the explorer lists c.txt", |o| {
+        has_node(o, "Label value=\"c.txt\"")
+    });
+    palette_still_works(&mut lapce);
+}
+
+fn closing_one_of_two_windows_raises_no_diagnostic_and_leaves_the_other_working() {
+    let mut lapce = Lapce::start(two_files());
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.run_command("New Window");
+    assert_eq!(lapce.windows().len(), 2, "windows after New Window");
+    lapce.run_command("Close Window");
+    assert_eq!(lapce.windows().len(), 1, "windows after Close Window");
+    palette_still_works(&mut lapce);
+}
+
+fn a_closed_window_tab_ends_its_main_split_and_panels() {
+    let mut lapce = Lapce::start(two_files());
+    a_busy_window_tab(&mut lapce);
+    lapce.with_headless(|lapce| {
+        let tab = first_tab(lapce);
+        hold("the main split's splits", tab.main_split.splits);
+        hold("the main split's editor tabs", tab.main_split.editor_tabs);
+        hold("the panels' order", tab.panel.panels);
+        hold("the panels' sizes", tab.panel.size);
+        hold("the terminal's tabs", tab.terminal.tab_info);
+        hold("the palette's items", tab.palette.items);
+    });
+    lapce.run_command("Create New Window Tab");
+    lapce.run_command("Go To Previous Window Tab");
+    lapce.run_command("Close Current Window Tab");
+    assert_eq!(
+        still_alive(&lapce),
+        Vec::<&str>::new(),
+        "state alive after the close"
+    );
 }
 
 /// A handle's name, and whether the state it reads still lives.

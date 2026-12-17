@@ -581,18 +581,25 @@ impl Lapce {
         self.settle();
         // Lapce may exit before it replies.
         let _ = self.mcp.call("press_key", json!({ "key": "Enter" }));
-        while self.process().try_wait().unwrap().is_none() {
+        let status = loop {
+            if let Some(status) = self.process().try_wait().unwrap() {
+                break status;
+            }
             assert!(
                 !remaining().is_zero(),
                 "Lapce did not exit after Quit Editor"
             );
             std::thread::sleep(Duration::from_millis(100));
-        }
+        };
         self.window = None;
         assert!(
             failures.is_empty(),
             "floem diagnostics:\n{}",
             failures.join("\n")
+        );
+        assert!(
+            status.success(),
+            "Lapce exited with {status} after Quit Editor"
         );
     }
 
