@@ -426,10 +426,12 @@ fn opening_a_file_over_a_preview_tab_raises_no_diagnostic() {
     );
 }
 
+/// A handle's name, and whether the state it reads still lives.
+type Held = (&'static str, Box<dyn Fn() -> bool>);
+
 thread_local! {
-    /// Handles to state Lapce should end, kept on Lapce's thread: a name and whether it lives.
-    static HELD: std::cell::RefCell<Vec<(&'static str, Box<dyn Fn() -> bool>)>> =
-        Default::default();
+    /// Handles to state Lapce should end, kept on Lapce's thread.
+    static HELD: std::cell::RefCell<Vec<Held>> = Default::default();
 }
 
 /// Keeps a handle to `signal` under `name`, to check later whether it was disposed. Runs on
