@@ -333,7 +333,9 @@ impl PluginData {
         offset: usize,
         core_rpc: CoreRpcHandler,
     ) {
-        if self.available.loading.get_untracked() {
+        if self.available.loading.get_untracked()
+            || lapce_proxy::plugin::wasi::plugins_disabled()
+        {
             return;
         }
         self.available.loading.set(true);

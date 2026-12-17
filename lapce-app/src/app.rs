@@ -152,6 +152,15 @@ struct Cli {
     #[clap(long, action)]
     automation: bool,
 
+    /// Make no network request: grammar and query downloads, the update check, the plugin
+    /// registry, plugin installs and the remote proxy download all fail at once.
+    #[clap(long, action)]
+    offline: bool,
+
+    /// Load and activate no plugin, read no plugin theme, and do not fetch the plugin registry.
+    #[clap(long, action)]
+    disable_plugins: bool,
+
     /// Paths to file(s) and/or folder(s) to open.
     /// When path is a file (that exists or not),
     /// it accepts `path:line:column` syntax
@@ -4103,6 +4112,16 @@ fn start_automation() -> floem_mcp::McpServer {
     }
 }
 
+/// Applies `--offline` and `--disable-plugins` to this process.
+pub(crate) fn set_start_flags(offline: bool, disable_plugins: bool) {
+    if offline {
+        lapce_proxy::set_offline();
+    }
+    if disable_plugins {
+        lapce_proxy::plugin::wasi::set_plugins_disabled();
+    }
+}
+
 /// Registers the fonts Lapce ships, so text renders the same whatever the system has.
 pub(crate) fn register_vendored_fonts() {
     #[cfg(feature = "vendored-fonts")]
@@ -4133,6 +4152,7 @@ pub fn launch() {
     if let Some(dir) = &cli.profile_dir {
         Directory::set_profile_dir(dir.clone());
     }
+    set_start_flags(cli.offline, cli.disable_plugins);
     // The detached relaunch writes standard output to a log file, and the token must not land
     // in a file.
     #[cfg(feature = "automation")]
@@ -4149,8 +4169,14 @@ pub fn launch() {
 
     register_vendored_fonts();
 
+    // Under --automation Lapce keeps the environment it was started with, so a test's
+    // environment holds and the login shell is never run.
+    #[cfg(feature = "automation")]
+    let keep_env = cli.automation;
+    #[cfg(not(feature = "automation"))]
+    let keep_env = false;
     let stdin = std::io::stdin();
-    if !stdin.is_terminal() {
+    if !keep_env && !stdin.is_terminal() {
         trace!(TraceLevel::INFO, "Loading custom environment from shell");
         load_shell_env();
     }

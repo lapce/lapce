@@ -114,18 +114,64 @@ fn remaining() -> Duration {
     TEST_BOUND.saturating_sub(STARTED.get_or_init(Instant::now).elapsed())
 }
 
-/// A workspace folder and a profile folder, both fresh, under the OS temp folder.
+/// The terminal panel's shell: a fixed command, never the user's shell.
+#[cfg(unix)]
+const SHELL_SETTINGS: &str = r#"
+[terminal.default-profile]
+macos = "test"
+linux = "test"
+freebsd = "test"
+
+[terminal.profiles.test]
+command = "/bin/sh"
+arguments = []
+# An interactive POSIX shell reads the file $ENV names, and no other.
+environment = { ENV = "/dev/null" }
+"#;
+#[cfg(windows)]
+const SHELL_SETTINGS: &str = r#"
+[terminal.default-profile]
+windows = "test"
+
+[terminal.profiles.test]
+command = "cmd"
+arguments = []
+"#;
+
+/// A workspace folder and a profile folder, both fresh, under the OS temp folder, and the start
+/// flags: `--offline` and `--disable-plugins` unless the test turns them off.
 pub struct Fixture {
     workspace: tempfile::TempDir,
     profile: tempfile::TempDir,
+    settings: String,
+    flags: lapce_app::test_support::Flags,
 }
 
 impl Fixture {
     pub fn new() -> Fixture {
-        Fixture {
+        let fixture = Fixture {
             workspace: tempfile::tempdir().unwrap(),
             profile: tempfile::tempdir().unwrap(),
-        }
+            settings: SHELL_SETTINGS.to_string(),
+            flags: lapce_app::test_support::Flags::default(),
+        };
+        fixture.write_settings();
+        fixture
+    }
+
+    /// Starts Lapce without `--offline` and `--disable-plugins`.
+    pub fn without_flags(mut self) -> Fixture {
+        self.flags = lapce_app::test_support::Flags {
+            offline: false,
+            disable_plugins: false,
+        };
+        self
+    }
+
+    fn write_settings(&self) {
+        let config = self.profile.path().join("config");
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::write(config.join("settings.toml"), &self.settings).unwrap();
     }
 
     /// Adds a file at `path`, relative to the workspace.
@@ -138,11 +184,11 @@ impl Fixture {
         self
     }
 
-    /// Writes the profile's settings.toml.
-    pub fn settings(self, toml: &str) -> Fixture {
-        let config = self.profile.path().join("config");
-        std::fs::create_dir_all(&config).unwrap();
-        std::fs::write(config.join("settings.toml"), toml).unwrap();
+    /// Adds `toml` to the profile's settings.toml.
+    pub fn settings(mut self, toml: &str) -> Fixture {
+        self.settings.push('\n');
+        self.settings.push_str(toml);
+        self.write_settings();
         self
     }
 
@@ -168,11 +214,14 @@ impl Lapce {
         let backend = Backend::from_env();
         let (url, token) = match backend {
             Backend::Headless => {
-                let (profile, workspace) = (
+                let (profile, workspace, flags) = (
                     fixture.profile().to_path_buf(),
                     fixture.workspace().to_path_buf(),
+                    fixture.flags,
                 );
-                on_main(move |state| start_headless(state, &profile, &workspace))
+                on_main(move |state| {
+                    start_headless(state, &profile, &workspace, flags)
+                })
             }
             Backend::Window => panic!("the window backend is not built yet"),
         };
@@ -343,9 +392,11 @@ fn start_headless(
     state: &mut MainState,
     profile: &Path,
     workspace: &Path,
+    flags: lapce_app::test_support::Flags,
 ) -> (String, String) {
     assert!(state.lapce.is_none(), "one Lapce per test");
-    let lapce = lapce_app::test_support::HeadlessLapce::start(profile, workspace);
+    let lapce =
+        lapce_app::test_support::HeadlessLapce::start(profile, workspace, flags);
     let diagnostics = floem::diagnostics::DiagnosticsGuard::new();
     let server = floem_mcp::start_with(
         floem::automation::AutomationHandle::new(),
