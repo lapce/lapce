@@ -1,58 +1,135 @@
-use floem::reactive::{RwSignal, Scope, SignalGet, SignalUpdate};
+use std::{
+    cell::RefCell,
+    collections::VecDeque,
+    rc::{Rc, Weak},
+};
 
-/// A signal listener that receives 'events' from the outside and runs the callback.  
-/// This is implemented using effects and normal rw signals. This should be used when it doesn't  
-/// make sense to think of it as 'storing' a value, like an `RwSignal` would typically be used for.
-///  
+use floem::reactive::{RwSignal, Scope, SignalGet, Trigger};
+
+/// A listener that receives 'events' from the outside and runs its handlers on each.
+///
+/// Every value sent reaches every handler that exists when it is sent, once and in send order,
+/// including values sent in one `Effect::batch` or one effect run. Handlers run in an effect:
+/// inside a run or a batch, after it ends; outside both, before `send` returns. A handler added
+/// later runs once with the last value sent before it, then gets every later value.
+///
+/// A plain signal holding the last value is not a listener: sends that share a batch or a run
+/// reach its readers as the last one alone.
+///
 /// Copied/Cloned listeners refer to the same listener.
 #[derive(Debug)]
 pub struct Listener<T: 'static> {
     cx: Scope,
-    val: RwSignal<Option<T>>,
+    state: RwSignal<Rc<RefCell<State<T>>>>,
+    sent: Trigger,
+}
+
+#[derive(Debug)]
+struct State<T> {
+    /// Values not yet run by every live handler, and always the last one sent, by send number.
+    values: VecDeque<(u64, T)>,
+    next: u64,
+    /// For each handler, whether it is alive and the send number it runs next.
+    handlers: Vec<(Weak<()>, Rc<RefCell<u64>>)>,
+}
+
+impl<T> State<T> {
+    /// Drops the values every live handler has run, keeping the last one sent.
+    fn prune(&mut self) {
+        self.handlers.retain(|(alive, _)| alive.strong_count() > 0);
+        let run_by_all = self
+            .handlers
+            .iter()
+            .map(|(_, next)| *next.borrow())
+            .min()
+            .unwrap_or(u64::MAX);
+        while self.values.len() > 1
+            && self.values.front().is_some_and(|(n, _)| *n < run_by_all)
+        {
+            self.values.pop_front();
+        }
+    }
 }
 
 impl<T: Clone + 'static> Listener<T> {
     pub fn new(cx: Scope, on_val: impl Fn(T) + 'static) -> Listener<T> {
-        let val = cx.create_rw_signal(None);
-
-        let listener = Listener { val, cx };
+        let listener = Self::new_empty(cx);
         listener.listen(on_val);
-
         listener
     }
 
-    /// Construct a listener when you can't yet give it a callback.  
+    /// Construct a listener when you can't yet give it a callback.
     /// Call `listen` to set a callback.
     pub fn new_empty(cx: Scope) -> Listener<T> {
-        let val = cx.create_rw_signal(None);
-        Listener { val, cx }
+        let state = cx.create_rw_signal(Rc::new(RefCell::new(State {
+            values: VecDeque::new(),
+            next: 0,
+            handlers: Vec::new(),
+        })));
+        Listener {
+            cx,
+            state,
+            sent: cx.create_trigger(),
+        }
     }
 
     pub fn scope(&self) -> Scope {
         self.cx
     }
 
-    /// Listen for values sent to this listener.      
+    /// Listen for values sent to this listener.
     pub fn listen(self, on_val: impl Fn(T) + 'static) {
         self.listen_with(self.cx, on_val)
     }
 
-    /// Listen for values sent to this listener.  
-    /// Allows creating the effect with a custom scope, letting it be disposed of.  
+    /// Listen for values sent to this listener.
+    /// Allows creating the effect with a custom scope, letting it be disposed of.
     pub fn listen_with(self, cx: Scope, on_val: impl Fn(T) + 'static) {
-        let val = self.val;
-
+        let state = self.state.get_untracked();
+        let alive = Rc::new(());
+        let next = {
+            let mut state = state.borrow_mut();
+            let next = Rc::new(RefCell::new(
+                state.values.back().map_or(state.next, |(n, _)| *n),
+            ));
+            state.handlers.push((Rc::downgrade(&alive), next.clone()));
+            next
+        };
+        let sent = self.sent;
         cx.create_effect(move |_| {
-            // TODO(minor): Signals could have a `take` method to avoid cloning.
-            if let Some(cmd) = val.get() {
-                on_val(cmd);
+            let _alive = &alive;
+            sent.track();
+            loop {
+                let value = {
+                    let state = state.borrow();
+                    let at = *next.borrow();
+                    let front = state.values.front().map_or(at, |(n, _)| *n);
+                    state
+                        .values
+                        .get(at.saturating_sub(front) as usize)
+                        .map(|(n, v)| (*n, v.clone()))
+                };
+                let Some((n, value)) = value else { break };
+                *next.borrow_mut() = n + 1;
+                on_val(value);
             }
+            state.borrow_mut().prune();
         });
     }
 
     /// Send a value to the listener.
     pub fn send(&self, v: T) {
-        self.val.set(Some(v));
+        let Some(state) = self.state.try_get_untracked() else {
+            return;
+        };
+        {
+            let mut state = state.borrow_mut();
+            let n = state.next;
+            state.next += 1;
+            state.values.push_back((n, v));
+            state.prune();
+        }
+        self.sent.notify();
     }
 }
 
