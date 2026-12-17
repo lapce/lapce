@@ -518,6 +518,12 @@ impl ResponseHandler {
 pub type PendingHook =
     Arc<dyn Fn(String) -> Box<dyn std::any::Any + Send> + Send + Sync>;
 
+/// A sent request's response handler, and its pending token if a hook made one.
+struct Pending {
+    handler: ResponseHandler,
+    _token: Option<Box<dyn std::any::Any + Send>>,
+}
+
 pub trait ProxyHandler {
     fn handle_notification(&mut self, rpc: ProxyNotification);
     fn handle_request(&mut self, id: RequestId, rpc: ProxyRequest);
@@ -528,7 +534,7 @@ pub struct ProxyRpcHandler {
     tx: Sender<ProxyRpc>,
     rx: Receiver<ProxyRpc>,
     id: Arc<AtomicU64>,
-    pending: Arc<Mutex<HashMap<u64, ResponseHandler>>>,
+    pending: Arc<Mutex<HashMap<u64, Pending>>>,
     pending_hook: Arc<Mutex<Option<PendingHook>>>,
 }
 
@@ -576,8 +582,16 @@ impl ProxyRpcHandler {
 
     fn request_common(&self, request: ProxyRequest, rh: ResponseHandler) {
         let id = self.id.fetch_add(1, Ordering::Relaxed);
+        let hook = self.pending_hook.lock().clone();
+        let token = hook.map(|hook| hook(format!("proxy request {id}")));
 
-        self.pending.lock().insert(id, rh);
+        self.pending.lock().insert(
+            id,
+            Pending {
+                handler: rh,
+                _token: token,
+            },
+        );
 
         if let Err(err) = self.tx.send(ProxyRpc::Request(id, request)) {
             tracing::error!("{:?}", err);
@@ -608,9 +622,10 @@ impl ProxyRpcHandler {
         id: RequestId,
         result: Result<ProxyResponse, RpcError>,
     ) {
-        let handler = { self.pending.lock().remove(&id) };
-        if let Some(handler) = handler {
-            handler.invoke(result);
+        let pending = { self.pending.lock().remove(&id) };
+        if let Some(pending) = pending {
+            // The token drops after the handler has run, so the work stays pending until then.
+            pending.handler.invoke(result);
         }
     }
 
