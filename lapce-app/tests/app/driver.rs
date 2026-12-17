@@ -257,12 +257,16 @@ pub struct Lapce {
     pub fixture: Fixture,
     backend: Backend,
     mcp: Mcp,
+    #[cfg(feature = "automation")]
+    window: Option<window::LapceProcess>,
 }
 
 impl Lapce {
     /// Starts Lapce on `fixture`, in the backend `LAPCE_TEST_BACKEND` names.
     pub fn start(fixture: Fixture) -> Lapce {
         let backend = Backend::from_env();
+        #[cfg(feature = "automation")]
+        let mut window = None;
         let (url, token) = match backend {
             Backend::Headless => {
                 let (profile, workspace, flags, env) = (
@@ -280,14 +284,37 @@ impl Lapce {
                     start_headless(state, &profile, &workspace, flags)
                 })
             }
-            Backend::Window => panic!("the window backend is not built yet"),
+            #[cfg(feature = "automation")]
+            Backend::Window => {
+                let process = window::LapceProcess::start(&fixture);
+                let reach = (process.url.clone(), process.token.clone());
+                window = Some(process);
+                reach
+            }
+            #[cfg(not(feature = "automation"))]
+            Backend::Window => {
+                panic!(
+                    "the window backend needs the tests built with the automation feature"
+                )
+            }
         };
         let mut lapce = Lapce {
             fixture,
             backend,
             mcp: Mcp::new(url, token),
+            #[cfg(feature = "automation")]
+            window,
         };
         lapce.mcp.initialize();
+        // Under --automation no window takes focus, so every tool names the first window.
+        let first = loop {
+            if let Some(&first) = lapce.windows().first() {
+                break first;
+            }
+            assert!(!remaining().is_zero(), "Lapce opened no window");
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        lapce.mcp.window = Some(first);
         lapce
     }
 
@@ -503,7 +530,166 @@ impl Lapce {
                     .diagnostics
                     .expect(kind);
             }),
-            Backend::Window => panic!("the window backend is not built yet"),
+            #[cfg(feature = "automation")]
+            Backend::Window => {
+                self.window
+                    .as_mut()
+                    .expect("Lapce is running")
+                    .expected
+                    .push(kind);
+            }
+            #[cfg(not(feature = "automation"))]
+            Backend::Window => unreachable!(),
+        }
+    }
+}
+
+#[cfg(feature = "automation")]
+impl Drop for Lapce {
+    /// In the window backend, fails the test on a floem diagnostic Lapce raised that it did not
+    /// expect, or an expected one it did not raise, as the headless backend's guard does.
+    fn drop(&mut self) {
+        let Some(window) = &self.window else {
+            return;
+        };
+        if std::thread::panicking() {
+            return;
+        }
+        let report: Value = serde_json::from_str(
+            &self
+                .mcp
+                .call("diagnostics", json!({}))
+                .expect("Lapce reports its diagnostics"),
+        )
+        .unwrap();
+        let raised = report["diagnostics"].as_array().unwrap();
+        let kind_of =
+            |kind: &floem::diagnostics::DiagnosticKind| format!("{kind:?}");
+        let unexpected: Vec<&Value> = raised
+            .iter()
+            .filter(|d| {
+                !window
+                    .expected
+                    .iter()
+                    .any(|kind| d["kind"].as_str() == Some(&kind_of(kind)))
+            })
+            .collect();
+        let unmet: Vec<String> = window
+            .expected
+            .iter()
+            .map(kind_of)
+            .filter(|kind| !raised.iter().any(|d| d["kind"].as_str() == Some(kind)))
+            .collect();
+        let mut failures: Vec<String> = unexpected
+            .iter()
+            .map(|d| {
+                format!(
+                    "unexpected diagnostic: {} at {}",
+                    d["message"].as_str().unwrap_or_default(),
+                    d["sites"]
+                )
+            })
+            .collect();
+        failures.extend(
+            unmet
+                .iter()
+                .map(|kind| format!("expected and not raised: {kind}")),
+        );
+        if report["dropped"] != 0 {
+            failures.push(format!(
+                "{} diagnostics dropped past the bound",
+                report["dropped"]
+            ));
+        }
+        assert!(
+            failures.is_empty(),
+            "floem diagnostics:\n{}",
+            failures.join("\n")
+        );
+    }
+}
+
+#[cfg(feature = "automation")]
+mod window {
+    use std::{
+        io::{BufRead, BufReader, Write},
+        process::{Child, Command, Stdio},
+    };
+
+    use super::Fixture;
+
+    /// The Lapce binary under `--automation`.
+    pub struct LapceProcess {
+        child: Child,
+        pub url: String,
+        pub token: String,
+        pub expected: Vec<floem::diagnostics::DiagnosticKind>,
+    }
+
+    impl LapceProcess {
+        pub fn start(fixture: &Fixture) -> LapceProcess {
+            // cargo builds the binary with this test's profile.
+            if !cfg!(debug_assertions) {
+                panic!(
+                    "the window backend needs Lapce built with debug assertions, which floem's \
+                     disposed-reader diagnostic needs; this build has none"
+                );
+            }
+            let mut command = Command::new(env!("CARGO_BIN_EXE_lapce"));
+            command
+                .arg("--automation")
+                .arg("--profile-dir")
+                .arg(fixture.profile());
+            if fixture.flags.offline {
+                command.arg("--offline");
+            }
+            if fixture.flags.disable_plugins {
+                command.arg("--disable-plugins");
+            }
+            command
+                .arg(fixture.workspace())
+                .envs(fixture.env.iter().map(|(k, v)| (k, v)))
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped());
+            let mut child = command.spawn().expect("lapce starts");
+            let mut stdout = BufReader::new(child.stdout.take().unwrap());
+            let (mut url, mut token) = (None, None);
+            let mut line = String::new();
+            while url.is_none() || token.is_none() {
+                line.clear();
+                if stdout.read_line(&mut line).unwrap() == 0 {
+                    let _ = child.kill();
+                    panic!("lapce exited before printing its automation server");
+                }
+                let line = line.trim();
+                if let Some(v) = line.strip_prefix("LAPCE_AUTOMATION_URL=") {
+                    url = Some(v.to_string());
+                } else if let Some(v) = line.strip_prefix("LAPCE_AUTOMATION_TOKEN=")
+                {
+                    token = Some(v.to_string());
+                }
+            }
+            // A full pipe would block Lapce's next write.
+            std::thread::spawn(move || {
+                let mut line = String::new();
+                while stdout.read_line(&mut line).is_ok_and(|n| n > 0) {
+                    let _ = std::io::stdout().write_all(line.as_bytes());
+                    line.clear();
+                }
+            });
+            LapceProcess {
+                child,
+                url: url.unwrap(),
+                token: token.unwrap(),
+                expected: Vec::new(),
+            }
+        }
+    }
+
+    impl Drop for LapceProcess {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
         }
     }
 }
@@ -538,6 +724,8 @@ struct Mcp {
     token: String,
     session: Option<String>,
     http: reqwest::blocking::Client,
+    /// The window every tool but `list_windows` and `diagnostics` names.
+    window: Option<u64>,
 }
 
 impl Mcp {
@@ -546,6 +734,7 @@ impl Mcp {
             url,
             token,
             session: None,
+            window: None,
             // The tests point proxy variables at their own listeners; this client talks to
             // loopback directly.
             http: reqwest::blocking::Client::builder()
@@ -608,7 +797,12 @@ impl Mcp {
     }
 
     /// Calls a tool and returns its text, or the tool's error message as `Err`.
-    fn call(&mut self, tool: &str, arguments: Value) -> Result<String, String> {
+    fn call(&mut self, tool: &str, mut arguments: Value) -> Result<String, String> {
+        if let Some(window) = self.window
+            && !matches!(tool, "list_windows" | "diagnostics")
+        {
+            arguments["window"] = json!(window);
+        }
         let response = self
             .post(json!({
                 "jsonrpc": "2.0",
