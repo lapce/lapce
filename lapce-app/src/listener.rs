@@ -256,6 +256,98 @@ mod tests {
         assert_eq!(*got.borrow(), [2, 3]);
     }
 
+    #[test]
+    fn a_handler_added_while_another_has_values_queued_starts_at_the_last_one_sent()
+    {
+        let first = Log::default();
+        let listener = Listener::new(Scope::new(), {
+            let first = first.clone();
+            move |v| first.borrow_mut().push(v)
+        });
+        let second = Log::default();
+        Effect::batch(|| {
+            listener.send(1);
+            listener.send(2);
+            listener.listen({
+                let second = second.clone();
+                move |v| second.borrow_mut().push(v)
+            });
+            listener.send(3);
+        });
+        assert_eq!(*first.borrow(), [1, 2, 3], "first handler");
+        assert_eq!(*second.borrow(), [2, 3], "second handler");
+    }
+
+    #[test]
+    fn a_handler_runs_once_per_value_whatever_signals_it_reads() {
+        let other = RwSignal::new(0);
+        let got = Rc::new(RefCell::new(Vec::new()));
+        let listener = Listener::new(Scope::new(), {
+            let got = got.clone();
+            move |v: u32| got.borrow_mut().push((v, other.get()))
+        });
+        listener.send(1);
+        other.set(5);
+        other.set(6);
+        assert_eq!(*got.borrow(), [(1, 0)]);
+    }
+
+    #[test]
+    fn a_handler_that_disposes_its_scope_runs_none_of_the_values_queued_behind() {
+        let listener = Listener::new_empty(Scope::new());
+        let handler_scope = Scope::new();
+        let got = Log::default();
+        listener.listen_with(handler_scope, {
+            let got = got.clone();
+            move |v: u32| {
+                got.borrow_mut().push(v);
+                if v == 1 {
+                    handler_scope.dispose();
+                }
+            }
+        });
+        Effect::batch(|| {
+            listener.send(1);
+            listener.send(2);
+        });
+        listener.send(3);
+        assert_eq!(*got.borrow(), [1]);
+    }
+
+    /// A value that counts how many copies of it are alive.
+    struct Live(Rc<Cell<i32>>);
+
+    impl Live {
+        fn new(count: &Rc<Cell<i32>>) -> Live {
+            count.set(count.get() + 1);
+            Live(count.clone())
+        }
+    }
+
+    impl Clone for Live {
+        fn clone(&self) -> Live {
+            Live::new(&self.0)
+        }
+    }
+
+    impl Drop for Live {
+        fn drop(&mut self) {
+            self.0.set(self.0.get() - 1);
+        }
+    }
+
+    #[test]
+    fn after_a_batch_its_live_handler_has_run_the_listener_holds_one_value() {
+        let listener = Listener::new(Scope::new(), |_: Live| {});
+        let live = Rc::new(Cell::new(0));
+        Effect::batch(|| {
+            for _ in 0..1000 {
+                listener.send(Live::new(&live));
+            }
+        });
+        assert_eq!(live.get(), 1);
+    }
+
     /// A value that counts its drops.
     #[derive(Clone)]
     struct Counted(Rc<Cell<u32>>);
