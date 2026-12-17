@@ -273,7 +273,33 @@ pub fn load_all_volts(
 /// As well, this function skips any volt in the typical plugin directory that match the name
 /// of the dev plugin so as to support developing a plugin you actively use.
 pub fn find_all_volts(extra_plugin_paths: &[PathBuf]) -> Vec<VoltMetadata> {
-    let Some(plugin_dir) = Directory::plugins_directory() else {
+    find_volts(
+        PLUGINS_DISABLED.load(std::sync::atomic::Ordering::Relaxed),
+        Directory::plugins_directory(),
+        extra_plugin_paths,
+    )
+}
+
+static PLUGINS_DISABLED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Makes Lapce find no plugin in this process: none is loaded or activated, and no plugin
+/// theme is read.
+pub fn set_plugins_disabled() {
+    PLUGINS_DISABLED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether plugins are disabled in this process.
+pub fn plugins_disabled() -> bool {
+    PLUGINS_DISABLED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn find_volts(
+    _disabled: bool,
+    plugin_dir: Option<PathBuf>,
+    extra_plugin_paths: &[PathBuf],
+) -> Vec<VoltMetadata> {
+    let Some(plugin_dir) = plugin_dir else {
         return Vec::new();
     };
 
