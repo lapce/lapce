@@ -199,6 +199,12 @@ impl Fixture {
         self
     }
 
+    /// Starts Lapce with its plugins, still `--offline`: only the fixture's own are installed.
+    pub fn with_plugins(mut self) -> Fixture {
+        self.flags.disable_plugins = false;
+        self
+    }
+
     fn write_settings(&self) {
         let config = self.profile.path().join("config");
         std::fs::create_dir_all(&config).unwrap();

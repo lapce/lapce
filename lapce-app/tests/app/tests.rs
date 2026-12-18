@@ -341,6 +341,22 @@ pub const ALL: &[Test] = &[
         "the_palette_shows_command_keys_as_this_os_labels_them",
         the_palette_shows_command_keys_as_this_os_labels_them,
     ),
+    Test::both(
+        "a_scripted_servers_diagnostics_reach_the_status_bar_and_a_change_clears_them",
+        a_scripted_servers_diagnostics_reach_the_status_bar_and_a_change_clears_them,
+    ),
+    Test::both(
+        "a_scripted_servers_completion_opens_on_typing_and_inserts_the_accepted_item",
+        a_scripted_servers_completion_opens_on_typing_and_inserts_the_accepted_item,
+    ),
+    Test::headless_only(
+        "the_scripted_server_receives_initialize_initialized_did_open_then_completion",
+        the_scripted_server_receives_initialize_initialized_did_open_then_completion,
+    ),
+    Test::both(
+        "a_server_that_exits_early_leaves_lapce_running_and_is_logged",
+        a_server_that_exits_early_leaves_lapce_running_and_is_logged,
+    ),
 ];
 
 fn the_explorer_lists_the_fixtures_files() {
@@ -2889,4 +2905,149 @@ fn the_palette_shows_command_keys_as_this_os_labels_them() {
             lapce.press_key("Backspace", &[]);
         }
     }
+}
+
+fn status_counts(outline: &str) -> (Option<&str>, Option<&str>) {
+    let value = |name: &str| {
+        find_node(outline, &format!("Label \"{name}\" value=\""))
+            .and_then(|node| node.split("value=\"").nth(1)?.split('"').next())
+    };
+    (value("Errors"), value("Warnings"))
+}
+
+fn a_scripted_servers_diagnostics_reach_the_status_bar_and_a_change_clears_them() {
+    use crate::language_server::{Script, diagnostic};
+    let mut lapce = Lapce::start(
+        Fixture::new()
+            .file("a.txt", "alpha\nbeta\n")
+            .language_server(
+                Script::new()
+                    .on_open(vec![
+                        diagnostic(0, 5, 1, "an error"),
+                        diagnostic(1, 4, 2, "a warning"),
+                    ])
+                    .on_change(vec![]),
+            ),
+    );
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.wait_for("one error and one warning", |o| {
+        status_counts(o) == (Some("1"), Some("1"))
+    });
+    lapce.focus_editor();
+    lapce.type_text("x");
+    lapce.wait_for("the change clears both", |o| {
+        status_counts(o) == (Some("0"), Some("0"))
+    });
+}
+
+/// Types `z` and waits until the scripted server has been asked for completion and Lapce has
+/// handled its answer.
+fn type_z_for_completion(lapce: &mut Lapce) {
+    let asked = |fixture: &Fixture| {
+        fixture
+            .server_received()
+            .iter()
+            .filter(|m| m["method"] == "textDocument/completion")
+            .count()
+    };
+    let before = asked(&lapce.fixture);
+    lapce.type_keys("z");
+    let fixture = lapce.fixture.clone();
+    lapce.wait_until("the server is asked for completion", move || {
+        asked(&fixture) > before
+    });
+    lapce.settle();
+}
+
+fn a_scripted_servers_completion_opens_on_typing_and_inserts_the_accepted_item() {
+    use crate::language_server::Script;
+    let mut lapce = Lapce::start(
+        Fixture::new().file("a.txt", "alpha\n").language_server(
+            Script::new()
+                .completion("zero", "zero_inserted")
+                .completion("zebra", "zebra_inserted"),
+        ),
+    );
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.focus_editor();
+    type_z_for_completion(&mut lapce);
+    lapce.press_key("Enter", &[]);
+    lapce.settle();
+    let first = "MultilineTextInput value=\"alpha\\nzero_inserted\"";
+    let outline = lapce.snapshot();
+    assert!(
+        has_node(&outline, first),
+        "Enter accepts the first item, zero; outline:\n{outline}"
+    );
+    lapce.press_key("Enter", &[]);
+    type_z_for_completion(&mut lapce);
+    lapce.press_key("ArrowDown", &[]);
+    lapce.press_key("Enter", &[]);
+    lapce.settle();
+    let both = "MultilineTextInput value=\"alpha\\nzero_inserted\\nzebra_inserted\"";
+    let outline = lapce.snapshot();
+    assert!(
+        has_node(&outline, both),
+        "ArrowDown then Enter accepts the second item, zebra; outline:\n{outline}"
+    );
+}
+
+fn the_scripted_server_receives_initialize_initialized_did_open_then_completion() {
+    use crate::language_server::Script;
+    let mut lapce = Lapce::start(
+        Fixture::new()
+            .file("a.txt", "alpha\n")
+            .language_server(Script::new().completion("zebra", "zebra")),
+    );
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.focus_editor();
+    type_z_for_completion(&mut lapce);
+    let uri = url::Url::from_file_path(lapce.fixture.workspace().join("a.txt"))
+        .unwrap()
+        .to_string();
+    let received = lapce.fixture.server_received();
+    let methods: Vec<&str> = received
+        .iter()
+        .filter_map(|m| m["method"].as_str())
+        .collect();
+    let at = |method: &str| {
+        methods
+            .iter()
+            .position(|m| *m == method)
+            .unwrap_or_else(|| panic!("no {method} in {methods:?}"))
+    };
+    assert!(
+        at("initialize") < at("initialized")
+            && at("initialized") < at("textDocument/didOpen")
+            && at("textDocument/didOpen") < at("textDocument/completion"),
+        "the order: {methods:?}"
+    );
+    for method in ["textDocument/didOpen", "textDocument/completion"] {
+        let message = &received[at(method)];
+        assert_eq!(
+            message["params"]["textDocument"]["uri"], uri,
+            "{method}'s file: {message}"
+        );
+    }
+}
+
+fn a_server_that_exits_early_leaves_lapce_running_and_is_logged() {
+    use crate::language_server::Script;
+    let mut lapce = Lapce::start(
+        Fixture::new()
+            .file("a.txt", "alpha\n")
+            .language_server(Script::new().exit_on("initialize")),
+    );
+    let profile = lapce.fixture.profile().to_path_buf();
+    lapce.wait_until("Lapce logs that the server stopped", move || {
+        logged(&profile)
+            .lines()
+            .any(|line| line.contains("lsp server ") && line.contains(" stopped!"))
+    });
+    open_confirmed(&mut lapce, "a.txt");
+    let outline = lapce.snapshot();
+    assert!(
+        has_node(&outline, "Tab \"a.txt\""),
+        "Lapce still opens a file; outline:\n{outline}"
+    );
 }
