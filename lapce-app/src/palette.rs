@@ -1875,7 +1875,6 @@ mod tests {
         cell::RefCell,
         rc::Rc,
         sync::mpsc::{Receiver, channel},
-        time::{Duration, Instant},
     };
 
     use floem::{
@@ -1978,15 +1977,12 @@ mod tests {
             sent.pop().unwrap()
         }
 
-        /// Settles long enough for any answer already given to arrive.
-        fn settle_a_while(&mut self) {
-            for _ in 0..50 {
-                self.harness.settle().unwrap();
-                std::thread::sleep(Duration::from_millis(1));
-            }
+        /// Delivers the answers already given.
+        fn settle(&mut self) {
+            self.harness.settle().unwrap();
         }
 
-        /// Answers `request` and settles until the filtered items are `expected`.
+        /// Answers `request`, settles, and checks the filtered items are `expected`.
         fn answer_and_show(
             &mut self,
             request: FilterRequest,
@@ -1994,17 +1990,8 @@ mod tests {
             expected: &[&str],
         ) {
             request.answer(items(answer));
-            let expected = items(expected);
-            let start = Instant::now();
-            while self.filtered.get_untracked() != expected {
-                assert!(
-                    start.elapsed() < Duration::from_secs(10),
-                    "the palette shows {expected:?}, not {:?}",
-                    self.filtered.get_untracked()
-                );
-                self.harness.settle().unwrap();
-                std::thread::sleep(Duration::from_millis(1));
-            }
+            self.settle();
+            assert_eq!(self.filtered.get_untracked(), items(expected));
         }
     }
 
@@ -2064,7 +2051,7 @@ mod tests {
         let before_next_run = filter.request();
         filter.run_id.set(2);
         before_next_run.answer(items(&["before the next run"]));
-        filter.settle_a_while();
+        filter.settle();
         filter.items.set(items(&["next run"]));
         filter.answer_and_show(filter.request(), &["next run"], &["next run"]);
 
@@ -2124,7 +2111,7 @@ mod tests {
         for request in superseded {
             request.answer(items(&["superseded"]));
         }
-        filter.settle_a_while();
+        filter.settle();
         assert_eq!(*filter.shown.borrow(), [items(&["last"])]);
     }
 }
