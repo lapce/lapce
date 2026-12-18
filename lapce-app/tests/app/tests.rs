@@ -318,8 +318,8 @@ pub const ALL: &[Test] = &[
         a_tab_pressed_and_released_as_two_inputs_is_selected,
     ),
     Test::both(
-        "ctrl_shift_7_on_a_german_layout_toggles_a_line_comment",
-        ctrl_shift_7_on_a_german_layout_toggles_a_line_comment,
+        "command_shift_7_on_a_german_layout_toggles_a_line_comment",
+        command_shift_7_on_a_german_layout_toggles_a_line_comment,
     ),
     Test::both(
         "typing_counts_work_and_a_second_read_counts_none",
@@ -2716,25 +2716,32 @@ fn a_middle_click_on_a_tab_closes_it_and_keeps_the_selected_tab() {
     assert_eq!(lapce.windows().len(), 1, "Lapce runs on with its window");
 }
 
-fn ctrl_shift_7_on_a_german_layout_toggles_a_line_comment() {
+fn command_shift_7_on_a_german_layout_toggles_a_line_comment() {
+    // The host's keymaps decide the binding: toggle_line_comment is meta+/ on macOS, ctrl+/
+    // elsewhere.
+    let (os, command) = if cfg!(target_os = "macos") {
+        ("macos", "meta")
+    } else {
+        ("linux", "ctrl")
+    };
     let mut lapce = Lapce::start(Fixture::new().file("a.rs", "fn main() {}\n"));
     open_confirmed(&mut lapce, "a.rs");
     lapce.focus_editor();
     lapce.press_key("ArrowUp", &[]);
     let value = "MultilineTextInput value=\"// fn main() {}\\n\"";
-    lapce.press_physical_key("Digit7", "us", "linux", &["ctrl", "shift"]);
+    lapce.press_physical_key("Digit7", "us", os, &[command, "shift"]);
     lapce.settle();
     let outline = lapce.snapshot();
     assert!(
         !has_node(&outline, value),
-        "ctrl+shift+7 on a US layout is ctrl+&, not ctrl+/; outline:\n{outline}"
+        "{command}+shift+7 on a US layout is {command}+&, not {command}+/; outline:\n{outline}"
     );
-    lapce.press_physical_key("Digit7", "de", "linux", &["ctrl", "shift"]);
+    lapce.press_physical_key("Digit7", "de", os, &[command, "shift"]);
     lapce.settle();
     let outline = lapce.snapshot();
     assert!(
         has_node(&outline, value),
-        "ctrl+shift+7 on a German layout is ctrl+/, which comments the line; outline:\n{outline}"
+        "{command}+shift+7 on a German layout is {command}+/, which comments the line; outline:\n{outline}"
     );
 }
 
