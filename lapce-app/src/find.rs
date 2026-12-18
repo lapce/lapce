@@ -59,6 +59,9 @@ pub struct FindStatus {
 pub struct FindSearchString {
     pub content: String,
     pub regex: Option<Regex>,
+    /// The case sensitivity `regex` was built with. A compiled regex ignores
+    /// `CaseMatching`, so it has to be rebuilt when the case matching changes.
+    pub regex_case_sensitive: bool,
 }
 
 #[derive(Clone)]
@@ -100,6 +103,7 @@ impl Find {
             let find = find.clone();
             cx.create_effect(move |_| {
                 find.is_regex.with(|_| ());
+                find.case_matching.with(|_| ());
                 let s = find.search_string.with_untracked(|s| {
                     if let Some(s) = s.as_ref() {
                         s.content.clone()
@@ -165,10 +169,13 @@ impl Find {
         }
 
         let is_regex = self.is_regex.get_untracked();
+        let case_sensitive = self.case_sensitive(false);
 
         let search_string_unchanged = self.search_string.with_untracked(|search| {
             if let Some(s) = search {
-                s.content == search_string && s.regex.is_some() == is_regex
+                s.content == search_string
+                    && s.regex.is_some() == is_regex
+                    && (!is_regex || s.regex_case_sensitive == case_sensitive)
             } else {
                 false
             }
@@ -183,7 +190,7 @@ impl Find {
             false => None,
             true => RegexBuilder::new(search_string)
                 .size_limit(REGEX_SIZE_LIMIT)
-                .case_insensitive(!self.case_sensitive(false))
+                .case_insensitive(!case_sensitive)
                 .build()
                 .ok(),
         };
@@ -191,6 +198,7 @@ impl Find {
         self.search_string.set(Some(FindSearchString {
             content: search_string.to_string(),
             regex,
+            regex_case_sensitive: case_sensitive,
         }));
     }
 
@@ -542,5 +550,35 @@ impl FindResult {
 
     pub fn reset(&self) {
         self.progress.set(FindProgress::Started);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use floem::reactive::{Scope, SignalUpdate};
+    use lapce_core::selection::Selection;
+    use lapce_xi_rope::Rope;
+
+    use super::Find;
+
+    fn match_count(find: &Find, text: &Rope) -> usize {
+        let mut occurrences = Selection::new();
+        find.update_find(text, 0, text.len(), false, &mut occurrences);
+        occurrences.regions().len()
+    }
+
+    #[test]
+    fn regex_find_follows_the_case_sensitivity_toggle() {
+        let text = Rope::from("Foo foo FOO");
+        let find = Find::new(Scope::new());
+        find.is_regex.set(true);
+        find.set_find("foo");
+        assert_eq!(match_count(&find, &text), 3);
+
+        find.set_case_sensitive(true);
+        assert_eq!(match_count(&find, &text), 1);
+
+        find.set_case_sensitive(false);
+        assert_eq!(match_count(&find, &text), 3);
     }
 }
