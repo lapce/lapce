@@ -265,6 +265,10 @@ pub const ALL: &[Test] = &[
         "the_explorer_is_a_tree_of_named_rows_with_expansion_and_git_status",
         the_explorer_is_a_tree_of_named_rows_with_expansion_and_git_status,
     ),
+    Test::headless_only(
+        "the_explorer_naming_box_is_named_for_what_it_does",
+        the_explorer_naming_box_is_named_for_what_it_does,
+    ),
     Test::both(
         "the_palette_input_and_rows_are_named_and_the_selected_row_moves",
         the_palette_input_and_rows_are_named_and_the_selected_row_moves,
@@ -1949,6 +1953,50 @@ fn the_explorer_is_a_tree_of_named_rows_with_expansion_and_git_status() {
     assert_eq!(description_of(&changed), Some("modified"), "{changed}");
 }
 
+fn the_explorer_naming_box_is_named_for_what_it_does() {
+    use lapce_rpc::file::{Duplicating, Naming, NamingState, NewNode, Renaming};
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    lapce.settle();
+    let workspace = lapce.fixture.workspace().to_path_buf();
+    let a = workspace.join("a.txt");
+    let new_node = |is_dir| {
+        Naming::NewNode(NewNode {
+            state: NamingState::Naming,
+            is_dir,
+            base_path: workspace.clone(),
+            editor_needs_reset: true,
+        })
+    };
+    for (naming, name) in [
+        (new_node(false), "New File"),
+        (new_node(true), "New Folder"),
+        (
+            Naming::Renaming(Renaming {
+                state: NamingState::Naming,
+                path: a.clone(),
+                editor_needs_reset: true,
+            }),
+            "Rename",
+        ),
+        (
+            Naming::Duplicating(Duplicating {
+                state: NamingState::Naming,
+                path: a.clone(),
+                editor_needs_reset: true,
+            }),
+            "Duplicate",
+        ),
+    ] {
+        lapce.with_headless(move |lapce| {
+            use floem::reactive::SignalUpdate;
+            first_tab(lapce).file_explorer.naming.set(naming);
+        });
+        lapce.wait_for(&format!("the naming box named {name}"), |o| {
+            has_node(o, &format!("TextInput \"{name}\""))
+        });
+    }
+}
+
 fn the_palette_input_and_rows_are_named_and_the_selected_row_moves() {
     let mut lapce = Lapce::start(three_files());
     lapce.settle();
@@ -2196,6 +2244,10 @@ fn source_control_files_are_named_with_status_and_their_checkbox_toggles() {
         !has_state(&after, "checked"),
         "excluded after a click: {after}"
     );
+    activate(&mut lapce, row);
+    lapce.wait_for("clicking changed.txt opens its diff in a tab", |o| {
+        has_node(o, "Tab \"changed.txt")
+    });
 }
 
 fn the_panel_switcher_button_shows_its_panel_and_is_selected() {
@@ -2294,15 +2346,18 @@ fn each_state_reaches_the_semantics_stream_without_a_frame() {
         Fixture::new()
             .file("a.txt", "alpha\n")
             .file("b.txt", "beta\n")
+            .file("dir/c.txt", "gamma\n")
             .git("main", &[]),
     );
     open_confirmed(&mut lapce, "a.txt");
     open_confirmed(&mut lapce, "b.txt");
     lapce.press_command_key("p", &["shift"]);
     lapce.settle();
-    let (a, b) = (
-        lapce.fixture.workspace().join("a.txt"),
-        lapce.fixture.workspace().join("b.txt"),
+    let workspace = lapce.fixture.workspace().to_path_buf();
+    let (a, b, dir) = (
+        workspace.join("a.txt"),
+        workspace.join("b.txt"),
+        workspace.join("dir"),
     );
     let failures = lapce.with_headless(move |lapce| {
         use floem::{
@@ -2311,7 +2366,11 @@ fn each_state_reaches_the_semantics_stream_without_a_frame() {
             reactive::{SignalGet, SignalUpdate},
             window::WindowIdExt,
         };
-        use lapce_rpc::{file::FileNodeViewKind, source_control::FileDiff};
+        use lapce_app::panel::{kind::PanelKind, position::PanelContainerPosition};
+        use lapce_rpc::{
+            file::{FileNodeViewKind, Naming, NamingState, NewNode},
+            source_control::FileDiff,
+        };
         let root = lapce.app.windows()[0].root_view().expect("a root view");
         let mut updates = TreeUpdates::new(root);
         let _ = updates.next_update();
@@ -2432,6 +2491,90 @@ fn each_state_reaches_the_semantics_stream_without_a_frame() {
             }),
         );
 
+        tab.palette
+            .input_editor
+            .doc()
+            .reload(lapce_xi_rope::Rope::from("typed"), false);
+        lapce.app.settle().unwrap();
+        let update = updates.next_update();
+        check(
+            "the palette input's value",
+            update.nodes.iter().any(|(_, n)| {
+                n.role() == Role::TextInput && n.value() == Some("typed")
+            }),
+        );
+
+        main_split
+            .get_diagnostic_data(&b)
+            .diagnostics
+            .set(im::vector![lsp_types::Diagnostic {
+                severity: Some(lsp_types::DiagnosticSeverity::WARNING),
+                ..lsp_types::Diagnostic::default()
+            }]);
+        let update = updates.next_update();
+        check(
+            "the warning count",
+            sent(&update, Role::Label, "Warnings")
+                .is_some_and(|n| n.value() == Some("1")),
+        );
+
+        tab.file_explorer.toggle_expand(&dir);
+        lapce.app.settle().unwrap();
+        let update = updates.next_update();
+        check(
+            "dir's explorer row expanded",
+            sent(&update, Role::TreeItem, "dir")
+                .is_some_and(|n| n.is_expanded() == Some(true)),
+        );
+
+        tab.source_control.file_diffs.update(|diffs| {
+            let c = dir.join("c.txt");
+            diffs.insert(c.clone(), (FileDiff::Modified(c), true));
+        });
+        let update = updates.next_update();
+        check(
+            "dir's explorer row contains changes",
+            sent(&update, Role::TreeItem, "dir")
+                .is_some_and(|n| n.description() == Some("contains changes")),
+        );
+
+        let new_node = |is_dir| {
+            Naming::NewNode(NewNode {
+                state: NamingState::Naming,
+                is_dir,
+                base_path: workspace.clone(),
+                editor_needs_reset: true,
+            })
+        };
+        tab.file_explorer.naming.set(new_node(false));
+        lapce.app.settle().unwrap();
+        let _ = updates.next_update();
+        tab.file_explorer.naming.update(|naming| {
+            if let Naming::NewNode(new) = naming {
+                new.is_dir = true;
+            }
+        });
+        lapce.app.settle().unwrap();
+        let update = updates.next_update();
+        check(
+            "the naming box's name",
+            update
+                .nodes
+                .iter()
+                .any(|(_, n)| n.label() == Some("New Folder")),
+        );
+        tab.file_explorer.naming.set(Naming::None);
+        let _ = updates.next_update();
+
+        tab.panel
+            .toggle_container_visual(&PanelContainerPosition::Bottom);
+        let update = updates.next_update();
+        check(
+            "the bottom panel toggle",
+            sent(&update, Role::Button, "Toggle Bottom Panel")
+                .is_some_and(|n| n.toggled() == Some(Toggled::False)),
+        );
+
         tab.panel
             .hide_panel(&lapce_app::panel::kind::PanelKind::FileExplorer);
         let update = updates.next_update();
@@ -2444,6 +2587,32 @@ fn each_state_reaches_the_semantics_stream_without_a_frame() {
             "the File Explorer switcher",
             sent(&update, Role::Button, "File Explorer")
                 .is_some_and(|n| n.is_selected() != Some(true)),
+        );
+
+        tab.panel
+            .toggle_container_visual(&PanelContainerPosition::Right);
+        let update = updates.next_update();
+        check(
+            "the right panel toggle",
+            sent(&update, Role::Button, "Toggle Right Panel")
+                .is_some_and(|n| n.toggled() == Some(Toggled::True)),
+        );
+
+        tab.panel.show_panel(&PanelKind::SourceControl);
+        lapce.app.settle().unwrap();
+        let _ = updates.next_update();
+        tab.source_control.file_diffs.update(|diffs| {
+            if let Some((_, checked)) = diffs.get_mut(&a) {
+                *checked = false;
+            }
+        });
+        lapce.app.settle().unwrap();
+        let update = updates.next_update();
+        check(
+            "a.txt's Source Control checkbox",
+            update.nodes.iter().any(|(_, n)| {
+                n.role() == Role::CheckBox && n.toggled() == Some(Toggled::False)
+            }),
         );
         failures
     });
