@@ -20,6 +20,7 @@ pub const SERVE: &str = "--scripted-language-server";
 pub struct Script {
     on_open: Option<Vec<Value>>,
     on_change: Option<Vec<Value>>,
+    on_signal: Option<Vec<Value>>,
     completion: Vec<(String, String)>,
     exit_on: Option<String>,
 }
@@ -38,6 +39,13 @@ impl Script {
     /// Publishes `diagnostics` for a file when it changes.
     pub fn on_change(mut self, diagnostics: Vec<Value>) -> Script {
         self.on_change = Some(diagnostics);
+        self
+    }
+
+    /// Publishes `diagnostics` for the last file opened when the test calls
+    /// [`Fixture::signal_server`], and for nothing else.
+    pub fn on_signal(mut self, diagnostics: Vec<Value>) -> Script {
+        self.on_signal = Some(diagnostics);
         self
     }
 
@@ -91,6 +99,8 @@ impl Fixture {
                 "on_change": script.on_change,
                 "completion": completion,
                 "exit_on": script.exit_on,
+                "on_signal": script.on_signal,
+                "signal": folder.join("signal"),
             })
             .to_string(),
         )
@@ -118,6 +128,11 @@ impl Fixture {
                 ("lapce.wasm", plugin_text(&start).as_bytes()),
             ],
         )
+    }
+
+    /// Has the scripted server publish its `on_signal` diagnostics.
+    pub fn signal_server(&self) {
+        std::fs::write(folder(self).join("signal"), "").unwrap();
     }
 
     /// The messages the scripted server received, in order.
@@ -174,7 +189,24 @@ pub fn serve(script: &Path) -> ! {
         .open(script["record"].as_str().unwrap())
         .unwrap();
     let mut input = BufReader::new(std::io::stdin().lock());
-    let mut output = std::io::stdout().lock();
+    let opened = std::sync::Arc::new(std::sync::Mutex::new(None::<Value>));
+    if let Some(diagnostics) = script["on_signal"].as_array().cloned() {
+        let signal = PathBuf::from(script["signal"].as_str().unwrap());
+        let opened = opened.clone();
+        std::thread::spawn(move || {
+            loop {
+                let uri = opened.lock().unwrap().clone();
+                if let (Some(uri), true) = (uri, signal.exists()) {
+                    send(json!({
+                        "method": "textDocument/publishDiagnostics",
+                        "params": { "uri": uri, "diagnostics": diagnostics },
+                    }));
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        });
+    }
     while let Some(message) = read_message(&mut input) {
         writeln!(record, "{message}").unwrap();
         let method = message["method"].as_str().unwrap_or_default();
@@ -182,6 +214,9 @@ pub fn serve(script: &Path) -> ! {
             std::process::exit(0);
         }
         let uri = &message["params"]["textDocument"]["uri"];
+        if method == "textDocument/didOpen" {
+            *opened.lock().unwrap() = Some(uri.clone());
+        }
         match method {
             "initialize" => {
                 let capabilities = json!({
@@ -190,10 +225,7 @@ pub fn serve(script: &Path) -> ! {
                         "completionProvider": {},
                     },
                 });
-                send(
-                    &mut output,
-                    json!({ "id": message["id"], "result": capabilities }),
-                );
+                send(json!({ "id": message["id"], "result": capabilities }));
             }
             "textDocument/didOpen" | "textDocument/didChange" => {
                 let key = if method == "textDocument/didOpen" {
@@ -202,22 +234,18 @@ pub fn serve(script: &Path) -> ! {
                     "on_change"
                 };
                 if let Some(diagnostics) = script[key].as_array() {
-                    send(
-                        &mut output,
-                        json!({
-                            "method": "textDocument/publishDiagnostics",
-                            "params": { "uri": uri, "diagnostics": diagnostics },
-                        }),
-                    );
+                    send(json!({
+                        "method": "textDocument/publishDiagnostics",
+                        "params": { "uri": uri, "diagnostics": diagnostics },
+                    }));
                 }
             }
-            "textDocument/completion" => send(
-                &mut output,
-                json!({ "id": message["id"], "result": script["completion"] }),
-            ),
+            "textDocument/completion" => {
+                send(json!({ "id": message["id"], "result": script["completion"] }))
+            }
             "exit" => std::process::exit(0),
             _ if message.get("id").is_some() => {
-                send(&mut output, json!({ "id": message["id"], "result": null }))
+                send(json!({ "id": message["id"], "result": null }))
             }
             _ => {}
         }
@@ -245,7 +273,10 @@ fn read_message(input: &mut impl BufRead) -> Option<Value> {
     serde_json::from_slice(&body).ok()
 }
 
-fn send(output: &mut impl Write, mut message: Value) {
+/// Writes `message` to stdout whole, so the signal thread's and the main loop's do not
+/// interleave.
+fn send(mut message: Value) {
+    let mut output = std::io::stdout().lock();
     message["jsonrpc"] = json!("2.0");
     let body = message.to_string();
     write!(output, "Content-Length: {}\r\n\r\n{body}", body.len()).unwrap();
