@@ -1,8 +1,8 @@
 use crate::{
     Test,
     driver::{
-        CountingListener, Fixture, Lapce, count_nodes, find_node, has_node, logged,
-        node_id, nodes, subtree,
+        CountingListener, Fixture, Lapce, bounds, count_nodes, find_node, has_node,
+        logged, node_id, nodes, subtree,
     },
 };
 
@@ -357,7 +357,6 @@ pub const ALL: &[Test] = &[
         "a_server_that_exits_early_leaves_lapce_running_and_is_logged",
         a_server_that_exits_early_leaves_lapce_running_and_is_logged,
     ),
-    // The ceilings are measured on Linux; other OSes differ in keymaps, menus and font metrics.
     Test::both(
         "the_problem_panel_lists_diagnostics_by_message_and_severity_while_shown",
         the_problem_panel_lists_diagnostics_by_message_and_severity_while_shown,
@@ -370,6 +369,15 @@ pub const ALL: &[Test] = &[
         "showing_and_hiding_the_problem_panel_repeatedly_raises_nothing",
         showing_and_hiding_the_problem_panel_repeatedly_raises_nothing,
     ),
+    Test::headless_only(
+        "a_collapsed_file_stays_collapsed_when_the_problem_panel_is_hidden_and_shown",
+        a_collapsed_file_stays_collapsed_when_the_problem_panel_is_hidden_and_shown,
+    ),
+    Test::headless_only(
+        "a_scrolled_problem_section_keeps_its_offset_when_the_panel_is_hidden_and_shown",
+        a_scrolled_problem_section_keeps_its_offset_when_the_panel_is_hidden_and_shown,
+    ),
+    // The ceilings are measured on Linux; other OSes differ in keymaps, menus and font metrics.
     #[cfg(target_os = "linux")]
     Test::headless_only(
         "typing_a_character_in_a_10000_line_file_stays_within_its_work_budget",
@@ -3207,26 +3215,37 @@ fn an_update_of_100_diagnostics_with_the_problem_panel_shown_stays_within_its_wo
     );
 }
 
-/// The problem panel's rows as (file, message, severity), sorted: each diagnostic is a
-/// ListBoxOption named by its message, with its severity as its description, under a Group named
-/// by its file.
-fn problem_rows(outline: &str) -> Vec<(String, String, String)> {
+/// The problem panel's rows as (section, file, message, severity), sorted: each section is a
+/// ListBox, each file in it a Group, and each diagnostic in that a ListBoxOption named by its
+/// message, with its severity as its description.
+fn problem_rows(outline: &str) -> Vec<(String, String, String, String)> {
     let indent = |line: &str| line.len() - line.trim_start().len();
     let name = |line: &str| line.split('"').nth(1).unwrap_or_default().to_string();
     let lines: Vec<&str> = outline.lines().collect();
+    let enclosing = |i: usize, role: &str| {
+        let prefix = format!("{role} \"");
+        let mut depth = indent(lines[i]);
+        lines[..i].iter().rev().find_map(|above| {
+            if indent(above) >= depth {
+                return None;
+            }
+            depth = indent(above);
+            above.trim_start().starts_with(&prefix).then(|| name(above))
+        })
+    };
     let mut rows = Vec::new();
     for (i, line) in lines.iter().enumerate() {
         if !line.trim_start().starts_with("ListBoxOption \"") {
             continue;
         }
-        let Some(group) = lines[..i].iter().rev().find(|above| {
-            indent(above) < indent(line)
-                && above.trim_start().starts_with("Group \"")
-        }) else {
+        let (Some(file), Some(section)) =
+            (enclosing(i, "Group"), enclosing(i, "ListBox"))
+        else {
             continue;
         };
         rows.push((
-            name(group),
+            section,
+            file,
             name(line),
             description_of(line).unwrap_or_default().to_string(),
         ));
@@ -3235,18 +3254,39 @@ fn problem_rows(outline: &str) -> Vec<(String, String, String)> {
     rows
 }
 
-fn row(file: &str, message: &str, severity: &str) -> (String, String, String) {
-    (file.into(), message.into(), severity.into())
+fn row(
+    section: &str,
+    file: &str,
+    message: &str,
+    severity: &str,
+) -> (String, String, String, String) {
+    (section.into(), file.into(), message.into(), severity.into())
+}
+
+/// The first row of a problem section whose top is in view.
+fn first_row_in_view(outline: &str, section: &str) -> Option<String> {
+    let (_, top, _, _) =
+        find_node(outline, &format!("ListBox \"{section}\"")).and_then(bounds)?;
+    let rows = subtree(outline, &format!("ListBox \"{section}\""))?;
+    rows.into_iter()
+        .filter(|node| node.starts_with("ListBoxOption \""))
+        .find(|node| bounds(node).is_some_and(|(_, y, _, _)| y >= top))
+        .map(|node| node.split('"').nth(1).unwrap_or_default().to_string())
 }
 
 /// Lapce with the scripted server running for a.txt and b.txt, and `script`'s publishes to come.
 fn two_files_with_a_server(script: crate::language_server::Script) -> Lapce {
-    let mut lapce = Lapce::start(
+    with_a_server(
         Fixture::new()
             .file("a.txt", "alpha\nbeta\n")
-            .file("b.txt", "gamma\ndelta\nepsilon\n")
-            .language_server(script),
-    );
+            .file("b.txt", "gamma\ndelta\nepsilon\n"),
+        script,
+    )
+}
+
+/// Lapce on `fixture` with the scripted server running, and `script`'s publishes to come.
+fn with_a_server(fixture: Fixture, script: crate::language_server::Script) -> Lapce {
+    let mut lapce = Lapce::start(fixture.language_server(script));
     lapce.settle();
     let fixture = lapce.fixture.clone();
     lapce.wait_until("the server is initialized", move || {
@@ -3282,8 +3322,8 @@ fn the_problem_panel_lists_diagnostics_by_message_and_severity_while_shown() {
     assert_eq!(
         problem_rows(&outline),
         vec![
-            row("a.txt", "error in a", "error"),
-            row("a.txt", "warning in a", "warning"),
+            row("Errors", "a.txt", "error in a", "error"),
+            row("Warnings", "a.txt", "warning in a", "warning"),
         ],
         "published while hidden, listed when shown; outline:\n{outline}"
     );
@@ -3293,9 +3333,9 @@ fn the_problem_panel_lists_diagnostics_by_message_and_severity_while_shown() {
     assert_eq!(
         problem_rows(&outline),
         vec![
-            row("a.txt", "error in a", "error"),
-            row("a.txt", "warning in a", "warning"),
-            row("b.txt", "error in b", "error"),
+            row("Errors", "a.txt", "error in a", "error"),
+            row("Errors", "b.txt", "error in b", "error"),
+            row("Warnings", "a.txt", "warning in a", "warning"),
         ],
         "published while shown; outline:\n{outline}"
     );
@@ -3304,7 +3344,7 @@ fn the_problem_panel_lists_diagnostics_by_message_and_severity_while_shown() {
         lapce.wait_for("a cleared", |o| status_counts(o) == (Some("1"), Some("0")));
     assert_eq!(
         problem_rows(&outline),
-        vec![row("b.txt", "error in b", "error")],
+        vec![row("Errors", "b.txt", "error in b", "error")],
         "a cleared; outline:\n{outline}"
     );
 }
@@ -3349,7 +3389,72 @@ fn showing_and_hiding_the_problem_panel_repeatedly_raises_nothing() {
     let outline = lapce.snapshot();
     assert_eq!(
         problem_rows(&outline),
-        vec![row("a.txt", "error in a", "error")],
+        vec![row("Errors", "a.txt", "error in a", "error")],
         "shown again after the toggles; outline:\n{outline}"
+    );
+}
+
+fn a_collapsed_file_stays_collapsed_when_the_problem_panel_is_hidden_and_shown() {
+    use crate::language_server::{Script, diagnostic};
+    let mut lapce = two_files_with_a_server(Script::new().on_signal_for(
+        "a.txt",
+        vec![
+            diagnostic(0, 5, 1, "first error in a"),
+            diagnostic(1, 4, 1, "second error in a"),
+        ],
+    ));
+    lapce.fixture.signal_server();
+    lapce.wait_for("a's errors", |o| status_counts(o).0 == Some("2"));
+    lapce.click_panel_switcher("Problems");
+    lapce.settle();
+    let (x, y, w, _) = lapce.node_bounds("Group \"a.txt\"");
+    lapce.click_at(x + w / 2.0, y + 4.0);
+    let outline = lapce.wait_for("a.txt collapsed", |o| problem_rows(o).is_empty());
+    assert!(
+        has_node(&outline, "Group \"a.txt\""),
+        "a.txt is still listed; outline:\n{outline}"
+    );
+    lapce.click_panel_switcher("Terminal");
+    lapce.settle();
+    lapce.click_panel_switcher("Problems");
+    lapce.settle();
+    let outline = lapce.snapshot();
+    assert!(
+        has_node(&outline, "Group \"a.txt\"") && problem_rows(&outline).is_empty(),
+        "a.txt is listed and still collapsed; outline:\n{outline}"
+    );
+}
+
+fn a_scrolled_problem_section_keeps_its_offset_when_the_panel_is_hidden_and_shown() {
+    use crate::language_server::{Script, diagnostic};
+    let text: String = (0..60).map(|i| format!("line {i}\n")).collect();
+    let diagnostics = (0..60)
+        .map(|line| diagnostic(line, 4, 1, &format!("error {line:02}")))
+        .collect();
+    let mut lapce = with_a_server(
+        Fixture::new().file("a.txt", &text),
+        Script::new().on_signal_for("a.txt", diagnostics),
+    );
+    lapce.fixture.signal_server();
+    lapce.wait_for("60 errors", |o| status_counts(o).0 == Some("60"));
+    lapce.click_panel_switcher("Problems");
+    lapce.settle();
+    lapce.scroll_into_view("ListBoxOption \"error 59\"");
+    lapce.settle();
+    let outline = lapce.snapshot();
+    let scrolled = first_row_in_view(&outline, "Errors");
+    assert!(
+        scrolled.as_deref().is_some_and(|first| first != "error 00"),
+        "scrolled down, the first row in view is {scrolled:?}; outline:\n{outline}"
+    );
+    lapce.click_panel_switcher("Terminal");
+    lapce.settle();
+    lapce.click_panel_switcher("Problems");
+    lapce.settle();
+    let outline = lapce.snapshot();
+    assert_eq!(
+        first_row_in_view(&outline, "Errors"),
+        scrolled,
+        "hidden and shown; outline:\n{outline}"
     );
 }

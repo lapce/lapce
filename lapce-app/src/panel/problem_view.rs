@@ -2,6 +2,7 @@ use std::{path::PathBuf, rc::Rc, sync::Arc};
 
 use floem::{
     ParentView, View,
+    accesskit::Role,
     event::listener,
     peniko::Color,
     reactive::{Effect, ReadSignal, RwSignal, SignalGet, SignalUpdate, SignalWith},
@@ -56,6 +57,10 @@ fn problem_section(
     let config = window_tab_data.common.config;
     let main_split = window_tab_data.main_split.clone();
     let internal_command = window_tab_data.common.internal_command;
+    let section_name = match severity {
+        DiagnosticSeverity::ERROR => "Errors",
+        _ => "Warnings",
+    };
     Stack::new()
         .children({
             Scroll::new(
@@ -75,6 +80,10 @@ fn problem_section(
                 )
                 .style(|s| s.flex_col().width_pct(100.0).line_height(1.8)),
             )
+            .semantics(move |node| {
+                node.set_role(Role::ListBox);
+                node.set_label(section_name);
+            })
             .style(|s| s.overflow_x(floem::taffy::Overflow::Hidden))
             .style(|s| s.absolute().size_pct(100.0, 100.0))
         })
@@ -136,6 +145,7 @@ fn file_view(
         path
     };
     let style_path = path.clone();
+    let group_name = path.to_string_lossy().into_owned();
 
     let icon = match severity {
         DiagnosticSeverity::ERROR => LapceIcons::ERROR,
@@ -266,6 +276,10 @@ fn file_view(
             )
             .style(|s| s.flex_col().width_pct(100.0).min_width_pct(0.0)),
         ))
+        .semantics(move |node| {
+            node.set_role(Role::Group);
+            node.set_label(group_name.clone());
+        })
         .style(move |s| {
             s.width_pct(100.0)
                 .items_start()
@@ -282,7 +296,12 @@ fn item_view(
     internal_command: Listener<InternalCommand>,
     config: ReadSignal<Arc<LapceConfig>>,
 ) -> impl View {
-    let related = d.diagnostic.related_information.unwrap_or_default();
+    let related = d.diagnostic.related_information.clone().unwrap_or_default();
+    let message = d.diagnostic.message.clone();
+    let severity_name = match d.diagnostic.severity {
+        Some(DiagnosticSeverity::ERROR) => "error",
+        _ => "warning",
+    };
     let position = if let Some((start, _)) = d.range {
         EditorPosition::Offset(start)
     } else {
@@ -347,6 +366,11 @@ fn item_view(
                     internal_command.send(InternalCommand::JumpToLocation {
                         location: location.clone(),
                     });
+                })
+                .semantics(move |node| {
+                    node.set_role(Role::ListBoxOption);
+                    node.set_label(message.clone());
+                    node.set_description(severity_name);
                 })
                 .style(|s| s.width_pct(100.0).min_width_pct(0.0)),
             related_view(related, internal_command, config),
