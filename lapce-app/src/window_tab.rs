@@ -486,6 +486,7 @@ impl WindowTabData {
                             .map(|(key, value)| (*key, cx.create_rw_signal(*value)))
                             .collect(),
                     ),
+                    problem_collapsed: cx.create_rw_signal(im::HashSet::new()),
                     common: common.clone(),
                 }
             })

@@ -5,13 +5,17 @@ use floem::{
     accesskit::Role,
     event::listener,
     peniko::Color,
-    reactive::{Effect, ReadSignal, RwSignal, SignalGet, SignalUpdate, SignalWith},
+    reactive::{
+        Effect, Memo, ReadSignal, RwSignal, SignalGet, SignalUpdate, SignalWith,
+    },
     style::{CursorStyle, Style},
     views::{Decorators, Label, Scroll, Stack, Svg},
 };
 use lsp_types::{DiagnosticRelatedInformation, DiagnosticSeverity};
 
-use super::{data::PanelSection, position::PanelPosition, view::PanelBuilder};
+use super::{
+    data::PanelSection, kind::PanelKind, position::PanelPosition, view::PanelBuilder,
+};
 use crate::{
     command::InternalCommand,
     config::{LapceConfig, color::LapceColor, icon::LapceIcons},
@@ -57,6 +61,9 @@ fn problem_section(
     let config = window_tab_data.common.config;
     let main_split = window_tab_data.main_split.clone();
     let internal_command = window_tab_data.common.internal_command;
+    let panel = window_tab_data.panel.clone();
+    let problem_collapsed = window_tab_data.panel.problem_collapsed;
+    let shown = Memo::new(move |_| panel.is_panel_shown(&PanelKind::Problem));
     let section_name = match severity {
         DiagnosticSeverity::ERROR => "Errors",
         _ => "Warnings",
@@ -65,7 +72,13 @@ fn problem_section(
         .children({
             Scroll::new(
                 keyed_stack(
-                    move || main_split.diagnostics.get(),
+                    move || {
+                        if shown.get() {
+                            main_split.diagnostics.get()
+                        } else {
+                            im::HashMap::new()
+                        }
+                    },
                     |(p, _)| p.clone(),
                     move |(path, diagnostic_data)| {
                         file_view(
@@ -73,6 +86,7 @@ fn problem_section(
                             path,
                             diagnostic_data,
                             severity,
+                            problem_collapsed,
                             internal_command,
                             config,
                         )
@@ -95,10 +109,17 @@ fn file_view(
     path: PathBuf,
     diagnostic_data: DiagnosticData,
     severity: DiagnosticSeverity,
+    problem_collapsed: RwSignal<im::HashSet<(PanelSection, PathBuf)>>,
     internal_command: Listener<InternalCommand>,
     config: ReadSignal<Arc<LapceConfig>>,
 ) -> impl View {
-    let collapsed = RwSignal::new(false);
+    let section = match severity {
+        DiagnosticSeverity::ERROR => PanelSection::Error,
+        _ => PanelSection::Warn,
+    };
+    let key = (section, path.clone());
+    let collapsed = Memo::new(move |_| problem_collapsed.with(|c| c.contains(&key)));
+    let toggle_key = (section, path.clone());
 
     let diagnostics = RwSignal::new(im::Vector::new());
     Effect::new(move |_| {
@@ -203,7 +224,11 @@ fn file_view(
                                 .style(move |s| s.width_pct(100.0).min_width(0.0)),
                         )
                         .on_event_stop(listener::Click, move |_, _| {
-                            collapsed.update(|collapsed| *collapsed = !*collapsed);
+                            problem_collapsed.update(|c| {
+                                if c.remove(&toggle_key).is_none() {
+                                    c.insert(toggle_key.clone());
+                                }
+                            });
                         })
                         .style(move |s| {
                             let config = config.get();

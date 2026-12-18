@@ -1,4 +1,4 @@
-use std::rc::Rc;
+use std::{path::PathBuf, rc::Rc};
 
 use floem::{
     kurbo::Size,
@@ -88,6 +88,8 @@ pub struct PanelData {
     pub size: RwSignal<PanelSize>,
     pub available_size: Memo<Size>,
     pub sections: RwSignal<im::HashMap<PanelSection, RwSignal<bool>>>,
+    /// The files collapsed in the problem panel, by section.
+    pub problem_collapsed: RwSignal<im::HashSet<(PanelSection, PathBuf)>>,
     pub common: Rc<CommonData>,
 }
 
@@ -172,6 +174,7 @@ impl PanelData {
             size,
             available_size,
             sections,
+            problem_collapsed: cx.create_rw_signal(im::HashSet::new()),
             common,
         }
     }
@@ -246,6 +249,20 @@ impl PanelData {
             }
         }
         false
+    }
+
+    /// Whether `kind` is the selected panel of a shown position, tracked.
+    pub fn is_panel_shown(&self, kind: &PanelKind) -> bool {
+        let Some((index, position)) =
+            self.panels.with(|panels| panel_position(panels, kind))
+        else {
+            return false;
+        };
+        self.styles.with(|styles| {
+            styles
+                .get(&position)
+                .is_some_and(|style| style.shown && style.active == index)
+        })
     }
 
     pub fn show_panel(&self, kind: &PanelKind) {
