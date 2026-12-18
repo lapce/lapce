@@ -5,6 +5,7 @@ use floem::ui_events::pointer::PointerButton;
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
 use std::{
+    cell::Cell,
     io::{BufReader, IsTerminal, Read, Write},
     ops::Range,
     path::PathBuf,
@@ -856,6 +857,10 @@ fn editor_tab_header(
         let child_for_close = child.clone();
         let child_for_mouse_close = child.clone();
         let child_for_mouse_close_2 = child.clone();
+        // floem sends Click after any press but a secondary one, so a middle press, which closes
+        // the tab, would select it too.
+        let other_button_pressed = Rc::new(Cell::new(false));
+        let other_button_pressed_for_click = other_button_pressed.clone();
         let main_split = main_split.clone();
         let plugin = plugin.clone();
         let info = child.view_info(editors, diff_editors, plugin, config);
@@ -1020,6 +1025,11 @@ fn editor_tab_header(
                         }
                     })
                     .on_event(listener::PointerDown, move |_, pointer_event| {
+                        other_button_pressed.set(
+                            pointer_event.button.is_some_and(|button| {
+                                button != PointerButton::Primary
+                            }),
+                        );
                         if pointer_event.button == Some(PointerButton::Auxiliary) {
                             let editor_tab_id =
                                 editor_tab.with_untracked(|t| t.editor_tab_id);
@@ -1143,9 +1153,11 @@ fn editor_tab_header(
             })
             .debug_name("Tab and Active Indicator")
             .on_event_stop(listener::Click, move |_, _| {
-                editor_tab.update(|editor_tab| {
-                    editor_tab.active = i.get_untracked();
-                });
+                if !other_button_pressed_for_click.replace(false) {
+                    editor_tab.update(|editor_tab| {
+                        editor_tab.active = i.get_untracked();
+                    });
+                }
             })
             .semantics(move |node| {
                 node.set_role(Role::Tab);
