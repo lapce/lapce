@@ -2957,8 +2957,8 @@ fn a_scripted_servers_completion_opens_on_typing_and_inserts_the_accepted_item()
     let mut lapce = Lapce::start(
         Fixture::new().file("a.txt", "alpha\n").language_server(
             Script::new()
-                .completion("zebra", "zebra_inserted")
-                .completion("zero", "zero_inserted"),
+                .completion("zero", "zero_inserted")
+                .completion("zebra", "zebra_inserted"),
         ),
     );
     open_confirmed(&mut lapce, "a.txt");
