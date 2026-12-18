@@ -1,5 +1,5 @@
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
     ffi::OsString,
     path::PathBuf,
@@ -16,7 +16,6 @@ use anyhow::Result;
 use floem::{
     ext_event::create_ext_action,
     reactive::{ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
-    receiver_signal::ChannelSignal,
     ui_events::keyboard::Modifiers,
 };
 use im::Vector;
@@ -132,20 +131,12 @@ pub(crate) struct FilterRequest {
     pub(crate) run_id: u64,
     pub(crate) input: String,
     pub(crate) items: im::Vector<PaletteItem>,
-    preselect_index: Option<usize>,
-    reply: Sender<FilterAnswer>,
+    reply: Box<dyn FnOnce(im::Vector<PaletteItem>) + Send>,
 }
-
-type FilterAnswer = (u64, String, im::Vector<PaletteItem>, Option<usize>);
 
 impl FilterRequest {
     pub(crate) fn answer(self, items: im::Vector<PaletteItem>) {
-        if let Err(err) =
-            self.reply
-                .send((self.run_id, self.input, items, self.preselect_index))
-        {
-            tracing::error!("{:?}", err);
-        }
+        (self.reply)(items);
     }
 }
 
@@ -160,8 +151,10 @@ struct PaletteFilter {
 }
 
 impl PaletteFilter {
-    /// Sends a request to `requests` when the items or the input change, and applies each
-    /// answer whose run and input still match. Returns the filtered items.
+    /// Sends a request to `requests` when the items or the input change. Each answer arrives
+    /// as an event and is applied if its run and input still match. A newer request disposes
+    /// the previous one's scope, so only the latest request's answer is delivered. Returns the
+    /// filtered items.
     fn start(
         self,
         cx: Scope,
@@ -174,10 +167,38 @@ impl PaletteFilter {
             preselect_index,
             index,
         } = self;
-        let (resp_tx, resp_rx) = channel();
+        let (filtered_items, set_filtered_items) =
+            cx.create_signal(im::Vector::new());
+        let latest: Rc<Cell<Option<Scope>>> = Rc::new(Cell::new(None));
+        let send = move |run: u64,
+                         filter_input: String,
+                         items: im::Vector<PaletteItem>,
+                         preselect_index: Option<usize>| {
+            if let Some(superseded) = latest.take() {
+                superseded.dispose();
+            }
+            let scope = cx.create_child();
+            latest.set(Some(scope));
+            let applied_input = filter_input.clone();
+            let reply = create_ext_action(scope, move |new_items| {
+                if run_id.get_untracked() == run
+                    && input.get_untracked().input == applied_input
+                {
+                    set_filtered_items.set(new_items);
+                    index.set(preselect_index.unwrap_or(0));
+                }
+            });
+            if let Err(err) = requests.send(FilterRequest {
+                run_id: run,
+                input: filter_input,
+                items,
+                reply: Box::new(reply),
+            }) {
+                tracing::error!("{:?}", err);
+            }
+        };
         {
-            let requests = requests.clone();
-            let resp_tx = resp_tx.clone();
+            let send = send.clone();
             // this effect only monitors items change
             cx.create_effect(move |_| {
                 let items = items.get();
@@ -185,15 +206,7 @@ impl PaletteFilter {
                 let run_id = run_id.get_untracked();
                 let preselect_index =
                     preselect_index.try_update(|i| i.take()).unwrap();
-                if let Err(err) = requests.send(FilterRequest {
-                    run_id,
-                    input: input.input,
-                    items,
-                    preselect_index,
-                    reply: resp_tx.clone(),
-                }) {
-                    tracing::error!("{:?}", err);
-                }
+                send(run_id, input.input, items, preselect_index);
             });
         }
         // this effect only monitors input change
@@ -205,32 +218,8 @@ impl PaletteFilter {
             }
             let items = items.get_untracked();
             let run_id = run_id.get_untracked();
-            if let Err(err) = requests.send(FilterRequest {
-                run_id,
-                input: input.input,
-                items,
-                preselect_index: None,
-                reply: resp_tx.clone(),
-            }) {
-                tracing::error!("{:?}", err);
-            }
+            send(run_id, input.input, items, None);
             kind
-        });
-        let (filtered_items, set_filtered_items) =
-            cx.create_signal(im::Vector::new());
-        let resp = ChannelSignal::new(resp_rx);
-        cx.create_effect(move |_| {
-            if let Some((filter_run_id, filter_input, new_items, preselect_index)) =
-                resp.get()
-            {
-                if run_id.get_untracked() == filter_run_id
-                    && input.get_untracked().input == filter_input
-                {
-                    set_filtered_items.set(new_items);
-                    let i = preselect_index.unwrap_or(0);
-                    index.set(i);
-                }
-            }
         });
         filtered_items
     }
