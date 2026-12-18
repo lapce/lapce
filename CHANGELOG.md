@@ -14,6 +14,7 @@
 
 - Fix incorrect syntax property lookup for Fish, Fluent, Forth, Fortran and F#
 - Fix crash on Save All after closing settings (<https://github.com/lapce/lapce/issues/3867>)
+- Fix a freeze or crash when finding a regex that can match the empty string, such as `x*`
 
 ## 0.4.6
 
