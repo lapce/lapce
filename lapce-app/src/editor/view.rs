@@ -189,13 +189,15 @@ pub fn editor_view(
     Effect::new(move |last_rev| {
         let config = config.get();
         if !config.editor.sticky_header {
-            return (DocContent::Local, 0, 0, Rect::ZERO, 0, None);
+            return (DocContent::Local, 0, 0, Rect::ZERO, 0, None, None);
         }
 
         let doc = doc.get();
         let rect = viewport.get();
         let (screen_lines_len, screen_lines_first) = screen_lines
             .with(|lines| (lines.lines.len(), lines.lines.first().copied()));
+        // A sticky line's height follows the wrap, which building its layout does not track.
+        let wrap = editor2.editor.es.with(|es| es.wrap_method());
         let rev = (
             doc.content.get(),
             doc.buffer.with(|b| b.rev()),
@@ -203,6 +205,7 @@ pub fn editor_view(
             rect,
             screen_lines_len,
             screen_lines_first,
+            Some(wrap),
         );
         if last_rev.as_ref() == Some(&rev) {
             return rev;
