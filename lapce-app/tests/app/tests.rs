@@ -325,6 +325,22 @@ pub const ALL: &[Test] = &[
         "typing_counts_work_and_a_second_read_counts_none",
         typing_counts_work_and_a_second_read_counts_none,
     ),
+    Test::both(
+        "a_file_changed_and_saved_shows_as_changed_in_the_explorer_status_bar_and_source_control",
+        a_file_changed_and_saved_shows_as_changed_in_the_explorer_status_bar_and_source_control,
+    ),
+    Test::both(
+        "go_to_location_from_the_palette_confirms_a_preview_tab",
+        go_to_location_from_the_palette_confirms_a_preview_tab,
+    ),
+    Test::both(
+        "a_german_dead_circumflex_in_normal_mode_moves_to_the_first_non_blank",
+        a_german_dead_circumflex_in_normal_mode_moves_to_the_first_non_blank,
+    ),
+    Test::both(
+        "the_palette_shows_command_keys_as_this_os_labels_them",
+        the_palette_shows_command_keys_as_this_os_labels_them,
+    ),
 ];
 
 fn the_explorer_lists_the_fixtures_files() {
@@ -2765,4 +2781,112 @@ fn a_tab_pressed_and_released_as_two_inputs_is_selected() {
         has_state(&a, "selected") && !has_state(&b, "selected"),
         "a.txt's tab after its press and release: {a} / {b}"
     );
+}
+
+fn a_file_changed_and_saved_shows_as_changed_in_the_explorer_status_bar_and_source_control()
+ {
+    let mut lapce = Lapce::start(
+        Fixture::new()
+            .file("kept.txt", "kept\n")
+            .file("dir/changed.txt", "before\n")
+            .git("main", &[]),
+    );
+    lapce.wait_for("the branch shows main", |o| {
+        has_node(o, "Button \"Source Control\" value=\"main\"")
+    });
+    activate(&mut lapce, "TreeItem \"dir\"");
+    open_confirmed(&mut lapce, "changed.txt");
+    lapce.focus_editor();
+    lapce.type_text("x");
+    lapce.press_command_key("s", &[]);
+    lapce.wait_for(
+        "changed.txt modified, dir contains changes and the branch main*",
+        |o| {
+            find_node(o, "TreeItem \"changed.txt\"")
+                .is_some_and(|row| description_of(row) == Some("modified"))
+                && find_node(o, "TreeItem \"dir\"").is_some_and(|row| {
+                    description_of(row) == Some("contains changes")
+                })
+                && has_node(o, "Button \"Source Control\" value=\"main*\"")
+        },
+    );
+    lapce.open_source_control();
+    lapce.wait_for("Source Control lists changed.txt as modified", |o| {
+        find_node(o, "ListBoxOption \"changed.txt\"")
+            .is_some_and(|row| description_of(row) == Some("modified"))
+    });
+}
+
+fn go_to_location_from_the_palette_confirms_a_preview_tab() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    lapce.settle();
+    lapce.click_node("Label value=\"a.txt\"");
+    lapce.settle();
+    let a = node_line(&lapce.snapshot(), "Tab \"a.txt\"");
+    assert_eq!(description_of(&a), Some("preview"), "{a}");
+    lapce.focus_editor();
+    lapce.run_command("Go to Location");
+    let a = node_line(&lapce.snapshot(), "Tab \"a.txt\"");
+    assert_eq!(description_of(&a), None, "a.txt is confirmed: {a}");
+}
+
+fn a_german_dead_circumflex_in_normal_mode_moves_to_the_first_non_blank() {
+    let mut lapce = Lapce::start(
+        Fixture::new()
+            .file("a.txt", "    abc\n")
+            .settings("[core]\nmodal = true\n"),
+    );
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.focus_editor();
+    lapce.press_key("Escape", &[]);
+    lapce.press_key("ArrowUp", &[]);
+    lapce.press_physical_key("Backquote", "de", "linux", &[]);
+    lapce.press_physical_key("KeyX", "de", "linux", &[]);
+    lapce.settle();
+    let outline = lapce.snapshot();
+    assert!(
+        has_node(&outline, "MultilineTextInput value=\"    bc\\n\""),
+        "dead ^ then x deletes the first non-blank character; outline:\n{outline}"
+    );
+}
+
+fn the_palette_shows_command_keys_as_this_os_labels_them() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    lapce.settle();
+    let rows = if cfg!(target_os = "macos") {
+        [
+            ("Toggle Line Comment", "⌘/"),
+            ("Toggle File Explorer Focus", "⇧⌘E"),
+        ]
+    } else {
+        [
+            ("Toggle Line Comment", "Ctrl+/"),
+            ("Toggle File Explorer Focus", "Ctrl+Shift+E"),
+        ]
+    };
+    lapce.press_command_key("p", &["shift"]);
+    lapce.settle();
+    for (command, label) in rows {
+        let query = command.to_lowercase();
+        lapce.type_keys(&query);
+        let row = format!("ListBoxOption \"{command}\"");
+        let outline = lapce.wait_for(&format!("the palette lists {command}"), |o| {
+            has_node(o, &row)
+        });
+        let labels: Vec<String> = subtree(&outline, &row)
+            .unwrap_or_else(|| panic!("no {row}; outline:\n{outline}"))
+            .into_iter()
+            .filter(|node| node.starts_with("Label value="))
+            .map(str::to_string)
+            .collect();
+        assert!(
+            labels
+                .iter()
+                .any(|node| node.starts_with(&format!("Label value=\"{label}\""))),
+            "{command}'s key label is {label}: {labels:?}"
+        );
+        for _ in query.chars() {
+            lapce.press_key("Backspace", &[]);
+        }
+    }
 }
