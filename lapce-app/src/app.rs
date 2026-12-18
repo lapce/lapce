@@ -257,13 +257,31 @@ impl AppData {
             config: scope.create_rw_signal(Arc::new(config)),
             plugin_paths,
         };
-        let app = app_data.create_windows(app, db, paths);
+        let app = app_data.create_windows(app, db.clone(), paths);
         {
             let app_data = app_data.clone();
             app_data.app_command.listen(move |command| {
                 app_data.run_app_command(command);
             });
         }
+        let app = {
+            let app_data = app_data.clone();
+            app.on_event(move |event| match event {
+                floem::AppEvent::WillTerminate => {
+                    app_data.app_terminated.set(true);
+                    if let Err(err) = db.insert_app(app_data.clone()) {
+                        tracing::error!("{:?}", err);
+                    }
+                }
+                floem::AppEvent::Reopen {
+                    has_visible_windows,
+                } => {
+                    if !has_visible_windows {
+                        app_data.new_window(None);
+                    }
+                }
+            })
+        };
         #[cfg(feature = "test-support")]
         crate::test_support::raise_diagnostic_if_asked();
         (app_data, app)
@@ -349,7 +367,7 @@ impl AppData {
                     .try_update(|windows| windows.remove(&window_id))
                     .unwrap();
                 if let Some(window_data) = window_data {
-                    window_data.scope.dispose();
+                    dispose_after_update(window_data.scope);
                 }
                 if let Err(err) = db.save_app(self) {
                     tracing::error!("{:?}", err);
@@ -3661,7 +3679,7 @@ fn window_tab(window_tab_data: Rc<WindowTabData>) -> impl View {
             alert::alert_box(window_tab_data.alert_data.clone()),
         ))
         .on_cleanup(move || {
-            window_tab_scope.dispose();
+            dispose_after_update(window_tab_scope);
         })
         .on_event_cont(listener::PointerMove, move |_, _| {
             if hover_active.get_untracked() {
@@ -4435,22 +4453,7 @@ pub fn launch() {
             .unwrap();
     }
 
-    app.on_event(move |event| match event {
-        floem::AppEvent::WillTerminate => {
-            app_data.app_terminated.set(true);
-            if let Err(err) = db.insert_app(app_data.clone()) {
-                tracing::error!("{:?}", err);
-            }
-        }
-        floem::AppEvent::Reopen {
-            has_visible_windows,
-        } => {
-            if !has_visible_windows {
-                app_data.new_window(None);
-            }
-        }
-    })
-    .run();
+    app.run();
 }
 
 /// Uses a login shell to load the correct shell environment for the current user.

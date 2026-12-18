@@ -24,6 +24,7 @@ use crate::{
     debug::RunDebugMode,
     keyed_stack::keyed_stack,
     listener::Listener,
+    main_split::dispose_after_update,
     terminal::{
         panel::TerminalPanelData, tab::TerminalTabData, view::terminal_view,
     },
@@ -359,7 +360,7 @@ fn terminal_tab_split(
                                 .wheel_scroll(crate::pointer::wheel_delta(event).y);
                         })
                         .on_cleanup(move || {
-                            terminal_scope.dispose();
+                            dispose_after_update(terminal_scope);
                         })
                         .style(|s| s.size_pct(100.0, 100.0))
                 })
@@ -376,7 +377,7 @@ fn terminal_tab_split(
         },
     )
     .on_cleanup(move || {
-        terminal_tab_scope.dispose();
+        dispose_after_update(terminal_tab_scope);
     })
     .style(|s| s.size_pct(100.0, 100.0))
 }

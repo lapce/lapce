@@ -241,7 +241,7 @@ impl Fixture {
     }
 
     /// Writes `toml` as the profile's keymaps.toml.
-    #[cfg(all(feature = "automation", not(target_os = "macos")))]
+    #[cfg(feature = "automation")]
     pub fn keymaps(self, toml: &str) -> Fixture {
         let config = self.profile.path().join("config");
         std::fs::create_dir_all(&config).unwrap();
@@ -361,10 +361,46 @@ impl Lapce {
             .collect()
     }
 
+    /// Polls until Lapce has `count` windows and returns their ids; fails at the test's bound.
+    #[cfg(feature = "automation")]
+    #[track_caller]
+    pub fn wait_for_windows(&mut self, count: usize) -> Vec<u64> {
+        let mut last = Vec::new();
+        while !remaining().is_zero() {
+            let _ = self.mcp.call("settle", json!({ "timeout_ms": 1000 }));
+            last = self.windows();
+            if last.len() == count {
+                return last;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        panic!(
+            "Lapce did not reach {count} windows in {:?}; it has {last:?}",
+            test_bound()
+        );
+    }
+
+    /// Sends every later tool call but `list_windows` and `diagnostics` to `window`.
+    #[cfg(feature = "automation")]
+    pub fn switch_to_window(&mut self, window: u64) {
+        self.mcp.window = Some(window);
+    }
+
     pub fn press_key(&mut self, key: &str, modifiers: &[&str]) {
         self.mcp
             .call("press_key", json!({ "key": key, "modifiers": modifiers }))
             .unwrap();
+    }
+
+    /// Presses a key that closes the current window, which may be gone before the press replies.
+    #[cfg(feature = "automation")]
+    pub fn press_key_closing_window(&mut self, key: &str, modifiers: &[&str]) {
+        if let Err(err) = self
+            .mcp
+            .call("press_key", json!({ "key": key, "modifiers": modifiers }))
+        {
+            assert!(err.contains("no open window"), "{err}");
+        }
     }
 
     /// Presses `key` with the platform's command modifier (Cmd on macOS, Ctrl elsewhere) and
@@ -437,6 +473,30 @@ impl Lapce {
             let app = &mut state.lapce.as_mut().expect("Lapce is running").lapce.app;
             let window = app.windows()[0];
             app.send_window_event(window, winit::event::WindowEvent::Ime(ime));
+        });
+    }
+
+    /// Asks Lapce's only window to close, as a window manager's close button does, and waits for
+    /// it to close: Lapce ends then, except on macOS. Headless only.
+    #[track_caller]
+    pub fn close_the_last_window_by_request(&mut self) {
+        assert_eq!(
+            self.backend,
+            Backend::Headless,
+            "a close request is sent headless only"
+        );
+        on_main(|state| {
+            let app = &mut state.lapce.as_mut().expect("Lapce is running").lapce.app;
+            let window = app.windows()[0];
+            app.send_window_event(window, winit::event::WindowEvent::CloseRequested);
+        });
+        self.wait_until("Lapce's last window closes", || {
+            on_main(|state| {
+                state
+                    .lapce
+                    .as_ref()
+                    .is_some_and(|main| closed(&main.lapce.app))
+            })
         });
     }
 
@@ -612,16 +672,20 @@ impl Lapce {
         // The process that reports diagnostics is gone once it has exited.
         let failures = self.diagnostic_failures();
         press(self);
-        while self.process().try_wait().unwrap().is_none() {
+        let status = loop {
+            if let Some(status) = self.process().try_wait().unwrap() {
+                break status;
+            }
             assert!(!remaining().is_zero(), "Lapce did not exit after {what}");
             std::thread::sleep(Duration::from_millis(100));
-        }
+        };
         self.window = None;
         assert!(
             failures.is_empty(),
             "floem diagnostics:\n{}",
             failures.join("\n")
         );
+        assert!(status.success(), "Lapce exited with {status} after {what}");
     }
 
     /// Runs `read` with Lapce's app state on its own thread. Headless only.
@@ -860,7 +924,16 @@ fn start_headless(
     workspace: &Path,
     flags: lapce_app::test_support::Flags,
 ) -> (String, String) {
-    assert!(state.lapce.is_none(), "one Lapce per test");
+    if state
+        .lapce
+        .as_ref()
+        .is_some_and(|main| closed(&main.lapce.app))
+    {
+        // Dropping it checks the diagnostics it raised.
+        state.lapce = None;
+    }
+    assert!(state.lapce.is_none(), "one running Lapce per test");
+    state.stopped = false;
     let diagnostics = floem::diagnostics::DiagnosticsGuard::new();
     let lapce =
         lapce_app::test_support::HeadlessLapce::start(profile, workspace, flags);
@@ -1119,4 +1192,10 @@ fn tool_result(response: &Value) -> Result<String, String> {
     } else {
         Ok(text)
     }
+}
+
+/// Whether a headless app has ended or, where closing its last window does not end it, has no
+/// window left.
+fn closed(app: &floem::HeadlessApp) -> bool {
+    app.exited() || app.windows().is_empty()
 }
