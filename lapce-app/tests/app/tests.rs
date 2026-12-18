@@ -357,6 +357,22 @@ pub const ALL: &[Test] = &[
         "a_server_that_exits_early_leaves_lapce_running_and_is_logged",
         a_server_that_exits_early_leaves_lapce_running_and_is_logged,
     ),
+    // The ceilings are measured on Linux; other OSes differ in keymaps, menus and font metrics.
+    #[cfg(target_os = "linux")]
+    Test::headless_only(
+        "typing_a_character_in_a_10000_line_file_stays_within_its_work_budget",
+        typing_a_character_in_a_10000_line_file_stays_within_its_work_budget,
+    ),
+    #[cfg(target_os = "linux")]
+    Test::headless_only(
+        "opening_a_file_from_the_explorer_stays_within_its_work_budget",
+        opening_a_file_from_the_explorer_stays_within_its_work_budget,
+    ),
+    #[cfg(target_os = "linux")]
+    Test::headless_only(
+        "an_update_of_100_diagnostics_stays_within_its_work_budget",
+        an_update_of_100_diagnostics_stays_within_its_work_budget,
+    ),
 ];
 
 fn the_explorer_lists_the_fixtures_files() {
@@ -3049,5 +3065,101 @@ fn a_server_that_exits_early_leaves_lapce_running_and_is_logged() {
     assert!(
         has_node(&outline, "Tab \"a.txt\""),
         "Lapce still opens a file; outline:\n{outline}"
+    );
+}
+
+/// Reads the work counts and checks them against `measured`, the counts this action took when
+/// its ceilings were set, plus a margin of 10%, at least 2. An action that needs more work moves
+/// its measured counts on purpose.
+#[track_caller]
+#[cfg(target_os = "linux")]
+fn within_budget(lapce: &mut Lapce, action: &str, measured: [(&str, u64); 3]) {
+    let counts = lapce.counts();
+    for (field, measured) in measured {
+        let ceiling = measured + measured.div_ceil(10).max(2);
+        let count = counts[field].as_u64().unwrap();
+        assert!(
+            count <= ceiling,
+            "{action}: {field} {count} is over its ceiling {ceiling}, set from {measured}; \
+             all counts: {counts}"
+        );
+    }
+}
+
+/// Settles, then reads the counts so the next read holds only the action's work, and checks
+/// that nothing ran in between.
+#[track_caller]
+#[cfg(target_os = "linux")]
+fn start_counting(lapce: &mut Lapce) {
+    lapce.settle();
+    lapce.counts();
+    lapce.settle();
+    let idle = lapce.counts();
+    for field in ["effect_runs", "restyles", "layouts"] {
+        assert_eq!(idle[field], 0, "{field} with nothing to do: {idle}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn typing_a_character_in_a_10000_line_file_stays_within_its_work_budget() {
+    let text: String = (0..10_000).map(|i| format!("line {i}\n")).collect();
+    let mut lapce = Lapce::start(Fixture::new().file("big.txt", &text));
+    open_confirmed(&mut lapce, "big.txt");
+    lapce.focus_editor();
+    start_counting(&mut lapce);
+    lapce.type_text("x");
+    lapce.settle();
+    within_budget(
+        &mut lapce,
+        "typing a character in a 10,000-line file",
+        [("effect_runs", 51), ("restyles", 8), ("layouts", 2)],
+    );
+}
+
+#[cfg(target_os = "linux")]
+fn opening_a_file_from_the_explorer_stays_within_its_work_budget() {
+    let mut lapce = Lapce::start(
+        Fixture::new()
+            .file("a.txt", "alpha\n")
+            .file("b.txt", "beta\n"),
+    );
+    start_counting(&mut lapce);
+    lapce.click_node("Label value=\"a.txt\"");
+    lapce.settle();
+    within_budget(
+        &mut lapce,
+        "opening a file from the explorer",
+        [("effect_runs", 393), ("restyles", 215), ("layouts", 5)],
+    );
+}
+
+#[cfg(target_os = "linux")]
+fn an_update_of_100_diagnostics_stays_within_its_work_budget() {
+    use crate::language_server::{Script, diagnostic};
+    let text: String = (0..100).map(|i| format!("line {i}\n")).collect();
+    let diagnostics = (0..100)
+        .map(|line| diagnostic(line, 4, 1, "an error"))
+        .collect();
+    let mut lapce = Lapce::start(
+        Fixture::new()
+            .file("a.txt", &text)
+            .language_server(Script::new().on_signal(diagnostics)),
+    );
+    open_confirmed(&mut lapce, "a.txt");
+    let fixture = lapce.fixture.clone();
+    lapce.wait_until("the server has the file open", move || {
+        fixture
+            .server_received()
+            .iter()
+            .any(|m| m["method"] == "textDocument/didOpen")
+    });
+    start_counting(&mut lapce);
+    lapce.fixture.signal_server();
+    lapce.wait_for("100 errors", |o| status_counts(o).0 == Some("100"));
+    lapce.settle();
+    within_budget(
+        &mut lapce,
+        "an update of 100 diagnostics",
+        [("effect_runs", 1816), ("restyles", 2423), ("layouts", 2)],
     );
 }
