@@ -3147,7 +3147,7 @@ fn typing_a_character_in_a_10000_line_file_stays_within_its_work_budget() {
     within_budget(
         &mut lapce,
         "typing a character in a 10,000-line file",
-        [("effect_runs", 51), ("restyles", 8), ("layouts", 2)],
+        [("effect_runs", 50), ("restyles", 8), ("layouts", 2)],
     );
 }
 
@@ -3164,7 +3164,7 @@ fn opening_a_file_from_the_explorer_stays_within_its_work_budget() {
     within_budget(
         &mut lapce,
         "opening a file from the explorer",
-        [("effect_runs", 349), ("restyles", 171), ("layouts", 5)],
+        [("effect_runs", 343), ("restyles", 171), ("layouts", 5)],
     );
 }
 
