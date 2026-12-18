@@ -2101,4 +2101,28 @@ mod tests {
             [(None, String::new()), (None, String::new())]
         );
     }
+
+    #[test]
+    fn answers_to_superseded_requests_change_nothing() {
+        let mut filter = Filter::new();
+        let superseded: Vec<_> = ["one", "two", "three"]
+            .iter()
+            .map(|name| {
+                filter.items.set(items(&[name]));
+                filter.request()
+            })
+            .collect();
+        filter.items.set(items(&["last"]));
+        let last = filter.request();
+        filter.answer_and_show(last, &["last"], &["last"]);
+
+        for request in superseded {
+            request.answer(items(&["superseded"]));
+        }
+        for _ in 0..50 {
+            filter.harness.settle().unwrap();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(*filter.shown.borrow(), [items(&["last"])]);
+    }
 }
