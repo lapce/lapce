@@ -3350,36 +3350,33 @@ fn the_problem_panel_lists_diagnostics_by_message_and_severity_while_shown() {
         status_counts(o) == (Some("1"), Some("1"))
     });
     lapce.click_panel_switcher("Problems");
-    lapce.settle();
-    let outline = lapce.snapshot();
-    assert_eq!(
-        problem_rows(&outline),
-        vec![
-            row("Errors", "a.txt", "error in a", "error"),
-            row("Warnings", "a.txt", "warning in a", "warning"),
-        ],
-        "published while hidden, listed when shown; outline:\n{outline}"
-    );
+    let listed = vec![
+        row("Errors", "a.txt", "error in a", "error"),
+        row("Warnings", "a.txt", "warning in a", "warning"),
+    ];
+    lapce.wait_for("published while hidden, listed when shown", |o| {
+        problem_rows(o) == listed
+    });
     lapce.fixture.signal_server();
-    let outline =
-        lapce.wait_for("b's error", |o| status_counts(o) == (Some("2"), Some("1")));
-    assert_eq!(
-        problem_rows(&outline),
-        vec![
-            row("Errors", "a.txt", "error in a", "error"),
-            row("Errors", "b.txt", "error in b", "error"),
-            row("Warnings", "a.txt", "warning in a", "warning"),
-        ],
-        "published while shown; outline:\n{outline}"
-    );
+    let listed = vec![
+        row("Errors", "a.txt", "error in a", "error"),
+        row("Errors", "b.txt", "error in b", "error"),
+        row("Warnings", "a.txt", "warning in a", "warning"),
+    ];
+    lapce.wait_for("b's error listed while shown", |o| {
+        problem_rows(o) == listed
+    });
+    lapce.wait_for("b's error counted", |o| {
+        status_counts(o) == (Some("2"), Some("1"))
+    });
     lapce.fixture.signal_server();
-    let outline =
-        lapce.wait_for("a cleared", |o| status_counts(o) == (Some("1"), Some("0")));
-    assert_eq!(
-        problem_rows(&outline),
-        vec![row("Errors", "b.txt", "error in b", "error")],
-        "a cleared; outline:\n{outline}"
-    );
+    let listed = vec![row("Errors", "b.txt", "error in b", "error")];
+    lapce.wait_for("a's rows gone when a is cleared", |o| {
+        problem_rows(o) == listed
+    });
+    lapce.wait_for("a's diagnostics uncounted", |o| {
+        status_counts(o) == (Some("1"), Some("0"))
+    });
 }
 
 fn clicking_a_listed_diagnostic_opens_its_file_at_its_location() {
@@ -3442,11 +3439,9 @@ fn a_collapsed_file_stays_collapsed_when_the_problem_panel_is_hidden_and_shown()
     lapce.settle();
     let (x, y, w, _) = lapce.node_bounds("Group \"a.txt\"");
     lapce.click_at(x + w / 2.0, y + 4.0);
-    let outline = lapce.wait_for("a.txt collapsed", |o| problem_rows(o).is_empty());
-    assert!(
-        has_node(&outline, "Group \"a.txt\""),
-        "a.txt is still listed; outline:\n{outline}"
-    );
+    lapce.wait_for("a.txt listed and collapsed", |o| {
+        has_node(o, "Group \"a.txt\"") && problem_rows(o).is_empty()
+    });
     lapce.click_panel_switcher("Terminal");
     lapce.settle();
     lapce.click_panel_switcher("Problems");
