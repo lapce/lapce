@@ -261,6 +261,8 @@ pub fn editor_view(
                     set_ime_allowed(true);
                 }
                 let (offset, affinity) = cursor.with(|c| (c.offset(), c.affinity()));
+                // The point follows the wrap, which building its layout does not track.
+                ed1.es.with(|es| es.wrap_method());
                 let (_, point_below) = ed1.points_of_offset(offset, affinity);
                 let window_origin = editor_window_origin.get();
                 let viewport = editor_viewport.get();
