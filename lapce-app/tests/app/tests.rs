@@ -127,6 +127,10 @@ pub const ALL: &[Test] = &[
         opening_a_file_over_a_preview_tab_raises_no_diagnostic,
     ),
     Test::both(
+        "keyboard_shortcuts_taking_a_listed_preview_tab_raises_no_diagnostic",
+        keyboard_shortcuts_taking_a_listed_preview_tab_raises_no_diagnostic,
+    ),
+    Test::both(
         "closing_an_edited_file_after_it_replaced_a_diff_preview_asks_to_save",
         closing_an_edited_file_after_it_replaced_a_diff_preview_asks_to_save,
     ),
@@ -506,6 +510,18 @@ fn opening_a_file_over_a_preview_tab_raises_no_diagnostic() {
         (closed, open),
         "a.txt's and b.txt's labels: b.txt took a.txt's preview tab; outline:\n{outline}"
     );
+}
+
+/// Keyboard Shortcuts takes the preview tab of a file listed under Open Editors.
+fn keyboard_shortcuts_taking_a_listed_preview_tab_raises_no_diagnostic() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    lapce.settle();
+    lapce.click_node("Label value=\"a.txt\"");
+    lapce.settle();
+    lapce.run_command("Open Keyboard Shortcuts");
+    lapce.wait_for("Keyboard Shortcuts opens in the preview tab", |o| {
+        has_node(o, "Label value=\"Keyboard Shortcuts\"")
+    });
 }
 
 fn closing_an_edited_file_after_it_replaced_a_diff_preview_asks_to_save() {
