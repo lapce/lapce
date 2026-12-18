@@ -140,6 +140,19 @@ impl FilterRequest {
     }
 }
 
+/// Waits for a request and returns the last of those waiting; the others are superseded.
+fn receive_batch(receiver: &Receiver<FilterRequest>) -> Result<FilterRequest> {
+    let mut request = receiver.recv()?;
+    loop {
+        match receiver.try_recv() {
+            Ok(newer) => request = newer,
+            Err(TryRecvError::Empty) => break,
+            Err(TryRecvError::Disconnected) => break,
+        }
+    }
+    Ok(request)
+}
+
 /// What the palette's filtering reads and writes.
 #[derive(Clone, Copy)]
 struct PaletteFilter {
@@ -1788,21 +1801,6 @@ impl PaletteData {
     }
 
     fn update_process(run_id: Arc<AtomicU64>, receiver: Receiver<FilterRequest>) {
-        /// The last of the requests waiting; the others are superseded.
-        fn receive_batch(
-            receiver: &Receiver<FilterRequest>,
-        ) -> Result<FilterRequest> {
-            let mut request = receiver.recv()?;
-            loop {
-                match receiver.try_recv() {
-                    Ok(newer) => request = newer,
-                    Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => break,
-                }
-            }
-            Ok(request)
-        }
-
         let mut matcher =
             nucleo::Matcher::new(nucleo::Config::DEFAULT.match_paths());
         while let Ok(request) = receive_batch(&receiver) {
@@ -1887,7 +1885,7 @@ mod tests {
         FilterRequest, PaletteFilter, PaletteInput, PaletteRuns, PaletteStatus,
         item::{PaletteItem, PaletteItemContent},
         kind::PaletteKind,
-        watch_input,
+        receive_batch, watch_input,
     };
 
     fn item(name: &str) -> PaletteItem {
@@ -1904,6 +1902,29 @@ mod tests {
 
     fn items(names: &[&str]) -> im::Vector<PaletteItem> {
         names.iter().map(|name| item(name)).collect()
+    }
+
+    #[test]
+    fn the_filter_side_answers_the_newest_of_the_waiting_requests() {
+        let (sender, receiver) = channel();
+        for input in ["a", "ab", "abc"] {
+            sender
+                .send(FilterRequest {
+                    run_id: 1,
+                    input: input.to_string(),
+                    items: items(&[input]),
+                    reply: Box::new(|_| {}),
+                })
+                .unwrap();
+        }
+
+        let request = receive_batch(&receiver).unwrap();
+
+        assert_eq!(request.input, "abc");
+        assert!(
+            receiver.try_recv().is_err(),
+            "the older requests were left waiting"
+        );
     }
 
     /// The palette's filtering with the test as its filter side: the test takes each request
