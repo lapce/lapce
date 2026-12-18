@@ -7,7 +7,7 @@ use crate::{
 };
 
 pub const ALL: &[Test] = &[
-    Test::headless_only(
+    Test::both(
         "closing_the_last_window_by_request_and_starting_again_reopens_the_file",
         closing_the_last_window_by_request_and_starting_again_reopens_the_file,
     ),
@@ -281,11 +281,11 @@ pub const ALL: &[Test] = &[
         "the_status_bar_branch_is_a_button_with_the_change_mark",
         the_status_bar_branch_is_a_button_with_the_change_mark,
     ),
-    Test::headless_only(
+    Test::both(
         "a_tab_takes_an_accessibility_click_after_a_right_click",
         a_tab_takes_an_accessibility_click_after_a_right_click,
     ),
-    Test::headless_only(
+    Test::both(
         "a_right_click_on_the_status_bar_branch_lists_the_branches",
         a_right_click_on_the_status_bar_branch_lists_the_branches,
     ),
@@ -308,6 +308,10 @@ pub const ALL: &[Test] = &[
     Test::headless_only(
         "each_state_reaches_the_semantics_stream_without_a_frame",
         each_state_reaches_the_semantics_stream_without_a_frame,
+    ),
+    Test::both(
+        "a_middle_click_on_a_tab_closes_it_and_keeps_the_selected_tab",
+        a_middle_click_on_a_tab_closes_it_and_keeps_the_selected_tab,
     ),
 ];
 
@@ -2170,7 +2174,7 @@ fn a_tab_takes_an_accessibility_click_after_a_right_click() {
     open_confirmed(&mut lapce, "a.txt");
     open_confirmed(&mut lapce, "b.txt");
     let (x, y, w, h) = lapce.node_bounds("Tab \"a.txt\"");
-    lapce.click_at_with(winit::event::MouseButton::Right, x + w / 2.0, y + h / 2.0);
+    lapce.click_at_with("secondary", x + w / 2.0, y + h / 2.0);
     lapce.press_key("Escape", &[]);
     lapce.click_node("Tab \"b.txt\"");
     lapce.settle();
@@ -2189,7 +2193,7 @@ fn a_right_click_on_the_status_bar_branch_lists_the_branches() {
         has_node(o, "Button \"Source Control\" value=\"main*\"")
     });
     let (x, y, w, h) = lapce.node_bounds("Button \"Source Control\" value=");
-    lapce.click_at_with(winit::event::MouseButton::Right, x + w / 2.0, y + h / 2.0);
+    lapce.click_at_with("secondary", x + w / 2.0, y + h / 2.0);
     lapce.wait_for(
         "the branch's right-click lists the branches in the palette",
         |o| has_node(o, "ListBoxOption \"main\""),
@@ -2658,4 +2662,28 @@ fn closing_the_last_window_by_request_and_starting_again_reopens_the_file() {
     lapce.close_the_last_window_by_request();
     drop(lapce);
     a_txt_is_open_again(fixture, open);
+}
+
+fn a_middle_click_on_a_tab_closes_it_and_keeps_the_selected_tab() {
+    let mut lapce = Lapce::start(three_files());
+    open_confirmed(&mut lapce, "a.txt");
+    open_confirmed(&mut lapce, "b.txt");
+    open_confirmed(&mut lapce, "c.txt");
+    let (x, y, w, h) = lapce.node_bounds("Tab \"c.txt\"");
+    lapce.click_at_with("middle", x + w / 2.0, y + h / 2.0);
+    lapce.settle();
+    let outline = lapce.snapshot();
+    let selected: Vec<&str> = outline
+        .lines()
+        .map(str::trim_start)
+        .filter(|line| line.starts_with("Tab \"") && has_state(line, "selected"))
+        .collect();
+    assert!(
+        find_node(&outline, "Tab \"c.txt\"").is_none()
+            && selected.len() == 1
+            && selected[0].starts_with("Tab \"b.txt\""),
+        "after a middle click on the last tab, c.txt, b.txt is the one selected tab; \
+         selected: {selected:?}; outline:\n{outline}"
+    );
+    assert_eq!(lapce.windows().len(), 1, "Lapce runs on with its window");
 }

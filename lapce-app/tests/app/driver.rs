@@ -427,54 +427,60 @@ impl Lapce {
             .unwrap();
     }
 
-    /// Clicks at `x`, `y` in Lapce's first window with `button`, sent as a mouse's move, press
-    /// and release window events. Headless only: floem's automation clicks with the primary
-    /// button.
-    pub fn click_at_with(
-        &mut self,
-        button: winit::event::MouseButton,
-        x: f64,
-        y: f64,
-    ) {
-        assert_eq!(
-            self.backend,
-            Backend::Headless,
-            "a click with a button is sent headless only"
-        );
-        let listed: Value =
-            serde_json::from_str(&self.mcp.call("list_windows", json!({})).unwrap())
-                .unwrap();
-        let scale = listed[0]["scale"].as_f64().expect("the window's scale");
-        on_main(move |state| {
-            use winit::event::{
-                ButtonSource, ElementState, PointerSource, WindowEvent,
-            };
-            let app = &mut state.lapce.as_mut().expect("Lapce is running").lapce.app;
-            let window = app.windows()[0];
-            let position = winit::dpi::PhysicalPosition::new(x * scale, y * scale);
-            app.send_window_event(
-                window,
-                WindowEvent::PointerMoved {
-                    device_id: None,
-                    position,
-                    primary: true,
-                    source: PointerSource::Mouse,
-                },
-            );
-            for state in [ElementState::Pressed, ElementState::Released] {
-                app.send_window_event(
-                    window,
-                    WindowEvent::PointerButton {
-                        device_id: None,
-                        state,
-                        position,
-                        primary: true,
-                        button: ButtonSource::Mouse(button),
-                        is_macos_activation_click: false,
-                    },
-                );
-            }
-        });
+    /// Clicks at `x`, `y` with `button` (`primary`, `middle` or `secondary`), the press and
+    /// release in one batch as a fast click's arrive.
+    pub fn click_at_with(&mut self, button: &str, x: f64, y: f64) {
+        self.mcp
+            .call("click_at", json!({ "x": x, "y": y, "button": button }))
+            .unwrap();
+    }
+
+    /// Presses `button` at `x`, `y` without releasing it.
+    pub fn pointer_down(&mut self, button: &str, x: f64, y: f64) {
+        self.mcp
+            .call("pointer_down", json!({ "x": x, "y": y, "button": button }))
+            .unwrap();
+    }
+
+    /// Releases `button` at `x`, `y`.
+    pub fn pointer_up(&mut self, button: &str, x: f64, y: f64) {
+        self.mcp
+            .call("pointer_up", json!({ "x": x, "y": y, "button": button }))
+            .unwrap();
+    }
+
+    /// Presses the physical key at `code` (`KeyA`, `Digit7`) with `modifiers` held, as `layout`
+    /// (`us`, `de`, ...) on `os` (`linux`, `macos`, `windows`) reports it.
+    pub fn press_physical_key(&mut self, code: &str, layout: &str, os: &str, modifiers: &[&str]) {
+        self.mcp
+            .call(
+                "press_key",
+                json!({ "code": code, "layout": layout, "os": os, "modifiers": modifiers }),
+            )
+            .unwrap();
+    }
+
+    /// The work Lapce's window and its thread did since the previous read: `effect_runs`,
+    /// `restyles`, `layouts` and `paints`.
+    pub fn counts(&mut self) -> Value {
+        let reply = self.mcp.call("counts", json!({})).unwrap();
+        serde_json::from_str(&reply).unwrap_or_else(|e| panic!("{e}: {reply}"))
+    }
+
+    /// Writes a PNG of the window to `path`, for looking at by hand; no test compares it.
+    pub fn save_screenshot(&mut self, path: &Path) {
+        use base64::Engine;
+        let response = self.mcp.raw_call("screenshot", json!({})).expect("a reply");
+        let data = response["result"]["content"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find_map(|content| content["data"].as_str())
+            .unwrap_or_else(|| panic!("no image: {response}"));
+        let png = base64::engine::general_purpose::STANDARD
+            .decode(data)
+            .expect("base64");
+        std::fs::write(path, png).expect("the screenshot is written");
     }
 
     /// The bounds of the first node starting with `role_and_name`.
@@ -538,14 +544,14 @@ impl Lapce {
     }
 
     /// Asks Lapce's only window to close, as a window manager's close button does, and waits for
-    /// it to close: Lapce ends then, except on macOS. Headless only.
+    /// it to close: Lapce ends then, except on macOS.
     #[track_caller]
     pub fn close_the_last_window_by_request(&mut self) {
-        assert_eq!(
-            self.backend,
-            Backend::Headless,
-            "a close request is sent headless only"
-        );
+        #[cfg(feature = "automation")]
+        if self.backend == Backend::Window {
+            self.close_the_last_window_through_automation();
+            return;
+        }
         on_main(|state| {
             let app = &mut state.lapce.as_mut().expect("Lapce is running").lapce.app;
             let window = app.windows()[0];
@@ -821,6 +827,26 @@ impl Drop for Lapce {
 }
 
 impl Lapce {
+    /// Closes the Lapce binary's last window through floem_mcp's `close_window` and waits for the
+    /// process to exit 0. The reply may not arrive, since the close ends the process.
+    #[cfg(feature = "automation")]
+    fn close_the_last_window_through_automation(&mut self) {
+        if let Some(response) = self.mcp.raw_call("close_window", json!({})) {
+            assert_eq!(tool_result(&response).as_deref(), Ok("closed"));
+        }
+        let process = self.window.as_mut().expect("Lapce is running");
+        let deadline = Instant::now() + test_bound();
+        let status = loop {
+            if let Some(status) = process.child.try_wait().expect("the process's status") {
+                break status;
+            }
+            assert!(Instant::now() < deadline, "Lapce did not exit after its last window closed");
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        assert!(status.success(), "Lapce exited with {status}");
+        self.window = None;
+    }
+
     /// Fails the test on a floem diagnostic the Lapce binary raised that it did not expect, or
     /// an expected one it did not raise, as the headless backend's guard does, and ends it.
     #[cfg(feature = "automation")]
@@ -1129,6 +1155,16 @@ impl Mcp {
         let message = self.tool_call(tool, arguments);
         let response = self.post(message).expect("a tool call has a response");
         tool_result(&response)
+    }
+
+    /// The tool call's whole JSON-RPC response, or `None` when the connection ends first.
+    fn raw_call(&mut self, tool: &str, arguments: Value) -> Option<Value> {
+        let message = self.tool_call(tool, arguments);
+        let response = self.request(&message).send().ok()?;
+        if !response.status().is_success() {
+            return None;
+        }
+        message_in(&response.text().ok()?).ok().flatten()
     }
 }
 
