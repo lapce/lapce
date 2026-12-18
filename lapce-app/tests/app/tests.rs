@@ -199,6 +199,16 @@ pub const ALL: &[Test] = &[
         "without_the_flags_lapce_reaches_the_proxy",
         without_the_flags_lapce_reaches_the_proxy,
     ),
+    #[cfg(feature = "automation")]
+    Test::window_only(
+        "quitting_and_starting_again_reopens_the_file",
+        quitting_and_starting_again_reopens_the_file,
+    ),
+    #[cfg(all(feature = "automation", not(target_os = "macos")))]
+    Test::window_only(
+        "closing_the_last_window_and_starting_again_reopens_the_file",
+        closing_the_last_window_and_starting_again_reopens_the_file,
+    ),
 ];
 
 fn the_explorer_lists_the_fixtures_files() {
@@ -1488,4 +1498,39 @@ fn ime_text_reaches_the_keyboard_shortcuts_search() {
             && !has_node(&outline, "Label value=\"Command Palette\""),
         "the search filters the shortcuts; outline:\n{outline}"
     );
+}
+
+/// Starts Lapce again on `fixture`'s profile and waits for it to show `open` labels of a.txt,
+/// as it did before it ended.
+#[cfg(feature = "automation")]
+fn a_txt_is_open_again(fixture: Fixture, open: usize) {
+    let mut lapce = Lapce::start(fixture);
+    lapce.wait_for("a.txt open again", |o| {
+        count_nodes(o, "Label value=\"a.txt\"") == open
+    });
+}
+
+#[cfg(feature = "automation")]
+fn quitting_and_starting_again_reopens_the_file() {
+    let fixture = Fixture::new().file("a.txt", "alpha\n");
+    let mut lapce = Lapce::start(fixture.clone());
+    open_confirmed(&mut lapce, "a.txt");
+    let open = count_nodes(&lapce.snapshot(), "Label value=\"a.txt\"");
+    lapce.quit();
+    drop(lapce);
+    a_txt_is_open_again(fixture, open);
+}
+
+// On macOS closing the last window leaves Lapce running.
+#[cfg(all(feature = "automation", not(target_os = "macos")))]
+fn closing_the_last_window_and_starting_again_reopens_the_file() {
+    let fixture = Fixture::new()
+        .file("a.txt", "alpha\n")
+        .keymaps("[[keymaps]]\ncommand = \"close_window\"\nkey = \"Ctrl+Alt+F4\"\n");
+    let mut lapce = Lapce::start(fixture.clone());
+    open_confirmed(&mut lapce, "a.txt");
+    let open = count_nodes(&lapce.snapshot(), "Label value=\"a.txt\"");
+    lapce.close_the_last_window_by_key("F4", &["ctrl", "alt"]);
+    drop(lapce);
+    a_txt_is_open_again(fixture, open);
 }
