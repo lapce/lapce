@@ -44,6 +44,7 @@ impl Script {
 
     /// Publishes `diagnostics` for the last file opened at the next call of
     /// [`Fixture::signal_server`], after the publishes queued before it.
+    #[cfg(target_os = "linux")]
     pub fn on_signal(mut self, diagnostics: Vec<Value>) -> Script {
         self.on_signal.push((None, diagnostics));
         self

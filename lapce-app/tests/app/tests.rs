@@ -395,6 +395,16 @@ pub const ALL: &[Test] = &[
     ),
     #[cfg(target_os = "linux")]
     Test::headless_only(
+        "an_update_of_100_diagnostics_after_switching_away_from_the_problem_panel_stays_within_its_work_budget",
+        an_update_of_100_diagnostics_after_switching_away_from_the_problem_panel_stays_within_its_work_budget,
+    ),
+    #[cfg(target_os = "linux")]
+    Test::headless_only(
+        "an_update_of_100_diagnostics_after_closing_the_problem_panel_stays_within_its_work_budget",
+        an_update_of_100_diagnostics_after_closing_the_problem_panel_stays_within_its_work_budget,
+    ),
+    #[cfg(target_os = "linux")]
+    Test::headless_only(
         "an_update_of_100_diagnostics_with_the_problem_panel_shown_stays_within_its_work_budget",
         an_update_of_100_diagnostics_with_the_problem_panel_shown_stays_within_its_work_budget,
     ),
@@ -3153,31 +3163,37 @@ fn opening_a_file_from_the_explorer_stays_within_its_work_budget() {
 
 #[cfg(target_os = "linux")]
 fn an_update_of_100_diagnostics_stays_within_its_work_budget() {
-    use crate::language_server::{Script, diagnostic};
-    let text: String = (0..100).map(|i| format!("line {i}\n")).collect();
-    let diagnostics = (0..100)
-        .map(|line| diagnostic(line, 4, 1, "an error"))
-        .collect();
-    let mut lapce = Lapce::start(
-        Fixture::new()
-            .file("a.txt", &text)
-            .language_server(Script::new().on_signal(diagnostics)),
-    );
-    open_confirmed(&mut lapce, "a.txt");
-    let fixture = lapce.fixture.clone();
-    lapce.wait_until("the server has the file open", move || {
-        fixture
-            .server_received()
-            .iter()
-            .any(|m| m["method"] == "textDocument/didOpen")
-    });
-    start_counting(&mut lapce);
-    lapce.fixture.signal_server();
-    lapce.wait_for("100 errors", |o| status_counts(o).0 == Some("100"));
-    lapce.settle();
-    within_budget(
-        &mut lapce,
+    diagnostics_budget(
+        |_| {},
         "an update of 100 diagnostics",
+        [("effect_runs", 10), ("restyles", 1), ("layouts", 1)],
+    );
+}
+
+#[cfg(target_os = "linux")]
+fn an_update_of_100_diagnostics_after_switching_away_from_the_problem_panel_stays_within_its_work_budget()
+ {
+    diagnostics_budget(
+        |lapce| {
+            lapce.click_panel_switcher("Problems");
+            lapce.settle();
+            lapce.click_panel_switcher("Terminal");
+        },
+        "an update of 100 diagnostics after switching away from the problem panel",
+        [("effect_runs", 10), ("restyles", 1), ("layouts", 1)],
+    );
+}
+
+#[cfg(target_os = "linux")]
+fn an_update_of_100_diagnostics_after_closing_the_problem_panel_stays_within_its_work_budget()
+ {
+    diagnostics_budget(
+        |lapce| {
+            lapce.click_panel_switcher("Problems");
+            lapce.settle();
+            lapce.click_node("Button \"Toggle Bottom Panel\"");
+        },
+        "an update of 100 diagnostics after closing the problem panel",
         [("effect_runs", 10), ("restyles", 1), ("layouts", 1)],
     );
 }
@@ -3185,6 +3201,20 @@ fn an_update_of_100_diagnostics_stays_within_its_work_budget() {
 #[cfg(target_os = "linux")]
 fn an_update_of_100_diagnostics_with_the_problem_panel_shown_stays_within_its_work_budget()
  {
+    diagnostics_budget(
+        |lapce| lapce.click_panel_switcher("Problems"),
+        "an update of 100 diagnostics with the problem panel shown",
+        [("effect_runs", 1816), ("restyles", 2423), ("layouts", 2)],
+    );
+}
+
+/// The work of one update of 100 diagnostics for an open file, after `before` sets up the panels.
+#[cfg(target_os = "linux")]
+fn diagnostics_budget(
+    before: impl FnOnce(&mut Lapce),
+    what: &str,
+    ceilings: [(&str, u64); 3],
+) {
     use crate::language_server::{Script, diagnostic};
     let text: String = (0..100).map(|i| format!("line {i}\n")).collect();
     let diagnostics = (0..100)
@@ -3203,16 +3233,12 @@ fn an_update_of_100_diagnostics_with_the_problem_panel_shown_stays_within_its_wo
             .iter()
             .any(|m| m["method"] == "textDocument/didOpen")
     });
-    lapce.click_panel_switcher("Problems");
+    before(&mut lapce);
     start_counting(&mut lapce);
     lapce.fixture.signal_server();
     lapce.wait_for("100 errors", |o| status_counts(o).0 == Some("100"));
     lapce.settle();
-    within_budget(
-        &mut lapce,
-        "an update of 100 diagnostics with the problem panel shown",
-        [("effect_runs", 1816), ("restyles", 2423), ("layouts", 2)],
-    );
+    within_budget(&mut lapce, what, ceilings);
 }
 
 /// The problem panel's rows as (section, file, message, severity), sorted: each section is a
