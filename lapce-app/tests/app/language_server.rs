@@ -1,0 +1,253 @@
+//! A language server whose answers a test scripts, and the test plugin that has Lapce's proxy
+//! start it for the workspace's `.txt` files. The server is this test binary, run with
+//! [`SERVE`]; it records every message it receives.
+
+use std::{
+    io::{BufRead, BufReader, Write},
+    path::{Path, PathBuf},
+};
+
+use serde_json::{Value, json};
+
+use crate::driver::Fixture;
+
+/// The argument that runs this test binary as the scripted language server, followed by the
+/// script's path.
+pub const SERVE: &str = "--scripted-language-server";
+
+/// What the scripted server answers.
+#[derive(Default)]
+pub struct Script {
+    on_open: Option<Vec<Value>>,
+    on_change: Option<Vec<Value>>,
+    completion: Vec<(String, String)>,
+    exit_on: Option<String>,
+}
+
+impl Script {
+    pub fn new() -> Script {
+        Script::default()
+    }
+
+    /// Publishes `diagnostics` for a file when it opens.
+    pub fn on_open(mut self, diagnostics: Vec<Value>) -> Script {
+        self.on_open = Some(diagnostics);
+        self
+    }
+
+    /// Publishes `diagnostics` for a file when it changes.
+    pub fn on_change(mut self, diagnostics: Vec<Value>) -> Script {
+        self.on_change = Some(diagnostics);
+        self
+    }
+
+    /// Offers a completion item named `label` that inserts `insert`.
+    pub fn completion(mut self, label: &str, insert: &str) -> Script {
+        self.completion
+            .push((label.to_string(), insert.to_string()));
+        self
+    }
+
+    /// Exits as soon as it receives `method`, answering nothing.
+    pub fn exit_on(mut self, method: &str) -> Script {
+        self.exit_on = Some(method.to_string());
+        self
+    }
+}
+
+/// A diagnostic over the first `len` characters of `line`. Severity 1 is an error, 2 a warning.
+pub fn diagnostic(line: u32, len: u32, severity: u8, message: &str) -> Value {
+    json!({
+        "range": {
+            "start": { "line": line, "character": 0 },
+            "end": { "line": line, "character": len },
+        },
+        "severity": severity,
+        "message": message,
+    })
+}
+
+fn folder(fixture: &Fixture) -> PathBuf {
+    fixture.profile().join("scripted-language-server")
+}
+
+impl Fixture {
+    /// Installs the test plugin and lets Lapce load plugins, still offline, so the scripted
+    /// server starts for the workspace's `.txt` files and answers as `script` says.
+    pub fn language_server(self, script: Script) -> Fixture {
+        let folder = folder(&self);
+        std::fs::create_dir_all(&folder).unwrap();
+        let script_path = folder.join("script.json");
+        let completion: Vec<Value> = script
+            .completion
+            .iter()
+            .map(|(label, insert)| json!({ "label": label, "insertText": insert }))
+            .collect();
+        std::fs::write(
+            &script_path,
+            json!({
+                "record": folder.join("received.jsonl"),
+                "on_open": script.on_open,
+                "on_change": script.on_change,
+                "completion": completion,
+                "exit_on": script.exit_on,
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let start = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "host/startLspServer",
+            "params": {
+                "serverUri": url::Url::from_file_path(std::env::current_exe().unwrap()).unwrap(),
+                "serverArgs": [SERVE, script_path],
+                "documentSelector": [{ "pattern": "**/*.txt" }],
+                "options": null,
+            },
+        })
+        .to_string();
+        let volt = "name = \"scripted-language-server\"\nversion = \"0.1.0\"\n\
+                    display-name = \"Scripted language server\"\nauthor = \"test\"\n\
+                    description = \"test\"\nwasm = \"lapce.wasm\"\n\
+                    [activation]\nworkspace-contains = [\"**/*.txt\"]\n";
+        self.with_plugins().plugin(
+            "test.scripted-language-server",
+            &[
+                ("volt.toml", volt.as_bytes()),
+                ("lapce.wasm", plugin_text(&start).as_bytes()),
+            ],
+        )
+    }
+
+    /// The messages the scripted server received, in order.
+    pub fn server_received(&self) -> Vec<Value> {
+        std::fs::read_to_string(folder(self).join("received.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+}
+
+/// A plugin, in WebAssembly text form, that writes `message` to the host once, on the first
+/// message the host sends it.
+fn plugin_text(message: &str) -> String {
+    let data: String = message
+        .bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() {
+                (b as char).to_string()
+            } else {
+                format!("\\{b:02x}")
+            }
+        })
+        .collect();
+    format!(
+        r#"(module
+  (import "wasi_snapshot_preview1" "fd_write"
+    (func $fd_write (param i32 i32 i32 i32) (result i32)))
+  (import "lapce" "host_handle_rpc" (func $host_handle_rpc))
+  (memory (export "memory") 1)
+  (data (i32.const 16) "{data}")
+  (global $sent (mut i32) (i32.const 0))
+  (func (export "handle_rpc")
+    (if (i32.eqz (global.get $sent))
+      (then
+        (global.set $sent (i32.const 1))
+        (i32.store (i32.const 0) (i32.const 16))
+        (i32.store (i32.const 4) (i32.const {len}))
+        (drop (call $fd_write (i32.const 1) (i32.const 0) (i32.const 1) (i32.const 8)))
+        (call $host_handle_rpc)))))
+"#,
+        len = message.len(),
+    )
+}
+
+/// Runs the scripted server on stdin and stdout until its client exits or its script ends it.
+pub fn serve(script: &Path) -> ! {
+    let script: Value =
+        serde_json::from_str(&std::fs::read_to_string(script).unwrap()).unwrap();
+    let mut record = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(script["record"].as_str().unwrap())
+        .unwrap();
+    let mut input = BufReader::new(std::io::stdin().lock());
+    let mut output = std::io::stdout().lock();
+    while let Some(message) = read_message(&mut input) {
+        writeln!(record, "{message}").unwrap();
+        let method = message["method"].as_str().unwrap_or_default();
+        if script["exit_on"].as_str() == Some(method) {
+            std::process::exit(0);
+        }
+        let uri = &message["params"]["textDocument"]["uri"];
+        match method {
+            "initialize" => {
+                let capabilities = json!({
+                    "capabilities": {
+                        "textDocumentSync": 1,
+                        "completionProvider": {},
+                    },
+                });
+                send(
+                    &mut output,
+                    json!({ "id": message["id"], "result": capabilities }),
+                );
+            }
+            "textDocument/didOpen" | "textDocument/didChange" => {
+                let key = if method == "textDocument/didOpen" {
+                    "on_open"
+                } else {
+                    "on_change"
+                };
+                if let Some(diagnostics) = script[key].as_array() {
+                    send(
+                        &mut output,
+                        json!({
+                            "method": "textDocument/publishDiagnostics",
+                            "params": { "uri": uri, "diagnostics": diagnostics },
+                        }),
+                    );
+                }
+            }
+            "textDocument/completion" => send(
+                &mut output,
+                json!({ "id": message["id"], "result": script["completion"] }),
+            ),
+            "exit" => std::process::exit(0),
+            _ if message.get("id").is_some() => {
+                send(&mut output, json!({ "id": message["id"], "result": null }))
+            }
+            _ => {}
+        }
+    }
+    std::process::exit(0)
+}
+
+fn read_message(input: &mut impl BufRead) -> Option<Value> {
+    let mut length = None;
+    loop {
+        let mut line = String::new();
+        if input.read_line(&mut line).ok()? == 0 {
+            return None;
+        }
+        let line = line.trim_end();
+        if line.is_empty() {
+            break;
+        }
+        if let Some(value) = line.strip_prefix("Content-Length: ") {
+            length = value.parse::<usize>().ok();
+        }
+    }
+    let mut body = vec![0; length?];
+    input.read_exact(&mut body).ok()?;
+    serde_json::from_slice(&body).ok()
+}
+
+fn send(output: &mut impl Write, mut message: Value) {
+    message["jsonrpc"] = json!("2.0");
+    let body = message.to_string();
+    write!(output, "Content-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+    output.flush().unwrap();
+}

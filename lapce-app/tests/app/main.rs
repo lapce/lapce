@@ -8,6 +8,7 @@
 //! drive the Lapce binary in a real window instead; that needs a display.
 
 mod driver;
+mod language_server;
 mod tests;
 
 use std::{
@@ -77,6 +78,11 @@ const PROCESS_BOUND: Duration = Duration::from_secs(180);
 const RUN_ONE: &str = "LAPCE_TEST_RUN";
 
 fn main() {
+    let mut args = std::env::args().skip(1);
+    if args.next().as_deref() == Some(language_server::SERVE) {
+        let script = args.next().expect("the script's path");
+        language_server::serve(std::path::Path::new(&script));
+    }
     if let Ok(name) = std::env::var(RUN_ONE) {
         let test = tests::ALL
             .iter()
