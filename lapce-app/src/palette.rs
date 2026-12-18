@@ -1978,6 +1978,14 @@ mod tests {
             sent.pop().unwrap()
         }
 
+        /// Settles long enough for any answer already given to arrive.
+        fn settle_a_while(&mut self) {
+            for _ in 0..50 {
+                self.harness.settle().unwrap();
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+
         /// Answers `request` and settles until the filtered items are `expected`.
         fn answer_and_show(
             &mut self,
@@ -2052,9 +2060,17 @@ mod tests {
         older_input.answer(items(&["a"]));
         filter.answer_and_show(newer_input, &["ab"], &["ab"]);
 
+        filter.items.set(items(&["before the next run"]));
+        let before_next_run = filter.request();
+        filter.run_id.set(2);
+        before_next_run.answer(items(&["before the next run"]));
+        filter.settle_a_while();
+        filter.items.set(items(&["next run"]));
+        filter.answer_and_show(filter.request(), &["next run"], &["next run"]);
+
         assert_eq!(
             *filter.shown.borrow(),
-            [items(&["new"]), items(&["ab"])],
+            [items(&["new"]), items(&["ab"]), items(&["next run"])],
             "only the current run's and input's answers were shown"
         );
     }
@@ -2108,10 +2124,7 @@ mod tests {
         for request in superseded {
             request.answer(items(&["superseded"]));
         }
-        for _ in 0..50 {
-            filter.harness.settle().unwrap();
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        filter.settle_a_while();
         assert_eq!(*filter.shown.borrow(), [items(&["last"])]);
     }
 }
