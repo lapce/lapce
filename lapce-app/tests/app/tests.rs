@@ -338,8 +338,8 @@ pub const ALL: &[Test] = &[
         a_german_dead_circumflex_in_normal_mode_moves_to_the_first_non_blank,
     ),
     Test::both(
-        "the_palette_shows_toggle_line_comments_key_as_this_os_labels_it",
-        the_palette_shows_toggle_line_comments_key_as_this_os_labels_it,
+        "the_palette_shows_command_keys_as_this_os_labels_them",
+        the_palette_shows_command_keys_as_this_os_labels_them,
     ),
 ];
 
@@ -2843,30 +2843,43 @@ fn a_german_dead_circumflex_in_normal_mode_moves_to_the_first_non_blank() {
     );
 }
 
-fn the_palette_shows_toggle_line_comments_key_as_this_os_labels_it() {
+fn the_palette_shows_command_keys_as_this_os_labels_them() {
     let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
     lapce.settle();
+    let rows = if cfg!(target_os = "macos") {
+        [
+            ("Toggle Line Comment", "⌘/"),
+            ("Toggle File Explorer Focus", "⇧⌘E"),
+        ]
+    } else {
+        [
+            ("Toggle Line Comment", "Ctrl+/"),
+            ("Toggle File Explorer Focus", "Ctrl+Shift+E"),
+        ]
+    };
     lapce.press_command_key("p", &["shift"]);
     lapce.settle();
-    lapce.type_keys("toggle line comment");
-    lapce.settle();
-    let outline = lapce.snapshot();
-    let label = if cfg!(target_os = "macos") {
-        "⌘/"
-    } else {
-        "Ctrl+/"
-    };
-    let row = "ListBoxOption \"Toggle Line Comment\"";
-    let labels: Vec<String> = subtree(&outline, row)
-        .unwrap_or_else(|| panic!("no {row}; outline:\n{outline}"))
-        .into_iter()
-        .filter(|node| node.starts_with("Label value="))
-        .map(str::to_string)
-        .collect();
-    assert!(
-        labels
-            .iter()
-            .any(|node| node.starts_with(&format!("Label value=\"{label}\""))),
-        "the row's key label is {label}: {labels:?}"
-    );
+    for (command, label) in rows {
+        let query = command.to_lowercase();
+        lapce.type_keys(&query);
+        let row = format!("ListBoxOption \"{command}\"");
+        let outline = lapce.wait_for(&format!("the palette lists {command}"), |o| {
+            has_node(o, &row)
+        });
+        let labels: Vec<String> = subtree(&outline, &row)
+            .unwrap_or_else(|| panic!("no {row}; outline:\n{outline}"))
+            .into_iter()
+            .filter(|node| node.starts_with("Label value="))
+            .map(str::to_string)
+            .collect();
+        assert!(
+            labels
+                .iter()
+                .any(|node| node.starts_with(&format!("Label value=\"{label}\""))),
+            "{command}'s key label is {label}: {labels:?}"
+        );
+        for _ in query.chars() {
+            lapce.press_key("Backspace", &[]);
+        }
+    }
 }
