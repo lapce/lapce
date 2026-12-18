@@ -282,6 +282,10 @@ pub const ALL: &[Test] = &[
         the_status_bar_branch_is_a_button_with_the_change_mark,
     ),
     Test::headless_only(
+        "a_tab_takes_an_accessibility_click_after_a_right_click",
+        a_tab_takes_an_accessibility_click_after_a_right_click,
+    ),
+    Test::headless_only(
         "a_right_click_on_the_status_bar_branch_lists_the_branches",
         a_right_click_on_the_status_bar_branch_lists_the_branches,
     ),
@@ -2154,6 +2158,28 @@ fn the_status_bar_branch_is_a_button_with_the_change_mark() {
     lapce.wait_for(
         "the branch's click lists the branches in the palette",
         |o| has_node(o, "ListBoxOption \"main\""),
+    );
+}
+
+fn a_tab_takes_an_accessibility_click_after_a_right_click() {
+    let mut lapce = Lapce::start(
+        Fixture::new()
+            .file("a.txt", "alpha\n")
+            .file("b.txt", "beta\n"),
+    );
+    open_confirmed(&mut lapce, "a.txt");
+    open_confirmed(&mut lapce, "b.txt");
+    let (x, y, w, h) = lapce.node_bounds("Tab \"a.txt\"");
+    lapce.click_at_with(winit::event::MouseButton::Right, x + w / 2.0, y + h / 2.0);
+    lapce.press_key("Escape", &[]);
+    lapce.click_node("Tab \"b.txt\"");
+    lapce.settle();
+    activate(&mut lapce, "Tab \"a.txt\"");
+    let outline = lapce.snapshot();
+    let a = node_line(&outline, "Tab \"a.txt\"");
+    assert!(
+        has_state(&a, "selected"),
+        "a.txt's tab after its click: {a}"
     );
 }
 
