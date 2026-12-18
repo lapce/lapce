@@ -1427,7 +1427,7 @@ fn editor_gutter_breakpoint_view(
     doc: DocSignal,
     daps: RwSignal<im::HashMap<DapId, DapData>>,
     breakpoints: RwSignal<BTreeMap<PathBuf, BTreeMap<usize, LapceBreakpoint>>>,
-    screen_lines: RwSignal<ScreenLines>,
+    screen_lines: Memo<ScreenLines>,
     common: Rc<CommonData>,
     icon_padding: f32,
 ) -> impl View {
@@ -1654,7 +1654,7 @@ fn editor_gutter_code_lens_view(
     window_tab_data: Rc<WindowTabData>,
     line: usize,
     lens: (PluginId, usize, im::Vector<CodeLens>),
-    screen_lines: RwSignal<ScreenLines>,
+    screen_lines: Memo<ScreenLines>,
     viewport: RwSignal<Rect>,
     icon_padding: f32,
 ) -> impl View {
@@ -1709,7 +1709,7 @@ fn editor_gutter_code_lens_view(
 
 fn editor_gutter_folding_view(
     window_tab_data: Rc<WindowTabData>,
-    screen_lines: RwSignal<ScreenLines>,
+    screen_lines: Memo<ScreenLines>,
     viewport: RwSignal<Rect>,
     folding_display_item: FoldingDisplayItem,
 ) -> impl View {
@@ -1766,7 +1766,7 @@ fn editor_gutter_folding_view(
 fn editor_gutter_code_lens(
     window_tab_data: Rc<WindowTabData>,
     doc: DocSignal,
-    screen_lines: RwSignal<ScreenLines>,
+    screen_lines: Memo<ScreenLines>,
     viewport: RwSignal<Rect>,
     icon_padding: f32,
 ) -> impl View {
@@ -1803,7 +1803,7 @@ fn editor_gutter_code_lens(
 fn editor_gutter_folding_range(
     window_tab_data: Rc<WindowTabData>,
     doc: DocSignal,
-    screen_lines: RwSignal<ScreenLines>,
+    screen_lines: Memo<ScreenLines>,
     viewport: RwSignal<Rect>,
 ) -> impl View {
     let config = window_tab_data.common.config;

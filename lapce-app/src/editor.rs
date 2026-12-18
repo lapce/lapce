@@ -14,7 +14,8 @@ use floem::{
     menu::Menu,
     prelude::SignalTrack,
     reactive::{
-        Effect, ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith,
+        Effect, Memo, ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate,
+        SignalWith,
     },
     ui_events::keyboard::Modifiers,
     ui_events::pointer::{PointerButton, PointerButtonEvent, PointerUpdate},
@@ -397,7 +398,7 @@ impl EditorData {
     }
 
     /// Get the line information for lines on the screen.
-    pub fn screen_lines(&self) -> RwSignal<ScreenLines> {
+    pub fn screen_lines(&self) -> Memo<ScreenLines> {
         self.editor.screen_lines
     }
 
