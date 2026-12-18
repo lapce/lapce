@@ -692,7 +692,7 @@ impl Lapce {
     /// Clicks the panel switcher's button for `panel` with the pointer. The status bar's
     /// "Source Control" button is told apart by its value, the branch.
     #[track_caller]
-    fn click_panel_switcher(&mut self, panel: &str) {
+    pub fn click_panel_switcher(&mut self, panel: &str) {
         let outline = self.snapshot();
         let (x, y, w, h) = nodes(&outline)
             .find(|n| {

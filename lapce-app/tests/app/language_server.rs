@@ -20,7 +20,7 @@ pub const SERVE: &str = "--scripted-language-server";
 pub struct Script {
     on_open: Option<Vec<Value>>,
     on_change: Option<Vec<Value>>,
-    on_signal: Option<Vec<Value>>,
+    on_signal: Vec<(Option<String>, Vec<Value>)>,
     completion: Vec<(String, String)>,
     exit_on: Option<String>,
 }
@@ -42,11 +42,17 @@ impl Script {
         self
     }
 
-    /// Publishes `diagnostics` for the last file opened when the test calls
-    /// [`Fixture::signal_server`], and for nothing else.
-    #[cfg(target_os = "linux")]
+    /// Publishes `diagnostics` for the last file opened at the next call of
+    /// [`Fixture::signal_server`], after the publishes queued before it.
     pub fn on_signal(mut self, diagnostics: Vec<Value>) -> Script {
-        self.on_signal = Some(diagnostics);
+        self.on_signal.push((None, diagnostics));
+        self
+    }
+
+    /// Publishes `diagnostics` for `file`, relative to the workspace, at the next call of
+    /// [`Fixture::signal_server`], after the publishes queued before it.
+    pub fn on_signal_for(mut self, file: &str, diagnostics: Vec<Value>) -> Script {
+        self.on_signal.push((Some(file.to_string()), diagnostics));
         self
     }
 
@@ -100,8 +106,17 @@ impl Fixture {
                 "on_change": script.on_change,
                 "completion": completion,
                 "exit_on": script.exit_on,
-                "on_signal": script.on_signal,
-                "signal": folder.join("signal"),
+                "on_signal": script
+                    .on_signal
+                    .iter()
+                    .map(|(file, diagnostics)| json!({
+                        "uri": file.as_ref().map(|file| {
+                            url::Url::from_file_path(self.workspace().join(file)).unwrap()
+                        }),
+                        "diagnostics": diagnostics,
+                    }))
+                    .collect::<Vec<_>>(),
+                "signals": folder,
             })
             .to_string(),
         )
@@ -131,10 +146,13 @@ impl Fixture {
         )
     }
 
-    /// Has the scripted server publish its `on_signal` diagnostics.
-    #[cfg(target_os = "linux")]
+    /// Has the scripted server make its next `on_signal` publish.
     pub fn signal_server(&self) {
-        std::fs::write(folder(self).join("signal"), "").unwrap();
+        let folder = folder(self);
+        let next = (0..)
+            .find(|i| !folder.join(format!("signal-{i}")).exists())
+            .unwrap();
+        std::fs::write(folder.join(format!("signal-{next}")), "").unwrap();
     }
 
     /// The messages the scripted server received, in order.
@@ -192,20 +210,27 @@ pub fn serve(script: &Path) -> ! {
         .unwrap();
     let mut input = BufReader::new(std::io::stdin().lock());
     let opened = std::sync::Arc::new(std::sync::Mutex::new(None::<Value>));
-    if let Some(diagnostics) = script["on_signal"].as_array().cloned() {
-        let signal = PathBuf::from(script["signal"].as_str().unwrap());
+    let publishes = script["on_signal"].as_array().cloned().unwrap_or_default();
+    if !publishes.is_empty() {
+        let signals = PathBuf::from(script["signals"].as_str().unwrap());
         let opened = opened.clone();
         std::thread::spawn(move || {
-            loop {
-                let uri = opened.lock().unwrap().clone();
-                if let (Some(uri), true) = (uri, signal.exists()) {
-                    send(json!({
-                        "method": "textDocument/publishDiagnostics",
-                        "params": { "uri": uri, "diagnostics": diagnostics },
-                    }));
-                    return;
+            for (i, publish) in publishes.into_iter().enumerate() {
+                let signal = signals.join(format!("signal-{i}"));
+                loop {
+                    let uri = match &publish["uri"] {
+                        Value::Null => opened.lock().unwrap().clone(),
+                        uri => Some(uri.clone()),
+                    };
+                    if let (Some(uri), true) = (uri, signal.exists()) {
+                        send(json!({
+                            "method": "textDocument/publishDiagnostics",
+                            "params": { "uri": uri, "diagnostics": publish["diagnostics"] },
+                        }));
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
                 }
-                std::thread::sleep(std::time::Duration::from_millis(10));
             }
         });
     }
