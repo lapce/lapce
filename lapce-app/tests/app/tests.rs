@@ -3178,7 +3178,7 @@ fn an_update_of_100_diagnostics_stays_within_its_work_budget() {
     within_budget(
         &mut lapce,
         "an update of 100 diagnostics",
-        [("effect_runs", 1816), ("restyles", 2423), ("layouts", 2)],
+        [("effect_runs", 10), ("restyles", 1), ("layouts", 1)],
     );
 }
 
@@ -3421,8 +3421,21 @@ fn a_collapsed_file_stays_collapsed_when_the_problem_panel_is_hidden_and_shown()
     let outline = lapce.snapshot();
     assert!(
         has_node(&outline, "Group \"a.txt\"") && problem_rows(&outline).is_empty(),
-        "a.txt is listed and still collapsed; outline:\n{outline}"
+        "a.txt is listed and still collapsed after switching panels; outline:\n{outline}"
     );
+    toggle_the_bottom_panel_twice(&mut lapce);
+    let outline = lapce.snapshot();
+    assert!(
+        has_node(&outline, "Group \"a.txt\"") && problem_rows(&outline).is_empty(),
+        "a.txt is listed and still collapsed after toggling the bottom panel; outline:\n{outline}"
+    );
+}
+
+fn toggle_the_bottom_panel_twice(lapce: &mut Lapce) {
+    lapce.click_node("Button \"Toggle Bottom Panel\"");
+    lapce.settle();
+    lapce.click_node("Button \"Toggle Bottom Panel\"");
+    lapce.settle();
 }
 
 fn a_scrolled_problem_section_keeps_its_offset_when_the_panel_is_hidden_and_shown() {
@@ -3455,6 +3468,13 @@ fn a_scrolled_problem_section_keeps_its_offset_when_the_panel_is_hidden_and_show
     assert_eq!(
         first_row_in_view(&outline, "Errors"),
         scrolled,
-        "hidden and shown; outline:\n{outline}"
+        "after switching panels; outline:\n{outline}"
+    );
+    toggle_the_bottom_panel_twice(&mut lapce);
+    let outline = lapce.snapshot();
+    assert_eq!(
+        first_row_in_view(&outline, "Errors"),
+        scrolled,
+        "after toggling the bottom panel; outline:\n{outline}"
     );
 }
