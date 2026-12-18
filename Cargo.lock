@@ -1633,7 +1633,7 @@ checksum = "98de4bbd547a563b716d8dfa9aad1cb19bfab00f4fa09a6a4ed21dbcf44ce9c4"
 [[package]]
 name = "floem"
 version = "0.2.0"
-source = "git+https://github.com/lapce/floem?rev=b68560346e023700f8d309d165fd5fa66b9aa972#b68560346e023700f8d309d165fd5fa66b9aa972"
+source = "git+https://github.com/lapce/floem?rev=77727ff10dfdfacea79c71e7f2d89261f8595849#77727ff10dfdfacea79c71e7f2d89261f8595849"
 dependencies = [
  "accesskit",
  "bitflags 2.13.2",
@@ -1695,7 +1695,7 @@ dependencies = [
 [[package]]
 name = "floem-editor-core"
 version = "0.2.0"
-source = "git+https://github.com/lapce/floem?rev=b68560346e023700f8d309d165fd5fa66b9aa972#b68560346e023700f8d309d165fd5fa66b9aa972"
+source = "git+https://github.com/lapce/floem?rev=77727ff10dfdfacea79c71e7f2d89261f8595849#77727ff10dfdfacea79c71e7f2d89261f8595849"
 dependencies = [
  "bitflags 2.13.2",
  "floem_style",
@@ -1711,7 +1711,7 @@ dependencies = [
 [[package]]
 name = "floem-vger"
 version = "0.3.2"
-source = "git+https://github.com/lapce/floem?rev=b68560346e023700f8d309d165fd5fa66b9aa972#b68560346e023700f8d309d165fd5fa66b9aa972"
+source = "git+https://github.com/lapce/floem?rev=77727ff10dfdfacea79c71e7f2d89261f8595849#77727ff10dfdfacea79c71e7f2d89261f8595849"
 dependencies = [
  "euclid",
  "linebender_resource_handle",
@@ -1722,7 +1722,7 @@ dependencies = [
 [[package]]
 name = "floem_box_tree"
 version = "0.0.1"
-source = "git+https://github.com/lapce/floem?rev=b68560346e023700f8d309d165fd5fa66b9aa972#b68560346e023700f8d309d165fd5fa66b9aa972"
+source = "git+https://github.com/lapce/floem?rev=77727ff10dfdfacea79c71e7f2d89261f8595849#77727ff10dfdfacea79c71e7f2d89261f8595849"
 dependencies = [
  "bitflags 2.13.2",
  "floem_index",
@@ -1732,7 +1732,7 @@ dependencies = [
 [[package]]
 name = "floem_event_state"
 version = "0.1.0"
-source = "git+https://github.com/lapce/floem?rev=b68560346e023700f8d309d165fd5fa66b9aa972#b68560346e023700f8d309d165fd5fa66b9aa972"
+source = "git+https://github.com/lapce/floem?rev=77727ff10dfdfacea79c71e7f2d89261f8595849#77727ff10dfdfacea79c71e7f2d89261f8595849"
 dependencies = [
  "kurbo",
 ]
@@ -1740,7 +1740,7 @@ dependencies = [
 [[package]]
 name = "floem_focus"
 version = "0.1.0"
-source = "git+https://github.com/lapce/floem?rev=b68560346e023700f8d309d165fd5fa66b9aa972#b68560346e023700f8d309d165fd5fa66b9aa972"
+source = "git+https://github.com/lapce/floem?rev=77727ff10dfdfacea79c71e7f2d89261f8595849#77727ff10dfdfacea79c71e7f2d89261f8595849"
 dependencies = [
  "kurbo",
 ]
@@ -1748,7 +1748,7 @@ dependencies = [
 [[package]]
 name = "floem_index"
 version = "0.0.1"
-source = "git+https://github.com/lapce/floem?rev=b68560346e023700f8d309d165fd5fa66b9aa972#b68560346e023700f8d309d165fd5fa66b9aa972"
+source = "git+https://github.com/lapce/floem?rev=77727ff10dfdfacea79c71e7f2d89261f8595849#77727ff10dfdfacea79c71e7f2d89261f8595849"
 dependencies = [
  "hashbrown 0.17.1",
  "smallvec",
@@ -1757,7 +1757,7 @@ dependencies = [
 [[package]]
 name = "floem_mcp"
 version = "0.2.0"
-source = "git+https://github.com/lapce/floem?rev=b68560346e023700f8d309d165fd5fa66b9aa972#b68560346e023700f8d309d165fd5fa66b9aa972"
+source = "git+https://github.com/lapce/floem?rev=77727ff10dfdfacea79c71e7f2d89261f8595849#77727ff10dfdfacea79c71e7f2d89261f8595849"
 dependencies = [
  "accesskit_consumer",
  "base64 0.22.0",
@@ -1780,7 +1780,7 @@ dependencies = [
 [[package]]
 name = "floem_reactive"
 version = "0.2.0"
-source = "git+https://github.com/lapce/floem?rev=b68560346e023700f8d309d165fd5fa66b9aa972#b68560346e023700f8d309d165fd5fa66b9aa972"
+source = "git+https://github.com/lapce/floem?rev=77727ff10dfdfacea79c71e7f2d89261f8595849#77727ff10dfdfacea79c71e7f2d89261f8595849"
 dependencies = [
  "parking_lot",
  "rustc-hash 2.1.1",
@@ -1791,7 +1791,7 @@ dependencies = [
 [[package]]
 name = "floem_renderer"
 version = "0.2.0"
-source = "git+https://github.com/lapce/floem?rev=b68560346e023700f8d309d165fd5fa66b9aa972#b68560346e023700f8d309d165fd5fa66b9aa972"
+source = "git+https://github.com/lapce/floem?rev=77727ff10dfdfacea79c71e7f2d89261f8595849#77727ff10dfdfacea79c71e7f2d89261f8595849"
 dependencies = [
  "floem_style",
  "fontique",
@@ -1808,7 +1808,7 @@ dependencies = [
 [[package]]
 name = "floem_style"
 version = "0.2.0"
-source = "git+https://github.com/lapce/floem?rev=b68560346e023700f8d309d165fd5fa66b9aa972#b68560346e023700f8d309d165fd5fa66b9aa972"
+source = "git+https://github.com/lapce/floem?rev=77727ff10dfdfacea79c71e7f2d89261f8595849#77727ff10dfdfacea79c71e7f2d89261f8595849"
 dependencies = [
  "bitflags 2.13.2",
  "floem_reactive",
@@ -1824,7 +1824,7 @@ dependencies = [
 [[package]]
 name = "floem_tiny_skia_renderer"
 version = "0.2.0"
-source = "git+https://github.com/lapce/floem?rev=b68560346e023700f8d309d165fd5fa66b9aa972#b68560346e023700f8d309d165fd5fa66b9aa972"
+source = "git+https://github.com/lapce/floem?rev=77727ff10dfdfacea79c71e7f2d89261f8595849#77727ff10dfdfacea79c71e7f2d89261f8595849"
 dependencies = [
  "anyhow",
  "floem_renderer",
@@ -1840,7 +1840,7 @@ dependencies = [
 [[package]]
 name = "floem_ui_events_winit"
 version = "0.2.0"
-source = "git+https://github.com/lapce/floem?rev=b68560346e023700f8d309d165fd5fa66b9aa972#b68560346e023700f8d309d165fd5fa66b9aa972"
+source = "git+https://github.com/lapce/floem?rev=77727ff10dfdfacea79c71e7f2d89261f8595849#77727ff10dfdfacea79c71e7f2d89261f8595849"
 dependencies = [
  "dpi",
  "ui-events",
@@ -1851,7 +1851,7 @@ dependencies = [
 [[package]]
 name = "floem_vger_renderer"
 version = "0.2.0"
-source = "git+https://github.com/lapce/floem?rev=b68560346e023700f8d309d165fd5fa66b9aa972#b68560346e023700f8d309d165fd5fa66b9aa972"
+source = "git+https://github.com/lapce/floem?rev=77727ff10dfdfacea79c71e7f2d89261f8595849#77727ff10dfdfacea79c71e7f2d89261f8595849"
 dependencies = [
  "anyhow",
  "floem-vger",
