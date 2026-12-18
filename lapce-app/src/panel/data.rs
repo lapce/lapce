@@ -240,29 +240,29 @@ impl PanelData {
     }
 
     pub fn is_panel_visible(&self, kind: &PanelKind) -> bool {
-        if let Some((index, position)) = self.panel_position(kind) {
-            if let Some(style) = self
-                .styles
-                .with_untracked(|styles| styles.get(&position).cloned())
-            {
-                return style.active == index && style.shown;
-            }
-        }
-        false
+        self.is_panel_shown(kind, false)
     }
 
-    /// Whether `kind` is the selected panel of a shown position, tracked.
-    pub fn is_panel_shown(&self, kind: &PanelKind) -> bool {
-        let Some((index, position)) =
-            self.panels.with(|panels| panel_position(panels, kind))
-        else {
+    /// Whether `kind` is the selected panel of a shown position.
+    pub fn is_panel_shown(&self, kind: &PanelKind, tracked: bool) -> bool {
+        let position = |panels: &PanelOrder| panel_position(panels, kind);
+        let Some((index, position)) = (if tracked {
+            self.panels.with(position)
+        } else {
+            self.panels.with_untracked(position)
+        }) else {
             return false;
         };
-        self.styles.with(|styles| {
+        let shown = |styles: &im::HashMap<PanelPosition, PanelStyle>| {
             styles
                 .get(&position)
                 .is_some_and(|style| style.shown && style.active == index)
-        })
+        };
+        if tracked {
+            self.styles.with(shown)
+        } else {
+            self.styles.with_untracked(shown)
+        }
     }
 
     pub fn show_panel(&self, kind: &PanelKind) {

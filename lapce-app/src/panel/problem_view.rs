@@ -63,7 +63,7 @@ fn problem_section(
     let internal_command = window_tab_data.common.internal_command;
     let panel = window_tab_data.panel.clone();
     let problem_collapsed = window_tab_data.panel.problem_collapsed;
-    let shown = Memo::new(move |_| panel.is_panel_shown(&PanelKind::Problem));
+    let shown = Memo::new(move |_| panel.is_panel_shown(&PanelKind::Problem, true));
     let section_name = match severity {
         DiagnosticSeverity::ERROR => "Errors",
         _ => "Warnings",
