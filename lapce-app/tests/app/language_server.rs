@@ -44,6 +44,7 @@ impl Script {
 
     /// Publishes `diagnostics` for the last file opened when the test calls
     /// [`Fixture::signal_server`], and for nothing else.
+    #[cfg(target_os = "linux")]
     pub fn on_signal(mut self, diagnostics: Vec<Value>) -> Script {
         self.on_signal = Some(diagnostics);
         self
@@ -131,6 +132,7 @@ impl Fixture {
     }
 
     /// Has the scripted server publish its `on_signal` diagnostics.
+    #[cfg(target_os = "linux")]
     pub fn signal_server(&self) {
         std::fs::write(folder(self).join("signal"), "").unwrap();
     }

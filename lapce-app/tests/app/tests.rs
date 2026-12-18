@@ -3065,6 +3065,7 @@ fn a_server_that_exits_early_leaves_lapce_running_and_is_logged() {
 /// its ceilings were set, plus a margin of 10%, at least 2. An action that needs more work moves
 /// its measured counts on purpose.
 #[track_caller]
+#[cfg(target_os = "linux")]
 fn within_budget(lapce: &mut Lapce, action: &str, measured: [(&str, u64); 3]) {
     let counts = lapce.counts();
     for (field, measured) in measured {
@@ -3081,6 +3082,7 @@ fn within_budget(lapce: &mut Lapce, action: &str, measured: [(&str, u64); 3]) {
 /// Settles, then reads the counts so the next read holds only the action's work, and checks
 /// that nothing ran in between.
 #[track_caller]
+#[cfg(target_os = "linux")]
 fn start_counting(lapce: &mut Lapce) {
     lapce.settle();
     lapce.counts();
