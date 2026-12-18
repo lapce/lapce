@@ -507,6 +507,18 @@ impl Lapce {
             })
     }
 
+    /// Scrolls the first node starting with `role_and_name` into view.
+    #[track_caller]
+    pub fn scroll_into_view(&mut self, role_and_name: &str) {
+        let outline = self.snapshot();
+        let node = find_node(&outline, role_and_name)
+            .and_then(node_id)
+            .unwrap_or_else(|| panic!("no {role_and_name}; outline:\n{outline}"));
+        self.mcp
+            .call("scroll_into_view", json!({ "node": node }))
+            .unwrap();
+    }
+
     /// Clicks the middle of the first node starting with `role_and_name`.
     #[track_caller]
     pub fn click_node(&mut self, role_and_name: &str) {
@@ -692,7 +704,7 @@ impl Lapce {
     /// Clicks the panel switcher's button for `panel` with the pointer. The status bar's
     /// "Source Control" button is told apart by its value, the branch.
     #[track_caller]
-    fn click_panel_switcher(&mut self, panel: &str) {
+    pub fn click_panel_switcher(&mut self, panel: &str) {
         let outline = self.snapshot();
         let (x, y, w, h) = nodes(&outline)
             .find(|n| {

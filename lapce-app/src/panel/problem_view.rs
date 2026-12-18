@@ -2,15 +2,20 @@ use std::{path::PathBuf, rc::Rc, sync::Arc};
 
 use floem::{
     ParentView, View,
+    accesskit::Role,
     event::listener,
     peniko::Color,
-    reactive::{Effect, ReadSignal, RwSignal, SignalGet, SignalUpdate, SignalWith},
+    reactive::{
+        Effect, Memo, ReadSignal, RwSignal, SignalGet, SignalUpdate, SignalWith,
+    },
     style::{CursorStyle, Style},
     views::{Decorators, Label, Scroll, Stack, Svg},
 };
 use lsp_types::{DiagnosticRelatedInformation, DiagnosticSeverity};
 
-use super::{data::PanelSection, position::PanelPosition, view::PanelBuilder};
+use super::{
+    data::PanelSection, kind::PanelKind, position::PanelPosition, view::PanelBuilder,
+};
 use crate::{
     command::InternalCommand,
     config::{LapceConfig, color::LapceColor, icon::LapceIcons},
@@ -56,11 +61,24 @@ fn problem_section(
     let config = window_tab_data.common.config;
     let main_split = window_tab_data.main_split.clone();
     let internal_command = window_tab_data.common.internal_command;
+    let panel = window_tab_data.panel.clone();
+    let problem_collapsed = window_tab_data.panel.problem_collapsed;
+    let shown = Memo::new(move |_| panel.is_panel_shown(&PanelKind::Problem, true));
+    let section_name = match severity {
+        DiagnosticSeverity::ERROR => "Errors",
+        _ => "Warnings",
+    };
     Stack::new()
         .children({
             Scroll::new(
                 keyed_stack(
-                    move || main_split.diagnostics.get(),
+                    move || {
+                        if shown.get() {
+                            main_split.diagnostics.get()
+                        } else {
+                            im::HashMap::new()
+                        }
+                    },
                     |(p, _)| p.clone(),
                     move |(path, diagnostic_data)| {
                         file_view(
@@ -68,6 +86,7 @@ fn problem_section(
                             path,
                             diagnostic_data,
                             severity,
+                            problem_collapsed,
                             internal_command,
                             config,
                         )
@@ -75,6 +94,10 @@ fn problem_section(
                 )
                 .style(|s| s.flex_col().width_pct(100.0).line_height(1.8)),
             )
+            .semantics(move |node| {
+                node.set_role(Role::ListBox);
+                node.set_label(section_name);
+            })
             .style(|s| s.overflow_x(floem::taffy::Overflow::Hidden))
             .style(|s| s.absolute().size_pct(100.0, 100.0))
         })
@@ -86,10 +109,17 @@ fn file_view(
     path: PathBuf,
     diagnostic_data: DiagnosticData,
     severity: DiagnosticSeverity,
+    problem_collapsed: RwSignal<im::HashSet<(PanelSection, PathBuf)>>,
     internal_command: Listener<InternalCommand>,
     config: ReadSignal<Arc<LapceConfig>>,
 ) -> impl View {
-    let collapsed = RwSignal::new(false);
+    let section = match severity {
+        DiagnosticSeverity::ERROR => PanelSection::Error,
+        _ => PanelSection::Warn,
+    };
+    let key = (section, path.clone());
+    let collapsed = Memo::new(move |_| problem_collapsed.with(|c| c.contains(&key)));
+    let toggle_key = (section, path.clone());
 
     let diagnostics = RwSignal::new(im::Vector::new());
     Effect::new(move |_| {
@@ -136,6 +166,7 @@ fn file_view(
         path
     };
     let style_path = path.clone();
+    let group_name = path.to_string_lossy().into_owned();
 
     let icon = match severity {
         DiagnosticSeverity::ERROR => LapceIcons::ERROR,
@@ -193,7 +224,11 @@ fn file_view(
                                 .style(move |s| s.width_pct(100.0).min_width(0.0)),
                         )
                         .on_event_stop(listener::Click, move |_, _| {
-                            collapsed.update(|collapsed| *collapsed = !*collapsed);
+                            problem_collapsed.update(|c| {
+                                if c.remove(&toggle_key).is_none() {
+                                    c.insert(toggle_key.clone());
+                                }
+                            });
                         })
                         .style(move |s| {
                             let config = config.get();
@@ -266,6 +301,10 @@ fn file_view(
             )
             .style(|s| s.flex_col().width_pct(100.0).min_width_pct(0.0)),
         ))
+        .semantics(move |node| {
+            node.set_role(Role::Group);
+            node.set_label(group_name.clone());
+        })
         .style(move |s| {
             s.width_pct(100.0)
                 .items_start()
@@ -282,7 +321,12 @@ fn item_view(
     internal_command: Listener<InternalCommand>,
     config: ReadSignal<Arc<LapceConfig>>,
 ) -> impl View {
-    let related = d.diagnostic.related_information.unwrap_or_default();
+    let related = d.diagnostic.related_information.clone().unwrap_or_default();
+    let message = d.diagnostic.message.clone();
+    let severity_name = match d.diagnostic.severity {
+        Some(DiagnosticSeverity::ERROR) => "error",
+        _ => "warning",
+    };
     let position = if let Some((start, _)) = d.range {
         EditorPosition::Offset(start)
     } else {
@@ -347,6 +391,11 @@ fn item_view(
                     internal_command.send(InternalCommand::JumpToLocation {
                         location: location.clone(),
                     });
+                })
+                .semantics(move |node| {
+                    node.set_role(Role::ListBoxOption);
+                    node.set_label(message.clone());
+                    node.set_description(severity_name);
                 })
                 .style(|s| s.width_pct(100.0).min_width_pct(0.0)),
             related_view(related, internal_command, config),
