@@ -451,7 +451,13 @@ impl Lapce {
 
     /// Presses the physical key at `code` (`KeyA`, `Digit7`) with `modifiers` held, as `layout`
     /// (`us`, `de`, ...) on `os` (`linux`, `macos`, `windows`) reports it.
-    pub fn press_physical_key(&mut self, code: &str, layout: &str, os: &str, modifiers: &[&str]) {
+    pub fn press_physical_key(
+        &mut self,
+        code: &str,
+        layout: &str,
+        os: &str,
+        modifiers: &[&str],
+    ) {
         self.mcp
             .call(
                 "press_key",
@@ -468,6 +474,7 @@ impl Lapce {
     }
 
     /// Writes a PNG of the window to `path`, for looking at by hand; no test compares it.
+    #[allow(dead_code)]
     pub fn save_screenshot(&mut self, path: &Path) {
         use base64::Engine;
         let response = self.mcp.raw_call("screenshot", json!({})).expect("a reply");
@@ -837,10 +844,15 @@ impl Lapce {
         let process = self.window.as_mut().expect("Lapce is running");
         let deadline = Instant::now() + test_bound();
         let status = loop {
-            if let Some(status) = process.child.try_wait().expect("the process's status") {
+            if let Some(status) =
+                process.child.try_wait().expect("the process's status")
+            {
                 break status;
             }
-            assert!(Instant::now() < deadline, "Lapce did not exit after its last window closed");
+            assert!(
+                Instant::now() < deadline,
+                "Lapce did not exit after its last window closed"
+            );
             std::thread::sleep(Duration::from_millis(100));
         };
         assert!(status.success(), "Lapce exited with {status}");

@@ -313,6 +313,18 @@ pub const ALL: &[Test] = &[
         "a_middle_click_on_a_tab_closes_it_and_keeps_the_selected_tab",
         a_middle_click_on_a_tab_closes_it_and_keeps_the_selected_tab,
     ),
+    Test::both(
+        "a_tab_pressed_and_released_as_two_inputs_is_selected",
+        a_tab_pressed_and_released_as_two_inputs_is_selected,
+    ),
+    Test::both(
+        "ctrl_shift_7_on_a_german_layout_toggles_a_line_comment",
+        ctrl_shift_7_on_a_german_layout_toggles_a_line_comment,
+    ),
+    Test::both(
+        "typing_counts_work_and_a_second_read_counts_none",
+        typing_counts_work_and_a_second_read_counts_none,
+    ),
 ];
 
 fn the_explorer_lists_the_fixtures_files() {
@@ -2686,4 +2698,64 @@ fn a_middle_click_on_a_tab_closes_it_and_keeps_the_selected_tab() {
          selected: {selected:?}; outline:\n{outline}"
     );
     assert_eq!(lapce.windows().len(), 1, "Lapce runs on with its window");
+}
+
+fn ctrl_shift_7_on_a_german_layout_toggles_a_line_comment() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.rs", "fn main() {}\n"));
+    open_confirmed(&mut lapce, "a.rs");
+    lapce.focus_editor();
+    lapce.press_key("ArrowUp", &[]);
+    let value = "MultilineTextInput value=\"// fn main() {}\\n\"";
+    lapce.press_physical_key("Digit7", "us", "linux", &["ctrl", "shift"]);
+    lapce.settle();
+    let outline = lapce.snapshot();
+    assert!(
+        !has_node(&outline, value),
+        "ctrl+shift+7 on a US layout is ctrl+&, not ctrl+/; outline:\n{outline}"
+    );
+    lapce.press_physical_key("Digit7", "de", "linux", &["ctrl", "shift"]);
+    lapce.settle();
+    let outline = lapce.snapshot();
+    assert!(
+        has_node(&outline, value),
+        "ctrl+shift+7 on a German layout is ctrl+/, which comments the line; outline:\n{outline}"
+    );
+}
+
+fn typing_counts_work_and_a_second_read_counts_none() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.focus_editor();
+    lapce.counts();
+    lapce.type_text("x");
+    lapce.settle();
+    let after_typing = lapce.counts();
+    for field in ["effect_runs", "restyles", "layouts"] {
+        assert!(
+            after_typing[field].as_u64().is_some_and(|n| n > 0),
+            "{field} after typing: {after_typing}"
+        );
+    }
+    let again = lapce.counts();
+    for field in ["effect_runs", "restyles", "layouts", "paints"] {
+        assert_eq!(again[field], 0, "{field} on a second read: {again}");
+    }
+}
+
+fn a_tab_pressed_and_released_as_two_inputs_is_selected() {
+    let mut lapce = Lapce::start(three_files());
+    open_confirmed(&mut lapce, "a.txt");
+    open_confirmed(&mut lapce, "b.txt");
+    let (x, y, w, h) = lapce.node_bounds("Tab \"a.txt\"");
+    let (x, y) = (x + w / 2.0, y + h / 2.0);
+    lapce.pointer_down("primary", x, y);
+    lapce.pointer_up("primary", x, y);
+    lapce.settle();
+    let outline = lapce.snapshot();
+    let a = node_line(&outline, "Tab \"a.txt\"");
+    let b = node_line(&outline, "Tab \"b.txt\"");
+    assert!(
+        has_state(&a, "selected") && !has_state(&b, "selected"),
+        "a.txt's tab after its press and release: {a} / {b}"
+    );
 }
