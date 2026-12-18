@@ -2,6 +2,7 @@ use std::{rc::Rc, sync::Arc};
 
 use floem::{
     ParentView, View,
+    accesskit::Role,
     event::listener,
     reactive::{
         Effect, Memo, ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate,
@@ -108,27 +109,23 @@ pub fn keymap_view(editors: Editors, common: Rc<CommonData>) -> impl View {
         move |(i, (cmd, keymap)): (usize, (LapceCommand, Option<KeyMap>))| {
             let local_keymap = keymap.clone();
             let local_cmd = cmd.clone();
+            let name = cmd
+                .kind
+                .desc()
+                .map(|desc| desc.to_string())
+                .unwrap_or_else(|| cmd.kind.str().replace('_', " "));
+            let row_name = name.clone();
             Stack::new()
                 .children((
                     Stack::new()
-                        .children(
-                            Label::new(
-                                cmd.kind
-                                    .desc()
-                                    .map(|desc| desc.to_string())
-                                    .unwrap_or_else(|| {
-                                        cmd.kind.str().replace('_', " ")
-                                    }),
-                            )
-                            .style(|s| {
-                                s.text_ellipsis()
-                                    .absolute()
-                                    .items_center()
-                                    .min_width(0.0)
-                                    .padding_horiz(10.0)
-                                    .size_pct(100.0, 100.0)
-                            }),
-                        )
+                        .children(Label::new(name).style(|s| {
+                            s.text_ellipsis()
+                                .absolute()
+                                .items_center()
+                                .min_width(0.0)
+                                .padding_horiz(10.0)
+                                .size_pct(100.0, 100.0)
+                        }))
                         .style(move |s| {
                             s.height_pct(100.0)
                                 .min_width(0.0)
@@ -281,6 +278,10 @@ pub fn keymap_view(editors: Editors, common: Rc<CommonData>) -> impl View {
                         keys.clear();
                     });
                 })
+                .semantics(move |node| {
+                    node.set_role(Role::ListItem);
+                    node.set_label(row_name.clone());
+                })
                 .style(move |s| {
                     let config = config.get();
                     s.items_center()
@@ -388,6 +389,7 @@ pub fn keymap_view(editors: Editors, common: Rc<CommonData>) -> impl View {
                             view_fn,
                         )
                         .item_size_fixed(ui_line_height)
+                        .accessible_role(Role::List)
                         .style(|s| s.flex_col().width_pct(100.0)),
                     )
                     .style(|s| s.overflow_x(floem::taffy::Overflow::Hidden))

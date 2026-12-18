@@ -427,6 +427,67 @@ impl Lapce {
             .unwrap();
     }
 
+    /// Clicks at `x`, `y` in Lapce's first window with `button`, sent as a mouse's move, press
+    /// and release window events. Headless only: floem's automation clicks with the primary
+    /// button.
+    pub fn click_at_with(
+        &mut self,
+        button: winit::event::MouseButton,
+        x: f64,
+        y: f64,
+    ) {
+        assert_eq!(
+            self.backend,
+            Backend::Headless,
+            "a click with a button is sent headless only"
+        );
+        let listed: Value =
+            serde_json::from_str(&self.mcp.call("list_windows", json!({})).unwrap())
+                .unwrap();
+        let scale = listed[0]["scale"].as_f64().expect("the window's scale");
+        on_main(move |state| {
+            use winit::event::{
+                ButtonSource, ElementState, PointerSource, WindowEvent,
+            };
+            let app = &mut state.lapce.as_mut().expect("Lapce is running").lapce.app;
+            let window = app.windows()[0];
+            let position = winit::dpi::PhysicalPosition::new(x * scale, y * scale);
+            app.send_window_event(
+                window,
+                WindowEvent::PointerMoved {
+                    device_id: None,
+                    position,
+                    primary: true,
+                    source: PointerSource::Mouse,
+                },
+            );
+            for state in [ElementState::Pressed, ElementState::Released] {
+                app.send_window_event(
+                    window,
+                    WindowEvent::PointerButton {
+                        device_id: None,
+                        state,
+                        position,
+                        primary: true,
+                        button: ButtonSource::Mouse(button),
+                        is_macos_activation_click: false,
+                    },
+                );
+            }
+        });
+    }
+
+    /// The bounds of the first node starting with `role_and_name`.
+    #[track_caller]
+    pub fn node_bounds(&mut self, role_and_name: &str) -> (f64, f64, f64, f64) {
+        let outline = self.snapshot();
+        find_node(&outline, role_and_name)
+            .and_then(bounds)
+            .unwrap_or_else(|| {
+                panic!("no {role_and_name} with bounds; outline:\n{outline}")
+            })
+    }
+
     /// Clicks the middle of the first node starting with `role_and_name`.
     #[track_caller]
     pub fn click_node(&mut self, role_and_name: &str) {
@@ -595,7 +656,7 @@ impl Lapce {
 
     /// Opens Source Control from the left panel's buttons.
     pub fn open_source_control(&mut self) {
-        self.click_left_panel_button(2);
+        self.click_panel_switcher("Source Control");
         self.wait_for("the explorer gives way to Source Control", |o| {
             !has_node(o, "Label value=\"File Explorer\"")
         });
@@ -603,27 +664,26 @@ impl Lapce {
 
     /// Opens the File Explorer from the left panel's buttons.
     pub fn open_file_explorer(&mut self) {
-        self.click_left_panel_button(0);
+        self.click_panel_switcher("File Explorer");
         self.wait_for("the File Explorer shows", |o| {
             has_node(o, "Label value=\"File Explorer\"")
         });
     }
 
-    /// Clicks the `index`th of the unnamed 25x25 buttons along the left panel's top, left to right.
+    /// Clicks the panel switcher's button for `panel` with the pointer. The status bar's
+    /// "Source Control" button is told apart by its value, the branch.
     #[track_caller]
-    fn click_left_panel_button(&mut self, index: usize) {
+    fn click_panel_switcher(&mut self, panel: &str) {
         let outline = self.snapshot();
-        let mut tabs = nodes(&outline)
-            .filter(|n| n.starts_with("Label value=\"\" #"))
-            .filter_map(bounds)
-            .filter(|&(_, _, w, h)| w == 25.0 && h == 25.0)
-            .collect::<Vec<_>>();
-        let top = tabs.iter().map(|t| t.1).fold(f64::INFINITY, f64::min);
-        tabs.retain(|t| t.1 == top);
-        tabs.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let (x, y, w, h) = tabs.get(index).copied().unwrap_or_else(|| {
-            panic!("no left panel button {index}; outline:\n{outline}")
-        });
+        let (x, y, w, h) = nodes(&outline)
+            .find(|n| {
+                n.starts_with(&format!("Button \"{panel}\""))
+                    && !n.contains(" value=")
+            })
+            .and_then(bounds)
+            .unwrap_or_else(|| {
+                panic!("no {panel} switcher button; outline:\n{outline}")
+            });
         self.click_at(x + w / 2.0, y + h / 2.0);
     }
 
@@ -1117,6 +1177,19 @@ pub fn count_nodes(outline: &str, role_and_name: &str) -> usize {
 /// The first node starting with `role_and_name`.
 pub fn find_node<'a>(outline: &'a str, role_and_name: &str) -> Option<&'a str> {
     nodes(outline).find(|node| node.starts_with(role_and_name))
+}
+
+/// The nodes under the first node starting with `role_and_name`, trimmed, or None without it.
+pub fn subtree<'a>(outline: &'a str, role_and_name: &str) -> Option<Vec<&'a str>> {
+    let depth = |line: &str| line.len() - line.trim_start().len();
+    let mut lines = outline.lines();
+    let top = lines.find(|line| line.trim().starts_with(role_and_name))?;
+    Some(
+        lines
+            .take_while(|line| depth(line) > depth(top))
+            .map(str::trim)
+            .collect(),
+    )
 }
 
 /// A TCP listener on loopback that counts the connections made to it and closes each.

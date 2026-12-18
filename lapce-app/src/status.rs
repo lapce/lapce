@@ -6,7 +6,7 @@ use std::{
 
 use floem::{
     ParentView, View,
-    event::EventPropagation,
+    accesskit::{Role, Toggled},
     event::listener,
     reactive::{Memo, ReadSignal, RwSignal, SignalGet, SignalUpdate, SignalWith},
     style::{AlignItems, CursorStyle, Display},
@@ -17,7 +17,7 @@ use lapce_core::mode::{Mode, VisualMode};
 use lsp_types::{DiagnosticSeverity, ProgressToken};
 
 use crate::{
-    app::clickable_icon,
+    app::clickable_icon_with_state,
     command::LapceWorkbenchCommand,
     config::{LapceConfig, color::LapceColor, icon::LapceIcons},
     editor::EditorData,
@@ -73,7 +73,6 @@ pub fn status(
 
     let progresses = window_tab_data.progresses;
     let mode = Memo::new(move |_| window_tab_data.mode());
-    let pointer_down = floem::reactive::RwSignal::new(false);
 
     Stack::new()
         .children((
@@ -164,17 +163,18 @@ pub fn status(
                                 )
                             })
                         })
-                        .on_event_cont(listener::PointerDown, move |_, _| {
-                            pointer_down.set(true);
+                        .on_event_stop(listener::Click, move |_, _| {
+                            workbench_command
+                                .send(LapceWorkbenchCommand::PaletteSCMReferences);
                         })
-                        .on_event(listener::PointerUp, move |_, _| {
-                            if pointer_down.get() {
-                                workbench_command.send(
-                                    LapceWorkbenchCommand::PaletteSCMReferences,
-                                );
-                            }
-                            pointer_down.set(false);
-                            EventPropagation::Continue
+                        .on_event_stop(listener::SecondaryClick, move |_, _| {
+                            workbench_command
+                                .send(LapceWorkbenchCommand::PaletteSCMReferences);
+                        })
+                        .semantics(move |node| {
+                            node.set_role(Role::Button);
+                            node.set_label("Source Control");
+                            node.set_value(branch());
                         }),
                     {
                         let panel = panel.clone();
@@ -192,6 +192,12 @@ pub fn status(
                                 }),
                                 Label::new(move || {
                                     diagnostic_count.get().0.to_string()
+                                })
+                                .semantics(move |node| {
+                                    node.set_label("Errors");
+                                    node.set_value(
+                                        diagnostic_count.get().0.to_string(),
+                                    );
                                 })
                                 .style(move |s| {
                                     s.margin_left(5.0)
@@ -214,6 +220,12 @@ pub fn status(
                                 }),
                                 Label::new(move || {
                                     diagnostic_count.get().1.to_string()
+                                })
+                                .semantics(move |node| {
+                                    node.set_label("Warnings");
+                                    node.set_value(
+                                        diagnostic_count.get().1.to_string(),
+                                    );
                                 })
                                 .style(move |s| {
                                     s.margin_left(5.0)
@@ -267,7 +279,8 @@ pub fn status(
                                 }
                             }
                         };
-                        clickable_icon(
+                        let shown = panel.clone();
+                        clickable_icon_with_state(
                             icon,
                             move || {
                                 panel.toggle_container_visual(
@@ -277,6 +290,18 @@ pub fn status(
                             || false,
                             || false,
                             || "Toggle Left Panel",
+                            move |node| {
+                                node.set_toggled(
+                                    if shown.is_container_shown(
+                                        &PanelContainerPosition::Left,
+                                        true,
+                                    ) {
+                                        Toggled::True
+                                    } else {
+                                        Toggled::False
+                                    },
+                                )
+                            },
                             config,
                         )
                     },
@@ -295,7 +320,8 @@ pub fn status(
                                 }
                             }
                         };
-                        clickable_icon(
+                        let shown = panel.clone();
+                        clickable_icon_with_state(
                             icon,
                             move || {
                                 panel.toggle_container_visual(
@@ -305,6 +331,18 @@ pub fn status(
                             || false,
                             || false,
                             || "Toggle Bottom Panel",
+                            move |node| {
+                                node.set_toggled(
+                                    if shown.is_container_shown(
+                                        &PanelContainerPosition::Bottom,
+                                        true,
+                                    ) {
+                                        Toggled::True
+                                    } else {
+                                        Toggled::False
+                                    },
+                                )
+                            },
                             config,
                         )
                     },
@@ -323,7 +361,8 @@ pub fn status(
                                 }
                             }
                         };
-                        clickable_icon(
+                        let shown = panel.clone();
+                        clickable_icon_with_state(
                             icon,
                             move || {
                                 panel.toggle_container_visual(
@@ -333,6 +372,18 @@ pub fn status(
                             || false,
                             || false,
                             || "Toggle Right Panel",
+                            move |node| {
+                                node.set_toggled(
+                                    if shown.is_container_shown(
+                                        &PanelContainerPosition::Right,
+                                        true,
+                                    ) {
+                                        Toggled::True
+                                    } else {
+                                        Toggled::False
+                                    },
+                                )
+                            },
                             config,
                         )
                     },

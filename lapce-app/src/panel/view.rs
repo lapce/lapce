@@ -23,7 +23,7 @@ use super::{
     terminal_view::terminal_panel,
 };
 use crate::{
-    app::{clickable_icon, clickable_icon_base},
+    app::{clickable_icon_base, clickable_icon_with_state},
     config::{LapceConfig, color::LapceColor, icon::LapceIcons},
     file_explorer::view::file_explorer_panel,
     keyed_stack::keyed_stack,
@@ -584,10 +584,11 @@ fn panel_picker(
                     }
                 }
             };
+            let selected = is_active.clone();
             Stack::new()
                 .children(
                     Stack::new().children((
-                        clickable_icon(
+                        clickable_icon_with_state(
                             || icon,
                             move || {
                                 window_tab_data.toggle_panel_visual(p);
@@ -595,6 +596,7 @@ fn panel_picker(
                             || false,
                             || false,
                             move || tooltip,
+                            move |node| node.set_selected(selected()),
                             config,
                         )
                         .draggable()
@@ -620,9 +622,8 @@ fn panel_picker(
                                 )
                         })
                         .style(|s| s.padding(1.0)),
-                        Label::new(|| "".to_string()).style(move |s| {
-                            s.selectable(false)
-                                .pointer_events_none()
+                        Empty::new().style(move |s| {
+                            s.pointer_events_none()
                                 .absolute()
                                 .size_pct(100.0, 100.0)
                                 .apply_if(!is_bottom && is_first, |s| {
