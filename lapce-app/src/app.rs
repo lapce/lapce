@@ -612,22 +612,18 @@ impl AppData {
                             }),
                         DragResizeWindowArea::new(ResizeDirection::East)
                             .children(Empty::new())
-                            .style(move |s| {
+                            .style(|s| {
                                 s.absolute()
-                                    .margin_left(
-                                        window_size.get().width as f32 - 4.0,
-                                    )
+                                    .inset_right(0.0)
                                     .width(4.0)
                                     .height_full()
                                     .pointer_events_auto()
                             }),
                         DragResizeWindowArea::new(ResizeDirection::South)
                             .children(Empty::new())
-                            .style(move |s| {
+                            .style(|s| {
                                 s.absolute()
-                                    .margin_top(
-                                        window_size.get().height as f32 - 4.0,
-                                    )
+                                    .inset_bottom(0.0)
                                     .width_full()
                                     .height(4.0)
                                     .pointer_events_auto()
@@ -650,72 +646,56 @@ impl AppData {
                             }),
                         DragResizeWindowArea::new(ResizeDirection::NorthEast)
                             .children(Empty::new())
-                            .style(move |s| {
+                            .style(|s| {
                                 s.absolute()
-                                    .margin_left(
-                                        window_size.get().width as f32 - 20.0,
-                                    )
+                                    .inset_right(0.0)
                                     .width(20.0)
                                     .height(4.0)
                                     .pointer_events_auto()
                             }),
                         DragResizeWindowArea::new(ResizeDirection::NorthEast)
                             .children(Empty::new())
-                            .style(move |s| {
+                            .style(|s| {
                                 s.absolute()
-                                    .margin_left(
-                                        window_size.get().width as f32 - 4.0,
-                                    )
+                                    .inset_right(0.0)
                                     .width(4.0)
                                     .height(20.0)
                                     .pointer_events_auto()
                             }),
                         DragResizeWindowArea::new(ResizeDirection::SouthWest)
                             .children(Empty::new())
-                            .style(move |s| {
+                            .style(|s| {
                                 s.absolute()
-                                    .margin_top(
-                                        window_size.get().height as f32 - 4.0,
-                                    )
+                                    .inset_bottom(0.0)
                                     .width(20.0)
                                     .height(4.0)
                                     .pointer_events_auto()
                             }),
                         DragResizeWindowArea::new(ResizeDirection::SouthWest)
                             .children(Empty::new())
-                            .style(move |s| {
+                            .style(|s| {
                                 s.absolute()
-                                    .margin_top(
-                                        window_size.get().height as f32 - 20.0,
-                                    )
+                                    .inset_bottom(0.0)
                                     .width(4.0)
                                     .height(20.0)
                                     .pointer_events_auto()
                             }),
                         DragResizeWindowArea::new(ResizeDirection::SouthEast)
                             .children(Empty::new())
-                            .style(move |s| {
+                            .style(|s| {
                                 s.absolute()
-                                    .margin_left(
-                                        window_size.get().width as f32 - 20.0,
-                                    )
-                                    .margin_top(
-                                        window_size.get().height as f32 - 4.0,
-                                    )
+                                    .inset_right(0.0)
+                                    .inset_bottom(0.0)
                                     .width(20.0)
                                     .height(4.0)
                                     .pointer_events_auto()
                             }),
                         DragResizeWindowArea::new(ResizeDirection::SouthEast)
                             .children(Empty::new())
-                            .style(move |s| {
+                            .style(|s| {
                                 s.absolute()
-                                    .margin_left(
-                                        window_size.get().width as f32 - 4.0,
-                                    )
-                                    .margin_top(
-                                        window_size.get().height as f32 - 20.0,
-                                    )
+                                    .inset_right(0.0)
+                                    .inset_bottom(0.0)
                                     .width(4.0)
                                     .height(20.0)
                                     .pointer_events_auto()

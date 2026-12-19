@@ -7,6 +7,22 @@ use crate::{
 };
 
 pub const ALL: &[Test] = &[
+    Test::headless_only(
+        "at_ui_scale_1_2_the_window_edges_and_panel_space_fit_the_window",
+        at_ui_scale_1_2_the_window_edges_and_panel_space_fit_the_window,
+    ),
+    Test::headless_only(
+        "at_ui_scale_1_the_window_edges_and_panel_space_fit_the_window",
+        at_ui_scale_1_the_window_edges_and_panel_space_fit_the_window,
+    ),
+    Test::headless_only(
+        "with_the_custom_titlebar_off_the_drag_areas_stay_hidden_and_the_panel_space_fits_the_window",
+        with_the_custom_titlebar_off_the_drag_areas_stay_hidden_and_the_panel_space_fits_the_window,
+    ),
+    Test::headless_only(
+        "a_ui_scale_change_with_no_resize_moves_the_panel_space_to_the_window",
+        a_ui_scale_change_with_no_resize_moves_the_panel_space_to_the_window,
+    ),
     Test::both(
         "closing_the_last_window_by_request_and_starting_again_reopens_the_file",
         closing_the_last_window_by_request_and_starting_again_reopens_the_file,
@@ -378,6 +394,11 @@ pub const ALL: &[Test] = &[
         a_scrolled_problem_section_keeps_its_offset_when_the_panel_is_hidden_and_shown,
     ),
     // The ceilings are measured on Linux; other OSes differ in keymaps, menus and font metrics.
+    #[cfg(target_os = "linux")]
+    Test::headless_only(
+        "resizing_the_window_stays_within_its_work_budget",
+        resizing_the_window_stays_within_its_work_budget,
+    ),
     #[cfg(target_os = "linux")]
     Test::headless_only(
         "typing_a_character_in_a_10000_line_file_stays_within_its_work_budget",
@@ -3136,6 +3157,19 @@ fn start_counting(lapce: &mut Lapce) {
 }
 
 #[cfg(target_os = "linux")]
+fn resizing_the_window_stays_within_its_work_budget() {
+    let mut lapce = Lapce::start(Fixture::new());
+    resized_window_layout(&mut lapce, 1200, 900);
+    start_counting(&mut lapce);
+    resized_window_layout(&mut lapce, 1100, 800);
+    within_budget(
+        &mut lapce,
+        "resizing the window",
+        [("effect_runs", 8), ("restyles", 20), ("layouts", 2)],
+    );
+}
+
+#[cfg(target_os = "linux")]
 fn typing_a_character_in_a_10000_line_file_stays_within_its_work_budget() {
     let text: String = (0..10_000).map(|i| format!("line {i}\n")).collect();
     let mut lapce = Lapce::start(Fixture::new().file("big.txt", &text));
@@ -3505,4 +3539,188 @@ fn a_scrolled_problem_section_keeps_its_offset_when_the_panel_is_hidden_and_show
         scrolled,
         "after toggling the bottom panel; outline:\n{outline}"
     );
+}
+
+/// The window's size in layout units, the resize drag areas in window coordinates with their
+/// directions, and the panel available size less the room the title and status bars take.
+struct WindowLayout {
+    window: floem::kurbo::Size,
+    drag_areas_hidden: bool,
+    drag_areas: Vec<floem::kurbo::Rect>,
+    panel_space: floem::kurbo::Size,
+}
+
+/// Resizes Lapce's window to `width` by `height` physical pixels and reads its layout.
+fn resized_window_layout(
+    lapce: &mut Lapce,
+    width: u32,
+    height: u32,
+) -> WindowLayout {
+    lapce.with_headless(move |lapce| {
+        let window = lapce.app.windows()[0];
+        lapce.app.send_window_event(
+            window,
+            winit::event::WindowEvent::SurfaceResized(
+                winit::dpi::PhysicalSize::new(width, height),
+            ),
+        );
+    });
+    lapce.settle();
+    window_layout(lapce)
+}
+
+fn window_layout(lapce: &mut Lapce) -> WindowLayout {
+    lapce.with_app(|app| {
+        use floem::reactive::SignalGet;
+        let windows = app.windows.get_untracked();
+        let window = windows.values().next().unwrap();
+        let root = window.common.app_view_id.get_untracked();
+        let in_window = |id: floem::ViewId| {
+            let mut rect = id.get_layout_rect();
+            let mut parent = id.parent();
+            while let Some(above) = parent.filter(|above| *above != root) {
+                rect = rect + above.get_layout_rect().origin().to_vec2();
+                parent = above.parent();
+            }
+            rect
+        };
+        let mut pending = vec![root];
+        let mut areas = None;
+        while let Some(id) = pending.pop() {
+            if id.debug_name().contains("Drag Resize Areas") {
+                areas = Some(id);
+                break;
+            }
+            pending.extend(id.children());
+        }
+        let areas = areas.expect("the drag resize areas");
+        let tabs = window.window_tabs.get_untracked();
+        let tab = &tabs[window.active.get_untracked()].1;
+        let available = tab.panel.available_size.get_untracked();
+        WindowLayout {
+            window: root.get_layout_rect().size(),
+            drag_areas_hidden: areas.is_hidden(),
+            drag_areas: areas.children().into_iter().map(in_window).collect(),
+            panel_space: floem::kurbo::Size::new(
+                available.width,
+                available.height
+                    + tab.title_height.get_untracked()
+                    + tab.status_height.get_untracked(),
+            ),
+        }
+    })
+}
+
+/// Lapce shows the drag areas only off macOS with the custom titlebar on.
+const DRAG_AREAS_SHOW: bool = !cfg!(target_os = "macos");
+
+/// The panel space with the bars is the window. Where the drag areas show, they run west,
+/// north, east, south, then two each for the north-west, north-east, south-west and south-east
+/// corners, and each starts on the window and touches the edges its direction names.
+#[track_caller]
+fn assert_fits(layout: &WindowLayout, drag_areas_show: bool) {
+    let close = |a: f64, b: f64| (a - b).abs() < 0.01;
+    let (width, height) = (layout.window.width, layout.window.height);
+    assert!(
+        close(layout.panel_space.width, width)
+            && close(layout.panel_space.height, height),
+        "the panel space with the bars, {:?}, is the window, {:?}",
+        layout.panel_space,
+        layout.window
+    );
+    assert_eq!(
+        layout.drag_areas_hidden, !drag_areas_show,
+        "the drag areas are hidden"
+    );
+    if !drag_areas_show {
+        return;
+    }
+    let names = [
+        "west",
+        "north",
+        "east",
+        "south",
+        "north-west",
+        "north-west",
+        "north-east",
+        "north-east",
+        "south-west",
+        "south-west",
+        "south-east",
+        "south-east",
+    ];
+    assert_eq!(
+        layout.drag_areas.len(),
+        names.len(),
+        "{:?}",
+        layout.drag_areas
+    );
+    for (name, rect) in names.iter().zip(&layout.drag_areas) {
+        let at =
+            format!("the {name} drag area {rect:?} in a {width}x{height} window");
+        assert!(
+            rect.x0 >= 0.0 && rect.y0 >= 0.0,
+            "{at} starts on the window"
+        );
+        assert!(
+            rect.x1 <= width + 0.01 && rect.y1 <= height + 0.01,
+            "{at} ends on the window"
+        );
+        if name.contains("west") {
+            assert!(close(rect.x0, 0.0), "{at} touches the west edge");
+        }
+        if name.contains("north") {
+            assert!(close(rect.y0, 0.0), "{at} touches the north edge");
+        }
+        if name.contains("east") {
+            assert!(close(rect.x1, width), "{at} touches the east edge");
+        }
+        if name.contains("south") {
+            assert!(close(rect.y1, height), "{at} touches the south edge");
+        }
+    }
+}
+
+fn at_ui_scale_1_2_the_window_edges_and_panel_space_fit_the_window() {
+    let mut lapce = Lapce::start(Fixture::new().settings("[ui]\nscale = 1.2"));
+    let layout = resized_window_layout(&mut lapce, 1200, 900);
+    assert!(
+        (layout.window.width - 1000.0).abs() < 0.01
+            && (layout.window.height - 750.0).abs() < 0.01,
+        "1200x900 pixels at scale 1.2: {:?}",
+        layout.window
+    );
+    assert_fits(&layout, DRAG_AREAS_SHOW);
+}
+
+fn at_ui_scale_1_the_window_edges_and_panel_space_fit_the_window() {
+    let mut lapce = Lapce::start(Fixture::new());
+    let layout = resized_window_layout(&mut lapce, 1200, 900);
+    assert_eq!(layout.window, floem::kurbo::Size::new(1200.0, 900.0));
+    assert_fits(&layout, DRAG_AREAS_SHOW);
+}
+
+fn with_the_custom_titlebar_off_the_drag_areas_stay_hidden_and_the_panel_space_fits_the_window()
+ {
+    let mut lapce = Lapce::start(
+        Fixture::new()
+            .settings("[core]\ncustom-titlebar = false\n\n[ui]\nscale = 1.2"),
+    );
+    let layout = resized_window_layout(&mut lapce, 1200, 900);
+    assert_fits(&layout, false);
+}
+
+fn a_ui_scale_change_with_no_resize_moves_the_panel_space_to_the_window() {
+    let mut lapce = Lapce::start(Fixture::new().settings("[ui]\nscale = 1.2"));
+    let before = resized_window_layout(&mut lapce, 1200, 900);
+    lapce.run_command("Zoom In");
+    lapce.settle();
+    let after = window_layout(&mut lapce);
+    assert!(
+        after.window.width < before.window.width - 1.0,
+        "zooming in shrinks the window in layout units: {:?} then {:?}",
+        before.window,
+        after.window
+    );
+    assert_fits(&after, DRAG_AREAS_SHOW);
 }
