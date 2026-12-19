@@ -16,6 +16,10 @@ pub const ALL: &[Test] = &[
         at_ui_scale_1_the_window_edges_and_panel_space_fit_the_window,
     ),
     Test::headless_only(
+        "with_the_custom_titlebar_off_the_drag_areas_stay_hidden_and_the_panel_space_fits_the_window",
+        with_the_custom_titlebar_off_the_drag_areas_stay_hidden_and_the_panel_space_fits_the_window,
+    ),
+    Test::headless_only(
         "a_ui_scale_change_with_no_resize_moves_the_panel_space_to_the_window",
         a_ui_scale_change_with_no_resize_moves_the_panel_space_to_the_window,
     ),
@@ -3541,6 +3545,7 @@ fn a_scrolled_problem_section_keeps_its_offset_when_the_panel_is_hidden_and_show
 /// directions, and the panel available size less the room the title and status bars take.
 struct WindowLayout {
     window: floem::kurbo::Size,
+    drag_areas_hidden: bool,
     drag_areas: Vec<floem::kurbo::Rect>,
     panel_space: floem::kurbo::Size,
 }
@@ -3594,6 +3599,7 @@ fn window_layout(lapce: &mut Lapce) -> WindowLayout {
         let available = tab.panel.available_size.get_untracked();
         WindowLayout {
             window: root.get_layout_rect().size(),
+            drag_areas_hidden: areas.is_hidden(),
             drag_areas: areas.children().into_iter().map(in_window).collect(),
             panel_space: floem::kurbo::Size::new(
                 available.width,
@@ -3605,13 +3611,30 @@ fn window_layout(lapce: &mut Lapce) -> WindowLayout {
     })
 }
 
-/// The drag areas run west, north, east, south, then two each for the north-west, north-east,
-/// south-west and south-east corners. Each starts on the window and touches the edges its
-/// direction names.
+/// Lapce shows the drag areas only off macOS with the custom titlebar on.
+const DRAG_AREAS_SHOW: bool = !cfg!(target_os = "macos");
+
+/// The panel space with the bars is the window. Where the drag areas show, they run west,
+/// north, east, south, then two each for the north-west, north-east, south-west and south-east
+/// corners, and each starts on the window and touches the edges its direction names.
 #[track_caller]
-fn assert_fits(layout: &WindowLayout) {
+fn assert_fits(layout: &WindowLayout, drag_areas_show: bool) {
     let close = |a: f64, b: f64| (a - b).abs() < 0.01;
     let (width, height) = (layout.window.width, layout.window.height);
+    assert!(
+        close(layout.panel_space.width, width)
+            && close(layout.panel_space.height, height),
+        "the panel space with the bars, {:?}, is the window, {:?}",
+        layout.panel_space,
+        layout.window
+    );
+    assert_eq!(
+        layout.drag_areas_hidden, !drag_areas_show,
+        "the drag areas are hidden"
+    );
+    if !drag_areas_show {
+        return;
+    }
     let names = [
         "west",
         "north",
@@ -3656,13 +3679,6 @@ fn assert_fits(layout: &WindowLayout) {
             assert!(close(rect.y1, height), "{at} touches the south edge");
         }
     }
-    assert!(
-        close(layout.panel_space.width, width)
-            && close(layout.panel_space.height, height),
-        "the panel space with the bars, {:?}, is the window, {:?}",
-        layout.panel_space,
-        layout.window
-    );
 }
 
 fn at_ui_scale_1_2_the_window_edges_and_panel_space_fit_the_window() {
@@ -3674,14 +3690,24 @@ fn at_ui_scale_1_2_the_window_edges_and_panel_space_fit_the_window() {
         "1200x900 pixels at scale 1.2: {:?}",
         layout.window
     );
-    assert_fits(&layout);
+    assert_fits(&layout, DRAG_AREAS_SHOW);
 }
 
 fn at_ui_scale_1_the_window_edges_and_panel_space_fit_the_window() {
     let mut lapce = Lapce::start(Fixture::new());
     let layout = resized_window_layout(&mut lapce, 1200, 900);
     assert_eq!(layout.window, floem::kurbo::Size::new(1200.0, 900.0));
-    assert_fits(&layout);
+    assert_fits(&layout, DRAG_AREAS_SHOW);
+}
+
+fn with_the_custom_titlebar_off_the_drag_areas_stay_hidden_and_the_panel_space_fits_the_window()
+ {
+    let mut lapce = Lapce::start(
+        Fixture::new()
+            .settings("[core]\ncustom-titlebar = false\n\n[ui]\nscale = 1.2"),
+    );
+    let layout = resized_window_layout(&mut lapce, 1200, 900);
+    assert_fits(&layout, false);
 }
 
 fn a_ui_scale_change_with_no_resize_moves_the_panel_space_to_the_window() {
@@ -3696,5 +3722,5 @@ fn a_ui_scale_change_with_no_resize_moves_the_panel_space_to_the_window() {
         before.window,
         after.window
     );
-    assert_fits(&after);
+    assert_fits(&after, DRAG_AREAS_SHOW);
 }
