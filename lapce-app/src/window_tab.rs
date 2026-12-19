@@ -455,7 +455,7 @@ impl WindowTabData {
             let title_height = title_height.get();
             let status_height = status_height.get();
             let num_window_tabs = window_common.num_window_tabs.get();
-            let window_size = window_common.size.get();
+            let window_size = window_common.layout_size.get();
             Size::new(
                 window_size.width,
                 window_size.height
