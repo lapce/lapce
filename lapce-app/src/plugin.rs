@@ -27,7 +27,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     command::{CommandExecuted, CommandKind},
-    config::{LapceConfig, color::LapceColor},
+    config::color::LapceColor,
     db::LapceDb,
     editor::EditorData,
     keyed_stack::keyed_stack,
@@ -285,7 +285,8 @@ impl PluginData {
         }
 
         let latest = volt_data.latest;
-        if !is_latest {
+        if !is_latest && self.common.config.get_untracked().core.auto_plugin_requests
+        {
             let url = format!(
                 "https://plugins.lapce.dev/api/v1/plugins/{}/{}/latest",
                 volt.author, volt.name
@@ -341,8 +342,14 @@ impl PluginData {
         offset: usize,
         core_rpc: CoreRpcHandler,
     ) {
+        let config = self.common.config;
+        let skip_request = {
+            let automatic = query.is_empty();
+            move || automatic && !config.get_untracked().core.auto_plugin_requests
+        };
         if self.available.loading.get_untracked()
             || lapce_proxy::plugin::wasi::plugins_disabled()
+            || skip_request()
         {
             return;
         }
@@ -358,7 +365,7 @@ impl PluginData {
         let send =
             create_ext_action(self.common.scope, move |new: Result<VoltsInfo>| {
                 loading.set(false);
-                if query_id.get_untracked() != current_query_id {
+                if query_id.get_untracked() != current_query_id || skip_request() {
                     return;
                 }
 
@@ -452,22 +459,16 @@ impl PluginData {
         VoltIcon::from_bytes(&content)
     }
 
-    fn download_readme(
-        volt: &VoltInfo,
-        config: &LapceConfig,
-    ) -> Result<Vec<MarkdownContent>> {
+    fn download_readme(volt: &VoltInfo) -> Result<String> {
         let url = format!(
             "https://plugins.lapce.dev/api/v1/plugins/{}/{}/{}/readme",
             volt.author, volt.name, volt.version
         );
         let resp = lapce_proxy::get_url(&url, None)?;
         if resp.status() != 200 {
-            let text = parse_markdown("Plugin doesn't have a README", 2.0, config);
-            return Ok(text);
+            return Ok("Plugin doesn't have a README".to_string());
         }
-        let text = resp.text()?;
-        let text = parse_markdown(&text, 2.0, config);
-        Ok(text)
+        Ok(resp.text()?)
     }
 
     fn query_volts(query: &str, offset: usize) -> Result<VoltsInfo> {
@@ -971,34 +972,87 @@ pub fn plugin_info_view(plugin: PluginData, volt: VoltID) -> impl View {
                                 )
                             }),
                             {
+                                let source = RwSignal::new(None::<String>);
                                 let readme = RwSignal::new(None);
+                                let loading = RwSignal::new(false);
                                 let info = plugin_info
                                     .as_ref()
                                     .map(|(_, info, _, _, _)| info.to_owned());
-                                Effect::new(move |_| {
-                                    let config = config.get();
-                                    let info = info.clone();
-                                    if let Some(info) = info {
-                                        let cx = Scope::current();
+                                let cx = Scope::current();
+                                let has_info = info.is_some();
+                                let load_readme = move || {
+                                    if let Some(info) = info.clone() {
+                                        if loading.get_untracked()
+                                            || source.with_untracked(|text| {
+                                                text.is_some()
+                                            })
+                                        {
+                                            return;
+                                        }
+                                        loading.set(true);
                                         let send =
                                             create_ext_action(cx, move |result| {
-                                                if let Ok(md) = result {
-                                                    readme.set(Some(md));
+                                                loading.set(false);
+                                                if let Ok(text) = result {
+                                                    source.set(Some(text));
                                                 }
                                             });
                                         std::thread::spawn(move || {
-                                            let result = PluginData::download_readme(
-                                                &info, &config,
-                                            );
+                                            let result =
+                                                PluginData::download_readme(&info);
                                             send(result);
                                         });
                                     }
+                                };
+                                let auto_load = load_readme.clone();
+                                Effect::new(move |_| {
+                                    let config = config.get();
+                                    if let Some(text) = source.get() {
+                                        let send = create_ext_action(
+                                            Scope::current(),
+                                            move |md| {
+                                                readme.set(Some(md));
+                                            },
+                                        );
+                                        std::thread::spawn(move || {
+                                            send(parse_markdown(
+                                                &text, 2.0, &config,
+                                            ));
+                                        });
+                                    } else if config.core.auto_plugin_requests {
+                                        auto_load();
+                                    }
                                 });
-                                {
+                                let button = Label::new("Load README")
+                                    .style(move |s| {
+                                        s.color(
+                                            config
+                                                .get()
+                                                .color(LapceColor::EDITOR_LINK),
+                                        )
+                                        .cursor(CursorStyle::Pointer)
+                                        .apply_if(
+                                            !has_info
+                                                || loading.get()
+                                                || source
+                                                    .with(|text| text.is_some()),
+                                            |s| s.hide(),
+                                        )
+                                    })
+                                    .on_event_stop(listener::Click, move |_, _| {
+                                        load_readme()
+                                    });
+                                let content = {
                                     let id = AtomicU64::new(0);
                                     keyed_stack(
                                         move || {
                                             readme.get().unwrap_or_else(|| {
+                                                if !loading.get()
+                                                    && source
+                                                        .with(|text| text.is_none())
+                                                {
+                                                    return Vec::new();
+                                                }
                                                 parse_markdown(
                                                     "Loading README",
                                                     2.0,
@@ -1046,7 +1100,10 @@ pub fn plugin_info_view(plugin: PluginData, volt: VoltID) -> impl View {
                                         },
                                     )
                                     .style(|s| s.flex_col().width_full())
-                                }
+                                };
+                                Stack::new()
+                                    .children((button, content))
+                                    .style(|s| s.flex_col().width_full())
                             },
                         ))
                         .style(move |s| {
