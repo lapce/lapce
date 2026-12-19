@@ -41,7 +41,10 @@ pub struct WindowInfo {
 pub struct WindowCommonData {
     pub window_command: Listener<WindowCommand>,
     pub window_scale: RwSignal<f64>,
+    /// The window's size, in the window's own units, before the UI scale applies.
     pub size: RwSignal<Size>,
+    /// The window's size in layout units: `size` divided by the UI scale.
+    pub layout_size: Memo<Size>,
     pub num_window_tabs: Memo<usize>,
     pub window_maximized: RwSignal<bool>,
     pub window_tab_header_height: RwSignal<f64>,
@@ -106,6 +109,11 @@ impl WindowData {
         let ime_allowed = cx.create_rw_signal(false);
         let window_maximized = cx.create_rw_signal(false);
         let size = cx.create_rw_signal(Size::ZERO);
+        let layout_size = cx.create_memo(move |_| {
+            let scale = window_scale.get();
+            let size = size.get();
+            Size::new(size.width / scale, size.height / scale)
+        });
         let window_tab_header_height = cx.create_rw_signal(0.0);
         let cursor_blink_timer = cx.create_rw_signal(TimerToken::INVALID);
         let hide_cursor = cx.create_rw_signal(false);
@@ -114,6 +122,7 @@ impl WindowData {
             window_command,
             window_scale,
             size,
+            layout_size,
             num_window_tabs,
             window_maximized,
             window_tab_header_height,

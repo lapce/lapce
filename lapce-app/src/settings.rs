@@ -693,7 +693,7 @@ fn settings_item_view(
                     current_value,
                     dropdown,
                     expanded,
-                    settings_data.common.window_common.size,
+                    settings_data.common.window_common.layout_size,
                     config,
                 )
                 .into_any()
@@ -1237,7 +1237,7 @@ fn dropdown_view(
     current_value: RwSignal<String>,
     dropdown: &DropdownInfo,
     expanded: RwSignal<bool>,
-    window_size: RwSignal<Size>,
+    window_size: Memo<Size>,
     config: ReadSignal<Arc<LapceConfig>>,
 ) -> impl View + use<> {
     let window_origin = RwSignal::new(Point::ZERO);
@@ -1353,7 +1353,7 @@ fn dropdown_scroll(
     dropdown_input_focus: RwSignal<bool>,
     window_origin: RwSignal<Point>,
     input_size: RwSignal<Size>,
-    window_size: RwSignal<Size>,
+    window_size: Memo<Size>,
     config: ReadSignal<Arc<LapceConfig>>,
 ) -> impl View + use<> {
     dropdown_scroll_focus.set(true);
