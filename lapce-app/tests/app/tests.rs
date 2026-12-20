@@ -56,6 +56,10 @@ pub const ALL: &[Test] = &[
         ime_text_reaches_the_focused_editor,
     ),
     Test::both(
+        "the_focused_node_follows_lapce_focus_through_the_palette",
+        the_focused_node_follows_lapce_focus_through_the_palette,
+    ),
+    Test::both(
         "a_file_opened_by_its_accessibility_click_shows_its_tab",
         a_file_opened_by_its_accessibility_click_shows_its_tab,
     ),
@@ -1619,6 +1623,37 @@ fn ime_text_reaches_the_focused_editor() {
         "alpha\n你好ék",
         "a.txt saved"
     );
+}
+
+/// The node AccessKit reports as focused, if any.
+fn focused(outline: &str) -> Option<&str> {
+    nodes(outline).find(|node| node.split_whitespace().any(|word| word == "focused"))
+}
+
+/// Asserts the focused node starts with `role_and_name`, printing the outline if not.
+fn assert_focused(lapce: &mut Lapce, role_and_name: &str, after: &str) {
+    let outline = lapce.snapshot();
+    assert!(
+        focused(&outline).is_some_and(|node| node.starts_with(role_and_name)),
+        "after {after}, the focused node is {role_and_name}, not {:?}; outline:\n{outline}",
+        focused(&outline)
+    );
+}
+
+fn the_focused_node_follows_lapce_focus_through_the_palette() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    lapce.settle();
+    lapce.click_node("Label value=\"a.txt\"");
+    lapce.settle();
+    lapce.focus_editor();
+    lapce.settle();
+    assert_focused(&mut lapce, "MultilineTextInput", "opening a.txt");
+    lapce.press_command_key("p", &["shift"]);
+    lapce.settle();
+    assert_focused(&mut lapce, "TextInput", "opening the palette");
+    lapce.press_key("Escape", &[]);
+    lapce.settle();
+    assert_focused(&mut lapce, "MultilineTextInput", "closing the palette");
 }
 
 /// The text of an editor of the first window tab, picked by `editor`. Headless only.
