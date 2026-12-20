@@ -1,5 +1,5 @@
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
     ffi::OsString,
     path::PathBuf,
@@ -16,7 +16,6 @@ use anyhow::Result;
 use floem::{
     ext_event::create_ext_action,
     reactive::{ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
-    receiver_signal::ChannelSignal,
     ui_events::keyboard::Modifiers,
 };
 use im::Vector;
@@ -126,6 +125,119 @@ impl PaletteInput {
     }
 }
 
+/// A request to filter the palette's items for one run and input, answered with the items
+/// that match.
+pub(crate) struct FilterRequest {
+    pub(crate) run_id: u64,
+    pub(crate) input: String,
+    pub(crate) items: im::Vector<PaletteItem>,
+    reply: Box<dyn FnOnce(im::Vector<PaletteItem>) + Send>,
+}
+
+impl FilterRequest {
+    pub(crate) fn answer(self, items: im::Vector<PaletteItem>) {
+        (self.reply)(items);
+    }
+}
+
+/// Waits for a request and returns the last of those waiting; the others are superseded.
+fn receive_batch(receiver: &Receiver<FilterRequest>) -> Result<FilterRequest> {
+    let mut request = receiver.recv()?;
+    loop {
+        match receiver.try_recv() {
+            Ok(newer) => request = newer,
+            Err(TryRecvError::Empty) => break,
+            Err(TryRecvError::Disconnected) => break,
+        }
+    }
+    Ok(request)
+}
+
+/// What the palette's filtering reads and writes.
+#[derive(Clone, Copy)]
+struct PaletteFilter {
+    run_id: ReadSignal<u64>,
+    input: ReadSignal<PaletteInput>,
+    items: ReadSignal<im::Vector<PaletteItem>>,
+    preselect_index: RwSignal<Option<usize>>,
+    index: RwSignal<usize>,
+}
+
+impl PaletteFilter {
+    /// Sends a request to `requests` when the items or the input change. Each answer arrives
+    /// as an event and is applied if its run and input still match. A newer request disposes
+    /// the previous one's scope, so only the latest request's answer is delivered. Returns the
+    /// filtered items.
+    fn start(
+        self,
+        cx: Scope,
+        requests: Sender<FilterRequest>,
+    ) -> ReadSignal<im::Vector<PaletteItem>> {
+        let Self {
+            run_id,
+            input,
+            items,
+            preselect_index,
+            index,
+        } = self;
+        let (filtered_items, set_filtered_items) =
+            cx.create_signal(im::Vector::new());
+        let latest: Rc<Cell<Option<Scope>>> = Rc::new(Cell::new(None));
+        let send = move |run: u64,
+                         filter_input: String,
+                         items: im::Vector<PaletteItem>,
+                         preselect_index: Option<usize>| {
+            if let Some(superseded) = latest.take() {
+                superseded.dispose();
+            }
+            let scope = cx.create_child();
+            latest.set(Some(scope));
+            let applied_input = filter_input.clone();
+            let reply = create_ext_action(scope, move |new_items| {
+                if run_id.get_untracked() == run
+                    && input.get_untracked().input == applied_input
+                {
+                    set_filtered_items.set(new_items);
+                    index.set(preselect_index.unwrap_or(0));
+                }
+            });
+            if let Err(err) = requests.send(FilterRequest {
+                run_id: run,
+                input: filter_input,
+                items,
+                reply: Box::new(reply),
+            }) {
+                tracing::error!("{:?}", err);
+            }
+        };
+        {
+            let send = send.clone();
+            // this effect only monitors items change
+            cx.create_effect(move |_| {
+                let items = items.get();
+                let input = input.get_untracked();
+                let run_id = run_id.get_untracked();
+                let preselect_index =
+                    preselect_index.try_update(|i| i.take()).unwrap();
+                send(run_id, input.input, items, preselect_index);
+            });
+        }
+        // this effect only monitors input change
+        cx.create_effect(move |last_kind| {
+            let input = input.get();
+            let kind = input.kind;
+            if last_kind != Some(kind) {
+                return kind;
+            }
+            let items = items.get_untracked();
+            let run_id = run_id.get_untracked();
+            send(run_id, input.input, items, None);
+            kind
+        });
+        filtered_items
+    }
+}
+
 #[derive(Clone)]
 pub struct PaletteData {
     run_id_counter: Arc<AtomicU64>,
@@ -190,77 +302,24 @@ impl PaletteData {
         let run_id = cx.create_rw_signal(0);
         let run_id_counter = Arc::new(AtomicU64::new(0));
 
-        let (run_tx, run_rx) = channel();
-        {
-            let run_id = run_id.read_only();
-            let input = input.read_only();
-            let items = items.read_only();
-            let tx = run_tx;
-            {
-                let tx = tx.clone();
-                // this effect only monitors items change
-                cx.create_effect(move |_| {
-                    let items = items.get();
-                    let input = input.get_untracked();
-                    let run_id = run_id.get_untracked();
-                    let preselect_index =
-                        preselect_index.try_update(|i| i.take()).unwrap();
-                    if let Err(err) =
-                        tx.send((run_id, input.input, items, preselect_index))
-                    {
-                        tracing::error!("{:?}", err);
-                    }
-                });
-            }
-            // this effect only monitors input change
-            cx.create_effect(move |last_kind| {
-                let input = input.get();
-                let kind = input.kind;
-                if last_kind != Some(kind) {
-                    return kind;
-                }
-                let items = items.get_untracked();
-                let run_id = run_id.get_untracked();
-                if let Err(err) = tx.send((run_id, input.input, items, None)) {
-                    tracing::error!("{:?}", err);
-                }
-                kind
-            });
-        }
-        let (resp_tx, resp_rx) = channel();
+        let (requests, request_rx) = channel();
         {
             let run_id = run_id_counter.clone();
             std::thread::Builder::new()
                 .name("PaletteUpdateProcess".to_owned())
                 .spawn(move || {
-                    Self::update_process(run_id, run_rx, resp_tx);
+                    Self::update_process(run_id, request_rx);
                 })
                 .unwrap();
         }
-        let (filtered_items, set_filtered_items) =
-            cx.create_signal(im::Vector::new());
-        {
-            let resp = ChannelSignal::new(resp_rx);
-            let run_id = run_id.read_only();
-            let input = input.read_only();
-            cx.create_effect(move |_| {
-                if let Some((
-                    filter_run_id,
-                    filter_input,
-                    new_items,
-                    preselect_index,
-                )) = resp.get()
-                {
-                    if run_id.get_untracked() == filter_run_id
-                        && input.get_untracked().input == filter_input
-                    {
-                        set_filtered_items.set(new_items);
-                        let i = preselect_index.unwrap_or(0);
-                        index.set(i);
-                    }
-                }
-            });
+        let filtered_items = PaletteFilter {
+            run_id: run_id.read_only(),
+            input: input.read_only(),
+            items: items.read_only(),
+            preselect_index,
+            index,
         }
+        .start(cx, requests);
 
         let clicked_index = cx.create_rw_signal(Option::<usize>::None);
         let left_diff_path = cx.create_rw_signal(None);
@@ -1741,60 +1800,18 @@ impl PaletteData {
         Some(filtered_items.into())
     }
 
-    fn update_process(
-        run_id: Arc<AtomicU64>,
-        receiver: Receiver<(u64, String, im::Vector<PaletteItem>, Option<usize>)>,
-        resp_tx: Sender<(u64, String, im::Vector<PaletteItem>, Option<usize>)>,
-    ) {
-        fn receive_batch(
-            receiver: &Receiver<(
-                u64,
-                String,
-                im::Vector<PaletteItem>,
-                Option<usize>,
-            )>,
-        ) -> Result<(u64, String, im::Vector<PaletteItem>, Option<usize>)> {
-            let (mut run_id, mut input, mut items, mut preselect_index) =
-                receiver.recv()?;
-            loop {
-                match receiver.try_recv() {
-                    Ok(update) => {
-                        run_id = update.0;
-                        input = update.1;
-                        items = update.2;
-                        preselect_index = update.3;
-                    }
-                    Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => break,
-                }
-            }
-            Ok((run_id, input, items, preselect_index))
-        }
-
+    fn update_process(run_id: Arc<AtomicU64>, receiver: Receiver<FilterRequest>) {
         let mut matcher =
             nucleo::Matcher::new(nucleo::Config::DEFAULT.match_paths());
-        loop {
-            if let Ok((current_run_id, input, items, preselect_index)) =
-                receive_batch(&receiver)
-            {
-                if let Some(filtered_items) = Self::filter_items(
-                    run_id.clone(),
-                    current_run_id,
-                    &input,
-                    items,
-                    &mut matcher,
-                ) {
-                    if let Err(err) = resp_tx.send((
-                        current_run_id,
-                        input,
-                        filtered_items,
-                        preselect_index,
-                    )) {
-                        tracing::error!("{:?}", err);
-                    }
-                }
-            } else {
-                return;
+        while let Ok(request) = receive_batch(&receiver) {
+            if let Some(filtered_items) = Self::filter_items(
+                run_id.clone(),
+                request.run_id,
+                &request.input,
+                request.items.clone(),
+                &mut matcher,
+            ) {
+                request.answer(filtered_items);
             }
         }
     }
@@ -1852,11 +1869,219 @@ impl KeyPressFocus for PaletteData {
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::RefCell, rc::Rc};
+    use std::{
+        cell::RefCell,
+        rc::Rc,
+        sync::mpsc::{Receiver, channel},
+    };
 
-    use floem::reactive::{Effect, Scope, SignalGet, SignalUpdate};
+    use floem::{
+        headless::{HeadlessHarness, TestRoot},
+        reactive::{Effect, ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate},
+        views::Empty,
+    };
 
-    use super::{PaletteRuns, PaletteStatus, watch_input};
+    use super::{
+        FilterRequest, PaletteFilter, PaletteInput, PaletteRuns, PaletteStatus,
+        item::{PaletteItem, PaletteItemContent},
+        kind::PaletteKind,
+        receive_batch, watch_input,
+    };
+
+    fn item(name: &str) -> PaletteItem {
+        PaletteItem {
+            content: PaletteItemContent::File {
+                path: name.into(),
+                full_path: name.into(),
+            },
+            filter_text: name.to_string(),
+            score: 0,
+            indices: Vec::new(),
+        }
+    }
+
+    fn items(names: &[&str]) -> im::Vector<PaletteItem> {
+        names.iter().map(|name| item(name)).collect()
+    }
+
+    #[test]
+    fn the_filter_side_answers_the_newest_of_the_waiting_requests() {
+        let (sender, receiver) = channel();
+        for input in ["a", "ab", "abc"] {
+            sender
+                .send(FilterRequest {
+                    run_id: 1,
+                    input: input.to_string(),
+                    items: items(&[input]),
+                    reply: Box::new(|_| {}),
+                })
+                .unwrap();
+        }
+
+        let request = receive_batch(&receiver).unwrap();
+
+        assert_eq!(request.input, "abc");
+        assert!(
+            receiver.try_recv().is_err(),
+            "the older requests were left waiting"
+        );
+    }
+
+    /// The palette's filtering with the test as its filter side: the test takes each request
+    /// and answers it when it chooses.
+    struct Filter {
+        harness: HeadlessHarness,
+        run_id: RwSignal<u64>,
+        input: RwSignal<PaletteInput>,
+        items: RwSignal<im::Vector<PaletteItem>>,
+        preselect_index: RwSignal<Option<usize>>,
+        index: RwSignal<usize>,
+        filtered: ReadSignal<im::Vector<PaletteItem>>,
+        /// Every value the filtered items took.
+        shown: Rc<RefCell<Vec<im::Vector<PaletteItem>>>>,
+        requests: Receiver<FilterRequest>,
+    }
+
+    impl Filter {
+        fn new() -> Self {
+            let harness = HeadlessHarness::new(TestRoot::new(), Empty::new());
+            let cx = Scope::new();
+            let run_id = cx.create_rw_signal(0);
+            let input = cx.create_rw_signal(PaletteInput {
+                input: String::new(),
+                kind: PaletteKind::File,
+            });
+            let items = cx.create_rw_signal(im::Vector::new());
+            let preselect_index = cx.create_rw_signal(None);
+            let index = cx.create_rw_signal(0);
+            let (requests, request_rx) = channel();
+            let filtered = PaletteFilter {
+                run_id: run_id.read_only(),
+                input: input.read_only(),
+                items: items.read_only(),
+                preselect_index,
+                index,
+            }
+            .start(cx, requests);
+            let shown = Rc::new(RefCell::new(Vec::new()));
+            Effect::new({
+                let shown = shown.clone();
+                move |_| shown.borrow_mut().push(filtered.get())
+            });
+            shown.borrow_mut().clear();
+            assert_eq!(
+                request_rx.try_iter().count(),
+                1,
+                "the request made when the filtering starts"
+            );
+            Self {
+                harness,
+                run_id,
+                input,
+                items,
+                preselect_index,
+                index,
+                filtered,
+                shown,
+                requests: request_rx,
+            }
+        }
+
+        fn set_input(&self, text: &str) {
+            self.input.update(|input| input.input = text.to_string());
+        }
+
+        /// The one request sent since the last call.
+        fn request(&self) -> FilterRequest {
+            let mut sent: Vec<_> = self.requests.try_iter().collect();
+            assert_eq!(sent.len(), 1, "one request was sent");
+            sent.pop().unwrap()
+        }
+
+        /// Delivers the answers already given.
+        fn settle(&mut self) {
+            self.harness.settle().unwrap();
+        }
+
+        /// Answers `request`, settles, and checks the filtered items are `expected`.
+        fn answer_and_show(
+            &mut self,
+            request: FilterRequest,
+            answer: &[&str],
+            expected: &[&str],
+        ) {
+            request.answer(items(answer));
+            self.settle();
+            assert_eq!(self.filtered.get_untracked(), items(expected));
+        }
+    }
+
+    #[test]
+    fn answers_in_order_show_each_inputs_items_and_selection() {
+        let mut filter = Filter::new();
+        filter.items.set(items(&["apple", "banana", "cherry"]));
+        let request = filter.request();
+        assert_eq!((request.run_id, request.input.as_str()), (0, ""));
+        filter.answer_and_show(
+            request,
+            &["apple", "banana", "cherry"],
+            &["apple", "banana", "cherry"],
+        );
+        assert_eq!(filter.index.get_untracked(), 0);
+
+        filter.index.set(2);
+        filter.set_input("an");
+        let request = filter.request();
+        assert_eq!(request.input, "an");
+        filter.answer_and_show(request, &["banana"], &["banana"]);
+        assert_eq!(
+            filter.index.get_untracked(),
+            0,
+            "a new answer selects the first"
+        );
+
+        filter.preselect_index.set(Some(1));
+        filter.items.set(items(&["banana", "mango", "orange"]));
+        filter.answer_and_show(
+            filter.request(),
+            &["banana", "mango"],
+            &["banana", "mango"],
+        );
+        assert_eq!(filter.index.get_untracked(), 1, "the preselected index");
+    }
+
+    #[test]
+    fn an_answer_for_an_older_run_or_an_input_that_moved_on_changes_nothing() {
+        let mut filter = Filter::new();
+        filter.items.set(items(&["old"]));
+        let older_run = filter.request();
+        filter.run_id.set(1);
+        filter.items.set(items(&["new"]));
+        let newer_run = filter.request();
+        older_run.answer(items(&["old"]));
+        filter.answer_and_show(newer_run, &["new"], &["new"]);
+
+        filter.set_input("a");
+        let older_input = filter.request();
+        filter.set_input("ab");
+        let newer_input = filter.request();
+        older_input.answer(items(&["a"]));
+        filter.answer_and_show(newer_input, &["ab"], &["ab"]);
+
+        filter.items.set(items(&["before the next run"]));
+        let before_next_run = filter.request();
+        filter.run_id.set(2);
+        before_next_run.answer(items(&["before the next run"]));
+        filter.settle();
+        filter.items.set(items(&["next run"]));
+        filter.answer_and_show(filter.request(), &["next run"], &["next run"]);
+
+        assert_eq!(
+            *filter.shown.borrow(),
+            [items(&["new"]), items(&["ab"]), items(&["next run"])],
+            "only the current run's and input's answers were shown"
+        );
+    }
 
     #[test]
     fn a_close_and_a_run_in_one_batch_reach_the_input_handler_as_a_fresh_run() {
@@ -1888,5 +2113,26 @@ mod tests {
             *seen.borrow(),
             [(None, String::new()), (None, String::new())]
         );
+    }
+
+    #[test]
+    fn answers_to_superseded_requests_change_nothing() {
+        let mut filter = Filter::new();
+        let superseded: Vec<_> = ["one", "two", "three"]
+            .iter()
+            .map(|name| {
+                filter.items.set(items(&[name]));
+                filter.request()
+            })
+            .collect();
+        filter.items.set(items(&["last"]));
+        let last = filter.request();
+        filter.answer_and_show(last, &["last"], &["last"]);
+
+        for request in superseded {
+            request.answer(items(&["superseded"]));
+        }
+        filter.settle();
+        assert_eq!(*filter.shown.borrow(), [items(&["last"])]);
     }
 }

@@ -189,13 +189,15 @@ pub fn editor_view(
     Effect::new(move |last_rev| {
         let config = config.get();
         if !config.editor.sticky_header {
-            return (DocContent::Local, 0, 0, Rect::ZERO, 0, None);
+            return (DocContent::Local, 0, 0, Rect::ZERO, 0, None, None);
         }
 
         let doc = doc.get();
         let rect = viewport.get();
         let (screen_lines_len, screen_lines_first) = screen_lines
             .with(|lines| (lines.lines.len(), lines.lines.first().copied()));
+        // A sticky line's height follows the wrap, which building its layout does not track.
+        let wrap = editor2.editor.es.with(|es| es.wrap_method());
         let rev = (
             doc.content.get(),
             doc.buffer.with(|b| b.rev()),
@@ -203,6 +205,7 @@ pub fn editor_view(
             rect,
             screen_lines_len,
             screen_lines_first,
+            Some(wrap),
         );
         if last_rev.as_ref() == Some(&rev) {
             return rev;
@@ -258,6 +261,8 @@ pub fn editor_view(
                     set_ime_allowed(true);
                 }
                 let (offset, affinity) = cursor.with(|c| (c.offset(), c.affinity()));
+                // The point follows the wrap, which building its layout does not track.
+                ed1.es.with(|es| es.wrap_method());
                 let (_, point_below) = ed1.points_of_offset(offset, affinity);
                 let window_origin = editor_window_origin.get();
                 let viewport = editor_viewport.get();
@@ -1427,7 +1432,7 @@ fn editor_gutter_breakpoint_view(
     doc: DocSignal,
     daps: RwSignal<im::HashMap<DapId, DapData>>,
     breakpoints: RwSignal<BTreeMap<PathBuf, BTreeMap<usize, LapceBreakpoint>>>,
-    screen_lines: RwSignal<ScreenLines>,
+    screen_lines: Memo<ScreenLines>,
     common: Rc<CommonData>,
     icon_padding: f32,
 ) -> impl View {
@@ -1654,7 +1659,7 @@ fn editor_gutter_code_lens_view(
     window_tab_data: Rc<WindowTabData>,
     line: usize,
     lens: (PluginId, usize, im::Vector<CodeLens>),
-    screen_lines: RwSignal<ScreenLines>,
+    screen_lines: Memo<ScreenLines>,
     viewport: RwSignal<Rect>,
     icon_padding: f32,
 ) -> impl View {
@@ -1709,7 +1714,7 @@ fn editor_gutter_code_lens_view(
 
 fn editor_gutter_folding_view(
     window_tab_data: Rc<WindowTabData>,
-    screen_lines: RwSignal<ScreenLines>,
+    screen_lines: Memo<ScreenLines>,
     viewport: RwSignal<Rect>,
     folding_display_item: FoldingDisplayItem,
 ) -> impl View {
@@ -1766,7 +1771,7 @@ fn editor_gutter_folding_view(
 fn editor_gutter_code_lens(
     window_tab_data: Rc<WindowTabData>,
     doc: DocSignal,
-    screen_lines: RwSignal<ScreenLines>,
+    screen_lines: Memo<ScreenLines>,
     viewport: RwSignal<Rect>,
     icon_padding: f32,
 ) -> impl View {
@@ -1803,7 +1808,7 @@ fn editor_gutter_code_lens(
 fn editor_gutter_folding_range(
     window_tab_data: Rc<WindowTabData>,
     doc: DocSignal,
-    screen_lines: RwSignal<ScreenLines>,
+    screen_lines: Memo<ScreenLines>,
     viewport: RwSignal<Rect>,
 ) -> impl View {
     let config = window_tab_data.common.config;

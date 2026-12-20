@@ -3181,7 +3181,7 @@ fn typing_a_character_in_a_10000_line_file_stays_within_its_work_budget() {
     within_budget(
         &mut lapce,
         "typing a character in a 10,000-line file",
-        [("effect_runs", 38), ("restyles", 8), ("layouts", 2)],
+        [("effect_runs", 34), ("restyles", 8), ("layouts", 2)],
     );
 }
 
@@ -3198,7 +3198,7 @@ fn opening_a_file_from_the_explorer_stays_within_its_work_budget() {
     within_budget(
         &mut lapce,
         "opening a file from the explorer",
-        [("effect_runs", 326), ("restyles", 171), ("layouts", 5)],
+        [("effect_runs", 323), ("restyles", 171), ("layouts", 5)],
     );
 }
 
@@ -3207,7 +3207,7 @@ fn an_update_of_100_diagnostics_stays_within_its_work_budget() {
     diagnostics_budget(
         |_| {},
         "an update of 100 diagnostics",
-        [("effect_runs", 9), ("restyles", 1), ("layouts", 1)],
+        [("effect_runs", 8), ("restyles", 1), ("layouts", 1)],
     );
 }
 
@@ -3221,7 +3221,7 @@ fn an_update_of_100_diagnostics_after_switching_away_from_the_problem_panel_stay
             lapce.click_panel_switcher("Terminal");
         },
         "an update of 100 diagnostics after switching away from the problem panel",
-        [("effect_runs", 9), ("restyles", 1), ("layouts", 1)],
+        [("effect_runs", 8), ("restyles", 1), ("layouts", 1)],
     );
 }
 
@@ -3235,7 +3235,7 @@ fn an_update_of_100_diagnostics_after_closing_the_problem_panel_stays_within_its
             lapce.click_node("Button \"Toggle Bottom Panel\"");
         },
         "an update of 100 diagnostics after closing the problem panel",
-        [("effect_runs", 9), ("restyles", 1), ("layouts", 1)],
+        [("effect_runs", 8), ("restyles", 1), ("layouts", 1)],
     );
 }
 
@@ -3245,7 +3245,7 @@ fn an_update_of_100_diagnostics_with_the_problem_panel_shown_stays_within_its_wo
     diagnostics_budget(
         |lapce| lapce.click_panel_switcher("Problems"),
         "an update of 100 diagnostics with the problem panel shown",
-        [("effect_runs", 1815), ("restyles", 2423), ("layouts", 2)],
+        [("effect_runs", 1814), ("restyles", 2423), ("layouts", 2)],
     );
 }
 
