@@ -64,6 +64,14 @@ pub const ALL: &[Test] = &[
         the_focused_node_follows_find_open_and_close,
     ),
     Test::both(
+        "the_focused_node_follows_find_in_the_active_split",
+        the_focused_node_follows_find_in_the_active_split,
+    ),
+    Test::both(
+        "the_focused_node_follows_the_split_focus_commands",
+        the_focused_node_follows_the_split_focus_commands,
+    ),
+    Test::both(
         "the_focused_node_follows_each_panel_focus_command",
         the_focused_node_follows_each_panel_focus_command,
     ),
@@ -106,6 +114,14 @@ pub const ALL: &[Test] = &[
     Test::headless_only(
         "the_focused_node_follows_rename_and_code_action",
         the_focused_node_follows_rename_and_code_action,
+    ),
+    Test::headless_only(
+        "committing_an_explorer_rename_hands_focus_to_the_target",
+        committing_an_explorer_rename_hands_focus_to_the_target,
+    ),
+    Test::both(
+        "picking_a_settings_dropdown_item_hands_focus_to_the_settings_tab",
+        picking_a_settings_dropdown_item_hands_focus_to_the_settings_tab,
     ),
     Test::headless_only(
         "a_key_that_opens_the_palette_ends_an_explorer_rename",
@@ -1767,9 +1783,92 @@ fn the_focused_node_follows_find_open_and_close() {
     lapce.press_command_key("f", &[]);
     lapce.settle();
     assert_focused(&mut lapce, "TextInput \"Find\"", "opening find");
+    lapce.click_node("Button \"Toggle Replace\"");
+    lapce.settle();
+    lapce.press_key("Tab", &[]);
+    lapce.settle();
+    assert_focused(
+        &mut lapce,
+        "TextInput \"Replace\"",
+        "Tab to the replace input",
+    );
+    lapce.press_key("Tab", &[]);
+    lapce.settle();
+    assert_focused(
+        &mut lapce,
+        "TextInput \"Find\"",
+        "Tab back to the find input",
+    );
     lapce.press_key("Escape", &[]);
     lapce.settle();
     assert_focused(&mut lapce, "MultilineTextInput", "closing find");
+}
+
+/// The two splits' editors, left first, after `Split Vertical` from a.txt.
+fn two_splits(lapce: &mut Lapce) -> Vec<(u64, (f64, f64, f64, f64))> {
+    editor_on_a_txt(lapce);
+    lapce.run_command("Split Vertical");
+    let outline = lapce.snapshot();
+    let mut editors: Vec<(u64, (f64, f64, f64, f64))> = nodes(&outline)
+        .filter(|node| node.starts_with("MultilineTextInput"))
+        .filter_map(|node| Some((node_id(node)?, bounds(node)?)))
+        .collect();
+    editors.sort_by(|a, b| a.1.0.total_cmp(&b.1.0));
+    assert_eq!(editors.len(), 2, "two splits; outline:\n{outline}");
+    editors
+}
+
+fn the_focused_node_follows_find_in_the_active_split() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    let editors = two_splits(&mut lapce);
+    for (index, side) in [(1, "right"), (0, "left")] {
+        let (id, (x, y, _, _)) = editors[index];
+        lapce.click_at(x + 30.0, y + 10.0);
+        lapce.settle();
+        assert_eq!(focused_id(&mut lapce), id, "a click into the {side} split");
+        lapce.press_command_key("f", &[]);
+        lapce.settle();
+        let outline = lapce.snapshot();
+        let mut finds: Vec<(f64, &str)> = nodes(&outline)
+            .filter(|node| node.starts_with("TextInput \"Find\""))
+            .filter_map(|node| Some((bounds(node)?.0, node)))
+            .collect();
+        finds.sort_by(|a, b| a.0.total_cmp(&b.0));
+        assert_eq!(
+            finds.len(),
+            2,
+            "a find input per split; outline:\n{outline}"
+        );
+        assert_eq!(
+            focused(&outline),
+            Some(finds[index].1),
+            "find in the {side} split focuses that split's find input; outline:\n{outline}"
+        );
+        lapce.press_key("Escape", &[]);
+        lapce.settle();
+    }
+    let (_, (x, y, _, _)) = editors[1];
+    lapce.click_at(x + 30.0, y + 10.0);
+    lapce.settle();
+    lapce.run_command("Split Close");
+    lapce.focus_editor();
+    lapce.settle();
+    lapce.press_command_key("f", &[]);
+    lapce.settle();
+    assert_focused(
+        &mut lapce,
+        "TextInput \"Find\"",
+        "find in the split left after the other closed",
+    );
+}
+
+fn the_focused_node_follows_the_split_focus_commands() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    let editors = two_splits(&mut lapce);
+    lapce.run_command("Split Left");
+    assert_eq!(focused_id(&mut lapce), editors[0].0, "after Split Left");
+    lapce.run_command("Split Right");
+    assert_eq!(focused_id(&mut lapce), editors[1].0, "after Split Right");
 }
 
 fn the_focused_node_follows_each_panel_focus_command() {
@@ -1810,7 +1909,11 @@ fn the_focused_node_follows_an_alert_shown_and_dismissed() {
     lapce.settle();
     lapce.press_command_key("w", &[]);
     lapce.settle();
-    assert_focused(&mut lapce, "AlertDialog", "closing a changed file");
+    assert_focused(
+        &mut lapce,
+        "AlertDialog \"Do you want to save the changes you made to a.txt?\"",
+        "closing a changed file",
+    );
     lapce.click_node("Label value=\"Cancel\"");
     lapce.settle();
     assert_focused(&mut lapce, "MultilineTextInput", "cancelling the alert");
@@ -2047,6 +2150,66 @@ fn a_key_that_opens_the_palette_ends_an_explorer_rename() {
     lapce.settle();
     assert_focused(&mut lapce, "TextInput", "opening the palette");
     assert!(!naming(&lapce), "the rename ended");
+}
+
+fn committing_an_explorer_rename_hands_focus_to_the_target() {
+    use lapce_app::window_tab::Focus;
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    editor_on_a_txt(&mut lapce);
+    lapce.run_command("Rename File");
+    assert_focused(&mut lapce, "TextInput \"Rename\"", "starting the rename");
+    lapce.press_key("Enter", &[]);
+    lapce.settle();
+    assert!(!naming(&lapce), "Enter ends the rename");
+    assert_eq!(lapce_focus(&lapce), Focus::Workbench, "Lapce's focus");
+    assert_focused(&mut lapce, "MultilineTextInput", "committing the rename");
+    lapce.type_keys("z");
+    lapce.settle();
+    let text = tab_editor_text(&lapce, |tab| {
+        use floem::reactive::SignalGet;
+        tab.main_split
+            .active_editor
+            .get_untracked()
+            .expect("an active editor")
+    });
+    assert!(
+        text.contains('z'),
+        "typing after the rename reaches the editor: {text:?}"
+    );
+}
+
+fn picking_a_settings_dropdown_item_hands_focus_to_the_settings_tab() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    lapce.settle();
+    lapce.run_command("Open Settings");
+    let current = "Label value=\"Lapce Dark\"";
+    lapce.scroll_into_view(current);
+    lapce.settle();
+    lapce.click_node(current);
+    lapce.settle();
+    lapce.wait_for("the colour theme list shows Lapce Light", |outline| {
+        has_node(outline, "Label value=\"Lapce Light\"")
+    });
+    lapce.click_node("Label value=\"Lapce Light\"");
+    lapce.settle();
+    let outline = lapce.snapshot();
+    let in_settings = focused(&outline).is_some_and(|node| {
+        node.starts_with("Group \"Settings\"")
+            || subtree(&outline, "Group \"Settings\"")
+                .is_some_and(|under| under.contains(&node))
+    });
+    assert!(
+        in_settings,
+        "after picking an item, the focused node is in the Settings tab, not {:?}; outline:\n{outline}",
+        focused(&outline)
+    );
+    lapce.press_command_key("p", &["shift"]);
+    lapce.settle();
+    assert_focused(
+        &mut lapce,
+        "TextInput",
+        "opening the palette after the pick",
+    );
 }
 
 /// Whether the explorer of the first window tab is naming a file. Headless only.
