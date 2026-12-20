@@ -792,9 +792,8 @@ impl AppData {
                 let nothing_focused =
                     !window_state.is_focus_within(view_id.root().get_element_id());
                 let pocket = !on_previous
-                    && !pocket_removed
                     && !nothing_focused
-                    && (input || outside_targets);
+                    && (input || (outside_targets && !pocket_removed));
                 let keep = pocket && !(changed && pocket_before.get());
                 pocket_before.set(keep);
                 if !keep && requested.get() != Some(target) {
