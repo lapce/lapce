@@ -2,6 +2,7 @@ use std::rc::Rc;
 
 use floem::{
     ParentView, View,
+    accesskit::Role,
     event::listener,
     reactive::{RwSignal, Scope, SignalGet, SignalUpdate},
     style::{CursorStyle, Display, Position},
@@ -13,6 +14,7 @@ use lapce_core::{command::FocusCommand, meta::VERSION, mode::Mode};
 use crate::{
     command::{CommandExecuted, CommandKind},
     config::color::LapceColor,
+    focus_target::{FocusTarget, focus_target_view},
     keypress::KeyPressFocus,
     web_link::web_link,
     window_tab::{Focus, WindowTabData},
@@ -98,9 +100,10 @@ pub fn about_popup(window_tab_data: Rc<WindowTabData>) -> impl View {
     let config = window_tab_data.common.config;
     let internal_command = window_tab_data.common.internal_command;
     let logo_size = 100.0;
+    let focus_targets = window_tab_data.common.focus_targets;
 
     exclusive_popup(window_tab_data, about_data.visible, move || {
-        Stack::new()
+        let content = Stack::new()
             .children((
                 Svg::new(move || (config.get()).logo_svg()).style(move |s| {
                     s.size(logo_size, logo_size)
@@ -156,7 +159,14 @@ pub fn about_popup(window_tab_data: Rc<WindowTabData>) -> impl View {
                 )
                 .style(|s| s.margin_top(10.0)),
             ))
-            .style(|s| s.flex_col().items_center())
+            .style(|s| s.flex_col().items_center());
+        focus_target_view(
+            content,
+            focus_targets,
+            FocusTarget::About,
+            Role::Dialog,
+            || "About Lapce".to_string(),
+        )
     })
     .debug_name("About Popup")
 }

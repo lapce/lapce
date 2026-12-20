@@ -9,7 +9,7 @@ use floem::{
     ParentView, Renderer, View, ViewId,
     action::{set_ime_allowed, set_ime_cursor_area},
     context::{PaintCx, StyleCx},
-    event::{EventPropagation, ImeEvent, listener},
+    event::listener,
     kurbo::Stroke,
     peniko::{
         Color,
@@ -61,6 +61,7 @@ use crate::{
     debug::{DapData, LapceBreakpoint},
     doc::DocContent,
     editor::gutter::FoldingDisplayItem,
+    focus_target::FocusTarget,
     keyed_stack::keyed_stack,
     main_split::dispose_after_update,
     text_input::TextInputBuilder,
@@ -238,15 +239,12 @@ pub fn editor_view(
     });
 
     let ed1 = e_data.editor.clone();
-    let ed2 = ed1.clone();
-    let ed3 = ed1.clone();
 
     let editor_window_origin = e_data.window_origin();
     let cursor = e_data.cursor();
     let find_focus = e_data.find_focus;
     let ime_allowed = e_data.common.window_common.ime_allowed;
     let editor_viewport = e_data.viewport();
-    let editor_cursor = e_data.cursor();
     Effect::new(move |_| {
         let active = is_active.get();
         if active && !find_focus.get() {
@@ -289,6 +287,9 @@ pub fn editor_view(
     }
 
     let doc = e_data.doc_signal();
+    let focus_targets = e_data.common.focus_targets;
+    let target = FocusTarget::Editor(e_data.id());
+    focus_targets.register(target.clone(), id);
     EditorView {
         id,
         editor: e_data,
@@ -296,35 +297,9 @@ pub fn editor_view(
         viewport,
         debug_breakline,
     }
-    .on_event(listener::ImePreedit, move |_, event| {
-        if !is_active.get_untracked() {
-            return EventPropagation::Continue;
-        }
-
-        if let ImeEvent::Preedit { text, cursor } = event {
-            if text.is_empty() {
-                ed2.clear_preedit();
-            } else {
-                let offset = editor_cursor.with_untracked(|c| c.offset());
-                ed2.set_preedit(text.clone(), *cursor, offset);
-            }
-        }
-        EventPropagation::Stop
-    })
-    .on_event(listener::ImeCommit, move |_, event| {
-        if !is_active.get_untracked() {
-            return EventPropagation::Continue;
-        }
-
-        {
-            let text = event;
-            ed3.clear_preedit();
-            ed3.receive_char(text);
-        }
-        EventPropagation::Stop
-    })
+    .on_cleanup(move || focus_targets.unregister(&target, id))
     .class(EditorViewClass)
-    .style(move |s| editor_style(config, doc, s))
+    .style(move |s| editor_style(config, doc, s).focusable())
 }
 
 impl EditorView {
@@ -2202,14 +2177,7 @@ fn editor_content(
         let id = editor_content_view.id();
         editor.editor_view_id.set(Some(id));
 
-        let editor2 = editor.clone();
         editor_content_view
-            .on_event_cont(listener::FocusGained, move |_, _| {
-                editor.editor_view_focused.notify();
-            })
-            .on_event_cont(listener::FocusLost, move |_, _| {
-                editor2.editor_view_focus_lost.notify();
-            })
             .on_event_cont(listener::PointerDown, move |cx, event| {
                 crate::pointer::capture_pointer(cx, event);
                 e_data.get_untracked().pointer_down(event);
@@ -2322,6 +2290,7 @@ fn search_editor_view(
     Stack::new()
         .children((
             TextInputBuilder::new()
+                .routed()
                 .is_focused(move || {
                     is_active(true)
                         && visual.get()
@@ -2329,6 +2298,7 @@ fn search_editor_view(
                         && !replace_focus.get()
                 })
                 .build_editor(find_editor)
+                .accessible_label("Find")
                 .on_event_cont(listener::PointerDown, move |_, _| {
                     find_focus.set(true);
                     replace_focus.set(false);
@@ -2400,6 +2370,7 @@ fn replace_editor_view(
     Stack::new()
         .children((
             TextInputBuilder::new()
+                .routed()
                 .is_focused(move || {
                     is_active(true)
                         && visual.get()
@@ -2408,6 +2379,7 @@ fn replace_editor_view(
                         && replace_focus.get()
                 })
                 .build_editor(replace_editor)
+                .accessible_label("Replace")
                 .on_event_cont(listener::PointerDown, move |_, _| {
                     find_focus.set(true);
                     replace_focus.set(true);

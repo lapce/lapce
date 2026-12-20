@@ -46,8 +46,10 @@ pub fn global_search_panel(
                     Stack::new()
                         .children((
                             TextInputBuilder::new()
+                                .routed()
                                 .is_focused(is_focused)
                                 .build_editor(editor.clone())
+                                .accessible_label("Search")
                                 .style(|s| s.width_pct(100.0)),
                             clickable_icon(
                                 || LapceIcons::SEARCH_CASE_SENSITIVE,

@@ -6,6 +6,7 @@ use std::{
 
 use floem::{
     ParentView, View,
+    accesskit::Role,
     event::listener,
     reactive::{ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate},
     style::CursorStyle,
@@ -14,6 +15,7 @@ use floem::{
 
 use crate::{
     config::{LapceConfig, color::LapceColor, icon::LapceIcons},
+    focus_target::{FocusTarget, FocusTargets, focus_target_view},
     keyed_stack::keyed_stack,
     window_tab::CommonData,
 };
@@ -53,7 +55,10 @@ impl AlertBoxData {
     }
 }
 
-pub fn alert_box(alert_data: AlertBoxData) -> impl View {
+pub fn alert_box(
+    alert_data: AlertBoxData,
+    focus_targets: FocusTargets,
+) -> impl View {
     let config = alert_data.config;
     let active = alert_data.active;
     let title = alert_data.title;
@@ -63,7 +68,7 @@ pub fn alert_box(alert_data: AlertBoxData) -> impl View {
 
     Stack::new()
         .children({
-            Stack::new()
+            let alert = Stack::new()
                 .children({
                     Stack::new()
                         .children((
@@ -174,7 +179,14 @@ pub fn alert_box(alert_data: AlertBoxData) -> impl View {
                         .border_color(config.color(LapceColor::LAPCE_BORDER))
                         .color(config.color(LapceColor::EDITOR_FOREGROUND))
                         .background(config.color(LapceColor::PANEL_BACKGROUND))
-                })
+                });
+            focus_target_view(
+                alert,
+                focus_targets,
+                FocusTarget::Alert,
+                Role::AlertDialog,
+                move || title.get_untracked(),
+            )
         })
         .on_event_stop(listener::PointerDown, move |_, _| {})
         .style(move |s| {

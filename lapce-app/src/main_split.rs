@@ -47,6 +47,7 @@ use crate::{
     editor_tab::{
         EditorTabChild, EditorTabChildSource, EditorTabData, EditorTabInfo,
     },
+    focus_target::FocusTarget,
     id::{
         DiffEditorId, EditorTabId, KeymapId, SettingsId, SplitId,
         ThemeColorSettingsId, VoltViewId,
@@ -511,6 +512,43 @@ impl MainSplitData {
         let handle = keypress.key_down(event, &editor);
         editor.get_code_actions();
         Some(handle)
+    }
+
+    /// What the workbench sends keys to, tracked: the active tab's editor, the focused side of its
+    /// diff editor, or the find or replace input while that has find focus; a tab that is not an
+    /// editor is itself the target.
+    pub fn focus_target(&self) -> Option<FocusTarget> {
+        let active_editor_tab = self.active_editor_tab.get()?;
+        let editor_tab = self
+            .editor_tabs
+            .with(|editor_tabs| editor_tabs.get(&active_editor_tab).copied())?;
+        let (_, _, child) = editor_tab.with(|editor_tab| {
+            editor_tab.children.get(editor_tab.active).cloned()
+        })?;
+        let editor = match &child {
+            EditorTabChild::Editor(editor_id) => self.editors.editor(*editor_id)?,
+            EditorTabChild::DiffEditor(diff_editor_id) => {
+                let diff_editor = self.diff_editors.with(|diff_editors| {
+                    diff_editors.get(diff_editor_id).cloned()
+                })?;
+                if diff_editor.focus_right.get() {
+                    diff_editor.right
+                } else {
+                    diff_editor.left
+                }
+            }
+            _ => return Some(FocusTarget::EditorTabChild(child)),
+        };
+        let find = &self.common.find;
+        if find.visual.get() && editor.find_focus.get() {
+            let input = if find.replace_active.get() && find.replace_focus.get() {
+                &self.replace_editor
+            } else {
+                &self.find_editor
+            };
+            return Some(FocusTarget::Editor(input.id()));
+        }
+        Some(FocusTarget::Editor(editor.id()))
     }
 
     /// The editor key presses and input method text go to: the active tab's editor, or the

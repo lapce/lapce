@@ -388,6 +388,13 @@ impl WindowData {
         }
     }
 
+    /// The view the active window tab sends keys to, tracked.
+    pub fn focus_target_view(&self) -> Option<ViewId> {
+        let window_tabs = self.window_tabs.get();
+        let active = self.active.get().min(window_tabs.len().saturating_sub(1));
+        window_tabs.get(active)?.1.focus_target_view()
+    }
+
     pub fn active_window_tab(&self) -> Option<Rc<WindowTabData>> {
         let window_tabs = self.window_tabs.get_untracked();
         let active = self
