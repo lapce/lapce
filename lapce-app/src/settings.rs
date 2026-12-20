@@ -1,6 +1,6 @@
 use crate::viewport::OnViewport;
 use floem::context::{LayoutChangedListener, VisualChangedListener};
-use std::{collections::BTreeMap, rc::Rc, sync::Arc, time::Duration};
+use std::{cell::Cell, collections::BTreeMap, rc::Rc, sync::Arc, time::Duration};
 
 use floem::{
     IntoView, ParentView, View,
@@ -35,6 +35,7 @@ use crate::{
         editor::EditorConfig, icon::LapceIcons, terminal::TerminalConfig,
         ui::UIConfig,
     },
+    focus_target::FocusTargets,
     keyed_stack::keyed_stack,
     keypress::KeyPressFocus,
     main_split::Editors,
@@ -695,6 +696,7 @@ fn settings_item_view(
                     expanded,
                     settings_data.common.window_common.layout_size,
                     config,
+                    settings_data.common.focus_targets,
                 )
                 .into_any()
             } else if item.header {
@@ -1239,6 +1241,7 @@ fn dropdown_view(
     expanded: RwSignal<bool>,
     window_size: Memo<Size>,
     config: ReadSignal<Arc<LapceConfig>>,
+    focus_targets: FocusTargets,
 ) -> impl View + use<> {
     let window_origin = RwSignal::new(Point::ZERO);
     let size = RwSignal::new(Size::ZERO);
@@ -1265,6 +1268,7 @@ fn dropdown_view(
                         size,
                         window_size,
                         config,
+                        focus_targets,
                     )
                 });
                 overlay_id.set(Some(id));
@@ -1355,8 +1359,10 @@ fn dropdown_scroll(
     input_size: RwSignal<Size>,
     window_size: Memo<Size>,
     config: ReadSignal<Arc<LapceConfig>>,
+    focus_targets: FocusTargets,
 ) -> impl View + use<> {
     dropdown_scroll_focus.set(true);
+    let holds_focus = Rc::new(Cell::new(false));
 
     let kind = item.kind.clone();
     let field = item.field.clone();
@@ -1388,70 +1394,89 @@ fn dropdown_scroll(
 
     let scroll_size = RwSignal::new(Size::ZERO);
 
-    Scroll::new({
+    let scroll = Scroll::new({
         keyed_stack(move || items.clone(), |item| item.to_string(), view_fn)
             .style(|s| s.flex_col().width_pct(100.0).cursor(CursorStyle::Pointer))
-    })
-    .style(|s| s.overflow_x(floem::taffy::Overflow::Hidden))
-    .style(move |s| {
-        s.width_pct(100.0)
-            .max_height(200.0)
-            .set(PropagatePointerWheel, false)
-            .text_center_edge(TextBoxEdge::Cap)
-    })
-    .style(|s| s.keyboard_navigable())
-    .request_focus(|| {})
-    .on_event_stop(listener::FocusGained, move |_, _| {
-        dropdown_scroll_focus.set(true);
-    })
-    .on_event_stop(listener::FocusLost, move |_, _| {
-        dropdown_scroll_focus.set(false);
-        if expanded.get_untracked() && !dropdown_input_focus.get_untracked() {
-            expanded.set(false);
-        }
-    })
-    .on_event_stop(listener::PointerMove, move |_, _| {})
-    .on_event_stop(listener::PointerDown, move |_, _| {})
-    .on_event_stop(LayoutChangedListener, move |_, e| {
-        let rect = e.new_box;
-        scroll_size.set(rect.size());
-    })
-    .style(move |s| {
-        let config = config.get();
-        let window_origin = window_origin.get();
-        let window_size = window_size.get();
-        let input_size = input_size.get();
-        let scroll_size = scroll_size.get();
+    });
+    let scroll_id = scroll.id();
+    scroll
+        .style(|s| s.overflow_x(floem::taffy::Overflow::Hidden))
+        .style(move |s| {
+            s.width_pct(100.0)
+                .max_height(200.0)
+                .set(PropagatePointerWheel, false)
+                .text_center_edge(TextBoxEdge::Cap)
+        })
+        .style(|s| s.keyboard_navigable())
+        .request_focus(|| {})
+        .on_event_stop(listener::FocusGained, {
+            let holds_focus = holds_focus.clone();
+            move |cx, _| {
+                holds_focus.set(
+                    cx.window_state.is_focus_within(scroll_id.get_element_id()),
+                );
+                dropdown_scroll_focus.set(true);
+            }
+        })
+        .on_cleanup({
+            let holds_focus = holds_focus.clone();
+            move || {
+                if holds_focus.get() {
+                    focus_targets.pocket_removed();
+                }
+            }
+        })
+        .on_event_stop(listener::FocusLost, move |cx, _| {
+            holds_focus
+                .set(cx.window_state.is_focus_within(scroll_id.get_element_id()));
+            dropdown_scroll_focus.set(false);
+            if expanded.get_untracked() && !dropdown_input_focus.get_untracked() {
+                expanded.set(false);
+            }
+        })
+        .on_event_stop(listener::PointerMove, move |_, _| {})
+        .on_event_stop(listener::PointerDown, move |_, _| {})
+        .on_event_stop(LayoutChangedListener, move |_, e| {
+            let rect = e.new_box;
+            scroll_size.set(rect.size());
+        })
+        .style(move |s| {
+            let config = config.get();
+            let window_origin = window_origin.get();
+            let window_size = window_size.get();
+            let input_size = input_size.get();
+            let scroll_size = scroll_size.get();
 
-        let x = if window_origin.x + scroll_size.width + 5.0 > window_size.width {
-            window_size.width - scroll_size.width - 5.0
-        } else {
-            window_origin.x
-        };
+            let x = if window_origin.x + scroll_size.width + 5.0 > window_size.width
+            {
+                window_size.width - scroll_size.width - 5.0
+            } else {
+                window_origin.x
+            };
 
-        let y = if window_origin.y + input_size.height + scroll_size.height + 5.0
-            > window_size.height
-        {
-            window_origin.y - scroll_size.height + 1.0
-        } else {
-            window_origin.y + input_size.height - 1.0
-        };
+            let y = if window_origin.y + input_size.height + scroll_size.height + 5.0
+                > window_size.height
+            {
+                window_origin.y - scroll_size.height + 1.0
+            } else {
+                window_origin.y + input_size.height - 1.0
+            };
 
-        s.width(250.0)
-            .line_height(1.8)
-            .font_size(config.ui.font_size() as f32)
-            .font_family(config.ui.font_family.clone())
-            .color(config.color(LapceColor::EDITOR_FOREGROUND))
-            .background(config.color(LapceColor::EDITOR_BACKGROUND))
-            .class(floem::views::scroll::Handle, |s| {
-                s.background(config.color(LapceColor::LAPCE_SCROLL_BAR))
-            })
-            .border(1)
-            .border_radius(6.0)
-            .border_color(config.color(LapceColor::LAPCE_BORDER))
-            .box_shadow_blur(3.0)
-            .box_shadow_color(config.color(LapceColor::LAPCE_DROPDOWN_SHADOW))
-            .inset_left(x)
-            .inset_top(y)
-    })
+            s.width(250.0)
+                .line_height(1.8)
+                .font_size(config.ui.font_size() as f32)
+                .font_family(config.ui.font_family.clone())
+                .color(config.color(LapceColor::EDITOR_FOREGROUND))
+                .background(config.color(LapceColor::EDITOR_BACKGROUND))
+                .class(floem::views::scroll::Handle, |s| {
+                    s.background(config.color(LapceColor::LAPCE_SCROLL_BAR))
+                })
+                .border(1)
+                .border_radius(6.0)
+                .border_color(config.color(LapceColor::LAPCE_BORDER))
+                .box_shadow_blur(3.0)
+                .box_shadow_color(config.color(LapceColor::LAPCE_DROPDOWN_SHADOW))
+                .inset_left(x)
+                .inset_top(y)
+        })
 }

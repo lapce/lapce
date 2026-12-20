@@ -185,7 +185,7 @@ pub fn alert_box(
                 focus_targets,
                 FocusTarget::Alert,
                 Role::AlertDialog,
-                move || title.get_untracked(),
+                move || title.get(),
             )
         })
         .on_event_stop(listener::PointerDown, move |_, _| {})

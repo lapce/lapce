@@ -2275,6 +2275,7 @@ fn editor_content(
 }
 
 fn search_editor_view(
+    owner: floem::views::editor::id::EditorId,
     find_editor: EditorData,
     find_focus: RwSignal<bool>,
     is_active: impl Fn(bool) -> bool + 'static + Copy,
@@ -2290,7 +2291,7 @@ fn search_editor_view(
     Stack::new()
         .children((
             TextInputBuilder::new()
-                .routed()
+                .routed_as(FocusTarget::Find(owner))
                 .is_focused(move || {
                     is_active(true)
                         && visual.get()
@@ -2358,6 +2359,7 @@ fn search_editor_view(
 }
 
 fn replace_editor_view(
+    owner: floem::views::editor::id::EditorId,
     replace_editor: EditorData,
     replace_active: RwSignal<bool>,
     replace_focus: RwSignal<bool>,
@@ -2370,7 +2372,7 @@ fn replace_editor_view(
     Stack::new()
         .children((
             TextInputBuilder::new()
-                .routed()
+                .routed_as(FocusTarget::Replace(owner))
                 .is_focused(move || {
                     is_active(true)
                         && visual.get()
@@ -2411,6 +2413,7 @@ fn find_view(
     replace_focus: RwSignal<bool>,
     is_active: impl Fn(bool) -> bool + 'static + Copy,
 ) -> impl View {
+    let owner = editor.with_untracked(|editor| editor.id());
     let common = find_editor.common.clone();
     let config = common.config;
     let find_visual = common.find.visual;
@@ -2461,6 +2464,7 @@ fn find_view(
                             )
                             .style(|s| s.padding_horiz(6.0)),
                             search_editor_view(
+                                owner,
                                 find_editor,
                                 find_focus,
                                 is_active,
@@ -2523,6 +2527,7 @@ fn find_view(
                                 s.width(width)
                             }),
                             replace_editor_view(
+                                owner,
                                 replace_editor,
                                 replace_active,
                                 replace_focus,

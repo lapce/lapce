@@ -541,12 +541,11 @@ impl MainSplitData {
         };
         let find = &self.common.find;
         if find.visual.get() && editor.find_focus.get() {
-            let input = if find.replace_active.get() && find.replace_focus.get() {
-                &self.replace_editor
+            return Some(if find.replace_active.get() && find.replace_focus.get() {
+                FocusTarget::Replace(editor.id())
             } else {
-                &self.find_editor
-            };
-            return Some(FocusTarget::Editor(input.id()));
+                FocusTarget::Find(editor.id())
+            });
         }
         Some(FocusTarget::Editor(editor.id()))
     }

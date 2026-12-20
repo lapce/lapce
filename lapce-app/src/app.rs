@@ -757,6 +757,13 @@ impl AppData {
                 }
                 let window_state = &cx.window_state;
                 let previous = last_target.replace(Some(target));
+                let tab = complete_window_data.active_window_tab();
+                let pocket_removed = tab.as_ref().is_some_and(|tab| {
+                    tab.common.focus_targets.take_pocket_removed()
+                });
+                if pocket_removed {
+                    requested.set(None);
+                }
                 if window_state.is_focus_within(target.get_element_id()) {
                     requested.set(None);
                     pocket_before.set(false);
@@ -769,7 +776,6 @@ impl AppData {
                 });
                 // A pocket: a view Lapce does not route keys to that took floem's focus itself, such
                 // as an input or a list shown in an overlay.
-                let tab = complete_window_data.active_window_tab();
                 let input = tab
                     .as_ref()
                     .and_then(|tab| tab.common.keyboard_focus.get_untracked())
@@ -783,7 +789,12 @@ impl AppData {
                             !window_state.is_focus_within(view.get_element_id())
                         })
                     });
-                let pocket = !on_previous && (input || outside_targets);
+                let nothing_focused =
+                    !window_state.is_focus_within(view_id.root().get_element_id());
+                let pocket = !on_previous
+                    && !pocket_removed
+                    && !nothing_focused
+                    && (input || outside_targets);
                 let keep = pocket && !(changed && pocket_before.get());
                 pocket_before.set(keep);
                 if !keep && requested.get() != Some(target) {

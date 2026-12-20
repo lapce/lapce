@@ -61,7 +61,7 @@ pub struct TextInputBuilder {
     key_focus: Option<Box<dyn KeyPressFocus>>,
     value: Option<Rope>,
     keyboard_focus: RwSignal<bool>,
-    routed: bool,
+    routed: Option<Option<FocusTarget>>,
 }
 
 impl Default for TextInputBuilder {
@@ -77,7 +77,7 @@ impl TextInputBuilder {
             key_focus: None,
             value: None,
             keyboard_focus: RwSignal::new(false),
-            routed: false,
+            routed: None,
         }
     }
 
@@ -99,7 +99,14 @@ impl TextInputBuilder {
     /// floem's focus follows Lapce's onto it, while its key, input method and focus events are
     /// left to the window.
     pub fn routed(mut self) -> Self {
-        self.routed = true;
+        self.routed = Some(None);
+        self
+    }
+
+    /// As [`Self::routed`], with floem's focus following Lapce's onto it as `target` rather than
+    /// as its editor.
+    pub fn routed_as(mut self, target: FocusTarget) -> Self {
+        self.routed = Some(Some(target));
         self
     }
 
@@ -156,7 +163,7 @@ fn text_input_full<T: KeyPressFocus + 'static>(
     key_focus: Option<T>,
     is_focused: Memo<bool>,
     keyboard_focus: RwSignal<bool>,
-    routed: bool,
+    routed: Option<Option<FocusTarget>>,
 ) -> TextInput {
     let id = ViewId::new();
 
@@ -284,8 +291,8 @@ fn text_input_full<T: KeyPressFocus + 'static>(
         window_origin.set(pos);
     });
 
-    if routed {
-        let target = FocusTarget::Editor(editor_id);
+    if let Some(target) = routed {
+        let target = target.unwrap_or(FocusTarget::Editor(editor_id));
         focus_targets.register(target.clone(), id);
         return input
             .on_cleanup(move || focus_targets.unregister(&target, id))
@@ -296,6 +303,11 @@ fn text_input_full<T: KeyPressFocus + 'static>(
         .on_event_stop(listener::FocusGained, move |_, _| {
             keyboard_focus.set(true);
             common_keyboard_focus.set(Some(id));
+        })
+        .on_cleanup(move || {
+            if keyboard_focus.get_untracked() {
+                focus_targets.pocket_removed();
+            }
         })
         .on_event_stop(listener::FocusLost, move |_, _| {
             keyboard_focus.set(false);
