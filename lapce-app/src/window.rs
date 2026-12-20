@@ -6,7 +6,6 @@ use floem::{
     peniko::kurbo::{Point, Size},
     reactive::{
         Memo, ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith,
-        use_context,
     },
     window::WindowId,
 };
@@ -42,7 +41,10 @@ pub struct WindowInfo {
 pub struct WindowCommonData {
     pub window_command: Listener<WindowCommand>,
     pub window_scale: RwSignal<f64>,
+    /// The window's size, in the window's own units, before the UI scale applies.
     pub size: RwSignal<Size>,
+    /// The window's size in layout units: `size` divided by the UI scale.
+    pub layout_size: Memo<Size>,
     pub num_window_tabs: Memo<usize>,
     pub window_maximized: RwSignal<bool>,
     pub window_tab_header_height: RwSignal<f64>,
@@ -107,6 +109,11 @@ impl WindowData {
         let ime_allowed = cx.create_rw_signal(false);
         let window_maximized = cx.create_rw_signal(false);
         let size = cx.create_rw_signal(Size::ZERO);
+        let layout_size = cx.create_memo(move |_| {
+            let scale = window_scale.get();
+            let size = size.get();
+            Size::new(size.width / scale, size.height / scale)
+        });
         let window_tab_header_height = cx.create_rw_signal(0.0);
         let cursor_blink_timer = cx.create_rw_signal(TimerToken::INVALID);
         let hide_cursor = cx.create_rw_signal(false);
@@ -115,6 +122,7 @@ impl WindowData {
             window_command,
             window_scale,
             size,
+            layout_size,
             num_window_tabs,
             window_maximized,
             window_tab_header_height,
@@ -202,7 +210,7 @@ impl WindowData {
     pub fn run_window_command(&self, cmd: WindowCommand) {
         match cmd {
             WindowCommand::SetWorkspace { workspace } => {
-                let db: Arc<LapceDb> = use_context().unwrap();
+                let db = LapceDb::global();
                 if let Err(err) = db.update_recent_workspace(&workspace) {
                     tracing::error!("{:?}", err);
                 }
@@ -239,7 +247,7 @@ impl WindowData {
                 })
             }
             WindowCommand::NewWorkspaceTab { workspace, end } => {
-                let db: Arc<LapceDb> = use_context().unwrap();
+                let db = LapceDb::global();
                 if let Err(err) = db.update_recent_workspace(&workspace) {
                     tracing::error!("{:?}", err);
                 }
@@ -282,7 +290,7 @@ impl WindowData {
                     if index < window_tabs.len() {
                         let (_, old_window_tab) = window_tabs.remove(index);
                         old_window_tab.proxy.shutdown();
-                        let db: Arc<LapceDb> = use_context().unwrap();
+                        let db = LapceDb::global();
                         if let Err(err) = db.save_window_tab(old_window_tab) {
                             tracing::error!("{:?}", err);
                         }
@@ -331,6 +339,20 @@ impl WindowData {
             }
         }
         self.app_command.send(AppCommand::SaveApp);
+    }
+
+    /// Sends an input method's event to the active window tab.
+    pub fn ime(&self, event: &floem::event::ImeEvent) {
+        let active = self.active.get_untracked();
+        let window_tab = self.window_tabs.with_untracked(|window_tabs| {
+            window_tabs
+                .get(active)
+                .or_else(|| window_tabs.last())
+                .cloned()
+        });
+        if let Some((_, window_tab)) = window_tab {
+            window_tab.ime(event);
+        }
     }
 
     pub fn key_down<'a>(&self, event: impl Into<EventRef<'a>> + Copy) -> bool {

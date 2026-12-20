@@ -407,7 +407,7 @@ impl VirtualVector<DapVariableViewdata> for DapVariable {
     }
 
     fn slice(
-        &mut self,
+        &self,
         range: std::ops::Range<usize>,
     ) -> impl Iterator<Item = DapVariableViewdata> {
         let min = range.start;

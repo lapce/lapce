@@ -176,6 +176,15 @@
                 },
                 "custom-titlebar": {
                     "type": "boolean"
+                },
+                "file-explorer-double-click": {
+                    "type": "boolean"
+                },
+                "auto-reload-plugin": {
+                    "type": "boolean"
+                },
+                "shortcuts-by-position": {
+                    "type": "boolean"
                 }
             },
             "required": [],

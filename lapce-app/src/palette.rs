@@ -14,12 +14,10 @@ use std::{
 
 use anyhow::Result;
 use floem::{
-    ext_event::{create_ext_action, create_signal_from_channel},
-    keyboard::Modifiers,
-    reactive::{
-        ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith,
-        use_context,
-    },
+    ext_event::create_ext_action,
+    reactive::{ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
+    receiver_signal::ChannelSignal,
+    ui_events::keyboard::Modifiers,
 };
 use im::Vector;
 use itertools::Itertools;
@@ -60,6 +58,51 @@ use crate::{
 pub mod item;
 pub mod kind;
 
+/// The palette's status and a count of its runs, so a run reads its input afresh even when a
+/// close and the run share one batch.
+#[derive(Clone, Copy)]
+struct PaletteRuns {
+    count: RwSignal<u64>,
+    status: RwSignal<PaletteStatus>,
+}
+
+impl PaletteRuns {
+    fn start(&self) {
+        self.count.update(|n| *n += 1);
+        self.status.set(PaletteStatus::Started);
+    }
+
+    fn stop(&self) {
+        self.status.set(PaletteStatus::Inactive);
+    }
+}
+
+/// Calls `on_input` with the last input and the new one each time the palette's input text
+/// changes while it is not inactive. The last input is `None` at the start of each run.
+fn watch_input(
+    cx: Scope,
+    runs: PaletteRuns,
+    text: impl Fn() -> String + 'static,
+    on_input: impl Fn(Option<&str>, &str) + 'static,
+) {
+    cx.create_effect(move |last: Option<Option<(u64, String)>>| {
+        // TODO(minor, perf): this could have perf issues if the user accidentally pasted a huge amount of text into the palette.
+        let new_input = text();
+        let run = runs.count.get();
+        if runs.status.get_untracked() == PaletteStatus::Inactive {
+            return None;
+        }
+        let last_input = last
+            .flatten()
+            .filter(|(last_run, _)| *last_run == run)
+            .map(|(_, input)| input);
+        if last_input.as_deref() != Some(new_input.as_str()) {
+            on_input(last_input.as_deref(), &new_input);
+        }
+        Some((run, new_input))
+    });
+}
+
 pub const DEFAULT_RUN_TOML: &str = include_str!("../../defaults/run.toml");
 
 #[derive(Clone, PartialEq, Eq)]
@@ -89,6 +132,7 @@ pub struct PaletteData {
     pub run_id: RwSignal<u64>,
     pub workspace: Arc<LapceWorkspace>,
     pub status: RwSignal<PaletteStatus>,
+    runs: PaletteRuns,
     pub index: RwSignal<usize>,
     pub preselect_index: RwSignal<Option<usize>>,
     pub items: RwSignal<im::Vector<PaletteItem>>,
@@ -127,6 +171,10 @@ impl PaletteData {
         common: Rc<CommonData>,
     ) -> Self {
         let status = cx.create_rw_signal(PaletteStatus::Inactive);
+        let runs = PaletteRuns {
+            count: cx.create_rw_signal(0u64),
+            status,
+        };
         let items = cx.create_rw_signal(im::Vector::new());
         let preselect_index = cx.create_rw_signal(None);
         let index = cx.create_rw_signal(0);
@@ -192,7 +240,7 @@ impl PaletteData {
         let (filtered_items, set_filtered_items) =
             cx.create_signal(im::Vector::new());
         {
-            let resp = create_signal_from_channel(resp_rx);
+            let resp = ChannelSignal::new(resp_rx);
             let run_id = run_id.read_only();
             let input = input.read_only();
             cx.create_effect(move |_| {
@@ -224,6 +272,7 @@ impl PaletteData {
             run_id,
             workspace,
             status,
+            runs,
             index,
             preselect_index,
             items,
@@ -260,34 +309,17 @@ impl PaletteData {
             let palette = palette.clone();
             let doc = palette.input_editor.doc();
             let input = palette.input;
-            let status = palette.status.read_only();
             let preset_kind = palette.kind.read_only();
-            // Monitors when the palette's input changes, so that it can update the stored input
-            // and kind of palette.
-            cx.create_effect(move |last_input| {
-                // TODO(minor, perf): this could have perf issues if the user accidentally pasted a huge amount of text into the palette.
-                let new_input = doc.buffer.with(|buffer| buffer.to_string());
-
-                let status = status.get_untracked();
-                if status == PaletteStatus::Inactive {
-                    // If the status is inactive, we set the input to None,
-                    // so that when we actually run the palette, the input
-                    // can be compared with this None.
-                    return None;
-                }
-
-                let last_input = last_input.flatten();
-
-                // If the input is not equivalent to the current input, or not initialized, then we
-                // need to update the information about the palette.
-                let changed = last_input.as_deref() != Some(new_input.as_str());
-
-                if changed {
+            watch_input(
+                cx,
+                palette.runs,
+                move || doc.buffer.with(|buffer| buffer.to_string()),
+                move |last_input, new_input| {
                     let new_kind = input
                         .try_update(|input| {
                             let kind = input.kind;
                             input.update_input(
-                                new_input.clone(),
+                                new_input.to_string(),
                                 preset_kind.get_untracked(),
                             );
                             if last_input.is_none() || kind != input.kind {
@@ -304,9 +336,8 @@ impl PaletteData {
                     {
                         palette.run_inner(PaletteKind::WorkspaceSymbol);
                     }
-                }
-                Some(new_input)
-            });
+                },
+            );
         }
 
         {
@@ -335,14 +366,14 @@ impl PaletteData {
     /// Start and focus the palette for the given kind.
     pub fn run(&self, kind: PaletteKind) {
         self.common.focus.set(Focus::Palette);
-        self.status.set(PaletteStatus::Started);
+        self.runs.start();
         let symbol = kind.symbol();
         self.kind.set(kind);
         // Refresh the palette input with only the symbol prefix, losing old content.
         self.input_editor.doc().reload(Rope::from(symbol), true);
-        self.input_editor
-            .cursor()
-            .update(|cursor| cursor.set_insert(Selection::caret(symbol.len())));
+        self.input_editor.cursor().update(|cursor| {
+            cursor.set_insert(Selection::caret(symbol.len(), cursor.affinity()))
+        });
     }
 
     /// Get the placeholder text to use in the palette input field.
@@ -679,7 +710,7 @@ impl PaletteData {
 
     /// Initialize the palette with all the available workspaces, local and remote.
     fn get_workspaces(&self) {
-        let db: Arc<LapceDb> = use_context().unwrap();
+        let db = LapceDb::global();
         let workspaces = db.recent_workspaces().unwrap_or_default();
 
         let items = workspaces
@@ -878,7 +909,7 @@ impl PaletteData {
     }
 
     fn get_ssh_hosts(&self) {
-        let db: Arc<LapceDb> = use_context().unwrap();
+        let db = LapceDb::global();
         let workspaces = db.recent_workspaces().unwrap_or_default();
         let mut hosts = HashSet::new();
         for workspace in workspaces.iter() {
@@ -931,7 +962,7 @@ impl PaletteData {
             vec![]
         };
 
-        let db: Arc<LapceDb> = use_context().unwrap();
+        let db = LapceDb::global();
         let workspaces = db.recent_workspaces().unwrap_or_default();
         let mut hosts = HashSet::new();
         for distro in distros {
@@ -1594,16 +1625,16 @@ impl PaletteData {
 
     /// Close the palette, reverting focus back to the workbench.
     fn close(&self) {
-        self.status.set(PaletteStatus::Inactive);
+        self.runs.stop();
         if self.common.focus.get_untracked() == Focus::Palette {
             self.common.focus.set(Focus::Workbench);
         }
         self.has_preview.set(false);
         self.items.update(|items| items.clear());
         self.input_editor.doc().reload(Rope::from(""), true);
-        self.input_editor
-            .cursor()
-            .update(|cursor| cursor.set_insert(Selection::caret(0)));
+        self.input_editor.cursor().update(|cursor| {
+            cursor.set_insert(Selection::caret(0, cursor.affinity()))
+        });
     }
 
     /// Move to the next entry in the palette list, wrapping around if needed.
@@ -1808,5 +1839,54 @@ impl KeyPressFocus for PaletteData {
 
     fn receive_char(&self, c: &str) {
         self.input_editor.receive_char(c);
+    }
+
+    fn ime_preedit(&self, text: &str, cursor: Option<(usize, usize)>) {
+        self.input_editor.ime_preedit(text, cursor);
+    }
+
+    fn ime_commit(&self, text: &str) {
+        self.input_editor.ime_commit(text);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::RefCell, rc::Rc};
+
+    use floem::reactive::{Effect, Scope, SignalGet, SignalUpdate};
+
+    use super::{PaletteRuns, PaletteStatus, watch_input};
+
+    #[test]
+    fn a_close_and_a_run_in_one_batch_reach_the_input_handler_as_a_fresh_run() {
+        let cx = Scope::new();
+        let runs = PaletteRuns {
+            count: cx.create_rw_signal(0u64),
+            status: cx.create_rw_signal(PaletteStatus::Inactive),
+        };
+        let text = cx.create_rw_signal(String::new());
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        watch_input(cx, runs, move || text.get(), {
+            let seen = seen.clone();
+            move |last, new| {
+                seen.borrow_mut()
+                    .push((last.map(str::to_string), new.to_string()))
+            }
+        });
+        let run = || {
+            runs.start();
+            text.set(String::new());
+        };
+        Effect::batch(run);
+        Effect::batch(|| {
+            runs.stop();
+            text.set(String::new());
+            run();
+        });
+        assert_eq!(
+            *seen.borrow(),
+            [(None, String::new()), (None, String::new())]
+        );
     }
 }

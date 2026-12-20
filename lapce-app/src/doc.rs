@@ -17,12 +17,12 @@ use floem::{
     ViewId,
     action::exec_after,
     ext_event::create_ext_action,
-    keyboard::Modifiers,
     peniko::Color,
     reactive::{
-        ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith, batch,
+        Effect, ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith,
     },
     text::{Attrs, AttrsList, FamilyOwned, TextLayout},
+    ui_events::keyboard::Modifiers,
     views::editor::{
         CursorInfo, Editor, EditorStyle,
         actions::CommonAction,
@@ -179,6 +179,7 @@ impl From<&DocumentHighlight> for lapce_core::selection::SelRegion {
         Self {
             start: value.start,
             end: value.end,
+            affinity: lapce_core::cursor::CursorAffinity::Backward,
             horiz: None,
         }
     }
@@ -473,7 +474,7 @@ impl Doc {
     }
 
     pub fn set_syntax(&self, syntax: Syntax) {
-        batch(|| {
+        Effect::batch(|| {
             self.syntax.set(syntax);
             if self.semantic_styles.with_untracked(|s| s.is_none()) {
                 self.clear_style_cache();
@@ -498,7 +499,7 @@ impl Doc {
 
     //// Initialize the content with some text, this marks the document as loaded.
     pub fn init_content(&self, content: Rope) {
-        batch(|| {
+        Effect::batch(|| {
             self.syntax.with_untracked(|syntax| {
                 self.buffer.update(|buffer| {
                     buffer.init_content(content);
@@ -655,7 +656,7 @@ impl Doc {
 
     pub fn apply_deltas(&self, deltas: &[(Rope, RopeDelta, InvalLines)]) {
         let rev = self.rev() - deltas.len() as u64;
-        batch(|| {
+        Effect::batch(|| {
             for (i, (_, delta, inval)) in deltas.iter().enumerate() {
                 self.update_styles(delta);
                 self.update_inlay_hints(delta);
@@ -702,7 +703,7 @@ impl Doc {
     }
 
     fn on_update(&self, edits: Option<SmallVec<[SyntaxEdit; 3]>>) {
-        batch(|| {
+        Effect::batch(|| {
             self.trigger_syntax_change(edits);
             self.trigger_head_change();
             self.check_auto_save();
@@ -746,6 +747,7 @@ impl Doc {
                     let selection = lapce_core::selection::Selection::region(
                         buffer.offset_of_position(&edit.range.start),
                         buffer.offset_of_position(&edit.range.end),
+                        lapce_core::cursor::CursorAffinity::Backward,
                     );
                     (selection, edit.new_text.as_str())
                 })
@@ -809,7 +811,7 @@ impl Doc {
     /// Update the styles after an edit, so the highlights are at the correct positions.
     /// This does not do a reparse of the document itself.
     fn update_styles(&self, delta: &RopeDelta) {
-        batch(|| {
+        Effect::batch(|| {
             self.semantic_styles.update(|styles| {
                 if let Some(styles) = styles.as_mut() {
                     styles.apply_shape(delta);
@@ -1486,7 +1488,7 @@ impl Doc {
         col: usize,
     ) {
         // TODO: more granular invalidation
-        batch(|| {
+        Effect::batch(|| {
             self.inline_completion.set(Some(inline_completion));
             self.inline_completion_pos.set((line, col));
             self.clear_text_cache();
@@ -2100,16 +2102,16 @@ impl Styling for DocStyling {
         }))
     }
 
-    fn weight(&self, _: EditorId, _line: usize) -> floem::text::Weight {
-        floem::text::Weight::NORMAL
+    fn weight(&self, _: EditorId, _line: usize) -> floem::text::FontWeight {
+        floem::text::FontWeight::NORMAL
     }
 
-    fn italic_style(&self, _: EditorId, _line: usize) -> floem::text::Style {
-        floem::text::Style::Normal
+    fn italic_style(&self, _: EditorId, _line: usize) -> floem::text::FontStyle {
+        floem::text::FontStyle::Normal
     }
 
-    fn stretch(&self, _: EditorId, _line: usize) -> floem::text::Stretch {
-        floem::text::Stretch::Normal
+    fn font_width(&self, _: EditorId, _line: usize) -> floem::text::FontWidth {
+        floem::text::FontWidth::NORMAL
     }
 
     fn indent_line(&self, _: EditorId, line: usize, line_content: &str) -> usize {
@@ -2342,44 +2344,83 @@ fn extra_styles_for_range(
     under_line: Option<Color>,
     wave_line: Option<Color>,
 ) -> impl Iterator<Item = LineExtraStyle> + '_ {
-    let start_hit = text_layout.hit_position(start);
-    let end_hit = text_layout.hit_position(end);
-
-    text_layout
-        .layout_runs()
-        .enumerate()
-        .filter_map(move |(current_line, run)| {
-            if current_line < start_hit.line || current_line > end_hit.line {
-                return None;
-            }
-
-            let x = if current_line == start_hit.line {
-                start_hit.point.x
-            } else {
-                run.glyphs.first().map(|g| g.x).unwrap_or(0.0) as f64
-            };
-            let end_x = if current_line == end_hit.line {
-                end_hit.point.x
-            } else {
-                run.glyphs.last().map(|g| g.x + g.w).unwrap_or(0.0) as f64
-            };
-            let width = end_x - x;
-
-            if width == 0.0 {
-                return None;
-            }
-
-            let height = (run.max_ascent + run.max_descent) as f64;
-            let y = run.line_y as f64 - run.max_ascent as f64;
-
-            Some(LineExtraStyle {
-                x,
-                y,
-                width: Some(width),
-                height,
-                bg_color,
-                under_line,
-                wave_line,
+    let mut styles = Vec::new();
+    let selection = text_layout.selection_from_byte_range(start, end);
+    text_layout.selection_geometry_with(&selection, |x0, y0, x1, y1| {
+        let width = x1 - x0;
+        if width == 0.0 {
+            return;
+        }
+        let mid = (y0 + y1) / 2.0;
+        let (y, height) = (0..text_layout.visual_line_count())
+            .filter_map(|n| text_layout.visual_line_metrics(n))
+            .find(|m| (m.top as f64) <= mid && mid < m.bottom as f64)
+            .map(|m| {
+                (
+                    (m.baseline - m.ascent) as f64,
+                    (m.ascent + m.descent) as f64,
+                )
             })
-        })
+            .unwrap_or((y0, y1 - y0));
+        styles.push(LineExtraStyle {
+            x: x0,
+            y,
+            width: Some(width),
+            height,
+            bg_color,
+            under_line,
+            wave_line,
+        });
+    });
+    styles.into_iter()
+}
+
+#[cfg(test)]
+mod tests {
+    use floem::{
+        peniko::Color,
+        text::{
+            Affinity, Attrs, AttrsList, FONT_CONTEXT, FamilyOwned, LineHeightValue,
+            TextLayout,
+        },
+    };
+
+    use super::extra_styles_for_range;
+
+    // DejaVu Sans Mono: 2048 units per em, ascent 1901 and descent 483. At 20 px the
+    // glyphs reach 18.56 above the baseline and 4.72 below it; a 30 px line adds 3.36
+    // of leading above them.
+    const DEJAVU_SANS_MONO: &[u8] =
+        include_bytes!("../../extra/fonts/DejaVu/DejaVuSansMono.ttf");
+    const ASCENT: f64 = 1901.0 * 20.0 / 2048.0;
+    const DESCENT: f64 = 483.0 * 20.0 / 2048.0;
+
+    fn layout(text: &str) -> TextLayout {
+        FONT_CONTEXT
+            .lock()
+            .collection
+            .register_fonts(DEJAVU_SANS_MONO.to_vec().into(), None);
+        let family = [FamilyOwned::Name("DejaVu Sans Mono".to_string())];
+        let attrs = Attrs::new()
+            .family(&family)
+            .font_size(20.0)
+            .line_height(LineHeightValue::Pt(30.0));
+        TextLayout::new_with_text(text, AttrsList::new(attrs), None)
+    }
+
+    #[test]
+    fn a_line_extra_style_spans_the_glyphs_from_ascent_to_descent() {
+        let layout = layout("let x = 1;");
+        let baseline = layout.cursor_point(0, Affinity::Downstream).y;
+        let styles: Vec<_> =
+            extra_styles_for_range(&layout, 4, 5, Some(Color::BLACK), None, None)
+                .collect();
+        assert_eq!(styles.len(), 1, "one line");
+        let (top, bottom) = (styles[0].y, styles[0].y + styles[0].height);
+        assert!(
+            (top - (baseline - ASCENT)).abs() <= 0.5
+                && (bottom - (baseline + DESCENT)).abs() <= 0.5,
+            "the style spans {top} to {bottom} about the baseline {baseline}"
+        );
+    }
 }

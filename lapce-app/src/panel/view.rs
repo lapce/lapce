@@ -1,19 +1,15 @@
+use floem::context::LayoutChangedListener;
 use std::{rc::Rc, sync::Arc};
 
 use floem::{
-    AnyView, IntoView, View,
-    event::{Event, EventListener, EventPropagation},
+    AnyView, IntoView, ParentView, View,
+    event::{EventPropagation, listener},
     kurbo::{Point, Size},
-    reactive::{
-        ReadSignal, RwSignal, SignalGet, SignalUpdate, SignalWith, create_rw_signal,
-    },
+    reactive::{ReadSignal, RwSignal, SignalGet, SignalUpdate, SignalWith},
     style::{CursorStyle, Style},
     taffy::AlignItems,
-    unit::PxPctAuto,
-    views::{
-        Decorators, container, dyn_stack, empty, h_stack, label, stack,
-        stack_from_iter, tab, text,
-    },
+    unit::LengthAuto,
+    views::{Decorators, Empty, Label, Stack, Tab},
 };
 
 use super::{
@@ -27,9 +23,10 @@ use super::{
     terminal_view::terminal_panel,
 };
 use crate::{
-    app::{clickable_icon, clickable_icon_base},
+    app::{clickable_icon_base, clickable_icon_with_state},
     config::{LapceConfig, color::LapceColor, icon::LapceIcons},
     file_explorer::view::file_explorer_panel,
+    keyed_stack::keyed_stack,
     panel::{
         call_hierarchy_view::show_hierarchy_panel, document_symbol::symbol_panel,
         implementation_view::implementation_panel,
@@ -44,33 +41,35 @@ pub fn foldable_panel_section(
     open: RwSignal<bool>,
     config: ReadSignal<Arc<LapceConfig>>,
 ) -> impl View {
-    stack((
-        h_stack((
-            clickable_icon_base(
-                move || {
-                    if open.get() {
-                        LapceIcons::PANEL_FOLD_DOWN
-                    } else {
-                        LapceIcons::PANEL_FOLD_UP
-                    }
-                },
-                None::<Box<dyn Fn()>>,
-                || false,
-                || false,
-                config,
-            ),
-            header.style(|s| s.align_items(AlignItems::Center).padding_left(3.0)),
-        ))
-        .style(move |s| {
-            s.padding_horiz(10.0)
-                .padding_vert(6.0)
-                .width_pct(100.0)
-                .cursor(CursorStyle::Pointer)
-                .background(config.get().color(LapceColor::EDITOR_BACKGROUND))
-        })
-        .on_click_stop(move |_| {
-            open.update(|open| *open = !*open);
-        }),
+    Stack::new().children((
+        Stack::horizontal()
+            .children((
+                clickable_icon_base(
+                    move || {
+                        if open.get() {
+                            LapceIcons::PANEL_FOLD_DOWN
+                        } else {
+                            LapceIcons::PANEL_FOLD_UP
+                        }
+                    },
+                    None::<Box<dyn Fn()>>,
+                    || false,
+                    || false,
+                    config,
+                ),
+                header
+                    .style(|s| s.align_items(AlignItems::CENTER).padding_left(3.0)),
+            ))
+            .style(move |s| {
+                s.padding_horiz(10.0)
+                    .padding_vert(6.0)
+                    .width_pct(100.0)
+                    .cursor(CursorStyle::Pointer)
+                    .background(config.get().color(LapceColor::EDITOR_BACKGROUND))
+            })
+            .on_event_stop(listener::Click, move |_, _| {
+                open.update(|open| *open = !*open);
+            }),
         child.style(move |s| s.apply_if(!open.get(), |s| s.hide())),
     ))
 }
@@ -96,14 +95,14 @@ impl PanelBuilder {
     fn add_general(
         mut self,
         name: &'static str,
-        height: Option<PxPctAuto>,
+        height: Option<LengthAuto>,
         view: impl View + 'static,
         open: RwSignal<bool>,
         style: impl Fn(Style) -> Style + 'static,
     ) -> Self {
         let position = self.position;
         let view = foldable_panel_section(
-            text(name).style(move |s| s.selectable(false)),
+            Label::new(name).style(move |s| s.selectable(false)),
             view,
             open,
             self.config,
@@ -155,7 +154,7 @@ impl PanelBuilder {
     pub fn add_height(
         self,
         name: &'static str,
-        height: impl Into<PxPctAuto>,
+        height: impl Into<LengthAuto>,
         view: impl View + 'static,
         open: RwSignal<bool>,
     ) -> Self {
@@ -173,7 +172,7 @@ impl PanelBuilder {
     pub fn add_height_style(
         self,
         name: &'static str,
-        height: impl Into<PxPctAuto>,
+        height: impl Into<LengthAuto>,
         view: impl View + 'static,
         open: RwSignal<bool>,
         style: impl Fn(Style) -> Style + 'static,
@@ -191,7 +190,7 @@ impl PanelBuilder {
     ) -> Self {
         self.add_general(
             name,
-            Some(PxPctAuto::Pct(height)),
+            Some(LengthAuto::Pct(height)),
             view,
             open,
             std::convert::identity,
@@ -200,7 +199,7 @@ impl PanelBuilder {
 
     /// Build the panel into a view
     pub fn build(self) -> impl View {
-        stack_from_iter(self.views).style(move |s| {
+        Stack::new().children(self.views).style(move |s| {
             s.width_full()
                 .apply_if(!self.position.is_bottom(), |s| s.flex_col())
         })
@@ -214,7 +213,7 @@ pub fn panel_container_view(
     let panel = window_tab_data.panel.clone();
     let config = window_tab_data.common.config;
     let dragging = window_tab_data.common.dragging;
-    let current_size = create_rw_signal(Size::ZERO);
+    let current_size = RwSignal::new(Size::ZERO);
     let available_size = window_tab_data.panel.available_size;
     let is_dragging_panel = move || {
         dragging
@@ -225,9 +224,9 @@ pub fn panel_container_view(
         let panel = panel.clone();
         move |position: PanelPosition| {
             let panel = panel.clone();
-            let dragging_over = create_rw_signal(false);
-            empty()
-                .on_event(EventListener::DragEnter, move |_| {
+            let dragging_over = RwSignal::new(false);
+            Empty::new()
+                .on_event(listener::DragTargetEnter, move |_, _| {
                     if is_dragging_panel() {
                         dragging_over.set(true);
                         EventPropagation::Stop
@@ -235,7 +234,7 @@ pub fn panel_container_view(
                         EventPropagation::Continue
                     }
                 })
-                .on_event(EventListener::DragLeave, move |_| {
+                .on_event(listener::DragTargetLeave, move |_, _| {
                     if is_dragging_panel() {
                         dragging_over.set(false);
                         EventPropagation::Stop
@@ -243,7 +242,7 @@ pub fn panel_container_view(
                         EventPropagation::Continue
                     }
                 })
-                .on_event(EventListener::Drop, move |_| {
+                .on_event(listener::DragTargetDrop, move |_, _| {
                     if let Some(DragContent::Panel(kind)) = dragging.get_untracked()
                     {
                         dragging_over.set(false);
@@ -270,82 +269,82 @@ pub fn panel_container_view(
         let panel_size = panel.size;
         move |position: PanelContainerPosition| {
             panel.panel_info();
-            let view = empty();
-            let view_id = view.id();
-            let drag_start: RwSignal<Option<Point>> = create_rw_signal(None);
-            view.on_event_stop(EventListener::PointerDown, move |event| {
-                view_id.request_active();
-                if let Event::PointerDown(pointer_event) = event {
-                    drag_start.set(Some(pointer_event.pos));
+            let view = Empty::new();
+            let drag_start: RwSignal<Option<Point>> = RwSignal::new(None);
+            view.on_event_stop(listener::PointerDown, move |cx, event| {
+                crate::pointer::capture_pointer(cx, event);
+                {
+                    let pointer_event = event;
+                    drag_start.set(Some(pointer_event.state.logical_point()));
                 }
             })
-            .on_event_stop(EventListener::PointerMove, move |event| {
-                if let Event::PointerMove(pointer_event) = event {
-                    if let Some(drag_start_point) = drag_start.get_untracked() {
-                        let current_size = current_size.get_untracked();
-                        let available_size = available_size.get_untracked();
-                        match position {
-                            PanelContainerPosition::Left => {
-                                let new_size = current_size.width
-                                    + pointer_event.pos.x
-                                    - drag_start_point.x;
-                                let current_panel_size = panel_size.get_untracked();
-                                let new_size = new_size
-                                    .max(150.0)
-                                    .min(available_size.width - 150.0 - 150.0);
-                                if new_size != current_panel_size.left {
-                                    panel_size.update(|size| {
-                                        size.left = new_size;
-                                        size.right = size.right.min(
-                                            available_size.width - new_size - 150.0,
-                                        )
-                                    })
-                                }
+            .on_event_stop(listener::PointerMove, move |_, event| {
+                let pointer_event = event;
+                if let Some(drag_start_point) = drag_start.get_untracked() {
+                    let current_size = current_size.get_untracked();
+                    let available_size = available_size.get_untracked();
+                    match position {
+                        PanelContainerPosition::Left => {
+                            let new_size = current_size.width
+                                + pointer_event.current.logical_point().x
+                                - drag_start_point.x;
+                            let current_panel_size = panel_size.get_untracked();
+                            let new_size = new_size
+                                .max(150.0)
+                                .min(available_size.width - 150.0 - 150.0);
+                            if new_size != current_panel_size.left {
+                                panel_size.update(|size| {
+                                    size.left = new_size;
+                                    size.right = size
+                                        .right
+                                        .min(available_size.width - new_size - 150.0)
+                                })
                             }
-                            PanelContainerPosition::Bottom => {
-                                let new_size = current_size.height
-                                    - (pointer_event.pos.y - drag_start_point.y);
-                                let maximized = panel.panel_bottom_maximized(false);
-                                if (maximized
-                                    && new_size < available_size.height - 50.0)
-                                    || (!maximized
-                                        && new_size > available_size.height - 50.0)
-                                {
-                                    panel.toggle_bottom_maximize();
-                                }
+                        }
+                        PanelContainerPosition::Bottom => {
+                            let new_size = current_size.height
+                                - (pointer_event.current.logical_point().y
+                                    - drag_start_point.y);
+                            let maximized = panel.panel_bottom_maximized(false);
+                            if (maximized && new_size < available_size.height - 50.0)
+                                || (!maximized
+                                    && new_size > available_size.height - 50.0)
+                            {
+                                panel.toggle_bottom_maximize();
+                            }
 
-                                let new_size = new_size
-                                    .max(100.0)
-                                    .min(available_size.height - 100.0);
-                                let current_size =
-                                    panel_size.with_untracked(|s| s.bottom);
-                                if current_size != new_size {
-                                    panel_size.update(|size| {
-                                        size.bottom = new_size;
-                                    })
-                                }
+                            let new_size = new_size
+                                .max(100.0)
+                                .min(available_size.height - 100.0);
+                            let current_size =
+                                panel_size.with_untracked(|s| s.bottom);
+                            if current_size != new_size {
+                                panel_size.update(|size| {
+                                    size.bottom = new_size;
+                                })
                             }
-                            PanelContainerPosition::Right => {
-                                let new_size = current_size.width
-                                    - (pointer_event.pos.x - drag_start_point.x);
-                                let current_panel_size = panel_size.get_untracked();
-                                let new_size = new_size
-                                    .max(150.0)
-                                    .min(available_size.width - 150.0 - 150.0);
-                                if new_size != current_panel_size.right {
-                                    panel_size.update(|size| {
-                                        size.right = new_size;
-                                        size.left = size.left.min(
-                                            available_size.width - new_size - 150.0,
-                                        )
-                                    })
-                                }
+                        }
+                        PanelContainerPosition::Right => {
+                            let new_size = current_size.width
+                                - (pointer_event.current.logical_point().x
+                                    - drag_start_point.x);
+                            let current_panel_size = panel_size.get_untracked();
+                            let new_size = new_size
+                                .max(150.0)
+                                .min(available_size.width - 150.0 - 150.0);
+                            if new_size != current_panel_size.right {
+                                panel_size.update(|size| {
+                                    size.right = new_size;
+                                    size.left = size
+                                        .left
+                                        .min(available_size.width - new_size - 150.0)
+                                })
                             }
                         }
                     }
                 }
             })
-            .on_event_stop(EventListener::PointerUp, move |_| {
+            .on_event_stop(listener::PointerUp, move |_, _| {
                 drag_start.set(None);
             })
             .style(move |s| {
@@ -393,61 +392,66 @@ pub fn panel_container_view(
     };
 
     let is_bottom = position.is_bottom();
-    stack((
-        panel_picker(window_tab_data.clone(), position.first()),
-        panel_view(window_tab_data.clone(), position.first()),
-        panel_view(window_tab_data.clone(), position.second()),
-        panel_picker(window_tab_data.clone(), position.second()),
-        resize_drag_view(position),
-        stack((drop_view(position.first()), drop_view(position.second()))).style(
-            move |s| {
-                let is_dragging_panel = is_dragging_panel();
-                s.absolute()
-                    .size_pct(100.0, 100.0)
-                    .apply_if(!is_bottom, |s| s.flex_col())
-                    .apply_if(!is_dragging_panel, |s| s.pointer_events_none())
-            },
-        ),
-    ))
-    .on_resize(move |rect| {
-        let size = rect.size();
-        if size != current_size.get_untracked() {
-            current_size.set(size);
-        }
-    })
-    .style(move |s| {
-        let size = panel.size.with(|s| match position {
-            PanelContainerPosition::Left => s.left,
-            PanelContainerPosition::Bottom => s.bottom,
-            PanelContainerPosition::Right => s.right,
-        });
-        let is_maximized = panel.panel_bottom_maximized(true);
-        let config = config.get();
-        s.apply_if(!panel.is_container_shown(&position, true), |s| s.hide())
-            .apply_if(position == PanelContainerPosition::Bottom, |s| {
-                s.width_pct(100.0)
-                    .apply_if(!is_maximized, |s| {
-                        s.border_top(1.0).height(size as f32)
-                    })
-                    .apply_if(is_maximized, |s| s.flex_grow(1.0f32))
-            })
-            .apply_if(position == PanelContainerPosition::Left, |s| {
-                s.border_right(1.0)
-                    .width(size as f32)
-                    .height_pct(100.0)
-                    .background(config.color(LapceColor::PANEL_BACKGROUND))
-            })
-            .apply_if(position == PanelContainerPosition::Right, |s| {
-                s.border_left(1.0)
-                    .width(size as f32)
-                    .height_pct(100.0)
-                    .background(config.color(LapceColor::PANEL_BACKGROUND))
-            })
-            .apply_if(!is_bottom, |s| s.flex_col())
-            .border_color(config.color(LapceColor::LAPCE_BORDER))
-            .color(config.color(LapceColor::PANEL_FOREGROUND))
-    })
-    .debug_name(format!("{:?} Panel Container View", position))
+    Stack::new()
+        .children((
+            panel_picker(window_tab_data.clone(), position.first()),
+            panel_view(window_tab_data.clone(), position.first()),
+            panel_view(window_tab_data.clone(), position.second()),
+            panel_picker(window_tab_data.clone(), position.second()),
+            resize_drag_view(position),
+            Stack::new()
+                .children((
+                    drop_view(position.first()),
+                    drop_view(position.second()),
+                ))
+                .style(move |s| {
+                    let is_dragging_panel = is_dragging_panel();
+                    s.absolute()
+                        .size_pct(100.0, 100.0)
+                        .apply_if(!is_bottom, |s| s.flex_col())
+                        .apply_if(!is_dragging_panel, |s| s.pointer_events_none())
+                }),
+        ))
+        .on_event_stop(LayoutChangedListener, move |_, e| {
+            let rect = e.new_box;
+            let size = rect.size();
+            if size != current_size.get_untracked() {
+                current_size.set(size);
+            }
+        })
+        .style(move |s| {
+            let size = panel.size.with(|s| match position {
+                PanelContainerPosition::Left => s.left,
+                PanelContainerPosition::Bottom => s.bottom,
+                PanelContainerPosition::Right => s.right,
+            });
+            let is_maximized = panel.panel_bottom_maximized(true);
+            let config = config.get();
+            s.apply_if(!panel.is_container_shown(&position, true), |s| s.hide())
+                .apply_if(position == PanelContainerPosition::Bottom, |s| {
+                    s.width_pct(100.0)
+                        .apply_if(!is_maximized, |s| {
+                            s.border_top(1.0).height(size as f32)
+                        })
+                        .apply_if(is_maximized, |s| s.flex_grow(1.0f32))
+                })
+                .apply_if(position == PanelContainerPosition::Left, |s| {
+                    s.border_right(1.0)
+                        .width(size as f32)
+                        .height_pct(100.0)
+                        .background(config.color(LapceColor::PANEL_BACKGROUND))
+                })
+                .apply_if(position == PanelContainerPosition::Right, |s| {
+                    s.border_left(1.0)
+                        .width(size as f32)
+                        .height_pct(100.0)
+                        .background(config.color(LapceColor::PANEL_BACKGROUND))
+                })
+                .apply_if(!is_bottom, |s| s.flex_col())
+                .border_color(config.color(LapceColor::LAPCE_BORDER))
+                .color(config.color(LapceColor::PANEL_FOREGROUND))
+        })
+        .debug_name(format!("{:?} Panel Container View", position))
 }
 
 fn panel_view(
@@ -465,8 +469,8 @@ fn panel_view(
             .styles
             .with(|s| s.get(&position).map(|s| s.active).unwrap_or(0))
     };
-    tab(
-        active_fn,
+    Tab::new(
+        move || Some(active_fn()),
         panels,
         |p| *p,
         move |kind| {
@@ -524,12 +528,14 @@ pub fn panel_header(
     header: String,
     config: ReadSignal<Arc<LapceConfig>>,
 ) -> impl View {
-    container(label(move || header.clone())).style(move |s| {
-        s.padding_horiz(10.0)
-            .padding_vert(6.0)
-            .width_pct(100.0)
-            .background(config.get().color(LapceColor::EDITOR_BACKGROUND))
-    })
+    Stack::new()
+        .children(Label::new(move || header.clone()))
+        .style(move |s| {
+            s.padding_horiz(10.0)
+                .padding_vert(6.0)
+                .width_pct(100.0)
+                .background(config.get().color(LapceColor::EDITOR_BACKGROUND))
+        })
 }
 
 fn panel_picker(
@@ -542,7 +548,7 @@ fn panel_picker(
     let dragging = window_tab_data.common.dragging;
     let is_bottom = position.is_bottom();
     let is_first = position.is_first();
-    dyn_stack(
+    keyed_stack(
         move || {
             panel
                 .panels
@@ -578,64 +584,83 @@ fn panel_picker(
                     }
                 }
             };
-            container(stack((
-                clickable_icon(
-                    || icon,
-                    move || {
-                        window_tab_data.toggle_panel_visual(p);
-                    },
-                    || false,
-                    || false,
-                    move || tooltip,
-                    config,
-                )
-                .draggable()
-                .on_event_stop(EventListener::DragStart, move |_| {
-                    dragging.set(Some(DragContent::Panel(p)));
-                })
-                .on_event_stop(EventListener::DragEnd, move |_| {
-                    dragging.set(None);
-                })
-                .dragging_style(move |s| {
-                    let config = config.get();
-                    s.border(1.0)
-                        .border_radius(6.0)
-                        .border_color(config.color(LapceColor::LAPCE_BORDER))
-                        .padding(6.0)
-                        .background(
-                            config
-                                .color(LapceColor::PANEL_BACKGROUND)
-                                .multiply_alpha(0.7),
+            let selected = is_active.clone();
+            Stack::new()
+                .children(
+                    Stack::new().children((
+                        clickable_icon_with_state(
+                            || icon,
+                            move || {
+                                window_tab_data.toggle_panel_visual(p);
+                            },
+                            || false,
+                            || false,
+                            move || tooltip,
+                            move |node| node.set_selected(selected()),
+                            config,
                         )
-                })
-                .style(|s| s.padding(1.0)),
-                label(|| "".to_string()).style(move |s| {
-                    s.selectable(false)
-                        .pointer_events_none()
-                        .absolute()
-                        .size_pct(100.0, 100.0)
-                        .apply_if(!is_bottom && is_first, |s| s.margin_top(2.0))
-                        .apply_if(!is_bottom && !is_first, |s| s.margin_top(-2.0))
-                        .apply_if(is_bottom && is_first, |s| s.margin_left(-2.0))
-                        .apply_if(is_bottom && !is_first, |s| s.margin_left(2.0))
-                        .apply_if(is_active(), |s| {
-                            s.apply_if(!is_bottom && is_first, |s| {
-                                s.border_bottom(2.0)
-                            })
-                            .apply_if(!is_bottom && !is_first, |s| s.border_top(2.0))
-                            .apply_if(is_bottom && is_first, |s| s.border_left(2.0))
-                            .apply_if(is_bottom && !is_first, |s| {
-                                s.border_right(2.0)
-                            })
+                        .draggable()
+                        .on_event_stop(listener::DragStart, move |_, _| {
+                            dragging.set(Some(DragContent::Panel(p)));
                         })
-                        .border_color(
-                            config
-                                .get()
-                                .color(LapceColor::LAPCE_TAB_ACTIVE_UNDERLINE),
-                        )
-                }),
-            )))
-            .style(|s| s.padding(6.0))
+                        .on_event_stop(listener::DragEnd, move |_, _| {
+                            dragging.set(None);
+                        })
+                        .on_event_stop(listener::DragCancel, move |_, _| {
+                            dragging.set(None);
+                        })
+                        .dragging_style(move |s| {
+                            let config = config.get();
+                            s.border(1.0)
+                                .border_radius(6.0)
+                                .border_color(config.color(LapceColor::LAPCE_BORDER))
+                                .padding(6.0)
+                                .background(
+                                    config
+                                        .color(LapceColor::PANEL_BACKGROUND)
+                                        .multiply_alpha(0.7),
+                                )
+                        })
+                        .style(|s| s.padding(1.0)),
+                        Empty::new().style(move |s| {
+                            s.pointer_events_none()
+                                .absolute()
+                                .size_pct(100.0, 100.0)
+                                .apply_if(!is_bottom && is_first, |s| {
+                                    s.margin_top(2.0)
+                                })
+                                .apply_if(!is_bottom && !is_first, |s| {
+                                    s.margin_top(-2.0)
+                                })
+                                .apply_if(is_bottom && is_first, |s| {
+                                    s.margin_left(-2.0)
+                                })
+                                .apply_if(is_bottom && !is_first, |s| {
+                                    s.margin_left(2.0)
+                                })
+                                .apply_if(is_active(), |s| {
+                                    s.apply_if(!is_bottom && is_first, |s| {
+                                        s.border_bottom(2.0)
+                                    })
+                                    .apply_if(!is_bottom && !is_first, |s| {
+                                        s.border_top(2.0)
+                                    })
+                                    .apply_if(is_bottom && is_first, |s| {
+                                        s.border_left(2.0)
+                                    })
+                                    .apply_if(is_bottom && !is_first, |s| {
+                                        s.border_right(2.0)
+                                    })
+                                })
+                                .border_color(
+                                    config.get().color(
+                                        LapceColor::LAPCE_TAB_ACTIVE_UNDERLINE,
+                                    ),
+                                )
+                        }),
+                    )),
+                )
+                .style(|s| s.padding(6.0))
         },
     )
     .style(move |s| {

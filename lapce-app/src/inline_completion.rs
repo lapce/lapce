@@ -1,6 +1,8 @@
 use std::{borrow::Cow, ops::Range, path::PathBuf, str::FromStr};
 
-use floem::reactive::{RwSignal, Scope, SignalGet, SignalUpdate, SignalWith, batch};
+use floem::reactive::{
+    Effect, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith,
+};
 use lapce_core::{
     buffer::{
         Buffer,
@@ -52,10 +54,11 @@ impl InlineCompletionItem {
             .insert_text_format
             .unwrap_or(InsertTextFormat::PLAIN_TEXT);
 
+        let affinity = editor.cursor().with_untracked(|c| c.affinity());
         let selection = if let Some(range) = &self.range {
-            Selection::region(range.start, range.end)
+            Selection::region(range.start, range.end, affinity)
         } else {
-            Selection::caret(start_offset)
+            Selection::caret(start_offset, affinity)
         };
 
         match text_format {
@@ -150,7 +153,7 @@ impl InlineCompletionData {
         start_offset: usize,
         path: PathBuf,
     ) {
-        batch(|| {
+        Effect::batch(|| {
             self.items = items;
             self.active.set(0);
             self.status = InlineCompletionStatus::Active;

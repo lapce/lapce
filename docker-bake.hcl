@@ -82,6 +82,7 @@ target "cross-package" {
 variable "DPKG_FAMILY_PACKAGES" {
   default = [
     "libc6-dev",
+    "libfontconfig-dev",
     "libssl-dev",
     "zlib1g-dev",
     "libzstd-dev",
@@ -149,6 +150,7 @@ target "cross-ubuntu" {
 
 variable "RHEL_FAMILY_PACKAGES" {
   default = [
+    "fontconfig-devel",
     "openssl-devel",
     "wayland-devel",
     "vulkan-loader-devel",
@@ -200,14 +202,9 @@ variable "APK_FAMILY_PACKAGES" {
     "openssl-libs-static",
     "libssh2-static",
     "libgit2-static",
-    "fontconfig-static",
-    "freetype-static",
     "zlib-static",
     "gcc",
     "zstd-static",
-    "libxcb-static",
-    "libxkbcommon-static",
-    "vulkan-loader-dev",
   ]
 }
 

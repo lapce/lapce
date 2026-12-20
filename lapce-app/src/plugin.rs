@@ -1,26 +1,18 @@
-use std::{
-    collections::HashSet,
-    rc::Rc,
-    sync::{Arc, atomic::AtomicU64},
-};
+use floem::context::LayoutChangedListener;
+use std::{collections::HashSet, rc::Rc, sync::atomic::AtomicU64};
 
 use anyhow::Result;
 use floem::{
-    IntoView, View,
+    IntoView, ParentView, View,
     action::show_context_menu,
+    event::listener,
     ext_event::create_ext_action,
-    keyboard::Modifiers,
     kurbo::Rect,
-    menu::{Menu, MenuItem},
-    reactive::{
-        RwSignal, Scope, SignalGet, SignalUpdate, SignalWith, create_effect,
-        create_memo, create_rw_signal, use_context,
-    },
+    menu::Menu,
+    reactive::{Effect, Memo, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
     style::CursorStyle,
-    views::{
-        Decorators, container, dyn_container, dyn_stack, empty, img, label,
-        rich_text, scroll, stack, svg, text,
-    },
+    ui_events::keyboard::Modifiers,
+    views::{Decorators, Empty, Img, Label, RichText, Scroll, Stack, Svg},
 };
 use indexmap::IndexMap;
 use lapce_core::{command::EditCommand, directory::Directory, mode::Mode};
@@ -38,6 +30,7 @@ use crate::{
     config::{LapceConfig, color::LapceColor},
     db::LapceDb,
     editor::EditorData,
+    keyed_stack::keyed_stack,
     keypress::{KeyPressFocus, condition::Condition},
     main_split::Editors,
     markdown::{MarkdownContent, parse_markdown},
@@ -151,6 +144,14 @@ impl KeyPressFocus for PluginData {
 
     fn receive_char(&self, c: &str) {
         self.available.query_editor.receive_char(c);
+    }
+
+    fn ime_preedit(&self, text: &str, cursor: Option<(usize, usize)>) {
+        self.available.query_editor.ime_preedit(text, cursor);
+    }
+
+    fn ime_commit(&self, text: &str) {
+        self.available.query_editor.ime_commit(text);
     }
 }
 
@@ -313,7 +314,7 @@ impl PluginData {
             self.disabled.update(|d| {
                 d.remove(&id);
             });
-            let db: Arc<LapceDb> = use_context().unwrap();
+            let db = LapceDb::global();
             db.save_disabled_volts(
                 self.disabled.get_untracked().into_iter().collect(),
             );
@@ -323,7 +324,7 @@ impl PluginData {
             self.workspace_disabled.update(|d| {
                 d.remove(&id);
             });
-            let db: Arc<LapceDb> = use_context().unwrap();
+            let db = LapceDb::global();
             db.save_workspace_disabled_volts(
                 self.common.workspace.clone(),
                 self.workspace_disabled
@@ -340,7 +341,9 @@ impl PluginData {
         offset: usize,
         core_rpc: CoreRpcHandler,
     ) {
-        if self.available.loading.get_untracked() {
+        if self.available.loading.get_untracked()
+            || lapce_proxy::plugin::wasi::plugins_disabled()
+        {
             return;
         }
         self.available.loading.set(true);
@@ -535,7 +538,7 @@ impl PluginData {
         if !self.plugin_disabled(&id) {
             self.common.proxy.enable_volt(volt);
         }
-        let db: Arc<LapceDb> = use_context().unwrap();
+        let db = LapceDb::global();
         db.save_disabled_volts(self.disabled.get_untracked().into_iter().collect());
     }
 
@@ -545,7 +548,7 @@ impl PluginData {
             d.insert(id);
         });
         self.common.proxy.disable_volt(volt);
-        let db: Arc<LapceDb> = use_context().unwrap();
+        let db = LapceDb::global();
         db.save_disabled_volts(self.disabled.get_untracked().into_iter().collect());
     }
 
@@ -557,7 +560,7 @@ impl PluginData {
         if !self.plugin_disabled(&id) {
             self.common.proxy.enable_volt(volt);
         }
-        let db: Arc<LapceDb> = use_context().unwrap();
+        let db = LapceDb::global();
         db.save_workspace_disabled_volts(
             self.common.workspace.clone(),
             self.disabled.get_untracked().into_iter().collect(),
@@ -570,7 +573,7 @@ impl PluginData {
             d.insert(id);
         });
         self.common.proxy.disable_volt(volt);
-        let db: Arc<LapceDb> = use_context().unwrap();
+        let db = LapceDb::global();
         db.save_workspace_disabled_volts(
             self.common.workspace.clone(),
             self.disabled.get_untracked().into_iter().collect(),
@@ -609,102 +612,104 @@ impl PluginData {
 
     pub fn plugin_controls(&self, meta: VoltMetadata, latest: VoltInfo) -> Menu {
         let volt_id = meta.id();
-        let mut menu = Menu::new("");
+        let mut menu = Menu::new();
         if meta.version != latest.version {
             menu = menu
-                .entry(MenuItem::new("Upgrade Plugin").action({
-                    let plugin = self.clone();
-                    let info = latest.clone();
-                    move || {
-                        plugin.install_volt(info.clone());
-                    }
-                }))
+                .item("Upgrade Plugin", |i| {
+                    i.action({
+                        let plugin = self.clone();
+                        let info = latest.clone();
+                        move || {
+                            plugin.install_volt(info.clone());
+                        }
+                    })
+                })
                 .separator();
         }
         menu = menu
-            .entry(MenuItem::new("Reload Plugin").action({
-                let plugin = self.clone();
-                let meta = meta.clone();
-                move || {
-                    plugin.reload_volt(meta.clone());
-                }
-            }))
+            .item("Reload Plugin", |i| {
+                i.action({
+                    let plugin = self.clone();
+                    let meta = meta.clone();
+                    move || {
+                        plugin.reload_volt(meta.clone());
+                    }
+                })
+            })
             .separator()
-            .entry(
-                MenuItem::new("Enable")
-                    .enabled(
-                        self.disabled
-                            .with_untracked(|disabled| disabled.contains(&volt_id)),
-                    )
-                    .action({
-                        let plugin = self.clone();
-                        let volt = meta.info();
-                        move || {
-                            plugin.enable_volt(volt.clone());
-                        }
-                    }),
-            )
-            .entry(
-                MenuItem::new("Disable")
-                    .enabled(
-                        self.disabled
-                            .with_untracked(|disabled| !disabled.contains(&volt_id)),
-                    )
-                    .action({
-                        let plugin = self.clone();
-                        let volt = meta.info();
-                        move || {
-                            plugin.disable_volt(volt.clone());
-                        }
-                    }),
-            )
+            .item("Enable", |i| {
+                i.enabled(
+                    self.disabled
+                        .with_untracked(|disabled| disabled.contains(&volt_id)),
+                )
+                .action({
+                    let plugin = self.clone();
+                    let volt = meta.info();
+                    move || {
+                        plugin.enable_volt(volt.clone());
+                    }
+                })
+            })
+            .item("Disable", |i| {
+                i.enabled(
+                    self.disabled
+                        .with_untracked(|disabled| !disabled.contains(&volt_id)),
+                )
+                .action({
+                    let plugin = self.clone();
+                    let volt = meta.info();
+                    move || {
+                        plugin.disable_volt(volt.clone());
+                    }
+                })
+            })
             .separator()
-            .entry(
-                MenuItem::new("Enable For Workspace")
-                    .enabled(
-                        self.workspace_disabled
-                            .with_untracked(|disabled| disabled.contains(&volt_id)),
-                    )
-                    .action({
-                        let plugin = self.clone();
-                        let volt = meta.info();
-                        move || {
-                            plugin.enable_volt_for_ws(volt.clone());
-                        }
-                    }),
-            )
-            .entry(
-                MenuItem::new("Disable For Workspace")
-                    .enabled(
-                        self.workspace_disabled
-                            .with_untracked(|disabled| !disabled.contains(&volt_id)),
-                    )
-                    .action({
-                        let plugin = self.clone();
-                        let volt = meta.info();
-                        move || {
-                            plugin.disable_volt_for_ws(volt.clone());
-                        }
-                    }),
-            )
+            .item("Enable For Workspace", |i| {
+                i.enabled(
+                    self.workspace_disabled
+                        .with_untracked(|disabled| disabled.contains(&volt_id)),
+                )
+                .action({
+                    let plugin = self.clone();
+                    let volt = meta.info();
+                    move || {
+                        plugin.enable_volt_for_ws(volt.clone());
+                    }
+                })
+            })
+            .item("Disable For Workspace", |i| {
+                i.enabled(
+                    self.workspace_disabled
+                        .with_untracked(|disabled| !disabled.contains(&volt_id)),
+                )
+                .action({
+                    let plugin = self.clone();
+                    let volt = meta.info();
+                    move || {
+                        plugin.disable_volt_for_ws(volt.clone());
+                    }
+                })
+            })
             .separator()
-            .entry(MenuItem::new("Uninstall").action({
-                let plugin = self.clone();
-                move || {
-                    plugin.uninstall_volt(meta.clone());
-                }
-            }));
+            .item("Uninstall", |i| {
+                i.action({
+                    let plugin = self.clone();
+                    move || {
+                        plugin.uninstall_volt(meta.clone());
+                    }
+                })
+            });
         menu
     }
 }
 
 pub fn plugin_info_view(plugin: PluginData, volt: VoltID) -> impl View {
     let config = plugin.common.config;
-    let header_rect = create_rw_signal(Rect::ZERO);
-    let scroll_width: RwSignal<f64> = create_rw_signal(0.0);
+    let header_rect = RwSignal::new(Rect::ZERO);
+    let scroll_width: RwSignal<f64> = RwSignal::new(0.0);
     let internal_command = plugin.common.internal_command;
     let local_plugin = plugin.clone();
-    let plugin_info = create_memo(move |_| {
+    let plugin_info = Memo::new(move |_| {
         plugin
             .installed
             .with(|volts| {
@@ -758,14 +763,14 @@ pub fn plugin_info_view(plugin: PluginData, volt: VoltID) -> impl View {
         };
         let local_plugin_info = plugin_info.clone();
         let local_plugin = plugin.clone();
-        stack((
-            text(
+        Stack::new().children((
+            Label::new(
                 version_info
                     .as_ref()
                     .map(|(v, _)| format!("v{v}"))
                     .unwrap_or_default(),
             ),
-            label(move || control(local_version_info.clone()))
+            Label::new(move || control(local_version_info.clone()))
                 .style(move |s| {
                     let config = config.get();
                     s.margin_left(10)
@@ -802,8 +807,10 @@ pub fn plugin_info_view(plugin: PluginData, volt: VoltID) -> impl View {
                         })
                         .selectable(false)
                 })
-                .disabled(move || installing.map(|i| i.get()).unwrap_or(false))
-                .on_click_stop(move |_| {
+                .style(move |s| {
+                    s.set_disabled(installing.map(|i| i.get()).unwrap_or(false))
+                })
+                .on_event_stop(listener::Click, move |_, _| {
                     if let Some((meta, info, _, latest, _)) =
                         local_plugin_info.as_ref()
                     {
@@ -821,167 +828,211 @@ pub fn plugin_info_view(plugin: PluginData, volt: VoltID) -> impl View {
         ))
     };
 
-    scroll(
-        dyn_container(
-            move || plugin_info.get(),
-            move |plugin_info| {
-                stack((
-                    stack((
-                        match plugin_info
-                            .as_ref()
-                            .and_then(|(_, _, icon, _, _)| icon.clone())
-                        {
-                            None => container(
-                                img(move || VOLT_DEFAULT_PNG.to_vec())
-                                    .style(|s| s.size_full()),
-                            ),
-                            Some(VoltIcon::Svg(svg_str)) => container(
-                                svg(move || svg_str.clone())
-                                    .style(|s| s.size_full()),
-                            ),
-                            Some(VoltIcon::Img(buf)) => container(
-                                img(move || buf.clone()).style(|s| s.size_full()),
-                            ),
-                        }
-                        .style(|s| {
-                            s.min_size(150.0, 150.0).size(150.0, 150.0).padding(20)
-                        }),
-                        stack((
-                            text(
-                                plugin_info
-                                    .as_ref()
-                                    .map(|(_, volt, _, _, _)| {
-                                        volt.display_name.as_str()
-                                    })
-                                    .unwrap_or(""),
-                            )
-                            .style(move |s| {
-                                s.font_bold().font_size(
-                                    (config.get().ui.font_size() as f32 * 1.6)
-                                        .round(),
-                                )
+    Scroll::new(
+        Stack::new()
+            .stateful_children(
+                move || plugin_info.get(),
+                move |plugin_info| {
+                    Stack::new()
+                        .children((
+                            Stack::new()
+                                .children((
+                                    match plugin_info
+                                        .as_ref()
+                                        .and_then(|(_, _, icon, _, _)| icon.clone())
+                                    {
+                                        None => Stack::new().children(
+                                            Img::new(move || {
+                                                VOLT_DEFAULT_PNG.to_vec()
+                                            })
+                                            .style(|s| s.size_full()),
+                                        ),
+                                        Some(VoltIcon::Svg(svg_str)) => Stack::new()
+                                            .children(
+                                                Svg::new(move || svg_str.clone())
+                                                    .style(|s| s.size_full()),
+                                            ),
+                                        Some(VoltIcon::Img(buf)) => Stack::new()
+                                            .children(
+                                                Img::new(move || buf.clone())
+                                                    .style(|s| s.size_full()),
+                                            ),
+                                    }
+                                    .style(
+                                        |s| {
+                                            s.min_size(150.0, 150.0)
+                                                .size(150.0, 150.0)
+                                                .padding(20)
+                                        },
+                                    ),
+                                    Stack::new()
+                                        .children((
+                                            Label::new(
+                                                plugin_info
+                                                    .as_ref()
+                                                    .map(|(_, volt, _, _, _)| {
+                                                        volt.display_name.as_str()
+                                                    })
+                                                    .unwrap_or(""),
+                                            )
+                                            .style(move |s| {
+                                                s.font_bold().font_size(
+                                                    (config.get().ui.font_size()
+                                                        as f32
+                                                        * 1.6)
+                                                        .round(),
+                                                )
+                                            }),
+                                            Label::new(
+                                                plugin_info
+                                                    .as_ref()
+                                                    .map(|(_, volt, _, _, _)| {
+                                                        volt.description.as_str()
+                                                    })
+                                                    .unwrap_or(""),
+                                            )
+                                            .style(move |s| {
+                                                let scroll_width =
+                                                    scroll_width.get();
+                                                s.max_width(
+                                                    scroll_width.clamp(
+                                                        200.0 + 60.0 * 2.0 + 200.0,
+                                                        800.0,
+                                                    ) - 60.0 * 2.0
+                                                        - 200.0,
+                                                )
+                                            }),
+                                            {
+                                                let repo = plugin_info
+                                                    .as_ref()
+                                                    .and_then(
+                                                        |(_, volt, _, _, _)| {
+                                                            volt.repository
+                                                                .as_deref()
+                                                        },
+                                                    )
+                                                    .unwrap_or("")
+                                                    .to_string();
+                                                let local_repo = repo.clone();
+                                                Stack::new().children((
+                                                    Label::new("Repository: "),
+                                                    web_link(
+                                                        move || repo.clone(),
+                                                        move || local_repo.clone(),
+                                                        move || {
+                                                            config
+                                                .get()
+                                                .color(LapceColor::EDITOR_LINK)
+                                                        },
+                                                        internal_command,
+                                                    ),
+                                                ))
+                                            },
+                                            Label::new(
+                                                plugin_info
+                                                    .as_ref()
+                                                    .map(|(_, volt, _, _, _)| {
+                                                        volt.author.as_str()
+                                                    })
+                                                    .unwrap_or(""),
+                                            )
+                                            .style(move |s| {
+                                                s.color(
+                                                    config.get().color(
+                                                        LapceColor::EDITOR_DIM,
+                                                    ),
+                                                )
+                                            }),
+                                            version_view(
+                                                local_plugin.clone(),
+                                                plugin_info.clone(),
+                                            ),
+                                        ))
+                                        .style(|s| s.flex_col().line_height(1.6)),
+                                ))
+                                .style(|s| s.absolute())
+                                .on_event_stop(
+                                    LayoutChangedListener,
+                                    move |_, e| {
+                                        let rect = e.new_box;
+                                        if header_rect.get_untracked() != rect {
+                                            header_rect.set(rect);
+                                        }
+                                    },
+                                ),
+                            Empty::new().style(move |s| {
+                                let rect = header_rect.get();
+                                s.size(rect.width(), rect.height())
+                                    .pointer_events_none()
                             }),
-                            text(
-                                plugin_info
-                                    .as_ref()
-                                    .map(|(_, volt, _, _, _)| {
-                                        volt.description.as_str()
-                                    })
-                                    .unwrap_or(""),
-                            )
-                            .style(move |s| {
-                                let scroll_width = scroll_width.get();
-                                s.max_width(
-                                    scroll_width
-                                        .clamp(200.0 + 60.0 * 2.0 + 200.0, 800.0)
-                                        - 60.0 * 2.0
-                                        - 200.0,
+                            Empty::new().style(move |s| {
+                                s.margin_vert(6).height(1).width_full().background(
+                                    config.get().color(LapceColor::LAPCE_BORDER),
                                 )
                             }),
                             {
-                                let repo = plugin_info
+                                let readme = RwSignal::new(None);
+                                let info = plugin_info
                                     .as_ref()
-                                    .and_then(|(_, volt, _, _, _)| {
-                                        volt.repository.as_deref()
-                                    })
-                                    .unwrap_or("")
-                                    .to_string();
-                                let local_repo = repo.clone();
-                                stack((
-                                    text("Repository: "),
-                                    web_link(
-                                        move || repo.clone(),
-                                        move || local_repo.clone(),
+                                    .map(|(_, info, _, _, _)| info.to_owned());
+                                Effect::new(move |_| {
+                                    let config = config.get();
+                                    let info = info.clone();
+                                    if let Some(info) = info {
+                                        let cx = Scope::current();
+                                        let send =
+                                            create_ext_action(cx, move |result| {
+                                                if let Ok(md) = result {
+                                                    readme.set(Some(md));
+                                                }
+                                            });
+                                        std::thread::spawn(move || {
+                                            let result = PluginData::download_readme(
+                                                &info, &config,
+                                            );
+                                            send(result);
+                                        });
+                                    }
+                                });
+                                {
+                                    let id = AtomicU64::new(0);
+                                    keyed_stack(
                                         move || {
-                                            config
-                                                .get()
-                                                .color(LapceColor::EDITOR_LINK)
+                                            readme.get().unwrap_or_else(|| {
+                                                parse_markdown(
+                                                    "Loading README",
+                                                    2.0,
+                                                    &config.get(),
+                                                )
+                                            })
                                         },
-                                        internal_command,
-                                    ),
-                                ))
-                            },
-                            text(
-                                plugin_info
-                                    .as_ref()
-                                    .map(|(_, volt, _, _, _)| volt.author.as_str())
-                                    .unwrap_or(""),
-                            )
-                            .style(move |s| {
-                                s.color(config.get().color(LapceColor::EDITOR_DIM))
-                            }),
-                            version_view(local_plugin.clone(), plugin_info.clone()),
-                        ))
-                        .style(|s| s.flex_col().line_height(1.6)),
-                    ))
-                    .style(|s| s.absolute())
-                    .on_resize(move |rect| {
-                        if header_rect.get_untracked() != rect {
-                            header_rect.set(rect);
-                        }
-                    }),
-                    empty().style(move |s| {
-                        let rect = header_rect.get();
-                        s.size(rect.width(), rect.height()).pointer_events_none()
-                    }),
-                    empty().style(move |s| {
-                        s.margin_vert(6)
-                            .height(1)
-                            .width_full()
-                            .background(config.get().color(LapceColor::LAPCE_BORDER))
-                    }),
-                    {
-                        let readme = create_rw_signal(None);
-                        let info = plugin_info
-                            .as_ref()
-                            .map(|(_, info, _, _, _)| info.to_owned());
-                        create_effect(move |_| {
-                            let config = config.get();
-                            let info = info.clone();
-                            if let Some(info) = info {
-                                let cx = Scope::current();
-                                let send = create_ext_action(cx, move |result| {
-                                    if let Ok(md) = result {
-                                        readme.set(Some(md));
-                                    }
-                                });
-                                std::thread::spawn(move || {
-                                    let result =
-                                        PluginData::download_readme(&info, &config);
-                                    send(result);
-                                });
-                            }
-                        });
-                        {
-                            let id = AtomicU64::new(0);
-                            dyn_stack(
-                                move || {
-                                    readme.get().unwrap_or_else(|| {
-                                        parse_markdown(
-                                            "Loading README",
-                                            2.0,
-                                            &config.get(),
-                                        )
-                                    })
-                                },
-                                move |_| {
-                                    id.fetch_add(
-                                        1,
-                                        std::sync::atomic::Ordering::Relaxed,
-                                    )
-                                },
-                                move |content| match content {
-                                    MarkdownContent::Text(text_layout) => container(
-                                        rich_text(move || text_layout.clone())
-                                            .style(|s| s.width_full()),
-                                    )
-                                    .style(|s| s.width_full()),
-                                    MarkdownContent::Image { .. } => {
-                                        container(empty())
-                                    }
-                                    MarkdownContent::Separator => {
-                                        container(empty().style(move |s| {
-                                            s.width_full()
+                                        move |_| {
+                                            id.fetch_add(
+                                                1,
+                                                std::sync::atomic::Ordering::Relaxed,
+                                            )
+                                        },
+                                        move |content| match content {
+                                            MarkdownContent::Text(text, attrs) => {
+                                                Stack::new()
+                                                    .children(
+                                                        RichText::new(move || {
+                                                            (
+                                                                text.clone(),
+                                                                attrs.clone(),
+                                                            )
+                                                        })
+                                                        .style(|s| s.width_full()),
+                                                    )
+                                                    .style(|s| s.width_full())
+                                            }
+                                            MarkdownContent::Image { .. } => {
+                                                Stack::new().children(Empty::new())
+                                            }
+                                            MarkdownContent::Separator => {
+                                                Stack::new().children(
+                                                    Empty::new().style(move |s| {
+                                                        s.width_full()
                                                 .margin_vert(5.0)
                                                 .height(1.0)
                                                 .background(
@@ -989,31 +1040,32 @@ pub fn plugin_info_view(plugin: PluginData, volt: VoltID) -> impl View {
                                                         LapceColor::LAPCE_BORDER,
                                                     ),
                                                 )
-                                        }))
-                                    }
-                                },
-                            )
-                            .style(|s| s.flex_col().width_full())
-                        }
-                    },
-                ))
-                .style(move |s| {
-                    let padding = 60.0;
-                    s.flex_col()
-                        .width(
-                            scroll_width
-                                .get()
-                                .min(800.0)
-                                .max(header_rect.get().width() + padding * 2.0),
-                        )
-                        .padding(padding)
-                })
-                .into_any()
-            },
-        )
-        .style(|s| s.min_width_full().justify_center()),
+                                                    }),
+                                                )
+                                            }
+                                        },
+                                    )
+                                    .style(|s| s.flex_col().width_full())
+                                }
+                            },
+                        ))
+                        .style(move |s| {
+                            let padding = 60.0;
+                            s.flex_col()
+                                .width(
+                                    scroll_width.get().min(800.0).max(
+                                        header_rect.get().width() + padding * 2.0,
+                                    ),
+                                )
+                                .padding(padding)
+                        })
+                        .into_any()
+                },
+            )
+            .style(|s| s.min_width_full().justify_center()),
     )
-    .on_resize(move |rect| {
+    .on_event_stop(LayoutChangedListener, move |_, e| {
+        let rect = e.new_box;
         if scroll_width.get_untracked() != rect.width() {
             scroll_width.set(rect.width());
         }

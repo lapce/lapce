@@ -8,7 +8,7 @@
 
 TARGET = lapce
 
-CODESIGN_IDENTITY = FAC8FBEA99169DC1980731029648F110628D6A32
+CODESIGN_IDENTITY = E74CC1220ED8A1E1C23C121BC42419824C73274F
 
 ASSETS_DIR = extra
 RELEASE_DIR = target/release-lto
@@ -34,16 +34,16 @@ help: ## Print this help message
 
 ubuntu-deps:
 	apt-get update -y
-	apt-get install -y clang libxkbcommon-x11-dev pkg-config libvulkan-dev libgtk-3-dev libwayland-dev xorg-dev libxcb-shape0-dev libxcb-xfixes0-dev
+	apt-get install -y clang libfontconfig-dev libxkbcommon-x11-dev pkg-config libvulkan-dev libgtk-3-dev libwayland-dev xorg-dev libxcb-shape0-dev libxcb-xfixes0-dev
 
 binary: $(TARGET)-native ## Build a release binary
 binary-universal: $(TARGET)-universal ## Build a universal release binary
 $(TARGET)-native:
-	MACOSX_DEPLOYMENT_TARGET="10.11" cargo build --profile release-lto
+	MACOSX_DEPLOYMENT_TARGET="10.11" cargo build -p lapce -p lapce-proxy --profile release-lto
 	@lipo target/release-lto/$(TARGET) -create -output $(APP_BINARY)
 $(TARGET)-universal:
-	MACOSX_DEPLOYMENT_TARGET="10.11" cargo build --profile release-lto --target=x86_64-apple-darwin
-	MACOSX_DEPLOYMENT_TARGET="10.11" cargo build --profile release-lto --target=aarch64-apple-darwin
+	MACOSX_DEPLOYMENT_TARGET="10.11" cargo build -p lapce -p lapce-proxy --profile release-lto --target=x86_64-apple-darwin
+	MACOSX_DEPLOYMENT_TARGET="10.11" cargo build -p lapce -p lapce-proxy --profile release-lto --target=aarch64-apple-darwin
 	@lipo target/{x86_64,aarch64}-apple-darwin/release-lto/$(TARGET) -create -output $(APP_BINARY)
 	/usr/bin/codesign -vvv --deep --entitlements $(ASSETS_DIR)/entitlements.plist --strict --options=runtime --force -s $(CODESIGN_IDENTITY) $(APP_BINARY)
 

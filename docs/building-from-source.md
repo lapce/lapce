@@ -8,15 +8,15 @@ It is easy to build Lapce from source on a GNU/Linux distribution. Cargo handles
 
 #### Ubuntu
 ```sh
-sudo apt install clang libxkbcommon-x11-dev pkg-config libvulkan-dev libwayland-dev xorg-dev libxcb-shape0-dev libxcb-xfixes0-dev
+sudo apt install clang libfontconfig-dev libxkbcommon-x11-dev pkg-config libvulkan-dev libwayland-dev xorg-dev libxcb-shape0-dev libxcb-xfixes0-dev
 ```
 #### Fedora
 ```sh
-sudo dnf install clang libxkbcommon-x11-devel libxcb-devel vulkan-loader-devel wayland-devel openssl-devel pkgconf
+sudo dnf install clang fontconfig-devel libxkbcommon-x11-devel libxcb-devel vulkan-loader-devel wayland-devel openssl-devel pkgconf
 ```
 #### Void Linux
 ```sh
-sudo xbps-install -S base-devel clang libxkbcommon-devel vulkan-loader wayland-devel
+sudo xbps-install -S base-devel clang fontconfig-devel libxkbcommon-devel vulkan-loader wayland-devel
 ```
 
 3. Clone this repository (this command will clone to your home directory):

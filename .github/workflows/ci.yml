@@ -27,7 +27,6 @@ jobs:
   build:
     name: Rust on ${{ matrix.os }}
     if: github.event.pull_request.draft == false
-    needs: [fmt, clippy]
     strategy:
       fail-fast: false
       matrix:
@@ -53,7 +52,7 @@ jobs:
         run: cargo fetch --locked
 
       - name: Build
-        run: cargo build --profile ci --frozen
+        run: cargo build -p lapce -p lapce-proxy --profile ci --frozen
 
       - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
         with:
@@ -64,14 +63,14 @@ jobs:
 
       - name: Build as portable
         if: startsWith(matrix.os, 'windows')
-        run: cargo build --profile ci --frozen --features lapce-app/portable
+        run: cargo build -p lapce -p lapce-proxy --profile ci --frozen --features lapce-app/portable
 
       - name: Free space on Windows
         if: startsWith(matrix.os, 'windows')
         run: cargo clean
 
-      - name: Run doc tests
-        run: cargo test --profile ci --doc --workspace
+      - name: Run tests
+        run: cargo test --profile ci --workspace --frozen --features lapce-app/test-support
 
   fmt:
     name: Formatting and spellchecking

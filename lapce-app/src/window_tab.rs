@@ -14,17 +14,19 @@ use alacritty_terminal::vte::ansi::Handler;
 use floem::{
     ViewId,
     action::{TimerToken, open_file, remove_overlay},
-    ext_event::{create_ext_action, create_signal_from_channel},
+    event::ImeEvent,
+    ext_event::create_ext_action,
     file::FileDialogOptions,
-    keyboard::Modifiers,
     kurbo::Size,
     peniko::kurbo::{Point, Rect, Vec2},
     prelude::SignalTrack,
     reactive::{
         Memo, ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith,
-        WriteSignal, use_context,
+        WriteSignal,
     },
+    receiver_signal::ChannelSignal,
     text::{Attrs, AttrsList, FamilyOwned, LineHeightValue, TextLayout},
+    ui_events::keyboard::Modifiers,
     views::editor::core::buffer::rope_text::RopeText,
 };
 use im::HashMap;
@@ -287,14 +289,23 @@ impl KeyPressFocus for WindowTabData {
 }
 
 impl WindowTabData {
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         cx: Scope,
         workspace: Arc<LapceWorkspace>,
         window_common: Rc<WindowCommonData>,
     ) -> Self {
         let cx = cx.create_child();
-        let db: Arc<LapceDb> = use_context().unwrap();
+        // Signals made without a scope (`ChannelSignal`, `RwSignal::new`) join the current one,
+        // which is the caller's: another window tab's when its palette runs New Window Tab.
+        cx.enter(|| Self::new_in(cx, workspace, window_common))
+    }
+
+    fn new_in(
+        cx: Scope,
+        workspace: Arc<LapceWorkspace>,
+        window_common: Rc<WindowCommonData>,
+    ) -> Self {
+        let db = LapceDb::global();
 
         let disabled_volts = db.get_disabled_volts().unwrap_or_default();
         let workspace_disabled_volts = db
@@ -444,7 +455,7 @@ impl WindowTabData {
             let title_height = title_height.get();
             let status_height = status_height.get();
             let num_window_tabs = window_common.num_window_tabs.get();
-            let window_size = window_common.size.get();
+            let window_size = window_common.layout_size.get();
             Size::new(
                 window_size.width,
                 window_size.height
@@ -475,6 +486,7 @@ impl WindowTabData {
                             .map(|(key, value)| (*key, cx.create_rw_signal(*value)))
                             .collect(),
                     ),
+                    problem_collapsed: cx.create_rw_signal(im::HashSet::new()),
                     common: common.clone(),
                 }
             })
@@ -529,7 +541,7 @@ impl WindowTabData {
         );
 
         {
-            let notification = create_signal_from_channel(term_notification_rx);
+            let notification = ChannelSignal::new(term_notification_rx);
             let terminal = terminal.clone();
             cx.create_effect(move |_| {
                 notification.with(|notification| {
@@ -538,8 +550,9 @@ impl WindowTabData {
                             TermNotification::SetTitle { term_id, title } => {
                                 terminal.set_title(term_id, title);
                             }
-                            TermNotification::RequestPaint => {
+                            TermNotification::RequestPaint(unpainted) => {
                                 view_id.get_untracked().request_paint();
+                                unpainted.painted();
                             }
                         }
                     }
@@ -626,8 +639,9 @@ impl WindowTabData {
             let notification = window_tab_data.proxy.notification;
             cx.create_effect(move |_| {
                 notification.with(|rpc| {
-                    if let Some(rpc) = rpc.as_ref() {
-                        window_tab_data.handle_core_notification(rpc);
+                    if let Some(notice) = rpc.as_ref() {
+                        window_tab_data.handle_core_notification(&notice.rpc);
+                        notice.applied();
                     }
                 });
             });
@@ -637,7 +651,7 @@ impl WindowTabData {
     }
 
     pub fn reload_config(&self) {
-        let db: Arc<LapceDb> = use_context().unwrap();
+        let db = LapceDb::global();
 
         let disabled_volts = db.get_disabled_volts().unwrap_or_default();
         let workspace_disabled_volts = db
@@ -2367,6 +2381,43 @@ impl WindowTabData {
             CoreNotification::WorkspaceFileChange => {
                 self.file_explorer.reload();
             }
+            _ => {}
+        }
+    }
+
+    /// Sends an input method's event to what has Lapce's keyboard focus, as [`Self::key_down`]
+    /// sends key presses; dropped when that takes no text.
+    pub fn ime(&self, event: &ImeEvent) {
+        if self.alert_data.active.get_untracked() {
+            return;
+        }
+        let send = |focus: &dyn KeyPressFocus| match event {
+            ImeEvent::Preedit { text, cursor } => focus.ime_preedit(text, *cursor),
+            ImeEvent::Commit(text) => focus.ime_commit(text),
+            _ => {}
+        };
+        match self.common.focus.get_untracked() {
+            Focus::Workbench => {
+                let Some(editor) = self.main_split.key_editor() else {
+                    return;
+                };
+                let find = &self.common.find;
+                if find.visual.get_untracked() && editor.find_focus.get_untracked() {
+                    if find.replace_focus.get_untracked() {
+                        send(&self.main_split.replace_editor);
+                    } else {
+                        send(&self.main_split.find_editor);
+                    }
+                } else {
+                    send(&editor);
+                }
+            }
+            Focus::Palette => send(&self.palette),
+            Focus::Rename => send(&self.rename),
+            Focus::Panel(PanelKind::Search) => send(&self.global_search),
+            Focus::Panel(PanelKind::Plugin) => send(&self.plugin),
+            Focus::Panel(PanelKind::SourceControl) => send(&self.source_control),
+            Focus::Panel(PanelKind::FileExplorer) => send(&self.file_explorer),
             _ => {}
         }
     }

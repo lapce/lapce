@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use lapce_rpc::plugin::VoltMetadata;
 use serde_json::{Value, json};
 
-use super::{load_volt, unflatten_map};
+use super::{find_volts, load_volt, unflatten_map};
 
 #[test]
 fn test_unflatten_map() {
@@ -233,5 +233,26 @@ fn test_load_volt() {
             activation: None,
             config: None
         }
+    );
+}
+
+#[test]
+fn disabled_plugins_find_no_volt_in_the_plugins_folder_or_the_extra_paths() {
+    let plugins = std::env::current_dir()
+        .unwrap()
+        .join("src/plugin/wasi/plugins");
+    let extra = [plugins.join("some_author.test-plugin-one")];
+    let names = |disabled| -> Vec<String> {
+        find_volts(disabled, Some(plugins.clone()), &extra)
+            .into_iter()
+            .map(|meta| meta.name)
+            .collect()
+    };
+    let enabled = names(false);
+    assert!(!enabled.is_empty(), "plugins found when enabled");
+    assert_eq!(
+        names(true),
+        Vec::<String>::new(),
+        "plugins found when disabled"
     );
 }

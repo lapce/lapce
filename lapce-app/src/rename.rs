@@ -2,9 +2,9 @@ use std::{path::PathBuf, rc::Rc};
 
 use floem::{
     ext_event::create_ext_action,
-    keyboard::Modifiers,
     peniko::kurbo::Rect,
     reactive::{RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
+    ui_events::keyboard::Modifiers,
 };
 use lapce_core::{command::FocusCommand, mode::Mode, selection::Selection};
 use lapce_rpc::proxy::ProxyResponse;
@@ -64,6 +64,14 @@ impl KeyPressFocus for RenameData {
     fn receive_char(&self, c: &str) {
         self.editor.receive_char(c);
     }
+
+    fn ime_preedit(&self, text: &str, cursor: Option<(usize, usize)>) {
+        self.editor.ime_preedit(text, cursor);
+    }
+
+    fn ime_commit(&self, text: &str) {
+        self.editor.ime_commit(text);
+    }
 }
 
 impl RenameData {
@@ -94,7 +102,11 @@ impl RenameData {
     ) {
         self.editor.doc().reload(Rope::from(&placeholder), true);
         self.editor.cursor().update(|cursor| {
-            cursor.set_insert(Selection::region(0, placeholder.len()))
+            cursor.set_insert(Selection::region(
+                0,
+                placeholder.len(),
+                cursor.affinity(),
+            ))
         });
         self.path.set(path);
         self.start.set(start);

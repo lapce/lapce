@@ -1,9 +1,10 @@
 use std::{fmt::Display, str::FromStr};
 
-use floem::{
-    keyboard::{Key, KeyCode, Modifiers, NamedKey, PhysicalKey},
-    pointer::{MouseButton, PointerButton},
+use floem::ui_events::{
+    keyboard::{Code, Key, Modifiers, NamedKey},
+    pointer::PointerButton,
 };
+use itertools::Itertools;
 use lapce_core::mode::Modes;
 
 #[derive(PartialEq, Debug, Clone)]
@@ -22,21 +23,32 @@ pub struct KeyMap {
     pub command: String,
 }
 
-#[derive(PartialEq, Eq, Clone, Debug)]
+impl KeyMap {
+    /// The binding's keys as keymaps.toml writes them.
+    pub fn text(&self) -> String {
+        self.key.iter().join(" ")
+    }
+
+    /// Whether `query` appears, ignoring case, in this binding's keys as labelled on `os`, in
+    /// their text, in their text with Meta spelled for `os`, or in VS Code's settings form
+    /// of them.
+    pub fn keys_match_on(&self, query: &str, os: Os) -> bool {
+        let query = query.to_lowercase();
+        let label = self.key.iter().map(|k| k.label_on(os)).join(" ");
+        let os_text = self.key.iter().map(|k| k.text_on(os)).join(" ");
+        let settings_form =
+            self.key.iter().map(|k| k.settings_form_on(os)).join(" ");
+        [label, self.text(), os_text, settings_form]
+            .iter()
+            .any(|keys| keys.to_lowercase().contains(&query))
+    }
+}
+
+#[derive(PartialEq, Eq, Hash, Clone, Debug)]
 pub enum KeyMapKey {
     Pointer(PointerButton),
     Logical(Key),
-    Physical(PhysicalKey),
-}
-
-impl std::hash::Hash for KeyMapKey {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        match self {
-            Self::Pointer(btn) => (btn.mouse_button() as u8).hash(state),
-            Self::Logical(key) => key.hash(state),
-            Self::Physical(physical) => physical.hash(state),
-        }
-    }
+    Physical(Code),
 }
 
 #[derive(PartialEq, Eq, Hash, Clone, Debug)]
@@ -61,21 +73,19 @@ impl KeyMapPress {
         if let KeyMapKey::Physical(physical) = &self.key {
             matches!(
                 physical,
-                PhysicalKey::Code(KeyCode::Meta)
-                    | PhysicalKey::Code(KeyCode::SuperLeft)
-                    | PhysicalKey::Code(KeyCode::SuperRight)
-                    | PhysicalKey::Code(KeyCode::ShiftLeft)
-                    | PhysicalKey::Code(KeyCode::ShiftRight)
-                    | PhysicalKey::Code(KeyCode::ControlLeft)
-                    | PhysicalKey::Code(KeyCode::ControlRight)
-                    | PhysicalKey::Code(KeyCode::AltLeft)
-                    | PhysicalKey::Code(KeyCode::AltRight)
+                Code::MetaLeft
+                    | Code::MetaRight
+                    | Code::ShiftLeft
+                    | Code::ShiftRight
+                    | Code::ControlLeft
+                    | Code::ControlRight
+                    | Code::AltLeft
+                    | Code::AltRight
             )
         } else if let KeyMapKey::Logical(Key::Named(key)) = &self.key {
             matches!(
                 key,
                 NamedKey::Meta
-                    | NamedKey::Super
                     | NamedKey::Shift
                     | NamedKey::Control
                     | NamedKey::Alt
@@ -86,36 +96,88 @@ impl KeyMapPress {
         }
     }
 
+    /// How the keymap settings and the palette show this press on the running OS.
     pub fn label(&self) -> String {
-        let mut keys = String::from("");
-        if self.mods.control() {
-            keys.push_str("Ctrl+");
-        }
-        if self.mods.alt() {
-            keys.push_str("Alt+");
-        }
-        if self.mods.altgr() {
-            keys.push_str("AltGr+");
-        }
-        if self.mods.meta() {
-            let keyname = match std::env::consts::OS {
-                "macos" => "Cmd+",
-                "windows" => "Win+",
-                _ => "Meta+",
-            };
-            keys.push_str(keyname);
-        }
-        if self.mods.shift() {
-            keys.push_str("Shift+");
-        }
-        keys.push_str(&self.key.to_string());
-        keys
+        self.label_on(Os::CURRENT)
     }
 
-    pub fn parse(key: &str) -> Vec<Self> {
-        key.split(' ')
-            .filter_map(|k| {
-                let (modifiers, key) = if k == "+" {
+    /// How the keymap settings and the palette show this press on `os`: as VS Code labels it on
+    /// a US keyboard. Unlike the binding's text, a label need not load back.
+    pub fn label_on(&self, os: Os) -> String {
+        let (names, separator) = match os {
+            Os::MacOs => (["⌃", "⇧", "⌥", "⌘"], ""),
+            Os::Windows => (["Ctrl", "Shift", "Alt", "Windows"], "+"),
+            Os::Linux => (["Ctrl", "Shift", "Alt", "Super"], "+"),
+        };
+        let key = self.key.label_on(os);
+        let mods = self.mods | self.key.own_modifier();
+        let mut parts = Self::modifier_names(mods, names);
+        if !key.is_empty() {
+            parts.push(key);
+        }
+        parts.join(separator)
+    }
+
+    /// This press's text with Meta spelled as `os` names it: `Cmd+Shift+p` on macOS.
+    fn text_on(&self, os: Os) -> String {
+        let text = self.to_string();
+        let meta = match os {
+            Os::MacOs => "Cmd+",
+            Os::Windows => "Win+",
+            Os::Linux => return text,
+        };
+        if self.mods.contains(Modifiers::META) {
+            text.replacen("Meta+", meta, 1)
+        } else {
+            text
+        }
+    }
+
+    /// VS Code's settings form of this press on `os`, as its keybindings.json writes it on a
+    /// US keyboard.
+    fn settings_form_on(&self, os: Os) -> String {
+        let meta = match os {
+            Os::MacOs => "cmd",
+            Os::Windows => "win",
+            Os::Linux => "meta",
+        };
+        let mods = self.mods | self.key.own_modifier();
+        let mut parts = Self::modifier_names(mods, ["ctrl", "shift", "alt", meta]);
+        let key = self.key.settings_name();
+        if !key.is_empty() {
+            parts.push(key);
+        }
+        parts.join("+")
+    }
+
+    /// `names` of the modifiers in `mods`, in VS Code's order: Ctrl, Shift, Alt, Meta.
+    fn modifier_names(mods: Modifiers, names: [&str; 4]) -> Vec<String> {
+        [
+            Modifiers::CONTROL,
+            Modifiers::SHIFT,
+            Modifiers::ALT,
+            Modifiers::META,
+        ]
+        .into_iter()
+        .zip(names)
+        .filter(|(modifier, _)| mods.contains(*modifier))
+        .map(|(_, name)| name.to_string())
+        .collect()
+    }
+
+    /// Whether this press, written as a binding, loads back as itself.
+    pub fn reads_back(&self) -> bool {
+        Self::parse(&self.to_string()).ok().as_deref()
+            == Some(std::slice::from_ref(self))
+    }
+
+    /// The presses of a binding's key, or why the binding cannot load.
+    pub fn parse(key: &str) -> anyhow::Result<Vec<Self>> {
+        let presses = key
+            .split(' ')
+            .filter(|k| !k.is_empty())
+            .map(|k| {
+                let (modifiers, name) = if k == "+" {
                     ("", "+")
                 } else if let Some(remaining) = k.strip_suffix("++") {
                     (remaining, "+")
@@ -126,31 +188,122 @@ impl KeyMapPress {
                     }
                 };
 
-                let key = match key.parse().ok() {
-                    Some(key) => key,
-                    None => {
-                        // Skip past unrecognized key definitions
-                        tracing::warn!("Unrecognized key: {key}");
-                        return None;
-                    }
-                };
-
                 let mut mods = Modifiers::empty();
                 for part in modifiers.to_lowercase().split('+') {
                     match part {
-                        "ctrl" => mods.set(Modifiers::CONTROL, true),
-                        "meta" => mods.set(Modifiers::META, true),
+                        "ctrl" | "control" => mods.set(Modifiers::CONTROL, true),
+                        "meta" | "cmd" | "command" | "super" | "win" => {
+                            mods.set(Modifiers::META, true)
+                        }
                         "shift" => mods.set(Modifiers::SHIFT, true),
-                        "alt" => mods.set(Modifiers::ALT, true),
-                        "altgr" => mods.set(Modifiers::ALTGR, true),
+                        "alt" | "option" => mods.set(Modifiers::ALT, true),
                         "" => (),
-                        other => tracing::warn!("Invalid key modifier: {}", other),
+                        other => {
+                            anyhow::bail!("unknown modifier `{other}` in `{k}`")
+                        }
                     }
                 }
 
-                Some(KeyMapPress { key, mods })
+                let key = name
+                    .parse()
+                    .map_err(|err| anyhow::anyhow!("`{k}`: {err}"))?;
+                Ok(KeyMapPress { key, mods })
             })
-            .collect()
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        if presses.is_empty() {
+            anyhow::bail!("no key");
+        }
+        Ok(presses)
+    }
+}
+
+/// The OS whose rules a press or a label follows.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Os {
+    Linux,
+    MacOs,
+    Windows,
+}
+
+impl Os {
+    pub const CURRENT: Os = if cfg!(target_os = "macos") {
+        Os::MacOs
+    } else if cfg!(target_os = "windows") {
+        Os::Windows
+    } else {
+        Os::Linux
+    };
+}
+
+impl KeyMapKey {
+    /// The modifier this key is, if it is one.
+    fn own_modifier(&self) -> Modifiers {
+        match self {
+            Self::Logical(Key::Named(NamedKey::Control)) => Modifiers::CONTROL,
+            Self::Logical(Key::Named(NamedKey::Shift)) => Modifiers::SHIFT,
+            Self::Logical(Key::Named(NamedKey::Alt)) => Modifiers::ALT,
+            Self::Logical(Key::Named(NamedKey::Meta)) => Modifiers::META,
+            _ => Modifiers::empty(),
+        }
+    }
+
+    /// The key's part of VS Code's settings form of a press, empty for a modifier key. Names
+    /// follow VS Code's key table (keyCodes.ts); a key VS Code has no name for keeps its own.
+    fn settings_name(&self) -> String {
+        if !self.own_modifier().is_empty() {
+            return String::new();
+        }
+        let name = match self {
+            Self::Logical(Key::Named(NamedKey::ArrowLeft)) => "left",
+            Self::Logical(Key::Named(NamedKey::ArrowUp)) => "up",
+            Self::Logical(Key::Named(NamedKey::ArrowRight)) => "right",
+            Self::Logical(Key::Named(NamedKey::ArrowDown)) => "down",
+            Self::Logical(Key::Named(NamedKey::Pause)) => "pausebreak",
+            Self::Logical(Key::Named(NamedKey::MediaPlayPause)) => "mediaplaypause",
+            _ => return self.to_string().to_lowercase(),
+        };
+        name.to_string()
+    }
+
+    /// The key's part of a press's label on `os`, empty for a modifier key, which shows as
+    /// its modifier. Names follow VS Code's key table (keyCodes.ts); a key VS Code has no
+    /// name for keeps its own.
+    fn label_on(&self, os: Os) -> String {
+        let Self::Logical(key) = self else {
+            return self.to_string();
+        };
+        let named = match key {
+            Key::Character(text) => {
+                let mut chars = text.chars();
+                let upper = match (chars.next(), chars.next()) {
+                    (Some(c), None) if c.is_alphabetic() => {
+                        let mut upper = c.to_uppercase();
+                        upper.next().filter(|_| upper.next().is_none())
+                    }
+                    _ => None,
+                };
+                return upper.map_or_else(|| self.to_string(), String::from);
+            }
+            Key::Named(named) => named,
+        };
+        if !self.own_modifier().is_empty() {
+            return String::new();
+        }
+        let name = match (os, named) {
+            (Os::MacOs, NamedKey::ArrowLeft) => "←",
+            (Os::MacOs, NamedKey::ArrowUp) => "↑",
+            (Os::MacOs, NamedKey::ArrowRight) => "→",
+            (Os::MacOs, NamedKey::ArrowDown) => "↓",
+            (_, NamedKey::ArrowLeft) => "LeftArrow",
+            (_, NamedKey::ArrowUp) => "UpArrow",
+            (_, NamedKey::ArrowRight) => "RightArrow",
+            (_, NamedKey::ArrowDown) => "DownArrow",
+            (_, NamedKey::Delete) => "Del",
+            (_, NamedKey::Pause) => "PauseBreak",
+            (_, NamedKey::MediaPlayPause) => "MediaPlayPause",
+            _ => return self.to_string(),
+        };
+        name.to_string()
     }
 }
 
@@ -158,88 +311,37 @@ impl FromStr for KeyMapKey {
     type Err = anyhow::Error;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        let key = if s.starts_with('[') && s.ends_with(']') {
-            let code = match s[1..s.len() - 2].to_lowercase().as_str() {
-                "esc" => KeyCode::Escape,
-                "space" => KeyCode::Space,
-                "bs" => KeyCode::Backspace,
-                "up" => KeyCode::ArrowUp,
-                "down" => KeyCode::ArrowDown,
-                "left" => KeyCode::ArrowLeft,
-                "right" => KeyCode::ArrowRight,
-                "del" => KeyCode::Delete,
-                "alt" => KeyCode::AltLeft,
-                "altgraph" => KeyCode::AltRight,
-                "capslock" => KeyCode::CapsLock,
-                "control" => KeyCode::ControlLeft,
-                "fn" => KeyCode::Fn,
-                "fnlock" => KeyCode::FnLock,
-                "meta" => KeyCode::Meta,
-                "numlock" => KeyCode::NumLock,
-                "scrolllock" => KeyCode::ScrollLock,
-                "shift" => KeyCode::ShiftLeft,
-                "hyper" => KeyCode::Hyper,
-                "super" => KeyCode::Meta,
-                "enter" => KeyCode::Enter,
-                "tab" => KeyCode::Tab,
-                "arrowdown" => KeyCode::ArrowDown,
-                "arrowleft" => KeyCode::ArrowLeft,
-                "arrowright" => KeyCode::ArrowRight,
-                "arrowup" => KeyCode::ArrowUp,
-                "end" => KeyCode::End,
-                "home" => KeyCode::Home,
-                "pagedown" => KeyCode::PageDown,
-                "pageup" => KeyCode::PageUp,
-                "backspace" => KeyCode::Backspace,
-                "copy" => KeyCode::Copy,
-                "cut" => KeyCode::Cut,
-                "delete" => KeyCode::Delete,
-                "insert" => KeyCode::Insert,
-                "paste" => KeyCode::Paste,
-                "undo" => KeyCode::Undo,
-                "again" => KeyCode::Again,
-                "contextmenu" => KeyCode::ContextMenu,
-                "escape" => KeyCode::Escape,
-                "find" => KeyCode::Find,
-                "help" => KeyCode::Help,
-                "pause" => KeyCode::Pause,
-                "play" => KeyCode::MediaPlayPause,
-                "props" => KeyCode::Props,
-                "select" => KeyCode::Select,
-                "eject" => KeyCode::Eject,
-                "power" => KeyCode::Power,
-                "printscreen" => KeyCode::PrintScreen,
-                "wakeup" => KeyCode::WakeUp,
-                "convert" => KeyCode::Convert,
-                "nonconvert" => KeyCode::NonConvert,
-                "hiragana" => KeyCode::Hiragana,
-                "katakana" => KeyCode::Katakana,
-                "f1" => KeyCode::F1,
-                "f2" => KeyCode::F2,
-                "f3" => KeyCode::F3,
-                "f4" => KeyCode::F4,
-                "f5" => KeyCode::F5,
-                "f6" => KeyCode::F6,
-                "f7" => KeyCode::F7,
-                "f8" => KeyCode::F8,
-                "f9" => KeyCode::F9,
-                "f10" => KeyCode::F10,
-                "f11" => KeyCode::F11,
-                "f12" => KeyCode::F12,
-                "mediastop" => KeyCode::MediaStop,
-                "open" => KeyCode::Open,
-                _ => {
-                    return Err(anyhow::anyhow!(
-                        "unrecognized physical key code {}",
-                        &s[1..s.len() - 2]
-                    ));
-                }
+        let key = if let Some(name) =
+            s.strip_prefix('[').and_then(|s| s.strip_suffix(']'))
+        {
+            let code = match name.to_lowercase().as_str() {
+                "esc" => Code::Escape,
+                "bs" => Code::Backspace,
+                "up" => Code::ArrowUp,
+                "down" => Code::ArrowDown,
+                "left" => Code::ArrowLeft,
+                "right" => Code::ArrowRight,
+                "del" => Code::Delete,
+                "alt" => Code::AltLeft,
+                "altgraph" => Code::AltRight,
+                "control" => Code::ControlLeft,
+                "meta" => Code::MetaLeft,
+                "shift" => Code::ShiftLeft,
+                "super" => Code::MetaLeft,
+                "play" => Code::MediaPlayPause,
+                _ => CODE_NAMES
+                    .iter()
+                    .find(|code| code.eq_ignore_ascii_case(name))
+                    .and_then(|code| code.parse().ok())
+                    .ok_or_else(|| {
+                        anyhow::anyhow!("unrecognized physical key code {name}")
+                    })?,
             };
-            KeyMapKey::Physical(PhysicalKey::Code(code))
+            KeyMapKey::Physical(code)
         } else {
             let key = match s.to_lowercase().as_str() {
                 "esc" => Key::Named(NamedKey::Escape),
-                "space" => Key::Named(NamedKey::Space),
+                "space" => Key::Character(" ".into()),
                 "bs" => Key::Named(NamedKey::Backspace),
                 "up" => Key::Named(NamedKey::ArrowUp),
                 "down" => Key::Named(NamedKey::ArrowDown),
@@ -256,6 +358,8 @@ impl FromStr for KeyMapKey {
                 "numlock" => Key::Named(NamedKey::NumLock),
                 "scrolllock" => Key::Named(NamedKey::ScrollLock),
                 "shift" => Key::Named(NamedKey::Shift),
+                // xkb still reports Hyper_L and Hyper_R as this legacy key.
+                #[allow(deprecated)]
                 "hyper" => Key::Named(NamedKey::Hyper),
                 "super" => Key::Named(NamedKey::Meta),
                 "enter" => Key::Named(NamedKey::Enter),
@@ -306,13 +410,240 @@ impl FromStr for KeyMapKey {
                 "f12" => Key::Named(NamedKey::F12),
                 "mediastop" => Key::Named(NamedKey::MediaStop),
                 "open" => Key::Named(NamedKey::Open),
-                _ => Key::Character(s.to_lowercase().into()),
+                name if name.chars().count() == 1 => Key::Character(name.into()),
+                _ => anyhow::bail!("unknown key `{s}`"),
             };
             KeyMapKey::Logical(key)
         };
         Ok(key)
     }
 }
+
+/// Every name keyboard-types' `Code` parses, matched without case in `[Code]`. Unidentified is
+/// left out: no binding can name a key the platform did not identify.
+const CODE_NAMES: [&str; 221] = [
+    "Backquote",
+    "Backslash",
+    "BracketLeft",
+    "BracketRight",
+    "Comma",
+    "Digit0",
+    "Digit1",
+    "Digit2",
+    "Digit3",
+    "Digit4",
+    "Digit5",
+    "Digit6",
+    "Digit7",
+    "Digit8",
+    "Digit9",
+    "Equal",
+    "IntlBackslash",
+    "IntlRo",
+    "IntlYen",
+    "KeyA",
+    "KeyB",
+    "KeyC",
+    "KeyD",
+    "KeyE",
+    "KeyF",
+    "KeyG",
+    "KeyH",
+    "KeyI",
+    "KeyJ",
+    "KeyK",
+    "KeyL",
+    "KeyM",
+    "KeyN",
+    "KeyO",
+    "KeyP",
+    "KeyQ",
+    "KeyR",
+    "KeyS",
+    "KeyT",
+    "KeyU",
+    "KeyV",
+    "KeyW",
+    "KeyX",
+    "KeyY",
+    "KeyZ",
+    "Minus",
+    "Period",
+    "Quote",
+    "Semicolon",
+    "Slash",
+    "AltLeft",
+    "AltRight",
+    "Backspace",
+    "CapsLock",
+    "ContextMenu",
+    "ControlLeft",
+    "ControlRight",
+    "Enter",
+    "MetaLeft",
+    "OSLeft",
+    "MetaRight",
+    "OSRight",
+    "ShiftLeft",
+    "ShiftRight",
+    "Space",
+    "Tab",
+    "Convert",
+    "KanaMode",
+    "Lang1",
+    "Lang2",
+    "Lang3",
+    "Lang4",
+    "Lang5",
+    "NonConvert",
+    "Delete",
+    "End",
+    "Help",
+    "Home",
+    "Insert",
+    "PageDown",
+    "PageUp",
+    "ArrowDown",
+    "ArrowLeft",
+    "ArrowRight",
+    "ArrowUp",
+    "NumLock",
+    "Numpad0",
+    "Numpad1",
+    "Numpad2",
+    "Numpad3",
+    "Numpad4",
+    "Numpad5",
+    "Numpad6",
+    "Numpad7",
+    "Numpad8",
+    "Numpad9",
+    "NumpadAdd",
+    "NumpadBackspace",
+    "NumpadClear",
+    "NumpadClearEntry",
+    "NumpadComma",
+    "NumpadDecimal",
+    "NumpadDivide",
+    "NumpadEnter",
+    "NumpadEqual",
+    "NumpadHash",
+    "NumpadMemoryAdd",
+    "NumpadMemoryClear",
+    "NumpadMemoryRecall",
+    "NumpadMemoryStore",
+    "NumpadMemorySubtract",
+    "NumpadMultiply",
+    "NumpadParenLeft",
+    "NumpadParenRight",
+    "NumpadStar",
+    "NumpadSubtract",
+    "Escape",
+    "Fn",
+    "FnLock",
+    "PrintScreen",
+    "ScrollLock",
+    "Pause",
+    "BrowserBack",
+    "BrowserFavorites",
+    "BrowserForward",
+    "BrowserHome",
+    "BrowserRefresh",
+    "BrowserSearch",
+    "BrowserStop",
+    "Eject",
+    "LaunchApp1",
+    "LaunchApp2",
+    "LaunchMail",
+    "MediaPlayPause",
+    "MediaSelect",
+    "LaunchMediaPlayer",
+    "MediaStop",
+    "MediaTrackNext",
+    "MediaTrackPrevious",
+    "Power",
+    "Sleep",
+    "AudioVolumeDown",
+    "VolumeDown",
+    "AudioVolumeMute",
+    "VolumeMute",
+    "AudioVolumeUp",
+    "VolumeUp",
+    "WakeUp",
+    "Hyper",
+    "Super",
+    "Turbo",
+    "Abort",
+    "Resume",
+    "Suspend",
+    "Again",
+    "Copy",
+    "Cut",
+    "Find",
+    "Open",
+    "Paste",
+    "Props",
+    "Select",
+    "Undo",
+    "Hiragana",
+    "Katakana",
+    "F1",
+    "F2",
+    "F3",
+    "F4",
+    "F5",
+    "F6",
+    "F7",
+    "F8",
+    "F9",
+    "F10",
+    "F11",
+    "F12",
+    "F13",
+    "F14",
+    "F15",
+    "F16",
+    "F17",
+    "F18",
+    "F19",
+    "F20",
+    "F21",
+    "F22",
+    "F23",
+    "F24",
+    "F25",
+    "F26",
+    "F27",
+    "F28",
+    "F29",
+    "F30",
+    "F31",
+    "F32",
+    "F33",
+    "F34",
+    "F35",
+    "BrightnessDown",
+    "BrightnessUp",
+    "DisplayToggleIntExt",
+    "KeyboardLayoutSelect",
+    "LaunchAssistant",
+    "LaunchControlPanel",
+    "LaunchScreenSaver",
+    "MailForward",
+    "MailReply",
+    "MailSend",
+    "MediaFastForward",
+    "MediaPause",
+    "MediaPlay",
+    "MediaRecord",
+    "MediaRewind",
+    "MicrophoneMuteToggle",
+    "PrivacyScreenToggle",
+    "KeyboardBacklightToggle",
+    "SelectTask",
+    "ShowAllWindows",
+    "ZoomToggle",
+];
 
 impl Display for KeyMapPress {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -323,11 +654,6 @@ impl Display for KeyMapPress {
         }
         if self.mods.contains(Modifiers::ALT) {
             if let Err(err) = f.write_str("Alt+") {
-                tracing::error!("{:?}", err);
-            }
-        }
-        if self.mods.contains(Modifiers::ALTGR) {
-            if let Err(err) = f.write_str("AltGr+") {
                 tracing::error!("{:?}", err);
             }
         }
@@ -347,313 +673,10 @@ impl Display for KeyMapPress {
 
 impl Display for KeyMapKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        use floem::pointer::PointerButton as B;
+        use floem::ui_events::pointer::PointerButton as B;
 
         match self {
-            Self::Physical(physical) => {
-                f.write_str("[")?;
-                match physical {
-                    PhysicalKey::Unidentified(_) => f.write_str("Unidentified"),
-                    PhysicalKey::Code(KeyCode::Backquote) => {
-                        f.write_str("Backquote")
-                    }
-                    PhysicalKey::Code(KeyCode::Backslash) => {
-                        f.write_str("Backslash")
-                    }
-                    PhysicalKey::Code(KeyCode::BracketLeft) => {
-                        f.write_str("BracketLeft")
-                    }
-                    PhysicalKey::Code(KeyCode::BracketRight) => {
-                        f.write_str("BracketRight")
-                    }
-                    PhysicalKey::Code(KeyCode::Comma) => f.write_str("Comma"),
-                    PhysicalKey::Code(KeyCode::Digit0) => f.write_str("0"),
-                    PhysicalKey::Code(KeyCode::Digit1) => f.write_str("1"),
-                    PhysicalKey::Code(KeyCode::Digit2) => f.write_str("2"),
-                    PhysicalKey::Code(KeyCode::Digit3) => f.write_str("3"),
-                    PhysicalKey::Code(KeyCode::Digit4) => f.write_str("4"),
-                    PhysicalKey::Code(KeyCode::Digit5) => f.write_str("5"),
-                    PhysicalKey::Code(KeyCode::Digit6) => f.write_str("6"),
-                    PhysicalKey::Code(KeyCode::Digit7) => f.write_str("7"),
-                    PhysicalKey::Code(KeyCode::Digit8) => f.write_str("8"),
-                    PhysicalKey::Code(KeyCode::Digit9) => f.write_str("9"),
-                    PhysicalKey::Code(KeyCode::Equal) => f.write_str("Equal"),
-                    PhysicalKey::Code(KeyCode::IntlBackslash) => {
-                        f.write_str("IntlBackslash")
-                    }
-                    PhysicalKey::Code(KeyCode::IntlRo) => f.write_str("IntlRo"),
-                    PhysicalKey::Code(KeyCode::IntlYen) => f.write_str("IntlYen"),
-                    PhysicalKey::Code(KeyCode::KeyA) => f.write_str("A"),
-                    PhysicalKey::Code(KeyCode::KeyB) => f.write_str("B"),
-                    PhysicalKey::Code(KeyCode::KeyC) => f.write_str("C"),
-                    PhysicalKey::Code(KeyCode::KeyD) => f.write_str("D"),
-                    PhysicalKey::Code(KeyCode::KeyE) => f.write_str("E"),
-                    PhysicalKey::Code(KeyCode::KeyF) => f.write_str("F"),
-                    PhysicalKey::Code(KeyCode::KeyG) => f.write_str("G"),
-                    PhysicalKey::Code(KeyCode::KeyH) => f.write_str("H"),
-                    PhysicalKey::Code(KeyCode::KeyI) => f.write_str("I"),
-                    PhysicalKey::Code(KeyCode::KeyJ) => f.write_str("J"),
-                    PhysicalKey::Code(KeyCode::KeyK) => f.write_str("K"),
-                    PhysicalKey::Code(KeyCode::KeyL) => f.write_str("L"),
-                    PhysicalKey::Code(KeyCode::KeyM) => f.write_str("M"),
-                    PhysicalKey::Code(KeyCode::KeyN) => f.write_str("N"),
-                    PhysicalKey::Code(KeyCode::KeyO) => f.write_str("O"),
-                    PhysicalKey::Code(KeyCode::KeyP) => f.write_str("P"),
-                    PhysicalKey::Code(KeyCode::KeyQ) => f.write_str("Q"),
-                    PhysicalKey::Code(KeyCode::KeyR) => f.write_str("R"),
-                    PhysicalKey::Code(KeyCode::KeyS) => f.write_str("S"),
-                    PhysicalKey::Code(KeyCode::KeyT) => f.write_str("T"),
-                    PhysicalKey::Code(KeyCode::KeyU) => f.write_str("U"),
-                    PhysicalKey::Code(KeyCode::KeyV) => f.write_str("V"),
-                    PhysicalKey::Code(KeyCode::KeyW) => f.write_str("W"),
-                    PhysicalKey::Code(KeyCode::KeyX) => f.write_str("X"),
-                    PhysicalKey::Code(KeyCode::KeyY) => f.write_str("Y"),
-                    PhysicalKey::Code(KeyCode::KeyZ) => f.write_str("Z"),
-                    PhysicalKey::Code(KeyCode::Minus) => f.write_str("Minus"),
-                    PhysicalKey::Code(KeyCode::Period) => f.write_str("Period"),
-                    PhysicalKey::Code(KeyCode::Quote) => f.write_str("Quote"),
-                    PhysicalKey::Code(KeyCode::Semicolon) => {
-                        f.write_str("Semicolon")
-                    }
-                    PhysicalKey::Code(KeyCode::Slash) => f.write_str("Slash"),
-                    PhysicalKey::Code(KeyCode::AltLeft) => f.write_str("Alt"),
-                    PhysicalKey::Code(KeyCode::AltRight) => f.write_str("Alt"),
-                    PhysicalKey::Code(KeyCode::Backspace) => {
-                        f.write_str("Backspace")
-                    }
-                    PhysicalKey::Code(KeyCode::CapsLock) => f.write_str("CapsLock"),
-                    PhysicalKey::Code(KeyCode::ContextMenu) => {
-                        f.write_str("ContextMenu")
-                    }
-                    PhysicalKey::Code(KeyCode::ControlLeft) => f.write_str("Ctrl"),
-                    PhysicalKey::Code(KeyCode::ControlRight) => f.write_str("Ctrl"),
-                    PhysicalKey::Code(KeyCode::Enter) => f.write_str("Enter"),
-                    PhysicalKey::Code(KeyCode::SuperLeft) => f.write_str("Meta"),
-                    PhysicalKey::Code(KeyCode::SuperRight) => f.write_str("Meta"),
-                    PhysicalKey::Code(KeyCode::ShiftLeft) => f.write_str("Shift"),
-                    PhysicalKey::Code(KeyCode::ShiftRight) => f.write_str("Shift"),
-                    PhysicalKey::Code(KeyCode::Space) => f.write_str("Space"),
-                    PhysicalKey::Code(KeyCode::Tab) => f.write_str("Tab"),
-                    PhysicalKey::Code(KeyCode::Convert) => f.write_str("Convert"),
-                    PhysicalKey::Code(KeyCode::KanaMode) => f.write_str("KanaMode"),
-                    PhysicalKey::Code(KeyCode::Lang1) => f.write_str("Lang1"),
-                    PhysicalKey::Code(KeyCode::Lang2) => f.write_str("Lang2"),
-                    PhysicalKey::Code(KeyCode::Lang3) => f.write_str("Lang3"),
-                    PhysicalKey::Code(KeyCode::Lang4) => f.write_str("Lang4"),
-                    PhysicalKey::Code(KeyCode::Lang5) => f.write_str("Lang5"),
-                    PhysicalKey::Code(KeyCode::NonConvert) => {
-                        f.write_str("NonConvert")
-                    }
-                    PhysicalKey::Code(KeyCode::Delete) => f.write_str("Delete"),
-                    PhysicalKey::Code(KeyCode::End) => f.write_str("End"),
-                    PhysicalKey::Code(KeyCode::Help) => f.write_str("Help"),
-                    PhysicalKey::Code(KeyCode::Home) => f.write_str("Home"),
-                    PhysicalKey::Code(KeyCode::Insert) => f.write_str("Insert"),
-                    PhysicalKey::Code(KeyCode::PageDown) => f.write_str("PageDown"),
-                    PhysicalKey::Code(KeyCode::PageUp) => f.write_str("PageUp"),
-                    PhysicalKey::Code(KeyCode::ArrowDown) => f.write_str("Down"),
-                    PhysicalKey::Code(KeyCode::ArrowLeft) => f.write_str("Left"),
-                    PhysicalKey::Code(KeyCode::ArrowRight) => f.write_str("Right"),
-                    PhysicalKey::Code(KeyCode::ArrowUp) => f.write_str("Up"),
-                    PhysicalKey::Code(KeyCode::NumLock) => f.write_str("NumLock"),
-                    PhysicalKey::Code(KeyCode::Numpad0) => f.write_str("Numpad0"),
-                    PhysicalKey::Code(KeyCode::Numpad1) => f.write_str("Numpad1"),
-                    PhysicalKey::Code(KeyCode::Numpad2) => f.write_str("Numpad2"),
-                    PhysicalKey::Code(KeyCode::Numpad3) => f.write_str("Numpad3"),
-                    PhysicalKey::Code(KeyCode::Numpad4) => f.write_str("Numpad4"),
-                    PhysicalKey::Code(KeyCode::Numpad5) => f.write_str("Numpad5"),
-                    PhysicalKey::Code(KeyCode::Numpad6) => f.write_str("Numpad6"),
-                    PhysicalKey::Code(KeyCode::Numpad7) => f.write_str("Numpad7"),
-                    PhysicalKey::Code(KeyCode::Numpad8) => f.write_str("Numpad8"),
-                    PhysicalKey::Code(KeyCode::Numpad9) => f.write_str("Numpad9"),
-                    PhysicalKey::Code(KeyCode::NumpadAdd) => {
-                        f.write_str("NumpadAdd")
-                    }
-                    PhysicalKey::Code(KeyCode::NumpadBackspace) => {
-                        f.write_str("NumpadBackspace")
-                    }
-                    PhysicalKey::Code(KeyCode::NumpadClear) => {
-                        f.write_str("NumpadClear")
-                    }
-                    PhysicalKey::Code(KeyCode::NumpadClearEntry) => {
-                        f.write_str("NumpadClearEntry")
-                    }
-                    PhysicalKey::Code(KeyCode::NumpadComma) => {
-                        f.write_str("NumpadComma")
-                    }
-                    PhysicalKey::Code(KeyCode::NumpadDecimal) => {
-                        f.write_str("NumpadDecimal")
-                    }
-                    PhysicalKey::Code(KeyCode::NumpadDivide) => {
-                        f.write_str("NumpadDivide")
-                    }
-                    PhysicalKey::Code(KeyCode::NumpadEnter) => {
-                        f.write_str("NumpadEnter")
-                    }
-                    PhysicalKey::Code(KeyCode::NumpadEqual) => {
-                        f.write_str("NumpadEqual")
-                    }
-                    PhysicalKey::Code(KeyCode::NumpadHash) => {
-                        f.write_str("NumpadHash")
-                    }
-                    PhysicalKey::Code(KeyCode::NumpadMemoryAdd) => {
-                        f.write_str("NumpadMemoryAdd")
-                    }
-                    PhysicalKey::Code(KeyCode::NumpadMemoryClear) => {
-                        f.write_str("NumpadMemoryClear")
-                    }
-                    PhysicalKey::Code(KeyCode::NumpadMemoryRecall) => {
-                        f.write_str("NumpadMemoryRecall")
-                    }
-                    PhysicalKey::Code(KeyCode::NumpadMemoryStore) => {
-                        f.write_str("NumpadMemoryStore")
-                    }
-                    PhysicalKey::Code(KeyCode::NumpadMemorySubtract) => {
-                        f.write_str("NumpadMemorySubtract")
-                    }
-                    PhysicalKey::Code(KeyCode::NumpadMultiply) => {
-                        f.write_str("NumpadMultiply")
-                    }
-                    PhysicalKey::Code(KeyCode::NumpadParenLeft) => {
-                        f.write_str("NumpadParenLeft")
-                    }
-                    PhysicalKey::Code(KeyCode::NumpadParenRight) => {
-                        f.write_str("NumpadParenRight")
-                    }
-                    PhysicalKey::Code(KeyCode::NumpadStar) => {
-                        f.write_str("NumpadStar")
-                    }
-                    PhysicalKey::Code(KeyCode::NumpadSubtract) => {
-                        f.write_str("NumpadSubtract")
-                    }
-                    PhysicalKey::Code(KeyCode::Escape) => f.write_str("Escape"),
-                    PhysicalKey::Code(KeyCode::Fn) => f.write_str("Fn"),
-                    PhysicalKey::Code(KeyCode::FnLock) => f.write_str("FnLock"),
-                    PhysicalKey::Code(KeyCode::PrintScreen) => {
-                        f.write_str("PrintScreen")
-                    }
-                    PhysicalKey::Code(KeyCode::ScrollLock) => {
-                        f.write_str("ScrollLock")
-                    }
-                    PhysicalKey::Code(KeyCode::Pause) => f.write_str("Pause"),
-                    PhysicalKey::Code(KeyCode::BrowserBack) => {
-                        f.write_str("BrowserBack")
-                    }
-                    PhysicalKey::Code(KeyCode::BrowserFavorites) => {
-                        f.write_str("BrowserFavorites")
-                    }
-                    PhysicalKey::Code(KeyCode::BrowserForward) => {
-                        f.write_str("BrowserForward")
-                    }
-                    PhysicalKey::Code(KeyCode::BrowserHome) => {
-                        f.write_str("BrowserHome")
-                    }
-                    PhysicalKey::Code(KeyCode::BrowserRefresh) => {
-                        f.write_str("BrowserRefresh")
-                    }
-                    PhysicalKey::Code(KeyCode::BrowserSearch) => {
-                        f.write_str("BrowserSearch")
-                    }
-                    PhysicalKey::Code(KeyCode::BrowserStop) => {
-                        f.write_str("BrowserStop")
-                    }
-                    PhysicalKey::Code(KeyCode::Eject) => f.write_str("Eject"),
-                    PhysicalKey::Code(KeyCode::LaunchApp1) => {
-                        f.write_str("LaunchApp1")
-                    }
-                    PhysicalKey::Code(KeyCode::LaunchApp2) => {
-                        f.write_str("LaunchApp2")
-                    }
-                    PhysicalKey::Code(KeyCode::LaunchMail) => {
-                        f.write_str("LaunchMail")
-                    }
-                    PhysicalKey::Code(KeyCode::MediaPlayPause) => {
-                        f.write_str("MediaPlayPause")
-                    }
-                    PhysicalKey::Code(KeyCode::MediaSelect) => {
-                        f.write_str("MediaSelect")
-                    }
-                    PhysicalKey::Code(KeyCode::MediaStop) => {
-                        f.write_str("MediaStop")
-                    }
-                    PhysicalKey::Code(KeyCode::MediaTrackNext) => {
-                        f.write_str("MediaTrackNext")
-                    }
-                    PhysicalKey::Code(KeyCode::MediaTrackPrevious) => {
-                        f.write_str("MediaTrackPrevious")
-                    }
-                    PhysicalKey::Code(KeyCode::Power) => f.write_str("Power"),
-                    PhysicalKey::Code(KeyCode::Sleep) => f.write_str("Sleep"),
-                    PhysicalKey::Code(KeyCode::AudioVolumeDown) => {
-                        f.write_str("AudioVolumeDown")
-                    }
-                    PhysicalKey::Code(KeyCode::AudioVolumeMute) => {
-                        f.write_str("AudioVolumeMute")
-                    }
-                    PhysicalKey::Code(KeyCode::AudioVolumeUp) => {
-                        f.write_str("AudioVolumeUp")
-                    }
-                    PhysicalKey::Code(KeyCode::WakeUp) => f.write_str("WakeUp"),
-                    PhysicalKey::Code(KeyCode::Meta) => match std::env::consts::OS {
-                        "macos" => f.write_str("Cmd"),
-                        "windows" => f.write_str("Win"),
-                        _ => f.write_str("Meta"),
-                    },
-                    PhysicalKey::Code(KeyCode::Hyper) => f.write_str("Hyper"),
-                    PhysicalKey::Code(KeyCode::Turbo) => f.write_str("Turbo"),
-                    PhysicalKey::Code(KeyCode::Abort) => f.write_str("Abort"),
-                    PhysicalKey::Code(KeyCode::Resume) => f.write_str("Resume"),
-                    PhysicalKey::Code(KeyCode::Suspend) => f.write_str("Suspend"),
-                    PhysicalKey::Code(KeyCode::Again) => f.write_str("Again"),
-                    PhysicalKey::Code(KeyCode::Copy) => f.write_str("Copy"),
-                    PhysicalKey::Code(KeyCode::Cut) => f.write_str("Cut"),
-                    PhysicalKey::Code(KeyCode::Find) => f.write_str("Find"),
-                    PhysicalKey::Code(KeyCode::Open) => f.write_str("Open"),
-                    PhysicalKey::Code(KeyCode::Paste) => f.write_str("Paste"),
-                    PhysicalKey::Code(KeyCode::Props) => f.write_str("Props"),
-                    PhysicalKey::Code(KeyCode::Select) => f.write_str("Select"),
-                    PhysicalKey::Code(KeyCode::Undo) => f.write_str("Undo"),
-                    PhysicalKey::Code(KeyCode::Hiragana) => f.write_str("Hiragana"),
-                    PhysicalKey::Code(KeyCode::Katakana) => f.write_str("Katakana"),
-                    PhysicalKey::Code(KeyCode::F1) => f.write_str("F1"),
-                    PhysicalKey::Code(KeyCode::F2) => f.write_str("F2"),
-                    PhysicalKey::Code(KeyCode::F3) => f.write_str("F3"),
-                    PhysicalKey::Code(KeyCode::F4) => f.write_str("F4"),
-                    PhysicalKey::Code(KeyCode::F5) => f.write_str("F5"),
-                    PhysicalKey::Code(KeyCode::F6) => f.write_str("F6"),
-                    PhysicalKey::Code(KeyCode::F7) => f.write_str("F7"),
-                    PhysicalKey::Code(KeyCode::F8) => f.write_str("F8"),
-                    PhysicalKey::Code(KeyCode::F9) => f.write_str("F9"),
-                    PhysicalKey::Code(KeyCode::F10) => f.write_str("F10"),
-                    PhysicalKey::Code(KeyCode::F11) => f.write_str("F11"),
-                    PhysicalKey::Code(KeyCode::F12) => f.write_str("F12"),
-                    PhysicalKey::Code(KeyCode::F13) => f.write_str("F13"),
-                    PhysicalKey::Code(KeyCode::F14) => f.write_str("F14"),
-                    PhysicalKey::Code(KeyCode::F15) => f.write_str("F15"),
-                    PhysicalKey::Code(KeyCode::F16) => f.write_str("F16"),
-                    PhysicalKey::Code(KeyCode::F17) => f.write_str("F17"),
-                    PhysicalKey::Code(KeyCode::F18) => f.write_str("F18"),
-                    PhysicalKey::Code(KeyCode::F19) => f.write_str("F19"),
-                    PhysicalKey::Code(KeyCode::F20) => f.write_str("F20"),
-                    PhysicalKey::Code(KeyCode::F21) => f.write_str("F21"),
-                    PhysicalKey::Code(KeyCode::F22) => f.write_str("F22"),
-                    PhysicalKey::Code(KeyCode::F23) => f.write_str("F23"),
-                    PhysicalKey::Code(KeyCode::F24) => f.write_str("F24"),
-                    PhysicalKey::Code(KeyCode::F25) => f.write_str("F25"),
-                    PhysicalKey::Code(KeyCode::F26) => f.write_str("F26"),
-                    PhysicalKey::Code(KeyCode::F27) => f.write_str("F27"),
-                    PhysicalKey::Code(KeyCode::F28) => f.write_str("F28"),
-                    PhysicalKey::Code(KeyCode::F29) => f.write_str("F29"),
-                    PhysicalKey::Code(KeyCode::F30) => f.write_str("F30"),
-                    PhysicalKey::Code(KeyCode::F31) => f.write_str("F31"),
-                    PhysicalKey::Code(KeyCode::F32) => f.write_str("F32"),
-                    PhysicalKey::Code(KeyCode::F33) => f.write_str("F33"),
-                    PhysicalKey::Code(KeyCode::F34) => f.write_str("F34"),
-                    PhysicalKey::Code(KeyCode::F35) => f.write_str("F35"),
-                    _ => f.write_str("Unidentified"),
-                }?;
-                f.write_str("]")
-            }
+            Self::Physical(physical) => write!(f, "[{physical}]"),
             Self::Logical(key) => match key {
                 Key::Named(key) => match key {
                     NamedKey::Backspace => f.write_str("Backspace"),
@@ -670,11 +693,9 @@ impl Display for KeyMapKey {
                     NamedKey::ArrowRight => f.write_str("ArrowRight"),
                     NamedKey::Escape => f.write_str("Escape"),
                     NamedKey::Fn => f.write_str("Fn"),
-                    NamedKey::Space => f.write_str("Space"),
                     NamedKey::Shift => f.write_str("Shift"),
                     NamedKey::Meta => f.write_str("Meta"),
-                    NamedKey::Super => f.write_str("Meta"),
-                    NamedKey::Control => f.write_str("Ctrl"),
+                    NamedKey::Control => f.write_str("Control"),
                     NamedKey::Alt => f.write_str("Alt"),
                     NamedKey::AltGraph => f.write_str("AltGraph"),
                     NamedKey::Tab => f.write_str("Tab"),
@@ -690,18 +711,671 @@ impl Display for KeyMapKey {
                     NamedKey::F10 => f.write_str("F10"),
                     NamedKey::F11 => f.write_str("F11"),
                     NamedKey::F12 => f.write_str("F12"),
+                    NamedKey::FnLock => f.write_str("FnLock"),
+                    NamedKey::NumLock => f.write_str("NumLock"),
+                    NamedKey::ScrollLock => f.write_str("ScrollLock"),
+                    NamedKey::Insert => f.write_str("Insert"),
+                    NamedKey::Copy => f.write_str("Copy"),
+                    NamedKey::Cut => f.write_str("Cut"),
+                    NamedKey::Paste => f.write_str("Paste"),
+                    NamedKey::Undo => f.write_str("Undo"),
+                    NamedKey::Again => f.write_str("Again"),
+                    NamedKey::ContextMenu => f.write_str("ContextMenu"),
+                    NamedKey::Find => f.write_str("Find"),
+                    NamedKey::Help => f.write_str("Help"),
+                    NamedKey::Pause => f.write_str("Pause"),
+                    NamedKey::MediaPlayPause => f.write_str("Play"),
+                    NamedKey::Props => f.write_str("Props"),
+                    NamedKey::Select => f.write_str("Select"),
+                    NamedKey::Eject => f.write_str("Eject"),
+                    NamedKey::Power => f.write_str("Power"),
+                    NamedKey::PrintScreen => f.write_str("PrintScreen"),
+                    NamedKey::WakeUp => f.write_str("WakeUp"),
+                    NamedKey::Convert => f.write_str("Convert"),
+                    NamedKey::NonConvert => f.write_str("NonConvert"),
+                    NamedKey::Hiragana => f.write_str("Hiragana"),
+                    NamedKey::Katakana => f.write_str("Katakana"),
+                    NamedKey::MediaStop => f.write_str("MediaStop"),
+                    NamedKey::Open => f.write_str("Open"),
+                    NamedKey::Dead => f.write_str("dead"),
                     _ => f.write_str("Unidentified"),
                 },
+                Key::Character(s) if s == " " => f.write_str("Space"),
                 Key::Character(s) => f.write_str(s),
-                Key::Unidentified(_) => f.write_str("Unidentified"),
-                Key::Dead(_) => f.write_str("dead"),
             },
-            Self::Pointer(B::Mouse(MouseButton::Auxiliary)) => {
-                f.write_str("MouseMiddle")
-            }
-            Self::Pointer(B::Mouse(MouseButton::X2)) => f.write_str("MouseForward"),
-            Self::Pointer(B::Mouse(MouseButton::X1)) => f.write_str("MouseBackward"),
+            Self::Pointer(B::Auxiliary) => f.write_str("MouseMiddle"),
+            Self::Pointer(B::X2) => f.write_str("MouseForward"),
+            Self::Pointer(B::X1) => f.write_str("MouseBackward"),
             Self::Pointer(_) => f.write_str("MouseUnimplemented"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use floem::ui_events::keyboard::{Code, Key, Modifiers, NamedKey};
+
+    use itertools::Itertools;
+    use lapce_core::mode::Modes;
+
+    use super::{CODE_NAMES, KeyMap, KeyMapKey, KeyMapPress, Os};
+
+    fn press(key: KeyMapKey) -> KeyMapPress {
+        KeyMapPress {
+            key,
+            mods: Modifiers::empty(),
+        }
+    }
+
+    #[test]
+    fn meta_keys_are_modifiers() {
+        for key in [
+            KeyMapKey::Physical(Code::MetaLeft),
+            KeyMapKey::Physical(Code::MetaRight),
+            KeyMapKey::Logical(Key::Named(NamedKey::Meta)),
+        ] {
+            assert!(press(key.clone()).is_modifiers(), "{key:?}");
+        }
+        assert!(
+            !press(KeyMapKey::Logical(Key::Character("a".into()))).is_modifiers()
+        );
+    }
+
+    #[test]
+    fn meta_and_super_name_the_meta_key() {
+        for name in ["meta", "super"] {
+            assert_eq!(
+                name.parse::<KeyMapKey>().unwrap(),
+                KeyMapKey::Logical(Key::Named(NamedKey::Meta)),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn meta_keys_display_as_meta() {
+        for (key, shown) in [
+            (KeyMapKey::Physical(Code::MetaLeft), "[MetaLeft]"),
+            (KeyMapKey::Physical(Code::MetaRight), "[MetaRight]"),
+            (KeyMapKey::Logical(Key::Named(NamedKey::Meta)), "Meta"),
+        ] {
+            assert_eq!(key.to_string(), shown, "{key:?}");
+        }
+    }
+
+    #[test]
+    fn a_bracketed_name_is_its_physical_key() {
+        let wrong = [
+            ("esc", Code::Escape),
+            ("space", Code::Space),
+            ("bs", Code::Backspace),
+            ("up", Code::ArrowUp),
+            ("down", Code::ArrowDown),
+            ("left", Code::ArrowLeft),
+            ("right", Code::ArrowRight),
+            ("del", Code::Delete),
+            ("alt", Code::AltLeft),
+            ("altgraph", Code::AltRight),
+            ("capslock", Code::CapsLock),
+            ("control", Code::ControlLeft),
+            ("fn", Code::Fn),
+            ("fnlock", Code::FnLock),
+            ("meta", Code::MetaLeft),
+            ("numlock", Code::NumLock),
+            ("scrolllock", Code::ScrollLock),
+            ("shift", Code::ShiftLeft),
+            ("super", Code::MetaLeft),
+            ("enter", Code::Enter),
+            ("tab", Code::Tab),
+            ("arrowdown", Code::ArrowDown),
+            ("arrowleft", Code::ArrowLeft),
+            ("arrowright", Code::ArrowRight),
+            ("arrowup", Code::ArrowUp),
+            ("end", Code::End),
+            ("home", Code::Home),
+            ("pagedown", Code::PageDown),
+            ("pageup", Code::PageUp),
+            ("backspace", Code::Backspace),
+            ("copy", Code::Copy),
+            ("cut", Code::Cut),
+            ("delete", Code::Delete),
+            ("insert", Code::Insert),
+            ("paste", Code::Paste),
+            ("undo", Code::Undo),
+            ("again", Code::Again),
+            ("contextmenu", Code::ContextMenu),
+            ("escape", Code::Escape),
+            ("find", Code::Find),
+            ("help", Code::Help),
+            ("pause", Code::Pause),
+            ("play", Code::MediaPlayPause),
+            ("props", Code::Props),
+            ("select", Code::Select),
+            ("eject", Code::Eject),
+            ("power", Code::Power),
+            ("printscreen", Code::PrintScreen),
+            ("wakeup", Code::WakeUp),
+            ("convert", Code::Convert),
+            ("nonconvert", Code::NonConvert),
+            ("hiragana", Code::Hiragana),
+            ("katakana", Code::Katakana),
+            ("f1", Code::F1),
+            ("f2", Code::F2),
+            ("f3", Code::F3),
+            ("f4", Code::F4),
+            ("f5", Code::F5),
+            ("f6", Code::F6),
+            ("f7", Code::F7),
+            ("f8", Code::F8),
+            ("f9", Code::F9),
+            ("f10", Code::F10),
+            ("f11", Code::F11),
+            ("f12", Code::F12),
+            ("mediastop", Code::MediaStop),
+            ("open", Code::Open),
+        ]
+        .into_iter()
+        .filter_map(|(name, code)| {
+            let bracketed = format!("[{name}]");
+            let parsed = bracketed.parse::<KeyMapKey>().ok();
+            (parsed != Some(KeyMapKey::Physical(code)))
+                .then(|| format!("{bracketed} gave {parsed:?}"))
+        })
+        .collect::<Vec<_>>();
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    #[test]
+    fn every_code_name_loads_in_any_case_and_its_text_loads_back() {
+        let mut wrong = Vec::new();
+        // `[super]` keeps naming the left Meta key, as it did before code names; no platform
+        // reports Code::Super.
+        for name in CODE_NAMES.iter().filter(|name| **name != "Super") {
+            let code: Code = name.parse().unwrap();
+            for written in
+                [name.to_string(), name.to_lowercase(), name.to_uppercase()]
+            {
+                let parsed = format!("[{written}]").parse::<KeyMapKey>().ok();
+                if parsed != Some(KeyMapKey::Physical(code)) {
+                    wrong.push(format!("[{written}] gave {parsed:?}"));
+                }
+            }
+            let press = KeyMapPress {
+                key: KeyMapKey::Physical(code),
+                mods: Modifiers::CONTROL | Modifiers::SHIFT,
+            };
+            if !press.reads_back() {
+                wrong.push(format!("{name}: text {press}"));
+            }
+            if !CODE_NAMES.contains(&code.to_string().as_str()) {
+                wrong
+                    .push(format!("{name} is shown as {code}, which is not listed"));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+        assert!("[Unidentified]".parse::<KeyMapKey>().is_err());
+        for super_name in ["[Super]", "[super]", "[SUPER]"] {
+            assert_eq!(
+                super_name.parse::<KeyMapKey>().unwrap(),
+                KeyMapKey::Physical(Code::MetaLeft),
+                "{super_name}"
+            );
+        }
+    }
+
+    #[test]
+    fn brackets_as_keys_and_unbracketed_names_parse_as_logical_keys() {
+        let char_key = |c: &str| KeyMapKey::Logical(Key::Character(c.into()));
+        assert_eq!(
+            KeyMapPress::parse("alt+[").unwrap(),
+            vec![KeyMapPress {
+                key: char_key("["),
+                mods: Modifiers::ALT,
+            }]
+        );
+        assert_eq!(
+            KeyMapPress::parse("[ (").unwrap(),
+            vec![press(char_key("[")), press(char_key("("))]
+        );
+        assert_eq!(KeyMapPress::parse("a").unwrap(), vec![press(char_key("a"))]);
+        assert_eq!(
+            KeyMapPress::parse("esc").unwrap(),
+            vec![press(KeyMapKey::Logical(Key::Named(NamedKey::Escape)))]
+        );
+    }
+
+    #[test]
+    fn an_unknown_or_empty_bracketed_name_is_an_error() {
+        for s in ["[nosuchkey]", "[]"] {
+            assert!(s.parse::<KeyMapKey>().is_err(), "{s}");
+        }
+    }
+
+    #[test]
+    fn a_key_loads_as_written() {
+        let char_key = |c: &str| KeyMapKey::Logical(Key::Character(c.into()));
+        let ctrl_shift = Modifiers::CONTROL.union(Modifiers::SHIFT);
+        for (written, key, mods) in [
+            ("$", "$", Modifiers::empty()),
+            ("shift+4", "4", Modifiers::SHIFT),
+            ("ctrl+/", "/", Modifiers::CONTROL),
+            ("ctrl+shift+7", "7", ctrl_shift),
+            ("shift+$", "$", Modifiers::SHIFT),
+            ("ctrl+shift+P", "p", ctrl_shift),
+            ("shift+ç", "ç", Modifiers::SHIFT),
+        ] {
+            assert_eq!(
+                KeyMapPress::parse(written).ok(),
+                Some(vec![KeyMapPress {
+                    key: char_key(key),
+                    mods,
+                }]),
+                "{written}"
+            );
+        }
+        assert_eq!(
+            KeyMapPress::parse("shift+tab").unwrap(),
+            vec![KeyMapPress {
+                key: KeyMapKey::Logical(Key::Named(NamedKey::Tab)),
+                mods: Modifiers::SHIFT,
+            }]
+        );
+    }
+
+    #[test]
+    fn every_modifier_name_loads_and_altgr_does_not() {
+        for (names, mods) in [
+            (&["ctrl", "control", "Ctrl"][..], Modifiers::CONTROL),
+            (&["shift", "Shift"][..], Modifiers::SHIFT),
+            (&["alt", "option", "Alt"][..], Modifiers::ALT),
+            (
+                &["meta", "cmd", "command", "super", "win", "Cmd", "Win"][..],
+                Modifiers::META,
+            ),
+        ] {
+            for name in names {
+                assert_eq!(
+                    KeyMapPress::parse(&format!("{name}+a")).ok(),
+                    Some(vec![KeyMapPress {
+                        key: KeyMapKey::Logical(Key::Character("a".into())),
+                        mods,
+                    }]),
+                    "{name}"
+                );
+            }
+        }
+        assert!(KeyMapPress::parse("altgr+a").is_err());
+    }
+
+    #[test]
+    fn an_unknown_word_or_modifier_is_an_error() {
+        for written in [
+            "foo",
+            "ctrl+foo",
+            "g gg",
+            "hyperx+a",
+            "altgr+q",
+            "ctrl+k [nosuchkey]",
+            "MouseForward",
+            "",
+        ] {
+            assert!(KeyMapPress::parse(written).is_err(), "{written}");
+        }
+    }
+
+    fn fixture(tsv: &str) -> Vec<Vec<&str>> {
+        tsv.lines()
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+            .map(|line| line.split('\t').collect())
+            .collect()
+    }
+
+    fn os_named(name: &str) -> Os {
+        match name {
+            "linux" => Os::Linux,
+            "macos" => Os::MacOs,
+            "windows" => Os::Windows,
+            other => panic!("no OS {other}"),
+        }
+    }
+
+    #[test]
+    fn vscode_label_tests_hold_for_the_same_presses() {
+        let mut wrong = Vec::new();
+        for row in fixture(include_str!("testdata/vscode_labels.tsv")) {
+            let os = os_named(row[0]);
+            let presses = KeyMapPress::parse(row[1]).unwrap();
+            let label = presses.iter().map(|press| press.label_on(os)).join(" ");
+            if label != row[2] {
+                wrong
+                    .push(format!("{os:?} {}: {label}, VS Code {}", row[1], row[2]));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    #[test]
+    fn a_named_key_is_labelled_by_its_vscode_ui_name_or_keeps_its_own() {
+        let rows = fixture(include_str!("testdata/vscode_key_names.tsv"));
+        let mut wrong = Vec::new();
+        for name in KEY_NAMES {
+            let KeyMapKey::Logical(Key::Named(named)) = name.parse().unwrap() else {
+                continue;
+            };
+            if !rows.iter().any(|row| row[0].parse().ok() == Some(named)) {
+                wrong.push(format!("{name} has no row"));
+            }
+        }
+        for row in &rows {
+            let named: NamedKey = row[0].parse().unwrap();
+            if matches!(
+                named,
+                NamedKey::Control | NamedKey::Shift | NamedKey::Alt | NamedKey::Meta
+            ) {
+                // A modifier key shows as its modifier instead.
+                continue;
+            }
+            let pressed = press(KeyMapKey::Logical(Key::Named(named)));
+            for os in [Os::Linux, Os::MacOs, Os::Windows] {
+                // VS Code's usLayoutResolvedKeybinding draws the arrows on macOS.
+                let arrow = match (os, &named) {
+                    (Os::MacOs, NamedKey::ArrowLeft) => Some("←"),
+                    (Os::MacOs, NamedKey::ArrowUp) => Some("↑"),
+                    (Os::MacOs, NamedKey::ArrowRight) => Some("→"),
+                    (Os::MacOs, NamedKey::ArrowDown) => Some("↓"),
+                    _ => None,
+                };
+                let expected = match (arrow, row[2]) {
+                    (Some(arrow), _) => arrow.to_string(),
+                    (None, "-") => pressed.key.to_string(),
+                    (None, ui_name) => ui_name.to_string(),
+                };
+                let label = pressed.label_on(os);
+                if label != expected {
+                    wrong.push(format!(
+                        "{os:?} {}: {label}, expected {expected}",
+                        row[0]
+                    ));
+                }
+                let expected = match row[3] {
+                    "-" => pressed.key.to_string().to_lowercase(),
+                    settings_name => settings_name.to_string(),
+                };
+                let settings_form = pressed.settings_form_on(os);
+                if settings_form != expected {
+                    wrong.push(format!(
+                        "{os:?} {}: settings form {settings_form}, expected {expected}",
+                        row[0]
+                    ));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    #[test]
+    fn vscode_settings_label_tests_hold_for_the_same_presses() {
+        let mut wrong = Vec::new();
+        for row in fixture(include_str!("testdata/vscode_settings_labels.tsv")) {
+            let os = os_named(row[0]);
+            let presses = KeyMapPress::parse(row[1]).unwrap();
+            let form = presses
+                .iter()
+                .map(|press| press.settings_form_on(os))
+                .join(" ");
+            if form != row[2] {
+                wrong.push(format!("{os:?} {}: {form}, VS Code {}", row[1], row[2]));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    #[test]
+    fn physical_pointer_and_unnamed_keys_keep_their_labels() {
+        for (key, label) in [
+            (KeyMapKey::Physical(Code::KeyA), "[KeyA]"),
+            (
+                KeyMapKey::Pointer(
+                    floem::ui_events::pointer::PointerButton::Auxiliary,
+                ),
+                "MouseMiddle",
+            ),
+            (KeyMapKey::Logical(Key::Named(NamedKey::Copy)), "Copy"),
+            (KeyMapKey::Logical(Key::Character("ß".into())), "ß"),
+        ] {
+            for os in [Os::Linux, Os::MacOs, Os::Windows] {
+                assert_eq!(press(key.clone()).label_on(os), label, "{os:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_lone_modifier_key_labels_as_its_modifier_once() {
+        for (key, written) in [
+            (NamedKey::Control, "ctrl"),
+            (NamedKey::Shift, "shift"),
+            (NamedKey::Alt, "alt"),
+            (NamedKey::Meta, "meta"),
+        ] {
+            for (os, label) in [
+                (Os::MacOs, ["⌃", "⇧", "⌥", "⌘"]),
+                (Os::Windows, ["Ctrl", "Shift", "Alt", "Windows"]),
+                (Os::Linux, ["Ctrl", "Shift", "Alt", "Super"]),
+            ] {
+                let expected = match key {
+                    NamedKey::Control => label[0],
+                    NamedKey::Shift => label[1],
+                    NamedKey::Alt => label[2],
+                    _ => label[3],
+                };
+                let alone = press(KeyMapKey::Logical(Key::Named(key)));
+                assert_eq!(alone.label_on(os), expected, "{os:?} {key:?}");
+                let held = KeyMapPress::parse(&format!("{written}+{key}"))
+                    .unwrap()
+                    .remove(0);
+                assert_eq!(held.label_on(os), expected, "{os:?} {written}+{key}");
+                let settings_form = match (os, key) {
+                    (Os::MacOs, NamedKey::Meta) => "cmd",
+                    (Os::Windows, NamedKey::Meta) => "win",
+                    _ => written,
+                };
+                assert_eq!(
+                    alone.settings_form_on(os),
+                    settings_form,
+                    "{os:?} {key:?}"
+                );
+                assert_eq!(
+                    held.settings_form_on(os),
+                    settings_form,
+                    "{os:?} {written}+{key}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_binding_is_found_by_its_label_its_text_its_os_text_or_vscodes_settings_form()
+     {
+        let binding = |written: &str| KeyMap {
+            key: KeyMapPress::parse(written).unwrap(),
+            modes: Modes::empty(),
+            when: None,
+            command: "palette.command".into(),
+        };
+        for (os, written, query, found) in [
+            (Os::MacOs, "meta+shift+p", "⇧⌘P", true),
+            (Os::MacOs, "meta+shift+p", "⇧⌘p", true),
+            (Os::MacOs, "meta+shift+p", "meta+shift+p", true),
+            (Os::MacOs, "meta+shift+p", "Meta+Shift+P", true),
+            (Os::MacOs, "meta+shift+p", "shift+cmd+p", true),
+            (Os::MacOs, "meta+shift+p", "cmd+shift+p", true),
+            (Os::MacOs, "alt+meta+up", "alt+cmd+up", true),
+            (Os::Linux, "meta+shift+up", "shift+meta+up", true),
+            (Os::Windows, "meta+shift+p", "win+shift+p", true),
+            (Os::Windows, "ctrl+alt+meta+k", "ctrl+alt+win+k", true),
+            (Os::MacOs, "meta+shift+p", "ctrl+shift+p", false),
+            (Os::Windows, "meta+shift+p", "shift+win+p", true),
+            (Os::Linux, "ctrl+alt+meta+k", "ctrl+alt+meta+k", true),
+            (Os::Linux, "meta+shift+delete", "shift+meta+delete", true),
+            (Os::Windows, "ctrl+shift+p", "ctrl+shift+p", true),
+            (Os::Linux, "ctrl+shift+p", "Ctrl+Shift+P", true),
+            (Os::Linux, "ctrl+shift+p", "ctrl+shift", true),
+            (Os::Linux, "ctrl+k ctrl+s", "ctrl+k ctrl+s", true),
+            (Os::Windows, "ctrl+shift+p", "alt+p", false),
+        ] {
+            assert_eq!(
+                binding(written).keys_match_on(query, os),
+                found,
+                "{os:?} {written}: {query}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_press_is_labelled_as_vscode_labels_it_on_each_os() {
+        for (os, written, label) in [
+            (Os::MacOs, "meta+shift+p", "⇧⌘P"),
+            (
+                Os::Windows,
+                "ctrl+shift+alt+meta+k",
+                "Ctrl+Shift+Alt+Windows+K",
+            ),
+            (Os::Linux, "meta+a", "Super+A"),
+        ] {
+            let press = KeyMapPress::parse(written).unwrap().remove(0);
+            assert_eq!(press.label_on(os), label, "{os:?}: {written}");
+        }
+    }
+
+    #[test]
+    fn a_press_with_every_modifier_loads_back_from_its_text() {
+        let press = KeyMapPress {
+            key: KeyMapKey::Logical(Key::Character("/".into())),
+            mods: Modifiers::CONTROL
+                | Modifiers::ALT
+                | Modifiers::META
+                | Modifiers::SHIFT,
+        };
+        assert!(press.reads_back(), "{press}");
+    }
+
+    /// Every key name a binding can be written with, other than characters and `[Code]`.
+    const KEY_NAMES: [&str; 67] = [
+        "esc",
+        "space",
+        "bs",
+        "up",
+        "down",
+        "left",
+        "right",
+        "del",
+        "alt",
+        "altgraph",
+        "capslock",
+        "control",
+        "fn",
+        "fnlock",
+        "meta",
+        "numlock",
+        "scrolllock",
+        "shift",
+        "super",
+        "enter",
+        "tab",
+        "arrowdown",
+        "arrowleft",
+        "arrowright",
+        "arrowup",
+        "end",
+        "home",
+        "pagedown",
+        "pageup",
+        "backspace",
+        "copy",
+        "cut",
+        "delete",
+        "insert",
+        "paste",
+        "undo",
+        "again",
+        "contextmenu",
+        "escape",
+        "find",
+        "help",
+        "pause",
+        "play",
+        "props",
+        "select",
+        "eject",
+        "power",
+        "printscreen",
+        "wakeup",
+        "convert",
+        "nonconvert",
+        "hiragana",
+        "katakana",
+        "f1",
+        "f2",
+        "f3",
+        "f4",
+        "f5",
+        "f6",
+        "f7",
+        "f8",
+        "f9",
+        "f10",
+        "f11",
+        "f12",
+        "mediastop",
+        "open",
+    ];
+
+    #[test]
+    fn every_key_name_reads_back_from_its_display() {
+        let wrong = KEY_NAMES
+            .into_iter()
+            .filter_map(|name| {
+                let key: KeyMapKey = name.parse().unwrap();
+                let shown = key.to_string();
+                (shown.parse::<KeyMapKey>().ok() != Some(key.clone()))
+                    .then(|| format!("{name} shows as {shown}"))
+            })
+            .collect::<Vec<_>>();
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    #[test]
+    fn a_press_reads_back_only_when_its_binding_loads_as_itself() {
+        for (what, press, reads_back) in [
+            (
+                "ctrl+/",
+                KeyMapPress::parse("ctrl+/").unwrap().remove(0),
+                true,
+            ),
+            (
+                "space",
+                KeyMapPress::parse("shift+space").unwrap().remove(0),
+                true,
+            ),
+            (
+                "ф",
+                press(KeyMapKey::Logical(Key::Character("ф".into()))),
+                true,
+            ),
+            ("[f5]", KeyMapPress::parse("[f5]").unwrap().remove(0), true),
+            ("KeyA by code", press(KeyMapKey::Physical(Code::KeyA)), true),
+            (
+                "Control alone",
+                press(KeyMapKey::Logical(Key::Named(NamedKey::Control))),
+                true,
+            ),
+            (
+                "an unnamed key",
+                press(KeyMapKey::Logical(Key::Named(NamedKey::BrowserBack))),
+                false,
+            ),
+        ] {
+            assert_eq!(press.reads_back(), reads_back, "{what}");
         }
     }
 }

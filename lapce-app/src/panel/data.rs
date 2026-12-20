@@ -1,10 +1,8 @@
-use std::{rc::Rc, sync::Arc};
+use std::{path::PathBuf, rc::Rc};
 
 use floem::{
     kurbo::Size,
-    reactive::{
-        Memo, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith, use_context,
-    },
+    reactive::{Memo, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
 };
 use serde::{Deserialize, Serialize};
 
@@ -90,6 +88,8 @@ pub struct PanelData {
     pub size: RwSignal<PanelSize>,
     pub available_size: Memo<Size>,
     pub sections: RwSignal<im::HashMap<PanelSection, RwSignal<bool>>>,
+    /// The files collapsed in the problem panel, by section.
+    pub problem_collapsed: RwSignal<im::HashSet<(PanelSection, PathBuf)>>,
     pub common: Rc<CommonData>,
 }
 
@@ -174,6 +174,7 @@ impl PanelData {
             size,
             available_size,
             sections,
+            problem_collapsed: cx.create_rw_signal(im::HashSet::new()),
             common,
         }
     }
@@ -239,15 +240,29 @@ impl PanelData {
     }
 
     pub fn is_panel_visible(&self, kind: &PanelKind) -> bool {
-        if let Some((index, position)) = self.panel_position(kind) {
-            if let Some(style) = self
-                .styles
-                .with_untracked(|styles| styles.get(&position).cloned())
-            {
-                return style.active == index && style.shown;
-            }
+        self.is_panel_shown(kind, false)
+    }
+
+    /// Whether `kind` is the selected panel of a shown position.
+    pub fn is_panel_shown(&self, kind: &PanelKind, tracked: bool) -> bool {
+        let position = |panels: &PanelOrder| panel_position(panels, kind);
+        let Some((index, position)) = (if tracked {
+            self.panels.with(position)
+        } else {
+            self.panels.with_untracked(position)
+        }) else {
+            return false;
+        };
+        let shown = |styles: &im::HashMap<PanelPosition, PanelStyle>| {
+            styles
+                .get(&position)
+                .is_some_and(|style| style.shown && style.active == index)
+        };
+        if tracked {
+            self.styles.with(shown)
+        } else {
+            self.styles.with_untracked(shown)
         }
-        false
     }
 
     pub fn show_panel(&self, kind: &PanelKind) {
@@ -430,7 +445,7 @@ impl PanelData {
             style.shown = true;
         });
 
-        let db: Arc<LapceDb> = use_context().unwrap();
+        let db = LapceDb::global();
         db.save_panel_orders(self.panels.get_untracked());
     }
 

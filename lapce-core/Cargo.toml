@@ -14,7 +14,6 @@ strum        = { workspace = true }
 strum_macros = { workspace = true }
 thiserror    = { workspace = true }
 tracing      = { workspace = true }
-include_dir  = { workspace = true }
 regex        = { workspace = true }
 
 lsp-types         = { workspace = true }
@@ -27,9 +26,12 @@ slotmap     = "1.0"
 arc-swap    = "1.6.0"
 tree-sitter = "0.22.6"
 ahash       = "0.8.11"
-remain      = "0.2"
-hashbrown   = { version = "0.14.5", features = ["raw"] }
+remain      = { workspace = true }
+hashbrown   = { workspace = true, features = ["raw"] }
 
+
+[dev-dependencies]
+tempfile = { workspace = true }
 
 [features]
 default      = []
@@ -40,4 +42,4 @@ distribution = []
 anyhow = { workspace = true }
 
 [target.'cfg(not(target_os = "linux"))'.build-dependencies]
-git2   = { workspace = true }
+git2 = { workspace = true }

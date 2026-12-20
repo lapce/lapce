@@ -1,0 +1,270 @@
+common	F1	palette.command	None	0
+common	Alt+ArrowUp	move_line_up	None	2
+common	Alt+ArrowDown	move_line_down	None	2
+common	Delete	delete_forward	Some("!file_explorer_focus")	2
+common	Backspace	delete_backward	None	2
+common	Shift+Backspace	delete_forward	None	2
+common	Home	line_start_non_blank	None	7
+common	End	line_end	None	7
+common	PageUp	page_up	None	0
+common	PageDown	page_down	None	0
+common	Ctrl+PageUp	scroll_up	None	0
+common	Ctrl+PageDown	scroll_down	None	0
+common	Alt+Shift+i	insert_cursor_end_of_line	None	2
+common	Ctrl+Tab	next_editor_tab	None	0
+common	Ctrl+Shift+Tab	previous_editor_tab	None	0
+common	F2	rename_symbol	Some("!file_explorer_focus")	0
+common	F12	goto_definition	None	0
+common	g f	show_code_actions	None	1
+common	F8	next_error	None	0
+common	Shift+F8	previous_error	None	0
+common	Ctrl+-	jump_location_backward	None	2
+common	Ctrl+_	jump_location_forward	None	2
+common	Ctrl+`	toggle_terminal_focus	None	0
+common	F2	file_explorer.rename	Some("file_explorer_focus")	0
+common	Delete	file_explorer.trash	Some("file_explorer_focus")	0
+common	Tab	jump_to_next_snippet_placeholder	Some("in_snippet")	2
+common	Shift+Tab	jump_to_prev_snippet_placeholder	Some("in_snippet")	2
+common	Escape	clear_search	Some("search_active || search_focus")	0
+common	Ctrl+Shift+ArrowUp	select_next_syntax_item	None	0
+common	Ctrl+Shift+ArrowDown	select_previous_syntax_item	None	0
+common	Ctrl+m	list.select	Some("list_focus")	0
+common	Tab	list.select	Some("completion_focus")	0
+common	Enter	list.select	Some("list_focus")	0
+common	Ctrl+p	list.previous	Some("list_focus")	0
+common	ArrowUp	list.previous	Some("list_focus")	0
+common	PageUp	list.previous_page	Some("list_focus")	0
+common	Ctrl+n	list.next	Some("list_focus")	0
+common	ArrowDown	list.next	Some("list_focus")	0
+common	PageDown	list.next_page	Some("list_focus")	0
+common	o	list.expand	Some("list_focus")	1
+common	/	palette.line	None	1
+common	Escape	modal.close	Some("modal_focus || completion_focus")	0
+common	Tab	inline_completion.select	Some("inline_completion_visible && !search_focus && !modal_focus && !list_focus && !search_active")	2
+common	Escape	inline_completion.cancel	Some("inline_completion_visible && !search_focus && !modal_focus && !list_focus && !search_active")	2
+common	Alt+[	inline_completion.previous	Some("inline_completion_visible && !search_focus && !modal_focus && !list_focus && !search_active")	2
+common	Alt+]	inline_completion.next	Some("inline_completion_visible && !search_focus && !modal_focus && !list_focus && !search_active")	2
+common	Alt+\	inline_completion.invoke	Some("!inline_completion_visible && !search_focus && !modal_focus && !list_focus && !search_active")	2
+common	ArrowRight	right	None	7
+common	ArrowLeft	left	None	7
+common	ArrowUp	up	Some("!list_focus")	7
+common	ArrowDown	down	Some("!list_focus")	7
+common	Ctrl+h	delete_backward	None	2
+common	Enter	insert_new_line	Some("!list_focus && !input_focus")	2
+common	Tab	focus_replace_editor	Some("search_focus")	0
+common	Tab	focus_find_editor	Some("replace_focus")	0
+common	Shift+Enter	search_backward	Some("search_focus")	2
+common	Enter	search_forward	Some("search_focus")	2
+common	Enter	global_search_refresh	Some("global_search_focus")	2
+common	Enter	confirm_rename	Some("rename_focus")	2
+common	Tab	insert_tab	Some("!in_snippet && !completion_focus && !inline_completion_visible && !search_focus && !replace_focus")	2
+common	Ctrl+m	insert_new_line	Some("!list_focus")	2
+common	Alt+Shift+ArrowUp	duplicate_line_up	None	2
+common	Alt+Shift+ArrowDown	duplicate_line_down	None	2
+common	Escape	normal_mode	Some("!search_focus && !modal_focus && !search_active && !inline_completion_visible")	7
+common	Ctrl+c	normal_mode	Some("!search_focus && !modal_focus && !search_active")	7
+common	Ctrl+[	normal_mode	Some("!search_focus && !search_active")	7
+common	:	palette.command	None	1
+common	Shift+g	go_to_line_default_last	None	5
+common	g g	go_to_line_default_first	None	5
+common	h	left	None	5
+common	j	down	None	5
+common	k	up	None	5
+common	l	right	None	5
+common	a	append	None	1
+common	Shift+a	append_end_of_line	None	1
+common	i	insert_mode	None	1
+common	u	undo	None	1
+common	Ctrl+r	redo	None	1
+common	Ctrl+i	jump_location_forward_local	None	1
+common	Ctrl+o	jump_location_backward_local	None	1
+common	Ctrl+n	goto_definition	None	1
+common	g d	goto_definition	None	1
+common	g h	show_hover	None	1
+common	p	paste	None	5
+common	Shift+p	paste_before	None	5
+common	Shift+j	join_lines	None	1
+common	y	yank	None	4
+common	x	delete_forward	None	5
+common	Ctrl+p	get_references	None	1
+common	s	delete_forward_and_insert	None	5
+common	c	delete_forward_and_insert	None	4
+common	Shift+s	delete_line_and_insert	None	1
+common	c c	delete_line_and_insert	None	1
+common	c w	delete_word_and_insert	None	1
+common	c e	delete_word_and_insert	None	1
+common	Shift+i	insert_first_non_blank	None	5
+common	o	new_line_below	None	5
+common	0	line_start	None	5
+common	^	line_start_non_blank	None	5
+common	$	line_end	None	5
+common	w	word_forward	None	5
+common	e	word_end_forward	None	5
+common	b	word_backward	None	5
+common	Shift+o	new_line_above	None	5
+common	Ctrl+e	scroll_down	None	5
+common	Ctrl+y	scroll_up	None	5
+common	Ctrl+u	page_up	None	5
+common	Ctrl+d	page_down	None	5
+common	z z	center_of_window	None	5
+common	z t	top_of_window	None	5
+common	z b	bottom_of_window	None	5
+common	d	delete_forward	None	4
+common	m	create_mark	None	5
+common	'	go_to_mark	None	5
+common	f	inline_find_right	None	5
+common	Shift+f	inline_find_left	None	5
+common	;	repeat_last_inline_find	None	5
+common	d	motion_mode_delete	None	1
+common	>	motion_mode_indent	None	1
+common	<	motion_mode_outdent	None	1
+common	y	motion_mode_yank	None	1
+common	*	search_whole_word_forward	None	5
+common	n	search_forward	None	5
+common	Shift+n	search_backward	None	5
+common	%	match_pairs	None	5
+common	] )	next_unmatched_right_bracket	None	5
+common	[ (	previous_unmatched_left_bracket	None	5
+common	] }	next_unmatched_right_curly_bracket	None	5
+common	[ {	previous_unmatched_left_curly_bracket	None	5
+common	v	toggle_visual_mode	None	5
+common	Shift+v	toggle_linewise_visual_mode	None	5
+common	Ctrl+v	toggle_blockwise_visual_mode	None	5
+common	Ctrl+w l	split_right	None	1
+common	Ctrl+w h	split_left	None	1
+common	Ctrl+w j	split_down	None	1
+common	Ctrl+w k	split_up	None	1
+common	Ctrl+w s	split_horizontal	None	1
+common	Ctrl+w v	split_vertical	None	1
+common	Ctrl+w c	split_close	None	1
+common	Ctrl+w x	split_exchange	None	1
+common	Space	toggle_code_glance	None	5
+common	>	indent_line	None	4
+common	<	outdent_line	None	4
+common	Shift+c	delete_to_end_and_insert	None	1
+macos	Meta+Shift+w	window_close	None	0
+macos	Meta+p	palette	None	0
+macos	Meta+Shift+p	palette.command	None	0
+macos	Meta+e	toggle_code_glance	None	2
+macos	Meta+,	open_settings	None	0
+macos	Meta+k Meta+s	open_keyboard_shortcuts	None	0
+macos	Meta+=	zoom_in	None	0
+macos	Meta+-	zoom_out	None	0
+macos	Meta+Enter	source_control_commit	Some("source_control_focus")	0
+macos	Meta+z	undo	None	0
+macos	Meta+Shift+z	redo	None	0
+macos	Meta+y	redo	None	0
+macos	Meta+x	clipboard_cut	None	0
+macos	Meta+c	clipboard_copy	None	0
+macos	Meta+v	clipboard_paste	None	0
+macos	Meta+f	search	None	0
+macos	Alt+ArrowRight	word_end_forward	None	2
+macos	Alt+ArrowLeft	word_backward	None	2
+macos	Meta+ArrowLeft	line_start_non_blank	None	2
+macos	Meta+ArrowRight	line_end	None	2
+macos	Ctrl+a	line_start_non_blank	None	2
+macos	Ctrl+e	line_end	None	2
+macos	Meta+Shift+k	delete_line	None	2
+macos	Alt+Backspace	delete_word_backward	None	2
+macos	Meta+Backspace	delete_to_beginning_of_line	None	2
+macos	Ctrl+k	delete_to_end_of_line	None	2
+macos	Alt+Delete	delete_word_forward	None	2
+macos	Meta+|	match_pairs	None	2
+macos	Meta+/	toggle_line_comment	None	0
+macos	Meta+]	indent_line	None	0
+macos	Meta+[	outdent_line	None	0
+macos	Meta+a	select_all	None	0
+macos	Meta+Enter	new_line_below	Some("!source_control_focus")	2
+macos	Meta+Shift+Enter	new_line_above	None	2
+macos	Alt+Meta+ArrowUp	insert_cursor_above	None	2
+macos	Alt+Meta+ArrowDown	insert_cursor_below	None	2
+macos	Meta+l	select_current_line	None	2
+macos	Meta+Shift+l	select_all_current	None	2
+macos	Meta+u	select_undo	None	2
+macos	Meta+d	select_next_current	None	2
+macos	Meta+k Meta+d	select_skip_current	None	2
+macos	Meta+s	save	None	0
+macos	Meta+o	open_file	None	0
+macos	Meta+n	new_file	None	0
+macos	Meta+w	split_close	None	0
+macos	Meta+k f	close_folder	None	0
+macos	Meta+\	split_vertical	None	0
+macos	Ctrl+Space	get_completion	None	2
+macos	Meta+i	get_completion	None	2
+macos	Ctrl+Shift+Space	get_signature	None	2
+macos	Meta+.	show_code_actions	None	0
+macos	Meta+Shift+e	toggle_file_explorer_focus	None	0
+macos	Meta+Shift+f	toggle_search_focus	None	0
+macos	Meta+Shift+x	toggle_plugin_focus	None	0
+macos	Meta+Shift+m	toggle_problem_focus	None	0
+macos	Meta+ArrowUp	document_start	None	0
+macos	Meta+ArrowDown	document_end	None	0
+macos	Ctrl+f	right	None	2
+macos	Ctrl+p	up	Some("!list_focus")	2
+macos	Ctrl+n	down	Some("!list_focus")	2
+macos	Meta+Shift+o	palette.symbol	None	0
+macos	Meta+t	palette.workspace_symbol	None	0
+macos	Ctrl+g	palette.line	None	0
+nonmacos	Alt+F4	close_window	None	0
+nonmacos	Ctrl+p	palette	None	0
+nonmacos	Ctrl+Shift+p	palette.command	None	0
+nonmacos	Ctrl+e	toggle_code_glance	None	2
+nonmacos	Ctrl+,	open_settings	None	0
+nonmacos	Ctrl+k Ctrl+s	open_keyboard_shortcuts	None	0
+nonmacos	Ctrl+=	zoom_in	None	0
+nonmacos	Ctrl+-	zoom_out	None	0
+nonmacos	Ctrl+Enter	source_control_commit	Some("source_control_focus")	0
+nonmacos	Ctrl+Shift+c	clipboard_copy	None	8
+nonmacos	Ctrl+Shift+v	clipboard_paste	None	8
+nonmacos	Ctrl+z	undo	None	2
+nonmacos	Ctrl+Shift+z	redo	None	2
+nonmacos	Ctrl+y	redo	None	2
+nonmacos	Ctrl+x	clipboard_cut	None	2
+nonmacos	Shift+Delete	clipboard_cut	None	2
+nonmacos	Ctrl+c	clipboard_copy	None	2
+nonmacos	Ctrl+Insert	clipboard_copy	None	2
+nonmacos	Ctrl+v	clipboard_paste	None	2
+nonmacos	Shift+Insert	clipboard_paste	None	2
+nonmacos	Ctrl+f	search	None	0
+nonmacos	Ctrl+ArrowRight	word_end_forward	None	2
+nonmacos	Ctrl+ArrowLeft	word_backward	None	2
+nonmacos	Ctrl+Backspace	delete_word_backward	None	2
+nonmacos	Ctrl+Delete	delete_word_forward	None	2
+nonmacos	Ctrl+|	match_pairs	None	2
+nonmacos	Ctrl+/	toggle_line_comment	None	0
+nonmacos	Ctrl+]	indent_line	None	0
+nonmacos	Ctrl+[	outdent_line	None	0
+nonmacos	Ctrl+a	select_all	None	0
+nonmacos	Ctrl+Enter	new_line_below	Some("!source_control_focus")	2
+nonmacos	Ctrl+Shift+Enter	new_line_above	None	2
+nonmacos	Ctrl+Alt+ArrowUp	insert_cursor_above	None	2
+nonmacos	Ctrl+Alt+ArrowDown	insert_cursor_below	None	2
+nonmacos	Ctrl+l	select_current_line	None	2
+nonmacos	Ctrl+Shift+l	select_all_current	None	2
+nonmacos	Ctrl+u	select_undo	None	2
+nonmacos	Ctrl+d	select_next_current	None	2
+nonmacos	Ctrl+k Ctrl+d	select_skip_current	None	2
+nonmacos	Ctrl+s	save	None	0
+nonmacos	Ctrl+o	open_file	None	0
+nonmacos	Ctrl+n	new_file	None	0
+nonmacos	Ctrl+w	split_close	None	2
+nonmacos	Ctrl+k f	close_folder	None	0
+nonmacos	Ctrl+F4	split_close	None	0
+nonmacos	Ctrl+\	split_vertical	None	0
+nonmacos	Ctrl+Space	get_completion	None	2
+nonmacos	Ctrl+i	get_completion	None	2
+nonmacos	Ctrl+Shift+Space	get_signature	None	2
+nonmacos	Ctrl+.	show_code_actions	None	0
+nonmacos	Ctrl+Shift+e	toggle_file_explorer_focus	None	0
+nonmacos	Ctrl+Shift+f	toggle_search_focus	None	0
+nonmacos	Ctrl+Shift+x	toggle_plugin_focus	None	0
+nonmacos	Ctrl+Shift+m	toggle_problem_focus	None	0
+nonmacos	Ctrl+Home	document_start	None	0
+nonmacos	Ctrl+End	document_end	None	0
+nonmacos	Ctrl+b	left	None	1
+nonmacos	Ctrl+f	right	None	1
+nonmacos	Ctrl+p	up	Some("!list_focus")	1
+nonmacos	Ctrl+n	down	Some("!list_focus")	1
+nonmacos	Ctrl+Shift+o	palette.symbol	None	0
+nonmacos	Ctrl+t	palette.workspace_symbol	None	0
+nonmacos	Ctrl+g	palette.line	None	0
