@@ -1321,7 +1321,9 @@ fn get_sticky_header_info(
 }
 
 fn set_sticky_header_height(signal: RwSignal<f64>, height: f64) {
-    signal.set(height);
+    if signal.get_untracked() != height {
+        signal.set(height);
+    }
 }
 
 pub fn editor_container_view(
