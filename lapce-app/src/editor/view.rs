@@ -1281,7 +1281,7 @@ fn get_sticky_header_info(
     };
 
     if total_sticky_lines == 0 {
-        sticky_header_height_signal.set(0.0);
+        set_sticky_header_height(sticky_header_height_signal, 0.0);
         return StickyHeaderInfo {
             sticky_lines: Vec::new(),
             last_sticky_should_scroll: false,
@@ -1312,12 +1312,16 @@ fn get_sticky_header_info(
         })
         .sum();
 
-    sticky_header_height_signal.set(sticky_header_height);
+    set_sticky_header_height(sticky_header_height_signal, sticky_header_height);
     StickyHeaderInfo {
         sticky_lines,
         last_sticky_should_scroll,
         y_diff,
     }
+}
+
+fn set_sticky_header_height(signal: RwSignal<f64>, height: f64) {
+    signal.set(height);
 }
 
 pub fn editor_container_view(
@@ -2800,10 +2804,58 @@ fn cancel_when_inactive(
 
 #[cfg(test)]
 mod tests {
-    use floem::reactive::{Effect, RwSignal, Scope, SignalGet, SignalUpdate};
+    use floem::{
+        headless::{HeadlessHarness, TestRoot},
+        reactive::{Effect, RwSignal, Scope, SignalGet, SignalUpdate},
+        views::{Decorators, Empty},
+    };
 
-    use super::cancel_when_inactive;
+    use super::{cancel_when_inactive, set_sticky_header_height};
     use crate::listener::Listener;
+
+    /// A window whose one view takes its height from `height`, as the sticky header does, with
+    /// its first passes settled and counted.
+    fn a_view_sized_by(height: RwSignal<f64>) -> HeadlessHarness {
+        let root = TestRoot::new();
+        let view =
+            Empty::new().style(move |s| s.width(100.0).height(height.get() as f32));
+        let mut harness = HeadlessHarness::new_with_size(root, view, 200.0, 200.0);
+        harness.settle().unwrap();
+        harness.counts();
+        harness
+    }
+
+    #[test]
+    fn writing_the_sticky_header_height_it_already_has_restyles_nothing() {
+        let height = RwSignal::new(40.0);
+        let mut harness = a_view_sized_by(height);
+        set_sticky_header_height(height, 40.0);
+        harness.settle().unwrap();
+        let counts = harness.counts();
+        assert_eq!(counts.restyles, 0, "{counts:?}");
+    }
+
+    #[test]
+    fn a_new_sticky_header_height_restyles_the_header() {
+        let height = RwSignal::new(40.0);
+        let mut harness = a_view_sized_by(height);
+        set_sticky_header_height(height, 60.0);
+        harness.settle().unwrap();
+        let counts = harness.counts();
+        assert_eq!(counts.restyles, 1, "{counts:?}");
+        assert_eq!(height.get_untracked(), 60.0);
+    }
+
+    #[test]
+    fn no_sticky_lines_after_a_header_write_a_height_of_0() {
+        let height = RwSignal::new(40.0);
+        let mut harness = a_view_sized_by(height);
+        set_sticky_header_height(height, 0.0);
+        harness.settle().unwrap();
+        let counts = harness.counts();
+        assert_eq!(counts.restyles, 1, "{counts:?}");
+        assert_eq!(height.get_untracked(), 0.0);
+    }
 
     #[test]
     fn a_completion_a_command_starts_as_its_editor_becomes_active_is_kept() {
