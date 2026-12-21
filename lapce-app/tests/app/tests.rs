@@ -6317,9 +6317,10 @@ fn a_file_open_in_two_other_groups_opens_in_the_leftmost() {
     );
 }
 
+/// The groups are saved with none focused and restored by Reload Window, which leaves tabs and
+/// no active one.
 fn with_no_active_group_a_file_opens_in_the_leftmost() {
     let mut lapce = three_groups(Fixture::new().file("b.txt", "beta\n"));
-    let on_screen = groups_on_screen(&lapce);
     lapce.with_app(|app| {
         use floem::reactive::SignalUpdate;
         app.active_window_tab()
@@ -6328,6 +6329,15 @@ fn with_no_active_group_a_file_opens_in_the_leftmost() {
             .active_editor_tab
             .set(None);
     });
+    lapce.run_command("Reload Window");
+    lapce.settle();
+    assert_eq!(
+        groups_on_screen(&lapce).len(),
+        3,
+        "the three groups are restored"
+    );
+    assert_eq!(active_group(&lapce), None, "restored with no active group");
+    let on_screen = groups_on_screen(&lapce);
     lapce.click_node("TreeItem \"b.txt\"");
     lapce.settle();
     assert_eq!(
