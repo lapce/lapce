@@ -761,9 +761,6 @@ impl AppData {
                 let pocket_removed = tab.as_ref().is_some_and(|tab| {
                     tab.common.focus_targets.take_pocket_removed()
                 });
-                if pocket_removed {
-                    requested.set(None);
-                }
                 if window_state.is_focus_within(target.get_element_id()) {
                     requested.set(None);
                     pocket_before.set(false);

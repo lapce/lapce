@@ -304,11 +304,6 @@ fn text_input_full<T: KeyPressFocus + 'static>(
             keyboard_focus.set(true);
             common_keyboard_focus.set(Some(id));
         })
-        .on_cleanup(move || {
-            if keyboard_focus.get_untracked() {
-                focus_targets.pocket_removed();
-            }
-        })
         .on_event_stop(listener::FocusLost, move |_, _| {
             keyboard_focus.set(false);
             if common_keyboard_focus.get_untracked() == Some(id) {
