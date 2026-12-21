@@ -256,7 +256,6 @@ impl Fixture {
     }
 
     /// Writes `toml` as the profile's keymaps.toml.
-    #[cfg(feature = "automation")]
     pub fn keymaps(self, toml: &str) -> Fixture {
         let config = self.profile.path().join("config");
         std::fs::create_dir_all(&config).unwrap();
