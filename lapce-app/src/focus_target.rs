@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use floem::{
     AnyView, IntoView, View, ViewId,
     accesskit::Role,
-    reactive::{RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
+    reactive::{RwSignal, Scope, SignalUpdate, SignalWith},
     views::Decorators,
 };
 use lapce_rpc::terminal::TermId;
@@ -38,30 +38,13 @@ pub enum FocusTarget {
 #[derive(Clone, Copy)]
 pub struct FocusTargets {
     views: RwSignal<HashMap<FocusTarget, ViewId>>,
-    pocket_removed: RwSignal<bool>,
 }
 
 impl FocusTargets {
     pub fn new(cx: Scope) -> Self {
         Self {
             views: cx.create_rw_signal(HashMap::new()),
-            pocket_removed: cx.create_rw_signal(false),
         }
-    }
-
-    /// Notes that a pocket was removed while it held floem's focus. Lapce's pin of floem leaves
-    /// focus on a removed view, so the window gives it to the target instead.
-    pub fn pocket_removed(&self) {
-        self.pocket_removed.set(true);
-    }
-
-    /// Whether a pocket was removed holding focus since the last call.
-    pub fn take_pocket_removed(&self) -> bool {
-        let removed = self.pocket_removed.get_untracked();
-        if removed {
-            self.pocket_removed.set(false);
-        }
-        removed
     }
 
     /// Records `view` as where `target` is shown. Call [`FocusTargets::unregister`] when the
