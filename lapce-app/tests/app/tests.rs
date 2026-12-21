@@ -645,6 +645,22 @@ pub const ALL: &[Test] = &[
         "an_update_of_100_diagnostics_with_the_problem_panel_shown_stays_within_its_work_budget",
         an_update_of_100_diagnostics_with_the_problem_panel_shown_stays_within_its_work_budget,
     ),
+    Test::headless_only(
+        "each_open_editors_group_is_its_split_from_the_left",
+        each_open_editors_group_is_its_split_from_the_left,
+    ),
+    Test::headless_only(
+        "open_editors_follows_a_split_exchange",
+        open_editors_follows_a_split_exchange,
+    ),
+    Test::headless_only(
+        "a_file_open_in_two_other_groups_opens_in_the_leftmost",
+        a_file_open_in_two_other_groups_opens_in_the_leftmost,
+    ),
+    Test::headless_only(
+        "with_no_active_group_a_file_opens_in_the_leftmost",
+        with_no_active_group_a_file_opens_in_the_leftmost,
+    ),
 ];
 
 fn the_explorer_lists_the_fixtures_files() {
@@ -6142,4 +6158,181 @@ fn a_ui_scale_change_with_no_resize_moves_the_panel_space_to_the_window() {
         after.window
     );
     assert_fits(&after, DRAG_AREAS_SHOW);
+}
+
+/// The editor groups by where they are on screen: left to right, then top to bottom.
+fn groups_on_screen(
+    lapce: &Lapce,
+) -> Vec<(lapce_app::id::EditorTabId, (f64, f64, f64, f64))> {
+    lapce.with_app(|app| {
+        use floem::reactive::{SignalGet, SignalWith};
+        let mut groups: Vec<_> = app
+            .active_window_tab()
+            .unwrap()
+            .main_split
+            .editor_tabs
+            .get_untracked()
+            .iter()
+            .map(|(id, tab)| {
+                let rect = tab.with_untracked(|tab| {
+                    tab.layout_rect.with_origin(tab.window_origin)
+                });
+                (*id, (rect.x0, rect.y0, rect.width(), rect.height()))
+            })
+            .collect();
+        groups
+            .sort_by(|(_, a), (_, b)| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        groups
+    })
+}
+
+fn active_group(lapce: &Lapce) -> Option<lapce_app::id::EditorTabId> {
+    lapce.with_app(|app| {
+        use floem::reactive::SignalGet;
+        app.active_window_tab()
+            .unwrap()
+            .main_split
+            .active_editor_tab
+            .get_untracked()
+    })
+}
+
+/// Makes the group `n`-th from the left active by clicking inside it.
+fn click_group(lapce: &mut Lapce, n: usize) {
+    let (_, (x, y, w, h)) = groups_on_screen(lapce)[n];
+    lapce.click_at(x + w / 2.0, y + h / 2.0);
+    lapce.settle();
+}
+
+/// Open Editors lists "Group 1" to "Group n" top to bottom, and a click on a file row under
+/// "Group n" makes the group n-th from the left active.
+fn assert_open_editors_match_the_screen(lapce: &mut Lapce) {
+    let on_screen = groups_on_screen(lapce);
+    let outline = lapce.snapshot();
+    let labels: Vec<&str> = nodes(&outline)
+        .filter(|node| node.starts_with("Label value=\"Group "))
+        .collect();
+    let expected: Vec<String> = (1..=on_screen.len())
+        .map(|n| format!("Label value=\"Group {n}\""))
+        .collect();
+    assert!(
+        labels.len() == expected.len()
+            && labels
+                .iter()
+                .zip(&expected)
+                .all(|(label, e)| label.starts_with(e.as_str())),
+        "the groups are listed as {expected:?}; listed: {labels:?}"
+    );
+    for (n, (expected, _)) in on_screen.iter().enumerate() {
+        let group = format!("Label value=\"Group {}\"", n + 1);
+        let outline = lapce.snapshot();
+        let row = nodes(&outline)
+            .skip_while(|node| !node.starts_with(&group))
+            .skip(1)
+            .find(|node| node.starts_with("Label value=\""))
+            .unwrap_or_else(|| {
+                panic!("a file row under {group}; outline:\n{outline}")
+            });
+        let id = node_id(row).unwrap();
+        lapce.scroll_node_into_view(id);
+        lapce.settle();
+        let outline = lapce.snapshot();
+        let (x, y, w, h) = nodes(&outline)
+            .find(|node| node_id(node) == Some(id))
+            .and_then(bounds)
+            .unwrap_or_else(|| {
+                panic!("the row under {group} has bounds; outline:\n{outline}")
+            });
+        lapce.click_at(x + w / 2.0, y + h / 2.0);
+        lapce.settle();
+        assert_eq!(
+            active_group(lapce),
+            Some(*expected),
+            "clicking {row} under {group} makes the group {} from the left active; \
+             groups on screen: {on_screen:?}",
+            n + 1
+        );
+    }
+}
+
+/// a.txt split twice from the first group, so the groups are A | C | B by creation.
+fn three_groups(fixture: Fixture) -> Lapce {
+    let mut lapce = Lapce::start(fixture.file("a.txt", "alpha\n"));
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.run_command("Split Vertical");
+    lapce.settle();
+    click_group(&mut lapce, 0);
+    lapce.run_command("Split Vertical");
+    lapce.settle();
+    assert_eq!(groups_on_screen(&lapce).len(), 3, "three groups");
+    lapce
+}
+
+fn each_open_editors_group_is_its_split_from_the_left() {
+    let mut lapce = three_groups(Fixture::new());
+    assert_open_editors_match_the_screen(&mut lapce);
+}
+
+fn open_editors_follows_a_split_exchange() {
+    let mut lapce = three_groups(Fixture::new());
+    assert_open_editors_match_the_screen(&mut lapce);
+    let before = groups_on_screen(&lapce);
+    click_group(&mut lapce, 0);
+    lapce.run_command("Split Exchange");
+    lapce.settle();
+    let after = groups_on_screen(&lapce);
+    assert_eq!(
+        (after[0].0, after[1].0),
+        (before[1].0, before[0].0),
+        "Split Exchange swaps the first two groups"
+    );
+    assert_open_editors_match_the_screen(&mut lapce);
+}
+
+fn a_file_open_in_two_other_groups_opens_in_the_leftmost() {
+    let mut lapce = Lapce::start(
+        Fixture::new()
+            .file("a.txt", "alpha\n")
+            .file("b.txt", "beta\n"),
+    );
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.run_command("Split Vertical");
+    lapce.settle();
+    click_group(&mut lapce, 1);
+    lapce.click_node("TreeItem \"b.txt\"");
+    lapce.settle();
+    lapce.run_command("Go to Location");
+    lapce.run_command("Split Vertical");
+    lapce.settle();
+    let on_screen = groups_on_screen(&lapce);
+    assert_eq!(on_screen.len(), 3, "three groups");
+    click_group(&mut lapce, 0);
+    lapce.click_node("TreeItem \"b.txt\"");
+    lapce.settle();
+    assert_eq!(
+        active_group(&lapce),
+        Some(on_screen[1].0),
+        "b.txt, open in the second and third groups from the left, opens in the second; \
+         groups on screen: {on_screen:?}"
+    );
+}
+
+fn with_no_active_group_a_file_opens_in_the_leftmost() {
+    let mut lapce = three_groups(Fixture::new().file("b.txt", "beta\n"));
+    let on_screen = groups_on_screen(&lapce);
+    lapce.with_app(|app| {
+        use floem::reactive::SignalUpdate;
+        app.active_window_tab()
+            .unwrap()
+            .main_split
+            .active_editor_tab
+            .set(None);
+    });
+    lapce.click_node("TreeItem \"b.txt\"");
+    lapce.settle();
+    assert_eq!(
+        active_group(&lapce),
+        Some(on_screen[0].0),
+        "with no active group, b.txt opens in the leftmost; groups on screen: {on_screen:?}"
+    );
 }
