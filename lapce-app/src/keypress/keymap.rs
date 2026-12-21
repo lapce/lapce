@@ -311,7 +311,16 @@ impl FromStr for KeyMapKey {
     type Err = anyhow::Error;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        let key = if let Some(name) =
+        use floem::ui_events::pointer::PointerButton;
+        let pointer = match s.to_lowercase().as_str() {
+            "mousemiddle" => Some(PointerButton::Auxiliary),
+            "mouseforward" => Some(PointerButton::X2),
+            "mousebackward" => Some(PointerButton::X1),
+            _ => None,
+        };
+        let key = if let Some(button) = pointer {
+            KeyMapKey::Pointer(button)
+        } else if let Some(name) =
             s.strip_prefix('[').and_then(|s| s.strip_suffix(']'))
         {
             let code = match name.to_lowercase().as_str() {
