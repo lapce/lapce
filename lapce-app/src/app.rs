@@ -737,7 +737,8 @@ impl AppData {
         let pocket_before = Cell::new(false);
         let requested = Cell::new(None::<floem::ViewId>);
         let last_target = Cell::new(None::<floem::ViewId>);
-        let last_holder = Cell::new(None::<floem::ViewId>);
+        let last_place =
+            Cell::new((None::<floem::ViewId>, false, None::<floem::ViewId>));
         let complete_window_data = window_data.clone();
 
         view.window_scale(move || window_scale.get())
@@ -758,10 +759,21 @@ impl AppData {
                         window_state.is_focus_within(view.get_element_id())
                     })
                 });
-                let moved = last_holder
-                    .replace(holder.as_ref().map(|(_, view)| *view))
-                    != holder.as_ref().map(|(_, view)| *view);
+                // Where floem's focus is: the innermost target holding it, whether that target's
+                // own view has it, and the input that has it.
+                let holder_view = holder.as_ref().map(|(_, view)| *view);
+                let place = (
+                    holder_view,
+                    holder_view.is_some_and(|view| {
+                        window_state.is_focused(view.get_element_id())
+                    }),
+                    tab.as_ref()
+                        .and_then(|tab| tab.common.keyboard_focus.get_untracked()),
+                );
+                let moved = last_place.replace(place) != place;
+                // A Lapce focus write earlier in this update wins over floem's move.
                 if moved
+                    && !target_changed.get()
                     && let (Some(tab), Some((held, view))) = (&tab, &holder)
                     && *view != target_view.get_untracked()
                     && !tab.alert_data.active.get_untracked()
