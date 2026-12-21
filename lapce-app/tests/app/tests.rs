@@ -200,6 +200,14 @@ pub const ALL: &[Test] = &[
         an_open_settings_list_outside_every_target_keeps_floems_focus,
     ),
     Test::headless_only(
+        "a_wait_judges_no_moment_while_lapce_is_busy",
+        a_wait_judges_no_moment_while_lapce_is_busy,
+    ),
+    Test::headless_only(
+        "never_judges_only_settled_moments",
+        never_judges_only_settled_moments,
+    ),
+    Test::headless_only(
         "an_explorer_rename_from_the_palette_ends_with_focus_in_the_explorer",
         an_explorer_rename_from_the_palette_ends_with_focus_in_the_explorer,
     ),
@@ -2993,6 +3001,96 @@ fn an_open_settings_list_outside_every_target_keeps_floems_focus() {
     assert!(
         !in_settings(&outline, list) && focused_id(&mut lapce) == list,
         "the open list outside every target keeps floem's focus; outline:\n{outline}"
+    );
+}
+
+/// Keeps Lapce from settling until the returned guard drops. Headless only.
+fn keep_busy(lapce: &Lapce) -> floem::settle::PendingGuard {
+    lapce.with_app(|_| {
+        floem::settle::PendingWork::current().guard("a test keeping Lapce busy")
+    })
+}
+
+/// The message of the panic `run` ends in, or `None` when it returns.
+fn panic_of(run: impl FnOnce()) -> Option<String> {
+    let panicked =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).err()?;
+    Some(
+        panicked
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| panicked.downcast_ref::<&str>().map(|s| s.to_string()))
+            .unwrap_or_default(),
+    )
+}
+
+fn a_wait_judges_no_moment_while_lapce_is_busy() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    lapce.settle();
+    let busy = keep_busy(&lapce);
+    let judged = Arc::new(AtomicUsize::new(0));
+    let failure = panic_of(|| {
+        let judged = judged.clone();
+        lapce.wait_for_within(
+            std::time::Duration::from_secs(3),
+            "any outline",
+            move |_| {
+                judged.fetch_add(1, Ordering::SeqCst);
+                true
+            },
+        );
+    });
+    drop(busy);
+    assert_eq!(
+        judged.load(Ordering::SeqCst),
+        0,
+        "no outline is judged while Lapce is busy"
+    );
+    let failure = failure.expect("the wait fails at its bound");
+    assert!(
+        failure.contains("did not settle"),
+        "the failure says Lapce did not settle: {failure}"
+    );
+}
+
+fn never_judges_only_settled_moments() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    lapce.settle();
+    let held = Arc::new(AtomicBool::new(true));
+    let busy = keep_busy(&lapce);
+    let release = {
+        let held = held.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            held.store(false, Ordering::SeqCst);
+            drop(busy);
+        })
+    };
+    let wrong = held.clone();
+    lapce.never(
+        std::time::Duration::from_secs(3),
+        "a moment while Lapce was busy was judged",
+        move || wrong.load(Ordering::SeqCst),
+    );
+    release.join().unwrap();
+
+    let busy = keep_busy(&lapce);
+    let failure = panic_of(|| {
+        lapce.never(std::time::Duration::from_secs(2), "never true", || false)
+    });
+    drop(busy);
+    let failure = failure.expect("a period with no settled moment fails");
+    assert!(
+        failure.contains("did not settle"),
+        "the failure says Lapce did not settle: {failure}"
     );
 }
 
