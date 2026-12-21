@@ -661,6 +661,22 @@ pub const ALL: &[Test] = &[
         "with_no_active_group_a_file_opens_in_the_leftmost",
         with_no_active_group_a_file_opens_in_the_leftmost,
     ),
+    Test::headless_only(
+        "settings_controls_fit_a_narrow_settings_list",
+        settings_controls_fit_a_narrow_settings_list,
+    ),
+    Test::headless_only(
+        "a_narrow_settings_list_does_not_scroll_sideways",
+        a_narrow_settings_list_does_not_scroll_sideways,
+    ),
+    Test::headless_only(
+        "settings_controls_keep_their_widths_where_they_fit",
+        settings_controls_keep_their_widths_where_they_fit,
+    ),
+    Test::headless_only(
+        "an_open_settings_dropdown_list_is_as_wide_as_its_box",
+        an_open_settings_dropdown_list_is_as_wide_as_its_box,
+    ),
 ];
 
 fn the_explorer_lists_the_fixtures_files() {
@@ -6344,5 +6360,155 @@ fn with_no_active_group_a_file_opens_in_the_leftmost() {
         active_group(&lapce),
         Some(on_screen[0].0),
         "with no active group, b.txt opens in the leftmost; groups on screen: {on_screen:?}"
+    );
+}
+
+/// A window narrow enough that the settings list is under its 400 px cap.
+const NARROW: (u32, u32) = (690, 600);
+
+/// Opens Settings and returns its list's viewport and the nodes in the list.
+fn settings_list(lapce: &mut Lapce) -> ((f64, f64, f64, f64), Vec<String>) {
+    lapce.run_command("Open Settings");
+    lapce.settle();
+    let outline = lapce.snapshot();
+    let settings =
+        subtree(&outline, "Group \"Settings\"").expect("the Settings page");
+    let list = settings
+        .iter()
+        .filter(|node| node.starts_with("ScrollView"))
+        .nth(1)
+        .expect("the settings list");
+    let viewport = bounds(list).unwrap();
+    let id = node_id(list).unwrap();
+    let nodes = subtree(&outline, &format!("ScrollView #{id}"))
+        .unwrap()
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    (viewport, nodes)
+}
+
+/// The "Core: Color Theme" dropdown's box: from its value's left border to its arrow's right
+/// padding and border.
+fn color_theme_dropdown(outline: &str) -> (f64, f64) {
+    let value = find_node(outline, "Label value=\"Lapce Dark\"").and_then(bounds);
+    let arrow = nodes(outline)
+        .skip_while(|node| !node.starts_with("Label value=\"Lapce Dark\""))
+        .nth(1)
+        .and_then(bounds);
+    let ((x, ..), (ax, _, aw, _)) =
+        value.zip(arrow).expect("the color theme dropdown");
+    (x - 1.0, ax + aw + 5.0)
+}
+
+/// Opens the "Core: Color Theme" dropdown and returns its list's left and right edges.
+fn open_color_theme_list(lapce: &mut Lapce) -> (f64, f64) {
+    lapce.scroll_into_view("Label value=\"Lapce Dark\"");
+    lapce.settle();
+    lapce.click_node("Label value=\"Lapce Dark\"");
+    lapce.settle();
+    let outline = lapce.snapshot();
+    let (x, _, w, _) = find_node(&outline, "Label value=\"Lapce Light\"")
+        .and_then(bounds)
+        .unwrap_or_else(|| panic!("the open list; outline:\n{outline}"));
+    (x - 1.0, x + w + 1.0)
+}
+
+fn settings_controls_fit_a_narrow_settings_list() {
+    let mut lapce = Lapce::start(Fixture::new());
+    resized_window_layout(&mut lapce, NARROW.0, NARROW.1);
+    let ((x, _, w, _), nodes) = settings_list(&mut lapce);
+    assert!(w < 400.0, "the list is under its 400 px cap: {w}");
+    let (left, right) = (x + 50.0, x + w - 50.0);
+    let outside: Vec<&String> = nodes
+        .iter()
+        .filter(|node| {
+            bounds(node).is_some_and(|(nx, _, nw, _)| {
+                nx < left - 0.5 || nx + nw > right + 0.5
+            })
+        })
+        .collect();
+    assert!(
+        outside.is_empty(),
+        "every view in the list lies within its column, {left} to {right}; outside: {outside:#?}"
+    );
+}
+
+fn a_narrow_settings_list_does_not_scroll_sideways() {
+    let mut lapce = Lapce::start(Fixture::new());
+    resized_window_layout(&mut lapce, NARROW.0, NARROW.1);
+    let ((x, y, w, h), before) = settings_list(&mut lapce);
+    let first_x = |nodes: &[String]| bounds(&nodes[0]).unwrap().0;
+    let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+    lapce.with_headless(move |lapce| {
+        let window = lapce.app.windows()[0];
+        lapce.app.send_window_event(
+            window,
+            winit::event::WindowEvent::PointerMoved {
+                device_id: None,
+                position: winit::dpi::PhysicalPosition::new(cx, cy),
+                primary: true,
+                source: winit::event::PointerSource::Mouse,
+            },
+        );
+        lapce.app.send_window_event(
+            window,
+            winit::event::WindowEvent::MouseWheel {
+                device_id: None,
+                delta: winit::event::MouseScrollDelta::LineDelta(-20.0, 0.0),
+                phase: winit::event::TouchPhase::Moved,
+                source: winit::event::ScrollSource::Unknown,
+            },
+        );
+    });
+    lapce.settle();
+    let outline = lapce.snapshot();
+    let after: Vec<String> = nodes(&outline)
+        .filter(|node| node_id(node) == node_id(&before[0]))
+        .map(str::to_string)
+        .collect();
+    assert_eq!(
+        first_x(&after),
+        first_x(&before),
+        "a sideways wheel over the list leaves it where it was"
+    );
+}
+
+fn settings_controls_keep_their_widths_where_they_fit() {
+    let mut lapce = Lapce::start(Fixture::new());
+    let ((_, _, w, _), nodes) = settings_list(&mut lapce);
+    assert!(w >= 400.0, "the list is at its 400 px cap: {w}");
+    let input = nodes
+        .iter()
+        .find(|node| node.starts_with("TextInput value=\"monospace\""))
+        .and_then(|node| bounds(node))
+        .expect("the editor font family input");
+    assert!(
+        (input.2 - 300.0).abs() < 0.5,
+        "a text input is 300 px: {input:?}"
+    );
+    let outline = lapce.snapshot();
+    let (left, right) = color_theme_dropdown(&outline);
+    assert!(
+        (right - left - 250.0).abs() < 0.5,
+        "a dropdown box is 250 px: {left} to {right}"
+    );
+    let (list_left, list_right) = open_color_theme_list(&mut lapce);
+    assert!(
+        (list_right - list_left - 250.0).abs() < 0.5,
+        "an open dropdown list is 250 px: {list_left} to {list_right}"
+    );
+}
+
+fn an_open_settings_dropdown_list_is_as_wide_as_its_box() {
+    let mut lapce = Lapce::start(Fixture::new());
+    resized_window_layout(&mut lapce, NARROW.0, NARROW.1);
+    settings_list(&mut lapce);
+    let (list_left, list_right) = open_color_theme_list(&mut lapce);
+    let outline = lapce.snapshot();
+    let (left, right) = color_theme_dropdown(&outline);
+    assert!(
+        ((list_right - list_left) - (right - left)).abs() < 0.5,
+        "the open list, {list_left} to {list_right}, is as wide as its box, {left} to {right}"
     );
 }
