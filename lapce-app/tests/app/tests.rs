@@ -192,6 +192,14 @@ pub const ALL: &[Test] = &[
         a_floem_move_between_settings_inputs_after_an_unfollowed_one_is_followed,
     ),
     Test::headless_only(
+        "the_pockets_are_the_plain_inputs_and_what_lies_in_no_target",
+        the_pockets_are_the_plain_inputs_and_what_lies_in_no_target,
+    ),
+    Test::both(
+        "an_open_settings_list_outside_every_target_keeps_floems_focus",
+        an_open_settings_list_outside_every_target_keeps_floems_focus,
+    ),
+    Test::headless_only(
         "an_explorer_rename_from_the_palette_ends_with_focus_in_the_explorer",
         an_explorer_rename_from_the_palette_ends_with_focus_in_the_explorer,
     ),
@@ -2881,6 +2889,110 @@ fn a_floem_move_between_settings_inputs_after_an_unfollowed_one_is_followed() {
         active_tab_child(&lapce)
             .is_some_and(|(_, child)| matches!(child, EditorTabChild::Settings(_))),
         "the settings tab is active"
+    );
+}
+
+/// Moves floem's focus to the view `node`'s, or to Lapce's app view with `None`, from the
+/// editor, in the same update as Lapce writes its focus to the search panel, and returns the
+/// focused node once settled. Headless only.
+fn moved_with_a_search_write(lapce: &mut Lapce, node: Option<u64>) -> u64 {
+    use lapce_app::{panel::kind::PanelKind, window_tab::Focus};
+    lapce.focus_editor();
+    lapce.with_app(move |app| {
+        use floem::reactive::{SignalGet, SignalUpdate};
+        let windows = app.windows.get_untracked();
+        let window = windows.values().next().expect("a window");
+        let tabs = window.window_tabs.get_untracked();
+        let (_, tab) = tabs.iter().next().expect("a window tab");
+        let view = match node {
+            Some(node) => {
+                floem::ViewId::from_accesskit_id(floem::accesskit::NodeId(node))
+                    .expect("a view")
+            }
+            None => window.common.app_view_id.get_untracked(),
+        };
+        view.request_focus();
+        tab.common.focus.set(Focus::Panel(PanelKind::Search));
+    });
+    lapce.settle();
+    focused_id(lapce)
+}
+
+fn the_pockets_are_the_plain_inputs_and_what_lies_in_no_target() {
+    use lapce_app::{
+        focus_target::FocusTarget, panel::kind::PanelKind, window_tab::Focus,
+    };
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    editor_on_a_txt(&mut lapce);
+    lapce.click_panel_switcher("Search");
+    lapce.settle();
+    lapce.run_command("Split Vertical");
+    lapce.run_command("Open Settings");
+    let input = a_settings_input(&mut lapce);
+    lapce.scroll_into_view("CheckBox");
+    lapce.settle();
+    // Twice, so modal editing ends as it started.
+    for _ in 0..2 {
+        lapce.click_node("CheckBox");
+        lapce.settle();
+    }
+    let checkbox = focused_id(&mut lapce);
+    let settings = node_id(
+        find_node(&lapce.snapshot(), "Group \"Settings\"")
+            .expect("the settings tab"),
+    )
+    .unwrap();
+    let search = read_first_tab(&lapce, |tab| {
+        tab.common
+            .focus_targets
+            .view(&FocusTarget::Panel(PanelKind::Search))
+            .expect("the search panel is shown")
+            .accesskit_id()
+            .0
+    });
+
+    assert_eq!(
+        moved_with_a_search_write(&mut lapce, Some(input)),
+        input,
+        "a settings input is a pocket"
+    );
+    for (what, node) in [
+        ("a checkbox", Some(checkbox)),
+        ("the settings tab's own view", Some(settings)),
+        ("the app view", None),
+    ] {
+        let landed = moved_with_a_search_write(&mut lapce, node);
+        let outline = lapce.snapshot();
+        assert!(
+            landed == search
+                || subtree(&outline, &node_by_id(&outline, search)).is_some_and(
+                    |under| under.iter().any(|n| node_id(n) == Some(landed))
+                ),
+            "{what} is not a pocket: floem's focus goes to the search panel, not {}; outline:\n{outline}",
+            node_by_id(&outline, landed)
+        );
+        assert_eq!(lapce_focus(&lapce), Focus::Panel(PanelKind::Search));
+    }
+}
+
+fn an_open_settings_list_outside_every_target_keeps_floems_focus() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    editor_on_a_txt(&mut lapce);
+    lapce.run_command("Open Settings");
+    let current = "Label value=\"Lapce Dark\"";
+    lapce.scroll_into_view(current);
+    lapce.settle();
+    lapce.click_node(current);
+    lapce.settle();
+    lapce.wait_for("the colour theme list shows Lapce Light", |outline| {
+        has_node(outline, "Label value=\"Lapce Light\"")
+    });
+    let list = focused_id(&mut lapce);
+    lapce.settle();
+    let outline = lapce.snapshot();
+    assert!(
+        !in_settings(&outline, list) && focused_id(&mut lapce) == list,
+        "the open list outside every target keeps floem's focus; outline:\n{outline}"
     );
 }
 
