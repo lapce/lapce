@@ -3332,6 +3332,10 @@ fn tab_and_enter_answer_an_alert() {
 fn the_editor_and_terminal_keep_tab_and_alt_arrows() {
     let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
     editor_on_a_txt(&mut lapce);
+    // Settings, split beside the editor, gives Tab and Alt+arrows somewhere to go.
+    lapce.run_command("Split Vertical");
+    lapce.run_command("Open Settings");
+    lapce.focus_editor();
     let editor = focused_id(&mut lapce);
     lapce.press_key("Tab", &[]);
     lapce.settle();
@@ -3416,6 +3420,10 @@ fn popups_keep_tab_inside() {
     use lapce_app::{code_action::CodeActionStatus, window_tab::Focus};
     let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
     editor_on_a_txt(&mut lapce);
+    // Settings, split beside the editor, gives Tab somewhere to go outside each popup.
+    lapce.run_command("Split Vertical");
+    lapce.run_command("Open Settings");
+    lapce.focus_editor();
     lapce.press_command_key("p", &["shift"]);
     lapce.settle();
     let palette = focused_id(&mut lapce);
