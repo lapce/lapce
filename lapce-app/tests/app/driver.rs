@@ -650,8 +650,20 @@ impl Lapce {
     /// returns it; fails at the test's bound.
     #[track_caller]
     pub fn wait_for(&mut self, what: &str, done: impl Fn(&str) -> bool) -> String {
+        self.wait_for_within(remaining(), what, done)
+    }
+
+    /// [`Lapce::wait_for`], failing once `bound` has passed.
+    #[track_caller]
+    pub fn wait_for_within(
+        &mut self,
+        bound: Duration,
+        what: &str,
+        done: impl Fn(&str) -> bool,
+    ) -> String {
+        let until = Instant::now() + bound;
         let mut last = String::new();
-        while !remaining().is_zero() {
+        while Instant::now() < until {
             let _ = self.mcp.call("settle", json!({ "timeout_ms": 1000 }));
             last = self.snapshot();
             if done(&last) {
@@ -659,10 +671,7 @@ impl Lapce {
             }
             std::thread::sleep(Duration::from_millis(100));
         }
-        panic!(
-            "{what} did not happen in {:?}; last outline:\n{last}",
-            test_bound()
-        );
+        panic!("{what} did not happen in {bound:?}; last outline:\n{last}");
     }
 
     /// Waits until `done` holds, settling Lapce meanwhile, for something outside it; fails at the
