@@ -780,9 +780,10 @@ impl AppData {
                     }),
                 );
                 let moved = last_place.replace(place) != place;
+                let written = focus_written.replace(false);
                 // A Lapce focus write earlier in this update wins over floem's move.
                 if moved
-                    && !focus_written.replace(false)
+                    && !written
                     && let (Some(tab), Some((held, view))) = (&tab, &holder)
                     && *view != target_view.get_untracked()
                     && !tab.alert_data.active.get_untracked()
@@ -792,6 +793,7 @@ impl AppData {
                 if let Some(tab) = &tab {
                     tab.leave_closed_popup();
                 }
+                focus_written.set(false);
                 let target = target_view.get_untracked();
                 let changed = target_changed.replace(false);
                 if changed {
