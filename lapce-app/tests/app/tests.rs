@@ -3475,17 +3475,33 @@ fn popups_keep_tab_inside() {
     lapce.settle();
     lapce.run_command("About Lapce");
     let dialog = "Dialog \"About Lapce\"";
-    for _ in 0..4 {
+    let links = [
+        "Website",
+        "GitHub",
+        "Discord",
+        "Matrix",
+        "Codicons (CC-BY-4.0)",
+    ];
+    let mut reached = Vec::new();
+    for _ in 0..2 * links.len() {
         lapce.press_key("Tab", &[]);
         lapce.settle();
         let outline = lapce.snapshot();
         let node = focused(&outline)
-            .unwrap_or_else(|| panic!("focus; outline:\n{outline}"));
+            .unwrap_or_else(|| panic!("focus; outline:\n{outline}"))
+            .to_string();
         assert!(
             node.starts_with(dialog)
                 || subtree(&outline, dialog)
-                    .is_some_and(|under| under.contains(&node)),
+                    .is_some_and(|under| under.contains(&node.as_str())),
             "Tab stays in the about popup, not {node}; outline:\n{outline}"
+        );
+        reached.push(node);
+    }
+    for (node, link) in reached.iter().zip(links.iter().cycle()) {
+        assert!(
+            node.starts_with(&format!("Label value=\"{link}\"")),
+            "Tab walks the about links in order and wraps, expected {link}; focus went {reached:#?}"
         );
     }
 }
