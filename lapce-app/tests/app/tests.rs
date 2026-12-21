@@ -6305,6 +6305,21 @@ fn open_editors_follows_a_split_exchange() {
     assert_open_editors_match_the_screen(&mut lapce);
 }
 
+/// Clicks `name` in the file explorer by the row's label: a row is as wide as the workspace's
+/// path, so its middle can be outside the panel.
+#[track_caller]
+fn click_explorer_row(lapce: &mut Lapce, name: &str) {
+    let outline = lapce.snapshot();
+    let label = format!("Label value=\"{name}\"");
+    let (x, y, w, h) = subtree(&outline, &format!("TreeItem \"{name}\""))
+        .and_then(|row| row.into_iter().find(|node| node.starts_with(&label)))
+        .and_then(bounds)
+        .unwrap_or_else(|| {
+            panic!("no {name} row with a label; outline:\n{outline}")
+        });
+    lapce.click_at(x + w / 2.0, y + h / 2.0);
+}
+
 fn a_file_open_in_two_other_groups_opens_in_the_leftmost() {
     let mut lapce = Lapce::start(
         Fixture::new()
@@ -6315,7 +6330,7 @@ fn a_file_open_in_two_other_groups_opens_in_the_leftmost() {
     lapce.run_command("Split Vertical");
     lapce.settle();
     click_group(&mut lapce, 1);
-    lapce.click_node("TreeItem \"b.txt\"");
+    click_explorer_row(&mut lapce, "b.txt");
     lapce.settle();
     lapce.run_command("Go to Location");
     lapce.run_command("Split Vertical");
@@ -6323,7 +6338,7 @@ fn a_file_open_in_two_other_groups_opens_in_the_leftmost() {
     let on_screen = groups_on_screen(&lapce);
     assert_eq!(on_screen.len(), 3, "three groups");
     click_group(&mut lapce, 0);
-    lapce.click_node("TreeItem \"b.txt\"");
+    click_explorer_row(&mut lapce, "b.txt");
     lapce.settle();
     assert_eq!(
         active_group(&lapce),
@@ -6354,7 +6369,7 @@ fn with_no_active_group_a_file_opens_in_the_leftmost() {
     );
     assert_eq!(active_group(&lapce), None, "restored with no active group");
     let on_screen = groups_on_screen(&lapce);
-    lapce.click_node("TreeItem \"b.txt\"");
+    click_explorer_row(&mut lapce, "b.txt");
     lapce.settle();
     assert_eq!(
         active_group(&lapce),
