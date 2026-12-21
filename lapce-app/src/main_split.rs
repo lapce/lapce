@@ -10,9 +10,7 @@ use floem::{
     ext_event::create_ext_action,
     file::{FileDialogOptions, FileInfo},
     peniko::kurbo::{Point, Rect, Vec2},
-    reactive::{
-        Memo, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith, untrack,
-    },
+    reactive::{Effect, Memo, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
     ui_events::keyboard::Modifiers,
     views::editor::id::EditorId,
 };
@@ -948,7 +946,7 @@ impl MainSplitData {
             editor_tab
         } else {
             let (editor_tab_id, editor_tab) =
-                untrack(|| self.editor_tabs_in_layout_order())
+                Effect::untrack(|| self.editor_tabs_in_layout_order())
                     .into_iter()
                     .next()
                     .or_else(|| {
@@ -1371,7 +1369,7 @@ impl MainSplitData {
         // check file exists in non active editor tabs
         if config.editor.show_tab && !ignore_unconfirmed && !same_editor_tab {
             for (editor_tab_id, editor_tab) in
-                untrack(|| self.editor_tabs_in_layout_order())
+                Effect::untrack(|| self.editor_tabs_in_layout_order())
             {
                 if Some(editor_tab_id) != active_editor_tab_id {
                     if let Some(index) =
