@@ -538,6 +538,14 @@ pub const ALL: &[Test] = &[
         a_middle_click_on_a_tab_closes_it_and_keeps_the_selected_tab,
     ),
     Test::both(
+        "a_forward_button_bound_in_a_keymap_runs_its_command",
+        a_forward_button_bound_in_a_keymap_runs_its_command,
+    ),
+    Test::both(
+        "ctrl_and_the_middle_button_bound_in_a_keymap_runs_its_command_only_with_ctrl",
+        ctrl_and_the_middle_button_bound_in_a_keymap_runs_its_command_only_with_ctrl,
+    ),
+    Test::both(
         "a_tab_pressed_and_released_as_two_inputs_is_selected",
         a_tab_pressed_and_released_as_two_inputs_is_selected,
     ),
@@ -5166,6 +5174,53 @@ fn a_middle_click_on_a_tab_closes_it_and_keeps_the_selected_tab() {
          selected: {selected:?}; outline:\n{outline}"
     );
     assert_eq!(lapce.windows().len(), 1, "Lapce runs on with its window");
+}
+
+/// Lapce on a.rs, holding `fn main() {}`, with `key` bound to toggle_line_comment in the user
+/// keymaps, the cursor on the line.
+fn line_comment_bound_to(key: &str) -> Lapce {
+    let mut lapce =
+        Lapce::start(Fixture::new().file("a.rs", "fn main() {}\n").keymaps(
+            &format!(
+                "[[keymaps]]\nkey = \"{key}\"\ncommand = \"toggle_line_comment\"\n"
+            ),
+        ));
+    open_confirmed(&mut lapce, "a.rs");
+    lapce.focus_editor();
+    lapce.press_key("ArrowUp", &[]);
+    lapce.settle();
+    lapce
+}
+
+const COMMENTED: &str = "MultilineTextInput value=\"// fn main() {}\\n\"";
+
+fn a_forward_button_bound_in_a_keymap_runs_its_command() {
+    let mut lapce = line_comment_bound_to("MouseForward");
+    lapce.click_at_with("forward", 550.0, 180.0);
+    lapce.settle();
+    let outline = lapce.snapshot();
+    assert!(
+        has_node(&outline, COMMENTED),
+        "a forward press runs the command bound to MouseForward; outline:\n{outline}"
+    );
+}
+
+fn ctrl_and_the_middle_button_bound_in_a_keymap_runs_its_command_only_with_ctrl() {
+    let mut lapce = line_comment_bound_to("ctrl+MouseMiddle");
+    lapce.click_at_with("middle", 550.0, 180.0);
+    lapce.settle();
+    let outline = lapce.snapshot();
+    assert!(
+        !has_node(&outline, COMMENTED),
+        "a middle press without ctrl runs nothing bound to ctrl+MouseMiddle; outline:\n{outline}"
+    );
+    lapce.click_at_holding("middle", &["ctrl"], 550.0, 180.0);
+    lapce.settle();
+    let outline = lapce.snapshot();
+    assert!(
+        has_node(&outline, COMMENTED),
+        "a middle press with ctrl runs the command; outline:\n{outline}"
+    );
 }
 
 fn command_shift_7_on_a_german_layout_toggles_a_line_comment() {

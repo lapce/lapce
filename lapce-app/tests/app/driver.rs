@@ -450,11 +450,26 @@ impl Lapce {
             .unwrap();
     }
 
-    /// Clicks at `x`, `y` with `button` (`primary`, `middle` or `secondary`), the press and
-    /// release in one batch as a fast click's arrive.
+    /// Clicks at `x`, `y` with `button` (`primary`, `middle`, `secondary`, `back` or
+    /// `forward`), the press and release in one batch as a fast click's arrive.
     pub fn click_at_with(&mut self, button: &str, x: f64, y: f64) {
+        self.click_at_holding(button, &[], x, y);
+    }
+
+    /// Clicks at `x`, `y` with `button` while `modifiers` (`ctrl`, `shift`, `alt`, `meta`) are
+    /// held.
+    pub fn click_at_holding(
+        &mut self,
+        button: &str,
+        modifiers: &[&str],
+        x: f64,
+        y: f64,
+    ) {
         self.mcp
-            .call("click_at", json!({ "x": x, "y": y, "button": button }))
+            .call(
+                "click_at",
+                json!({ "x": x, "y": y, "button": button, "modifiers": modifiers }),
+            )
             .unwrap();
     }
 
