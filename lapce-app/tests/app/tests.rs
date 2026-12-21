@@ -207,6 +207,10 @@ pub const ALL: &[Test] = &[
         "never_judges_only_settled_moments",
         never_judges_only_settled_moments,
     ),
+    Test::both(
+        "never_fails_on_a_settled_moment_where_wrong_holds",
+        never_fails_on_a_settled_moment_where_wrong_holds,
+    ),
     Test::headless_only(
         "an_explorer_rename_from_the_palette_ends_with_focus_in_the_explorer",
         an_explorer_rename_from_the_palette_ends_with_focus_in_the_explorer,
@@ -3011,17 +3015,34 @@ fn keep_busy(lapce: &Lapce) -> floem::settle::PendingGuard {
     })
 }
 
-/// The message of the panic `run` ends in, or `None` when it returns.
-fn panic_of(run: impl FnOnce()) -> Option<String> {
-    let panicked =
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).err()?;
-    Some(
-        panicked
-            .downcast_ref::<String>()
-            .cloned()
-            .or_else(|| panicked.downcast_ref::<&str>().map(|s| s.to_string()))
-            .unwrap_or_default(),
-    )
+/// A panic a test caught: its message and the file it names.
+struct Panicked {
+    message: String,
+    file: String,
+}
+
+/// The panic `run` ends in, or `None` when it returns.
+fn panic_of(run: impl FnOnce()) -> Option<Panicked> {
+    let file = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let previous = std::panic::take_hook();
+    {
+        let file = file.clone();
+        std::panic::set_hook(Box::new(move |info| {
+            if let Some(location) = info.location() {
+                *file.lock().unwrap() = location.file().to_string();
+            }
+        }));
+    }
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run));
+    std::panic::set_hook(previous);
+    let panicked = caught.err()?;
+    let message = panicked
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| panicked.downcast_ref::<&str>().map(|s| s.to_string()))
+        .unwrap_or_default();
+    let file = file.lock().unwrap().clone();
+    Some(Panicked { message, file })
 }
 
 fn a_wait_judges_no_moment_while_lapce_is_busy() {
@@ -3050,7 +3071,7 @@ fn a_wait_judges_no_moment_while_lapce_is_busy() {
         0,
         "no outline is judged while Lapce is busy"
     );
-    let failure = failure.expect("the wait fails at its bound");
+    let failure = failure.expect("the wait fails at its bound").message;
     assert!(
         failure.contains("did not settle"),
         "the failure says Lapce did not settle: {failure}"
@@ -3087,10 +3108,35 @@ fn never_judges_only_settled_moments() {
         lapce.never(std::time::Duration::from_secs(2), "never true", || false)
     });
     drop(busy);
-    let failure = failure.expect("a period with no settled moment fails");
+    let failure = failure
+        .expect("a period with no settled moment fails")
+        .message;
     assert!(
         failure.contains("did not settle"),
         "the failure says Lapce did not settle: {failure}"
+    );
+}
+
+fn never_fails_on_a_settled_moment_where_wrong_holds() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    lapce.settle();
+    let failure = panic_of(|| {
+        lapce.never(
+            std::time::Duration::from_secs(2),
+            "the wrong thing held",
+            || true,
+        )
+    })
+    .expect("never fails when wrong holds on a settled moment");
+    assert!(
+        failure.message.contains("the wrong thing held"),
+        "the failure names what held: {}",
+        failure.message
+    );
+    assert!(
+        failure.file.ends_with("tests.rs"),
+        "the failure points at the test, not at {}",
+        failure.file
     );
 }
 
