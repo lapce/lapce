@@ -455,6 +455,18 @@ pub const ALL: &[Test] = &[
         a_test_writes_nothing_to_home,
     ),
     Test::inner("inner_opens_a_file", inner_opens_a_file),
+    Test::inner(
+        "inner_fails_with_a_file_open",
+        inner_fails_with_a_file_open,
+    ),
+    Test::headless_only(
+        "a_test_leaves_no_folder_behind_whether_it_passes_or_fails",
+        a_test_leaves_no_folder_behind_whether_it_passes_or_fails,
+    ),
+    Test::headless_only(
+        "stopping_lapce_saves_its_open_window",
+        stopping_lapce_saves_its_open_window,
+    ),
     Test::both(
         "a_git_fixture_shows_its_branch_and_that_it_has_changes",
         a_git_fixture_shows_its_branch_and_that_it_has_changes,
@@ -1469,6 +1481,51 @@ fn inner_opens_a_file() {
     assert!(
         count_nodes(&outline, "Label value=\"a.txt\"") > 1,
         "a.txt did not open; outline:\n{outline}"
+    );
+}
+
+fn inner_fails_with_a_file_open() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    editor_on_a_txt(&mut lapce);
+    panic!("the test fails with a file open");
+}
+
+fn a_test_leaves_no_folder_behind_whether_it_passes_or_fails() {
+    for (inner, passes) in [
+        ("inner_opens_a_file", true),
+        ("inner_fails_with_a_file_open", false),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().to_str().unwrap();
+        let outcome = crate::run_in_child_with(
+            inner,
+            &[("TMPDIR", path), ("TMP", path), ("TEMP", path)],
+        );
+        assert_eq!(outcome.is_ok(), passes, "{inner}: {outcome:?}");
+        let left: Vec<_> = std::fs::read_dir(temp.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert!(left.is_empty(), "{inner} left {left:?} in the temp folder");
+    }
+}
+
+/// What the profile's database holds of the window open when Lapce stopped, or `None`.
+fn saved_window(fixture: &Fixture) -> Option<String> {
+    std::fs::read_to_string(fixture.profile().join("config/db/app")).ok()
+}
+
+fn stopping_lapce_saves_its_open_window() {
+    let fixture = Fixture::new().file("a.txt", "alpha\n");
+    let mut lapce = Lapce::start(fixture.clone());
+    lapce.settle();
+    assert_eq!(saved_window(&fixture), None, "while the window is open");
+    drop(lapce);
+    let saved = saved_window(&fixture).expect("the database holds the window");
+    let folder = fixture.workspace().file_name().unwrap().to_str().unwrap();
+    assert!(
+        saved.contains(folder),
+        "the saved window has the workspace {folder}: {saved}"
     );
 }
 
