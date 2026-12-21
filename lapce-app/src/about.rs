@@ -14,7 +14,7 @@ use lapce_core::{command::FocusCommand, meta::VERSION, mode::Mode};
 use crate::{
     command::{CommandExecuted, CommandKind},
     config::color::LapceColor,
-    focus_target::{FocusTarget, focus_target_view},
+    focus_target::{FocusTarget, focus_target_view, navigable},
     keypress::KeyPressFocus,
     web_link::web_link,
     window_tab::{Focus, WindowTabData},
@@ -123,6 +123,7 @@ pub fn about_popup(window_tab_data: Rc<WindowTabData>) -> impl View {
                     move || config.get().color(LapceColor::EDITOR_LINK),
                     internal_command,
                 )
+                .style(move |s| navigable(s, &config.get()))
                 .style(|s| s.margin_top(20.0)),
                 web_link(
                     || "GitHub".to_string(),
@@ -130,6 +131,7 @@ pub fn about_popup(window_tab_data: Rc<WindowTabData>) -> impl View {
                     move || config.get().color(LapceColor::EDITOR_LINK),
                     internal_command,
                 )
+                .style(move |s| navigable(s, &config.get()))
                 .style(|s| s.margin_top(10.0)),
                 web_link(
                     || "Discord".to_string(),
@@ -137,6 +139,7 @@ pub fn about_popup(window_tab_data: Rc<WindowTabData>) -> impl View {
                     move || config.get().color(LapceColor::EDITOR_LINK),
                     internal_command,
                 )
+                .style(move |s| navigable(s, &config.get()))
                 .style(|s| s.margin_top(10.0)),
                 web_link(
                     || "Matrix".to_string(),
@@ -144,6 +147,7 @@ pub fn about_popup(window_tab_data: Rc<WindowTabData>) -> impl View {
                     move || config.get().color(LapceColor::EDITOR_LINK),
                     internal_command,
                 )
+                .style(move |s| navigable(s, &config.get()))
                 .style(|s| s.margin_top(10.0)),
                 Label::new(|| "Attributions".to_string()).style(move |s| {
                     s.font_bold()
@@ -156,6 +160,7 @@ pub fn about_popup(window_tab_data: Rc<WindowTabData>) -> impl View {
                     move || config.get().color(LapceColor::EDITOR_LINK),
                     internal_command,
                 )
+                .style(move |s| navigable(s, &config.get()))
                 .style(|s| s.margin_top(10.0)),
             ))
             .style(|s| s.flex_col().items_center());

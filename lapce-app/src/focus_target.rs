@@ -13,7 +13,11 @@ use lapce_rpc::terminal::TermId;
 
 use floem::views::editor::id::EditorId;
 
-use crate::{editor_tab::EditorTabChild, panel::kind::PanelKind};
+use crate::{
+    config::{LapceConfig, color::LapceColor},
+    editor_tab::EditorTabChild,
+    panel::kind::PanelKind,
+};
 
 /// What Lapce sends keys to for its focus.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -94,6 +98,14 @@ impl FocusTargets {
     pub fn view(&self, target: &FocusTarget) -> Option<ViewId> {
         self.views.with(|targets| targets.get(target).copied())
     }
+}
+
+/// Styles a control Tab reaches: keyboard navigable, with a ring in the theme's `editor.focus`
+/// colour while it has keyboard focus.
+pub fn navigable(s: Style, config: &LapceConfig) -> Style {
+    s.keyboard_navigable()
+        .outline_color(config.color(LapceColor::EDITOR_FOCUS))
+        .focus_visible(|s| s.outline(2.0))
 }
 
 /// Styles a popup to keep Tab inside it and to return floem's focus, when it closes holding it,

@@ -15,7 +15,7 @@ use floem::{
 
 use crate::{
     config::{LapceConfig, color::LapceColor, icon::LapceIcons},
-    focus_target::{FocusTarget, FocusTargets, focus_target_view},
+    focus_target::{FocusTarget, FocusTargets, focus_target_view, navigable},
     keyed_stack::keyed_stack,
     window_tab::CommonData,
 };
@@ -106,6 +106,7 @@ pub fn alert_box(
                                                 (button.action)();
                                             },
                                         )
+                                        .style(move |s| navigable(s, &config.get()))
                                         .style(move |s| {
                                             let config = config.get();
                                             s.margin_top(10.0)
@@ -140,6 +141,7 @@ pub fn alert_box(
                                 .on_event_stop(listener::Click, move |_, _| {
                                     active.set(false);
                                 })
+                                .style(move |s| navigable(s, &config.get()))
                                 .style(move |s| {
                                     let config = config.get();
                                     s.margin_top(20.0)

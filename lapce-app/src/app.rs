@@ -753,6 +753,7 @@ impl AppData {
         let complete_window_data = window_data.clone();
 
         view.window_scale(move || window_scale.get())
+            .style(|s| s.focusable())
             .on_event_stop(listener::KeyDown, move |cx, key_event| {
                 // floem's default for a key (Tab and Alt+arrow focus moves, Enter and Space
                 // clicks) acts only where Lapce neither handles the key nor routes every key.

@@ -35,6 +35,7 @@ use crate::{
         editor::EditorConfig, icon::LapceIcons, terminal::TerminalConfig,
         ui::UIConfig,
     },
+    focus_target::navigable,
     keyed_stack::keyed_stack,
     keypress::KeyPressFocus,
     main_split::Editors,
@@ -510,7 +511,6 @@ pub fn settings_view(
                             TextInputBuilder::new()
                                 .build_editor(search_editor)
                                 .placeholder(|| "Search Settings".to_string())
-                                .style(|s| s.keyboard_navigable())
                                 .style(move |s| {
                                     s.width_pct(100.0)
                                         .border_radius(6.0)
@@ -671,7 +671,6 @@ fn settings_item_view(
                 });
 
                 text_input_view
-                    .style(|s| s.keyboard_navigable())
                     .style(move |s| {
                         s.width(300.0).border(1.0).border_radius(6.0).border_color(
                             config.get().color(LapceColor::LAPCE_BORDER),
@@ -768,6 +767,7 @@ fn settings_item_view(
                                 *checked = !*checked;
                             });
                         })
+                        .style(move |s| navigable(s, &config.get()))
                         .style(|s| {
                             s.absolute()
                                 .cursor(CursorStyle::Pointer)
@@ -989,7 +989,7 @@ fn color_section_list(
                     Label::new(&key).style(move |s| {
                         s.width(max_width.get()).margin_left(20).margin_right(10)
                     }),
-                    text_input_view.style(|s| s.keyboard_navigable()).style(move |s| {
+                    text_input_view.style(move |s| {
                         s.width(150.0)
                             .margin_vert(6)
                             .border(1)
@@ -1137,7 +1137,6 @@ pub fn theme_color_settings_view(
                         TextInputBuilder::new()
                             .build_editor(search_editor)
                             .placeholder(|| "Search Settings".to_string())
-                            .style(|s| s.keyboard_navigable())
                             .style(move |s| {
                                 s.width_pct(100.0)
                                     .border_radius(6.0)
@@ -1326,7 +1325,7 @@ fn dropdown_view(
                 .width(250.0)
                 .line_height(1.8)
         })
-        .style(|s| s.keyboard_navigable())
+        .style(move |s| navigable(s, &config.get()))
         .on_event_stop(listener::FocusGained, move |_, _| {
             dropdown_input_focus.set(true);
         })

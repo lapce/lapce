@@ -519,6 +519,11 @@ impl Lapce {
         let node = find_node(&outline, role_and_name)
             .and_then(node_id)
             .unwrap_or_else(|| panic!("no {role_and_name}; outline:\n{outline}"));
+        self.scroll_node_into_view(node);
+    }
+
+    /// Scrolls the node with id `node` into view.
+    pub fn scroll_node_into_view(&mut self, node: u64) {
         self.mcp
             .call("scroll_into_view", json!({ "node": node }))
             .unwrap();

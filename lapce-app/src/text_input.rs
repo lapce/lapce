@@ -36,7 +36,7 @@ use crate::{
     config::{LapceConfig, color::LapceColor},
     doc::Doc,
     editor::{DocSignal, EditorData, view::editor_style},
-    focus_target::FocusTarget,
+    focus_target::{FocusTarget, navigable},
     keypress::KeyPressFocus,
     main_split::Editors,
     measure::set_measure,
@@ -331,6 +331,7 @@ fn text_input_full<T: KeyPressFocus + 'static>(
     }
 
     input
+        .style(move |s| navigable(s, &config.get()))
         .on_event_stop(listener::FocusGained, move |_, _| {
             keyboard_focus.set(true);
             common_keyboard_focus.set(Some(id));
