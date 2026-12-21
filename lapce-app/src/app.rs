@@ -749,7 +749,7 @@ impl AppData {
         let pocket_before = Cell::new(false);
         let requested = Cell::new(None::<floem::ViewId>);
         let last_target = Cell::new(None::<floem::ViewId>);
-        let last_place = Cell::new((None::<floem::ViewId>, false));
+        let last_focused = Cell::new(None::<floem::ViewId>);
         let complete_window_data = window_data.clone();
 
         view.window_scale(move || window_scale.get())
@@ -784,16 +784,8 @@ impl AppData {
                         window_state.is_focus_within(view.get_element_id())
                     })
                 });
-                // Where floem's focus is: the innermost target holding it, and whether that
-                // target's own view has it.
-                let holder_view = holder.as_ref().map(|(_, view)| *view);
-                let place = (
-                    holder_view,
-                    holder_view.is_some_and(|view| {
-                        window_state.is_focused(view.get_element_id())
-                    }),
-                );
-                let moved = last_place.replace(place) != place;
+                let focused = window_state.focused_view();
+                let moved = last_focused.replace(focused) != focused;
                 let written = focus_written.replace(false);
                 // A Lapce focus write earlier in this update wins over floem's move.
                 if moved
@@ -825,21 +817,13 @@ impl AppData {
                 });
                 // A pocket: a view Lapce does not route keys to that took floem's focus itself, such
                 // as an input or a list shown in an overlay.
-                let input = tab
-                    .as_ref()
-                    .and_then(|tab| tab.common.keyboard_focus.get_untracked())
-                    .is_some_and(|id| {
-                        id.is_valid() && window_state.is_focused(id.get_element_id())
-                    });
-                let outside_targets = !window_state
-                    .is_focused(view_id.get_element_id())
-                    && tab.is_some_and(|tab| {
-                        tab.common.focus_targets.views().into_iter().all(|view| {
-                            !window_state.is_focus_within(view.get_element_id())
-                        })
-                    });
-                let nothing_focused =
-                    !window_state.is_focus_within(view_id.root().get_element_id());
+                let input = focused.is_some_and(|view| {
+                    tab.as_ref()
+                        .is_some_and(|tab| tab.common.focus_targets.is_input(view))
+                });
+                let outside_targets =
+                    focused != Some(view_id) && tab.is_some() && holder.is_none();
+                let nothing_focused = focused.is_none();
                 let pocket =
                     !on_previous && !nothing_focused && (input || outside_targets);
                 let keep = pocket && !(changed && pocket_before.get());

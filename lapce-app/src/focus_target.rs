@@ -1,6 +1,6 @@
 //! The views Lapce sends keys to, so floem's focus can follow Lapce's.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use floem::{
     AnyView, IntoView, View, ViewId,
@@ -39,17 +39,39 @@ pub enum FocusTarget {
     Terminal(TermId),
 }
 
-/// The view each [`FocusTarget`] is shown in, while it is shown.
+/// The view each [`FocusTarget`] is shown in, while it is shown, and the text inputs shown that
+/// Lapce does not route keys to.
 #[derive(Clone, Copy)]
 pub struct FocusTargets {
     views: RwSignal<HashMap<FocusTarget, ViewId>>,
+    inputs: RwSignal<HashSet<ViewId>>,
 }
 
 impl FocusTargets {
     pub fn new(cx: Scope) -> Self {
         Self {
             views: cx.create_rw_signal(HashMap::new()),
+            inputs: cx.create_rw_signal(HashSet::new()),
         }
+    }
+
+    /// Records `view` as a text input Lapce does not route keys to. Call
+    /// [`FocusTargets::unregister_input`] when the view is removed.
+    pub fn register_input(&self, view: ViewId) {
+        self.inputs.update(|inputs| {
+            inputs.insert(view);
+        });
+    }
+
+    pub fn unregister_input(&self, view: ViewId) {
+        self.inputs.update(|inputs| {
+            inputs.remove(&view);
+        });
+    }
+
+    /// Whether `view` is a text input Lapce does not route keys to, untracked.
+    pub fn is_input(&self, view: ViewId) -> bool {
+        self.inputs.with_untracked(|inputs| inputs.contains(&view))
     }
 
     /// Records `view` as where `target` is shown. Call [`FocusTargets::unregister`] when the
@@ -70,12 +92,6 @@ impl FocusTargets {
                 targets.remove(target);
             });
         }
-    }
-
-    /// The views targets are shown in, untracked.
-    pub fn views(&self) -> Vec<ViewId> {
-        self.views
-            .with_untracked(|targets| targets.values().copied().collect())
     }
 
     /// The innermost target whose view `holds` floem's focus, with that view, untracked.
