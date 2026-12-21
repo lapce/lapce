@@ -248,8 +248,8 @@ pub const ALL: &[Test] = &[
         a_window_with_nothing_focused_focuses_the_target,
     ),
     Test::headless_only(
-        "with_nothing_focused_a_shortcut_runs_once_and_typing_changes_no_editor",
-        with_nothing_focused_a_shortcut_runs_once_and_typing_changes_no_editor,
+        "with_nothing_focused_and_lapce_in_the_explorer_a_shortcut_runs_once_and_typing_changes_no_editor",
+        with_nothing_focused_and_lapce_in_the_explorer_a_shortcut_runs_once_and_typing_changes_no_editor,
     ),
     Test::headless_only(
         "with_nothing_focused_a_typed_character_goes_once_into_the_editor_lapce_has_focused",
@@ -474,6 +474,10 @@ pub const ALL: &[Test] = &[
     Test::headless_only(
         "stopping_lapce_saves_its_open_window",
         stopping_lapce_saves_its_open_window,
+    ),
+    Test::headless_only(
+        "stopping_lapce_waits_for_the_saves_already_queued",
+        stopping_lapce_waits_for_the_saves_already_queued,
     ),
     Test::both(
         "a_git_fixture_shows_its_branch_and_that_it_has_changes",
@@ -1537,6 +1541,34 @@ fn stopping_lapce_saves_its_open_window() {
     );
 }
 
+fn stopping_lapce_waits_for_the_saves_already_queued() {
+    use lapce_app::{db::LapceDb, workspace::LapceWorkspace};
+
+    // Enough that writing them takes longer than closing the window.
+    const SAVES: usize = 20_000;
+
+    let fixture = Fixture::new();
+    let mut lapce = Lapce::start(fixture.clone());
+    lapce.settle();
+    let db = LapceDb::global();
+    let workspace = LapceWorkspace::default();
+    let path = std::path::Path::new("a.txt");
+    for offset in 1..=SAVES {
+        db.save_doc_position(
+            &workspace,
+            path.to_path_buf(),
+            offset,
+            floem::kurbo::Vec2::ZERO,
+        );
+    }
+    drop(lapce);
+    let saved = db.get_doc_info(&workspace, path).expect("a.txt is saved");
+    assert_eq!(
+        saved.cursor_offset, SAVES,
+        "the last queued save is written"
+    );
+}
+
 /// Runs `inner_opens_a_file` with `HOME` and the XDG folders at `home`.
 fn opens_a_file_with_home_at(home: &std::path::Path) -> Result<String, String> {
     let path = home.to_str().unwrap();
@@ -2432,7 +2464,8 @@ fn active_editor_text(lapce: &Lapce) -> String {
     })
 }
 
-fn with_nothing_focused_a_shortcut_runs_once_and_typing_changes_no_editor() {
+fn with_nothing_focused_and_lapce_in_the_explorer_a_shortcut_runs_once_and_typing_changes_no_editor()
+ {
     use floem::reactive::SignalGet;
 
     let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
