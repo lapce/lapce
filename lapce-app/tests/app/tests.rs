@@ -247,6 +247,10 @@ pub const ALL: &[Test] = &[
         "a_window_with_nothing_focused_focuses_the_target",
         a_window_with_nothing_focused_focuses_the_target,
     ),
+    Test::headless_only(
+        "with_nothing_focused_a_shortcut_runs_once_and_typing_changes_no_editor",
+        with_nothing_focused_a_shortcut_runs_once_and_typing_changes_no_editor,
+    ),
     Test::both(
         "picking_a_settings_dropdown_item_hands_focus_to_the_settings_tab",
         picking_a_settings_dropdown_item_hands_focus_to_the_settings_tab,
@@ -2386,6 +2390,48 @@ fn a_window_with_nothing_focused_focuses_the_target() {
             .clear_focus();
     });
     assert_focused(&mut lapce, "MultilineTextInput", "floem clearing focus");
+}
+
+fn with_nothing_focused_a_shortcut_runs_once_and_typing_changes_no_editor() {
+    use lapce_app::{focus_target::FocusTarget, panel::kind::PanelKind};
+
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    editor_on_a_txt(&mut lapce);
+    lapce.press_command_key("e", &["shift"]);
+    lapce.settle();
+    // Lapce focuses its target whenever nothing is focused, so the target is a view in no
+    // window, which cannot take focus.
+    with_first_tab(&mut lapce, |tab| {
+        let target = FocusTarget::Panel(PanelKind::FileExplorer);
+        assert_eq!(tab.focus_target(), Some(target.clone()));
+        let shown = tab.focus_target_view().expect("the explorer is shown");
+        tab.common
+            .focus_targets
+            .register(target, floem::ViewId::new());
+        shown.clear_focus();
+    });
+    let assert_nothing_focused = |lapce: &mut Lapce, when: &str| {
+        let outline = lapce.snapshot();
+        assert_eq!(focused(&outline), None, "{when}; outline:\n{outline}");
+    };
+    assert_nothing_focused(&mut lapce, "before typing");
+
+    lapce.press_key("x", &[]);
+    lapce.settle();
+    let outline = lapce.snapshot();
+    assert!(
+        has_node(&outline, "MultilineTextInput value=\"alpha"),
+        "a typed character leaves a.txt as it was; outline:\n{outline}"
+    );
+
+    assert_nothing_focused(&mut lapce, "before the shortcut");
+    lapce.press_command_key("n", &[]);
+    lapce.settle();
+    let outline = lapce.snapshot();
+    let new_files = nodes(&outline)
+        .filter(|node| node.starts_with("Tab \"Untitled-"))
+        .count();
+    assert_eq!(new_files, 1, "New File ran once; outline:\n{outline}");
 }
 
 fn picking_a_settings_dropdown_item_hands_focus_to_the_settings_tab() {
