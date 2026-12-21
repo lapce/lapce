@@ -60,9 +60,10 @@ impl KeyPressFocus for AboutData {
 
     fn check_condition(
         &self,
-        _condition: crate::keypress::condition::Condition,
+        condition: crate::keypress::condition::Condition,
     ) -> bool {
-        self.visible.get_untracked()
+        condition == crate::keypress::condition::Condition::ModalFocus
+            && self.visible.get_untracked()
     }
 
     fn run_command(
@@ -72,19 +73,18 @@ impl KeyPressFocus for AboutData {
         _mods: Modifiers,
     ) -> crate::command::CommandExecuted {
         match &command.kind {
-            CommandKind::Workbench(_) => {}
-            CommandKind::Edit(_) => {}
-            CommandKind::Move(_) => {}
-            CommandKind::Scroll(_) => {}
-            CommandKind::Focus(cmd) => {
-                if cmd == &FocusCommand::ModalClose {
-                    self.close();
-                }
+            CommandKind::Workbench(_) => CommandExecuted::Yes,
+            CommandKind::Focus(FocusCommand::ModalClose) => {
+                self.close();
+                CommandExecuted::Yes
             }
-            CommandKind::MotionMode(_) => {}
-            CommandKind::MultiSelection(_) => {}
+            CommandKind::Focus(_)
+            | CommandKind::Edit(_)
+            | CommandKind::Move(_)
+            | CommandKind::Scroll(_)
+            | CommandKind::MotionMode(_)
+            | CommandKind::MultiSelection(_) => CommandExecuted::No,
         }
-        CommandExecuted::Yes
     }
 
     fn receive_char(&self, _c: &str) {}
