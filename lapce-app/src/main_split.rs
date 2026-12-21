@@ -550,6 +550,81 @@ impl MainSplitData {
         Some(FocusTarget::Editor(editor.id()))
     }
 
+    /// Makes the editor tab showing `child` active with it, untracked. False when no editor tab
+    /// shows it.
+    pub fn focus_child(&self, child: &EditorTabChild) -> bool {
+        let shown = self.editor_tabs.with_untracked(|editor_tabs| {
+            editor_tabs.iter().find_map(|(id, editor_tab)| {
+                editor_tab
+                    .with_untracked(|editor_tab| {
+                        editor_tab.children.iter().position(|(_, _, c)| c == child)
+                    })
+                    .map(|index| (*id, *editor_tab, index))
+            })
+        });
+        let Some((id, editor_tab, index)) = shown else {
+            return false;
+        };
+        if editor_tab.with_untracked(|editor_tab| editor_tab.active) != index {
+            editor_tab.update(|editor_tab| editor_tab.active = index);
+        }
+        if self.active_editor_tab.get_untracked() != Some(id) {
+            self.active_editor_tab.set(Some(id));
+        }
+        true
+    }
+
+    /// Makes the editor tab showing `editor` active with it, as a diff editor's focused side if
+    /// it is one, untracked. Find focus is on with `find`, and replace focus as `find` holds.
+    /// False when no editor tab shows it.
+    pub fn focus_editor(&self, editor: EditorId, find: Option<bool>) -> bool {
+        let side = self.diff_editors.with_untracked(|diff_editors| {
+            diff_editors.values().find_map(|diff_editor| {
+                if diff_editor.left.id() == editor {
+                    Some((diff_editor.clone(), false))
+                } else if diff_editor.right.id() == editor {
+                    Some((diff_editor.clone(), true))
+                } else {
+                    None
+                }
+            })
+        });
+        let (data, child, side) = match side {
+            Some((diff_editor, right)) => (
+                if right {
+                    diff_editor.right.clone()
+                } else {
+                    diff_editor.left.clone()
+                },
+                EditorTabChild::DiffEditor(diff_editor.id),
+                Some((diff_editor.focus_right, right)),
+            ),
+            None => {
+                let Some(data) = self.editors.editor_untracked(editor) else {
+                    return false;
+                };
+                (data, EditorTabChild::Editor(editor), None)
+            }
+        };
+        if !self.focus_child(&child) {
+            return false;
+        }
+        if let Some((focus_right, right)) = side
+            && focus_right.get_untracked() != right
+        {
+            focus_right.set(right);
+        }
+        if data.find_focus.get_untracked() != find.is_some() {
+            data.find_focus.set(find.is_some());
+        }
+        if let Some(replace) = find
+            && self.common.find.replace_focus.get_untracked() != replace
+        {
+            self.common.find.replace_focus.set(replace);
+        }
+        true
+    }
+
     /// The editor key presses and input method text go to: the active tab's editor, or the
     /// focused side of its diff editor.
     pub fn key_editor(&self) -> Option<EditorData> {

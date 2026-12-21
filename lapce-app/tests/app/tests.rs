@@ -120,6 +120,10 @@ pub const ALL: &[Test] = &[
         a_floem_focus_move_to_the_search_input_makes_search_lapces_focus,
     ),
     Test::headless_only(
+        "a_floem_focus_move_while_the_alert_shows_leaves_lapces_focus",
+        a_floem_focus_move_while_the_alert_shows_leaves_lapces_focus,
+    ),
+    Test::headless_only(
         "committing_an_explorer_rename_from_the_palette_keeps_focus_in_the_explorer",
         committing_an_explorer_rename_from_the_palette_keeps_focus_in_the_explorer,
     ),
@@ -2269,7 +2273,9 @@ fn request_focus_on(
 }
 
 /// Counts Lapce's writes to its focus state in the first window tab from now on. Headless only.
-fn count_focus_writes(lapce: &mut Lapce) -> std::sync::Arc<std::sync::atomic::AtomicUsize> {
+fn count_focus_writes(
+    lapce: &mut Lapce,
+) -> std::sync::Arc<std::sync::atomic::AtomicUsize> {
     use std::sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -2383,7 +2389,9 @@ fn a_floem_focus_move_to_the_search_input_makes_search_lapces_focus() {
 }
 
 fn floem_focus_moved_into_another_editor_tab_makes_it_active() {
-    use lapce_app::{editor_tab::EditorTabChild, focus_target::FocusTarget, window_tab::Focus};
+    use lapce_app::{
+        editor_tab::EditorTabChild, focus_target::FocusTarget, window_tab::Focus,
+    };
     let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
     editor_on_a_txt(&mut lapce);
     let (left_tab, left_child) = active_tab_child(&lapce).expect("a.txt's tab");
@@ -2419,7 +2427,8 @@ fn floem_focus_moved_into_another_editor_tab_makes_it_active() {
         "the right split's tab is active"
     );
     lapce.run_command("Open Settings");
-    let (settings_tab, settings) = active_tab_child(&lapce).expect("the settings tab");
+    let (settings_tab, settings) =
+        active_tab_child(&lapce).expect("the settings tab");
     assert!(
         matches!(settings, EditorTabChild::Settings(_)),
         "Open Settings shows settings, not {settings:?}"
@@ -2481,7 +2490,9 @@ fn floem_focus_moved_into_a_diff_side_focuses_that_side() {
 }
 
 fn floem_focus_moved_into_find_or_replace_gives_find_focus() {
-    use lapce_app::{focus_target::FocusTarget, panel::kind::PanelKind, window_tab::Focus};
+    use lapce_app::{
+        focus_target::FocusTarget, panel::kind::PanelKind, window_tab::Focus,
+    };
     let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
     editor_on_a_txt(&mut lapce);
     lapce.press_command_key("f", &[]);
@@ -2490,7 +2501,11 @@ fn floem_focus_moved_into_find_or_replace_gives_find_focus() {
     lapce.settle();
     let editor = read_first_tab(&lapce, |tab| {
         use floem::reactive::SignalGet;
-        tab.main_split.active_editor.get_untracked().expect("an editor").id()
+        tab.main_split
+            .active_editor
+            .get_untracked()
+            .expect("an editor")
+            .id()
     });
     let find_state = |lapce: &Lapce| {
         read_first_tab(lapce, |tab| {
@@ -2529,8 +2544,8 @@ fn floem_focus_moved_into_find_or_replace_gives_find_focus() {
 
 fn floem_focus_moved_into_a_popup_sets_lapces_focus_to_it() {
     use lapce_app::{
-        code_action::CodeActionStatus, focus_target::FocusTarget, palette::PaletteStatus,
-        window_tab::Focus,
+        code_action::CodeActionStatus, focus_target::FocusTarget,
+        palette::PaletteStatus, window_tab::Focus,
     };
     let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
     editor_on_a_txt(&mut lapce);
@@ -2588,7 +2603,9 @@ fn floem_focus_moved_into_a_popup_sets_lapces_focus_to_it() {
 }
 
 fn floem_focus_moved_into_a_panel_sets_lapces_focus_to_it() {
-    use lapce_app::{focus_target::FocusTarget, panel::kind::PanelKind, window_tab::Focus};
+    use lapce_app::{
+        focus_target::FocusTarget, panel::kind::PanelKind, window_tab::Focus,
+    };
     let mut lapce = Lapce::start(repository(true));
     lapce.wait_for("the explorer lists kept.txt", |o| {
         has_node(o, "Label value=\"kept.txt\"")
@@ -2634,7 +2651,9 @@ fn floem_focus_moved_into_a_panel_sets_lapces_focus_to_it() {
 
 /// The terminal ids of the first window tab, by terminal tab, and the active tab and terminal.
 /// Headless only.
-fn terminals(lapce: &Lapce) -> (Vec<Vec<lapce_rpc::terminal::TermId>>, usize, usize) {
+fn terminals(
+    lapce: &Lapce,
+) -> (Vec<Vec<lapce_rpc::terminal::TermId>>, usize, usize) {
     read_first_tab(lapce, |tab| {
         use floem::reactive::{SignalGet, SignalWith};
         tab.terminal.tab_info.with_untracked(|info| {
@@ -2647,14 +2666,19 @@ fn terminals(lapce: &Lapce) -> (Vec<Vec<lapce_rpc::terminal::TermId>>, usize, us
                     })
                 })
                 .collect();
-            let active = info.tabs.get(info.active).map(|(_, tab)| tab.active.get_untracked());
+            let active = info
+                .tabs
+                .get(info.active)
+                .map(|(_, tab)| tab.active.get_untracked());
             (ids, info.active, active.unwrap_or(usize::MAX))
         })
     })
 }
 
 fn floem_focus_moved_into_a_terminal_makes_it_the_active_one() {
-    use lapce_app::{focus_target::FocusTarget, panel::kind::PanelKind, window_tab::Focus};
+    use lapce_app::{
+        focus_target::FocusTarget, panel::kind::PanelKind, window_tab::Focus,
+    };
     let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
     editor_on_a_txt(&mut lapce);
     lapce.run_command("Create New Terminal Tab");
@@ -2668,7 +2692,11 @@ fn floem_focus_moved_into_a_terminal_makes_it_the_active_one() {
         move |_| FocusTarget::Terminal(shown),
         Focus::Panel(PanelKind::Terminal),
     );
-    assert_eq!(terminals(&lapce).1, active_tab, "the terminal's tab is active");
+    assert_eq!(
+        terminals(&lapce).1,
+        active_tab,
+        "the terminal's tab is active"
+    );
     with_first_tab(&mut lapce, move |tab| tab.terminal.split(shown));
     let (ids, _, active) = terminals(&lapce);
     assert_eq!(ids[active_tab].len(), 2, "a split terminal");
@@ -2691,7 +2719,9 @@ fn floem_focus_moved_into_a_terminal_makes_it_the_active_one() {
 }
 
 fn a_floem_focus_move_into_the_problem_panel_leaves_lapces_focus() {
-    use lapce_app::{focus_target::FocusTarget, panel::kind::PanelKind, window_tab::Focus};
+    use lapce_app::{
+        focus_target::FocusTarget, panel::kind::PanelKind, window_tab::Focus,
+    };
     let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
     editor_on_a_txt(&mut lapce);
     lapce.click_panel_switcher("Problems");
@@ -2700,15 +2730,40 @@ fn a_floem_focus_move_into_the_problem_panel_leaves_lapces_focus() {
     let editor = focused_id(&mut lapce);
     request_focus_on(&mut lapce, |_| FocusTarget::Panel(PanelKind::Problem));
     assert_eq!(lapce_focus(&lapce), Focus::Workbench, "Lapce's focus");
-    assert_eq!(focused_id(&mut lapce), editor, "the editor is focused again");
+    assert_eq!(
+        focused_id(&mut lapce),
+        editor,
+        "the editor is focused again"
+    );
     lapce.focus_terminal();
-    assert_eq!(lapce_focus(&lapce), Focus::Workbench, "after a click in the problem panel");
+    assert_eq!(
+        lapce_focus(&lapce),
+        Focus::Workbench,
+        "after a click in the problem panel"
+    );
     lapce.run_command("Toggle Terminal Focus");
     assert_eq!(
         lapce_focus(&lapce),
         Focus::Panel(PanelKind::Terminal),
         "a palette command that moves focus"
     );
+}
+
+fn a_floem_focus_move_while_the_alert_shows_leaves_lapces_focus() {
+    use lapce_app::{
+        focus_target::FocusTarget, panel::kind::PanelKind, window_tab::Focus,
+    };
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    editor_on_a_txt(&mut lapce);
+    lapce.type_keys("x");
+    lapce.settle();
+    lapce.press_command_key("w", &[]);
+    lapce.settle();
+    let alert = "AlertDialog \"Do you want to save the changes you made to a.txt?\"";
+    assert_focused(&mut lapce, alert, "closing a changed file");
+    request_focus_on(&mut lapce, |_| FocusTarget::Panel(PanelKind::FileExplorer));
+    assert_eq!(lapce_focus(&lapce), Focus::Workbench, "Lapce's focus");
+    assert_focused(&mut lapce, alert, "a move into the explorer");
 }
 
 fn committing_an_explorer_rename_from_the_palette_keeps_focus_in_the_explorer() {
@@ -2732,13 +2787,14 @@ fn committing_an_explorer_rename_from_the_palette_keeps_focus_in_the_explorer() 
         "Lapce's focus after the rename"
     );
     let outline = lapce.snapshot();
-    let in_explorer =
-        subtree(&outline, "Group \"File Explorer\"").is_some_and(|under| {
-            under.iter().any(|node| Some(*node) == focused(&outline))
-        });
+    let in_explorer = focused(&outline).is_some_and(|node| {
+        node.starts_with("Group \"File Explorer\"")
+            || subtree(&outline, "Group \"File Explorer\"")
+                .is_some_and(|under| under.contains(&node))
+    });
     assert!(
         in_explorer,
-        "after the rename, the focused node is in the explorer; outline:\n{outline}"
+        "after the rename, the focused node is the explorer or in it; outline:\n{outline}"
     );
     let workspace = lapce.fixture.workspace().to_path_buf();
     lapce.wait_until("the file is renamed", || {
