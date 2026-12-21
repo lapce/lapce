@@ -707,14 +707,15 @@ impl Lapce {
     /// has settled. Fails when no moment in `period` settled.
     #[track_caller]
     pub fn never(&mut self, period: Duration, what: &str, wrong: impl Fn() -> bool) {
-        let waited = self.wait_settled(period, |_| {
-            assert!(!wrong(), "{what}");
-            None::<()>
-        });
-        assert!(
-            !matches!(waited, Waited::NeverSettled),
-            "{what}: Lapce did not settle in {period:?}, so nothing was judged"
-        );
+        match self.wait_settled(period, |_| wrong().then_some(())) {
+            Waited::Done(()) => panic!("{what}"),
+            Waited::NeverSettled => {
+                panic!(
+                    "{what}: Lapce did not settle in {period:?}, so nothing was judged"
+                )
+            }
+            Waited::NeverHeld => {}
+        }
     }
 
     /// Settles Lapce until `bound` has passed, running `judge` only on moments when it settled,
