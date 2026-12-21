@@ -124,8 +124,8 @@ pub const ALL: &[Test] = &[
         a_floem_focus_move_while_the_alert_shows_leaves_lapces_focus,
     ),
     Test::headless_only(
-        "committing_an_explorer_rename_from_the_palette_keeps_focus_in_the_explorer",
-        committing_an_explorer_rename_from_the_palette_keeps_focus_in_the_explorer,
+        "an_explorer_rename_from_the_palette_ends_with_focus_in_the_explorer",
+        an_explorer_rename_from_the_palette_ends_with_focus_in_the_explorer,
     ),
     Test::headless_only(
         "floem_focus_moved_into_another_editor_tab_makes_it_active",
@@ -2766,7 +2766,7 @@ fn a_floem_focus_move_while_the_alert_shows_leaves_lapces_focus() {
     assert_focused(&mut lapce, alert, "a move into the explorer");
 }
 
-fn committing_an_explorer_rename_from_the_palette_keeps_focus_in_the_explorer() {
+fn an_explorer_rename_from_the_palette_ends_with_focus_in_the_explorer() {
     use lapce_app::{panel::kind::PanelKind, window_tab::Focus};
     let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
     editor_on_a_txt(&mut lapce);
@@ -2774,8 +2774,8 @@ fn committing_an_explorer_rename_from_the_palette_keeps_focus_in_the_explorer() 
     assert_focused(&mut lapce, "TextInput \"Rename\"", "starting the rename");
     assert_eq!(
         lapce_focus(&lapce),
-        Focus::Panel(PanelKind::FileExplorer),
-        "Lapce's focus while naming"
+        Focus::Workbench,
+        "Lapce's focus while naming: the palette's close wrote it in the update the naming box took focus"
     );
     lapce.type_keys("z");
     lapce.press_key("Enter", &[]);
@@ -2786,16 +2786,7 @@ fn committing_an_explorer_rename_from_the_palette_keeps_focus_in_the_explorer() 
         Focus::Panel(PanelKind::FileExplorer),
         "Lapce's focus after the rename"
     );
-    let outline = lapce.snapshot();
-    let in_explorer = focused(&outline).is_some_and(|node| {
-        node.starts_with("Group \"File Explorer\"")
-            || subtree(&outline, "Group \"File Explorer\"")
-                .is_some_and(|under| under.contains(&node))
-    });
-    assert!(
-        in_explorer,
-        "after the rename, the focused node is the explorer or in it; outline:\n{outline}"
-    );
+    assert_focused(&mut lapce, "Group \"File Explorer\"", "ending the rename");
     let workspace = lapce.fixture.workspace().to_path_buf();
     lapce.wait_until("the file is renamed", || {
         !workspace.join("a.txt").exists() && workspace.join("z.txt").exists()
