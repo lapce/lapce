@@ -2393,6 +2393,7 @@ fn a_window_with_nothing_focused_focuses_the_target() {
 }
 
 fn with_nothing_focused_a_shortcut_runs_once_and_typing_changes_no_editor() {
+    use floem::reactive::SignalGet;
     use lapce_app::{focus_target::FocusTarget, panel::kind::PanelKind};
 
     let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
@@ -2418,11 +2419,13 @@ fn with_nothing_focused_a_shortcut_runs_once_and_typing_changes_no_editor() {
 
     lapce.press_key("x", &[]);
     lapce.settle();
-    let outline = lapce.snapshot();
-    assert!(
-        has_node(&outline, "MultilineTextInput value=\"alpha"),
-        "a typed character leaves a.txt as it was; outline:\n{outline}"
-    );
+    let text = tab_editor_text(&lapce, |tab| {
+        tab.main_split
+            .active_editor
+            .get_untracked()
+            .expect("a.txt's editor")
+    });
+    assert_eq!(text, "alpha\n", "a.txt after a typed character");
 
     assert_nothing_focused(&mut lapce, "before the shortcut");
     lapce.press_command_key("n", &[]);
