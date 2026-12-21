@@ -188,6 +188,10 @@ pub const ALL: &[Test] = &[
         a_floem_focus_move_while_the_alert_shows_leaves_lapces_focus,
     ),
     Test::headless_only(
+        "a_floem_move_between_settings_inputs_after_an_unfollowed_one_is_followed",
+        a_floem_move_between_settings_inputs_after_an_unfollowed_one_is_followed,
+    ),
+    Test::headless_only(
         "an_explorer_rename_from_the_palette_ends_with_focus_in_the_explorer",
         an_explorer_rename_from_the_palette_ends_with_focus_in_the_explorer,
     ),
@@ -2830,6 +2834,56 @@ fn a_floem_focus_move_while_the_alert_shows_leaves_lapces_focus() {
     assert_focused(&mut lapce, alert, "a move into the explorer");
 }
 
+fn a_floem_move_between_settings_inputs_after_an_unfollowed_one_is_followed() {
+    use lapce_app::{
+        editor_tab::EditorTabChild, panel::kind::PanelKind, window_tab::Focus,
+    };
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    editor_on_a_txt(&mut lapce);
+    lapce.click_panel_switcher("Search");
+    lapce.settle();
+    lapce.run_command("Split Vertical");
+    lapce.run_command("Open Settings");
+    let first = a_settings_input(&mut lapce);
+    let outline = lapce.snapshot();
+    let second = nodes(&outline)
+        .filter(|node| node.starts_with("TextInput") && bounds(node).is_some())
+        .filter_map(node_id)
+        .find(|id| *id != first && in_settings(&outline, *id))
+        .unwrap_or_else(|| panic!("a second settings input; outline:\n{outline}"));
+    lapce.focus_editor();
+    assert_eq!(lapce_focus(&lapce), Focus::Workbench);
+    let view = |node: u64| {
+        floem::ViewId::from_accesskit_id(floem::accesskit::NodeId(node))
+            .expect("a view")
+    };
+    with_first_tab(&mut lapce, move |tab| {
+        use floem::reactive::SignalUpdate;
+        view(first).request_focus();
+        tab.common.focus.set(Focus::Panel(PanelKind::Search));
+    });
+    assert_eq!(
+        lapce_focus(&lapce),
+        Focus::Panel(PanelKind::Search),
+        "Lapce's write in the move's update wins"
+    );
+    assert_eq!(focused_id(&mut lapce), first, "the first input keeps focus");
+
+    with_first_tab(&mut lapce, move |_| view(second).request_focus());
+
+    assert_eq!(focused_id(&mut lapce), second, "the second input has focus");
+    assert_eq!(
+        lapce_focus(&lapce),
+        Focus::Workbench,
+        "Lapce follows the move to the second input"
+    );
+    assert!(
+        active_tab_child(&lapce)
+            .is_some_and(|(_, child)| matches!(child, EditorTabChild::Settings(_))),
+        "the settings tab is active"
+    );
+}
+
 fn an_explorer_rename_from_the_palette_ends_with_focus_in_the_explorer() {
     use lapce_app::{panel::kind::PanelKind, window_tab::Focus};
     let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
@@ -3559,6 +3613,17 @@ fn a_keyboard_focused_checkbox_shows_the_ring_and_a_clicked_one_does_not() {
     assert!(
         ring_shown(&mut lapce, checkbox),
         "a keyboard focused checkbox shows the ring"
+    );
+    lapce.click_node("CheckBox");
+    lapce.settle();
+    assert_eq!(
+        focused_id(&mut lapce),
+        checkbox,
+        "a click on the keyboard focused checkbox keeps its focus"
+    );
+    assert!(
+        !ring_shown(&mut lapce, checkbox),
+        "a click on the keyboard focused checkbox ends its ring"
     );
 }
 
