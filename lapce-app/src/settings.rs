@@ -672,9 +672,13 @@ fn settings_item_view(
 
                 text_input_view
                     .style(move |s| {
-                        s.width(300.0).border(1.0).border_radius(6.0).border_color(
-                            config.get().color(LapceColor::LAPCE_BORDER),
-                        )
+                        s.width_pct(100.0)
+                            .max_width(300.0)
+                            .border(1.0)
+                            .border_radius(6.0)
+                            .border_color(
+                                config.get().color(LapceColor::LAPCE_BORDER),
+                            )
                     })
                     .into_any()
             } else if let SettingsValue::Dropdown(dropdown) = &item.value {
@@ -1322,7 +1326,8 @@ fn dropdown_view(
                 .border_color(config.get().color(LapceColor::LAPCE_BORDER))
                 .border(1.0)
                 .border_radius(6.0)
-                .width(250.0)
+                .width_pct(100.0)
+                .max_width(250.0)
                 .line_height(1.8)
         })
         .style(move |s| navigable(s, &config.get()))
@@ -1436,7 +1441,7 @@ fn dropdown_scroll(
             window_origin.y + input_size.height - 1.0
         };
 
-        s.width(250.0)
+        s.width(input_size.width)
             .line_height(1.8)
             .font_size(config.ui.font_size() as f32)
             .font_family(config.ui.font_family.clone())
