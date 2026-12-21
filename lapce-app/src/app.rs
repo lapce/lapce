@@ -793,7 +793,6 @@ impl AppData {
                 if let Some(tab) = &tab {
                     tab.leave_closed_popup();
                 }
-                focus_written.set(false);
                 let target = target_view.get_untracked();
                 let changed = target_changed.replace(false);
                 if changed {
