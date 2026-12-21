@@ -251,6 +251,10 @@ pub const ALL: &[Test] = &[
         "with_nothing_focused_a_shortcut_runs_once_and_typing_changes_no_editor",
         with_nothing_focused_a_shortcut_runs_once_and_typing_changes_no_editor,
     ),
+    Test::headless_only(
+        "with_nothing_focused_a_typed_character_goes_once_into_the_editor_lapce_has_focused",
+        with_nothing_focused_a_typed_character_goes_once_into_the_editor_lapce_has_focused,
+    ),
     Test::both(
         "picking_a_settings_dropdown_item_hands_focus_to_the_settings_tab",
         picking_a_settings_dropdown_item_hands_focus_to_the_settings_tab,
@@ -2392,42 +2396,64 @@ fn a_window_with_nothing_focused_focuses_the_target() {
     assert_focused(&mut lapce, "MultilineTextInput", "floem clearing focus");
 }
 
-fn with_nothing_focused_a_shortcut_runs_once_and_typing_changes_no_editor() {
-    use floem::reactive::SignalGet;
-    use lapce_app::{focus_target::FocusTarget, panel::kind::PanelKind};
-
-    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
-    editor_on_a_txt(&mut lapce);
-    lapce.press_command_key("e", &["shift"]);
-    lapce.settle();
-    // Lapce focuses its target whenever nothing is focused, so the target is a view in no
-    // window, which cannot take focus.
-    with_first_tab(&mut lapce, |tab| {
-        let target = FocusTarget::Panel(PanelKind::FileExplorer);
-        assert_eq!(tab.focus_target(), Some(target.clone()));
-        let shown = tab.focus_target_view().expect("the explorer is shown");
+/// Leaves nothing focused in floem, with Lapce's own focus where it is. Lapce focuses its target
+/// whenever nothing is focused, so the target becomes a view in no window, which cannot take
+/// focus.
+fn focus_nothing(lapce: &mut Lapce) {
+    with_first_tab(lapce, |tab| {
+        let target = tab.focus_target().expect("Lapce has a target");
+        let shown = tab.focus_target_view().expect("the target is shown");
         tab.common
             .focus_targets
             .register(target, floem::ViewId::new());
         shown.clear_focus();
     });
-    let assert_nothing_focused = |lapce: &mut Lapce, when: &str| {
-        let outline = lapce.snapshot();
-        assert_eq!(focused(&outline), None, "{when}; outline:\n{outline}");
-    };
-    assert_nothing_focused(&mut lapce, "before typing");
+    assert_nothing_focused(lapce);
+}
 
-    lapce.press_key("x", &[]);
-    lapce.settle();
-    let text = tab_editor_text(&lapce, |tab| {
+#[track_caller]
+fn assert_nothing_focused(lapce: &mut Lapce) {
+    let outline = lapce.snapshot();
+    assert_eq!(
+        focused(&outline),
+        None,
+        "nothing is focused; outline:\n{outline}"
+    );
+}
+
+/// The active editor's text.
+fn active_editor_text(lapce: &Lapce) -> String {
+    use floem::reactive::SignalGet;
+    tab_editor_text(lapce, |tab| {
         tab.main_split
             .active_editor
             .get_untracked()
-            .expect("a.txt's editor")
-    });
-    assert_eq!(text, "alpha\n", "a.txt after a typed character");
+            .expect("an active editor")
+    })
+}
 
-    assert_nothing_focused(&mut lapce, "before the shortcut");
+fn with_nothing_focused_a_shortcut_runs_once_and_typing_changes_no_editor() {
+    use floem::reactive::SignalGet;
+
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    editor_on_a_txt(&mut lapce);
+    lapce.press_command_key("e", &["shift"]);
+    lapce.settle();
+    with_first_tab(&mut lapce, |tab| {
+        assert_eq!(
+            tab.focus_target(),
+            Some(lapce_app::focus_target::FocusTarget::Panel(
+                lapce_app::panel::kind::PanelKind::FileExplorer
+            ))
+        );
+    });
+    focus_nothing(&mut lapce);
+
+    lapce.press_key("x", &[]);
+    lapce.settle();
+    assert_eq!(active_editor_text(&lapce), "alpha\n");
+
+    assert_nothing_focused(&mut lapce);
     let scale = |lapce: &mut Lapce| {
         lapce.with_app(|app| {
             let windows = app.windows.get_untracked();
@@ -2440,6 +2466,16 @@ fn with_nothing_focused_a_shortcut_runs_once_and_typing_changes_no_editor() {
     lapce.settle();
     let steps = (scale(&mut lapce) - before) / 0.1;
     assert!((steps - 1.0).abs() < 1e-6, "Zoom In ran once, not {steps}");
+}
+
+fn with_nothing_focused_a_typed_character_goes_once_into_the_editor_lapce_has_focused()
+ {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    editor_on_a_txt(&mut lapce);
+    focus_nothing(&mut lapce);
+    lapce.press_key("x", &[]);
+    lapce.settle();
+    assert_eq!(active_editor_text(&lapce).matches('x').count(), 1);
 }
 
 fn picking_a_settings_dropdown_item_hands_focus_to_the_settings_tab() {
