@@ -47,6 +47,7 @@ pub fn global_search_panel(
                         .children((
                             TextInputBuilder::new()
                                 .routed()
+                                .tab_does_nothing()
                                 .is_focused(is_focused)
                                 .build_editor(editor.clone())
                                 .accessible_label("Search")

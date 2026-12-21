@@ -3162,6 +3162,13 @@ fn in_settings(outline: &str, id: u64) -> bool {
         .is_some_and(|under| under.iter().any(|node| node_id(node) == Some(id)))
 }
 
+/// A node's value, as its outline line shows it.
+fn value_of(node: &str) -> Option<String> {
+    let start = node.find(" value=\"")? + " value=\"".len();
+    let end = node[start..].find("\" ")? + start;
+    Some(node[start..end].to_string())
+}
+
 /// The node with `id` in `outline`.
 fn node_by_id(outline: &str, id: u64) -> String {
     nodes(outline)
@@ -3240,8 +3247,8 @@ fn tab_moves_between_settings_controls() {
         "Tab moves to a settings control; outline:\n{outline}"
     );
     assert_eq!(
-        node_by_id(&outline, input).split(" #").next(),
-        value.split(" #").next(),
+        value_of(&node_by_id(&outline, input)),
+        value_of(&value),
         "Tab inserts nothing into the input"
     );
     if headless() {
@@ -3391,8 +3398,8 @@ fn tab_does_nothing_in_the_search_input_and_the_naming_box() {
     );
     let outline = lapce.snapshot();
     assert_eq!(
-        node_by_id(&outline, naming_box).split(" #").next(),
-        value.split(" #").next(),
+        value_of(&node_by_id(&outline, naming_box)),
+        value_of(&value),
         "Tab inserts nothing into the naming box"
     );
     if headless() {

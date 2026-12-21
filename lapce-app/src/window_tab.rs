@@ -2522,6 +2522,22 @@ impl WindowTabData {
         }
     }
 
+    /// Whether every key goes to Lapce while floem's focus is in `target`: an editor view or a
+    /// terminal, not a single-line input.
+    pub fn takes_every_key(&self, target: &FocusTarget) -> bool {
+        match target {
+            FocusTarget::Editor(id) => ![
+                self.palette.input_editor.id(),
+                self.rename.editor.id(),
+                self.global_search.editor.id(),
+                self.plugin.available.query_editor.id(),
+            ]
+            .contains(id),
+            FocusTarget::Terminal(_) => true,
+            _ => false,
+        }
+    }
+
     /// Sets Lapce's focus to the workbench if it is still on a popup that has closed, untracked.
     pub fn leave_closed_popup(&self) {
         let closed = match self.common.focus.get_untracked() {

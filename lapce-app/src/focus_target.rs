@@ -96,9 +96,10 @@ impl FocusTargets {
     }
 }
 
-/// Styles a popup to return floem's focus, when it closes holding it, to what had it before.
-pub fn restore_focus_scope(s: Style) -> Style {
-    s.focus_scope(FocusScope::new().restore_focus(true))
+/// Styles a popup to keep Tab inside it and to return floem's focus, when it closes holding it,
+/// to what had it before.
+pub fn popup_focus_scope(s: Style) -> Style {
+    s.focus_scope(FocusScope::new().restore_focus(true).contain(true))
 }
 
 /// Shows `view` as where `target` is: focusable, with `role` and `name` for assistive

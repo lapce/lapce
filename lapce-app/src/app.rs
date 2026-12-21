@@ -90,7 +90,7 @@ use crate::{
         view::editor_container_view,
     },
     editor_tab::{EditorTabChild, EditorTabData},
-    focus_target::{FocusTarget, focus_target_view, restore_focus_scope},
+    focus_target::{FocusTarget, focus_target_view, popup_focus_scope},
     focus_text::focus_text,
     id::{EditorTabId, SplitId},
     keyed_stack::keyed_stack,
@@ -753,12 +753,25 @@ impl AppData {
         let complete_window_data = window_data.clone();
 
         view.window_scale(move || window_scale.get())
-            .style(|s| s.keyboard_navigable())
             .on_event_stop(listener::KeyDown, move |cx, key_event| {
-                // Lapce's keymaps own every key, so floem's focus moves and
-                // Space/Enter clicks stay off.
-                cx.prevent_default();
-                key_down_window_data.key_down(key_event);
+                // floem's default for a key (Tab and Alt+arrow focus moves, Enter and Space
+                // clicks) acts only where Lapce neither handles the key nor routes every key.
+                let handled = key_down_window_data.key_down(key_event);
+                let keys_to_lapce = key_down_window_data
+                    .active_window_tab()
+                    .and_then(|tab| {
+                        tab.common
+                            .focus_targets
+                            .holding_focus(|view| {
+                                cx.window_state
+                                    .is_focus_within(view.get_element_id())
+                            })
+                            .map(|(target, _)| tab.takes_every_key(&target))
+                    })
+                    .unwrap_or(false);
+                if handled || keys_to_lapce {
+                    cx.prevent_default();
+                }
             })
             // Checked once each update has finished, so an input that asks for focus in the same
             // update as a change of target, before Lapce's focus has settled, keeps it.
@@ -3880,15 +3893,15 @@ fn window_tab(window_tab_data: Rc<WindowTabData>) -> impl View {
                 Role::ListBox,
                 || "Code Actions".to_string(),
             )
-            .style(restore_focus_scope),
-            rename(window_tab_data.clone()).style(restore_focus_scope),
-            palette(window_tab_data.clone()).style(restore_focus_scope),
-            about::about_popup(window_tab_data.clone()).style(restore_focus_scope),
+            .style(popup_focus_scope),
+            rename(window_tab_data.clone()).style(popup_focus_scope),
+            palette(window_tab_data.clone()).style(popup_focus_scope),
+            about::about_popup(window_tab_data.clone()).style(popup_focus_scope),
             alert::alert_box(
                 window_tab_data.alert_data.clone(),
                 window_tab_data.common.focus_targets,
             )
-            .style(restore_focus_scope),
+            .style(popup_focus_scope),
         ))
         .on_cleanup(move || {
             dispose_after_update(window_tab_scope);
