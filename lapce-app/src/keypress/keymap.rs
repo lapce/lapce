@@ -1016,11 +1016,44 @@ mod tests {
             "hyperx+a",
             "altgr+q",
             "ctrl+k [nosuchkey]",
-            "MouseForward",
+            "MouseUnimplemented",
             "",
         ] {
             assert!(KeyMapPress::parse(written).is_err(), "{written}");
         }
+    }
+
+    #[test]
+    fn the_mouse_buttons_lapce_writes_parse_back_to_themselves() {
+        use floem::ui_events::pointer::PointerButton;
+        for (written, button) in [
+            ("MouseMiddle", PointerButton::Auxiliary),
+            ("MouseForward", PointerButton::X2),
+            ("MouseBackward", PointerButton::X1),
+        ] {
+            for mods in [Modifiers::empty(), Modifiers::CONTROL] {
+                let press = KeyMapPress {
+                    key: KeyMapKey::Pointer(button),
+                    mods,
+                };
+                assert!(press.reads_back(), "{press} with {mods:?}");
+            }
+            assert_eq!(
+                KeyMapPress::parse(written).ok(),
+                Some(vec![KeyMapPress {
+                    key: KeyMapKey::Pointer(button),
+                    mods: Modifiers::empty(),
+                }]),
+                "{written}"
+            );
+        }
+        assert_eq!(
+            KeyMapPress::parse("ctrl+MouseMiddle").ok(),
+            Some(vec![KeyMapPress {
+                key: KeyMapKey::Pointer(PointerButton::Auxiliary),
+                mods: Modifiers::CONTROL,
+            }]),
+        );
     }
 
     fn fixture(tsv: &str) -> Vec<Vec<&str>> {

@@ -463,7 +463,7 @@ command = "line_end"
             "ctrl+k foo",
             "ctrl+k [nosuchkey]",
             "badmod+k",
-            "MouseForward",
+            "MouseUnimplemented",
         ] {
             let loader = load(&format!(
                 "[[keymaps]]\nkey = \"{key}\"\ncommand = \"line_end\"\n"
