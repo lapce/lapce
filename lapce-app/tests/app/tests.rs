@@ -2428,13 +2428,18 @@ fn with_nothing_focused_a_shortcut_runs_once_and_typing_changes_no_editor() {
     assert_eq!(text, "alpha\n", "a.txt after a typed character");
 
     assert_nothing_focused(&mut lapce, "before the shortcut");
-    lapce.press_command_key("n", &[]);
+    let scale = |lapce: &mut Lapce| {
+        lapce.with_app(|app| {
+            let windows = app.windows.get_untracked();
+            let window = windows.values().next().expect("a window");
+            window.window_scale.get_untracked()
+        })
+    };
+    let before = scale(&mut lapce);
+    lapce.press_command_key("=", &[]);
     lapce.settle();
-    let outline = lapce.snapshot();
-    let new_files = nodes(&outline)
-        .filter(|node| node.starts_with("Tab \"Untitled-"))
-        .count();
-    assert_eq!(new_files, 1, "New File ran once; outline:\n{outline}");
+    let steps = (scale(&mut lapce) - before) / 0.1;
+    assert!((steps - 1.0).abs() < 1e-6, "Zoom In ran once, not {steps}");
 }
 
 fn picking_a_settings_dropdown_item_hands_focus_to_the_settings_tab() {
