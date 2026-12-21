@@ -3542,21 +3542,23 @@ fn tab_does_nothing_in_the_search_input_and_the_naming_box() {
     assert_focused(&mut lapce, "TextInput \"Rename\"", "starting the rename");
     let naming_box = focused_id(&mut lapce);
     let value = node_by_id(&lapce.snapshot(), naming_box);
-    lapce.press_key("Tab", &[]);
-    lapce.settle();
-    assert_eq!(
-        focused_id(&mut lapce),
-        naming_box,
-        "Tab leaves focus in the naming box"
-    );
-    let outline = lapce.snapshot();
-    assert_eq!(
-        value_of(&node_by_id(&outline, naming_box)),
-        value_of(&value),
-        "Tab inserts nothing into the naming box"
-    );
-    if headless() {
-        assert!(naming(&lapce), "the rename stays open");
+    for key in [&[][..], &["shift"][..]] {
+        lapce.press_key("Tab", key);
+        lapce.settle();
+        assert_eq!(
+            focused_id(&mut lapce),
+            naming_box,
+            "Tab {key:?} leaves focus in the naming box"
+        );
+        let outline = lapce.snapshot();
+        assert_eq!(
+            value_of(&node_by_id(&outline, naming_box)),
+            value_of(&value),
+            "Tab {key:?} inserts nothing into the naming box"
+        );
+        if headless() {
+            assert!(naming(&lapce), "the rename stays open after Tab {key:?}");
+        }
     }
     lapce.press_key("Escape", &[]);
     lapce.settle();
@@ -3568,18 +3570,20 @@ fn tab_does_nothing_in_the_search_input_and_the_naming_box() {
     lapce.type_keys("al");
     lapce.settle();
     let search = focused_id(&mut lapce);
-    lapce.press_key("Tab", &[]);
-    lapce.settle();
-    assert_eq!(
-        focused_id(&mut lapce),
-        search,
-        "Tab leaves focus in the search input"
-    );
-    assert_eq!(
-        value_of(&node_by_id(&lapce.snapshot(), search)).as_deref(),
-        Some("al"),
-        "Tab inserts nothing into the search input"
-    );
+    for key in [&[][..], &["shift"][..]] {
+        lapce.press_key("Tab", key);
+        lapce.settle();
+        assert_eq!(
+            focused_id(&mut lapce),
+            search,
+            "Tab {key:?} leaves focus in the search input"
+        );
+        assert_eq!(
+            value_of(&node_by_id(&lapce.snapshot(), search)).as_deref(),
+            Some("al"),
+            "Tab {key:?} inserts nothing into the search input"
+        );
+    }
 }
 
 fn popups_keep_tab_inside() {
@@ -3676,21 +3680,38 @@ fn tab_from_settings_never_reaches_the_root_editors_terminals_or_panels() {
     let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
     editor_on_a_txt(&mut lapce);
     lapce.run_command("Open Settings");
-    let input = a_settings_input(&mut lapce);
+    a_settings_input(&mut lapce);
     lapce.click_node("TextInput value=\"13\"");
     lapce.settle();
-    for i in 0..30 {
-        lapce.press_key("Tab", &[]);
+    let mut lapce = tab_through_settings(lapce, "Tab", &[], 30);
+    // The first control in settings, so Shift+Tab crosses the wrap where the root would be.
+    lapce.click_node("TextInput \"Search Settings\"");
+    lapce.settle();
+    tab_through_settings(lapce, "Tab", &["shift"], 3);
+}
+
+/// Presses `key` with `modifiers` `times`, asserting each lands on a settings control.
+#[track_caller]
+fn tab_through_settings(
+    mut lapce: Lapce,
+    key: &str,
+    modifiers: &[&str],
+    times: usize,
+) -> Lapce {
+    for i in 0..times {
+        lapce.press_key(key, modifiers);
         lapce.settle();
         let outline = lapce.snapshot();
-        let node = focused(&outline)
-            .unwrap_or_else(|| panic!("focus after Tab {i}; outline:\n{outline}"));
+        let node = focused(&outline).unwrap_or_else(|| {
+            panic!("focus after {modifiers:?} {key} {i}; outline:\n{outline}")
+        });
         let id = node_id(node).unwrap();
         assert!(
             in_settings(&outline, id) && !node.starts_with("Group \"Settings\""),
-            "Tab {i} reaches a settings control, not {node}; outline:\n{outline}"
+            "{modifiers:?} {key} {i} reaches a settings control, not {node}; outline:\n{outline}"
         );
     }
+    lapce
 }
 
 fn a_keyboard_focused_checkbox_shows_the_ring_and_a_clicked_one_does_not() {
