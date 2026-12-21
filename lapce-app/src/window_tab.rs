@@ -2430,6 +2430,12 @@ impl WindowTabData {
         if self.alert_data.active.get() {
             return Some(FocusTarget::Alert);
         }
+        self.focus_state_target()
+    }
+
+    /// What Lapce's focus state sends keys to, tracked: [`WindowTabData::focus_target`] with no
+    /// alert showing.
+    pub fn focus_state_target(&self) -> Option<FocusTarget> {
         Some(match self.common.focus.get() {
             Focus::Workbench => return self.main_split.focus_target(),
             Focus::Palette => FocusTarget::Editor(self.palette.input_editor.id()),
@@ -2513,6 +2519,25 @@ impl WindowTabData {
         };
         if self.common.focus.get_untracked() != focus {
             self.common.focus.set(focus);
+        }
+    }
+
+    /// Sets Lapce's focus to the workbench if it is still on a popup that has closed, untracked.
+    pub fn leave_closed_popup(&self) {
+        let closed = match self.common.focus.get_untracked() {
+            Focus::Palette => {
+                self.palette.status.get_untracked() == PaletteStatus::Inactive
+            }
+            Focus::Rename => !self.rename.active.get_untracked(),
+            Focus::CodeAction => {
+                self.code_action.get_untracked().status.get_untracked()
+                    == CodeActionStatus::Inactive
+            }
+            Focus::AboutPopup => !self.about_data.visible.get_untracked(),
+            Focus::Workbench | Focus::Panel(_) => false,
+        };
+        if closed {
+            self.common.focus.set(Focus::Workbench);
         }
     }
 

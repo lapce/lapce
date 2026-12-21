@@ -90,7 +90,7 @@ use crate::{
         view::editor_container_view,
     },
     editor_tab::{EditorTabChild, EditorTabData},
-    focus_target::{FocusTarget, focus_target_view},
+    focus_target::{FocusTarget, focus_target_view, restore_focus_scope},
     focus_text::focus_text,
     id::{EditorTabId, SplitId},
     keyed_stack::keyed_stack,
@@ -734,6 +734,18 @@ impl AppData {
                 target_changed.set(true);
             });
         }
+        // Set when Lapce writes its focus state to a new target, which an alert showing or a
+        // popup's view closing does not do.
+        let focus_written = Rc::new(Cell::new(false));
+        {
+            let window_data = window_data.clone();
+            let focus_written = focus_written.clone();
+            let written = Memo::new(move |_| window_data.focus_state_target());
+            Effect::new(move |_| {
+                written.track();
+                focus_written.set(true);
+            });
+        }
         let pocket_before = Cell::new(false);
         let requested = Cell::new(None::<floem::ViewId>);
         let last_target = Cell::new(None::<floem::ViewId>);
@@ -770,12 +782,15 @@ impl AppData {
                 let moved = last_place.replace(place) != place;
                 // A Lapce focus write earlier in this update wins over floem's move.
                 if moved
-                    && !target_changed.get()
+                    && !focus_written.replace(false)
                     && let (Some(tab), Some((held, view))) = (&tab, &holder)
                     && *view != target_view.get_untracked()
                     && !tab.alert_data.active.get_untracked()
                 {
                     tab.follow_floem_focus(held);
+                }
+                if let Some(tab) = &tab {
+                    tab.leave_closed_popup();
                 }
                 let target = target_view.get_untracked();
                 let changed = target_changed.replace(false);
@@ -3863,14 +3878,16 @@ fn window_tab(window_tab_data: Rc<WindowTabData>) -> impl View {
                 FocusTarget::CodeAction,
                 Role::ListBox,
                 || "Code Actions".to_string(),
-            ),
-            rename(window_tab_data.clone()),
-            palette(window_tab_data.clone()),
-            about::about_popup(window_tab_data.clone()),
+            )
+            .style(restore_focus_scope),
+            rename(window_tab_data.clone()).style(restore_focus_scope),
+            palette(window_tab_data.clone()).style(restore_focus_scope),
+            about::about_popup(window_tab_data.clone()).style(restore_focus_scope),
             alert::alert_box(
                 window_tab_data.alert_data.clone(),
                 window_tab_data.common.focus_targets,
-            ),
+            )
+            .style(restore_focus_scope),
         ))
         .on_cleanup(move || {
             dispose_after_update(window_tab_scope);

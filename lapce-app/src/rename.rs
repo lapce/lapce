@@ -130,12 +130,12 @@ impl RenameData {
 
     fn cancel(&self) {
         self.active.set(false);
-        if let Focus::Rename = self.common.focus.get_untracked() {
-            self.common.focus.set(Focus::Workbench);
-        }
     }
 
     fn confirm(&self) {
+        if let Focus::Rename = self.common.focus.get_untracked() {
+            self.common.focus.set(Focus::Workbench);
+        }
         let new_name = self
             .editor
             .doc()

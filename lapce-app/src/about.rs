@@ -50,7 +50,6 @@ impl AboutData {
 
     pub fn close(&self) {
         self.visible.set(false);
-        self.focus.set(Focus::Workbench);
     }
 }
 
