@@ -119,6 +119,10 @@ pub const ALL: &[Test] = &[
         "committing_an_explorer_rename_hands_focus_to_the_target",
         committing_an_explorer_rename_hands_focus_to_the_target,
     ),
+    Test::headless_only(
+        "a_window_with_nothing_focused_focuses_the_target",
+        a_window_with_nothing_focused_focuses_the_target,
+    ),
     Test::both(
         "picking_a_settings_dropdown_item_hands_focus_to_the_settings_tab",
         picking_a_settings_dropdown_item_hands_focus_to_the_settings_tab,
@@ -2176,6 +2180,17 @@ fn committing_an_explorer_rename_hands_focus_to_the_target() {
         text.contains('z'),
         "typing after the rename reaches the editor: {text:?}"
     );
+}
+
+fn a_window_with_nothing_focused_focuses_the_target() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    editor_on_a_txt(&mut lapce);
+    with_first_tab(&mut lapce, |tab| {
+        tab.focus_target_view()
+            .expect("the editor is shown")
+            .clear_focus();
+    });
+    assert_focused(&mut lapce, "MultilineTextInput", "floem clearing focus");
 }
 
 fn picking_a_settings_dropdown_item_hands_focus_to_the_settings_tab() {
