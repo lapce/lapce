@@ -727,11 +727,15 @@ impl Lapce {
         let until = Instant::now() + bound;
         let mut settled = false;
         while Instant::now() < until {
-            if self
+            // floem's settle reports pending work this way. Any other failure means there is
+            // no window to settle, so the moment is as settled as it gets.
+            let pending = self
                 .mcp
                 .call("settle", json!({ "timeout_ms": 1000 }))
-                .is_ok()
-            {
+                .is_err_and(|error| {
+                    error.contains("still pending when the settle bound ran out")
+                });
+            if !pending {
                 settled = true;
                 if let Some(value) = judge(self) {
                     return Waited::Done(value);
