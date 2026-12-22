@@ -330,7 +330,9 @@ fn text_input_full<T: KeyPressFocus + 'static>(
             .style(|s| s.focusable());
     }
 
+    focus_targets.register_input(id);
     input
+        .on_cleanup(move || focus_targets.unregister_input(id))
         .style(move |s| navigable(s, &config.get()))
         .on_event_stop(listener::FocusGained, move |_, _| {
             keyboard_focus.set(true);
