@@ -35,6 +35,7 @@ use crate::{
     config::{LapceConfig, color::LapceColor},
     doc::Doc,
     editor::{DocSignal, EditorData, view::editor_style},
+    focus_target::FocusTarget,
     keypress::KeyPressFocus,
     main_split::Editors,
     measure::set_measure,
@@ -60,6 +61,7 @@ pub struct TextInputBuilder {
     key_focus: Option<Box<dyn KeyPressFocus>>,
     value: Option<Rope>,
     keyboard_focus: RwSignal<bool>,
+    routed: Option<Option<FocusTarget>>,
 }
 
 impl Default for TextInputBuilder {
@@ -75,6 +77,7 @@ impl TextInputBuilder {
             key_focus: None,
             value: None,
             keyboard_focus: RwSignal::new(false),
+            routed: None,
         }
     }
 
@@ -89,6 +92,21 @@ impl TextInputBuilder {
     /// If this is set it will apply the value via reloading the editor's doc as pristine.
     pub fn value(mut self, value: impl Into<Rope>) -> Self {
         self.value = Some(value.into());
+        self
+    }
+
+    /// An input Lapce sends keys and input method text to from the window, by its own focus.
+    /// floem's focus follows Lapce's onto it, while its key, input method and focus events are
+    /// left to the window.
+    pub fn routed(mut self) -> Self {
+        self.routed = Some(None);
+        self
+    }
+
+    /// As [`Self::routed`], with floem's focus following Lapce's onto it as `target` rather than
+    /// as its editor.
+    pub fn routed_as(mut self, target: FocusTarget) -> Self {
+        self.routed = Some(Some(target));
         self
     }
 
@@ -125,7 +143,13 @@ impl TextInputBuilder {
             editor.doc().reload(value, true);
         }
 
-        text_input_full(editor, self.key_focus, is_focused, keyboard_focus)
+        text_input_full(
+            editor,
+            self.key_focus,
+            is_focused,
+            keyboard_focus,
+            self.routed,
+        )
     }
 }
 
@@ -139,6 +163,7 @@ fn text_input_full<T: KeyPressFocus + 'static>(
     key_focus: Option<T>,
     is_focused: Memo<bool>,
     keyboard_focus: RwSignal<bool>,
+    routed: Option<Option<FocusTarget>>,
 ) -> TextInput {
     let id = ViewId::new();
 
@@ -229,7 +254,9 @@ fn text_input_full<T: KeyPressFocus + 'static>(
 
     let ed1 = editor.clone();
     let ed2 = editor.clone();
-    TextInput {
+    let editor_id = e_data.id();
+    let focus_targets = e_data.common.focus_targets;
+    let input = TextInput {
         id,
         config,
         offset: 0,
@@ -262,58 +289,68 @@ fn text_input_full<T: KeyPressFocus + 'static>(
     .on_event_stop(VisualChangedListener, move |_, e| {
         let pos = e.visual_window_origin();
         window_origin.set(pos);
-    })
-    .on_event_stop(listener::FocusGained, move |_, _| {
-        keyboard_focus.set(true);
-        common_keyboard_focus.set(Some(id));
-    })
-    .on_event_stop(listener::FocusLost, move |_, _| {
-        keyboard_focus.set(false);
-        if common_keyboard_focus.get_untracked() == Some(id) {
-            common_keyboard_focus.set(None);
-        }
-    })
-    .on_event(listener::KeyDown, move |cx, key_event| {
-        let keypress = keypress.get_untracked();
-        let key_focus = key_focus
-            .as_ref()
-            .map(|k| k as &dyn KeyPressFocus)
-            .unwrap_or(&e_data);
-        if keypress.key_down(key_event, key_focus).handled {
-            cx.prevent_default();
-            EventPropagation::Stop
-        } else {
-            EventPropagation::Continue
-        }
-    })
-    .on_event(listener::ImePreedit, move |_, event| {
-        if !is_focused.get_untracked() {
-            return EventPropagation::Continue;
-        }
+    });
 
-        if let ImeEvent::Preedit {
-            text,
-            cursor: ime_cursor,
-        } = event
-        {
-            if text.is_empty() {
-                ed1.clear_preedit();
-            } else {
-                let offset = cursor.with_untracked(|c| c.offset());
-                ed1.set_preedit(text.clone(), ime_cursor.to_owned(), offset);
+    if let Some(target) = routed {
+        let target = target.unwrap_or(FocusTarget::Editor(editor_id));
+        focus_targets.register(target.clone(), id);
+        return input
+            .on_cleanup(move || focus_targets.unregister(&target, id))
+            .style(|s| s.focusable());
+    }
+
+    input
+        .on_event_stop(listener::FocusGained, move |_, _| {
+            keyboard_focus.set(true);
+            common_keyboard_focus.set(Some(id));
+        })
+        .on_event_stop(listener::FocusLost, move |_, _| {
+            keyboard_focus.set(false);
+            if common_keyboard_focus.get_untracked() == Some(id) {
+                common_keyboard_focus.set(None);
             }
-        }
-        EventPropagation::Stop
-    })
-    .on_event(listener::ImeCommit, move |_, event| {
-        if !is_focused.get_untracked() {
-            return EventPropagation::Continue;
-        }
+        })
+        .on_event(listener::KeyDown, move |cx, key_event| {
+            let keypress = keypress.get_untracked();
+            let key_focus = key_focus
+                .as_ref()
+                .map(|k| k as &dyn KeyPressFocus)
+                .unwrap_or(&e_data);
+            if keypress.key_down(key_event, key_focus).handled {
+                cx.prevent_default();
+                EventPropagation::Stop
+            } else {
+                EventPropagation::Continue
+            }
+        })
+        .on_event(listener::ImePreedit, move |_, event| {
+            if !is_focused.get_untracked() {
+                return EventPropagation::Continue;
+            }
 
-        ed2.clear_preedit();
-        ed2.receive_char(event.as_str());
-        EventPropagation::Stop
-    })
+            if let ImeEvent::Preedit {
+                text,
+                cursor: ime_cursor,
+            } = event
+            {
+                if text.is_empty() {
+                    ed1.clear_preedit();
+                } else {
+                    let offset = cursor.with_untracked(|c| c.offset());
+                    ed1.set_preedit(text.clone(), ime_cursor.to_owned(), offset);
+                }
+            }
+            EventPropagation::Stop
+        })
+        .on_event(listener::ImeCommit, move |_, event| {
+            if !is_focused.get_untracked() {
+                return EventPropagation::Continue;
+            }
+
+            ed2.clear_preedit();
+            ed2.receive_char(event.as_str());
+            EventPropagation::Stop
+        })
 }
 
 enum TextInputState {

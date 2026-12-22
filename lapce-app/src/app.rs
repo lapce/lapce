@@ -5,6 +5,7 @@ use floem::ui_events::pointer::PointerButton;
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
 use std::{
+    cell::Cell,
     io::{BufReader, IsTerminal, Read, Write},
     ops::Range,
     path::PathBuf,
@@ -89,6 +90,7 @@ use crate::{
         view::editor_container_view,
     },
     editor_tab::{EditorTabChild, EditorTabData},
+    focus_target::{FocusTarget, focus_target_view},
     focus_text::focus_text,
     id::{EditorTabId, SplitId},
     keyed_stack::keyed_stack,
@@ -717,7 +719,25 @@ impl AppData {
         let view_id = view.id();
         app_view_id.set(view_id);
 
+        // floem's focus follows Lapce's onto the view Lapce sends keys to, or the root when there
+        // is none.
+        let target_view = {
+            let window_data = window_data.clone();
+            Memo::new(move |_| window_data.focus_target_view().unwrap_or(view_id))
+        };
         view_id.request_focus();
+        let target_changed = Rc::new(Cell::new(false));
+        {
+            let target_changed = target_changed.clone();
+            Effect::new(move |_| {
+                target_view.track();
+                target_changed.set(true);
+            });
+        }
+        let pocket_before = Cell::new(false);
+        let requested = Cell::new(None::<floem::ViewId>);
+        let last_target = Cell::new(None::<floem::ViewId>);
+        let complete_window_data = window_data.clone();
 
         view.window_scale(move || window_scale.get())
             .style(|s| s.keyboard_navigable())
@@ -725,8 +745,57 @@ impl AppData {
                 // Lapce's keymaps own every key, so floem's focus moves and
                 // Space/Enter clicks stay off.
                 cx.prevent_default();
-                if key_down_window_data.key_down(key_event) {
-                    view_id.request_focus();
+                key_down_window_data.key_down(key_event);
+            })
+            // Checked once each update has finished, so an input that asks for focus in the same
+            // update as a change of target, before Lapce's focus has settled, keeps it.
+            .on_event_cont(listener::UpdatePhaseComplete, move |cx, _| {
+                let target = target_view.get_untracked();
+                let changed = target_changed.replace(false);
+                if changed {
+                    requested.set(None);
+                }
+                let window_state = &cx.window_state;
+                let previous = last_target.replace(Some(target));
+                let tab = complete_window_data.active_window_tab();
+                let pocket_removed = tab.as_ref().is_some_and(|tab| {
+                    tab.common.focus_targets.take_pocket_removed()
+                });
+                if window_state.is_focus_within(target.get_element_id()) {
+                    requested.set(None);
+                    pocket_before.set(false);
+                    return;
+                }
+                // Still on the view Lapce sent keys to before, which may be in another window tab.
+                let on_previous = previous.is_some_and(|previous| {
+                    previous != target
+                        && window_state.is_focus_within(previous.get_element_id())
+                });
+                // A pocket: a view Lapce does not route keys to that took floem's focus itself, such
+                // as an input or a list shown in an overlay.
+                let input = tab
+                    .as_ref()
+                    .and_then(|tab| tab.common.keyboard_focus.get_untracked())
+                    .is_some_and(|id| {
+                        id.is_valid() && window_state.is_focused(id.get_element_id())
+                    });
+                let outside_targets = !window_state
+                    .is_focused(view_id.get_element_id())
+                    && tab.is_some_and(|tab| {
+                        tab.common.focus_targets.views().into_iter().all(|view| {
+                            !window_state.is_focus_within(view.get_element_id())
+                        })
+                    });
+                let nothing_focused =
+                    !window_state.is_focus_within(view_id.root().get_element_id());
+                let pocket = !on_previous
+                    && !nothing_focused
+                    && (input || (outside_targets && !pocket_removed));
+                let keep = pocket && !(changed && pocket_before.get());
+                pocket_before.set(keep);
+                if !keep && requested.get() != Some(target) {
+                    requested.set(Some(target));
+                    target.request_focus();
                 }
             })
             // floem sends IME events to the focused view, which is this one while Lapce routes
@@ -1415,8 +1484,10 @@ fn editor_tab_content(
             .map(|(_, _, child)| child)
     };
     let key = |child: &EditorTabChild| child.id();
-    let view_fn = move |child| {
+    let view_fn = move |child: EditorTabChild| {
         let common = common.clone();
+        let focus_targets = common.focus_targets;
+        let target = child.clone();
         let child = match child {
             EditorTabChild::Editor(editor_id) => {
                 if let Some(editor_data) = editors.editor_untracked(editor_id) {
@@ -1587,6 +1658,25 @@ fn editor_tab_content(
             EditorTabChild::Volt(_, id) => {
                 plugin_info_view(plugin.clone(), id).into_any()
             }
+        };
+        let name = match &target {
+            EditorTabChild::Editor(_) | EditorTabChild::DiffEditor(_) => None,
+            EditorTabChild::Settings(_) => Some("Settings".to_string()),
+            EditorTabChild::ThemeColorSettings(_) => {
+                Some("Theme Colors".to_string())
+            }
+            EditorTabChild::Keymap(_) => Some("Keyboard Shortcuts".to_string()),
+            EditorTabChild::Volt(_, id) => Some(id.name.clone()),
+        };
+        let child = match name {
+            Some(name) => focus_target_view(
+                child,
+                focus_targets,
+                FocusTarget::EditorTabChild(target),
+                Role::Group,
+                move || name.clone(),
+            ),
+            None => child,
         };
         child.style(|s| s.size_full())
     };
@@ -2961,6 +3051,7 @@ fn palette_input(window_tab_data: Rc<WindowTabData>) -> impl View {
 
     let palette = window_tab_data.palette.clone();
     let input = TextInputBuilder::new()
+        .routed()
         .is_focused(is_focused)
         .build_editor(editor)
         .placeholder(move || window_tab_data.palette.placeholder_text().to_owned())
@@ -3674,8 +3765,10 @@ fn rename(window_tab_data: Rc<WindowTabData>) -> impl View {
             Stack::new()
                 .children(
                     TextInputBuilder::new()
+                        .routed()
                         .is_focused(move || active.get())
                         .build_editor(editor)
+                        .accessible_label("Rename")
                         .style(|s| s.width(150.0)),
                 )
                 .style(move |s| {
@@ -3743,11 +3836,20 @@ fn window_tab(window_tab_data: Rc<WindowTabData>) -> impl View {
                 .debug_name("Base Layer"),
             completion(window_tab_data.clone()),
             hover(window_tab_data.clone()),
-            code_action(window_tab_data.clone()),
+            focus_target_view(
+                code_action(window_tab_data.clone()),
+                window_tab_data.common.focus_targets,
+                FocusTarget::CodeAction,
+                Role::ListBox,
+                || "Code Actions".to_string(),
+            ),
             rename(window_tab_data.clone()),
             palette(window_tab_data.clone()),
             about::about_popup(window_tab_data.clone()),
-            alert::alert_box(window_tab_data.alert_data.clone()),
+            alert::alert_box(
+                window_tab_data.alert_data.clone(),
+                window_tab_data.common.focus_targets,
+            ),
         ))
         .on_cleanup(move || {
             dispose_after_update(window_tab_scope);

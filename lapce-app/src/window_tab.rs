@@ -73,6 +73,7 @@ use crate::{
     editor_tab::EditorTabChild,
     file_explorer::data::FileExplorerData,
     find::Find,
+    focus_target::{FocusTarget, FocusTargets},
     global_search::GlobalSearchData,
     hover::HoverData,
     id::WindowTabId,
@@ -159,6 +160,7 @@ pub struct CommonData {
     pub breakpoints: RwSignal<BTreeMap<PathBuf, BTreeMap<usize, LapceBreakpoint>>>,
     // the current focused view which will receive keyboard events
     pub keyboard_focus: RwSignal<Option<ViewId>>,
+    pub focus_targets: FocusTargets,
     pub window_common: Rc<WindowCommonData>,
 }
 
@@ -406,6 +408,7 @@ impl WindowTabData {
             window_origin: cx.create_rw_signal(Point::ZERO),
             breakpoints: cx.create_rw_signal(BTreeMap::new()),
             keyboard_focus: cx.create_rw_signal(None),
+            focus_targets: FocusTargets::new(cx),
             window_common: window_common.clone(),
         });
 
@@ -2420,6 +2423,42 @@ impl WindowTabData {
             Focus::Panel(PanelKind::FileExplorer) => send(&self.file_explorer),
             _ => {}
         }
+    }
+
+    /// What Lapce sends keys to for its focus, tracked.
+    pub fn focus_target(&self) -> Option<FocusTarget> {
+        if self.alert_data.active.get() {
+            return Some(FocusTarget::Alert);
+        }
+        Some(match self.common.focus.get() {
+            Focus::Workbench => return self.main_split.focus_target(),
+            Focus::Palette => FocusTarget::Editor(self.palette.input_editor.id()),
+            Focus::CodeAction => FocusTarget::CodeAction,
+            Focus::Rename => FocusTarget::Editor(self.rename.editor.id()),
+            Focus::AboutPopup => FocusTarget::About,
+            Focus::Panel(PanelKind::Terminal) => self
+                .terminal
+                .active_tab(true)
+                .and_then(|tab| tab.active_terminal(true))
+                .map(|terminal| FocusTarget::Terminal(terminal.term_id))
+                .unwrap_or(FocusTarget::Panel(PanelKind::Terminal)),
+            Focus::Panel(PanelKind::Search) => {
+                FocusTarget::Editor(self.global_search.editor.id())
+            }
+            Focus::Panel(PanelKind::Plugin) => {
+                FocusTarget::Editor(self.plugin.available.query_editor.id())
+            }
+            Focus::Panel(PanelKind::SourceControl) => {
+                FocusTarget::Editor(self.source_control.editor.id())
+            }
+            Focus::Panel(kind) => FocusTarget::Panel(kind),
+        })
+    }
+
+    /// The view [`WindowTabData::focus_target`] is shown in, tracked.
+    pub fn focus_target_view(&self) -> Option<ViewId> {
+        let target = self.focus_target()?;
+        self.common.focus_targets.view(&target)
     }
 
     pub fn key_down<'a>(&self, event: impl Into<EventRef<'a>> + Copy) -> bool {
