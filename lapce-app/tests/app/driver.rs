@@ -276,6 +276,18 @@ impl Fixture {
         self
     }
 
+    /// Adds colour themes named `Theme 1` to `Theme <count>` to the profile, with the default
+    /// colours.
+    pub fn themes(self, count: usize) -> Fixture {
+        let themes = self.profile.path().join("data/themes");
+        std::fs::create_dir_all(&themes).unwrap();
+        for n in 1..=count {
+            let theme = format!("[color-theme]\nname = \"Theme {n}\"\n");
+            std::fs::write(themes.join(format!("{n}.toml")), theme).unwrap();
+        }
+        self
+    }
+
     /// Adds `toml` to the profile's settings.toml.
     pub fn settings(mut self, toml: &str) -> Fixture {
         self.settings.push('\n');

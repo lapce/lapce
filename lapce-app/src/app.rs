@@ -16,6 +16,7 @@ use std::{
         atomic::AtomicU64,
         mpsc::{SyncSender, channel, sync_channel},
     },
+    time::Duration,
 };
 
 use anyhow::{Context, Result, anyhow};
@@ -39,7 +40,7 @@ use floem::{
     receiver_signal::ChannelSignal,
     style::{
         AlignItems, CursorStyle, Display, FlexDirection, JustifyContent, Position,
-        Style,
+        Style, Transition,
     },
     taffy::{
         Line,
@@ -2383,6 +2384,17 @@ fn main_split(window_tab_data: Rc<WindowTabData>) -> impl View {
     .debug_name("Main Split")
 }
 
+pub fn scroll_handle_style(s: Style, config: &LapceConfig) -> Style {
+    let lit = config
+        .color(LapceColor::EDITOR_FOREGROUND)
+        .multiply_alpha(0.5);
+    s.background(config.color(LapceColor::LAPCE_SCROLL_BAR))
+        .border_radius(4.0)
+        .transition_background(Transition::ease_in_out(Duration::from_millis(300)))
+        .hover(|s| s.background(lit))
+        .active(|s| s.background(lit))
+}
+
 pub fn not_clickable_icon<S: std::fmt::Display + 'static>(
     icon: impl Fn() -> &'static str + 'static,
     active_fn: impl Fn() -> bool + 'static,
@@ -3906,7 +3918,7 @@ fn window_tab(window_tab_data: Rc<WindowTabData>) -> impl View {
                     s.font_family(config.ui.font_family.clone())
                 })
                 .class(floem::views::scroll::Handle, |s| {
-                    s.background(config.color(LapceColor::LAPCE_SCROLL_BAR))
+                    scroll_handle_style(s, &config)
                 })
         })
         .debug_name("Window Tab");
