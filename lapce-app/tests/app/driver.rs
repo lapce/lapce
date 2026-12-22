@@ -67,14 +67,37 @@ enum Waited<T> {
 #[derive(Default)]
 pub struct MainState {
     lapce: Option<HeadlessMain>,
-    /// Set when the test's `Lapce` is dropped: the app is no longer run.
-    stopped: bool,
+    /// Set when a stopped Lapce had raised a diagnostic its test did not expect.
+    diagnostics_failed: bool,
+}
+
+impl MainState {
+    /// Checks the diagnostics raised while Lapce ran, unless `test_failed`: a failed test reports
+    /// its own panic. Then stops Lapce, outside that check.
+    fn stop(&mut self, test_failed: bool) {
+        let Some(HeadlessMain {
+            mut diagnostics,
+            server,
+            lapce,
+        }) = self.lapce.take()
+        else {
+            return;
+        };
+        if test_failed {
+            diagnostics.ignore();
+        }
+        let check = std::panic::AssertUnwindSafe(|| drop(diagnostics));
+        self.diagnostics_failed |= std::panic::catch_unwind(check).is_err();
+        drop(server);
+        // Before the terminals close: what their shells started is found through them.
+        crate::kill_tree(std::process::id());
+        lapce.stop();
+    }
 }
 
 struct HeadlessMain {
-    // Dropped first: it checks the diagnostics raised while Lapce ran.
     diagnostics: floem::diagnostics::DiagnosticsGuard,
-    _server: floem_mcp::McpServer,
+    server: floem_mcp::McpServer,
     lapce: lapce_app::test_support::HeadlessLapce,
 }
 
@@ -96,24 +119,14 @@ pub fn run_in_this_process(test: &Test) -> ! {
         if let Ok(job) = jobs.recv_timeout(Duration::from_millis(2)) {
             job(&mut state);
         }
-        if let Some(main) = &mut state.lapce
-            && !state.stopped
-        {
+        if let Some(main) = &mut state.lapce {
             let _ = main.lapce.app.settle_within(Duration::ZERO);
         }
     }
     let passed = worker.join().is_ok();
     crate::kill_tree(std::process::id());
-    // A failed test reports its own panic; the diagnostics check is for one that passed.
-    if !passed {
-        if let Some(mut main) = state.lapce.take() {
-            main.diagnostics.ignore();
-        }
-        std::process::exit(101);
-    }
-    let checked =
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(state)));
-    std::process::exit(if checked.is_ok() { 0 } else { 101 });
+    let passed = passed && !state.diagnostics_failed;
+    std::process::exit(if passed { 0 } else { 101 });
 }
 
 /// Runs `job` on the main thread and returns its result.
@@ -924,10 +937,14 @@ impl Lapce {
 
 impl Drop for Lapce {
     /// Stops Lapce before the fixture's folders are deleted, which Lapce would otherwise see
-    /// and act on after the test: it closes the editors of deleted files.
+    /// and act on after the test: it closes the editors of deleted files, and saves its windows
+    /// into the deleted profile.
     fn drop(&mut self) {
         match self.backend {
-            Backend::Headless => on_main(|state| state.stopped = true),
+            Backend::Headless => {
+                let test_failed = std::thread::panicking();
+                on_main(move |state| state.stop(test_failed));
+            }
             #[cfg(feature = "automation")]
             Backend::Window => self.stop_window(),
             #[cfg(not(feature = "automation"))]
@@ -1130,11 +1147,9 @@ fn start_headless(
         .as_ref()
         .is_some_and(|main| closed(&main.lapce.app))
     {
-        // Dropping it checks the diagnostics it raised.
-        state.lapce = None;
+        state.stop(false);
     }
     assert!(state.lapce.is_none(), "one running Lapce per test");
-    state.stopped = false;
     let diagnostics = floem::diagnostics::DiagnosticsGuard::new();
     let lapce =
         lapce_app::test_support::HeadlessLapce::start(profile, workspace, flags);
@@ -1146,7 +1161,7 @@ fn start_headless(
     let reach = (server.url().to_string(), server.token().to_string());
     state.lapce = Some(HeadlessMain {
         diagnostics,
-        _server: server,
+        server,
         lapce,
     });
     reach

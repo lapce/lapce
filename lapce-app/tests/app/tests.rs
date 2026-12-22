@@ -247,6 +247,14 @@ pub const ALL: &[Test] = &[
         "a_window_with_nothing_focused_focuses_the_target",
         a_window_with_nothing_focused_focuses_the_target,
     ),
+    Test::headless_only(
+        "with_nothing_focused_and_lapce_in_the_explorer_a_shortcut_runs_once_and_typing_changes_no_editor",
+        with_nothing_focused_and_lapce_in_the_explorer_a_shortcut_runs_once_and_typing_changes_no_editor,
+    ),
+    Test::headless_only(
+        "with_nothing_focused_a_typed_character_goes_once_into_the_editor_lapce_has_focused",
+        with_nothing_focused_a_typed_character_goes_once_into_the_editor_lapce_has_focused,
+    ),
     Test::both(
         "picking_a_settings_dropdown_item_hands_focus_to_the_settings_tab",
         picking_a_settings_dropdown_item_hands_focus_to_the_settings_tab,
@@ -455,6 +463,22 @@ pub const ALL: &[Test] = &[
         a_test_writes_nothing_to_home,
     ),
     Test::inner("inner_opens_a_file", inner_opens_a_file),
+    Test::inner(
+        "inner_fails_with_a_file_open",
+        inner_fails_with_a_file_open,
+    ),
+    Test::headless_only(
+        "a_test_leaves_no_folder_behind_whether_it_passes_or_fails",
+        a_test_leaves_no_folder_behind_whether_it_passes_or_fails,
+    ),
+    Test::headless_only(
+        "stopping_lapce_saves_its_open_window",
+        stopping_lapce_saves_its_open_window,
+    ),
+    Test::headless_only(
+        "stopping_lapce_waits_for_the_saves_already_queued",
+        stopping_lapce_waits_for_the_saves_already_queued,
+    ),
     Test::both(
         "a_git_fixture_shows_its_branch_and_that_it_has_changes",
         a_git_fixture_shows_its_branch_and_that_it_has_changes,
@@ -1472,6 +1496,79 @@ fn inner_opens_a_file() {
     );
 }
 
+fn inner_fails_with_a_file_open() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    editor_on_a_txt(&mut lapce);
+    panic!("the test fails with a file open");
+}
+
+fn a_test_leaves_no_folder_behind_whether_it_passes_or_fails() {
+    for (inner, passes) in [
+        ("inner_opens_a_file", true),
+        ("inner_fails_with_a_file_open", false),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().to_str().unwrap();
+        let outcome = crate::run_in_child_with(
+            inner,
+            &[("TMPDIR", path), ("TMP", path), ("TEMP", path)],
+        );
+        assert_eq!(outcome.is_ok(), passes, "{inner}: {outcome:?}");
+        let left: Vec<_> = std::fs::read_dir(temp.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert!(left.is_empty(), "{inner} left {left:?} in the temp folder");
+    }
+}
+
+/// What the profile's database holds of the window open when Lapce stopped, or `None`.
+fn saved_window(fixture: &Fixture) -> Option<String> {
+    std::fs::read_to_string(fixture.profile().join("config/db/app")).ok()
+}
+
+fn stopping_lapce_saves_its_open_window() {
+    let fixture = Fixture::new().file("a.txt", "alpha\n");
+    let mut lapce = Lapce::start(fixture.clone());
+    lapce.settle();
+    assert_eq!(saved_window(&fixture), None, "while the window is open");
+    drop(lapce);
+    let saved = saved_window(&fixture).expect("the database holds the window");
+    let folder = fixture.workspace().file_name().unwrap().to_str().unwrap();
+    assert!(
+        saved.contains(folder),
+        "the saved window has the workspace {folder}: {saved}"
+    );
+}
+
+fn stopping_lapce_waits_for_the_saves_already_queued() {
+    use lapce_app::{db::LapceDb, workspace::LapceWorkspace};
+
+    // Enough that writing them takes longer than closing the window.
+    const SAVES: usize = 20_000;
+
+    let fixture = Fixture::new();
+    let mut lapce = Lapce::start(fixture.clone());
+    lapce.settle();
+    let db = LapceDb::global();
+    let workspace = LapceWorkspace::default();
+    let path = std::path::Path::new("a.txt");
+    for offset in 1..=SAVES {
+        db.save_doc_position(
+            &workspace,
+            path.to_path_buf(),
+            offset,
+            floem::kurbo::Vec2::ZERO,
+        );
+    }
+    drop(lapce);
+    let saved = db.get_doc_info(&workspace, path).expect("a.txt is saved");
+    assert_eq!(
+        saved.cursor_offset, SAVES,
+        "the last queued save is written"
+    );
+}
+
 /// Runs `inner_opens_a_file` with `HOME` and the XDG folders at `home`.
 fn opens_a_file_with_home_at(home: &std::path::Path) -> Result<String, String> {
     let path = home.to_str().unwrap();
@@ -2329,6 +2426,89 @@ fn a_window_with_nothing_focused_focuses_the_target() {
             .clear_focus();
     });
     assert_focused(&mut lapce, "MultilineTextInput", "floem clearing focus");
+}
+
+/// Leaves nothing focused in floem, with Lapce's own focus where it is. Lapce focuses its target
+/// whenever nothing is focused, so the target becomes a view in no window, which cannot take
+/// focus.
+fn focus_nothing(lapce: &mut Lapce) {
+    with_first_tab(lapce, |tab| {
+        let target = tab.focus_target().expect("Lapce has a target");
+        let shown = tab.focus_target_view().expect("the target is shown");
+        tab.common
+            .focus_targets
+            .register(target, floem::ViewId::new());
+        shown.clear_focus();
+    });
+    assert_nothing_focused(lapce);
+}
+
+#[track_caller]
+fn assert_nothing_focused(lapce: &mut Lapce) {
+    let outline = lapce.snapshot();
+    assert_eq!(
+        focused(&outline),
+        None,
+        "nothing is focused; outline:\n{outline}"
+    );
+}
+
+/// The active editor's text.
+fn active_editor_text(lapce: &Lapce) -> String {
+    use floem::reactive::SignalGet;
+    tab_editor_text(lapce, |tab| {
+        tab.main_split
+            .active_editor
+            .get_untracked()
+            .expect("an active editor")
+    })
+}
+
+fn with_nothing_focused_and_lapce_in_the_explorer_a_shortcut_runs_once_and_typing_changes_no_editor()
+ {
+    use floem::reactive::SignalGet;
+
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    editor_on_a_txt(&mut lapce);
+    lapce.press_command_key("e", &["shift"]);
+    lapce.settle();
+    with_first_tab(&mut lapce, |tab| {
+        assert_eq!(
+            tab.focus_target(),
+            Some(lapce_app::focus_target::FocusTarget::Panel(
+                lapce_app::panel::kind::PanelKind::FileExplorer
+            ))
+        );
+    });
+    focus_nothing(&mut lapce);
+
+    lapce.press_key("x", &[]);
+    lapce.settle();
+    assert_eq!(active_editor_text(&lapce), "alpha\n");
+
+    assert_nothing_focused(&mut lapce);
+    let scale = |lapce: &mut Lapce| {
+        lapce.with_app(|app| {
+            let windows = app.windows.get_untracked();
+            let window = windows.values().next().expect("a window");
+            window.window_scale.get_untracked()
+        })
+    };
+    let before = scale(&mut lapce);
+    lapce.press_command_key("=", &[]);
+    lapce.settle();
+    let steps = (scale(&mut lapce) - before) / 0.1;
+    assert!((steps - 1.0).abs() < 1e-6, "Zoom In ran once, not {steps}");
+}
+
+fn with_nothing_focused_a_typed_character_goes_once_into_the_editor_lapce_has_focused()
+ {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    editor_on_a_txt(&mut lapce);
+    focus_nothing(&mut lapce);
+    lapce.press_key("x", &[]);
+    lapce.settle();
+    assert_eq!(active_editor_text(&lapce).matches('x').count(), 1);
 }
 
 fn picking_a_settings_dropdown_item_hands_focus_to_the_settings_tab() {
