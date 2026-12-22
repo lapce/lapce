@@ -1,5 +1,7 @@
 use std::time::Duration;
 
+use serde_json::json;
+
 use crate::{
     Test,
     driver::{
@@ -9,6 +11,18 @@ use crate::{
 };
 
 pub const ALL: &[Test] = &[
+    Test::headless_only(
+        "a_server_message_cut_inside_a_string_waits_for_its_end",
+        a_server_message_cut_inside_a_string_waits_for_its_end,
+    ),
+    Test::headless_only(
+        "a_server_message_cut_inside_a_character_waits_for_its_end",
+        a_server_message_cut_inside_a_character_waits_for_its_end,
+    ),
+    Test::headless_only(
+        "a_finished_server_message_that_is_not_json_fails_the_test",
+        a_finished_server_message_that_is_not_json_fails_the_test,
+    ),
     Test::headless_only(
         "at_ui_scale_1_2_the_window_edges_and_panel_space_fit_the_window",
         at_ui_scale_1_2_the_window_edges_and_panel_space_fit_the_window,
@@ -6984,4 +6998,35 @@ fn a_handle_changes_colour_under_the_pointer(theme: &str) {
     turns(&mut lapce, "dragged from beside it", lit);
     lapce.pointer_up("primary", away.0, away.1);
     turns(&mut lapce, "let go", rest);
+}
+
+fn a_server_message_cut_inside_a_string_waits_for_its_end() {
+    a_cut_server_message_waits_for_its_end("{\"text\":\"th".len());
+}
+
+fn a_server_message_cut_inside_a_character_waits_for_its_end() {
+    a_cut_server_message_waits_for_its_end("{\"text\":\"th\u{e9}".len() - 1);
+}
+
+/// Reads the server's record with its second message written up to byte `cut`, then whole.
+fn a_cut_server_message_waits_for_its_end(cut: usize) {
+    let fixture = Fixture::new();
+    let first = json!({ "text": "one" });
+    let second = json!({ "text": "th\u{e9}" });
+    let finished = format!("{first}\n");
+    let whole = format!("{finished}{second}\n");
+    fixture.write_server_record(&whole.as_bytes()[..finished.len() + cut]);
+    assert_eq!(fixture.server_received(), [first.clone()], "while written");
+    fixture.write_server_record(whole.as_bytes());
+    assert_eq!(fixture.server_received(), [first, second], "once written");
+}
+
+fn a_finished_server_message_that_is_not_json_fails_the_test() {
+    let fixture = Fixture::new();
+    assert_eq!(fixture.server_received(), [json!(null); 0], "no record yet");
+    fixture.write_server_record(b"{\"text\":\"one\n");
+    let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        fixture.server_received()
+    }));
+    assert!(read.is_err(), "{read:?}");
 }
