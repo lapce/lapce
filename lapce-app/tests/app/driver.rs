@@ -54,6 +54,15 @@ type Job = Box<dyn FnOnce(&mut MainState) + Send>;
 static MAIN: OnceLock<mpsc::Sender<Job>> = OnceLock::new();
 static STARTED: OnceLock<Instant> = OnceLock::new();
 
+/// How a wait on settled moments ended.
+enum Waited<T> {
+    Done(T),
+    /// Lapce settled at least once, and the condition never held then.
+    NeverHeld,
+    /// Lapce never settled, so nothing was judged.
+    NeverSettled,
+}
+
 /// What the main thread holds while a headless Lapce runs.
 #[derive(Default)]
 pub struct MainState {
@@ -371,19 +380,22 @@ impl Lapce {
     #[cfg(feature = "automation")]
     #[track_caller]
     pub fn wait_for_windows(&mut self, count: usize) -> Vec<u64> {
+        let bound = remaining();
         let mut last = Vec::new();
-        while !remaining().is_zero() {
-            let _ = self.mcp.call("settle", json!({ "timeout_ms": 1000 }));
-            last = self.windows();
-            if last.len() == count {
-                return last;
+        match self.wait_settled(bound, |lapce| {
+            last = lapce.windows();
+            (last.len() == count).then(|| last.clone())
+        }) {
+            Waited::Done(windows) => windows,
+            Waited::NeverSettled => {
+                panic!(
+                    "Lapce did not settle in {bound:?}, waiting for {count} windows"
+                )
             }
-            std::thread::sleep(Duration::from_millis(100));
+            Waited::NeverHeld => panic!(
+                "Lapce did not reach {count} windows in {bound:?}; settled, it has {last:?}"
+            ),
         }
-        panic!(
-            "Lapce did not reach {count} windows in {:?}; it has {last:?}",
-            test_bound()
-        );
     }
 
     /// Sends every later tool call but `list_windows` and `diagnostics` to `window`.
@@ -650,43 +662,92 @@ impl Lapce {
     /// returns it; fails at the test's bound.
     #[track_caller]
     pub fn wait_for(&mut self, what: &str, done: impl Fn(&str) -> bool) -> String {
+        self.wait_for_within(remaining(), what, done)
+    }
+
+    /// [`Lapce::wait_for`], failing once `bound` has passed.
+    #[track_caller]
+    pub fn wait_for_within(
+        &mut self,
+        bound: Duration,
+        what: &str,
+        done: impl Fn(&str) -> bool,
+    ) -> String {
         let mut last = String::new();
-        while !remaining().is_zero() {
-            let _ = self.mcp.call("settle", json!({ "timeout_ms": 1000 }));
-            last = self.snapshot();
-            if done(&last) {
-                return last;
-            }
-            std::thread::sleep(Duration::from_millis(100));
+        match self.wait_settled(bound, |lapce| {
+            last = lapce.snapshot();
+            done(&last).then(|| last.clone())
+        }) {
+            Waited::Done(outline) => outline,
+            Waited::NeverSettled => panic!(
+                "{what}: Lapce did not settle in {bound:?}; last outline:\n{}",
+                self.snapshot()
+            ),
+            Waited::NeverHeld => panic!(
+                "{what} did not happen in {bound:?}; last settled outline:\n{last}"
+            ),
         }
-        panic!(
-            "{what} did not happen in {:?}; last outline:\n{last}",
-            test_bound()
-        );
     }
 
     /// Waits until `done` holds, settling Lapce meanwhile, for something outside it; fails at the
     /// test's bound.
     #[track_caller]
     pub fn wait_until(&mut self, what: &str, done: impl Fn() -> bool) {
-        while !remaining().is_zero() {
-            let _ = self.mcp.call("settle", json!({ "timeout_ms": 1000 }));
-            if done() {
-                return;
+        let bound = remaining();
+        match self.wait_settled(bound, |_| done().then_some(())) {
+            Waited::Done(()) => {}
+            Waited::NeverSettled => {
+                panic!("{what}: Lapce did not settle in {bound:?}")
+            }
+            Waited::NeverHeld => panic!("{what} did not happen in {bound:?}"),
+        }
+    }
+
+    /// Keeps Lapce running for `period`, settling it, and asserts `wrong` never holds once Lapce
+    /// has settled. Fails when no moment in `period` settled.
+    #[track_caller]
+    pub fn never(&mut self, period: Duration, what: &str, wrong: impl Fn() -> bool) {
+        match self.wait_settled(period, |_| wrong().then_some(())) {
+            Waited::Done(()) => panic!("{what}"),
+            Waited::NeverSettled => {
+                panic!(
+                    "{what}: Lapce did not settle in {period:?}, so nothing was judged"
+                )
+            }
+            Waited::NeverHeld => {}
+        }
+    }
+
+    /// Settles Lapce until `bound` has passed, running `judge` only on moments when it settled,
+    /// and returns the first value `judge` gives.
+    fn wait_settled<T>(
+        &mut self,
+        bound: Duration,
+        mut judge: impl FnMut(&mut Self) -> Option<T>,
+    ) -> Waited<T> {
+        let until = Instant::now() + bound;
+        let mut settled = false;
+        while Instant::now() < until {
+            // floem's settle reports pending work this way. Any other failure means there is
+            // no window to settle, so the moment is as settled as it gets.
+            let pending = self
+                .mcp
+                .call("settle", json!({ "timeout_ms": 1000 }))
+                .is_err_and(|error| {
+                    error.contains("still pending when the settle bound ran out")
+                });
+            if !pending {
+                settled = true;
+                if let Some(value) = judge(self) {
+                    return Waited::Done(value);
+                }
             }
             std::thread::sleep(Duration::from_millis(100));
         }
-        panic!("{what} did not happen in {:?}", test_bound());
-    }
-
-    /// Keeps Lapce running for `period`, settling it, and asserts `wrong` never holds.
-    #[track_caller]
-    pub fn never(&mut self, period: Duration, what: &str, wrong: impl Fn() -> bool) {
-        let until = Instant::now() + period;
-        while Instant::now() < until {
-            let _ = self.mcp.call("settle", json!({ "timeout_ms": 1000 }));
-            assert!(!wrong(), "{what}");
-            std::thread::sleep(Duration::from_millis(100));
+        if settled {
+            Waited::NeverHeld
+        } else {
+            Waited::NeverSettled
         }
     }
 
