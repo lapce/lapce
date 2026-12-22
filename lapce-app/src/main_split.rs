@@ -10,7 +10,7 @@ use floem::{
     ext_event::create_ext_action,
     file::{FileDialogOptions, FileInfo},
     peniko::kurbo::{Point, Rect, Vec2},
-    reactive::{Memo, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
+    reactive::{Effect, Memo, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
     ui_events::keyboard::Modifiers,
     views::editor::id::EditorId,
 };
@@ -47,6 +47,7 @@ use crate::{
     editor_tab::{
         EditorTabChild, EditorTabChildSource, EditorTabData, EditorTabInfo,
     },
+    focus_target::FocusTarget,
     id::{
         DiffEditorId, EditorTabId, KeymapId, SettingsId, SplitId,
         ThemeColorSettingsId, VoltViewId,
@@ -421,6 +422,36 @@ impl std::fmt::Debug for MainSplitData {
 }
 
 impl MainSplitData {
+    /// The editor tabs in split layout order: depth first from the root split, so left to right
+    /// and top to bottom.
+    pub fn editor_tabs_in_layout_order(
+        &self,
+    ) -> Vec<(EditorTabId, RwSignal<EditorTabData>)> {
+        let splits = self.splits.get();
+        let editor_tabs = self.editor_tabs.get();
+        let mut order = Vec::new();
+        let mut stack = vec![SplitContent::Split(self.root_split)];
+        while let Some(content) = stack.pop() {
+            match content {
+                SplitContent::EditorTab(id) => {
+                    if let Some(editor_tab) = editor_tabs.get(&id) {
+                        order.push((id, *editor_tab));
+                    }
+                }
+                SplitContent::Split(id) => {
+                    if let Some(split) = splits.get(&id) {
+                        split.with(|split| {
+                            stack.extend(
+                                split.children.iter().rev().map(|(_, c)| *c),
+                            );
+                        });
+                    }
+                }
+            }
+        }
+        order
+    }
+
     pub fn new(cx: Scope, common: Rc<CommonData>) -> Self {
         let splits = cx.create_rw_signal(im::HashMap::new());
         let active_editor_tab = cx.create_rw_signal(None);
@@ -511,6 +542,117 @@ impl MainSplitData {
         let handle = keypress.key_down(event, &editor);
         editor.get_code_actions();
         Some(handle)
+    }
+
+    /// What the workbench sends keys to, tracked: the active tab's editor, the focused side of its
+    /// diff editor, or the find or replace input while that has find focus; a tab that is not an
+    /// editor is itself the target.
+    pub fn focus_target(&self) -> Option<FocusTarget> {
+        let active_editor_tab = self.active_editor_tab.get()?;
+        let editor_tab = self
+            .editor_tabs
+            .with(|editor_tabs| editor_tabs.get(&active_editor_tab).copied())?;
+        let (_, _, child) = editor_tab.with(|editor_tab| {
+            editor_tab.children.get(editor_tab.active).cloned()
+        })?;
+        let editor = match &child {
+            EditorTabChild::Editor(editor_id) => self.editors.editor(*editor_id)?,
+            EditorTabChild::DiffEditor(diff_editor_id) => {
+                let diff_editor = self.diff_editors.with(|diff_editors| {
+                    diff_editors.get(diff_editor_id).cloned()
+                })?;
+                if diff_editor.focus_right.get() {
+                    diff_editor.right
+                } else {
+                    diff_editor.left
+                }
+            }
+            _ => return Some(FocusTarget::EditorTabChild(child)),
+        };
+        let find = &self.common.find;
+        if find.visual.get() && editor.find_focus.get() {
+            return Some(if find.replace_active.get() && find.replace_focus.get() {
+                FocusTarget::Replace(editor.id())
+            } else {
+                FocusTarget::Find(editor.id())
+            });
+        }
+        Some(FocusTarget::Editor(editor.id()))
+    }
+
+    /// Makes the editor tab showing `child` active with it, untracked. False when no editor tab
+    /// shows it.
+    pub fn focus_child(&self, child: &EditorTabChild) -> bool {
+        let shown = self.editor_tabs.with_untracked(|editor_tabs| {
+            editor_tabs.iter().find_map(|(id, editor_tab)| {
+                editor_tab
+                    .with_untracked(|editor_tab| {
+                        editor_tab.children.iter().position(|(_, _, c)| c == child)
+                    })
+                    .map(|index| (*id, *editor_tab, index))
+            })
+        });
+        let Some((id, editor_tab, index)) = shown else {
+            return false;
+        };
+        if editor_tab.with_untracked(|editor_tab| editor_tab.active) != index {
+            editor_tab.update(|editor_tab| editor_tab.active = index);
+        }
+        if self.active_editor_tab.get_untracked() != Some(id) {
+            self.active_editor_tab.set(Some(id));
+        }
+        true
+    }
+
+    /// Makes the editor tab showing `editor` active with it, as a diff editor's focused side if
+    /// it is one, untracked. Find focus is on with `find`, and replace focus as `find` holds.
+    /// False when no editor tab shows it.
+    pub fn focus_editor(&self, editor: EditorId, find: Option<bool>) -> bool {
+        let side = self.diff_editors.with_untracked(|diff_editors| {
+            diff_editors.values().find_map(|diff_editor| {
+                if diff_editor.left.id() == editor {
+                    Some((diff_editor.clone(), false))
+                } else if diff_editor.right.id() == editor {
+                    Some((diff_editor.clone(), true))
+                } else {
+                    None
+                }
+            })
+        });
+        let (data, child, side) = match side {
+            Some((diff_editor, right)) => (
+                if right {
+                    diff_editor.right.clone()
+                } else {
+                    diff_editor.left.clone()
+                },
+                EditorTabChild::DiffEditor(diff_editor.id),
+                Some((diff_editor.focus_right, right)),
+            ),
+            None => {
+                let Some(data) = self.editors.editor_untracked(editor) else {
+                    return false;
+                };
+                (data, EditorTabChild::Editor(editor), None)
+            }
+        };
+        if !self.focus_child(&child) {
+            return false;
+        }
+        if let Some((focus_right, right)) = side
+            && focus_right.get_untracked() != right
+        {
+            focus_right.set(right);
+        }
+        if data.find_focus.get_untracked() != find.is_some() {
+            data.find_focus.set(find.is_some());
+        }
+        if let Some(replace) = find
+            && self.common.find.replace_focus.get_untracked() != replace
+        {
+            self.common.find.replace_focus.set(replace);
+        }
+        true
     }
 
     /// The editor key presses and input method text go to: the active tab's editor, or the
@@ -803,9 +945,16 @@ impl MainSplitData {
             self.active_editor_tab.set(Some(editor_tab_id));
             editor_tab
         } else {
-            let (editor_tab_id, editor_tab) = editor_tabs.iter().next().unwrap();
-            self.active_editor_tab.set(Some(*editor_tab_id));
-            *editor_tab
+            let (editor_tab_id, editor_tab) =
+                Effect::untrack(|| self.editor_tabs_in_layout_order())
+                    .into_iter()
+                    .next()
+                    .or_else(|| {
+                        editor_tabs.iter().next().map(|(id, tab)| (*id, *tab))
+                    })
+                    .unwrap();
+            self.active_editor_tab.set(Some(editor_tab_id));
+            editor_tab
         };
 
         let is_same_diff_editor =
@@ -1219,8 +1368,10 @@ impl MainSplitData {
 
         // check file exists in non active editor tabs
         if config.editor.show_tab && !ignore_unconfirmed && !same_editor_tab {
-            for (editor_tab_id, editor_tab) in &editor_tabs {
-                if Some(*editor_tab_id) != active_editor_tab_id {
+            for (editor_tab_id, editor_tab) in
+                Effect::untrack(|| self.editor_tabs_in_layout_order())
+            {
+                if Some(editor_tab_id) != active_editor_tab_id {
                     if let Some(index) =
                         editor_tab.with_untracked(|editor_tab| match &source {
                             EditorTabChildSource::Editor { path, .. } => editor_tab
@@ -1280,7 +1431,7 @@ impl MainSplitData {
                             EditorTabChildSource::NewFileEditor => None,
                         })
                     {
-                        self.active_editor_tab.set(Some(*editor_tab_id));
+                        self.active_editor_tab.set(Some(editor_tab_id));
                         editor_tab.update(|editor_tab| {
                             editor_tab.active = index;
                         });

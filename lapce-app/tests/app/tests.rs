@@ -1,3 +1,7 @@
+use std::time::Duration;
+
+use serde_json::json;
+
 use crate::{
     Test,
     driver::{
@@ -10,6 +14,18 @@ pub const ALL: &[Test] = &[
     Test::headless_only(
         "a_plain_text_file_opened_and_edited_never_writes_the_sticky_header_height",
         a_plain_text_file_opened_and_edited_never_writes_the_sticky_header_height,
+    ),
+    Test::headless_only(
+        "a_server_message_cut_inside_a_string_waits_for_its_end",
+        a_server_message_cut_inside_a_string_waits_for_its_end,
+    ),
+    Test::headless_only(
+        "a_server_message_cut_inside_a_character_waits_for_its_end",
+        a_server_message_cut_inside_a_character_waits_for_its_end,
+    ),
+    Test::headless_only(
+        "a_finished_server_message_that_is_not_json_fails_the_test",
+        a_finished_server_message_that_is_not_json_fails_the_test,
     ),
     Test::headless_only(
         "at_ui_scale_1_2_the_window_edges_and_panel_space_fit_the_window",
@@ -58,6 +74,222 @@ pub const ALL: &[Test] = &[
     Test::both(
         "ime_text_reaches_the_focused_editor",
         ime_text_reaches_the_focused_editor,
+    ),
+    Test::both(
+        "the_focused_node_follows_lapce_focus_through_the_palette",
+        the_focused_node_follows_lapce_focus_through_the_palette,
+    ),
+    Test::both(
+        "the_focused_node_follows_find_open_and_close",
+        the_focused_node_follows_find_open_and_close,
+    ),
+    Test::both(
+        "the_focused_node_follows_find_in_the_active_split",
+        the_focused_node_follows_find_in_the_active_split,
+    ),
+    Test::both(
+        "the_focused_node_follows_the_split_focus_commands",
+        the_focused_node_follows_the_split_focus_commands,
+    ),
+    Test::both(
+        "the_focused_node_follows_each_panel_focus_command",
+        the_focused_node_follows_each_panel_focus_command,
+    ),
+    Test::both(
+        "the_focused_node_follows_the_about_popup",
+        the_focused_node_follows_the_about_popup,
+    ),
+    Test::both(
+        "the_focused_node_follows_an_alert_shown_and_dismissed",
+        the_focused_node_follows_an_alert_shown_and_dismissed,
+    ),
+    Test::both(
+        "the_focused_node_follows_a_diff_editors_side",
+        the_focused_node_follows_a_diff_editors_side,
+    ),
+    Test::both(
+        "a_click_on_the_status_bar_leaves_the_editor_focused",
+        a_click_on_the_status_bar_leaves_the_editor_focused,
+    ),
+    Test::both(
+        "a_click_into_a_panel_that_takes_focus_focuses_its_target",
+        a_click_into_a_panel_that_takes_focus_focuses_its_target,
+    ),
+    Test::both(
+        "a_click_into_the_problem_panel_leaves_the_editor_focused",
+        a_click_into_the_problem_panel_leaves_the_editor_focused,
+    ),
+    Test::both(
+        "the_focused_node_follows_a_click_into_the_other_split",
+        the_focused_node_follows_a_click_into_the_other_split,
+    ),
+    Test::both(
+        "a_settings_input_keeps_focus_across_a_save",
+        a_settings_input_keeps_focus_across_a_save,
+    ),
+    Test::both(
+        "a_settings_dropdown_opens_its_list",
+        a_settings_dropdown_opens_its_list,
+    ),
+    Test::headless_only(
+        "the_focused_node_follows_rename_and_code_action",
+        the_focused_node_follows_rename_and_code_action,
+    ),
+    Test::both(
+        "a_floem_focus_move_to_the_search_input_makes_search_lapces_focus",
+        a_floem_focus_move_to_the_search_input_makes_search_lapces_focus,
+    ),
+    Test::both(
+        "tab_moves_between_settings_controls",
+        tab_moves_between_settings_controls,
+    ),
+    Test::both(
+        "tab_and_enter_answer_an_alert",
+        tab_and_enter_answer_an_alert,
+    ),
+    Test::both(
+        "the_editor_and_terminal_keep_tab_and_alt_arrows",
+        the_editor_and_terminal_keep_tab_and_alt_arrows,
+    ),
+    Test::both(
+        "tab_does_nothing_in_the_search_input_and_the_naming_box",
+        tab_does_nothing_in_the_search_input_and_the_naming_box,
+    ),
+    Test::headless_only(
+        "popups_keep_tab_inside",
+        popups_keep_tab_inside,
+    ),
+    Test::both(
+        "tab_from_settings_never_reaches_the_root_editors_terminals_or_panels",
+        tab_from_settings_never_reaches_the_root_editors_terminals_or_panels,
+    ),
+    Test::headless_only(
+        "a_keyboard_focused_checkbox_shows_the_ring_and_a_clicked_one_does_not",
+        a_keyboard_focused_checkbox_shows_the_ring_and_a_clicked_one_does_not,
+    ),
+    Test::both(
+        "escaping_the_palette_returns_focus_to_the_terminal",
+        escaping_the_palette_returns_focus_to_the_terminal,
+    ),
+    Test::both(
+        "escaping_the_palette_returns_focus_to_a_search_or_settings_input_or_the_editor",
+        escaping_the_palette_returns_focus_to_a_search_or_settings_input_or_the_editor,
+    ),
+    Test::both(
+        "palette_commands_that_move_focus_end_where_they_put_it",
+        palette_commands_that_move_focus_end_where_they_put_it,
+    ),
+    Test::headless_only(
+        "the_code_action_list_returns_focus_on_escape_and_keeps_a_click_elsewhere",
+        the_code_action_list_returns_focus_on_escape_and_keeps_a_click_elsewhere,
+    ),
+    Test::headless_only(
+        "rename_returns_focus_to_its_editor_on_escape_and_enter",
+        rename_returns_focus_to_its_editor_on_escape_and_enter,
+    ),
+    Test::headless_only(
+        "accepting_a_palette_command_keeps_its_focus_as_before",
+        accepting_a_palette_command_keeps_its_focus_as_before,
+    ),
+    Test::headless_only(
+        "the_about_popup_returns_focus_to_the_terminal_or_leaves_the_workbench",
+        the_about_popup_returns_focus_to_the_terminal_or_leaves_the_workbench,
+    ),
+    Test::both(
+        "an_alert_from_the_palette_returns_focus_to_the_editor",
+        an_alert_from_the_palette_returns_focus_to_the_editor,
+    ),
+    Test::headless_only(
+        "closing_the_only_editor_from_the_palette_leaves_the_workbench",
+        closing_the_only_editor_from_the_palette_leaves_the_workbench,
+    ),
+    Test::headless_only(
+        "a_floem_focus_move_while_the_alert_shows_leaves_lapces_focus",
+        a_floem_focus_move_while_the_alert_shows_leaves_lapces_focus,
+    ),
+    Test::headless_only(
+        "a_floem_move_between_settings_inputs_after_an_unfollowed_one_is_followed",
+        a_floem_move_between_settings_inputs_after_an_unfollowed_one_is_followed,
+    ),
+    Test::headless_only(
+        "the_pockets_are_the_plain_inputs_and_what_lies_in_no_target",
+        the_pockets_are_the_plain_inputs_and_what_lies_in_no_target,
+    ),
+    Test::both(
+        "an_open_settings_list_outside_every_target_keeps_floems_focus",
+        an_open_settings_list_outside_every_target_keeps_floems_focus,
+    ),
+    Test::headless_only(
+        "a_wait_judges_no_moment_while_lapce_is_busy",
+        a_wait_judges_no_moment_while_lapce_is_busy,
+    ),
+    Test::headless_only(
+        "never_judges_only_settled_moments",
+        never_judges_only_settled_moments,
+    ),
+    Test::both(
+        "never_fails_on_a_settled_moment_where_wrong_holds",
+        never_fails_on_a_settled_moment_where_wrong_holds,
+    ),
+    Test::headless_only(
+        "an_explorer_rename_from_the_palette_ends_with_focus_in_the_explorer",
+        an_explorer_rename_from_the_palette_ends_with_focus_in_the_explorer,
+    ),
+    Test::headless_only(
+        "floem_focus_moved_into_another_editor_tab_makes_it_active",
+        floem_focus_moved_into_another_editor_tab_makes_it_active,
+    ),
+    Test::headless_only(
+        "floem_focus_moved_into_a_diff_side_focuses_that_side",
+        floem_focus_moved_into_a_diff_side_focuses_that_side,
+    ),
+    Test::headless_only(
+        "floem_focus_moved_into_find_or_replace_gives_find_focus",
+        floem_focus_moved_into_find_or_replace_gives_find_focus,
+    ),
+    Test::headless_only(
+        "floem_focus_moved_into_a_popup_sets_lapces_focus_to_it",
+        floem_focus_moved_into_a_popup_sets_lapces_focus_to_it,
+    ),
+    Test::headless_only(
+        "floem_focus_moved_into_a_panel_sets_lapces_focus_to_it",
+        floem_focus_moved_into_a_panel_sets_lapces_focus_to_it,
+    ),
+    Test::headless_only(
+        "floem_focus_moved_into_a_terminal_makes_it_the_active_one",
+        floem_focus_moved_into_a_terminal_makes_it_the_active_one,
+    ),
+    Test::headless_only(
+        "a_floem_focus_move_into_the_problem_panel_leaves_lapces_focus",
+        a_floem_focus_move_into_the_problem_panel_leaves_lapces_focus,
+    ),
+    Test::headless_only(
+        "a_window_with_nothing_focused_focuses_the_target",
+        a_window_with_nothing_focused_focuses_the_target,
+    ),
+    Test::headless_only(
+        "with_nothing_focused_and_lapce_in_the_explorer_a_shortcut_runs_once_and_typing_changes_no_editor",
+        with_nothing_focused_and_lapce_in_the_explorer_a_shortcut_runs_once_and_typing_changes_no_editor,
+    ),
+    Test::headless_only(
+        "with_nothing_focused_a_typed_character_goes_once_into_the_editor_lapce_has_focused",
+        with_nothing_focused_a_typed_character_goes_once_into_the_editor_lapce_has_focused,
+    ),
+    Test::both(
+        "picking_a_settings_dropdown_item_hands_focus_to_the_settings_tab",
+        picking_a_settings_dropdown_item_hands_focus_to_the_settings_tab,
+    ),
+    Test::headless_only(
+        "a_key_that_opens_the_palette_ends_an_explorer_rename",
+        a_key_that_opens_the_palette_ends_an_explorer_rename,
+    ),
+    Test::headless_only(
+        "the_targets_keyboard_focus_state_is_as_at_master",
+        the_targets_keyboard_focus_state_is_as_at_master,
+    ),
+    Test::headless_only(
+        "typing_reaches_the_rename_global_search_and_commit_inputs",
+        typing_reaches_the_rename_global_search_and_commit_inputs,
     ),
     Test::both(
         "a_file_opened_by_its_accessibility_click_shows_its_tab",
@@ -251,6 +483,22 @@ pub const ALL: &[Test] = &[
         a_test_writes_nothing_to_home,
     ),
     Test::inner("inner_opens_a_file", inner_opens_a_file),
+    Test::inner(
+        "inner_fails_with_a_file_open",
+        inner_fails_with_a_file_open,
+    ),
+    Test::headless_only(
+        "a_test_leaves_no_folder_behind_whether_it_passes_or_fails",
+        a_test_leaves_no_folder_behind_whether_it_passes_or_fails,
+    ),
+    Test::headless_only(
+        "stopping_lapce_saves_its_open_window",
+        stopping_lapce_saves_its_open_window,
+    ),
+    Test::headless_only(
+        "stopping_lapce_waits_for_the_saves_already_queued",
+        stopping_lapce_waits_for_the_saves_already_queued,
+    ),
     Test::both(
         "a_git_fixture_shows_its_branch_and_that_it_has_changes",
         a_git_fixture_shows_its_branch_and_that_it_has_changes,
@@ -332,6 +580,14 @@ pub const ALL: &[Test] = &[
     Test::both(
         "a_middle_click_on_a_tab_closes_it_and_keeps_the_selected_tab",
         a_middle_click_on_a_tab_closes_it_and_keeps_the_selected_tab,
+    ),
+    Test::both(
+        "a_forward_button_bound_in_a_keymap_runs_its_command",
+        a_forward_button_bound_in_a_keymap_runs_its_command,
+    ),
+    Test::both(
+        "ctrl_and_the_middle_button_bound_in_a_keymap_runs_its_command_only_with_ctrl",
+        ctrl_and_the_middle_button_bound_in_a_keymap_runs_its_command_only_with_ctrl,
     ),
     Test::both(
         "a_tab_pressed_and_released_as_two_inputs_is_selected",
@@ -432,6 +688,50 @@ pub const ALL: &[Test] = &[
     Test::headless_only(
         "an_update_of_100_diagnostics_with_the_problem_panel_shown_stays_within_its_work_budget",
         an_update_of_100_diagnostics_with_the_problem_panel_shown_stays_within_its_work_budget,
+    ),
+    Test::headless_only(
+        "each_open_editors_group_is_its_split_from_the_left",
+        each_open_editors_group_is_its_split_from_the_left,
+    ),
+    Test::headless_only(
+        "open_editors_follows_a_split_exchange",
+        open_editors_follows_a_split_exchange,
+    ),
+    Test::headless_only(
+        "a_file_open_in_two_other_groups_opens_in_the_leftmost",
+        a_file_open_in_two_other_groups_opens_in_the_leftmost,
+    ),
+    Test::headless_only(
+        "with_no_active_group_a_file_opens_in_the_leftmost",
+        with_no_active_group_a_file_opens_in_the_leftmost,
+    ),
+    Test::headless_only(
+        "settings_controls_fit_a_narrow_settings_list",
+        settings_controls_fit_a_narrow_settings_list,
+    ),
+    Test::headless_only(
+        "a_narrow_settings_list_does_not_scroll_sideways",
+        a_narrow_settings_list_does_not_scroll_sideways,
+    ),
+    Test::headless_only(
+        "settings_controls_keep_their_widths_where_they_fit",
+        settings_controls_keep_their_widths_where_they_fit,
+    ),
+    Test::headless_only(
+        "an_open_settings_dropdown_list_is_as_wide_as_its_box",
+        an_open_settings_dropdown_list_is_as_wide_as_its_box,
+    ),
+    Test::headless_only(
+        "scroll_bar_handles_have_round_corners",
+        scroll_bar_handles_have_round_corners,
+    ),
+    Test::headless_only(
+        "a_scroll_bar_handle_changes_colour_under_the_pointer_in_a_dark_theme",
+        a_scroll_bar_handle_changes_colour_under_the_pointer_in_a_dark_theme,
+    ),
+    Test::headless_only(
+        "a_scroll_bar_handle_changes_colour_under_the_pointer_in_a_light_theme",
+        a_scroll_bar_handle_changes_colour_under_the_pointer_in_a_light_theme,
     ),
 ];
 
@@ -1228,6 +1528,79 @@ fn inner_opens_a_file() {
     );
 }
 
+fn inner_fails_with_a_file_open() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    editor_on_a_txt(&mut lapce);
+    panic!("the test fails with a file open");
+}
+
+fn a_test_leaves_no_folder_behind_whether_it_passes_or_fails() {
+    for (inner, passes) in [
+        ("inner_opens_a_file", true),
+        ("inner_fails_with_a_file_open", false),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().to_str().unwrap();
+        let outcome = crate::run_in_child_with(
+            inner,
+            &[("TMPDIR", path), ("TMP", path), ("TEMP", path)],
+        );
+        assert_eq!(outcome.is_ok(), passes, "{inner}: {outcome:?}");
+        let left: Vec<_> = std::fs::read_dir(temp.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert!(left.is_empty(), "{inner} left {left:?} in the temp folder");
+    }
+}
+
+/// What the profile's database holds of the window open when Lapce stopped, or `None`.
+fn saved_window(fixture: &Fixture) -> Option<String> {
+    std::fs::read_to_string(fixture.profile().join("config/db/app")).ok()
+}
+
+fn stopping_lapce_saves_its_open_window() {
+    let fixture = Fixture::new().file("a.txt", "alpha\n");
+    let mut lapce = Lapce::start(fixture.clone());
+    lapce.settle();
+    assert_eq!(saved_window(&fixture), None, "while the window is open");
+    drop(lapce);
+    let saved = saved_window(&fixture).expect("the database holds the window");
+    let folder = fixture.workspace().file_name().unwrap().to_str().unwrap();
+    assert!(
+        saved.contains(folder),
+        "the saved window has the workspace {folder}: {saved}"
+    );
+}
+
+fn stopping_lapce_waits_for_the_saves_already_queued() {
+    use lapce_app::{db::LapceDb, workspace::LapceWorkspace};
+
+    // Enough that writing them takes longer than closing the window.
+    const SAVES: usize = 20_000;
+
+    let fixture = Fixture::new();
+    let mut lapce = Lapce::start(fixture.clone());
+    lapce.settle();
+    let db = LapceDb::global();
+    let workspace = LapceWorkspace::default();
+    let path = std::path::Path::new("a.txt");
+    for offset in 1..=SAVES {
+        db.save_doc_position(
+            &workspace,
+            path.to_path_buf(),
+            offset,
+            floem::kurbo::Vec2::ZERO,
+        );
+    }
+    drop(lapce);
+    let saved = db.get_doc_info(&workspace, path).expect("a.txt is saved");
+    assert_eq!(
+        saved.cursor_offset, SAVES,
+        "the last queued save is written"
+    );
+}
+
 /// Runs `inner_opens_a_file` with `HOME` and the XDG folders at `home`.
 fn opens_a_file_with_home_at(home: &std::path::Path) -> Result<String, String> {
     let path = home.to_str().unwrap();
@@ -1623,6 +1996,2267 @@ fn ime_text_reaches_the_focused_editor() {
         "alpha\n你好ék",
         "a.txt saved"
     );
+}
+
+/// The node AccessKit reports as focused, if any.
+fn focused(outline: &str) -> Option<&str> {
+    nodes(outline).find(|node| node.split_whitespace().any(|word| word == "focused"))
+}
+
+/// Asserts the focused node starts with `role_and_name`, printing the outline if not.
+fn assert_focused(lapce: &mut Lapce, role_and_name: &str, after: &str) {
+    let outline = lapce.snapshot();
+    assert!(
+        focused(&outline).is_some_and(|node| node.starts_with(role_and_name)),
+        "after {after}, the focused node is {role_and_name}, not {:?}; outline:\n{outline}",
+        focused(&outline)
+    );
+}
+
+fn the_focused_node_follows_lapce_focus_through_the_palette() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    lapce.settle();
+    lapce.click_node("Label value=\"a.txt\"");
+    lapce.settle();
+    lapce.focus_editor();
+    lapce.settle();
+    assert_focused(&mut lapce, "MultilineTextInput", "opening a.txt");
+    lapce.press_command_key("p", &["shift"]);
+    lapce.settle();
+    assert_focused(&mut lapce, "TextInput", "opening the palette");
+    lapce.press_key("Escape", &[]);
+    lapce.settle();
+    assert_focused(&mut lapce, "MultilineTextInput", "closing the palette");
+}
+
+/// Lapce's focus in the first window tab. Headless only.
+fn lapce_focus(lapce: &Lapce) -> lapce_app::window_tab::Focus {
+    use floem::reactive::SignalGet;
+    lapce.with_app(|app| {
+        let windows = app.windows.get_untracked();
+        let window = windows.values().next().expect("a window");
+        let tabs = window.window_tabs.get_untracked();
+        let (_, tab) = tabs.iter().next().expect("a window tab");
+        tab.common.focus.get_untracked()
+    })
+}
+
+/// Runs `change` on the first window tab, on the main thread. Headless only.
+fn with_first_tab(
+    lapce: &mut Lapce,
+    change: impl FnOnce(&lapce_app::window_tab::WindowTabData) + Send + 'static,
+) {
+    use floem::reactive::SignalGet;
+    lapce.with_app(move |app| {
+        let windows = app.windows.get_untracked();
+        let window = windows.values().next().expect("a window");
+        let tabs = window.window_tabs.get_untracked();
+        let (_, tab) = tabs.iter().next().expect("a window tab");
+        change(tab);
+    });
+    lapce.settle();
+}
+
+/// The focused node's id, failing if nothing is focused.
+fn focused_id(lapce: &mut Lapce) -> u64 {
+    let outline = lapce.snapshot();
+    focused(&outline)
+        .and_then(node_id)
+        .unwrap_or_else(|| panic!("a focused node; outline:\n{outline}"))
+}
+
+/// Opens a.txt from the explorer and clicks into its editor.
+fn editor_on_a_txt(lapce: &mut Lapce) {
+    lapce.settle();
+    lapce.click_node("Label value=\"a.txt\"");
+    lapce.settle();
+    lapce.focus_editor();
+    assert_focused(lapce, "MultilineTextInput", "clicking into a.txt");
+}
+
+fn the_focused_node_follows_find_open_and_close() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    editor_on_a_txt(&mut lapce);
+    lapce.press_command_key("f", &[]);
+    lapce.settle();
+    assert_focused(&mut lapce, "TextInput \"Find\"", "opening find");
+    lapce.click_node("Button \"Toggle Replace\"");
+    lapce.settle();
+    lapce.press_key("Tab", &[]);
+    lapce.settle();
+    assert_focused(
+        &mut lapce,
+        "TextInput \"Replace\"",
+        "Tab to the replace input",
+    );
+    lapce.press_key("Tab", &[]);
+    lapce.settle();
+    assert_focused(
+        &mut lapce,
+        "TextInput \"Find\"",
+        "Tab back to the find input",
+    );
+    lapce.press_key("Escape", &[]);
+    lapce.settle();
+    assert_focused(&mut lapce, "MultilineTextInput", "closing find");
+}
+
+/// The two splits' editors, left first, after `Split Vertical` from a.txt.
+fn two_splits(lapce: &mut Lapce) -> Vec<(u64, (f64, f64, f64, f64))> {
+    editor_on_a_txt(lapce);
+    lapce.run_command("Split Vertical");
+    let outline = lapce.snapshot();
+    let mut editors: Vec<(u64, (f64, f64, f64, f64))> = nodes(&outline)
+        .filter(|node| node.starts_with("MultilineTextInput"))
+        .filter_map(|node| Some((node_id(node)?, bounds(node)?)))
+        .collect();
+    editors.sort_by(|a, b| a.1.0.total_cmp(&b.1.0));
+    assert_eq!(editors.len(), 2, "two splits; outline:\n{outline}");
+    editors
+}
+
+fn the_focused_node_follows_find_in_the_active_split() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    let editors = two_splits(&mut lapce);
+    for (index, side) in [(1, "right"), (0, "left")] {
+        let (id, (x, y, _, _)) = editors[index];
+        lapce.click_at(x + 30.0, y + 10.0);
+        lapce.settle();
+        assert_eq!(focused_id(&mut lapce), id, "a click into the {side} split");
+        lapce.press_command_key("f", &[]);
+        lapce.settle();
+        let outline = lapce.snapshot();
+        let mut finds: Vec<(f64, &str)> = nodes(&outline)
+            .filter(|node| node.starts_with("TextInput \"Find\""))
+            .filter_map(|node| Some((bounds(node)?.0, node)))
+            .collect();
+        finds.sort_by(|a, b| a.0.total_cmp(&b.0));
+        assert_eq!(
+            finds.len(),
+            2,
+            "a find input per split; outline:\n{outline}"
+        );
+        assert_eq!(
+            focused(&outline),
+            Some(finds[index].1),
+            "find in the {side} split focuses that split's find input; outline:\n{outline}"
+        );
+        lapce.press_key("Escape", &[]);
+        lapce.settle();
+    }
+    let (_, (x, y, _, _)) = editors[1];
+    lapce.click_at(x + 30.0, y + 10.0);
+    lapce.settle();
+    lapce.run_command("Split Close");
+    lapce.focus_editor();
+    lapce.settle();
+    lapce.press_command_key("f", &[]);
+    lapce.settle();
+    assert_focused(
+        &mut lapce,
+        "TextInput \"Find\"",
+        "find in the split left after the other closed",
+    );
+}
+
+fn the_focused_node_follows_the_split_focus_commands() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    let editors = two_splits(&mut lapce);
+    lapce.run_command("Split Left");
+    assert_eq!(focused_id(&mut lapce), editors[0].0, "after Split Left");
+    lapce.run_command("Split Right");
+    assert_eq!(focused_id(&mut lapce), editors[1].0, "after Split Right");
+}
+
+fn the_focused_node_follows_each_panel_focus_command() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    editor_on_a_txt(&mut lapce);
+    for (command, target) in [
+        ("Toggle File Explorer Focus", "Group \"File Explorer\""),
+        ("Toggle Problem Focus", "Group \"Problems\""),
+        ("Toggle Search Focus", "TextInput \"Search\""),
+        ("Toggle Plugin Focus", "TextInput \"Search extensions\""),
+        ("Toggle Terminal Focus", "Terminal \"Terminal\""),
+    ] {
+        lapce.run_command(command);
+        assert_focused(&mut lapce, target, command);
+        lapce.focus_editor();
+        assert_focused(
+            &mut lapce,
+            "MultilineTextInput",
+            &format!("a click into the editor after {command}"),
+        );
+    }
+}
+
+fn the_focused_node_follows_the_about_popup() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    editor_on_a_txt(&mut lapce);
+    lapce.run_command("About Lapce");
+    assert_focused(&mut lapce, "Dialog \"About Lapce\"", "opening about");
+    lapce.press_key("Escape", &[]);
+    lapce.settle();
+    assert_focused(&mut lapce, "MultilineTextInput", "closing about");
+}
+
+fn the_focused_node_follows_an_alert_shown_and_dismissed() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    editor_on_a_txt(&mut lapce);
+    lapce.type_keys("x");
+    lapce.settle();
+    lapce.press_command_key("w", &[]);
+    lapce.settle();
+    assert_focused(
+        &mut lapce,
+        "AlertDialog \"Do you want to save the changes you made to a.txt?\"",
+        "closing a changed file",
+    );
+    lapce.click_node("Label value=\"Cancel\"");
+    lapce.settle();
+    assert_focused(&mut lapce, "MultilineTextInput", "cancelling the alert");
+}
+
+fn the_focused_node_follows_a_diff_editors_side() {
+    let mut lapce = Lapce::start(repository(true));
+    open_a_diff_editor(&mut lapce);
+    let outline = lapce.snapshot();
+    let mut sides: Vec<(u64, f64)> = nodes(&outline)
+        .filter(|node| node.starts_with("MultilineTextInput"))
+        .filter_map(|node| Some((node_id(node)?, bounds(node)?.0)))
+        // The source control panel's commit message editor is left of the editors.
+        .filter(|(_, x)| *x > 300.0)
+        .collect();
+    sides.sort_by(|a, b| a.1.total_cmp(&b.1));
+    assert_eq!(sides.len(), 2, "two sides; outline:\n{outline}");
+    for (id, _) in [sides[1], sides[0]] {
+        let (x, y, _, _) = nodes(&outline)
+            .find(|node| node_id(node) == Some(id))
+            .and_then(bounds)
+            .unwrap();
+        lapce.click_at(x + 30.0, y + 10.0);
+        lapce.settle();
+        assert_eq!(focused_id(&mut lapce), id, "the clicked side is focused");
+    }
+}
+
+fn a_click_on_the_status_bar_leaves_the_editor_focused() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    editor_on_a_txt(&mut lapce);
+    let editor = focused_id(&mut lapce);
+    lapce.click_at(200.0, 588.0);
+    lapce.settle();
+    assert_eq!(focused_id(&mut lapce), editor, "the editor after the click");
+}
+
+fn a_click_into_a_panel_that_takes_focus_focuses_its_target() {
+    use lapce_app::{panel::kind::PanelKind, window_tab::Focus};
+    let headless =
+        crate::driver::Backend::from_env() == crate::driver::Backend::Headless;
+    let mut lapce = Lapce::start(repository(true));
+    lapce.wait_for("the explorer lists kept.txt", |o| {
+        has_node(o, "Label value=\"kept.txt\"")
+    });
+    lapce.click_node("Label value=\"kept.txt\"");
+    lapce.settle();
+    let outline = lapce.snapshot();
+    let in_explorer =
+        subtree(&outline, "Group \"File Explorer\"").is_some_and(|under| {
+            under.iter().any(|node| Some(*node) == focused(&outline))
+        });
+    assert!(
+        in_explorer,
+        "after a click in the explorer, the focused node is in it; outline:\n{outline}"
+    );
+    if headless {
+        assert_eq!(lapce_focus(&lapce), Focus::Panel(PanelKind::FileExplorer));
+    }
+    lapce.focus_terminal();
+    assert_focused(
+        &mut lapce,
+        "Terminal \"Terminal\"",
+        "a click in the terminal",
+    );
+    if headless {
+        assert_eq!(lapce_focus(&lapce), Focus::Panel(PanelKind::Terminal));
+    }
+    for (panel, input, focus) in [
+        ("Search", "TextInput \"Search\"", PanelKind::Search),
+        (
+            "Plugins",
+            "TextInput \"Search extensions\"",
+            PanelKind::Plugin,
+        ),
+    ] {
+        lapce.click_panel_switcher(panel);
+        lapce.settle();
+        lapce.click_node(input);
+        lapce.settle();
+        assert_focused(&mut lapce, input, &format!("a click in {panel}"));
+        if headless {
+            assert_eq!(lapce_focus(&lapce), Focus::Panel(focus));
+        }
+    }
+    lapce.open_source_control();
+    lapce.settle();
+    let outline = lapce.snapshot();
+    let (x, y, w, h) = nodes(&outline)
+        .find(|node| node.starts_with("MultilineTextInput"))
+        .and_then(bounds)
+        .unwrap_or_else(|| panic!("the commit message editor; outline:\n{outline}"));
+    lapce.click_at(x + w / 2.0, y + h / 2.0);
+    lapce.settle();
+    assert_focused(
+        &mut lapce,
+        "MultilineTextInput",
+        "a click in Source Control",
+    );
+    if headless {
+        assert_eq!(lapce_focus(&lapce), Focus::Panel(PanelKind::SourceControl));
+    }
+}
+
+fn a_click_into_the_problem_panel_leaves_the_editor_focused() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    editor_on_a_txt(&mut lapce);
+    // Showing the panel from its switcher focuses it; clicking into the editor then makes the
+    // workbench Lapce's focus again.
+    lapce.click_panel_switcher("Problems");
+    lapce.settle();
+    lapce.focus_editor();
+    let editor = focused_id(&mut lapce);
+    lapce.focus_terminal();
+    assert_eq!(
+        focused_id(&mut lapce),
+        editor,
+        "the editor after a click in the problem panel"
+    );
+}
+
+fn the_focused_node_follows_a_click_into_the_other_split() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    editor_on_a_txt(&mut lapce);
+    lapce.run_command("Split Vertical");
+    let outline = lapce.snapshot();
+    let mut editors: Vec<(u64, (f64, f64, f64, f64))> = nodes(&outline)
+        .filter(|node| node.starts_with("MultilineTextInput"))
+        .filter_map(|node| Some((node_id(node)?, bounds(node)?)))
+        .collect();
+    editors.sort_by(|a, b| a.1.0.total_cmp(&b.1.0));
+    assert_eq!(editors.len(), 2, "two splits; outline:\n{outline}");
+    for (id, (x, y, _, _)) in [editors[0], editors[1]] {
+        lapce.click_at(x + 30.0, y + 10.0);
+        lapce.settle();
+        let outline = lapce.snapshot();
+        assert_eq!(
+            focused(&outline).and_then(node_id),
+            Some(id),
+            "the clicked split's editor, at {x},{y}; outline:\n{outline}"
+        );
+    }
+}
+
+fn a_settings_input_keeps_focus_across_a_save() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    editor_on_a_txt(&mut lapce);
+    lapce.run_command("Open Settings");
+    let outline = lapce.snapshot();
+    let input = nodes(&outline)
+        .find(|node| node.starts_with("TextInput") && bounds(node).is_some())
+        .unwrap_or_else(|| panic!("a settings input; outline:\n{outline}"));
+    let id = node_id(input).unwrap();
+    lapce.click(id);
+    lapce.settle();
+    lapce.type_keys("1");
+    lapce.settle();
+    assert_eq!(focused_id(&mut lapce), id, "the input after typing");
+    lapce.press_command_key("s", &[]);
+    lapce.settle();
+    assert_eq!(focused_id(&mut lapce), id, "the input after a save");
+}
+
+fn a_settings_dropdown_opens_its_list() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    lapce.settle();
+    lapce.run_command("Open Settings");
+    let current = "Label value=\"Lapce Dark\"";
+    lapce.scroll_into_view(current);
+    lapce.settle();
+    lapce.click_node(current);
+    lapce.settle();
+    lapce.wait_for("the colour theme list shows Lapce Light", |o| {
+        has_node(o, "Label value=\"Lapce Light\"")
+    });
+}
+
+fn the_focused_node_follows_rename_and_code_action() {
+    use lapce_app::{code_action::CodeActionStatus, window_tab::Focus};
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    editor_on_a_txt(&mut lapce);
+    with_first_tab(&mut lapce, |tab| {
+        use floem::reactive::SignalUpdate;
+        tab.rename.active.set(true);
+        tab.common.focus.set(Focus::Rename);
+    });
+    assert_focused(&mut lapce, "TextInput \"Rename\"", "showing rename");
+    with_first_tab(&mut lapce, |tab| {
+        use floem::reactive::SignalUpdate;
+        tab.rename.active.set(false);
+        tab.common.focus.set(Focus::Workbench);
+    });
+    assert_focused(&mut lapce, "MultilineTextInput", "closing rename");
+    with_first_tab(&mut lapce, |tab| {
+        use floem::reactive::{SignalGet, SignalUpdate};
+        tab.code_action
+            .get_untracked()
+            .status
+            .set(CodeActionStatus::Active);
+        tab.common.focus.set(Focus::CodeAction);
+    });
+    assert_focused(
+        &mut lapce,
+        "ListBox \"Code Actions\"",
+        "showing code actions",
+    );
+    with_first_tab(&mut lapce, |tab| {
+        use floem::reactive::{SignalGet, SignalUpdate};
+        tab.code_action
+            .get_untracked()
+            .status
+            .set(CodeActionStatus::Inactive);
+        tab.common.focus.set(Focus::Workbench);
+    });
+    assert_focused(&mut lapce, "MultilineTextInput", "closing code actions");
+}
+
+fn a_key_that_opens_the_palette_ends_an_explorer_rename() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    lapce.settle();
+    lapce.click_node("Label value=\"a.txt\"");
+    lapce.settle();
+    lapce.run_command("Rename File");
+    assert_focused(&mut lapce, "TextInput \"Rename\"", "starting the rename");
+    lapce.press_command_key("s", &[]);
+    lapce.settle();
+    assert_focused(
+        &mut lapce,
+        "TextInput \"Rename\"",
+        "a save during the rename",
+    );
+    assert!(naming(&lapce), "the rename is open after the save");
+    lapce.press_command_key("p", &["shift"]);
+    lapce.settle();
+    assert_focused(&mut lapce, "TextInput", "opening the palette");
+    assert!(!naming(&lapce), "the rename ended");
+}
+
+fn a_window_with_nothing_focused_focuses_the_target() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    editor_on_a_txt(&mut lapce);
+    with_first_tab(&mut lapce, |tab| {
+        tab.focus_target_view()
+            .expect("the editor is shown")
+            .clear_focus();
+    });
+    assert_focused(&mut lapce, "MultilineTextInput", "floem clearing focus");
+}
+
+/// Leaves nothing focused in floem, with Lapce's own focus where it is. Lapce focuses its target
+/// whenever nothing is focused, so the target becomes a view in no window, which cannot take
+/// focus.
+fn focus_nothing(lapce: &mut Lapce) {
+    with_first_tab(lapce, |tab| {
+        let target = tab.focus_target().expect("Lapce has a target");
+        let shown = tab.focus_target_view().expect("the target is shown");
+        tab.common
+            .focus_targets
+            .register(target, floem::ViewId::new());
+        shown.clear_focus();
+    });
+    assert_nothing_focused(lapce);
+}
+
+#[track_caller]
+fn assert_nothing_focused(lapce: &mut Lapce) {
+    let outline = lapce.snapshot();
+    assert_eq!(
+        focused(&outline),
+        None,
+        "nothing is focused; outline:\n{outline}"
+    );
+}
+
+/// The active editor's text.
+fn active_editor_text(lapce: &Lapce) -> String {
+    use floem::reactive::SignalGet;
+    tab_editor_text(lapce, |tab| {
+        tab.main_split
+            .active_editor
+            .get_untracked()
+            .expect("an active editor")
+    })
+}
+
+fn with_nothing_focused_and_lapce_in_the_explorer_a_shortcut_runs_once_and_typing_changes_no_editor()
+ {
+    use floem::reactive::SignalGet;
+
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    editor_on_a_txt(&mut lapce);
+    lapce.press_command_key("e", &["shift"]);
+    lapce.settle();
+    with_first_tab(&mut lapce, |tab| {
+        assert_eq!(
+            tab.focus_target(),
+            Some(lapce_app::focus_target::FocusTarget::Panel(
+                lapce_app::panel::kind::PanelKind::FileExplorer
+            ))
+        );
+    });
+    focus_nothing(&mut lapce);
+
+    lapce.press_key("x", &[]);
+    lapce.settle();
+    assert_eq!(active_editor_text(&lapce), "alpha\n");
+
+    assert_nothing_focused(&mut lapce);
+    let scale = |lapce: &mut Lapce| {
+        lapce.with_app(|app| {
+            let windows = app.windows.get_untracked();
+            let window = windows.values().next().expect("a window");
+            window.window_scale.get_untracked()
+        })
+    };
+    let before = scale(&mut lapce);
+    lapce.press_command_key("=", &[]);
+    lapce.settle();
+    let steps = (scale(&mut lapce) - before) / 0.1;
+    assert!((steps - 1.0).abs() < 1e-6, "Zoom In ran once, not {steps}");
+}
+
+fn with_nothing_focused_a_typed_character_goes_once_into_the_editor_lapce_has_focused()
+ {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    editor_on_a_txt(&mut lapce);
+    focus_nothing(&mut lapce);
+    lapce.press_key("x", &[]);
+    lapce.settle();
+    assert_eq!(active_editor_text(&lapce).matches('x').count(), 1);
+}
+
+fn picking_a_settings_dropdown_item_hands_focus_to_the_settings_tab() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    lapce.settle();
+    lapce.run_command("Open Settings");
+    let current = "Label value=\"Lapce Dark\"";
+    lapce.scroll_into_view(current);
+    lapce.settle();
+    lapce.click_node(current);
+    lapce.settle();
+    lapce.wait_for("the colour theme list shows Lapce Light", |outline| {
+        has_node(outline, "Label value=\"Lapce Light\"")
+    });
+    lapce.click_node("Label value=\"Lapce Light\"");
+    lapce.settle();
+    let outline = lapce.snapshot();
+    let in_settings = focused(&outline).is_some_and(|node| {
+        node.starts_with("Group \"Settings\"")
+            || subtree(&outline, "Group \"Settings\"")
+                .is_some_and(|under| under.contains(&node))
+    });
+    assert!(
+        in_settings,
+        "after picking an item, the focused node is in the Settings tab, not {:?}; outline:\n{outline}",
+        focused(&outline)
+    );
+    lapce.press_command_key("p", &["shift"]);
+    lapce.settle();
+    assert_focused(
+        &mut lapce,
+        "TextInput",
+        "opening the palette after the pick",
+    );
+}
+
+/// Runs `read` on the first window tab, on the main thread, and returns what it gives. Headless
+/// only.
+fn read_first_tab<T: Send + 'static>(
+    lapce: &Lapce,
+    read: impl FnOnce(&lapce_app::window_tab::WindowTabData) -> T + Send + 'static,
+) -> T {
+    use floem::reactive::SignalGet;
+    lapce.with_app(move |app| {
+        let windows = app.windows.get_untracked();
+        let window = windows.values().next().expect("a window");
+        let tabs = window.window_tabs.get_untracked();
+        let (_, tab) = tabs.iter().next().expect("a window tab");
+        read(tab)
+    })
+}
+
+/// Moves floem's focus, with no click, to the view `target` is shown in. Headless only.
+fn request_focus_on(
+    lapce: &mut Lapce,
+    target: impl FnOnce(
+        &lapce_app::window_tab::WindowTabData,
+    ) -> lapce_app::focus_target::FocusTarget
+    + Send
+    + 'static,
+) {
+    with_first_tab(lapce, move |tab| {
+        let target = target(tab);
+        tab.common
+            .focus_targets
+            .view(&target)
+            .unwrap_or_else(|| panic!("{target:?} is shown"))
+            .request_focus();
+    });
+}
+
+/// Counts Lapce's writes to its focus state in the first window tab from now on. Headless only.
+fn count_focus_writes(
+    lapce: &mut Lapce,
+) -> std::sync::Arc<std::sync::atomic::AtomicUsize> {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let writes = Arc::new(AtomicUsize::new(0));
+    let counted = writes.clone();
+    with_first_tab(lapce, move |tab| {
+        use floem::reactive::SignalTrack;
+        let focus = tab.common.focus;
+        tab.scope.create_effect(move |_| {
+            focus.track();
+            counted.fetch_add(1, Ordering::SeqCst);
+        });
+    });
+    writes.store(0, Ordering::SeqCst);
+    writes
+}
+
+/// Moves floem's focus to `target` with no click and asserts Lapce's focus becomes `expected`
+/// in one round of updates: written at most once, and a further settle moves neither focus.
+#[track_caller]
+fn assert_floem_move_sets(
+    lapce: &mut Lapce,
+    what: &str,
+    target: impl FnOnce(
+        &lapce_app::window_tab::WindowTabData,
+    ) -> lapce_app::focus_target::FocusTarget
+    + Send
+    + 'static,
+    expected: lapce_app::window_tab::Focus,
+) {
+    use std::sync::atomic::Ordering;
+    let writes = count_focus_writes(lapce);
+    request_focus_on(lapce, target);
+    assert_eq!(lapce_focus(lapce), expected, "Lapce's focus after {what}");
+    let written = writes.load(Ordering::SeqCst);
+    assert!(
+        written <= 1,
+        "after {what}, Lapce's focus is written at most once, not {written} times"
+    );
+    let focused = focused_id(lapce);
+    lapce.settle();
+    assert_eq!(
+        focused_id(lapce),
+        focused,
+        "after {what}, a further settle leaves floem's focus"
+    );
+    assert_eq!(
+        writes.load(Ordering::SeqCst),
+        written,
+        "after {what}, a further settle leaves Lapce's focus"
+    );
+}
+
+/// The active editor tab of the first window tab and the child it shows. Headless only.
+fn active_tab_child(
+    lapce: &Lapce,
+) -> Option<(
+    lapce_app::id::EditorTabId,
+    lapce_app::editor_tab::EditorTabChild,
+)> {
+    read_first_tab(lapce, |tab| {
+        use floem::reactive::{SignalGet, SignalWith};
+        let id = tab.main_split.active_editor_tab.get_untracked()?;
+        let editor_tab = tab
+            .main_split
+            .editor_tabs
+            .with_untracked(|tabs| tabs.get(&id).copied())?;
+        let child = editor_tab.with_untracked(|editor_tab| {
+            editor_tab
+                .children
+                .get(editor_tab.active)
+                .map(|(_, _, child)| child.clone())
+        })?;
+        Some((id, child))
+    })
+}
+
+fn a_floem_focus_move_to_the_search_input_makes_search_lapces_focus() {
+    use lapce_app::{panel::kind::PanelKind, window_tab::Focus};
+    let headless =
+        crate::driver::Backend::from_env() == crate::driver::Backend::Headless;
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    editor_on_a_txt(&mut lapce);
+    lapce.click_panel_switcher("Search");
+    lapce.settle();
+    lapce.focus_editor();
+    assert_focused(&mut lapce, "MultilineTextInput", "a click into a.txt");
+    let outline = lapce.snapshot();
+    let input = find_node(&outline, "TextInput \"Search\"")
+        .and_then(node_id)
+        .unwrap_or_else(|| panic!("the search input; outline:\n{outline}"));
+    lapce.focus(input);
+    lapce.settle();
+    assert_focused(
+        &mut lapce,
+        "TextInput \"Search\"",
+        "floem focusing the search input",
+    );
+    if headless {
+        assert_eq!(lapce_focus(&lapce), Focus::Panel(PanelKind::Search));
+    }
+    lapce.type_keys("alp");
+    lapce.settle();
+    let outline = lapce.snapshot();
+    assert!(
+        find_node(&outline, "TextInput \"Search\"")
+            .is_some_and(|node| node.contains("value=\"alp\"")),
+        "typing reaches the search input; outline:\n{outline}"
+    );
+}
+
+fn floem_focus_moved_into_another_editor_tab_makes_it_active() {
+    use lapce_app::{
+        editor_tab::EditorTabChild, focus_target::FocusTarget, window_tab::Focus,
+    };
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    editor_on_a_txt(&mut lapce);
+    let (left_tab, left_child) = active_tab_child(&lapce).expect("a.txt's tab");
+    let EditorTabChild::Editor(left_editor) = left_child else {
+        panic!("a.txt's tab shows an editor, not {left_child:?}");
+    };
+    lapce.run_command("Split Vertical");
+    let (right_tab, right_child) = read_first_tab(&lapce, move |tab| {
+        use floem::reactive::SignalWith;
+        tab.main_split.editor_tabs.with_untracked(|tabs| {
+            let (id, editor_tab) = tabs
+                .iter()
+                .find(|(id, _)| **id != left_tab)
+                .expect("the split's tab");
+            let child = editor_tab.with_untracked(|editor_tab| {
+                editor_tab.children[editor_tab.active].2.clone()
+            });
+            (*id, child)
+        })
+    });
+    let EditorTabChild::Editor(right_editor) = right_child else {
+        panic!("the split shows an editor, not {right_child:?}");
+    };
+    assert_floem_move_sets(
+        &mut lapce,
+        "a move into the right split",
+        move |_| FocusTarget::Editor(right_editor),
+        Focus::Workbench,
+    );
+    assert_eq!(
+        active_tab_child(&lapce),
+        Some((right_tab, EditorTabChild::Editor(right_editor))),
+        "the right split's tab is active"
+    );
+    lapce.run_command("Open Settings");
+    let (settings_tab, settings) =
+        active_tab_child(&lapce).expect("the settings tab");
+    assert!(
+        matches!(settings, EditorTabChild::Settings(_)),
+        "Open Settings shows settings, not {settings:?}"
+    );
+    assert_floem_move_sets(
+        &mut lapce,
+        "a move into the left split",
+        move |_| FocusTarget::Editor(left_editor),
+        Focus::Workbench,
+    );
+    assert_eq!(
+        active_tab_child(&lapce),
+        Some((left_tab, EditorTabChild::Editor(left_editor))),
+        "the left split's tab is active"
+    );
+    let shown = settings.clone();
+    assert_floem_move_sets(
+        &mut lapce,
+        "a move into the settings tab",
+        move |_| FocusTarget::EditorTabChild(shown),
+        Focus::Workbench,
+    );
+    assert_eq!(
+        active_tab_child(&lapce),
+        Some((settings_tab, settings)),
+        "the settings tab is active"
+    );
+}
+
+fn floem_focus_moved_into_a_diff_side_focuses_that_side() {
+    use lapce_app::{focus_target::FocusTarget, window_tab::Focus};
+    let mut lapce = Lapce::start(repository(true));
+    open_a_diff_editor(&mut lapce);
+    let sides = read_first_tab(&lapce, |tab| {
+        use floem::reactive::SignalWith;
+        tab.main_split.diff_editors.with_untracked(|diffs| {
+            let diff = diffs.values().next().expect("a diff editor");
+            (diff.left.id(), diff.right.id())
+        })
+    });
+    let focus_right = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| {
+            use floem::reactive::{SignalGet, SignalWith};
+            tab.main_split.diff_editors.with_untracked(|diffs| {
+                diffs.values().next().unwrap().focus_right.get_untracked()
+            })
+        })
+    };
+    lapce.focus_editor();
+    for (side, right) in [(sides.1, true), (sides.0, false)] {
+        assert_floem_move_sets(
+            &mut lapce,
+            &format!("a move into the diff side, right {right}"),
+            move |_| FocusTarget::Editor(side),
+            Focus::Workbench,
+        );
+        assert_eq!(focus_right(&lapce), right, "the diff editor's focused side");
+    }
+}
+
+fn floem_focus_moved_into_find_or_replace_gives_find_focus() {
+    use lapce_app::{
+        focus_target::FocusTarget, panel::kind::PanelKind, window_tab::Focus,
+    };
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    editor_on_a_txt(&mut lapce);
+    lapce.press_command_key("f", &[]);
+    lapce.settle();
+    lapce.click_node("Button \"Toggle Replace\"");
+    lapce.settle();
+    let editor = read_first_tab(&lapce, |tab| {
+        use floem::reactive::SignalGet;
+        tab.main_split
+            .active_editor
+            .get_untracked()
+            .expect("an editor")
+            .id()
+    });
+    let find_state = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| {
+            use floem::reactive::SignalGet;
+            let editor = tab.main_split.active_editor.get_untracked().unwrap();
+            (
+                editor.find_focus.get_untracked(),
+                tab.common.find.replace_focus.get_untracked(),
+            )
+        })
+    };
+    lapce.run_command("Toggle Terminal Focus");
+    assert_eq!(lapce_focus(&lapce), Focus::Panel(PanelKind::Terminal));
+    assert_floem_move_sets(
+        &mut lapce,
+        "a move into the find input",
+        move |_| FocusTarget::Find(editor),
+        Focus::Workbench,
+    );
+    assert_eq!(find_state(&lapce), (true, false), "find focus, not replace");
+    assert_floem_move_sets(
+        &mut lapce,
+        "a move into the replace input",
+        move |_| FocusTarget::Replace(editor),
+        Focus::Workbench,
+    );
+    assert_eq!(find_state(&lapce), (true, true), "replace focus");
+    assert_floem_move_sets(
+        &mut lapce,
+        "a move into the editor",
+        move |_| FocusTarget::Editor(editor),
+        Focus::Workbench,
+    );
+    assert_eq!(find_state(&lapce).0, false, "find focus off");
+}
+
+fn floem_focus_moved_into_a_popup_sets_lapces_focus_to_it() {
+    use lapce_app::{
+        code_action::CodeActionStatus, focus_target::FocusTarget,
+        palette::PaletteStatus, window_tab::Focus,
+    };
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    editor_on_a_txt(&mut lapce);
+    // Each popup is shown without Lapce's focus, which no command does, so floem's move is the
+    // only thing that gives it focus.
+    with_first_tab(&mut lapce, |tab| {
+        use floem::reactive::SignalUpdate;
+        tab.palette.status.set(PaletteStatus::Started);
+    });
+    assert_floem_move_sets(
+        &mut lapce,
+        "a move into the palette input",
+        |tab| FocusTarget::Editor(tab.palette.input_editor.id()),
+        Focus::Palette,
+    );
+    lapce.press_key("Escape", &[]);
+    lapce.settle();
+    with_first_tab(&mut lapce, |tab| {
+        use floem::reactive::SignalUpdate;
+        tab.rename.active.set(true);
+    });
+    assert_floem_move_sets(
+        &mut lapce,
+        "a move into the rename input",
+        |tab| FocusTarget::Editor(tab.rename.editor.id()),
+        Focus::Rename,
+    );
+    lapce.press_key("Escape", &[]);
+    lapce.settle();
+    with_first_tab(&mut lapce, |tab| {
+        use floem::reactive::{SignalGet, SignalUpdate};
+        tab.code_action
+            .get_untracked()
+            .status
+            .set(CodeActionStatus::Active);
+    });
+    assert_floem_move_sets(
+        &mut lapce,
+        "a move into the code action list",
+        |_| FocusTarget::CodeAction,
+        Focus::CodeAction,
+    );
+    lapce.press_key("Escape", &[]);
+    lapce.settle();
+    with_first_tab(&mut lapce, |tab| {
+        use floem::reactive::SignalUpdate;
+        tab.about_data.visible.set(true);
+    });
+    assert_floem_move_sets(
+        &mut lapce,
+        "a move into the about popup",
+        |_| FocusTarget::About,
+        Focus::AboutPopup,
+    );
+}
+
+fn floem_focus_moved_into_a_panel_sets_lapces_focus_to_it() {
+    use lapce_app::{
+        focus_target::FocusTarget, panel::kind::PanelKind, window_tab::Focus,
+    };
+    let mut lapce = Lapce::start(repository(true));
+    lapce.wait_for("the explorer lists kept.txt", |o| {
+        has_node(o, "Label value=\"kept.txt\"")
+    });
+    lapce.click_node("Label value=\"kept.txt\"");
+    lapce.settle();
+    lapce.focus_editor();
+    assert_floem_move_sets(
+        &mut lapce,
+        "a move into the explorer",
+        |_| FocusTarget::Panel(PanelKind::FileExplorer),
+        Focus::Panel(PanelKind::FileExplorer),
+    );
+    for (switcher, kind) in [
+        ("Search", PanelKind::Search),
+        ("Plugins", PanelKind::Plugin),
+        ("Source Control", PanelKind::SourceControl),
+    ] {
+        lapce.click_panel_switcher(switcher);
+        lapce.settle();
+        lapce.focus_editor();
+        assert_floem_move_sets(
+            &mut lapce,
+            &format!("a move into the {switcher} panel"),
+            move |_| FocusTarget::Panel(kind),
+            Focus::Panel(kind),
+        );
+        lapce.focus_editor();
+        assert_floem_move_sets(
+            &mut lapce,
+            &format!("a move into the {switcher} panel's input"),
+            move |tab| {
+                FocusTarget::Editor(match kind {
+                    PanelKind::Search => tab.global_search.editor.id(),
+                    PanelKind::Plugin => tab.plugin.available.query_editor.id(),
+                    _ => tab.source_control.editor.id(),
+                })
+            },
+            Focus::Panel(kind),
+        );
+    }
+}
+
+/// The terminal ids of the first window tab, by terminal tab, and the active tab and terminal.
+/// Headless only.
+fn terminals(
+    lapce: &Lapce,
+) -> (Vec<Vec<lapce_rpc::terminal::TermId>>, usize, usize) {
+    read_first_tab(lapce, |tab| {
+        use floem::reactive::{SignalGet, SignalWith};
+        tab.terminal.tab_info.with_untracked(|info| {
+            let ids = info
+                .tabs
+                .iter()
+                .map(|(_, tab)| {
+                    tab.terminals.with_untracked(|terminals| {
+                        terminals.iter().map(|(_, t)| t.term_id).collect()
+                    })
+                })
+                .collect();
+            let active = info
+                .tabs
+                .get(info.active)
+                .map(|(_, tab)| tab.active.get_untracked());
+            (ids, info.active, active.unwrap_or(usize::MAX))
+        })
+    })
+}
+
+fn floem_focus_moved_into_a_terminal_makes_it_the_active_one() {
+    use lapce_app::{
+        focus_target::FocusTarget, panel::kind::PanelKind, window_tab::Focus,
+    };
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    editor_on_a_txt(&mut lapce);
+    lapce.run_command("Create New Terminal Tab");
+    let (ids, active_tab, _) = terminals(&lapce);
+    assert_eq!(ids.len(), 2, "two terminal tabs");
+    lapce.focus_editor();
+    let shown = ids[active_tab][0];
+    assert_floem_move_sets(
+        &mut lapce,
+        "a move into the second terminal tab",
+        move |_| FocusTarget::Terminal(shown),
+        Focus::Panel(PanelKind::Terminal),
+    );
+    assert_eq!(
+        terminals(&lapce).1,
+        active_tab,
+        "the terminal's tab is active"
+    );
+    with_first_tab(&mut lapce, move |tab| tab.terminal.split(shown));
+    let (ids, _, active) = terminals(&lapce);
+    assert_eq!(ids[active_tab].len(), 2, "a split terminal");
+    assert_eq!(active, 0, "the first terminal is active after the split");
+    let second = ids[active_tab][1];
+    assert_floem_move_sets(
+        &mut lapce,
+        "a move into the split's second terminal",
+        move |_| FocusTarget::Terminal(second),
+        Focus::Panel(PanelKind::Terminal),
+    );
+    assert_eq!(terminals(&lapce).2, 1, "the second terminal is active");
+    assert_floem_move_sets(
+        &mut lapce,
+        "a move back into the first terminal",
+        move |_| FocusTarget::Terminal(shown),
+        Focus::Panel(PanelKind::Terminal),
+    );
+    assert_eq!(terminals(&lapce).2, 0, "the first terminal is active");
+}
+
+fn a_floem_focus_move_into_the_problem_panel_leaves_lapces_focus() {
+    use lapce_app::{
+        focus_target::FocusTarget, panel::kind::PanelKind, window_tab::Focus,
+    };
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    editor_on_a_txt(&mut lapce);
+    lapce.click_panel_switcher("Problems");
+    lapce.settle();
+    lapce.focus_editor();
+    let editor = focused_id(&mut lapce);
+    request_focus_on(&mut lapce, |_| FocusTarget::Panel(PanelKind::Problem));
+    assert_eq!(lapce_focus(&lapce), Focus::Workbench, "Lapce's focus");
+    assert_eq!(
+        focused_id(&mut lapce),
+        editor,
+        "the editor is focused again"
+    );
+    lapce.focus_terminal();
+    assert_eq!(
+        lapce_focus(&lapce),
+        Focus::Workbench,
+        "after a click in the problem panel"
+    );
+    lapce.run_command("Toggle Terminal Focus");
+    assert_eq!(
+        lapce_focus(&lapce),
+        Focus::Panel(PanelKind::Terminal),
+        "a palette command that moves focus"
+    );
+}
+
+fn a_floem_focus_move_while_the_alert_shows_leaves_lapces_focus() {
+    use lapce_app::{
+        focus_target::FocusTarget, panel::kind::PanelKind, window_tab::Focus,
+    };
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    editor_on_a_txt(&mut lapce);
+    lapce.type_keys("x");
+    lapce.settle();
+    lapce.press_command_key("w", &[]);
+    lapce.settle();
+    let alert = "AlertDialog \"Do you want to save the changes you made to a.txt?\"";
+    assert_focused(&mut lapce, alert, "closing a changed file");
+    request_focus_on(&mut lapce, |_| FocusTarget::Panel(PanelKind::FileExplorer));
+    assert_eq!(lapce_focus(&lapce), Focus::Workbench, "Lapce's focus");
+    assert_focused(&mut lapce, alert, "a move into the explorer");
+}
+
+fn a_floem_move_between_settings_inputs_after_an_unfollowed_one_is_followed() {
+    use lapce_app::{
+        editor_tab::EditorTabChild, panel::kind::PanelKind, window_tab::Focus,
+    };
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    editor_on_a_txt(&mut lapce);
+    lapce.click_panel_switcher("Search");
+    lapce.settle();
+    lapce.run_command("Split Vertical");
+    lapce.run_command("Open Settings");
+    let first = a_settings_input(&mut lapce);
+    let outline = lapce.snapshot();
+    let second = nodes(&outline)
+        .filter(|node| node.starts_with("TextInput") && bounds(node).is_some())
+        .filter_map(node_id)
+        .find(|id| *id != first && in_settings(&outline, *id))
+        .unwrap_or_else(|| panic!("a second settings input; outline:\n{outline}"));
+    lapce.focus_editor();
+    assert_eq!(lapce_focus(&lapce), Focus::Workbench);
+    let view = |node: u64| {
+        floem::ViewId::from_accesskit_id(floem::accesskit::NodeId(node))
+            .expect("a view")
+    };
+    with_first_tab(&mut lapce, move |tab| {
+        use floem::reactive::SignalUpdate;
+        view(first).request_focus();
+        tab.common.focus.set(Focus::Panel(PanelKind::Search));
+    });
+    assert_eq!(
+        lapce_focus(&lapce),
+        Focus::Panel(PanelKind::Search),
+        "Lapce's write in the move's update wins"
+    );
+    assert_eq!(focused_id(&mut lapce), first, "the first input keeps focus");
+
+    with_first_tab(&mut lapce, move |_| view(second).request_focus());
+
+    assert_eq!(focused_id(&mut lapce), second, "the second input has focus");
+    assert_eq!(
+        lapce_focus(&lapce),
+        Focus::Workbench,
+        "Lapce follows the move to the second input"
+    );
+    assert!(
+        active_tab_child(&lapce)
+            .is_some_and(|(_, child)| matches!(child, EditorTabChild::Settings(_))),
+        "the settings tab is active"
+    );
+}
+
+/// Moves floem's focus to the view `node`'s, or to Lapce's app view with `None`, from the
+/// editor, in the same update as Lapce writes its focus to the search panel, and returns the
+/// focused node once settled. Headless only.
+fn moved_with_a_search_write(lapce: &mut Lapce, node: Option<u64>) -> u64 {
+    use lapce_app::{panel::kind::PanelKind, window_tab::Focus};
+    lapce.focus_editor();
+    lapce.with_app(move |app| {
+        use floem::reactive::{SignalGet, SignalUpdate};
+        let windows = app.windows.get_untracked();
+        let window = windows.values().next().expect("a window");
+        let tabs = window.window_tabs.get_untracked();
+        let (_, tab) = tabs.iter().next().expect("a window tab");
+        let view = match node {
+            Some(node) => {
+                floem::ViewId::from_accesskit_id(floem::accesskit::NodeId(node))
+                    .expect("a view")
+            }
+            None => window.common.app_view_id.get_untracked(),
+        };
+        view.request_focus();
+        tab.common.focus.set(Focus::Panel(PanelKind::Search));
+    });
+    lapce.settle();
+    focused_id(lapce)
+}
+
+fn the_pockets_are_the_plain_inputs_and_what_lies_in_no_target() {
+    use lapce_app::{
+        focus_target::FocusTarget, panel::kind::PanelKind, window_tab::Focus,
+    };
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    editor_on_a_txt(&mut lapce);
+    lapce.click_panel_switcher("Search");
+    lapce.settle();
+    lapce.run_command("Split Vertical");
+    lapce.run_command("Open Settings");
+    let input = a_settings_input(&mut lapce);
+    lapce.scroll_into_view("CheckBox");
+    lapce.settle();
+    // Twice, so modal editing ends as it started.
+    for _ in 0..2 {
+        lapce.click_node("CheckBox");
+        lapce.settle();
+    }
+    let checkbox = focused_id(&mut lapce);
+    let settings = node_id(
+        find_node(&lapce.snapshot(), "Group \"Settings\"")
+            .expect("the settings tab"),
+    )
+    .unwrap();
+    let search = read_first_tab(&lapce, |tab| {
+        tab.common
+            .focus_targets
+            .view(&FocusTarget::Panel(PanelKind::Search))
+            .expect("the search panel is shown")
+            .accesskit_id()
+            .0
+    });
+
+    assert_eq!(
+        moved_with_a_search_write(&mut lapce, Some(input)),
+        input,
+        "a settings input is a pocket"
+    );
+    for (what, node) in [
+        ("a checkbox", Some(checkbox)),
+        ("the settings tab's own view", Some(settings)),
+        ("the app view", None),
+    ] {
+        let landed = moved_with_a_search_write(&mut lapce, node);
+        let outline = lapce.snapshot();
+        assert!(
+            landed == search
+                || subtree(&outline, &node_by_id(&outline, search)).is_some_and(
+                    |under| under.iter().any(|n| node_id(n) == Some(landed))
+                ),
+            "{what} is not a pocket: floem's focus goes to the search panel, not {}; outline:\n{outline}",
+            node_by_id(&outline, landed)
+        );
+        assert_eq!(lapce_focus(&lapce), Focus::Panel(PanelKind::Search));
+    }
+}
+
+fn an_open_settings_list_outside_every_target_keeps_floems_focus() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    editor_on_a_txt(&mut lapce);
+    lapce.run_command("Open Settings");
+    let current = "Label value=\"Lapce Dark\"";
+    lapce.scroll_into_view(current);
+    lapce.settle();
+    lapce.click_node(current);
+    lapce.settle();
+    lapce.wait_for("the colour theme list shows Lapce Light", |outline| {
+        has_node(outline, "Label value=\"Lapce Light\"")
+    });
+    let list = focused_id(&mut lapce);
+    lapce.settle();
+    let outline = lapce.snapshot();
+    assert!(
+        !in_settings(&outline, list) && focused_id(&mut lapce) == list,
+        "the open list outside every target keeps floem's focus; outline:\n{outline}"
+    );
+}
+
+/// Keeps Lapce from settling until the returned guard drops. Headless only.
+fn keep_busy(lapce: &Lapce) -> floem::settle::PendingGuard {
+    lapce.with_app(|_| {
+        floem::settle::PendingWork::current().guard("a test keeping Lapce busy")
+    })
+}
+
+/// A panic a test caught: its message and the file it names.
+struct Panicked {
+    message: String,
+    file: String,
+}
+
+/// The panic `run` ends in, or `None` when it returns.
+fn panic_of(run: impl FnOnce()) -> Option<Panicked> {
+    let file = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let previous = std::panic::take_hook();
+    {
+        let file = file.clone();
+        std::panic::set_hook(Box::new(move |info| {
+            if let Some(location) = info.location() {
+                *file.lock().unwrap() = location.file().to_string();
+            }
+        }));
+    }
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run));
+    std::panic::set_hook(previous);
+    let panicked = caught.err()?;
+    let message = panicked
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| panicked.downcast_ref::<&str>().map(|s| s.to_string()))
+        .unwrap_or_default();
+    let file = file.lock().unwrap().clone();
+    Some(Panicked { message, file })
+}
+
+fn a_wait_judges_no_moment_while_lapce_is_busy() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    lapce.settle();
+    let busy = keep_busy(&lapce);
+    let judged = Arc::new(AtomicUsize::new(0));
+    let failure = panic_of(|| {
+        let judged = judged.clone();
+        lapce.wait_for_within(
+            std::time::Duration::from_secs(3),
+            "any outline",
+            move |_| {
+                judged.fetch_add(1, Ordering::SeqCst);
+                true
+            },
+        );
+    });
+    drop(busy);
+    assert_eq!(
+        judged.load(Ordering::SeqCst),
+        0,
+        "no outline is judged while Lapce is busy"
+    );
+    let failure = failure.expect("the wait fails at its bound").message;
+    assert!(
+        failure.contains("did not settle"),
+        "the failure says Lapce did not settle: {failure}"
+    );
+}
+
+fn never_judges_only_settled_moments() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    lapce.settle();
+    let held = Arc::new(AtomicBool::new(true));
+    let busy = keep_busy(&lapce);
+    let release = {
+        let held = held.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            held.store(false, Ordering::SeqCst);
+            drop(busy);
+        })
+    };
+    let wrong = held.clone();
+    lapce.never(
+        std::time::Duration::from_secs(3),
+        "a moment while Lapce was busy was judged",
+        move || wrong.load(Ordering::SeqCst),
+    );
+    release.join().unwrap();
+
+    let busy = keep_busy(&lapce);
+    let failure = panic_of(|| {
+        lapce.never(std::time::Duration::from_secs(2), "never true", || false)
+    });
+    drop(busy);
+    let failure = failure
+        .expect("a period with no settled moment fails")
+        .message;
+    assert!(
+        failure.contains("did not settle"),
+        "the failure says Lapce did not settle: {failure}"
+    );
+}
+
+fn never_fails_on_a_settled_moment_where_wrong_holds() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    lapce.settle();
+    let failure = panic_of(|| {
+        lapce.never(
+            std::time::Duration::from_secs(2),
+            "the wrong thing held",
+            || true,
+        )
+    })
+    .expect("never fails when wrong holds on a settled moment");
+    assert!(
+        failure.message.contains("the wrong thing held"),
+        "the failure names what held: {}",
+        failure.message
+    );
+    assert!(
+        failure.file.ends_with("tests.rs"),
+        "the failure points at the test, not at {}",
+        failure.file
+    );
+}
+
+fn an_explorer_rename_from_the_palette_ends_with_focus_in_the_explorer() {
+    use lapce_app::{panel::kind::PanelKind, window_tab::Focus};
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    editor_on_a_txt(&mut lapce);
+    lapce.run_command("Rename File");
+    assert_focused(&mut lapce, "TextInput \"Rename\"", "starting the rename");
+    assert_eq!(
+        lapce_focus(&lapce),
+        Focus::Workbench,
+        "Lapce's focus while naming: the palette's close wrote it in the update the naming box took focus"
+    );
+    lapce.type_keys("z");
+    lapce.press_key("Enter", &[]);
+    lapce.settle();
+    assert!(!naming(&lapce), "Enter ends the rename");
+    assert_eq!(
+        lapce_focus(&lapce),
+        Focus::Panel(PanelKind::FileExplorer),
+        "Lapce's focus after the rename"
+    );
+    assert_focused(&mut lapce, "Group \"File Explorer\"", "ending the rename");
+    let workspace = lapce.fixture.workspace().to_path_buf();
+    lapce.wait_until("the file is renamed", || {
+        !workspace.join("a.txt").exists() && workspace.join("z.txt").exists()
+    });
+}
+
+fn headless() -> bool {
+    crate::driver::Backend::from_env() == crate::driver::Backend::Headless
+}
+
+/// Opens the palette and closes it with Escape.
+fn palette_opened_and_escaped(lapce: &mut Lapce) {
+    lapce.press_command_key("p", &["shift"]);
+    lapce.settle();
+    assert_focused(lapce, "TextInput", "opening the palette");
+    lapce.press_key("Escape", &[]);
+    lapce.settle();
+}
+
+fn escaping_the_palette_returns_focus_to_the_terminal() {
+    use lapce_app::{panel::kind::PanelKind, window_tab::Focus};
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    editor_on_a_txt(&mut lapce);
+    lapce.focus_terminal();
+    assert_focused(
+        &mut lapce,
+        "Terminal \"Terminal\"",
+        "a click in the terminal",
+    );
+    palette_opened_and_escaped(&mut lapce);
+    assert_focused(&mut lapce, "Terminal \"Terminal\"", "escaping the palette");
+    if headless() {
+        assert_eq!(lapce_focus(&lapce), Focus::Panel(PanelKind::Terminal));
+    }
+}
+
+fn escaping_the_palette_returns_focus_to_a_search_or_settings_input_or_the_editor() {
+    use lapce_app::{panel::kind::PanelKind, window_tab::Focus};
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    editor_on_a_txt(&mut lapce);
+    palette_opened_and_escaped(&mut lapce);
+    assert_focused(&mut lapce, "MultilineTextInput", "escaping over the editor");
+    if headless() {
+        assert_eq!(lapce_focus(&lapce), Focus::Workbench);
+    }
+    lapce.click_panel_switcher("Search");
+    lapce.settle();
+    lapce.click_node("TextInput \"Search\"");
+    lapce.settle();
+    assert_focused(&mut lapce, "TextInput \"Search\"", "a click in search");
+    palette_opened_and_escaped(&mut lapce);
+    assert_focused(&mut lapce, "TextInput \"Search\"", "escaping over search");
+    if headless() {
+        assert_eq!(lapce_focus(&lapce), Focus::Panel(PanelKind::Search));
+    }
+    lapce.run_command("Open Settings");
+    let outline = lapce.snapshot();
+    let input = nodes(&outline)
+        .find(|node| {
+            node.starts_with("TextInput")
+                && bounds(node).is_some_and(|b| b.0 > 300.0)
+        })
+        .and_then(node_id)
+        .unwrap_or_else(|| panic!("a settings input; outline:\n{outline}"));
+    lapce.click(input);
+    lapce.settle();
+    assert_eq!(focused_id(&mut lapce), input, "a click in a settings input");
+    palette_opened_and_escaped(&mut lapce);
+    assert_eq!(
+        focused_id(&mut lapce),
+        input,
+        "escaping over a settings input"
+    );
+    if headless() {
+        assert_eq!(lapce_focus(&lapce), Focus::Workbench);
+    }
+}
+
+fn palette_commands_that_move_focus_end_where_they_put_it() {
+    use lapce_app::{
+        editor_tab::EditorTabChild, panel::kind::PanelKind, window_tab::Focus,
+    };
+    let mut lapce = Lapce::start(
+        Fixture::new()
+            .file("a.txt", "alpha\n")
+            .file("b.txt", "beta\n"),
+    );
+    editor_on_a_txt(&mut lapce);
+    lapce.run_command("Toggle Terminal Focus");
+    assert_focused(&mut lapce, "Terminal \"Terminal\"", "Toggle Terminal Focus");
+    if headless() {
+        assert_eq!(lapce_focus(&lapce), Focus::Panel(PanelKind::Terminal));
+    }
+
+    let before = if headless() {
+        active_tab_child(&lapce).map(|(id, _)| id)
+    } else {
+        None
+    };
+    lapce.run_command("Split Vertical");
+    assert_focused(
+        &mut lapce,
+        "MultilineTextInput",
+        "Split Vertical over the terminal",
+    );
+    if headless() {
+        assert_eq!(
+            lapce_focus(&lapce),
+            Focus::Workbench,
+            "after Split Vertical"
+        );
+        let after = active_tab_child(&lapce).map(|(id, _)| id);
+        assert_eq!(after, before, "Split Vertical leaves its tab active");
+    }
+
+    lapce.focus_terminal();
+    lapce.run_command("Open Settings");
+    let outline = lapce.snapshot();
+    let in_settings = focused(&outline).is_some_and(|node| {
+        node.starts_with("Group \"Settings\"")
+            || subtree(&outline, "Group \"Settings\"")
+                .is_some_and(|under| under.contains(&node))
+    });
+    assert!(
+        in_settings,
+        "Open Settings over the terminal ends in settings; outline:\n{outline}"
+    );
+    if headless() {
+        assert_eq!(lapce_focus(&lapce), Focus::Workbench, "after Open Settings");
+    }
+
+    lapce.focus_terminal();
+    lapce.press_command_key("p", &["shift"]);
+    lapce.settle();
+    // Without the command palette's ":" prefix, the palette searches files.
+    lapce.press_key("Backspace", &[]);
+    lapce.type_keys("b.txt");
+    lapce.wait_for("the palette lists b.txt", |outline| {
+        nodes(outline).any(|node| node.starts_with("ListBoxOption \"b.txt"))
+    });
+    lapce.press_key("Enter", &[]);
+    lapce.settle();
+    let outline = lapce.snapshot();
+    assert!(
+        focused(&outline)
+            .is_some_and(|node| node.starts_with("MultilineTextInput value=\"beta")),
+        "a file opened from the palette over the terminal is focused; outline:\n{outline}"
+    );
+    if headless() {
+        assert_eq!(lapce_focus(&lapce), Focus::Workbench, "after opening b.txt");
+        assert!(
+            matches!(
+                active_tab_child(&lapce),
+                Some((_, EditorTabChild::Editor(_)))
+            ),
+            "an editor is the active child"
+        );
+    }
+}
+
+fn the_code_action_list_returns_focus_on_escape_and_keeps_a_click_elsewhere() {
+    use lapce_app::{
+        code_action::CodeActionStatus, panel::kind::PanelKind, window_tab::Focus,
+    };
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    editor_on_a_txt(&mut lapce);
+    let editor = focused_id(&mut lapce);
+    let open = |lapce: &mut Lapce| {
+        with_first_tab(lapce, |tab| {
+            use floem::reactive::{SignalGet, SignalUpdate};
+            tab.code_action
+                .get_untracked()
+                .status
+                .set(CodeActionStatus::Active);
+            tab.common.focus.set(Focus::CodeAction);
+        });
+        assert_focused(lapce, "ListBox \"Code Actions\"", "opening code actions");
+    };
+    open(&mut lapce);
+    lapce.press_key("Escape", &[]);
+    lapce.settle();
+    assert_eq!(focused_id(&mut lapce), editor, "the editor after Escape");
+    assert_eq!(lapce_focus(&lapce), Focus::Workbench, "after Escape");
+    open(&mut lapce);
+    lapce.focus_terminal();
+    assert_focused(
+        &mut lapce,
+        "Terminal \"Terminal\"",
+        "a click in the terminal",
+    );
+    assert_eq!(
+        lapce_focus(&lapce),
+        Focus::Panel(PanelKind::Terminal),
+        "a click in the terminal with the list open"
+    );
+}
+
+fn rename_returns_focus_to_its_editor_on_escape_and_enter() {
+    use lapce_app::window_tab::Focus;
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    editor_on_a_txt(&mut lapce);
+    let editor = focused_id(&mut lapce);
+    for key in ["Escape", "Enter"] {
+        with_first_tab(&mut lapce, |tab| {
+            use floem::reactive::SignalUpdate;
+            tab.rename.active.set(true);
+            tab.common.focus.set(Focus::Rename);
+        });
+        assert_focused(&mut lapce, "TextInput \"Rename\"", "showing rename");
+        lapce.press_key(key, &[]);
+        lapce.settle();
+        assert_eq!(focused_id(&mut lapce), editor, "the editor after {key}");
+        assert_eq!(lapce_focus(&lapce), Focus::Workbench, "after {key}");
+    }
+}
+
+fn accepting_a_palette_command_keeps_its_focus_as_before() {
+    use lapce_app::window_tab::Focus;
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    editor_on_a_txt(&mut lapce);
+    let (x, y, _, _) = lapce.node_bounds("MultilineTextInput");
+    lapce.click_at(x + 15.0, y + 8.0);
+    lapce.settle();
+    lapce.run_command("Toggle Search Focus");
+    lapce.settle();
+    let text = tab_editor_text(&lapce, |tab| tab.global_search.editor.clone());
+    assert_eq!(
+        text, "alpha",
+        "the search prefilled with the word at the cursor"
+    );
+    lapce.focus_terminal();
+    lapce.run_command("Toggle Inlay Hints");
+    assert_eq!(
+        lapce_focus(&lapce),
+        Focus::Workbench,
+        "a command that moves no focus"
+    );
+}
+
+fn the_about_popup_returns_focus_to_the_terminal_or_leaves_the_workbench() {
+    use lapce_app::{panel::kind::PanelKind, window_tab::Focus};
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    editor_on_a_txt(&mut lapce);
+    lapce.focus_terminal();
+    lapce.run_command("About Lapce");
+    assert_focused(&mut lapce, "Dialog \"About Lapce\"", "opening about");
+    lapce.press_key("Escape", &[]);
+    lapce.settle();
+    assert_focused(&mut lapce, "Terminal \"Terminal\"", "escaping about");
+    assert_eq!(lapce_focus(&lapce), Focus::Panel(PanelKind::Terminal));
+    lapce.run_command("About Lapce");
+    assert_focused(&mut lapce, "Dialog \"About Lapce\"", "opening about again");
+    lapce.click_at(20.0, 300.0);
+    lapce.settle();
+    assert_eq!(
+        lapce_focus(&lapce),
+        Focus::Workbench,
+        "a click on the backdrop"
+    );
+}
+
+fn an_alert_from_the_palette_returns_focus_to_the_editor() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    editor_on_a_txt(&mut lapce);
+    let editor = focused_id(&mut lapce);
+    lapce.type_keys("x");
+    lapce.settle();
+    lapce.run_command("Split Close");
+    assert_focused(
+        &mut lapce,
+        "AlertDialog \"Do you want to save the changes you made to a.txt?\"",
+        "Split Close on a changed file",
+    );
+    lapce.click_node("Label value=\"Cancel\"");
+    lapce.settle();
+    assert_eq!(focused_id(&mut lapce), editor, "the editor after Cancel");
+}
+
+fn closing_the_only_editor_from_the_palette_leaves_the_workbench() {
+    use lapce_app::window_tab::Focus;
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    editor_on_a_txt(&mut lapce);
+    lapce.run_command("Split Close");
+    assert_eq!(lapce_focus(&lapce), Focus::Workbench, "Lapce's focus");
+    let outline = lapce.snapshot();
+    assert!(
+        focused(&outline).is_some_and(|node| node.starts_with("GenericContainer")
+            && node.ends_with("@0,0 800x600")),
+        "the window's root view is focused with no editor; outline:\n{outline}"
+    );
+}
+
+/// The editor font size input in Settings, scrolled into view, by id.
+fn a_settings_input(lapce: &mut Lapce) -> u64 {
+    let input = "TextInput value=\"13\"";
+    lapce.scroll_into_view(input);
+    lapce.settle();
+    let outline = lapce.snapshot();
+    find_node(&outline, input)
+        .and_then(node_id)
+        .unwrap_or_else(|| panic!("the font size input; outline:\n{outline}"))
+}
+
+/// Whether the node with `id` is in the Settings tab or is it.
+fn in_settings(outline: &str, id: u64) -> bool {
+    nodes(outline).any(|node| {
+        node_id(node) == Some(id) && node.starts_with("Group \"Settings\"")
+    }) || subtree(outline, "Group \"Settings\"")
+        .is_some_and(|under| under.iter().any(|node| node_id(node) == Some(id)))
+}
+
+/// A node's value, as its outline line shows it.
+fn value_of(node: &str) -> Option<String> {
+    let start = node.find(" value=\"")? + " value=\"".len();
+    let end = node[start..].find("\" ")? + start;
+    Some(node[start..end].to_string())
+}
+
+/// The node with `id` in `outline`.
+fn node_by_id(outline: &str, id: u64) -> String {
+    nodes(outline)
+        .find(|node| node_id(node) == Some(id))
+        .unwrap_or_else(|| panic!("node #{id}; outline:\n{outline}"))
+        .to_string()
+}
+
+/// The window's pixels. Headless only.
+struct Screenshot {
+    width: usize,
+    height: usize,
+    channels: usize,
+    data: Vec<u8>,
+}
+
+impl Screenshot {
+    fn take(lapce: &mut Lapce) -> Screenshot {
+        let path = lapce.fixture.profile().join("screenshot.png");
+        lapce.save_screenshot(&path);
+        let decoder = png::Decoder::new(std::fs::File::open(&path).unwrap());
+        let mut reader = decoder.read_info().unwrap();
+        let mut data = vec![0; reader.output_buffer_size()];
+        let info = reader.next_frame(&mut data).unwrap();
+        Screenshot {
+            width: info.width as usize,
+            height: info.height as usize,
+            channels: info.color_type.samples(),
+            data,
+        }
+    }
+
+    /// The pixel at `x`, `y`, rounded, or `None` outside the window.
+    fn at(&self, x: f64, y: f64) -> Option<[u8; 3]> {
+        let (x, y) = (x.round() as usize, y.round() as usize);
+        if x >= self.width || y >= self.height {
+            return None;
+        }
+        let i = (y * self.width + x) * self.channels;
+        Some([self.data[i], self.data[i + 1], self.data[i + 2]])
+    }
+}
+
+/// Whether the theme's `editor.focus` colour is drawn just outside at least two edges of the
+/// node's bounds, as the focus ring is. Headless only, for the colour.
+fn ring_shown(lapce: &mut Lapce, id: u64) -> bool {
+    use floem::reactive::SignalGet;
+    lapce.scroll_node_into_view(id);
+    lapce.settle();
+    let outline = lapce.snapshot();
+    let (x, y, w, h) = bounds(&node_by_id(&outline, id)).expect("bounds");
+    let colour = read_first_tab(lapce, |tab| {
+        let config = tab.common.config.get_untracked();
+        let c = config
+            .color(lapce_app::config::color::LapceColor::EDITOR_FOCUS)
+            .to_rgba8();
+        [c.r, c.g, c.b]
+    });
+    let image = Screenshot::take(lapce);
+    let at = |x: f64, y: f64| image.at(x, y);
+    let near = |p: [u8; 3]| {
+        p.iter()
+            .zip(colour)
+            .all(|(a, b)| (*a as i32 - b as i32).abs() <= 24)
+    };
+    let mid_y = y + h / 2.0;
+    let mid_x = x + w / 2.0;
+    let samples: Vec<_> = [
+        (x - 1.5, mid_y),
+        (x + w + 1.5, mid_y),
+        (mid_x, y - 1.5),
+        (mid_x, y + h + 1.5),
+    ]
+    .into_iter()
+    .filter_map(|(px, py)| at(px, py))
+    .collect();
+    eprintln!(
+        "ring check at #{id} {x},{y} {w}x{h}: editor.focus {colour:?}, outside the edges {samples:?}"
+    );
+    // The settings tab clips a control's bottom or right edge when it is scrolled to the end.
+    samples.iter().filter(|p| near(**p)).count() >= 2
+}
+
+fn tab_moves_between_settings_controls() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    editor_on_a_txt(&mut lapce);
+    lapce.run_command("Open Settings");
+    let input = a_settings_input(&mut lapce);
+    lapce.click_node("TextInput value=\"13\"");
+    lapce.settle();
+    assert_eq!(focused_id(&mut lapce), input, "a click in a settings input");
+    let value = node_by_id(&lapce.snapshot(), input);
+    lapce.press_key("Tab", &[]);
+    lapce.settle();
+    let next = focused_id(&mut lapce);
+    let outline = lapce.snapshot();
+    assert_ne!(
+        next, input,
+        "Tab moves focus off the input; outline:\n{outline}"
+    );
+    assert!(
+        in_settings(&outline, next),
+        "Tab moves to a settings control; outline:\n{outline}"
+    );
+    assert_eq!(
+        value_of(&node_by_id(&outline, input)),
+        value_of(&value),
+        "Tab inserts nothing into the input"
+    );
+    if headless() {
+        assert!(
+            ring_shown(&mut lapce, next),
+            "the control Tab focused shows the ring"
+        );
+    }
+    lapce.press_key("Tab", &["shift"]);
+    lapce.settle();
+    assert_eq!(
+        focused_id(&mut lapce),
+        input,
+        "Shift+Tab returns to the input"
+    );
+}
+
+fn tab_and_enter_answer_an_alert() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    editor_on_a_txt(&mut lapce);
+    lapce.type_keys("x");
+    lapce.settle();
+    lapce.press_command_key("w", &[]);
+    lapce.settle();
+    let alert = "AlertDialog \"Do you want to save the changes you made to a.txt?\"";
+    assert_focused(&mut lapce, alert, "closing a changed file");
+    let mut seen = Vec::new();
+    for _ in 0..4 {
+        lapce.press_key("Tab", &[]);
+        lapce.settle();
+        let outline = lapce.snapshot();
+        let node = focused(&outline)
+            .unwrap_or_else(|| panic!("a focused node; outline:\n{outline}"))
+            .to_string();
+        assert!(
+            subtree(&outline, alert)
+                .is_some_and(|under| under.contains(&node.as_str())),
+            "Tab stays in the alert, not {node}; outline:\n{outline}"
+        );
+        seen.push(node.split(" #").next().unwrap().to_string());
+    }
+    for button in ["Save", "Don't Save", "Cancel"] {
+        assert!(
+            seen.iter()
+                .any(|node| node.contains(&format!("value=\"{button}\""))),
+            "Tab reaches {button}: {seen:?}"
+        );
+    }
+    assert_eq!(seen[0], seen[3], "Tab wraps inside the alert: {seen:?}");
+    while !focused(&lapce.snapshot())
+        .is_some_and(|node| node.contains("value=\"Don't Save\""))
+    {
+        lapce.press_key("Tab", &[]);
+        lapce.settle();
+    }
+    lapce.press_key("Enter", &[]);
+    lapce.settle();
+    let outline = lapce.snapshot();
+    assert!(
+        !has_node(&outline, alert),
+        "Enter on Don't Save closes the alert; outline:\n{outline}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(lapce.fixture.workspace().join("a.txt")).unwrap(),
+        "alpha\n",
+        "a.txt is not saved"
+    );
+    assert!(
+        !nodes(&outline)
+            .any(|node| node.starts_with("MultilineTextInput value=\"x")
+                || node.starts_with("MultilineTextInput value=\"alphax")),
+        "the changed editor is closed; outline:\n{outline}"
+    );
+}
+
+fn the_editor_and_terminal_keep_tab_and_alt_arrows() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    editor_on_a_txt(&mut lapce);
+    // Settings, split beside the editor, gives Tab and Alt+arrows somewhere to go.
+    lapce.run_command("Split Vertical");
+    lapce.run_command("Open Settings");
+    lapce.focus_editor();
+    let editor = focused_id(&mut lapce);
+    lapce.press_key("Tab", &[]);
+    lapce.settle();
+    assert_eq!(
+        focused_id(&mut lapce),
+        editor,
+        "Tab keeps focus in the editor"
+    );
+    let value = node_by_id(&lapce.snapshot(), editor);
+    assert!(
+        value.contains("value=\"alpha\\n\\t") || value.contains("value=\"alpha\\n "),
+        "Tab inserts in the editor: {value}"
+    );
+    for key in ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"] {
+        lapce.press_key(key, &["alt"]);
+        lapce.settle();
+        assert_eq!(
+            focused_id(&mut lapce),
+            editor,
+            "Alt+{key} keeps focus in the editor"
+        );
+    }
+    lapce.focus_terminal();
+    let terminal = focused_id(&mut lapce);
+    lapce.press_key("Tab", &[]);
+    lapce.settle();
+    assert_eq!(
+        focused_id(&mut lapce),
+        terminal,
+        "Tab keeps focus in the terminal"
+    );
+}
+
+fn tab_does_nothing_in_the_search_input_and_the_naming_box() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    editor_on_a_txt(&mut lapce);
+    lapce.run_command("Rename File");
+    assert_focused(&mut lapce, "TextInput \"Rename\"", "starting the rename");
+    let naming_box = focused_id(&mut lapce);
+    let value = node_by_id(&lapce.snapshot(), naming_box);
+    for key in [&[][..], &["shift"][..]] {
+        lapce.press_key("Tab", key);
+        lapce.settle();
+        assert_eq!(
+            focused_id(&mut lapce),
+            naming_box,
+            "Tab {key:?} leaves focus in the naming box"
+        );
+        let outline = lapce.snapshot();
+        assert_eq!(
+            value_of(&node_by_id(&outline, naming_box)),
+            value_of(&value),
+            "Tab {key:?} inserts nothing into the naming box"
+        );
+        if headless() {
+            assert!(naming(&lapce), "the rename stays open after Tab {key:?}");
+        }
+    }
+    lapce.press_key("Escape", &[]);
+    lapce.settle();
+    lapce.run_command("Open Settings");
+    lapce.click_panel_switcher("Search");
+    lapce.settle();
+    lapce.click_node("TextInput \"Search\"");
+    lapce.settle();
+    lapce.type_keys("al");
+    lapce.settle();
+    let search = focused_id(&mut lapce);
+    for key in [&[][..], &["shift"][..]] {
+        lapce.press_key("Tab", key);
+        lapce.settle();
+        assert_eq!(
+            focused_id(&mut lapce),
+            search,
+            "Tab {key:?} leaves focus in the search input"
+        );
+        assert_eq!(
+            value_of(&node_by_id(&lapce.snapshot(), search)).as_deref(),
+            Some("al"),
+            "Tab {key:?} inserts nothing into the search input"
+        );
+    }
+}
+
+fn popups_keep_tab_inside() {
+    use lapce_app::{code_action::CodeActionStatus, window_tab::Focus};
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    editor_on_a_txt(&mut lapce);
+    // Settings, split beside the editor, gives Tab somewhere to go outside each popup.
+    lapce.run_command("Split Vertical");
+    lapce.run_command("Open Settings");
+    lapce.focus_editor();
+    lapce.press_command_key("p", &["shift"]);
+    lapce.settle();
+    let palette = focused_id(&mut lapce);
+    for key in [&[][..], &["shift"][..]] {
+        lapce.press_key("Tab", key);
+        lapce.settle();
+        assert_eq!(
+            focused_id(&mut lapce),
+            palette,
+            "Tab {key:?} keeps the palette input"
+        );
+    }
+    assert_eq!(
+        lapce_focus(&lapce),
+        Focus::Palette,
+        "the palette stays open"
+    );
+    lapce.press_key("Escape", &[]);
+    lapce.settle();
+    with_first_tab(&mut lapce, |tab| {
+        use floem::reactive::SignalUpdate;
+        tab.rename.active.set(true);
+        tab.common.focus.set(Focus::Rename);
+    });
+    let rename = focused_id(&mut lapce);
+    lapce.press_key("Tab", &[]);
+    lapce.settle();
+    assert_eq!(focused_id(&mut lapce), rename, "Tab keeps the rename input");
+    assert_eq!(lapce_focus(&lapce), Focus::Rename, "rename stays open");
+    lapce.press_key("Escape", &[]);
+    lapce.settle();
+    with_first_tab(&mut lapce, |tab| {
+        use floem::reactive::{SignalGet, SignalUpdate};
+        tab.code_action
+            .get_untracked()
+            .status
+            .set(CodeActionStatus::Active);
+        tab.common.focus.set(Focus::CodeAction);
+    });
+    let list = focused_id(&mut lapce);
+    lapce.press_key("Tab", &[]);
+    lapce.settle();
+    assert_eq!(
+        focused_id(&mut lapce),
+        list,
+        "Tab keeps the code action list"
+    );
+    lapce.press_key("Escape", &[]);
+    lapce.settle();
+    lapce.run_command("About Lapce");
+    let dialog = "Dialog \"About Lapce\"";
+    let links = [
+        "Website",
+        "GitHub",
+        "Discord",
+        "Matrix",
+        "Codicons (CC-BY-4.0)",
+    ];
+    let mut reached = Vec::new();
+    for _ in 0..2 * links.len() {
+        lapce.press_key("Tab", &[]);
+        lapce.settle();
+        let outline = lapce.snapshot();
+        let node = focused(&outline)
+            .unwrap_or_else(|| panic!("focus; outline:\n{outline}"))
+            .to_string();
+        assert!(
+            node.starts_with(dialog)
+                || subtree(&outline, dialog)
+                    .is_some_and(|under| under.contains(&node.as_str())),
+            "Tab stays in the about popup, not {node}; outline:\n{outline}"
+        );
+        reached.push(node);
+    }
+    for (node, link) in reached.iter().zip(links.iter().cycle()) {
+        assert!(
+            node.starts_with(&format!("Label value=\"{link}\"")),
+            "Tab walks the about links in order and wraps, expected {link}; focus went {reached:#?}"
+        );
+    }
+}
+
+fn tab_from_settings_never_reaches_the_root_editors_terminals_or_panels() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    editor_on_a_txt(&mut lapce);
+    lapce.run_command("Open Settings");
+    a_settings_input(&mut lapce);
+    lapce.click_node("TextInput value=\"13\"");
+    lapce.settle();
+    let mut lapce = tab_through_settings(lapce, "Tab", &[], 30);
+    // The first control in settings, so Shift+Tab crosses the wrap where the root would be.
+    lapce.click_node("TextInput \"Search Settings\"");
+    lapce.settle();
+    tab_through_settings(lapce, "Tab", &["shift"], 3);
+}
+
+/// Presses `key` with `modifiers` `times`, asserting each lands on a settings control.
+#[track_caller]
+fn tab_through_settings(
+    mut lapce: Lapce,
+    key: &str,
+    modifiers: &[&str],
+    times: usize,
+) -> Lapce {
+    for i in 0..times {
+        lapce.press_key(key, modifiers);
+        lapce.settle();
+        let outline = lapce.snapshot();
+        let node = focused(&outline).unwrap_or_else(|| {
+            panic!("focus after {modifiers:?} {key} {i}; outline:\n{outline}")
+        });
+        let id = node_id(node).unwrap();
+        assert!(
+            in_settings(&outline, id) && !node.starts_with("Group \"Settings\""),
+            "{modifiers:?} {key} {i} reaches a settings control, not {node}; outline:\n{outline}"
+        );
+    }
+    lapce
+}
+
+fn a_keyboard_focused_checkbox_shows_the_ring_and_a_clicked_one_does_not() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    editor_on_a_txt(&mut lapce);
+    lapce.run_command("Open Settings");
+    lapce.scroll_into_view("CheckBox");
+    lapce.settle();
+    lapce.click_node("CheckBox");
+    lapce.settle();
+    let checkbox = focused_id(&mut lapce);
+    let outline = lapce.snapshot();
+    assert!(
+        subtree(&outline, &node_by_id(&outline, checkbox)).is_some_and(|under| {
+            under.iter().any(|node| node.starts_with("CheckBox"))
+        }),
+        "a click on a checkbox focuses it; outline:\n{outline}"
+    );
+    assert!(
+        !ring_shown(&mut lapce, checkbox),
+        "a clicked checkbox shows no ring"
+    );
+    lapce.press_key("Tab", &[]);
+    lapce.settle();
+    lapce.press_key("Tab", &["shift"]);
+    lapce.settle();
+    assert_eq!(
+        focused_id(&mut lapce),
+        checkbox,
+        "Shift+Tab returns to the checkbox"
+    );
+    assert!(
+        ring_shown(&mut lapce, checkbox),
+        "a keyboard focused checkbox shows the ring"
+    );
+    lapce.click_node("CheckBox");
+    lapce.settle();
+    assert_eq!(
+        focused_id(&mut lapce),
+        checkbox,
+        "a click on the keyboard focused checkbox keeps its focus"
+    );
+    assert!(
+        !ring_shown(&mut lapce, checkbox),
+        "a click on the keyboard focused checkbox ends its ring"
+    );
+}
+
+/// Whether the explorer of the first window tab is naming a file. Headless only.
+fn naming(lapce: &Lapce) -> bool {
+    use lapce_rpc::file::Naming;
+    lapce.with_app(|app| {
+        use floem::reactive::{SignalGet, SignalWith};
+        let windows = app.windows.get_untracked();
+        let tabs = windows.values().next().unwrap().window_tabs.get_untracked();
+        let tab = &tabs.iter().next().unwrap().1;
+        tab.file_explorer
+            .naming
+            .with_untracked(|naming| !matches!(naming, Naming::None))
+    })
+}
+
+fn the_targets_keyboard_focus_state_is_as_at_master() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    lapce.settle();
+    lapce.click_node("Label value=\"a.txt\"");
+    lapce.settle();
+    lapce.focus_editor();
+    let keyboard_focus = |lapce: &Lapce| {
+        lapce.with_app(|app| {
+            use floem::reactive::SignalGet;
+            let windows = app.windows.get_untracked();
+            let tabs = windows.values().next().unwrap().window_tabs.get_untracked();
+            tabs.iter()
+                .next()
+                .unwrap()
+                .1
+                .common
+                .keyboard_focus
+                .get_untracked()
+                .is_some()
+        })
+    };
+    assert!(!keyboard_focus(&lapce), "none with the editor focused");
+    lapce.press_command_key("p", &["shift"]);
+    lapce.settle();
+    assert!(!keyboard_focus(&lapce), "none with the palette focused");
+    lapce.press_key("Escape", &[]);
+    lapce.settle();
+    lapce.press_command_key("f", &[]);
+    lapce.settle();
+    assert!(!keyboard_focus(&lapce), "none with find focused");
+}
+
+fn typing_reaches_the_rename_global_search_and_commit_inputs() {
+    use lapce_app::window_tab::Focus;
+    let mut lapce = Lapce::start(repository(true));
+    lapce.wait_for("the explorer lists kept.txt", |o| {
+        has_node(o, "Label value=\"kept.txt\"")
+    });
+    lapce.run_command("Toggle Search Focus");
+    lapce.type_keys("kep");
+    lapce.settle();
+    let text = tab_editor_text(&lapce, |tab| tab.global_search.editor.clone());
+    assert_eq!(text, "kep", "the global search input");
+    lapce.open_source_control();
+    lapce.settle();
+    let outline = lapce.snapshot();
+    let (x, y, w, h) = nodes(&outline)
+        .find(|node| node.starts_with("MultilineTextInput"))
+        .and_then(bounds)
+        .unwrap_or_else(|| panic!("the commit message editor; outline:\n{outline}"));
+    lapce.click_at(x + w / 2.0, y + h / 2.0);
+    lapce.settle();
+    lapce.type_keys("msg");
+    lapce.settle();
+    let text = tab_editor_text(&lapce, |tab| tab.source_control.editor.clone());
+    assert_eq!(text, "msg", "the commit message editor");
+    with_first_tab(&mut lapce, |tab| {
+        use floem::reactive::SignalUpdate;
+        tab.rename.active.set(true);
+        tab.common.focus.set(Focus::Rename);
+    });
+    lapce.type_keys("nm");
+    lapce.settle();
+    let text = tab_editor_text(&lapce, |tab| tab.rename.editor.clone());
+    assert_eq!(text, "nm", "the rename input");
 }
 
 /// The text of an editor of the first window tab, picked by `editor`. Headless only.
@@ -2808,6 +5442,53 @@ fn a_middle_click_on_a_tab_closes_it_and_keeps_the_selected_tab() {
     assert_eq!(lapce.windows().len(), 1, "Lapce runs on with its window");
 }
 
+/// Lapce on a.rs, holding `fn main() {}`, with `key` bound to toggle_line_comment in the user
+/// keymaps, the cursor on the line.
+fn line_comment_bound_to(key: &str) -> Lapce {
+    let mut lapce =
+        Lapce::start(Fixture::new().file("a.rs", "fn main() {}\n").keymaps(
+            &format!(
+                "[[keymaps]]\nkey = \"{key}\"\ncommand = \"toggle_line_comment\"\n"
+            ),
+        ));
+    open_confirmed(&mut lapce, "a.rs");
+    lapce.focus_editor();
+    lapce.press_key("ArrowUp", &[]);
+    lapce.settle();
+    lapce
+}
+
+const COMMENTED: &str = "MultilineTextInput value=\"// fn main() {}\\n\"";
+
+fn a_forward_button_bound_in_a_keymap_runs_its_command() {
+    let mut lapce = line_comment_bound_to("MouseForward");
+    lapce.click_at_with("forward", 550.0, 180.0);
+    lapce.settle();
+    let outline = lapce.snapshot();
+    assert!(
+        has_node(&outline, COMMENTED),
+        "a forward press runs the command bound to MouseForward; outline:\n{outline}"
+    );
+}
+
+fn ctrl_and_the_middle_button_bound_in_a_keymap_runs_its_command_only_with_ctrl() {
+    let mut lapce = line_comment_bound_to("ctrl+MouseMiddle");
+    lapce.click_at_with("middle", 550.0, 180.0);
+    lapce.settle();
+    let outline = lapce.snapshot();
+    assert!(
+        !has_node(&outline, COMMENTED),
+        "a middle press without ctrl runs nothing bound to ctrl+MouseMiddle; outline:\n{outline}"
+    );
+    lapce.click_at_holding("middle", &["ctrl"], 550.0, 180.0);
+    lapce.settle();
+    let outline = lapce.snapshot();
+    assert!(
+        has_node(&outline, COMMENTED),
+        "a middle press with ctrl runs the command; outline:\n{outline}"
+    );
+}
+
 fn command_shift_7_on_a_german_layout_toggles_a_line_comment() {
     // The host's keymaps decide the binding: toggle_line_comment is meta+/ on macOS, ctrl+/
     // elsewhere.
@@ -3773,4 +6454,629 @@ fn a_ui_scale_change_with_no_resize_moves_the_panel_space_to_the_window() {
         after.window
     );
     assert_fits(&after, DRAG_AREAS_SHOW);
+}
+
+/// The editor groups by where they are on screen: left to right, then top to bottom.
+fn groups_on_screen(
+    lapce: &Lapce,
+) -> Vec<(lapce_app::id::EditorTabId, (f64, f64, f64, f64))> {
+    lapce.with_app(|app| {
+        use floem::reactive::{SignalGet, SignalWith};
+        let mut groups: Vec<_> = app
+            .active_window_tab()
+            .unwrap()
+            .main_split
+            .editor_tabs
+            .get_untracked()
+            .iter()
+            .map(|(id, tab)| {
+                let rect = tab.with_untracked(|tab| {
+                    tab.layout_rect.with_origin(tab.window_origin)
+                });
+                (*id, (rect.x0, rect.y0, rect.width(), rect.height()))
+            })
+            .collect();
+        groups
+            .sort_by(|(_, a), (_, b)| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        groups
+    })
+}
+
+fn active_group(lapce: &Lapce) -> Option<lapce_app::id::EditorTabId> {
+    lapce.with_app(|app| {
+        use floem::reactive::SignalGet;
+        app.active_window_tab()
+            .unwrap()
+            .main_split
+            .active_editor_tab
+            .get_untracked()
+    })
+}
+
+/// Makes the group `n`-th from the left active by clicking inside it.
+fn click_group(lapce: &mut Lapce, n: usize) {
+    let (_, (x, y, w, h)) = groups_on_screen(lapce)[n];
+    lapce.click_at(x + w / 2.0, y + h / 2.0);
+    lapce.settle();
+}
+
+/// Open Editors lists "Group 1" to "Group n" top to bottom, and a click on a file row under
+/// "Group n" makes the group n-th from the left active.
+fn assert_open_editors_match_the_screen(lapce: &mut Lapce) {
+    let on_screen = groups_on_screen(lapce);
+    let outline = lapce.snapshot();
+    let labels: Vec<&str> = nodes(&outline)
+        .filter(|node| node.starts_with("Label value=\"Group "))
+        .collect();
+    let expected: Vec<String> = (1..=on_screen.len())
+        .map(|n| format!("Label value=\"Group {n}\""))
+        .collect();
+    assert!(
+        labels.len() == expected.len()
+            && labels
+                .iter()
+                .zip(&expected)
+                .all(|(label, e)| label.starts_with(e.as_str())),
+        "the groups are listed as {expected:?}; listed: {labels:?}"
+    );
+    for (n, (expected, _)) in on_screen.iter().enumerate() {
+        let group = format!("Label value=\"Group {}\"", n + 1);
+        let outline = lapce.snapshot();
+        let row = nodes(&outline)
+            .skip_while(|node| !node.starts_with(&group))
+            .skip(1)
+            .find(|node| node.starts_with("Label value=\""))
+            .unwrap_or_else(|| {
+                panic!("a file row under {group}; outline:\n{outline}")
+            });
+        let id = node_id(row).unwrap();
+        lapce.scroll_node_into_view(id);
+        lapce.settle();
+        let outline = lapce.snapshot();
+        let (x, y, w, h) = nodes(&outline)
+            .find(|node| node_id(node) == Some(id))
+            .and_then(bounds)
+            .unwrap_or_else(|| {
+                panic!("the row under {group} has bounds; outline:\n{outline}")
+            });
+        lapce.click_at(x + w / 2.0, y + h / 2.0);
+        lapce.settle();
+        assert_eq!(
+            active_group(lapce),
+            Some(*expected),
+            "clicking {row} under {group} makes the group {} from the left active; \
+             groups on screen: {on_screen:?}",
+            n + 1
+        );
+    }
+}
+
+/// a.txt split twice from the first group, so the groups are A | C | B by creation.
+fn three_groups(fixture: Fixture) -> Lapce {
+    let mut lapce = Lapce::start(fixture.file("a.txt", "alpha\n"));
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.run_command("Split Vertical");
+    lapce.settle();
+    click_group(&mut lapce, 0);
+    lapce.run_command("Split Vertical");
+    lapce.settle();
+    assert_eq!(groups_on_screen(&lapce).len(), 3, "three groups");
+    lapce
+}
+
+fn each_open_editors_group_is_its_split_from_the_left() {
+    let mut lapce = three_groups(Fixture::new());
+    assert_open_editors_match_the_screen(&mut lapce);
+}
+
+fn open_editors_follows_a_split_exchange() {
+    let mut lapce = three_groups(Fixture::new());
+    assert_open_editors_match_the_screen(&mut lapce);
+    let before = groups_on_screen(&lapce);
+    click_group(&mut lapce, 0);
+    lapce.run_command("Split Exchange");
+    lapce.settle();
+    let after = groups_on_screen(&lapce);
+    assert_eq!(
+        (after[0].0, after[1].0),
+        (before[1].0, before[0].0),
+        "Split Exchange swaps the first two groups"
+    );
+    assert_open_editors_match_the_screen(&mut lapce);
+}
+
+/// Clicks `name` in the file explorer by the row's label: a row is as wide as the workspace's
+/// path, so its middle can be outside the panel.
+#[track_caller]
+fn click_explorer_row(lapce: &mut Lapce, name: &str) {
+    let outline = lapce.snapshot();
+    let label = format!("Label value=\"{name}\"");
+    let (x, y, w, h) = subtree(&outline, &format!("TreeItem \"{name}\""))
+        .and_then(|row| row.into_iter().find(|node| node.starts_with(&label)))
+        .and_then(bounds)
+        .unwrap_or_else(|| {
+            panic!("no {name} row with a label; outline:\n{outline}")
+        });
+    lapce.click_at(x + w / 2.0, y + h / 2.0);
+}
+
+fn a_file_open_in_two_other_groups_opens_in_the_leftmost() {
+    let mut lapce = Lapce::start(
+        Fixture::new()
+            .file("a.txt", "alpha\n")
+            .file("b.txt", "beta\n"),
+    );
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.run_command("Split Vertical");
+    lapce.settle();
+    click_group(&mut lapce, 1);
+    click_explorer_row(&mut lapce, "b.txt");
+    lapce.settle();
+    lapce.run_command("Go to Location");
+    lapce.run_command("Split Vertical");
+    lapce.settle();
+    let on_screen = groups_on_screen(&lapce);
+    assert_eq!(on_screen.len(), 3, "three groups");
+    click_group(&mut lapce, 0);
+    click_explorer_row(&mut lapce, "b.txt");
+    lapce.settle();
+    assert_eq!(
+        active_group(&lapce),
+        Some(on_screen[1].0),
+        "b.txt, open in the second and third groups from the left, opens in the second; \
+         groups on screen: {on_screen:?}"
+    );
+}
+
+/// The groups are saved with none focused and restored by Reload Window, which leaves tabs and
+/// no active one.
+fn with_no_active_group_a_file_opens_in_the_leftmost() {
+    let mut lapce = three_groups(Fixture::new().file("b.txt", "beta\n"));
+    lapce.with_app(|app| {
+        use floem::reactive::SignalUpdate;
+        app.active_window_tab()
+            .unwrap()
+            .main_split
+            .active_editor_tab
+            .set(None);
+    });
+    lapce.run_command("Reload Window");
+    lapce.settle();
+    assert_eq!(
+        groups_on_screen(&lapce).len(),
+        3,
+        "the three groups are restored"
+    );
+    assert_eq!(active_group(&lapce), None, "restored with no active group");
+    let on_screen = groups_on_screen(&lapce);
+    click_explorer_row(&mut lapce, "b.txt");
+    lapce.settle();
+    assert_eq!(
+        active_group(&lapce),
+        Some(on_screen[0].0),
+        "with no active group, b.txt opens in the leftmost; groups on screen: {on_screen:?}"
+    );
+}
+
+/// A window narrow enough that the settings list is under its 400 px cap.
+const NARROW: (u32, u32) = (690, 600);
+
+/// Opens Settings and returns its list's viewport and the nodes in the list.
+fn settings_list(lapce: &mut Lapce) -> ((f64, f64, f64, f64), Vec<String>) {
+    lapce.run_command("Open Settings");
+    lapce.settle();
+    let outline = lapce.snapshot();
+    let settings =
+        subtree(&outline, "Group \"Settings\"").expect("the Settings page");
+    let list = settings
+        .iter()
+        .filter(|node| node.starts_with("ScrollView"))
+        .nth(1)
+        .expect("the settings list");
+    let viewport = bounds(list).unwrap();
+    let id = node_id(list).unwrap();
+    let nodes = subtree(&outline, &format!("ScrollView #{id}"))
+        .unwrap()
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    (viewport, nodes)
+}
+
+/// The "Core: Color Theme" dropdown's box: from its value's left border to its arrow's right
+/// padding and border.
+fn color_theme_dropdown(outline: &str) -> (f64, f64) {
+    let value = find_node(outline, "Label value=\"Lapce Dark\"").and_then(bounds);
+    let arrow = nodes(outline)
+        .skip_while(|node| !node.starts_with("Label value=\"Lapce Dark\""))
+        .nth(1)
+        .and_then(bounds);
+    let ((x, ..), (ax, _, aw, _)) =
+        value.zip(arrow).expect("the color theme dropdown");
+    (x - 1.0, ax + aw + 5.0)
+}
+
+/// Opens the "Core: Color Theme" dropdown and returns its list's left and right edges.
+fn open_color_theme_list(lapce: &mut Lapce) -> (f64, f64) {
+    lapce.scroll_into_view("Label value=\"Lapce Dark\"");
+    lapce.settle();
+    lapce.click_node("Label value=\"Lapce Dark\"");
+    lapce.settle();
+    let outline = lapce.snapshot();
+    let (x, _, w, _) = find_node(&outline, "Label value=\"Lapce Light\"")
+        .and_then(bounds)
+        .unwrap_or_else(|| panic!("the open list; outline:\n{outline}"));
+    (x - 1.0, x + w + 1.0)
+}
+
+fn settings_controls_fit_a_narrow_settings_list() {
+    let mut lapce = Lapce::start(Fixture::new());
+    resized_window_layout(&mut lapce, NARROW.0, NARROW.1);
+    let ((x, _, w, _), nodes) = settings_list(&mut lapce);
+    assert!(w < 400.0, "the list is under its 400 px cap: {w}");
+    let (left, right) = (x + 50.0, x + w - 50.0);
+    let outside: Vec<&String> = nodes
+        .iter()
+        .filter(|node| {
+            bounds(node).is_some_and(|(nx, _, nw, _)| {
+                nx < left - 0.5 || nx + nw > right + 0.5
+            })
+        })
+        .collect();
+    assert!(
+        outside.is_empty(),
+        "every view in the list lies within its column, {left} to {right}; outside: {outside:#?}"
+    );
+}
+
+fn move_pointer(lapce: &Lapce, x: f64, y: f64) {
+    lapce.with_headless(move |lapce| {
+        let window = lapce.app.windows()[0];
+        lapce.app.send_window_event(
+            window,
+            winit::event::WindowEvent::PointerMoved {
+                device_id: None,
+                position: winit::dpi::PhysicalPosition::new(x, y),
+                primary: true,
+                source: winit::event::PointerSource::Mouse,
+            },
+        );
+    });
+}
+
+/// Turns the wheel by these lines with the pointer at `x`, `y`.
+fn turn_wheel(lapce: &Lapce, x: f64, y: f64, across: f32, down: f32) {
+    move_pointer(lapce, x, y);
+    lapce.with_headless(move |lapce| {
+        let window = lapce.app.windows()[0];
+        lapce.app.send_window_event(
+            window,
+            winit::event::WindowEvent::MouseWheel {
+                device_id: None,
+                delta: winit::event::MouseScrollDelta::LineDelta(across, down),
+                phase: winit::event::TouchPhase::Moved,
+                source: winit::event::ScrollSource::Unknown,
+            },
+        );
+    });
+}
+
+fn a_narrow_settings_list_does_not_scroll_sideways() {
+    let mut lapce = Lapce::start(Fixture::new());
+    resized_window_layout(&mut lapce, NARROW.0, NARROW.1);
+    let ((x, y, w, h), before) = settings_list(&mut lapce);
+    let first_x = |nodes: &[String]| bounds(&nodes[0]).unwrap().0;
+    let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+    turn_wheel(&lapce, cx, cy, -20.0, 0.0);
+    lapce.settle();
+    let outline = lapce.snapshot();
+    let after: Vec<String> = nodes(&outline)
+        .filter(|node| node_id(node) == node_id(&before[0]))
+        .map(str::to_string)
+        .collect();
+    assert_eq!(
+        first_x(&after),
+        first_x(&before),
+        "a sideways wheel over the list leaves it where it was"
+    );
+}
+
+fn settings_controls_keep_their_widths_where_they_fit() {
+    let mut lapce = Lapce::start(Fixture::new());
+    let ((_, _, w, _), nodes) = settings_list(&mut lapce);
+    assert!(w >= 400.0, "the list is at its 400 px cap: {w}");
+    let input = nodes
+        .iter()
+        .find(|node| node.starts_with("TextInput value=\"monospace\""))
+        .and_then(|node| bounds(node))
+        .expect("the editor font family input");
+    assert!(
+        (input.2 - 300.0).abs() < 0.5,
+        "a text input is 300 px: {input:?}"
+    );
+    let outline = lapce.snapshot();
+    let (left, right) = color_theme_dropdown(&outline);
+    assert!(
+        (right - left - 250.0).abs() < 0.5,
+        "a dropdown box is 250 px: {left} to {right}"
+    );
+    let (list_left, list_right) = open_color_theme_list(&mut lapce);
+    assert!(
+        (list_right - list_left - 250.0).abs() < 0.5,
+        "an open dropdown list is 250 px: {list_left} to {list_right}"
+    );
+}
+
+fn an_open_settings_dropdown_list_is_as_wide_as_its_box() {
+    let mut lapce = Lapce::start(Fixture::new());
+    resized_window_layout(&mut lapce, NARROW.0, NARROW.1);
+    settings_list(&mut lapce);
+    let (list_left, list_right) = open_color_theme_list(&mut lapce);
+    let outline = lapce.snapshot();
+    let (left, right) = color_theme_dropdown(&outline);
+    assert!(
+        ((list_right - list_left) - (right - left)).abs() < 0.5,
+        "the open list, {list_left} to {list_right}, is as wide as its box, {left} to {right}"
+    );
+}
+
+/// Whether no channel of `a` and `b` is more than 3 apart.
+fn close(a: [u8; 3], b: [u8; 3]) -> bool {
+    a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 3)
+}
+
+/// The theme's colour `name`, its alpha times `strength`, over `under`.
+fn theme_colour_over(
+    lapce: &Lapce,
+    name: &'static str,
+    strength: f32,
+    under: [u8; 3],
+) -> [u8; 3] {
+    use floem::reactive::SignalGet;
+    let colour = read_first_tab(lapce, move |tab| {
+        tab.common.config.get_untracked().color(name)
+    });
+    let [r, g, b, a] = colour.multiply_alpha(strength).components;
+    let mix = |c: f32, under: u8| {
+        (c * a * 255.0 + f32::from(under) * (1.0 - a)).round() as u8
+    };
+    [mix(r, under[0]), mix(g, under[1]), mix(b, under[2])]
+}
+
+/// A vertical scroll bar's handle at rest, in a screenshot.
+#[derive(Clone, Copy, Debug)]
+struct HandleBox {
+    /// Its leftmost, top and bottom pixels, where it is one colour.
+    left: usize,
+    top: usize,
+    bottom: usize,
+    /// A pixel inside it, and the colour the handle lies on there.
+    middle: (f64, f64),
+    under: [u8; 3],
+}
+
+/// The handle of the vertical scroll bar of the scroll view with these bounds, found down the
+/// middle of the bar's place. Text under the handle would break it up.
+fn vertical_handle(
+    lapce: &mut Lapce,
+    what: &str,
+    (x, y, w, h): (f64, f64, f64, f64),
+) -> HandleBox {
+    use lapce_app::config::color::LapceColor;
+    let image = Screenshot::take(lapce);
+    let bar = x + w - 5.0;
+    let beside = x + w - 14.0;
+    let mut rests: Vec<([u8; 3], [u8; 3])> = Vec::new();
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    for py in y.ceil() as usize..(y + h) as usize {
+        let Some(under) = image.at(beside, py as f64) else {
+            break;
+        };
+        let rest = match rests.iter().find(|(of, _)| *of == under) {
+            Some((_, rest)) => *rest,
+            None => {
+                let rest = theme_colour_over(
+                    lapce,
+                    LapceColor::LAPCE_SCROLL_BAR,
+                    1.0,
+                    under,
+                );
+                rests.push((under, rest));
+                rest
+            }
+        };
+        if !close(image.at(bar, py as f64).unwrap(), rest) {
+            continue;
+        }
+        match runs.last_mut() {
+            Some((_, bottom)) if *bottom + 1 == py => *bottom = py,
+            _ => runs.push((py, py)),
+        }
+    }
+    let (top, bottom) = runs
+        .into_iter()
+        .max_by_key(|(top, bottom)| bottom - top)
+        .unwrap_or_else(|| panic!("{what}: no handle in {x},{y} {w}x{h}"));
+    assert!(
+        bottom >= top + 10,
+        "{what}: the handle is only {top} to {bottom} in {x},{y} {w}x{h}"
+    );
+    let middle = (bar.round(), ((top + bottom) / 2) as f64);
+    let colour = image.at(middle.0, middle.1).unwrap();
+    let left = (0..=middle.0 as usize)
+        .rev()
+        .take_while(|px| image.at(*px as f64, middle.1) == Some(colour))
+        .last()
+        .unwrap();
+    HandleBox {
+        left,
+        top,
+        bottom,
+        middle,
+        under: image.at(beside, middle.1).unwrap(),
+    }
+}
+
+/// The bounds of the last scroll view in the outline that holds the node `role_and_name`.
+fn scroll_view_of(outline: &str, role_and_name: &str) -> (f64, f64, f64, f64) {
+    let id = find_node(outline, role_and_name).and_then(node_id);
+    nodes(outline)
+        .filter(|node| node.starts_with("ScrollView"))
+        .filter(|scroll| {
+            subtree(outline, scroll)
+                .is_some_and(|inside| inside.iter().any(|n| node_id(n) == id))
+        })
+        .last()
+        .and_then(bounds)
+        .unwrap_or_else(|| panic!("no scroll view of {role_and_name}:\n{outline}"))
+}
+
+/// A folder and a list of themes that both need scrolling.
+fn long_lists() -> Fixture {
+    (1..=80)
+        .fold(Fixture::new(), |fixture, n| {
+            fixture.file(&format!("file-{n:02}.txt"), "")
+        })
+        .themes(20)
+}
+
+/// The scroll view of the file explorer, which Lapce starts with, in [`long_lists`]' folder. It is
+/// scrolled past the folder's path, which would show under the handle.
+fn long_file_explorer(lapce: &mut Lapce) -> (f64, f64, f64, f64) {
+    lapce.wait_for("the files show", |o| o.contains("file-05.txt"));
+    lapce.settle();
+    let explorer = scroll_view_of(&lapce.snapshot(), "TreeItem \"file-05.txt\"");
+    let (x, y, w, h) = explorer;
+    turn_wheel(lapce, x + w / 2.0, y + h / 2.0, 0.0, -10.0);
+    move_pointer(lapce, x + w + 200.0, y);
+    lapce.settle();
+    explorer
+}
+
+fn scroll_bar_handles_have_round_corners() {
+    let mut lapce = Lapce::start(long_lists());
+    let explorer = long_file_explorer(&mut lapce);
+    let mut square = Vec::new();
+    let mut check = |lapce: &mut Lapce, what: &str, at| {
+        let handle = vertical_handle(lapce, what, at);
+        let image = Screenshot::take(lapce);
+        // The left corners only: a dropdown's own round border cuts the handle's right ones.
+        for py in [handle.top, handle.bottom] {
+            let corner = image.at(handle.left as f64, py as f64).unwrap();
+            let middle = image.at(handle.middle.0, handle.middle.1).unwrap();
+            if corner[0].abs_diff(handle.under[0]) >= corner[0].abs_diff(middle[0]) {
+                square.push(format!(
+                    "{what}: the corner {},{py} is {corner:?}, the middle {middle:?}, {handle:?}",
+                    handle.left
+                ));
+            }
+        }
+    };
+    check(&mut lapce, "the file explorer", explorer);
+    lapce.press_command_key("p", &["shift"]);
+    lapce.settle();
+    let outline = lapce.snapshot();
+    let palette = nodes(&outline)
+        .filter(|node| node.starts_with("ScrollView"))
+        .last()
+        .and_then(bounds)
+        .expect("the palette's list");
+    check(&mut lapce, "the palette", palette);
+    lapce.press_key("Escape", &[]);
+    lapce.settle();
+    // Until the window's size changes, a dropdown opens left of it.
+    resized_window_layout(&mut lapce, 1000, 700);
+    lapce.run_command("Open Settings");
+    lapce.settle();
+    open_color_theme_list(&mut lapce);
+    let outline = lapce.snapshot();
+    let list = scroll_view_of(&outline, "Label value=\"Lapce Light\"");
+    check(&mut lapce, "the settings dropdown", list);
+    assert!(square.is_empty(), "{}", square.join("\n"));
+}
+
+fn a_scroll_bar_handle_changes_colour_under_the_pointer_in_a_dark_theme() {
+    a_handle_changes_colour_under_the_pointer("Lapce Dark");
+}
+
+fn a_scroll_bar_handle_changes_colour_under_the_pointer_in_a_light_theme() {
+    a_handle_changes_colour_under_the_pointer("Lapce Light");
+}
+
+fn a_handle_changes_colour_under_the_pointer(theme: &str) {
+    use lapce_app::config::color::LapceColor;
+    let settings = format!("[core]\ncolor-theme = \"{theme}\"\n");
+    let mut lapce = Lapce::start(long_lists().settings(&settings));
+    let explorer = long_file_explorer(&mut lapce);
+    let handle = vertical_handle(&mut lapce, theme, explorer);
+    let (x, y) = handle.middle;
+    // Not over a file, whose row lights up under the handle too.
+    let away = (x + 200.0, y);
+    let rest =
+        theme_colour_over(&lapce, LapceColor::LAPCE_SCROLL_BAR, 1.0, handle.under);
+    let lit =
+        theme_colour_over(&lapce, LapceColor::EDITOR_FOREGROUND, 0.5, handle.under);
+    assert!(!close(rest, lit), "{rest:?} and {lit:?}");
+    let after = |lapce: &mut Lapce, millis: u64| {
+        // Headless Lapce's clock stands still, so the change of colour runs only as far as this.
+        lapce.with_headless(move |lapce| {
+            lapce.app.advance_clock(Duration::from_millis(millis))
+        });
+        lapce.settle();
+        Screenshot::take(lapce).at(x, y).unwrap()
+    };
+    let turns = |lapce: &mut Lapce, when: &str, expected: [u8; 3]| {
+        let found = after(lapce, 1000);
+        assert!(
+            close(found, expected),
+            "{when}: {found:?}, not {expected:?}"
+        );
+    };
+    turns(&mut lapce, "at rest", rest);
+    move_pointer(&lapce, x, y);
+    let halfway = after(&mut lapce, 150);
+    assert!(
+        !close(halfway, rest) && !close(halfway, lit),
+        "halfway from {rest:?} to {lit:?}: {halfway:?}"
+    );
+    turns(&mut lapce, "under the pointer", lit);
+    move_pointer(&lapce, away.0, away.1);
+    turns(&mut lapce, "left again", rest);
+    lapce.pointer_down("primary", x, y);
+    turns(&mut lapce, "pressed", lit);
+    move_pointer(&lapce, away.0, away.1);
+    turns(&mut lapce, "dragged from beside it", lit);
+    lapce.pointer_up("primary", away.0, away.1);
+    turns(&mut lapce, "let go", rest);
+}
+
+fn a_server_message_cut_inside_a_string_waits_for_its_end() {
+    a_cut_server_message_waits_for_its_end("{\"text\":\"th".len());
+}
+
+fn a_server_message_cut_inside_a_character_waits_for_its_end() {
+    a_cut_server_message_waits_for_its_end("{\"text\":\"th\u{e9}".len() - 1);
+}
+
+/// Reads the server's record with its second message written up to byte `cut`, then whole.
+fn a_cut_server_message_waits_for_its_end(cut: usize) {
+    let fixture = Fixture::new();
+    let first = json!({ "text": "one" });
+    let second = json!({ "text": "th\u{e9}" });
+    let finished = format!("{first}\n");
+    let whole = format!("{finished}{second}\n");
+    fixture.write_server_record(&whole.as_bytes()[..finished.len() + cut]);
+    assert_eq!(fixture.server_received(), [first.clone()], "while written");
+    fixture.write_server_record(whole.as_bytes());
+    assert_eq!(fixture.server_received(), [first, second], "once written");
+}
+
+fn a_finished_server_message_that_is_not_json_fails_the_test() {
+    let fixture = Fixture::new();
+    assert_eq!(fixture.server_received(), [json!(null); 0], "no record yet");
+    fixture.write_server_record(b"{\"text\":\"one\n");
+    let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        fixture.server_received()
+    }));
+    assert!(read.is_err(), "{read:?}");
 }

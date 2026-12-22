@@ -22,6 +22,23 @@ pub enum PanelKind {
 }
 
 impl PanelKind {
+    /// The panel's name, as its switcher button shows it.
+    pub fn title(&self) -> &'static str {
+        match self {
+            PanelKind::Terminal => "Terminal",
+            PanelKind::FileExplorer => "File Explorer",
+            PanelKind::SourceControl => "Source Control",
+            PanelKind::Plugin => "Plugins",
+            PanelKind::Search => "Search",
+            PanelKind::Problem => "Problems",
+            PanelKind::Debug => "Debug",
+            PanelKind::CallHierarchy => "Call Hierarchy",
+            PanelKind::DocumentSymbol => "Document Symbol",
+            PanelKind::References => "References",
+            PanelKind::Implementation => "Implementation",
+        }
+    }
+
     pub fn svg_name(&self) -> &'static str {
         match &self {
             PanelKind::Terminal => LapceIcons::TERMINAL,

@@ -132,7 +132,7 @@ pub enum EditorTabChildSource {
     Volt(VoltID),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum EditorTabChild {
     Editor(EditorId),
     DiffEditor(DiffEditorId),

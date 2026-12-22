@@ -280,6 +280,7 @@ fn file_node_input_view(data: FileExplorerData, err: Option<String>) -> Stack {
     };
     let naming = data.naming;
     let text_input_view = TextInputBuilder::new()
+        .tab_does_nothing()
         .is_focused(is_focused)
         .key_focus(text_input_file_explorer_data)
         .build_editor(naming_editor_data.clone())
@@ -579,7 +580,7 @@ fn file_explorer_view(
 fn open_editors_view(window_tab_data: Rc<WindowTabData>) -> impl View {
     let diff_editors = window_tab_data.main_split.diff_editors;
     let editors = window_tab_data.main_split.editors;
-    let editor_tabs = window_tab_data.main_split.editor_tabs;
+    let main_split = window_tab_data.main_split.clone();
     let config = window_tab_data.common.config;
     let internal_command = window_tab_data.common.internal_command;
     let active_editor_tab = window_tab_data.main_split.active_editor_tab;
@@ -684,7 +685,12 @@ fn open_editors_view(window_tab_data: Rc<WindowTabData>) -> impl View {
 
     Scroll::new(
         keyed_stack(
-            move || editor_tabs.get().into_iter().enumerate(),
+            move || {
+                main_split
+                    .editor_tabs_in_layout_order()
+                    .into_iter()
+                    .enumerate()
+            },
             move |(index, (editor_tab_id, _))| (*index, *editor_tab_id),
             move |(index, (_, editor_tab))| {
                 let plugin = plugin.clone();

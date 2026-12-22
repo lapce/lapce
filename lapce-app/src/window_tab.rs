@@ -73,6 +73,7 @@ use crate::{
     editor_tab::EditorTabChild,
     file_explorer::data::FileExplorerData,
     find::Find,
+    focus_target::{FocusTarget, FocusTargets},
     global_search::GlobalSearchData,
     hover::HoverData,
     id::WindowTabId,
@@ -159,6 +160,7 @@ pub struct CommonData {
     pub breakpoints: RwSignal<BTreeMap<PathBuf, BTreeMap<usize, LapceBreakpoint>>>,
     // the current focused view which will receive keyboard events
     pub keyboard_focus: RwSignal<Option<ViewId>>,
+    pub focus_targets: FocusTargets,
     pub window_common: Rc<WindowCommonData>,
 }
 
@@ -406,6 +408,7 @@ impl WindowTabData {
             window_origin: cx.create_rw_signal(Point::ZERO),
             breakpoints: cx.create_rw_signal(BTreeMap::new()),
             keyboard_focus: cx.create_rw_signal(None),
+            focus_targets: FocusTargets::new(cx),
             window_common: window_common.clone(),
         });
 
@@ -2420,6 +2423,144 @@ impl WindowTabData {
             Focus::Panel(PanelKind::FileExplorer) => send(&self.file_explorer),
             _ => {}
         }
+    }
+
+    /// What Lapce sends keys to for its focus, tracked.
+    pub fn focus_target(&self) -> Option<FocusTarget> {
+        if self.alert_data.active.get() {
+            return Some(FocusTarget::Alert);
+        }
+        self.focus_state_target()
+    }
+
+    /// What Lapce's focus state sends keys to, tracked: [`WindowTabData::focus_target`] with no
+    /// alert showing.
+    pub fn focus_state_target(&self) -> Option<FocusTarget> {
+        Some(match self.common.focus.get() {
+            Focus::Workbench => return self.main_split.focus_target(),
+            Focus::Palette => FocusTarget::Editor(self.palette.input_editor.id()),
+            Focus::CodeAction => FocusTarget::CodeAction,
+            Focus::Rename => FocusTarget::Editor(self.rename.editor.id()),
+            Focus::AboutPopup => FocusTarget::About,
+            Focus::Panel(PanelKind::Terminal) => self
+                .terminal
+                .active_tab(true)
+                .and_then(|tab| tab.active_terminal(true))
+                .map(|terminal| FocusTarget::Terminal(terminal.term_id))
+                .unwrap_or(FocusTarget::Panel(PanelKind::Terminal)),
+            Focus::Panel(PanelKind::Search) => {
+                FocusTarget::Editor(self.global_search.editor.id())
+            }
+            Focus::Panel(PanelKind::Plugin) => {
+                FocusTarget::Editor(self.plugin.available.query_editor.id())
+            }
+            Focus::Panel(PanelKind::SourceControl) => {
+                FocusTarget::Editor(self.source_control.editor.id())
+            }
+            Focus::Panel(kind) => FocusTarget::Panel(kind),
+        })
+    }
+
+    /// Sets Lapce's focus to `target`, which floem's focus has moved into, untracked. The alert
+    /// and the panels Lapce sends no keys to leave it as it is.
+    pub fn follow_floem_focus(&self, target: &FocusTarget) {
+        let focus = match target {
+            FocusTarget::Editor(id) if *id == self.palette.input_editor.id() => {
+                Focus::Palette
+            }
+            FocusTarget::Editor(id) if *id == self.rename.editor.id() => {
+                Focus::Rename
+            }
+            FocusTarget::Editor(id) if *id == self.global_search.editor.id() => {
+                Focus::Panel(PanelKind::Search)
+            }
+            FocusTarget::Editor(id)
+                if *id == self.plugin.available.query_editor.id() =>
+            {
+                Focus::Panel(PanelKind::Plugin)
+            }
+            FocusTarget::Editor(id) if *id == self.source_control.editor.id() => {
+                Focus::Panel(PanelKind::SourceControl)
+            }
+            FocusTarget::Editor(id) => {
+                if !self.main_split.focus_editor(*id, None) {
+                    return;
+                }
+                Focus::Workbench
+            }
+            FocusTarget::Find(id) | FocusTarget::Replace(id) => {
+                let replace = matches!(target, FocusTarget::Replace(_));
+                if !self.main_split.focus_editor(*id, Some(replace)) {
+                    return;
+                }
+                Focus::Workbench
+            }
+            FocusTarget::EditorTabChild(child) => {
+                if !self.main_split.focus_child(child) {
+                    return;
+                }
+                Focus::Workbench
+            }
+            FocusTarget::CodeAction => Focus::CodeAction,
+            FocusTarget::About => Focus::AboutPopup,
+            FocusTarget::Alert => return,
+            FocusTarget::Panel(
+                kind @ (PanelKind::FileExplorer
+                | PanelKind::Search
+                | PanelKind::Plugin
+                | PanelKind::SourceControl
+                | PanelKind::Terminal),
+            ) => Focus::Panel(*kind),
+            FocusTarget::Panel(_) => return,
+            FocusTarget::Terminal(term_id) => {
+                self.terminal.focus_terminal(*term_id);
+                return;
+            }
+        };
+        if self.common.focus.get_untracked() != focus {
+            self.common.focus.set(focus);
+        }
+    }
+
+    /// Whether every key goes to Lapce while floem's focus is in `target`: an editor view or a
+    /// terminal, not a single-line input.
+    pub fn takes_every_key(&self, target: &FocusTarget) -> bool {
+        match target {
+            FocusTarget::Editor(id) => ![
+                self.palette.input_editor.id(),
+                self.rename.editor.id(),
+                self.global_search.editor.id(),
+                self.plugin.available.query_editor.id(),
+            ]
+            .contains(id),
+            FocusTarget::Terminal(_) => true,
+            _ => false,
+        }
+    }
+
+    /// Sets Lapce's focus to the workbench if it is still on a popup that has closed, untracked.
+    pub fn leave_closed_popup(&self) {
+        let closed = match self.common.focus.get_untracked() {
+            Focus::Palette => {
+                self.palette.status.get_untracked() == PaletteStatus::Inactive
+            }
+            Focus::Rename => !self.rename.active.get_untracked(),
+            Focus::CodeAction => {
+                self.code_action.get_untracked().status.get_untracked()
+                    == CodeActionStatus::Inactive
+            }
+            Focus::AboutPopup => !self.about_data.visible.get_untracked(),
+            Focus::Workbench | Focus::Panel(_) => false,
+        };
+        if closed {
+            self.common.focus.set(Focus::Workbench);
+        }
+    }
+
+    /// The view [`WindowTabData::focus_target`] is shown in, tracked.
+    pub fn focus_target_view(&self) -> Option<ViewId> {
+        let target = self.focus_target()?;
+        self.common.focus_targets.view(&target)
     }
 
     pub fn key_down<'a>(&self, event: impl Into<EventRef<'a>> + Copy) -> bool {

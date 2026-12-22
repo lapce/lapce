@@ -9,6 +9,7 @@
 - (Un)confirmed state of the editor is properly (re)stored
 - Implemented Folder/File choosing in remotes
 - The file explorer can now be focused with the mouse, and has keybinds for renaming/deleting files
+- A scroll bar's handle lights up in the theme's text colour under the pointer and while dragged
 
 ### Bug Fixes
 

@@ -13,6 +13,7 @@ pub mod editor;
 pub mod editor_tab;
 pub mod file_explorer;
 pub mod find;
+pub mod focus_target;
 pub mod focus_text;
 pub mod global_search;
 pub mod history;

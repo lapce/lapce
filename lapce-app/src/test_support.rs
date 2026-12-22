@@ -91,6 +91,13 @@ impl HeadlessLapce {
             app_data,
         }
     }
+
+    /// Closes Lapce's windows as a real close does and waits until what that saves is on disk.
+    /// The profile and workspace folders can be deleted afterwards.
+    pub fn stop(self) {
+        drop(self.app);
+        LapceDb::global().wait_until_written();
+    }
 }
 
 /// Raises one floem disposed-reader diagnostic if [`RAISE_DIAGNOSTIC_VAR`] is set: an effect

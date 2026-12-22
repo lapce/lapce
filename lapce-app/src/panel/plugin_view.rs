@@ -395,6 +395,8 @@ fn available_view(plugin: PluginData, core_rpc: CoreRpcHandler) -> impl View {
                 .children({
                     Scroll::new(
                         TextInputBuilder::new()
+                            .routed()
+                            .tab_does_nothing()
                             .is_focused(is_focused)
                             .build_editor(editor.clone())
                             .placeholder(|| "Search extensions".to_string())

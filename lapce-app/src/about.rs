@@ -2,6 +2,7 @@ use std::rc::Rc;
 
 use floem::{
     ParentView, View,
+    accesskit::Role,
     event::listener,
     reactive::{RwSignal, Scope, SignalGet, SignalUpdate},
     style::{CursorStyle, Display, Position},
@@ -13,6 +14,7 @@ use lapce_core::{command::FocusCommand, meta::VERSION, mode::Mode};
 use crate::{
     command::{CommandExecuted, CommandKind},
     config::color::LapceColor,
+    focus_target::{FocusTarget, focus_target_view, navigable},
     keypress::KeyPressFocus,
     web_link::web_link,
     window_tab::{Focus, WindowTabData},
@@ -48,7 +50,6 @@ impl AboutData {
 
     pub fn close(&self) {
         self.visible.set(false);
-        self.focus.set(Focus::Workbench);
     }
 }
 
@@ -59,9 +60,10 @@ impl KeyPressFocus for AboutData {
 
     fn check_condition(
         &self,
-        _condition: crate::keypress::condition::Condition,
+        condition: crate::keypress::condition::Condition,
     ) -> bool {
-        self.visible.get_untracked()
+        condition == crate::keypress::condition::Condition::ModalFocus
+            && self.visible.get_untracked()
     }
 
     fn run_command(
@@ -71,19 +73,18 @@ impl KeyPressFocus for AboutData {
         _mods: Modifiers,
     ) -> crate::command::CommandExecuted {
         match &command.kind {
-            CommandKind::Workbench(_) => {}
-            CommandKind::Edit(_) => {}
-            CommandKind::Move(_) => {}
-            CommandKind::Scroll(_) => {}
-            CommandKind::Focus(cmd) => {
-                if cmd == &FocusCommand::ModalClose {
-                    self.close();
-                }
+            CommandKind::Workbench(_) => CommandExecuted::Yes,
+            CommandKind::Focus(FocusCommand::ModalClose) => {
+                self.close();
+                CommandExecuted::Yes
             }
-            CommandKind::MotionMode(_) => {}
-            CommandKind::MultiSelection(_) => {}
+            CommandKind::Focus(_)
+            | CommandKind::Edit(_)
+            | CommandKind::Move(_)
+            | CommandKind::Scroll(_)
+            | CommandKind::MotionMode(_)
+            | CommandKind::MultiSelection(_) => CommandExecuted::No,
         }
-        CommandExecuted::Yes
     }
 
     fn receive_char(&self, _c: &str) {}
@@ -98,9 +99,10 @@ pub fn about_popup(window_tab_data: Rc<WindowTabData>) -> impl View {
     let config = window_tab_data.common.config;
     let internal_command = window_tab_data.common.internal_command;
     let logo_size = 100.0;
+    let focus_targets = window_tab_data.common.focus_targets;
 
     exclusive_popup(window_tab_data, about_data.visible, move || {
-        Stack::new()
+        let content = Stack::new()
             .children((
                 Svg::new(move || (config.get()).logo_svg()).style(move |s| {
                     s.size(logo_size, logo_size)
@@ -121,6 +123,7 @@ pub fn about_popup(window_tab_data: Rc<WindowTabData>) -> impl View {
                     move || config.get().color(LapceColor::EDITOR_LINK),
                     internal_command,
                 )
+                .style(move |s| navigable(s, &config.get()))
                 .style(|s| s.margin_top(20.0)),
                 web_link(
                     || "GitHub".to_string(),
@@ -128,6 +131,7 @@ pub fn about_popup(window_tab_data: Rc<WindowTabData>) -> impl View {
                     move || config.get().color(LapceColor::EDITOR_LINK),
                     internal_command,
                 )
+                .style(move |s| navigable(s, &config.get()))
                 .style(|s| s.margin_top(10.0)),
                 web_link(
                     || "Discord".to_string(),
@@ -135,6 +139,7 @@ pub fn about_popup(window_tab_data: Rc<WindowTabData>) -> impl View {
                     move || config.get().color(LapceColor::EDITOR_LINK),
                     internal_command,
                 )
+                .style(move |s| navigable(s, &config.get()))
                 .style(|s| s.margin_top(10.0)),
                 web_link(
                     || "Matrix".to_string(),
@@ -142,6 +147,7 @@ pub fn about_popup(window_tab_data: Rc<WindowTabData>) -> impl View {
                     move || config.get().color(LapceColor::EDITOR_LINK),
                     internal_command,
                 )
+                .style(move |s| navigable(s, &config.get()))
                 .style(|s| s.margin_top(10.0)),
                 Label::new(|| "Attributions".to_string()).style(move |s| {
                     s.font_bold()
@@ -154,9 +160,17 @@ pub fn about_popup(window_tab_data: Rc<WindowTabData>) -> impl View {
                     move || config.get().color(LapceColor::EDITOR_LINK),
                     internal_command,
                 )
+                .style(move |s| navigable(s, &config.get()))
                 .style(|s| s.margin_top(10.0)),
             ))
-            .style(|s| s.flex_col().items_center())
+            .style(|s| s.flex_col().items_center());
+        focus_target_view(
+            content,
+            focus_targets,
+            FocusTarget::About,
+            Role::Dialog,
+            || "About Lapce".to_string(),
+        )
     })
     .debug_name("About Popup")
 }

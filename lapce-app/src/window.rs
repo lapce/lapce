@@ -16,6 +16,7 @@ use crate::{
     command::{InternalCommand, WindowCommand},
     config::LapceConfig,
     db::LapceDb,
+    focus_target::FocusTarget,
     keypress::EventRef,
     listener::Listener,
     update::ReleaseInfo,
@@ -386,6 +387,20 @@ impl WindowData {
                 workspaces,
             },
         }
+    }
+
+    /// The view the active window tab sends keys to, tracked.
+    pub fn focus_target_view(&self) -> Option<ViewId> {
+        let window_tabs = self.window_tabs.get();
+        let active = self.active.get().min(window_tabs.len().saturating_sub(1));
+        window_tabs.get(active)?.1.focus_target_view()
+    }
+
+    /// The active window tab's [`WindowTabData::focus_state_target`], tracked.
+    pub fn focus_state_target(&self) -> Option<FocusTarget> {
+        let window_tabs = self.window_tabs.get();
+        let active = self.active.get().min(window_tabs.len().saturating_sub(1));
+        window_tabs.get(active)?.1.focus_state_target()
     }
 
     pub fn active_window_tab(&self) -> Option<Rc<WindowTabData>> {

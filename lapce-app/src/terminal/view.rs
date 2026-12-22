@@ -19,7 +19,10 @@ use floem::{
     reactive::{Effect, ReadSignal, RwSignal, SignalGet, SignalWith},
     text::{Attrs, AttrsList, FamilyOwned, FontWeight, TextLayout},
     ui_events::pointer::{PointerButton, PointerButtonEvent, PointerEvent},
-    views::editor::{core::register::Clipboard, text::SystemClipboard},
+    views::{
+        Decorators,
+        editor::{core::register::Clipboard, text::SystemClipboard},
+    },
 };
 use lapce_core::mode::Mode;
 use lapce_rpc::{proxy::ProxyRpcHandler, terminal::TermId};
@@ -34,6 +37,7 @@ use crate::{
     config::{LapceConfig, color::LapceColor},
     debug::RunDebugProcess,
     editor::location::{EditorLocation, EditorPosition},
+    focus_target::FocusTarget,
     listener::Listener,
     panel::kind::PanelKind,
     window_tab::Focus,
@@ -100,6 +104,7 @@ pub fn terminal_view(
     });
 
     let config = terminal_panel_data.common.config;
+    let focus_targets = terminal_panel_data.common.focus_targets;
     Effect::new(move |_| {
         config.with(|_c| {});
         id.update_state(TerminalViewState::Config);
@@ -129,6 +134,8 @@ pub fn terminal_view(
     // for rust
     let reg = regex::Regex::new("[\\w\\\\/-]+\\.(rs)?(toml)?:\\d+(:\\d+)?").unwrap();
 
+    let target = FocusTarget::Terminal(term_id);
+    focus_targets.register(target.clone(), id);
     TerminalView {
         id,
         term_id,
@@ -146,6 +153,8 @@ pub fn terminal_view(
         previous_mouse_action: Default::default(),
         current_mouse_action: Default::default(),
     }
+    .on_cleanup(move || focus_targets.unregister(&target, id))
+    .style(|s| s.focusable())
 }
 
 impl TerminalView {
@@ -512,6 +521,11 @@ impl Drop for TerminalView {
 impl View for TerminalView {
     fn id(&self) -> ViewId {
         self.id
+    }
+
+    fn semantics(&self, node: &mut floem::accesskit::Node) {
+        node.set_role(floem::accesskit::Role::Terminal);
+        node.set_label("Terminal");
     }
 
     fn event(&mut self, cx: &mut EventCx) -> EventPropagation {

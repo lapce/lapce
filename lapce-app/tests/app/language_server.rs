@@ -156,12 +156,21 @@ impl Fixture {
         std::fs::write(folder.join(format!("signal-{next}")), "").unwrap();
     }
 
-    /// The messages the scripted server received, in order.
+    /// Makes `record` what the scripted server has written of the messages it received.
+    pub fn write_server_record(&self, record: &[u8]) {
+        let folder = folder(self);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("received.jsonl"), record).unwrap();
+    }
+
+    /// The messages the scripted server received, in order. The server may still be writing the
+    /// last one, which is left out until its line is finished.
     pub fn server_received(&self) -> Vec<Value> {
-        std::fs::read_to_string(folder(self).join("received.jsonl"))
+        std::fs::read(folder(self).join("received.jsonl"))
             .unwrap_or_default()
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
+            .split_inclusive(|byte| *byte == b'\n')
+            .filter(|line| line.ends_with(b"\n"))
+            .map(|line| serde_json::from_slice(line).unwrap())
             .collect()
     }
 }
