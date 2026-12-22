@@ -10,7 +10,7 @@ use floem::{
     ext_event::create_ext_action,
     file::{FileDialogOptions, FileInfo},
     peniko::kurbo::{Point, Rect, Vec2},
-    reactive::{Memo, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
+    reactive::{Effect, Memo, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
     ui_events::keyboard::Modifiers,
     views::editor::id::EditorId,
 };
@@ -422,6 +422,36 @@ impl std::fmt::Debug for MainSplitData {
 }
 
 impl MainSplitData {
+    /// The editor tabs in split layout order: depth first from the root split, so left to right
+    /// and top to bottom.
+    pub fn editor_tabs_in_layout_order(
+        &self,
+    ) -> Vec<(EditorTabId, RwSignal<EditorTabData>)> {
+        let splits = self.splits.get();
+        let editor_tabs = self.editor_tabs.get();
+        let mut order = Vec::new();
+        let mut stack = vec![SplitContent::Split(self.root_split)];
+        while let Some(content) = stack.pop() {
+            match content {
+                SplitContent::EditorTab(id) => {
+                    if let Some(editor_tab) = editor_tabs.get(&id) {
+                        order.push((id, *editor_tab));
+                    }
+                }
+                SplitContent::Split(id) => {
+                    if let Some(split) = splits.get(&id) {
+                        split.with(|split| {
+                            stack.extend(
+                                split.children.iter().rev().map(|(_, c)| *c),
+                            );
+                        });
+                    }
+                }
+            }
+        }
+        order
+    }
+
     pub fn new(cx: Scope, common: Rc<CommonData>) -> Self {
         let splits = cx.create_rw_signal(im::HashMap::new());
         let active_editor_tab = cx.create_rw_signal(None);
@@ -915,9 +945,16 @@ impl MainSplitData {
             self.active_editor_tab.set(Some(editor_tab_id));
             editor_tab
         } else {
-            let (editor_tab_id, editor_tab) = editor_tabs.iter().next().unwrap();
-            self.active_editor_tab.set(Some(*editor_tab_id));
-            *editor_tab
+            let (editor_tab_id, editor_tab) =
+                Effect::untrack(|| self.editor_tabs_in_layout_order())
+                    .into_iter()
+                    .next()
+                    .or_else(|| {
+                        editor_tabs.iter().next().map(|(id, tab)| (*id, *tab))
+                    })
+                    .unwrap();
+            self.active_editor_tab.set(Some(editor_tab_id));
+            editor_tab
         };
 
         let is_same_diff_editor =
@@ -1331,8 +1368,10 @@ impl MainSplitData {
 
         // check file exists in non active editor tabs
         if config.editor.show_tab && !ignore_unconfirmed && !same_editor_tab {
-            for (editor_tab_id, editor_tab) in &editor_tabs {
-                if Some(*editor_tab_id) != active_editor_tab_id {
+            for (editor_tab_id, editor_tab) in
+                Effect::untrack(|| self.editor_tabs_in_layout_order())
+            {
+                if Some(editor_tab_id) != active_editor_tab_id {
                     if let Some(index) =
                         editor_tab.with_untracked(|editor_tab| match &source {
                             EditorTabChildSource::Editor { path, .. } => editor_tab
@@ -1392,7 +1431,7 @@ impl MainSplitData {
                             EditorTabChildSource::NewFileEditor => None,
                         })
                     {
-                        self.active_editor_tab.set(Some(*editor_tab_id));
+                        self.active_editor_tab.set(Some(editor_tab_id));
                         editor_tab.update(|editor_tab| {
                             editor_tab.active = index;
                         });
