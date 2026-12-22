@@ -280,6 +280,7 @@ fn file_node_input_view(data: FileExplorerData, err: Option<String>) -> Stack {
     };
     let naming = data.naming;
     let text_input_view = TextInputBuilder::new()
+        .tab_does_nothing()
         .is_focused(is_focused)
         .key_focus(text_input_file_explorer_data)
         .build_editor(naming_editor_data.clone())

@@ -21,6 +21,7 @@ use floem::{
     },
     taffy,
     text::{Affinity, Attrs, AttrsList, FamilyOwned, TextBoxEdge, TextLayout},
+    ui_events::keyboard::{Key, KeyboardEvent, Modifiers, NamedKey},
     ui_events::pointer::{PointerButton, PointerEvent},
     views::Decorators,
 };
@@ -35,7 +36,7 @@ use crate::{
     config::{LapceConfig, color::LapceColor},
     doc::Doc,
     editor::{DocSignal, EditorData, view::editor_style},
-    focus_target::FocusTarget,
+    focus_target::{FocusTarget, navigable},
     keypress::KeyPressFocus,
     main_split::Editors,
     measure::set_measure,
@@ -62,6 +63,18 @@ pub struct TextInputBuilder {
     value: Option<Rope>,
     keyboard_focus: RwSignal<bool>,
     routed: Option<Option<FocusTarget>>,
+    tab: TabKey,
+}
+
+/// What Tab and Shift+Tab do in a single-line input.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TabKey {
+    /// floem moves focus to the next or previous navigable control.
+    Navigates,
+    /// Nothing: no tab is inserted and focus stays.
+    Ignored,
+    /// Lapce's keymaps decide, as for the find and replace inputs.
+    Keymap,
 }
 
 impl Default for TextInputBuilder {
@@ -78,7 +91,20 @@ impl TextInputBuilder {
             value: None,
             keyboard_focus: RwSignal::new(false),
             routed: None,
+            tab: TabKey::Navigates,
         }
+    }
+
+    /// Tab and Shift+Tab do nothing here, rather than move focus.
+    pub fn tab_does_nothing(mut self) -> Self {
+        self.tab = TabKey::Ignored;
+        self
+    }
+
+    /// Tab and Shift+Tab go to Lapce's keymaps, rather than move focus.
+    pub fn tab_by_keymap(mut self) -> Self {
+        self.tab = TabKey::Keymap;
+        self
     }
 
     pub fn is_focused(mut self, is_focused: impl Fn() -> bool + 'static) -> Self {
@@ -149,6 +175,7 @@ impl TextInputBuilder {
             is_focused,
             keyboard_focus,
             self.routed,
+            self.tab,
         )
     }
 }
@@ -164,6 +191,7 @@ fn text_input_full<T: KeyPressFocus + 'static>(
     is_focused: Memo<bool>,
     keyboard_focus: RwSignal<bool>,
     routed: Option<Option<FocusTarget>>,
+    tab: TabKey,
 ) -> TextInput {
     let id = ViewId::new();
 
@@ -295,11 +323,15 @@ fn text_input_full<T: KeyPressFocus + 'static>(
         let target = target.unwrap_or(FocusTarget::Editor(editor_id));
         focus_targets.register(target.clone(), id);
         return input
+            .on_event(listener::KeyDown, move |cx, key_event| {
+                tab_key(tab, cx, key_event).unwrap_or(EventPropagation::Continue)
+            })
             .on_cleanup(move || focus_targets.unregister(&target, id))
             .style(|s| s.focusable());
     }
 
     input
+        .style(move |s| navigable(s, &config.get()))
         .on_event_stop(listener::FocusGained, move |_, _| {
             keyboard_focus.set(true);
             common_keyboard_focus.set(Some(id));
@@ -311,6 +343,9 @@ fn text_input_full<T: KeyPressFocus + 'static>(
             }
         })
         .on_event(listener::KeyDown, move |cx, key_event| {
+            if let Some(propagation) = tab_key(tab, cx, key_event) {
+                return propagation;
+            }
             let keypress = keypress.get_untracked();
             let key_focus = key_focus
                 .as_ref()
@@ -351,6 +386,26 @@ fn text_input_full<T: KeyPressFocus + 'static>(
             ed2.receive_char(event.as_str());
             EventPropagation::Stop
         })
+}
+
+/// Handles Tab and Shift+Tab as `tab` says, or gives `None` for any other key and for
+/// [`TabKey::Keymap`].
+fn tab_key(
+    tab: TabKey,
+    cx: &mut EventCx,
+    key_event: &KeyboardEvent,
+) -> Option<EventPropagation> {
+    let is_tab = key_event.key == Key::Named(NamedKey::Tab)
+        && (key_event.modifiers - Modifiers::SHIFT).is_empty();
+    match tab {
+        _ if !is_tab => None,
+        TabKey::Keymap => None,
+        TabKey::Navigates => Some(EventPropagation::Stop),
+        TabKey::Ignored => {
+            cx.prevent_default();
+            Some(EventPropagation::Stop)
+        }
+    }
 }
 
 enum TextInputState {

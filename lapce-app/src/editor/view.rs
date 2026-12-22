@@ -2292,6 +2292,7 @@ fn search_editor_view(
         .children((
             TextInputBuilder::new()
                 .routed_as(FocusTarget::Find(owner))
+                .tab_by_keymap()
                 .is_focused(move || {
                     is_active(true)
                         && visual.get()
@@ -2373,6 +2374,7 @@ fn replace_editor_view(
         .children((
             TextInputBuilder::new()
                 .routed_as(FocusTarget::Replace(owner))
+                .tab_by_keymap()
                 .is_focused(move || {
                     is_active(true)
                         && visual.get()
