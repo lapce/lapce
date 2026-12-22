@@ -6,6 +6,7 @@ use floem::{
     AnyView, IntoView, View, ViewId,
     accesskit::Role,
     reactive::{RwSignal, Scope, SignalUpdate, SignalWith},
+    style::{FocusScope, Style},
     views::Decorators,
 };
 use lapce_rpc::terminal::TermId;
@@ -93,6 +94,11 @@ impl FocusTargets {
     pub fn view(&self, target: &FocusTarget) -> Option<ViewId> {
         self.views.with(|targets| targets.get(target).copied())
     }
+}
+
+/// Styles a popup to return floem's focus, when it closes holding it, to what had it before.
+pub fn restore_focus_scope(s: Style) -> Style {
+    s.focus_scope(FocusScope::new().restore_focus(true))
 }
 
 /// Shows `view` as where `target` is: focusable, with `role` and `name` for assistive

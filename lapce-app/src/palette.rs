@@ -1293,6 +1293,9 @@ impl PaletteData {
     fn select(&self) {
         let index = self.index.get_untracked();
         let items = self.filtered_items.get_untracked();
+        if self.common.focus.get_untracked() == Focus::Palette {
+            self.common.focus.set(Focus::Workbench);
+        }
         self.close();
         if let Some(item) = items.get(index) {
             match &item.content {
@@ -1682,12 +1685,9 @@ impl PaletteData {
         self.close();
     }
 
-    /// Close the palette, reverting focus back to the workbench.
+    /// Close the palette. floem returns focus to what had it before the palette.
     fn close(&self) {
         self.runs.stop();
-        if self.common.focus.get_untracked() == Focus::Palette {
-            self.common.focus.set(Focus::Workbench);
-        }
         self.has_preview.set(false);
         self.items.update(|items| items.clear());
         self.input_editor.doc().reload(Rope::from(""), true);
