@@ -29,6 +29,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::{
+    app::scroll_handle_style,
     command::CommandExecuted,
     config::{
         DropdownInfo, LapceConfig, color::LapceColor, core::CoreConfig,
@@ -1448,7 +1449,7 @@ fn dropdown_scroll(
             .color(config.color(LapceColor::EDITOR_FOREGROUND))
             .background(config.color(LapceColor::EDITOR_BACKGROUND))
             .class(floem::views::scroll::Handle, |s| {
-                s.background(config.color(LapceColor::LAPCE_SCROLL_BAR))
+                scroll_handle_style(s, &config)
             })
             .border(1)
             .border_radius(6.0)

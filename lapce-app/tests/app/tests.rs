@@ -1,3 +1,7 @@
+use std::time::Duration;
+
+use serde_json::json;
+
 use crate::{
     Test,
     driver::{
@@ -7,6 +11,18 @@ use crate::{
 };
 
 pub const ALL: &[Test] = &[
+    Test::headless_only(
+        "a_server_message_cut_inside_a_string_waits_for_its_end",
+        a_server_message_cut_inside_a_string_waits_for_its_end,
+    ),
+    Test::headless_only(
+        "a_server_message_cut_inside_a_character_waits_for_its_end",
+        a_server_message_cut_inside_a_character_waits_for_its_end,
+    ),
+    Test::headless_only(
+        "a_finished_server_message_that_is_not_json_fails_the_test",
+        a_finished_server_message_that_is_not_json_fails_the_test,
+    ),
     Test::headless_only(
         "at_ui_scale_1_2_the_window_edges_and_panel_space_fit_the_window",
         at_ui_scale_1_2_the_window_edges_and_panel_space_fit_the_window,
@@ -700,6 +716,18 @@ pub const ALL: &[Test] = &[
     Test::headless_only(
         "an_open_settings_dropdown_list_is_as_wide_as_its_box",
         an_open_settings_dropdown_list_is_as_wide_as_its_box,
+    ),
+    Test::headless_only(
+        "scroll_bar_handles_have_round_corners",
+        scroll_bar_handles_have_round_corners,
+    ),
+    Test::headless_only(
+        "a_scroll_bar_handle_changes_colour_under_the_pointer_in_a_dark_theme",
+        a_scroll_bar_handle_changes_colour_under_the_pointer_in_a_dark_theme,
+    ),
+    Test::headless_only(
+        "a_scroll_bar_handle_changes_colour_under_the_pointer_in_a_light_theme",
+        a_scroll_bar_handle_changes_colour_under_the_pointer_in_a_light_theme,
     ),
 ];
 
@@ -3707,6 +3735,41 @@ fn node_by_id(outline: &str, id: u64) -> String {
         .to_string()
 }
 
+/// The window's pixels. Headless only.
+struct Screenshot {
+    width: usize,
+    height: usize,
+    channels: usize,
+    data: Vec<u8>,
+}
+
+impl Screenshot {
+    fn take(lapce: &mut Lapce) -> Screenshot {
+        let path = lapce.fixture.profile().join("screenshot.png");
+        lapce.save_screenshot(&path);
+        let decoder = png::Decoder::new(std::fs::File::open(&path).unwrap());
+        let mut reader = decoder.read_info().unwrap();
+        let mut data = vec![0; reader.output_buffer_size()];
+        let info = reader.next_frame(&mut data).unwrap();
+        Screenshot {
+            width: info.width as usize,
+            height: info.height as usize,
+            channels: info.color_type.samples(),
+            data,
+        }
+    }
+
+    /// The pixel at `x`, `y`, rounded, or `None` outside the window.
+    fn at(&self, x: f64, y: f64) -> Option<[u8; 3]> {
+        let (x, y) = (x.round() as usize, y.round() as usize);
+        if x >= self.width || y >= self.height {
+            return None;
+        }
+        let i = (y * self.width + x) * self.channels;
+        Some([self.data[i], self.data[i + 1], self.data[i + 2]])
+    }
+}
+
 /// Whether the theme's `editor.focus` colour is drawn just outside at least two edges of the
 /// node's bounds, as the focus ring is. Headless only, for the colour.
 fn ring_shown(lapce: &mut Lapce, id: u64) -> bool {
@@ -3722,21 +3785,8 @@ fn ring_shown(lapce: &mut Lapce, id: u64) -> bool {
             .to_rgba8();
         [c.r, c.g, c.b]
     });
-    let path = lapce.fixture.profile().join("ring.png");
-    lapce.save_screenshot(&path);
-    let decoder = png::Decoder::new(std::fs::File::open(&path).unwrap());
-    let mut reader = decoder.read_info().unwrap();
-    let mut buffer = vec![0; reader.output_buffer_size()];
-    let info = reader.next_frame(&mut buffer).unwrap();
-    let channels = info.color_type.samples();
-    let at = |px: f64, py: f64| {
-        let (px, py) = (px.round() as usize, py.round() as usize);
-        if px >= info.width as usize || py >= info.height as usize {
-            return None;
-        }
-        let i = (py * info.width as usize + px) * channels;
-        Some([buffer[i], buffer[i + 1], buffer[i + 2]])
-    };
+    let image = Screenshot::take(lapce);
+    let at = |x: f64, y: f64| image.at(x, y);
     let near = |p: [u8; 3]| {
         p.iter()
             .zip(colour)
@@ -6629,33 +6679,45 @@ fn settings_controls_fit_a_narrow_settings_list() {
     );
 }
 
-fn a_narrow_settings_list_does_not_scroll_sideways() {
-    let mut lapce = Lapce::start(Fixture::new());
-    resized_window_layout(&mut lapce, NARROW.0, NARROW.1);
-    let ((x, y, w, h), before) = settings_list(&mut lapce);
-    let first_x = |nodes: &[String]| bounds(&nodes[0]).unwrap().0;
-    let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+fn move_pointer(lapce: &Lapce, x: f64, y: f64) {
     lapce.with_headless(move |lapce| {
         let window = lapce.app.windows()[0];
         lapce.app.send_window_event(
             window,
             winit::event::WindowEvent::PointerMoved {
                 device_id: None,
-                position: winit::dpi::PhysicalPosition::new(cx, cy),
+                position: winit::dpi::PhysicalPosition::new(x, y),
                 primary: true,
                 source: winit::event::PointerSource::Mouse,
             },
         );
+    });
+}
+
+/// Turns the wheel by these lines with the pointer at `x`, `y`.
+fn turn_wheel(lapce: &Lapce, x: f64, y: f64, across: f32, down: f32) {
+    move_pointer(lapce, x, y);
+    lapce.with_headless(move |lapce| {
+        let window = lapce.app.windows()[0];
         lapce.app.send_window_event(
             window,
             winit::event::WindowEvent::MouseWheel {
                 device_id: None,
-                delta: winit::event::MouseScrollDelta::LineDelta(-20.0, 0.0),
+                delta: winit::event::MouseScrollDelta::LineDelta(across, down),
                 phase: winit::event::TouchPhase::Moved,
                 source: winit::event::ScrollSource::Unknown,
             },
         );
     });
+}
+
+fn a_narrow_settings_list_does_not_scroll_sideways() {
+    let mut lapce = Lapce::start(Fixture::new());
+    resized_window_layout(&mut lapce, NARROW.0, NARROW.1);
+    let ((x, y, w, h), before) = settings_list(&mut lapce);
+    let first_x = |nodes: &[String]| bounds(&nodes[0]).unwrap().0;
+    let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+    turn_wheel(&lapce, cx, cy, -20.0, 0.0);
     lapce.settle();
     let outline = lapce.snapshot();
     let after: Vec<String> = nodes(&outline)
@@ -6706,4 +6768,265 @@ fn an_open_settings_dropdown_list_is_as_wide_as_its_box() {
         ((list_right - list_left) - (right - left)).abs() < 0.5,
         "the open list, {list_left} to {list_right}, is as wide as its box, {left} to {right}"
     );
+}
+
+/// Whether no channel of `a` and `b` is more than 3 apart.
+fn close(a: [u8; 3], b: [u8; 3]) -> bool {
+    a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 3)
+}
+
+/// The theme's colour `name`, its alpha times `strength`, over `under`.
+fn theme_colour_over(
+    lapce: &Lapce,
+    name: &'static str,
+    strength: f32,
+    under: [u8; 3],
+) -> [u8; 3] {
+    use floem::reactive::SignalGet;
+    let colour = read_first_tab(lapce, move |tab| {
+        tab.common.config.get_untracked().color(name)
+    });
+    let [r, g, b, a] = colour.multiply_alpha(strength).components;
+    let mix = |c: f32, under: u8| {
+        (c * a * 255.0 + f32::from(under) * (1.0 - a)).round() as u8
+    };
+    [mix(r, under[0]), mix(g, under[1]), mix(b, under[2])]
+}
+
+/// A vertical scroll bar's handle at rest, in a screenshot.
+#[derive(Clone, Copy, Debug)]
+struct HandleBox {
+    /// Its leftmost, top and bottom pixels, where it is one colour.
+    left: usize,
+    top: usize,
+    bottom: usize,
+    /// A pixel inside it, and the colour the handle lies on there.
+    middle: (f64, f64),
+    under: [u8; 3],
+}
+
+/// The handle of the vertical scroll bar of the scroll view with these bounds, found down the
+/// middle of the bar's place. Text under the handle would break it up.
+fn vertical_handle(
+    lapce: &mut Lapce,
+    what: &str,
+    (x, y, w, h): (f64, f64, f64, f64),
+) -> HandleBox {
+    use lapce_app::config::color::LapceColor;
+    let image = Screenshot::take(lapce);
+    let bar = x + w - 5.0;
+    let beside = x + w - 14.0;
+    let mut rests: Vec<([u8; 3], [u8; 3])> = Vec::new();
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    for py in y.ceil() as usize..(y + h) as usize {
+        let Some(under) = image.at(beside, py as f64) else {
+            break;
+        };
+        let rest = match rests.iter().find(|(of, _)| *of == under) {
+            Some((_, rest)) => *rest,
+            None => {
+                let rest = theme_colour_over(
+                    lapce,
+                    LapceColor::LAPCE_SCROLL_BAR,
+                    1.0,
+                    under,
+                );
+                rests.push((under, rest));
+                rest
+            }
+        };
+        if !close(image.at(bar, py as f64).unwrap(), rest) {
+            continue;
+        }
+        match runs.last_mut() {
+            Some((_, bottom)) if *bottom + 1 == py => *bottom = py,
+            _ => runs.push((py, py)),
+        }
+    }
+    let (top, bottom) = runs
+        .into_iter()
+        .max_by_key(|(top, bottom)| bottom - top)
+        .unwrap_or_else(|| panic!("{what}: no handle in {x},{y} {w}x{h}"));
+    assert!(
+        bottom >= top + 10,
+        "{what}: the handle is only {top} to {bottom} in {x},{y} {w}x{h}"
+    );
+    let middle = (bar.round(), ((top + bottom) / 2) as f64);
+    let colour = image.at(middle.0, middle.1).unwrap();
+    let left = (0..=middle.0 as usize)
+        .rev()
+        .take_while(|px| image.at(*px as f64, middle.1) == Some(colour))
+        .last()
+        .unwrap();
+    HandleBox {
+        left,
+        top,
+        bottom,
+        middle,
+        under: image.at(beside, middle.1).unwrap(),
+    }
+}
+
+/// The bounds of the last scroll view in the outline that holds the node `role_and_name`.
+fn scroll_view_of(outline: &str, role_and_name: &str) -> (f64, f64, f64, f64) {
+    let id = find_node(outline, role_and_name).and_then(node_id);
+    nodes(outline)
+        .filter(|node| node.starts_with("ScrollView"))
+        .filter(|scroll| {
+            subtree(outline, scroll)
+                .is_some_and(|inside| inside.iter().any(|n| node_id(n) == id))
+        })
+        .last()
+        .and_then(bounds)
+        .unwrap_or_else(|| panic!("no scroll view of {role_and_name}:\n{outline}"))
+}
+
+/// A folder and a list of themes that both need scrolling.
+fn long_lists() -> Fixture {
+    (1..=80)
+        .fold(Fixture::new(), |fixture, n| {
+            fixture.file(&format!("file-{n:02}.txt"), "")
+        })
+        .themes(20)
+}
+
+/// The scroll view of the file explorer, which Lapce starts with, in [`long_lists`]' folder. It is
+/// scrolled past the folder's path, which would show under the handle.
+fn long_file_explorer(lapce: &mut Lapce) -> (f64, f64, f64, f64) {
+    lapce.wait_for("the files show", |o| o.contains("file-05.txt"));
+    lapce.settle();
+    let explorer = scroll_view_of(&lapce.snapshot(), "TreeItem \"file-05.txt\"");
+    let (x, y, w, h) = explorer;
+    turn_wheel(lapce, x + w / 2.0, y + h / 2.0, 0.0, -10.0);
+    move_pointer(lapce, x + w + 200.0, y);
+    lapce.settle();
+    explorer
+}
+
+fn scroll_bar_handles_have_round_corners() {
+    let mut lapce = Lapce::start(long_lists());
+    let explorer = long_file_explorer(&mut lapce);
+    let mut square = Vec::new();
+    let mut check = |lapce: &mut Lapce, what: &str, at| {
+        let handle = vertical_handle(lapce, what, at);
+        let image = Screenshot::take(lapce);
+        // The left corners only: a dropdown's own round border cuts the handle's right ones.
+        for py in [handle.top, handle.bottom] {
+            let corner = image.at(handle.left as f64, py as f64).unwrap();
+            let middle = image.at(handle.middle.0, handle.middle.1).unwrap();
+            if corner[0].abs_diff(handle.under[0]) >= corner[0].abs_diff(middle[0]) {
+                square.push(format!(
+                    "{what}: the corner {},{py} is {corner:?}, the middle {middle:?}, {handle:?}",
+                    handle.left
+                ));
+            }
+        }
+    };
+    check(&mut lapce, "the file explorer", explorer);
+    lapce.press_command_key("p", &["shift"]);
+    lapce.settle();
+    let outline = lapce.snapshot();
+    let palette = nodes(&outline)
+        .filter(|node| node.starts_with("ScrollView"))
+        .last()
+        .and_then(bounds)
+        .expect("the palette's list");
+    check(&mut lapce, "the palette", palette);
+    lapce.press_key("Escape", &[]);
+    lapce.settle();
+    // Until the window's size changes, a dropdown opens left of it.
+    resized_window_layout(&mut lapce, 1000, 700);
+    lapce.run_command("Open Settings");
+    lapce.settle();
+    open_color_theme_list(&mut lapce);
+    let outline = lapce.snapshot();
+    let list = scroll_view_of(&outline, "Label value=\"Lapce Light\"");
+    check(&mut lapce, "the settings dropdown", list);
+    assert!(square.is_empty(), "{}", square.join("\n"));
+}
+
+fn a_scroll_bar_handle_changes_colour_under_the_pointer_in_a_dark_theme() {
+    a_handle_changes_colour_under_the_pointer("Lapce Dark");
+}
+
+fn a_scroll_bar_handle_changes_colour_under_the_pointer_in_a_light_theme() {
+    a_handle_changes_colour_under_the_pointer("Lapce Light");
+}
+
+fn a_handle_changes_colour_under_the_pointer(theme: &str) {
+    use lapce_app::config::color::LapceColor;
+    let settings = format!("[core]\ncolor-theme = \"{theme}\"\n");
+    let mut lapce = Lapce::start(long_lists().settings(&settings));
+    let explorer = long_file_explorer(&mut lapce);
+    let handle = vertical_handle(&mut lapce, theme, explorer);
+    let (x, y) = handle.middle;
+    // Not over a file, whose row lights up under the handle too.
+    let away = (x + 200.0, y);
+    let rest =
+        theme_colour_over(&lapce, LapceColor::LAPCE_SCROLL_BAR, 1.0, handle.under);
+    let lit =
+        theme_colour_over(&lapce, LapceColor::EDITOR_FOREGROUND, 0.5, handle.under);
+    assert!(!close(rest, lit), "{rest:?} and {lit:?}");
+    let after = |lapce: &mut Lapce, millis: u64| {
+        // Headless Lapce's clock stands still, so the change of colour runs only as far as this.
+        lapce.with_headless(move |lapce| {
+            lapce.app.advance_clock(Duration::from_millis(millis))
+        });
+        lapce.settle();
+        Screenshot::take(lapce).at(x, y).unwrap()
+    };
+    let turns = |lapce: &mut Lapce, when: &str, expected: [u8; 3]| {
+        let found = after(lapce, 1000);
+        assert!(
+            close(found, expected),
+            "{when}: {found:?}, not {expected:?}"
+        );
+    };
+    turns(&mut lapce, "at rest", rest);
+    move_pointer(&lapce, x, y);
+    let halfway = after(&mut lapce, 150);
+    assert!(
+        !close(halfway, rest) && !close(halfway, lit),
+        "halfway from {rest:?} to {lit:?}: {halfway:?}"
+    );
+    turns(&mut lapce, "under the pointer", lit);
+    move_pointer(&lapce, away.0, away.1);
+    turns(&mut lapce, "left again", rest);
+    lapce.pointer_down("primary", x, y);
+    turns(&mut lapce, "pressed", lit);
+    move_pointer(&lapce, away.0, away.1);
+    turns(&mut lapce, "dragged from beside it", lit);
+    lapce.pointer_up("primary", away.0, away.1);
+    turns(&mut lapce, "let go", rest);
+}
+
+fn a_server_message_cut_inside_a_string_waits_for_its_end() {
+    a_cut_server_message_waits_for_its_end("{\"text\":\"th".len());
+}
+
+fn a_server_message_cut_inside_a_character_waits_for_its_end() {
+    a_cut_server_message_waits_for_its_end("{\"text\":\"th\u{e9}".len() - 1);
+}
+
+/// Reads the server's record with its second message written up to byte `cut`, then whole.
+fn a_cut_server_message_waits_for_its_end(cut: usize) {
+    let fixture = Fixture::new();
+    let first = json!({ "text": "one" });
+    let second = json!({ "text": "th\u{e9}" });
+    let finished = format!("{first}\n");
+    let whole = format!("{finished}{second}\n");
+    fixture.write_server_record(&whole.as_bytes()[..finished.len() + cut]);
+    assert_eq!(fixture.server_received(), [first.clone()], "while written");
+    fixture.write_server_record(whole.as_bytes());
+    assert_eq!(fixture.server_received(), [first, second], "once written");
+}
+
+fn a_finished_server_message_that_is_not_json_fails_the_test() {
+    let fixture = Fixture::new();
+    assert_eq!(fixture.server_received(), [json!(null); 0], "no record yet");
+    fixture.write_server_record(b"{\"text\":\"one\n");
+    let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        fixture.server_received()
+    }));
+    assert!(read.is_err(), "{read:?}");
 }
