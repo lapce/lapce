@@ -1420,6 +1420,19 @@ fn git_init(workspace_path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Returns the root of the work tree that contains the workspace, which is not the
+/// workspace itself if a subdirectory of the repository was opened.
+///
+/// The paths git works with are relative to this directory. It's looked up from
+/// `workspace_path` because [`Repository::workdir`] has symlinks resolved, and
+/// wouldn't match the paths the editor uses.
+fn git_root(workspace_path: &Path) -> &Path {
+    workspace_path
+        .ancestors()
+        .find(|path| path.join(".git").exists())
+        .unwrap_or(workspace_path)
+}
+
 fn git_commit(
     workspace_path: &Path,
     message: &str,
@@ -1427,17 +1440,18 @@ fn git_commit(
 ) -> Result<()> {
     let repo = Repository::discover(workspace_path)?;
     let mut index = repo.index()?;
+    let root = git_root(workspace_path);
     for diff in diffs {
         match diff {
             FileDiff::Modified(p) | FileDiff::Added(p) => {
-                index.add_path(p.strip_prefix(workspace_path)?)?;
+                index.add_path(p.strip_prefix(root)?)?;
             }
             FileDiff::Renamed(a, d) => {
-                index.add_path(a.strip_prefix(workspace_path)?)?;
-                index.remove_path(d.strip_prefix(workspace_path)?)?;
+                index.add_path(a.strip_prefix(root)?)?;
+                index.remove_path(d.strip_prefix(root)?)?;
             }
             FileDiff::Deleted(p) => {
-                index.remove_path(p.strip_prefix(workspace_path)?)?;
+                index.remove_path(p.strip_prefix(root)?)?;
             }
         }
     }
@@ -1492,10 +1506,11 @@ fn git_discard_files_changes<'a>(
     let mut checkout_b = CheckoutBuilder::new();
     checkout_b.update_only(false).force();
 
+    let root = git_root(workspace_path);
     let mut had_path = false;
     for path in files {
-        // Remove the workspace path so it is relative to the folder
-        if let Ok(path) = path.strip_prefix(workspace_path) {
+        // Remove the root path so it is relative to the repository
+        if let Ok(path) = path.strip_prefix(root) {
             had_path = true;
             checkout_b.path(path);
         }
@@ -1524,24 +1539,24 @@ fn git_discard_workspace_changes(workspace_path: &Path) -> Result<()> {
 }
 
 fn git_delta_format(
-    workspace_path: &Path,
+    root: &Path,
     delta: &git2::DiffDelta,
 ) -> Option<(git2::Delta, git2::Oid, PathBuf)> {
     match delta.status() {
         git2::Delta::Added | git2::Delta::Untracked => Some((
             git2::Delta::Added,
             delta.new_file().id(),
-            delta.new_file().path().map(|p| workspace_path.join(p))?,
+            delta.new_file().path().map(|p| root.join(p))?,
         )),
         git2::Delta::Deleted => Some((
             git2::Delta::Deleted,
             delta.old_file().id(),
-            delta.old_file().path().map(|p| workspace_path.join(p))?,
+            delta.old_file().path().map(|p| root.join(p))?,
         )),
         git2::Delta::Modified => Some((
             git2::Delta::Modified,
             delta.new_file().id(),
-            delta.new_file().path().map(|p| workspace_path.join(p))?,
+            delta.new_file().path().map(|p| root.join(p))?,
         )),
         _ => None,
     }
@@ -1569,6 +1584,7 @@ fn git_diff_new(workspace_path: &Path) -> Option<DiffInfo> {
         }
     }
 
+    let root = git_root(workspace_path);
     let mut deltas = Vec::new();
     let mut diff_options = DiffOptions::new();
     let diff = repo
@@ -1582,7 +1598,7 @@ fn git_diff_new(workspace_path: &Path) -> Option<DiffInfo> {
         )
         .ok()?;
     for delta in diff.deltas() {
-        if let Some(delta) = git_delta_format(workspace_path, &delta) {
+        if let Some(delta) = git_delta_format(root, &delta) {
             deltas.push(delta);
         }
     }
@@ -1598,7 +1614,7 @@ fn git_diff_new(workspace_path: &Path) -> Option<DiffInfo> {
 
     if let Some(cached_diff) = cached_diff {
         for delta in cached_diff.deltas() {
-            if let Some(delta) = git_delta_format(workspace_path, &delta) {
+            if let Some(delta) = git_delta_format(root, &delta) {
                 deltas.push(delta);
             }
         }
@@ -1656,7 +1672,7 @@ fn file_get_head(workspace_path: &Path, path: &Path) -> Result<(String, String)>
     let repo = Repository::discover(workspace_path)?;
     let head = repo.head()?;
     let tree = head.peel_to_tree()?;
-    let tree_entry = tree.get_path(path.strip_prefix(workspace_path)?)?;
+    let tree_entry = tree.get_path(path.strip_prefix(git_root(workspace_path))?)?;
     let blob = repo.find_blob(tree_entry.id())?;
     let id = blob.id().to_string();
     let content = std::str::from_utf8(blob.content())
@@ -1701,7 +1717,7 @@ fn git_get_remote_file_url(workspace_path: &Path, file: &Path) -> Result<String>
     let commit = head.peel_to_commit()?.id();
 
     let file_path = file
-        .strip_prefix(workspace_path)?
+        .strip_prefix(git_root(workspace_path))?
         .to_str()
         .ok_or(anyhow!("Couldn't convert file path to str"))?;
 
@@ -1794,4 +1810,132 @@ fn search_in_path(
     }
 
     Ok(ProxyResponse::GlobalSearchResponse { matches })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{fs, path::Path};
+
+    use git2::Repository;
+    use lapce_rpc::source_control::FileDiff;
+    use tempfile::TempDir;
+
+    use super::{
+        file_get_head, git_commit, git_diff_new, git_discard_files_changes,
+        git_get_remote_file_url,
+    };
+
+    /// Creates a repository with `root.txt` and `sub/file.txt` committed.
+    fn create_repo() -> TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+
+        let repo = Repository::init(root).unwrap();
+        let mut config = repo.config().unwrap();
+        config.set_str("user.name", "test").unwrap();
+        config.set_str("user.email", "test@localhost").unwrap();
+
+        fs::create_dir(root.join("sub")).unwrap();
+        fs::write(root.join("root.txt"), "root").unwrap();
+        fs::write(root.join("sub/file.txt"), "file").unwrap();
+
+        let added = [root.join("root.txt"), root.join("sub").join("file.txt")];
+        git_commit(root, "init", added.map(FileDiff::Added).to_vec()).unwrap();
+
+        dir
+    }
+
+    fn diffs(workspace: &Path) -> Vec<FileDiff> {
+        git_diff_new(workspace).unwrap().diffs
+    }
+
+    #[test]
+    fn test_file_head_in_subdirectory_workspace() {
+        let dir = create_repo();
+        let root = dir.path();
+        let workspace = root.join("sub");
+        fs::write(workspace.join("file.txt"), "changed").unwrap();
+
+        let (_, head) =
+            file_get_head(&workspace, &workspace.join("file.txt")).unwrap();
+        assert_eq!(head, "file");
+
+        let (_, head) = file_get_head(&workspace, &root.join("root.txt")).unwrap();
+        assert_eq!(head, "root");
+    }
+
+    #[test]
+    fn test_diff_and_commit_in_subdirectory_workspace() {
+        let dir = create_repo();
+        let root = dir.path();
+        let workspace = root.join("sub");
+        fs::write(root.join("root.txt"), "changed").unwrap();
+        fs::remove_file(workspace.join("file.txt")).unwrap();
+        fs::write(workspace.join("new.txt"), "new").unwrap();
+
+        let changes = diffs(&workspace);
+        assert_eq!(
+            changes,
+            vec![
+                FileDiff::Modified(root.join("root.txt")),
+                FileDiff::Deleted(workspace.join("file.txt")),
+                FileDiff::Added(workspace.join("new.txt")),
+            ]
+        );
+        // Opening the root of the repository has to report the same changes
+        assert_eq!(changes, diffs(root));
+
+        git_commit(&workspace, "change", changes).unwrap();
+        assert_eq!(diffs(&workspace), vec![]);
+        let (_, head) =
+            file_get_head(&workspace, &workspace.join("new.txt")).unwrap();
+        assert_eq!(head, "new");
+    }
+
+    #[test]
+    fn test_discard_in_subdirectory_workspace() {
+        let dir = create_repo();
+        let root = dir.path();
+        let workspace = root.join("sub");
+        fs::write(root.join("root.txt"), "changed").unwrap();
+        fs::write(workspace.join("file.txt"), "changed").unwrap();
+
+        let file = workspace.join("file.txt");
+        git_discard_files_changes(&workspace, [file.as_path()].into_iter()).unwrap();
+
+        assert_eq!(fs::read_to_string(file).unwrap(), "file");
+        assert_eq!(
+            diffs(&workspace),
+            vec![FileDiff::Modified(root.join("root.txt"))]
+        );
+    }
+
+    #[test]
+    fn test_remote_file_url_in_subdirectory_workspace() {
+        let dir = create_repo();
+        let workspace = dir.path().join("sub");
+
+        let repo = Repository::open(dir.path()).unwrap();
+        repo.remote("origin", "https://example.com/owner/repo.git")
+            .unwrap();
+        let head = repo.head().unwrap();
+        let mut config = repo.config().unwrap();
+        config
+            .set_str(
+                &format!("branch.{}.remote", head.shorthand().unwrap()),
+                "origin",
+            )
+            .unwrap();
+
+        let commit = head.peel_to_commit().unwrap().id();
+        let path = Path::new("sub").join("file.txt");
+        assert_eq!(
+            git_get_remote_file_url(&workspace, &workspace.join("file.txt"))
+                .unwrap(),
+            format!(
+                "https://example.com/owner/repo/blob/{commit}/{}",
+                path.display()
+            ),
+        );
+    }
 }
