@@ -10,8 +10,9 @@ use lapce_core::{
     word::WordCursor,
 };
 use lapce_xi_rope::{
-    Cursor, Interval, Rope,
+    Cursor, Interval, Rope, RopeInfo,
     find::{CaseMatching, find, is_multiline_regex},
+    rope::LinesRaw,
 };
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
@@ -209,117 +210,46 @@ impl Find {
         self.search_string.with_untracked(
             |search_string| -> Option<(usize, usize)> {
                 let search_string = search_string.as_ref()?;
+                let matches = |from, to| {
+                    Matches::new(
+                        text,
+                        search_string,
+                        case_matching,
+                        whole_words,
+                        from,
+                        to,
+                    )
+                };
                 if !reverse {
-                    let mut raw_lines = text.lines_raw(offset..text.len());
-                    let mut find_cursor = Cursor::new(text, offset);
-                    while let Some(start) = find(
-                        &mut find_cursor,
-                        &mut raw_lines,
-                        case_matching,
-                        &search_string.content,
-                        search_string.regex.as_ref(),
-                    ) {
-                        let end = find_cursor.pos();
-
-                        if whole_words
-                            && !Self::is_matching_whole_words(text, start, end)
-                        {
-                            raw_lines =
-                                text.lines_raw(find_cursor.pos()..text.len());
-                            continue;
-                        }
-                        raw_lines = text.lines_raw(find_cursor.pos()..text.len());
-
-                        if start > offset {
-                            return Some((start, end));
-                        }
-                    }
-                    if wrap {
-                        let mut raw_lines = text.lines_raw(0..offset);
-                        let mut find_cursor = Cursor::new(text, 0);
-                        while let Some(start) = find(
-                            &mut find_cursor,
-                            &mut raw_lines,
-                            case_matching,
-                            &search_string.content,
-                            search_string.regex.as_ref(),
-                        ) {
-                            let end = find_cursor.pos();
-
-                            if whole_words
-                                && !Self::is_matching_whole_words(text, start, end)
-                            {
-                                raw_lines =
-                                    text.lines_raw(find_cursor.pos()..offset);
-                                continue;
-                            }
-                            return Some((start, end));
-                        }
-                    }
+                    matches(offset, text.len())
+                        .find(|&(start, _)| start > offset)
+                        .or_else(|| {
+                            wrap.then(|| matches(0, offset).next()).flatten()
+                        })
                 } else {
-                    let mut raw_lines = text.lines_raw(0..offset);
-                    let mut find_cursor = Cursor::new(text, 0);
-                    let mut regions = Vec::new();
-                    while let Some(start) = find(
-                        &mut find_cursor,
-                        &mut raw_lines,
-                        case_matching,
-                        &search_string.content,
-                        search_string.regex.as_ref(),
-                    ) {
-                        let end = find_cursor.pos();
-                        raw_lines = text.lines_raw(find_cursor.pos()..offset);
-                        if whole_words
-                            && !Self::is_matching_whole_words(text, start, end)
-                        {
-                            continue;
-                        }
-                        if start < offset {
-                            regions.push((start, end));
-                        }
-                    }
-                    if !regions.is_empty() {
-                        return Some(regions[regions.len() - 1]);
-                    }
-                    if wrap {
-                        let mut raw_lines = text.lines_raw(offset..text.len());
-                        let mut find_cursor = Cursor::new(text, offset);
-                        let mut regions = Vec::new();
-                        while let Some(start) = find(
-                            &mut find_cursor,
-                            &mut raw_lines,
-                            case_matching,
-                            &search_string.content,
-                            search_string.regex.as_ref(),
-                        ) {
-                            let end = find_cursor.pos();
-
-                            if whole_words
-                                && !Self::is_matching_whole_words(text, start, end)
-                            {
-                                raw_lines =
-                                    text.lines_raw(find_cursor.pos()..text.len());
-                                continue;
-                            }
-                            raw_lines =
-                                text.lines_raw(find_cursor.pos()..text.len());
-
-                            if start > offset {
-                                regions.push((start, end));
-                            }
-                        }
-                        if !regions.is_empty() {
-                            return Some(regions[regions.len() - 1]);
-                        }
-                    }
+                    matches(0, offset)
+                        .filter(|&(start, _)| start < offset)
+                        .last()
+                        .or_else(|| {
+                            wrap.then(|| {
+                                matches(offset, text.len())
+                                    .filter(|&(start, _)| start > offset)
+                                    .last()
+                            })
+                            .flatten()
+                        })
                 }
-                None
             },
         )
     }
 
     /// Checks if the start and end of a match is matching whole words.
     fn is_matching_whole_words(text: &Rope, start: usize, end: usize) -> bool {
+        // an empty regex match (e.g. `x*`) covers no word
+        if start == end {
+            return false;
+        }
+
         let mut word_end_cursor = WordCursor::new(text, end - 1);
         let mut word_start_cursor = WordCursor::new(text, start + 1);
 
@@ -389,6 +319,7 @@ impl Find {
             search.regex.as_ref(),
         ) {
             let end = find_cursor.pos();
+            let more = step_past_empty_match(&mut find_cursor, start, end);
 
             if whole_words && !Self::is_matching_whole_words(text, start, end) {
                 raw_lines = text.lines_raw(find_cursor.pos()..to);
@@ -409,17 +340,11 @@ impl Find {
             }
 
             // in case current cursor matches search result (for example query a* matches)
-            // all cursor positions, then cursor needs to be increased so that search
-            // continues at next position. Otherwise, search will result in overflow since
-            // search will always repeat at current cursor position.
-            if start == end {
-                // determine whether end of text is reached and stop search or increase
-                // cursor manually
-                if end + 1 >= text.len() {
-                    break;
-                } else {
-                    find_cursor.set(end + 1);
-                }
+            // all cursor positions, the cursor has been increased above so that search
+            // continues at next position. Otherwise, search would repeat at the current
+            // cursor position forever.
+            if !more {
+                break;
             }
 
             // update line iterator so that line starts at current cursor position
@@ -477,6 +402,7 @@ impl Find {
             search.regex.as_ref(),
         ) {
             let end = find_cursor.pos();
+            let more = step_past_empty_match(&mut find_cursor, start, end);
 
             if whole_words && !Self::is_matching_whole_words(text, start, end) {
                 raw_lines = text.lines_raw(find_cursor.pos()..to);
@@ -497,22 +423,95 @@ impl Find {
             }
 
             // in case current cursor matches search result (for example query a* matches)
-            // all cursor positions, then cursor needs to be increased so that search
-            // continues at next position. Otherwise, search will result in overflow since
-            // search will always repeat at current cursor position.
-            if start == end {
-                // determine whether end of text is reached and stop search or increase
-                // cursor manually
-                if end + 1 >= text.len() {
-                    break;
-                } else {
-                    find_cursor.set(end + 1);
-                }
+            // all cursor positions, the cursor has been increased above so that search
+            // continues at next position. Otherwise, search would repeat at the current
+            // cursor position forever.
+            if !more {
+                break;
             }
 
             // update line iterator so that line starts at current cursor position
             raw_lines = text.lines_raw(find_cursor.pos()..to);
         }
+    }
+}
+
+/// Moves `cursor`, which sits at the end of the match `start..end`, past one
+/// codepoint if the match is empty (e.g. `x*` matches everywhere), so that the
+/// next search makes progress instead of finding the same match again.
+/// Returns `false` when the cursor is at the end of the text and nothing is
+/// left to search.
+fn step_past_empty_match(
+    cursor: &mut Cursor<RopeInfo>,
+    start: usize,
+    end: usize,
+) -> bool {
+    start != end || cursor.next_codepoint().is_some()
+}
+
+/// The matches of a search string in `from..to`, in order.
+struct Matches<'a> {
+    text: &'a Rope,
+    search: &'a FindSearchString,
+    case_matching: CaseMatching,
+    whole_words: bool,
+    cursor: Cursor<'a, RopeInfo>,
+    lines: LinesRaw<'a>,
+    to: usize,
+    done: bool,
+}
+
+impl<'a> Matches<'a> {
+    fn new(
+        text: &'a Rope,
+        search: &'a FindSearchString,
+        case_matching: CaseMatching,
+        whole_words: bool,
+        from: usize,
+        to: usize,
+    ) -> Self {
+        Self {
+            text,
+            search,
+            case_matching,
+            whole_words,
+            cursor: Cursor::new(text, from),
+            lines: text.lines_raw(from..to),
+            to,
+            done: false,
+        }
+    }
+}
+
+impl Iterator for Matches<'_> {
+    type Item = (usize, usize);
+
+    fn next(&mut self) -> Option<(usize, usize)> {
+        while !self.done {
+            let Some(start) = find(
+                &mut self.cursor,
+                &mut self.lines,
+                self.case_matching,
+                &self.search.content,
+                self.search.regex.as_ref(),
+            ) else {
+                self.done = true;
+                break;
+            };
+            let end = self.cursor.pos();
+            // an empty match at the end of the range is the last one
+            self.done = end >= self.to
+                || !step_past_empty_match(&mut self.cursor, start, end);
+            self.lines = self.text.lines_raw(self.cursor.pos()..self.to);
+
+            if self.whole_words
+                && !Find::is_matching_whole_words(self.text, start, end)
+            {
+                continue;
+            }
+            return Some((start, end));
+        }
+        None
     }
 }
 
@@ -542,5 +541,76 @@ impl FindResult {
 
     pub fn reset(&self) {
         self.progress.set(FindProgress::Started);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use floem::reactive::{Scope, SignalGet, SignalUpdate};
+    use lapce_core::selection::Selection;
+    use lapce_xi_rope::{Rope, find::CaseMatching};
+
+    use super::Find;
+
+    fn regex_find(query: &str) -> Find {
+        let find = Find::new(Scope::new());
+        find.is_regex.set(true);
+        find.set_find(query);
+        find
+    }
+
+    fn occurrences(find: &Find, text: &Rope) -> Vec<(usize, usize)> {
+        let mut occurrences = Selection::new();
+        find.update_find(text, 0, text.len(), false, &mut occurrences);
+        occurrences
+            .regions()
+            .iter()
+            .map(|region| (region.min(), region.max()))
+            .collect()
+    }
+
+    #[test]
+    fn empty_regex_matches_stay_on_codepoint_boundaries() {
+        let text = Rope::from("b\u{e9} foo");
+        let find = regex_find("x*");
+        let expected = vec![(0, 0), (1, 1), (3, 3), (4, 4), (5, 5), (6, 6)];
+        assert_eq!(occurrences(&find, &text), expected);
+
+        let search = find.search_string.get_untracked().unwrap();
+        let mut found = Selection::new();
+        Find::find(
+            &text,
+            &search,
+            0,
+            text.len(),
+            CaseMatching::CaseInsensitive,
+            false,
+            false,
+            &mut found,
+        );
+        assert_eq!(found.regions().len(), expected.len());
+    }
+
+    #[test]
+    fn whole_word_regex_find_skips_empty_matches() {
+        let text = Rope::from("bar foo");
+        let find = regex_find("x*");
+        find.whole_words.set(true);
+
+        assert!(occurrences(&find, &text).is_empty());
+        assert_eq!(find.next(&text, 0, false, true), None);
+        assert_eq!(find.next(&text, text.len(), true, true), None);
+    }
+
+    #[test]
+    fn find_next_moves_past_empty_regex_matches() {
+        let text = Rope::from("bar foo");
+        let find = regex_find("x*");
+
+        assert_eq!(find.next(&text, 0, false, false), Some((1, 1)));
+        assert_eq!(find.next(&text, 3, true, false), Some((2, 2)));
+        assert_eq!(find.next(&text, text.len(), false, false), None);
+        assert_eq!(find.next(&text, text.len(), false, true), Some((0, 0)));
+        assert_eq!(find.next(&text, 0, true, true), Some((6, 6)));
     }
 }
