@@ -737,6 +737,7 @@ impl AppData {
         let pocket_before = Cell::new(false);
         let requested = Cell::new(None::<floem::ViewId>);
         let last_target = Cell::new(None::<floem::ViewId>);
+        let last_place = Cell::new((None::<floem::ViewId>, false));
         let complete_window_data = window_data.clone();
 
         view.window_scale(move || window_scale.get())
@@ -750,14 +751,38 @@ impl AppData {
             // Checked once each update has finished, so an input that asks for focus in the same
             // update as a change of target, before Lapce's focus has settled, keeps it.
             .on_event_cont(listener::UpdatePhaseComplete, move |cx, _| {
+                let window_state = &cx.window_state;
+                let tab = complete_window_data.active_window_tab();
+                let holder = tab.as_ref().and_then(|tab| {
+                    tab.common.focus_targets.holding_focus(|view| {
+                        window_state.is_focus_within(view.get_element_id())
+                    })
+                });
+                // Where floem's focus is: the innermost target holding it, and whether that
+                // target's own view has it.
+                let holder_view = holder.as_ref().map(|(_, view)| *view);
+                let place = (
+                    holder_view,
+                    holder_view.is_some_and(|view| {
+                        window_state.is_focused(view.get_element_id())
+                    }),
+                );
+                let moved = last_place.replace(place) != place;
+                // A Lapce focus write earlier in this update wins over floem's move.
+                if moved
+                    && !target_changed.get()
+                    && let (Some(tab), Some((held, view))) = (&tab, &holder)
+                    && *view != target_view.get_untracked()
+                    && !tab.alert_data.active.get_untracked()
+                {
+                    tab.follow_floem_focus(held);
+                }
                 let target = target_view.get_untracked();
                 let changed = target_changed.replace(false);
                 if changed {
                     requested.set(None);
                 }
-                let window_state = &cx.window_state;
                 let previous = last_target.replace(Some(target));
-                let tab = complete_window_data.active_window_tab();
                 if window_state.is_focus_within(target.get_element_id()) {
                     requested.set(None);
                     pocket_before.set(false);

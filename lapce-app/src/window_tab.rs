@@ -2455,6 +2455,67 @@ impl WindowTabData {
         })
     }
 
+    /// Sets Lapce's focus to `target`, which floem's focus has moved into, untracked. The alert
+    /// and the panels Lapce sends no keys to leave it as it is.
+    pub fn follow_floem_focus(&self, target: &FocusTarget) {
+        let focus = match target {
+            FocusTarget::Editor(id) if *id == self.palette.input_editor.id() => {
+                Focus::Palette
+            }
+            FocusTarget::Editor(id) if *id == self.rename.editor.id() => {
+                Focus::Rename
+            }
+            FocusTarget::Editor(id) if *id == self.global_search.editor.id() => {
+                Focus::Panel(PanelKind::Search)
+            }
+            FocusTarget::Editor(id)
+                if *id == self.plugin.available.query_editor.id() =>
+            {
+                Focus::Panel(PanelKind::Plugin)
+            }
+            FocusTarget::Editor(id) if *id == self.source_control.editor.id() => {
+                Focus::Panel(PanelKind::SourceControl)
+            }
+            FocusTarget::Editor(id) => {
+                if !self.main_split.focus_editor(*id, None) {
+                    return;
+                }
+                Focus::Workbench
+            }
+            FocusTarget::Find(id) | FocusTarget::Replace(id) => {
+                let replace = matches!(target, FocusTarget::Replace(_));
+                if !self.main_split.focus_editor(*id, Some(replace)) {
+                    return;
+                }
+                Focus::Workbench
+            }
+            FocusTarget::EditorTabChild(child) => {
+                if !self.main_split.focus_child(child) {
+                    return;
+                }
+                Focus::Workbench
+            }
+            FocusTarget::CodeAction => Focus::CodeAction,
+            FocusTarget::About => Focus::AboutPopup,
+            FocusTarget::Alert => return,
+            FocusTarget::Panel(
+                kind @ (PanelKind::FileExplorer
+                | PanelKind::Search
+                | PanelKind::Plugin
+                | PanelKind::SourceControl
+                | PanelKind::Terminal),
+            ) => Focus::Panel(*kind),
+            FocusTarget::Panel(_) => return,
+            FocusTarget::Terminal(term_id) => {
+                self.terminal.focus_terminal(*term_id);
+                return;
+            }
+        };
+        if self.common.focus.get_untracked() != focus {
+            self.common.focus.set(focus);
+        }
+    }
+
     /// The view [`WindowTabData::focus_target`] is shown in, tracked.
     pub fn focus_target_view(&self) -> Option<ViewId> {
         let target = self.focus_target()?;

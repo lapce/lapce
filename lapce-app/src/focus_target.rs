@@ -73,6 +73,22 @@ impl FocusTargets {
             .with_untracked(|targets| targets.values().copied().collect())
     }
 
+    /// The innermost target whose view `holds` floem's focus, with that view, untracked.
+    pub fn holding_focus(
+        &self,
+        holds: impl Fn(ViewId) -> bool,
+    ) -> Option<(FocusTarget, ViewId)> {
+        self.views.with_untracked(|targets| {
+            targets
+                .iter()
+                .filter(|(_, view)| holds(**view))
+                .max_by_key(|(_, view)| {
+                    std::iter::successors(view.parent(), ViewId::parent).count()
+                })
+                .map(|(target, view)| (target.clone(), *view))
+        })
+    }
+
     /// The view `target` is shown in, tracked.
     pub fn view(&self, target: &FocusTarget) -> Option<ViewId> {
         self.views.with(|targets| targets.get(target).copied())

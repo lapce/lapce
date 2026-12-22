@@ -427,6 +427,11 @@ impl Lapce {
         self.mcp.call("click", json!({ "node": node })).unwrap();
     }
 
+    /// Focuses a node, as an assistive technology does: floem's focus moves with no click.
+    pub fn focus(&mut self, node: u64) {
+        self.mcp.call("focus", json!({ "node": node })).unwrap();
+    }
+
     pub fn click_at(&mut self, x: f64, y: f64) {
         self.mcp
             .call("click_at", json!({ "x": x, "y": y }))
