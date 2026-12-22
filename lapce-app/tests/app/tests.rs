@@ -12,6 +12,10 @@ use crate::{
 
 pub const ALL: &[Test] = &[
     Test::headless_only(
+        "a_plain_text_file_opened_and_edited_never_writes_the_sticky_header_height",
+        a_plain_text_file_opened_and_edited_never_writes_the_sticky_header_height,
+    ),
+    Test::headless_only(
         "a_server_message_cut_inside_a_string_waits_for_its_end",
         a_server_message_cut_inside_a_string_waits_for_its_end,
     ),
@@ -5802,6 +5806,52 @@ fn a_server_that_exits_early_leaves_lapce_running_and_is_logged() {
     assert!(
         has_node(&outline, "Tab \"a.txt\""),
         "Lapce still opens a file; outline:\n{outline}"
+    );
+}
+
+/// Where the editor's sticky-header effect is created, as floem names an effect's site: the
+/// `Effect::new` before the first call of `get_sticky_header_info` in `editor/view.rs`.
+fn sticky_header_effect_site() -> String {
+    const SOURCE: &str = include_str!("../../src/editor/view.rs");
+    let lines: Vec<&str> = SOURCE.lines().collect();
+    let call = lines
+        .iter()
+        .position(|line| line.contains("get_sticky_header_info("))
+        .expect("editor/view.rs calls get_sticky_header_info");
+    let (index, line) = lines[..call]
+        .iter()
+        .enumerate()
+        .rev()
+        .find(|(_, line)| line.contains("Effect::new("))
+        .expect("the call is inside an effect");
+    let column = line.find("Effect::new(").unwrap() + 1;
+    format!("lapce-app/src/editor/view.rs:{}:{column}", index + 1)
+}
+
+/// A plain-text file has no sticky lines, so its sticky header height stays 0. Opening the file
+/// and typing in it rerun the sticky-header computation, which must not write that 0 again:
+/// each write restyles the header.
+fn a_plain_text_file_opened_and_edited_never_writes_the_sticky_header_height() {
+    let fixture = Fixture::new().file("a.txt", "alpha\n");
+    let reports = fixture.profile().join("effect-writes");
+    std::fs::create_dir_all(&reports).unwrap();
+    let mut lapce = Lapce::start(
+        fixture.env("FLOEM_EFFECT_WRITES_DIR", reports.to_str().unwrap()),
+    );
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.focus_editor();
+    lapce.type_text("x");
+    lapce.settle();
+    let writes = lapce.effect_writes();
+    assert!(!writes.is_empty(), "floem counts effect writes in this run");
+    let site = sticky_header_effect_site();
+    let sticky: Vec<_> = writes
+        .iter()
+        .filter(|(_, effect, _)| *effect == site)
+        .collect();
+    assert!(
+        sticky.is_empty(),
+        "the sticky-header effect at {site} wrote: {sticky:?}"
     );
 }
 

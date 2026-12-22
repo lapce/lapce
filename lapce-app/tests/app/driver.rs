@@ -535,6 +535,28 @@ impl Lapce {
         serde_json::from_str(&reply).unwrap_or_else(|e| panic!("{e}: {reply}"))
     }
 
+    /// The signal writes floem counted in effects on Lapce's thread so far, as (write site,
+    /// effect site, writes). Counting is on only with `FLOEM_EFFECT_WRITES_DIR` set when Lapce
+    /// starts. Headless backend only: the window backend's Lapce is another process.
+    pub fn effect_writes(&mut self) -> Vec<(String, String, u64)> {
+        assert!(
+            self.backend != Backend::Window,
+            "effect writes are counted in Lapce's process"
+        );
+        on_main(|_| {
+            floem::reactive::effect_write_counts()
+                .into_iter()
+                .map(|c| {
+                    (
+                        c.write_site.to_string(),
+                        c.effect_site.to_string(),
+                        c.writes,
+                    )
+                })
+                .collect()
+        })
+    }
+
     /// Writes a PNG of the window to `path`, for looking at by hand; no test compares it.
     #[allow(dead_code)]
     pub fn save_screenshot(&mut self, path: &Path) {
