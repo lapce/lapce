@@ -6665,33 +6665,45 @@ fn settings_controls_fit_a_narrow_settings_list() {
     );
 }
 
-fn a_narrow_settings_list_does_not_scroll_sideways() {
-    let mut lapce = Lapce::start(Fixture::new());
-    resized_window_layout(&mut lapce, NARROW.0, NARROW.1);
-    let ((x, y, w, h), before) = settings_list(&mut lapce);
-    let first_x = |nodes: &[String]| bounds(&nodes[0]).unwrap().0;
-    let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+fn move_pointer(lapce: &Lapce, x: f64, y: f64) {
     lapce.with_headless(move |lapce| {
         let window = lapce.app.windows()[0];
         lapce.app.send_window_event(
             window,
             winit::event::WindowEvent::PointerMoved {
                 device_id: None,
-                position: winit::dpi::PhysicalPosition::new(cx, cy),
+                position: winit::dpi::PhysicalPosition::new(x, y),
                 primary: true,
                 source: winit::event::PointerSource::Mouse,
             },
         );
+    });
+}
+
+/// Turns the wheel by these lines with the pointer at `x`, `y`.
+fn turn_wheel(lapce: &Lapce, x: f64, y: f64, across: f32, down: f32) {
+    move_pointer(lapce, x, y);
+    lapce.with_headless(move |lapce| {
+        let window = lapce.app.windows()[0];
         lapce.app.send_window_event(
             window,
             winit::event::WindowEvent::MouseWheel {
                 device_id: None,
-                delta: winit::event::MouseScrollDelta::LineDelta(-20.0, 0.0),
+                delta: winit::event::MouseScrollDelta::LineDelta(across, down),
                 phase: winit::event::TouchPhase::Moved,
                 source: winit::event::ScrollSource::Unknown,
             },
         );
     });
+}
+
+fn a_narrow_settings_list_does_not_scroll_sideways() {
+    let mut lapce = Lapce::start(Fixture::new());
+    resized_window_layout(&mut lapce, NARROW.0, NARROW.1);
+    let ((x, y, w, h), before) = settings_list(&mut lapce);
+    let first_x = |nodes: &[String]| bounds(&nodes[0]).unwrap().0;
+    let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+    turn_wheel(&lapce, cx, cy, -20.0, 0.0);
     lapce.settle();
     let outline = lapce.snapshot();
     let after: Vec<String> = nodes(&outline)
@@ -6767,27 +6779,20 @@ fn theme_colour_over(
     [mix(r, under[0]), mix(g, under[1]), mix(b, under[2])]
 }
 
-/// A vertical scroll bar's handle in a screenshot: the box of its pixels, and the colour the bar
-/// lies on.
+/// A vertical scroll bar's handle at rest, in a screenshot.
 #[derive(Clone, Copy, Debug)]
 struct HandleBox {
+    /// Its leftmost, top and bottom pixels, where it is one colour.
     left: usize,
     top: usize,
-    right: usize,
     bottom: usize,
+    /// A pixel inside it, and the colour the handle lies on there.
+    middle: (f64, f64),
     under: [u8; 3],
 }
 
-impl HandleBox {
-    fn middle(&self) -> (f64, f64) {
-        (
-            ((self.left + self.right) / 2) as f64,
-            ((self.top + self.bottom) / 2) as f64,
-        )
-    }
-}
-
-/// The handle at rest of the vertical scroll bar of the scroll view with these bounds.
+/// The handle of the vertical scroll bar of the scroll view with these bounds, found down the
+/// middle of the bar's place. Text under the handle would break it up.
 fn vertical_handle(
     lapce: &mut Lapce,
     what: &str,
@@ -6795,31 +6800,56 @@ fn vertical_handle(
 ) -> HandleBox {
     use lapce_app::config::color::LapceColor;
     let image = Screenshot::take(lapce);
-    // The track's end, which the handle at the top does not reach.
-    let under = image.at(x + w - 5.0, y + h - 6.0).expect("in the window");
-    let rest = theme_colour_over(lapce, LapceColor::LAPCE_SCROLL_BAR, 1.0, under);
-    let (mut left, mut top, mut right, mut bottom) = (usize::MAX, usize::MAX, 0, 0);
-    for px in (x + w - 12.0) as usize..(x + w) as usize {
-        for py in y as usize..(y + h) as usize {
-            if image
-                .at(px as f64, py as f64)
-                .is_some_and(|p| close(p, rest))
-            {
-                (left, right) = (left.min(px), right.max(px));
-                (top, bottom) = (top.min(py), bottom.max(py));
+    let bar = x + w - 5.0;
+    let beside = x + w - 14.0;
+    let mut rests: Vec<([u8; 3], [u8; 3])> = Vec::new();
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    for py in y.ceil() as usize..(y + h) as usize {
+        let Some(under) = image.at(beside, py as f64) else {
+            break;
+        };
+        let rest = match rests.iter().find(|(of, _)| *of == under) {
+            Some((_, rest)) => *rest,
+            None => {
+                let rest = theme_colour_over(
+                    lapce,
+                    LapceColor::LAPCE_SCROLL_BAR,
+                    1.0,
+                    under,
+                );
+                rests.push((under, rest));
+                rest
             }
+        };
+        if !close(image.at(bar, py as f64).unwrap(), rest) {
+            continue;
+        }
+        match runs.last_mut() {
+            Some((_, bottom)) if *bottom + 1 == py => *bottom = py,
+            _ => runs.push((py, py)),
         }
     }
+    let (top, bottom) = runs
+        .into_iter()
+        .max_by_key(|(top, bottom)| bottom - top)
+        .unwrap_or_else(|| panic!("{what}: no handle in {x},{y} {w}x{h}"));
     assert!(
-        left < right && top + 14 <= bottom && left + 6 <= right,
-        "{what}: no handle of {rest:?} over {under:?} in {x},{y} {w}x{h}"
+        bottom >= top + 10,
+        "{what}: the handle is only {top} to {bottom} in {x},{y} {w}x{h}"
     );
+    let middle = (bar.round(), ((top + bottom) / 2) as f64);
+    let colour = image.at(middle.0, middle.1).unwrap();
+    let left = (0..=middle.0 as usize)
+        .rev()
+        .take_while(|px| image.at(*px as f64, middle.1) == Some(colour))
+        .last()
+        .unwrap();
     HandleBox {
         left,
         top,
-        right,
         bottom,
-        under,
+        middle,
+        under: image.at(beside, middle.1).unwrap(),
     }
 }
 
@@ -6846,32 +6876,36 @@ fn long_lists() -> Fixture {
         .themes(20)
 }
 
-/// The scroll view of the file explorer, which Lapce starts with, in [`long_lists`]' folder.
+/// The scroll view of the file explorer, which Lapce starts with, in [`long_lists`]' folder. It is
+/// scrolled past the folder's path, which would show under the handle.
 fn long_file_explorer(lapce: &mut Lapce) -> (f64, f64, f64, f64) {
     lapce.wait_for("the files show", |o| o.contains("file-05.txt"));
     lapce.settle();
-    let outline = lapce.snapshot();
-    scroll_view_of(&outline, "TreeItem \"file-05.txt\"")
+    let explorer = scroll_view_of(&lapce.snapshot(), "TreeItem \"file-05.txt\"");
+    let (x, y, w, h) = explorer;
+    turn_wheel(lapce, x + w / 2.0, y + h / 2.0, 0.0, -10.0);
+    move_pointer(lapce, x + w + 200.0, y);
+    lapce.settle();
+    explorer
 }
 
 fn scroll_bar_handles_have_round_corners() {
     let mut lapce = Lapce::start(long_lists());
     let explorer = long_file_explorer(&mut lapce);
-    let check = |lapce: &mut Lapce, what: &str, at| {
+    let mut square = Vec::new();
+    let mut check = |lapce: &mut Lapce, what: &str, at| {
         let handle = vertical_handle(lapce, what, at);
         let image = Screenshot::take(lapce);
-        let (x, y) = handle.middle();
-        let middle = image.at(x, y).unwrap();
         // The left corners only: a dropdown's own round border cuts the handle's right ones.
-        let px = handle.left;
         for py in [handle.top, handle.bottom] {
-            let corner = image.at(px as f64, py as f64).unwrap();
-            let from_under = corner[0].abs_diff(handle.under[0]);
-            let from_handle = corner[0].abs_diff(middle[0]);
-            assert!(
-                from_under < from_handle,
-                "{what}: the corner {px},{py} is {corner:?}, the middle {middle:?}, {handle:?}"
-            );
+            let corner = image.at(handle.left as f64, py as f64).unwrap();
+            let middle = image.at(handle.middle.0, handle.middle.1).unwrap();
+            if corner[0].abs_diff(handle.under[0]) >= corner[0].abs_diff(middle[0]) {
+                square.push(format!(
+                    "{what}: the corner {},{py} is {corner:?}, the middle {middle:?}, {handle:?}",
+                    handle.left
+                ));
+            }
         }
     };
     check(&mut lapce, "the file explorer", explorer);
@@ -6894,6 +6928,7 @@ fn scroll_bar_handles_have_round_corners() {
     let outline = lapce.snapshot();
     let list = scroll_view_of(&outline, "Label value=\"Lapce Light\"");
     check(&mut lapce, "the settings dropdown", list);
+    assert!(square.is_empty(), "{}", square.join("\n"));
 }
 
 fn a_scroll_bar_handle_changes_colour_under_the_pointer_in_a_dark_theme() {
@@ -6904,28 +6939,13 @@ fn a_scroll_bar_handle_changes_colour_under_the_pointer_in_a_light_theme() {
     a_handle_changes_colour_under_the_pointer("Lapce Light");
 }
 
-fn move_pointer(lapce: &Lapce, x: f64, y: f64) {
-    lapce.with_headless(move |lapce| {
-        let window = lapce.app.windows()[0];
-        lapce.app.send_window_event(
-            window,
-            winit::event::WindowEvent::PointerMoved {
-                device_id: None,
-                position: winit::dpi::PhysicalPosition::new(x, y),
-                primary: true,
-                source: winit::event::PointerSource::Mouse,
-            },
-        );
-    });
-}
-
 fn a_handle_changes_colour_under_the_pointer(theme: &str) {
     use lapce_app::config::color::LapceColor;
     let settings = format!("[core]\ncolor-theme = \"{theme}\"\n");
     let mut lapce = Lapce::start(long_lists().settings(&settings));
     let explorer = long_file_explorer(&mut lapce);
     let handle = vertical_handle(&mut lapce, theme, explorer);
-    let (x, y) = handle.middle();
+    let (x, y) = handle.middle;
     // Not over a file, whose row lights up under the handle too.
     let away = (x + 200.0, y);
     let rest =
@@ -6933,11 +6953,16 @@ fn a_handle_changes_colour_under_the_pointer(theme: &str) {
     let lit =
         theme_colour_over(&lapce, LapceColor::EDITOR_FOREGROUND, 0.5, handle.under);
     assert!(!close(rest, lit), "{rest:?} and {lit:?}");
-    let turns = |lapce: &mut Lapce, when: &str, expected: [u8; 3]| {
+    let after = |lapce: &mut Lapce, millis: u64| {
         // Headless Lapce's clock stands still, so the change of colour runs only as far as this.
-        lapce.with_headless(|lapce| lapce.app.advance_clock(Duration::from_secs(1)));
+        lapce.with_headless(move |lapce| {
+            lapce.app.advance_clock(Duration::from_millis(millis))
+        });
         lapce.settle();
-        let found = Screenshot::take(lapce).at(x, y).unwrap();
+        Screenshot::take(lapce).at(x, y).unwrap()
+    };
+    let turns = |lapce: &mut Lapce, when: &str, expected: [u8; 3]| {
+        let found = after(lapce, 1000);
         assert!(
             close(found, expected),
             "{when}: {found:?}, not {expected:?}"
@@ -6945,6 +6970,11 @@ fn a_handle_changes_colour_under_the_pointer(theme: &str) {
     };
     turns(&mut lapce, "at rest", rest);
     move_pointer(&lapce, x, y);
+    let halfway = after(&mut lapce, 150);
+    assert!(
+        !close(halfway, rest) && !close(halfway, lit),
+        "halfway from {rest:?} to {lit:?}: {halfway:?}"
+    );
     turns(&mut lapce, "under the pointer", lit);
     move_pointer(&lapce, away.0, away.1);
     turns(&mut lapce, "left again", rest);
