@@ -136,6 +136,7 @@
 - Fix Ctrl+W on Linux and Windows not closing the settings and the other tabs without an editor
 - Fix a split terminal starting another shell than the default profile's
 - Closing one debug terminal of a split ends its debug session, as closing its tab does
+- Fix Shift+Enter in Find selecting text in the editor (<https://github.com/lapce/lapce/issues/3157>)
 
 ## 0.4.6
 
