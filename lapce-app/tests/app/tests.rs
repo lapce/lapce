@@ -722,6 +722,10 @@ pub const ALL: &[Test] = &[
         an_open_settings_dropdown_list_is_as_wide_as_its_box,
     ),
     Test::headless_only(
+        "a_setting_changed_in_a_filtered_list_keeps_the_filter",
+        a_setting_changed_in_a_filtered_list_keeps_the_filter,
+    ),
+    Test::headless_only(
         "scroll_bar_handles_have_round_corners",
         scroll_bar_handles_have_round_corners,
     ),
@@ -6817,6 +6821,33 @@ fn an_open_settings_dropdown_list_is_as_wide_as_its_box() {
     assert!(
         ((list_right - list_left) - (right - left)).abs() < 0.5,
         "the open list, {list_left} to {list_right}, is as wide as its box, {left} to {right}"
+    );
+}
+
+fn a_setting_changed_in_a_filtered_list_keeps_the_filter() {
+    use floem::reactive::SignalGet;
+    let mut lapce = Lapce::start(Fixture::new());
+    settings_list(&mut lapce);
+    let color_theme = "Label value=\"Core: Color Theme\"";
+    lapce.wait_for("the whole list", |o| has_node(o, color_theme));
+    lapce.click_node("TextInput \"Search Settings\"");
+    lapce.settle();
+    lapce.type_keys("modal");
+    lapce.wait_for("the list filtered", |o| !has_node(o, color_theme));
+    let modal = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| tab.common.config.get_untracked().core.modal)
+    };
+    let before = modal(&lapce);
+    lapce.click_node("CheckBox");
+    lapce.settle();
+    // The headless backend runs no config watcher, which reloads the saved settings.
+    with_first_tab(&mut lapce, |tab| tab.reload_config());
+    assert_eq!(modal(&lapce), !before, "modal editing after the click");
+    let outline = lapce.snapshot();
+    assert!(
+        has_node(&outline, "Label value=\"Core: Modal\"")
+            && !has_node(&outline, color_theme),
+        "the list stays filtered; outline:\n{outline}"
     );
 }
 
