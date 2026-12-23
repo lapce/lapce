@@ -2015,6 +2015,12 @@ impl CommonAction for Doc {
         is_vertical: bool,
         register: &mut Register,
     ) {
+        if self.content.with_untracked(|c| c.read_only())
+            && !matches!(motion_mode, MotionMode::Yank { .. })
+        {
+            return;
+        }
+
         let deltas = self
             .buffer
             .try_update(move |buffer| {
