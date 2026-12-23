@@ -21,7 +21,6 @@ use floem::{
     },
     style::{CursorColor, CursorStyle, PropExtractorExt, Style, TextColor},
     taffy,
-    ui_events::keyboard::Modifiers,
     views::{
         Clip, Decorators, Empty, Label, Stack, Svg,
         editor::{
@@ -2490,9 +2489,7 @@ fn find_view(
                             clickable_icon(
                                 || LapceIcons::SEARCH_BACKWARD,
                                 move || {
-                                    editor
-                                        .get_untracked()
-                                        .search_backward(Modifiers::empty());
+                                    editor.get_untracked().search_backward();
                                 },
                                 move || false,
                                 || false,
@@ -2503,9 +2500,7 @@ fn find_view(
                             clickable_icon(
                                 || LapceIcons::SEARCH_FORWARD,
                                 move || {
-                                    editor
-                                        .get_untracked()
-                                        .search_forward(Modifiers::empty());
+                                    editor.get_untracked().search_forward();
                                 },
                                 move || false,
                                 || false,
