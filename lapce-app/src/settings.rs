@@ -241,7 +241,6 @@ impl SettingsData {
                 }
             }
 
-            filtered_items.set(data_items.clone());
             items.set(data_items);
 
             let plugins = installed_plugin.get();
