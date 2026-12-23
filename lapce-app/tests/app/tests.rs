@@ -613,6 +613,14 @@ pub const ALL: &[Test] = &[
         "a_german_dead_circumflex_in_normal_mode_moves_to_the_first_non_blank",
         a_german_dead_circumflex_in_normal_mode_moves_to_the_first_non_blank,
     ),
+    Test::headless_only(
+        "a_motion_operator_changes_no_file_that_cannot_be_read_as_text",
+        a_motion_operator_changes_no_file_that_cannot_be_read_as_text,
+    ),
+    Test::headless_only(
+        "a_motion_operator_changes_no_committed_side_of_a_diff",
+        a_motion_operator_changes_no_committed_side_of_a_diff,
+    ),
     Test::both(
         "the_palette_shows_command_keys_as_this_os_labels_them",
         the_palette_shows_command_keys_as_this_os_labels_them,
@@ -5621,6 +5629,54 @@ fn a_german_dead_circumflex_in_normal_mode_moves_to_the_first_non_blank() {
         has_node(&outline, "MultilineTextInput value=\"    bc\\n\""),
         "dead ^ then x deletes the first non-blank character; outline:\n{outline}"
     );
+}
+
+fn a_motion_operator_changes_no_file_that_cannot_be_read_as_text() {
+    let fixture = Fixture::new().settings("[core]\nmodal = true\n");
+    std::fs::write(fixture.workspace().join("a.txt"), b"\xff").unwrap();
+    let mut lapce = Lapce::start(fixture);
+    editor_on_a_txt(&mut lapce);
+    assert_only_yank_works(&mut lapce);
+}
+
+fn a_motion_operator_changes_no_committed_side_of_a_diff() {
+    use floem::reactive::SignalWith;
+    use lapce_app::focus_target::FocusTarget;
+    let mut lapce = Lapce::start(
+        Fixture::new()
+            .file("changed.txt", "    before\n")
+            .git("main", &[("changed.txt", "after\n")])
+            .settings("[core]\nmodal = true\n"),
+    );
+    open_a_diff_editor(&mut lapce);
+    request_focus_on(&mut lapce, |tab| {
+        tab.main_split.diff_editors.with_untracked(|diffs| {
+            let diff = diffs.values().next().expect("a diff editor");
+            FocusTarget::Editor(diff.left.id())
+        })
+    });
+    assert_eq!(active_editor_text(&lapce), "    before\n");
+    assert_only_yank_works(&mut lapce);
+}
+
+/// Runs each motion operator on the first line of the active editor, which is read-only, and
+/// asserts that they leave its text alone and that a yank still copies the line. Headless only.
+fn assert_only_yank_works(lapce: &mut Lapce) {
+    use floem::reactive::SignalWith;
+    let text = active_editor_text(lapce);
+    for keys in ["dw", "dd", ">>", "<<"] {
+        lapce.type_keys(keys);
+        lapce.settle();
+        assert_eq!(active_editor_text(lapce), text, "the text after {keys}");
+    }
+    lapce.type_keys("yy");
+    lapce.settle();
+    let yanked = read_first_tab(lapce, |tab| {
+        tab.common
+            .register
+            .with_untracked(|register| register.unnamed.content.clone())
+    });
+    assert_eq!(yanked, text, "the line yy copied");
 }
 
 fn the_palette_shows_command_keys_as_this_os_labels_them() {
