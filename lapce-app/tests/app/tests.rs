@@ -71,6 +71,10 @@ pub const ALL: &[Test] = &[
         "ime_text_reaches_the_find_input",
         ime_text_reaches_the_find_input,
     ),
+    Test::headless_only(
+        "enter_and_shift_enter_in_find_move_the_caret_without_selecting",
+        enter_and_shift_enter_in_find_move_the_caret_without_selecting,
+    ),
     Test::both(
         "ime_text_reaches_the_focused_editor",
         ime_text_reaches_the_focused_editor,
@@ -4325,6 +4329,45 @@ fn ime_text_reaches_the_find_input() {
         lapce.document_text("a.txt").as_deref(),
         Some("alpha\n"),
         "a.txt's document"
+    );
+}
+
+fn enter_and_shift_enter_in_find_move_the_caret_without_selecting() {
+    use floem::reactive::{SignalGet, SignalWith};
+    let mut lapce =
+        Lapce::start(Fixture::new().file("a.txt", "alpha\nbeta\nalpha\n"));
+    // The click lands below the text, so the caret starts after both matches.
+    editor_on_a_txt(&mut lapce);
+    let selected = |lapce: &Lapce| {
+        lapce.with_app(|app| {
+            let windows = app.windows.get_untracked();
+            let tabs = windows.values().next().unwrap().window_tabs.get_untracked();
+            let main_split = &tabs.iter().next().unwrap().1.main_split;
+            let editor = main_split.active_editor.get_untracked().unwrap();
+            editor.cursor().with_untracked(|cursor| {
+                let selection = cursor.edit_selection(&editor.editor.rope_text());
+                let regions = selection.regions().iter();
+                regions.map(|r| (r.start, r.end)).collect::<Vec<_>>()
+            })
+        })
+    };
+    lapce.press_command_key("f", &[]);
+    lapce.settle();
+    lapce.type_text("alpha");
+    lapce.settle();
+
+    lapce.press_key("Enter", &[]);
+    lapce.settle();
+    assert_eq!(selected(&lapce), [(0, 0)], "Enter wraps to the first match");
+    lapce.press_key("Enter", &[]);
+    lapce.settle();
+    assert_eq!(selected(&lapce), [(11, 11)], "Enter, at the second match");
+    lapce.press_key("Enter", &["shift"]);
+    lapce.settle();
+    assert_eq!(
+        selected(&lapce),
+        [(0, 0)],
+        "Shift+Enter, at the first match"
     );
 }
 

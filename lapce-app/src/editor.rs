@@ -1068,10 +1068,10 @@ impl EditorData {
                 self.search_whole_word_forward(mods);
             }
             FocusCommand::SearchForward => {
-                self.search_forward(mods);
+                self.search_forward();
             }
             FocusCommand::SearchBackward => {
-                self.search_backward(mods);
+                self.search_backward();
             }
             FocusCommand::Save => {
                 self.save(true, || {});
@@ -2485,7 +2485,7 @@ impl EditorData {
         }
     }
 
-    fn search_forward(&self, mods: Modifiers) {
+    fn search_forward(&self) {
         let offset = self.cursor().with_untracked(|c| c.offset());
         let text = self
             .doc()
@@ -2497,12 +2497,12 @@ impl EditorData {
             self.run_move_command(
                 &lapce_core::movement::Movement::Offset(start),
                 None,
-                mods,
+                Modifiers::empty(),
             );
         }
     }
 
-    fn search_backward(&self, mods: Modifiers) {
+    fn search_backward(&self) {
         let offset = self.cursor().with_untracked(|c| c.offset());
         let text = self
             .doc()
@@ -2514,7 +2514,7 @@ impl EditorData {
             self.run_move_command(
                 &lapce_core::movement::Movement::Offset(start),
                 None,
-                mods,
+                Modifiers::empty(),
             );
         }
     }
