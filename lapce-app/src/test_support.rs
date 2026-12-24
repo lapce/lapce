@@ -101,6 +101,7 @@ impl HeadlessLapce {
         drop(self.app);
         for window in windows.values() {
             window.shutdown_proxies();
+            window.scope.dispose();
         }
         LapceDb::global().wait_until_written();
     }
