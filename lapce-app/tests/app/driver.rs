@@ -16,6 +16,8 @@ use std::{
 };
 
 use floem::reactive::{SignalGet, SignalWith};
+use floem::window::WindowId;
+use lapce_rpc::core::CoreRpcHandler;
 use serde_json::{Value, json};
 
 use crate::Test;
@@ -59,8 +61,8 @@ enum Waited<T> {
     Done(T),
     /// Lapce settled at least once, and the condition never held then.
     NeverHeld,
-    /// Lapce never settled, so nothing was judged.
-    NeverSettled,
+    /// Lapce never settled, so nothing was judged. It holds what was pending last.
+    NeverSettled(String),
 }
 
 /// What the main thread holds while a headless Lapce runs.
@@ -411,9 +413,9 @@ impl Lapce {
             (last.len() == count).then(|| last.clone())
         }) {
             Waited::Done(windows) => windows,
-            Waited::NeverSettled => {
+            Waited::NeverSettled(pending) => {
                 panic!(
-                    "Lapce did not settle in {bound:?}, waiting for {count} windows"
+                    "Lapce did not settle in {bound:?}, waiting for {count} windows; {pending}"
                 )
             }
             Waited::NeverHeld => panic!(
@@ -740,8 +742,8 @@ impl Lapce {
             done(&last).then(|| last.clone())
         }) {
             Waited::Done(outline) => outline,
-            Waited::NeverSettled => panic!(
-                "{what}: Lapce did not settle in {bound:?}; last outline:\n{}",
+            Waited::NeverSettled(pending) => panic!(
+                "{what}: Lapce did not settle in {bound:?}; {pending}\nlast outline:\n{}",
                 self.snapshot()
             ),
             Waited::NeverHeld => panic!(
@@ -757,8 +759,8 @@ impl Lapce {
         let bound = remaining();
         match self.wait_settled(bound, |_| done().then_some(())) {
             Waited::Done(()) => {}
-            Waited::NeverSettled => {
-                panic!("{what}: Lapce did not settle in {bound:?}")
+            Waited::NeverSettled(pending) => {
+                panic!("{what}: Lapce did not settle in {bound:?}; {pending}")
             }
             Waited::NeverHeld => panic!("{what} did not happen in {bound:?}"),
         }
@@ -770,8 +772,8 @@ impl Lapce {
         let bound = remaining();
         match self.wait_settled(bound, |lapce| done(lapce).then_some(())) {
             Waited::Done(()) => {}
-            Waited::NeverSettled => {
-                panic!("{what}: Lapce did not settle in {bound:?}")
+            Waited::NeverSettled(pending) => {
+                panic!("{what}: Lapce did not settle in {bound:?}; {pending}")
             }
             Waited::NeverHeld => panic!("{what} did not happen in {bound:?}"),
         }
@@ -783,9 +785,9 @@ impl Lapce {
     pub fn never(&mut self, period: Duration, what: &str, wrong: impl Fn() -> bool) {
         match self.wait_settled(period, |_| wrong().then_some(())) {
             Waited::Done(()) => panic!("{what}"),
-            Waited::NeverSettled => {
+            Waited::NeverSettled(pending) => {
                 panic!(
-                    "{what}: Lapce did not settle in {period:?}, so nothing was judged"
+                    "{what}: Lapce did not settle in {period:?}, so nothing was judged; {pending}"
                 )
             }
             Waited::NeverHeld => {}
@@ -801,16 +803,17 @@ impl Lapce {
     ) -> Waited<T> {
         let until = Instant::now() + bound;
         let mut settled = false;
+        let mut pending = String::new();
         while Instant::now() < until {
             // floem's settle reports pending work this way. Any other failure means there is
             // no window to settle, so the moment is as settled as it gets.
-            let pending = self
-                .mcp
-                .call("settle", json!({ "timeout_ms": 1000 }))
-                .is_err_and(|error| {
-                    error.contains("still pending when the settle bound ran out")
-                });
-            if !pending {
+            let error = self.mcp.call("settle", json!({ "timeout_ms": 1000 })).err();
+            let left = error.filter(|error| {
+                error.contains("still pending when the settle bound ran out")
+            });
+            if let Some(left) = left {
+                pending = left;
+            } else {
                 settled = true;
                 if let Some(value) = judge(self) {
                     return Waited::Done(value);
@@ -821,7 +824,7 @@ impl Lapce {
         if settled {
             Waited::NeverHeld
         } else {
-            Waited::NeverSettled
+            Waited::NeverSettled(pending)
         }
     }
 
@@ -979,6 +982,32 @@ impl Lapce {
             #[cfg(not(feature = "automation"))]
             Backend::Window => unreachable!(),
         }
+    }
+}
+
+impl Lapce {
+    /// Asks one of Lapce's windows to close, as a window manager's close button does. Headless
+    /// only.
+    pub fn close_by_request(&mut self, window: WindowId) {
+        on_main(move |state| {
+            let app = &mut state.lapce.as_mut().expect("Lapce is running").lapce.app;
+            app.send_window_event(window, winit::event::WindowEvent::CloseRequested);
+        });
+    }
+
+    /// Each window with where its proxy sends its notifications, to send one after the window
+    /// or Lapce has ended, as a terminal that is slow to end does. Headless only.
+    pub fn proxies(&self) -> Vec<(WindowId, CoreRpcHandler)> {
+        self.with_app(|app| {
+            let windows = app.windows.get_untracked();
+            windows
+                .iter()
+                .map(|(id, window)| {
+                    let tabs = window.window_tabs.get_untracked();
+                    (*id, tabs[0].1.proxy.core_rpc.clone())
+                })
+                .collect()
+        })
     }
 }
 

@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use lapce_rpc::terminal::TermId;
 use serde_json::json;
 
 use crate::{
@@ -46,6 +47,14 @@ pub const ALL: &[Test] = &[
     Test::both(
         "closing_the_last_window_by_request_and_starting_again_reopens_the_file",
         closing_the_last_window_by_request_and_starting_again_reopens_the_file,
+    ),
+    Test::headless_only(
+        "a_terminal_that_ends_after_lapce_stopped_does_not_hold_up_the_next_lapce",
+        a_terminal_that_ends_after_lapce_stopped_does_not_hold_up_the_next_lapce,
+    ),
+    Test::headless_only(
+        "a_terminal_that_ends_after_its_window_closed_does_not_hold_up_lapce",
+        a_terminal_that_ends_after_its_window_closed_does_not_hold_up_lapce,
     ),
     Test::headless_only(
         "an_ime_preedit_shows_in_the_find_and_replace_inputs",
@@ -609,6 +618,62 @@ pub const ALL: &[Test] = &[
         "a_file_changed_and_saved_shows_as_changed_in_the_explorer_status_bar_and_source_control",
         a_file_changed_and_saved_shows_as_changed_in_the_explorer_status_bar_and_source_control,
     ),
+    Test::headless_only(
+        "a_letter_after_another_program_made_the_file_shorter_goes_to_its_end",
+        a_letter_after_another_program_made_the_file_shorter_goes_to_its_end,
+    ),
+    Test::headless_only(
+        "enter_after_another_program_made_the_file_shorter_adds_a_line_at_its_end",
+        enter_after_another_program_made_the_file_shorter_adds_a_line_at_its_end,
+    ),
+    Test::headless_only(
+        "selections_move_with_the_text_another_program_changed",
+        selections_move_with_the_text_another_program_changed,
+    ),
+    Test::headless_only(
+        "a_caret_in_what_another_program_changed_stays_between_two_characters",
+        a_caret_in_what_another_program_changed_stays_between_two_characters,
+    ),
+    Test::headless_only(
+        "every_editor_on_a_file_keeps_its_caret_within_the_text",
+        every_editor_on_a_file_keeps_its_caret_within_the_text,
+    ),
+    Test::headless_only(
+        "a_caret_in_unsaved_text_is_there_again_after_a_restart",
+        a_caret_in_unsaved_text_is_there_again_after_a_restart,
+    ),
+    Test::headless_only(
+        "a_file_made_shorter_while_lapce_was_closed_opens_with_its_caret_at_the_end",
+        a_file_made_shorter_while_lapce_was_closed_opens_with_its_caret_at_the_end,
+    ),
+    Test::headless_only(
+        "snippet_placeholders_move_with_the_text",
+        snippet_placeholders_move_with_the_text,
+    ),
+    Test::headless_only(
+        "undo_and_redo_of_another_programs_change_keep_the_caret_within_the_text",
+        undo_and_redo_of_another_programs_change_keep_the_caret_within_the_text,
+    ),
+    Test::headless_only(
+        "ctrl_u_after_typing_over_the_text_keeps_the_caret_within_it",
+        ctrl_u_after_typing_over_the_text_keeps_the_caret_within_it,
+    ),
+    Test::headless_only(
+        "ctrl_u_after_another_program_made_the_file_shorter_keeps_the_caret_within_it",
+        ctrl_u_after_another_program_made_the_file_shorter_keeps_the_caret_within_it,
+    ),
+    Test::headless_only(
+        "an_undo_keeps_which_caret_was_made_last",
+        an_undo_keeps_which_caret_was_made_last,
+    ),
+    Test::headless_only(
+        "a_letter_typed_in_the_find_field_is_painted_with_its_matches",
+        a_letter_typed_in_the_find_field_is_painted_with_its_matches,
+    ),
+    Test::headless_only(
+        "a_letter_that_leaves_the_palette_empty_is_painted",
+        a_letter_that_leaves_the_palette_empty_is_painted,
+    ),
     Test::both(
         "go_to_location_from_the_palette_confirms_a_preview_tab",
         go_to_location_from_the_palette_confirms_a_preview_tab,
@@ -714,6 +779,10 @@ pub const ALL: &[Test] = &[
         settings_controls_fit_a_narrow_settings_list,
     ),
     Test::headless_only(
+        "a_diff_scrolls_as_far_as_the_lines_it_shows",
+        a_diff_scrolls_as_far_as_the_lines_it_shows,
+    ),
+    Test::headless_only(
         "a_narrow_settings_list_does_not_scroll_sideways",
         a_narrow_settings_list_does_not_scroll_sideways,
     ),
@@ -789,6 +858,7 @@ pub const ALL: &[Test] = &[
         "a_file_lapce_deleted_keeps_only_the_tabs_with_unsaved_text",
         a_file_lapce_deleted_keeps_only_the_tabs_with_unsaved_text,
     ),
+    #[cfg(target_os = "linux")]
     Test::headless_only(
         "a_file_that_cannot_go_to_the_trash_keeps_its_tab_and_says_so",
         a_file_that_cannot_go_to_the_trash_keeps_its_tab_and_says_so,
@@ -5620,6 +5690,38 @@ fn closing_the_last_window_by_request_and_starting_again_reopens_the_file() {
     a_txt_is_open_again(fixture, open);
 }
 
+fn a_terminal_that_ends_after_lapce_stopped_does_not_hold_up_the_next_lapce() {
+    let fixture = Fixture::new().file("a.txt", "alpha\n");
+    let mut lapce = Lapce::start(fixture.clone());
+    lapce.settle();
+    let (_, proxy) = lapce.proxies().remove(0);
+    lapce.close_the_last_window_by_request();
+    drop(lapce);
+    proxy.terminal_process_stopped(TermId::next(), None);
+    let mut lapce = Lapce::start(fixture);
+    lapce.settle();
+}
+
+/// The first of two windows runs on after the second has closed.
+fn a_terminal_that_ends_after_its_window_closed_does_not_hold_up_lapce() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    lapce.settle();
+    let (first, _) = lapce.proxies().remove(0);
+    lapce.run_command("New Window");
+    let (second, proxy) = lapce
+        .proxies()
+        .into_iter()
+        .find(|(window, _)| *window != first)
+        .expect("a second window");
+    lapce.close_by_request(second);
+    lapce.settle();
+    assert_eq!(lapce.windows().len(), 1, "windows after the close");
+    proxy.terminal_process_stopped(TermId::next(), None);
+    // The proxy's thread marks a notification it still takes as pending.
+    std::thread::sleep(Duration::from_millis(100));
+    lapce.settle();
+}
+
 fn a_middle_click_on_a_tab_closes_it_and_keeps_the_selected_tab() {
     let mut lapce = Lapce::start(three_files());
     open_confirmed(&mut lapce, "a.txt");
@@ -5642,6 +5744,317 @@ fn a_middle_click_on_a_tab_closes_it_and_keeps_the_selected_tab() {
          selected: {selected:?}; outline:\n{outline}"
     );
     assert_eq!(lapce.windows().len(), 1, "Lapce runs on with its window");
+}
+
+/// The editors on a.txt, each with its text and its selections, oldest first.
+fn a_txt_carets(lapce: &Lapce) -> Vec<(String, Vec<(usize, usize)>)> {
+    use floem::reactive::SignalWith;
+    lapce.with_app(|app| {
+        a_txt_editors(app)
+            .iter()
+            .map(|editor| {
+                let text = editor.doc().buffer.with_untracked(|b| b.to_string());
+                let regions = editor.cursor().with_untracked(|cursor| {
+                    cursor
+                        .regions_iter()
+                        .map(|(start, end, _)| (start, end))
+                        .collect()
+                });
+                (text, regions)
+            })
+            .collect()
+    })
+}
+
+fn a_txt_editors(
+    app: &lapce_app::app::AppData,
+) -> Vec<lapce_app::editor::EditorData> {
+    use floem::reactive::SignalWith;
+    let tab = app.active_window_tab().unwrap();
+    let mut editors: Vec<_> = tab.main_split.editors.with_editors_untracked(|e| {
+        e.values()
+            .filter(|editor| {
+                editor.doc().content.with_untracked(|content| {
+                    content.path().is_some_and(|path| path.ends_with("a.txt"))
+                })
+            })
+            .cloned()
+            .collect()
+    });
+    editors.sort_by_key(|editor| editor.id().to_raw());
+    editors
+}
+
+/// Selects `regions` in the `nth` editor on a.txt.
+fn select_in_a_txt(lapce: &mut Lapce, nth: usize, regions: &[(usize, usize)]) {
+    use floem::reactive::SignalUpdate;
+    let regions = regions.to_vec();
+    lapce.with_app(move |app| {
+        let mut selection = lapce_core::selection::Selection::new();
+        for (start, end) in regions {
+            selection.add_region(lapce_core::selection::SelRegion::new(
+                start,
+                end,
+                lapce_core::cursor::CursorAffinity::Backward,
+                None,
+            ));
+        }
+        a_txt_editors(app)[nth]
+            .cursor()
+            .update(|cursor| cursor.set_insert(selection));
+    });
+    lapce.settle();
+}
+
+/// Reports `text` as what another program wrote to a.txt, as the proxy does. A write to the
+/// file itself can be read half done.
+fn a_txt_written_outside(lapce: &mut Lapce, text: &'static str) {
+    use floem::reactive::SignalGet;
+    lapce.with_app(move |app| {
+        let editor = a_txt_editors(app).remove(0);
+        let path = editor
+            .doc()
+            .content
+            .get_untracked()
+            .path()
+            .cloned()
+            .unwrap();
+        app.active_window_tab()
+            .unwrap()
+            .main_split
+            .open_file_changed(
+                &path,
+                &lapce_rpc::core::FileChanged::Change(text.to_string()),
+            );
+    });
+    lapce.settle();
+    assert_eq!(a_txt_carets(lapce)[0].0, text, "the new text");
+}
+
+fn a_letter_after_another_program_made_the_file_shorter_goes_to_its_end() {
+    a_key_after_a_shorter_file("x", "o\nx");
+}
+
+fn enter_after_another_program_made_the_file_shorter_adds_a_line_at_its_end() {
+    a_key_after_a_shorter_file("Enter", "o\n\n");
+}
+
+/// Presses `key` with the caret at the end of a file that another program then made shorter.
+fn a_key_after_a_shorter_file(key: &str, text: &str) {
+    let mut lapce =
+        Lapce::start(Fixture::new().file("a.txt", "alpha\nbeta\ngamma\n"));
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.focus_editor();
+    lapce.press_command_key("End", &[]);
+    lapce.settle();
+    a_txt_written_outside(&mut lapce, "o\n");
+    lapce.press_key(key, &[]);
+    lapce.settle();
+    assert_eq!(
+        a_txt_carets(&lapce),
+        [(text.to_string(), vec![(text.len(), text.len())])],
+        "after {key}"
+    );
+}
+
+/// The selections in a.txt after another program wrote `after` over `before`.
+fn selections_after_a_write(
+    before: &str,
+    regions: &[(usize, usize)],
+    after: &'static str,
+) -> Vec<(usize, usize)> {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", before));
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.focus_editor();
+    select_in_a_txt(&mut lapce, 0, regions);
+    a_txt_written_outside(&mut lapce, after);
+    let (_, selections) = a_txt_carets(&lapce).remove(0);
+    selections
+}
+
+fn selections_move_with_the_text_another_program_changed() {
+    // Above the change, from inside it to below it, and below it.
+    assert_eq!(
+        selections_after_a_write(
+            "one two\nthree\nfour five\n",
+            &[(4, 7), (9, 16), (19, 23)],
+            "one two\n3\nfour five\n",
+        ),
+        [(4, 7), (9, 12), (15, 19)]
+    );
+}
+
+fn a_caret_in_what_another_program_changed_stays_between_two_characters() {
+    assert_eq!(
+        selections_after_a_write("a12345b\n", &[(2, 2)], "a\u{e9}\u{e9}b\n"),
+        [(1, 1)]
+    );
+}
+
+fn a_caret_in_unsaved_text_is_there_again_after_a_restart() {
+    let fixture = Fixture::new().file("a.txt", "alpha\nbeta\n");
+    let mut lapce = Lapce::start(fixture.clone());
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.focus_editor();
+    select_in_a_txt(&mut lapce, 0, &[(0, 0)]);
+    lapce.type_text("one two ");
+    select_in_a_txt(&mut lapce, 0, &[(4, 4)]);
+    let before = a_txt_carets(&lapce);
+    assert_eq!(before[0].1, [(4, 4)]);
+    lapce.close_the_last_window_by_request();
+    drop(lapce);
+    let mut lapce = Lapce::start(fixture);
+    lapce.settle();
+    assert_eq!(a_txt_carets(&lapce), before);
+}
+
+fn a_file_made_shorter_while_lapce_was_closed_opens_with_its_caret_at_the_end() {
+    let fixture = Fixture::new().file("a.txt", "alpha\nbeta\n");
+    let mut lapce = Lapce::start(fixture.clone());
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.focus_editor();
+    lapce.press_command_key("End", &[]);
+    lapce.settle();
+    lapce.close_the_last_window_by_request();
+    drop(lapce);
+    std::fs::write(fixture.workspace().join("a.txt"), "o\n").unwrap();
+    let mut lapce = Lapce::start(fixture);
+    lapce.wait_for("a.txt open again", |o| {
+        has_node(o, "MultilineTextInput value=\"o\\n\"")
+    });
+    lapce.type_text("x");
+    lapce.settle();
+    assert_eq!(a_txt_carets(&lapce), [("o\nx".to_string(), vec![(3, 3)])]);
+}
+
+fn snippet_placeholders_move_with_the_text() {
+    use floem::reactive::{SignalGet, SignalUpdate};
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "one\ntwo\n"));
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.with_app(|app| {
+        a_txt_editors(app)[0]
+            .snippet
+            .set(Some(vec![(1, (0, 3)), (2, (4, 7))]));
+    });
+    let placeholders = |lapce: &Lapce| {
+        lapce.with_app(|app| a_txt_editors(app)[0].snippet.get_untracked())
+    };
+    a_txt_written_outside(&mut lapce, "ones\ntwo\n");
+    assert_eq!(placeholders(&lapce), Some(vec![(1, (0, 3)), (2, (5, 8))]));
+
+    // One that is typed into takes in what is typed.
+    lapce.focus_editor();
+    select_in_a_txt(&mut lapce, 0, &[(0, 0)]);
+    lapce.type_text("x");
+    lapce.settle();
+    assert_eq!(placeholders(&lapce), Some(vec![(1, (0, 4)), (2, (6, 9))]));
+}
+
+fn every_editor_on_a_file_keeps_its_caret_within_the_text() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\nbeta\n"));
+    split_a_file(&mut lapce);
+    select_in_a_txt(&mut lapce, 0, &[(11, 11)]);
+    select_in_a_txt(&mut lapce, 1, &[(2, 2)]);
+    a_txt_written_outside(&mut lapce, "al\n");
+    let text = "al\n".to_string();
+    assert_eq!(
+        a_txt_carets(&lapce),
+        [(text.clone(), vec![(3, 3)]), (text, vec![(2, 2)])],
+        "after another program's change"
+    );
+
+    // An edit in one of the two editors.
+    select_in_a_txt(&mut lapce, 0, &[(0, 3)]);
+    select_in_a_txt(&mut lapce, 1, &[(3, 3)]);
+    lapce.type_text("x");
+    lapce.settle();
+    let text = "x".to_string();
+    assert_eq!(
+        a_txt_carets(&lapce),
+        [(text.clone(), vec![(1, 1)]), (text, vec![(1, 1)])],
+        "after an edit of the whole text in one of the two"
+    );
+    select_in_a_txt(&mut lapce, 0, &[(0, 0)]);
+    lapce.type_text("y");
+    lapce.settle();
+    let text = "yx".to_string();
+    assert_eq!(
+        a_txt_carets(&lapce),
+        [(text.clone(), vec![(1, 1)]), (text, vec![(2, 2)])],
+        "after an edit of a part of the text"
+    );
+}
+
+fn ctrl_u_after_typing_over_the_text_keeps_the_caret_within_it() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\nbeta\n"));
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.focus_editor();
+    select_in_a_txt(&mut lapce, 0, &[(11, 11)]);
+    lapce.press_command_key("a", &[]);
+    lapce.press_key("x", &[]);
+    lapce.press_command_key("u", &[]);
+    lapce.settle();
+    assert_eq!(a_txt_carets(&lapce), [("x".to_string(), vec![(1, 1)])]);
+    lapce.press_key("y", &[]);
+    lapce.settle();
+    assert_eq!(a_txt_carets(&lapce), [("xy".to_string(), vec![(2, 2)])]);
+}
+
+/// The caret was below the change and is above it, so only the earlier one moves.
+fn ctrl_u_after_another_program_made_the_file_shorter_keeps_the_caret_within_it() {
+    let mut lapce =
+        Lapce::start(Fixture::new().file("a.txt", "alpha\nbeta\ngamma\n"));
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.focus_editor();
+    select_in_a_txt(&mut lapce, 0, &[(14, 14)]);
+    select_in_a_txt(&mut lapce, 0, &[(0, 0)]);
+    a_txt_written_outside(&mut lapce, "alpha\ngamma\n");
+    lapce.press_command_key("u", &[]);
+    lapce.settle();
+    assert_eq!(a_txt_carets(&lapce)[0].1, [(9, 9)], "in gamma, as before");
+}
+
+fn an_undo_keeps_which_caret_was_made_last() {
+    use floem::reactive::SignalWith;
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "foo foo foo\n"));
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.focus_editor();
+    select_in_a_txt(&mut lapce, 0, &[(8, 11), (0, 3)]);
+    let last = |lapce: &Lapce| {
+        lapce.with_app(|app| {
+            a_txt_editors(app)[0]
+                .cursor()
+                .with_untracked(|c| c.offset())
+        })
+    };
+    assert_eq!(last(&lapce), 3, "the first foo was selected last");
+    lapce.press_key("x", &[]);
+    lapce.press_command_key("z", &[]);
+    lapce.settle();
+    assert_eq!(a_txt_carets(&lapce)[0].1, [(0, 3), (8, 11)]);
+    assert_eq!(last(&lapce), 3, "after the undo");
+}
+
+fn undo_and_redo_of_another_programs_change_keep_the_caret_within_the_text() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\nbeta\n"));
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.focus_editor();
+    // One write is often reported twice.
+    a_txt_written_outside(&mut lapce, "o\n");
+    a_txt_written_outside(&mut lapce, "o\n");
+    let end = |lapce: &mut Lapce| {
+        lapce.press_command_key("End", &[]);
+        lapce.settle();
+    };
+    end(&mut lapce);
+    lapce.press_command_key("z", &[]);
+    lapce.settle();
+    assert_eq!(a_txt_carets(&lapce)[0].0, "alpha\nbeta\n", "one undo");
+    end(&mut lapce);
+    lapce.run_command("Redo");
+    lapce.type_text("x");
+    lapce.settle();
+    assert_eq!(a_txt_carets(&lapce), [("o\nx".to_string(), vec![(3, 3)])]);
 }
 
 /// Lapce on a.rs, holding `fn main() {}`, with `key` bound to toggle_line_comment in the user
@@ -5790,6 +6203,44 @@ fn a_file_changed_and_saved_shows_as_changed_in_the_explorer_status_bar_and_sour
         find_node(o, "ListBoxOption \"changed.txt\"")
             .is_some_and(|row| description_of(row) == Some("modified"))
     });
+}
+
+/// The frames Lapce paints for a press of `key`.
+fn paints_for_key(lapce: &mut Lapce, key: &str) -> u64 {
+    lapce.settle();
+    lapce.counts();
+    lapce.press_key(key, &[]);
+    lapce.settle();
+    lapce.counts()["paints"].as_u64().unwrap()
+}
+
+fn a_letter_typed_in_the_find_field_is_painted_with_its_matches() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\nbeta\n"));
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.focus_editor();
+    lapce.press_command_key("f", &[]);
+    for key in ["b", "e"] {
+        let paints = paints_for_key(&mut lapce, key);
+        assert!(paints > 0, "no frame shows the typed {key}");
+    }
+    let matches = lapce.with_app(|app| {
+        use floem::reactive::{SignalGet, SignalWith};
+        let tab = app.active_window_tab().unwrap();
+        let editor = tab.main_split.active_editor.get_untracked().unwrap();
+        let find = editor.doc().find_result.occurrences;
+        find.with_untracked(|found| found.regions().len())
+    });
+    assert_eq!(matches, 1, "matches of be");
+}
+
+fn a_letter_that_leaves_the_palette_empty_is_painted() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    lapce.settle();
+    lapce.press_command_key("p", &[]);
+    lapce.settle();
+    lapce.type_text("qqq");
+    let paints = paints_for_key(&mut lapce, "q");
+    assert!(paints > 0, "no frame shows the typed q");
 }
 
 fn go_to_location_from_the_palette_confirms_a_preview_tab() {
@@ -7337,9 +7788,17 @@ fn wait_deleted(lapce: &mut Lapce, name: &str) {
     });
 }
 
-/// Types at the start of the focused editor, and leaves the caret after it.
+/// Types at the start of the active editor's text.
 fn type_unsaved(lapce: &mut Lapce, text: &str) {
     lapce.focus_editor();
+    with_first_tab(lapce, |tab| {
+        use floem::reactive::{SignalGet, SignalUpdate};
+        use lapce_core::cursor::CursorAffinity;
+        let editor = tab.main_split.active_editor.get_untracked().unwrap();
+        editor.cursor().update(|cursor| {
+            cursor.set_offset(0, CursorAffinity::Backward, false, false)
+        });
+    });
     lapce.type_text(text);
     lapce.settle();
 }
@@ -7372,21 +7831,19 @@ fn assert_nothing_asked(lapce: &mut Lapce) {
     );
 }
 
-/// a.txt and b.txt, each in two splits, with a.txt active.
-fn a_and_b_in_two_splits() -> Lapce {
+/// a.txt in two splits, active, and b.txt beside it in one.
+fn a_in_two_splits_beside_b() -> Lapce {
     let mut lapce = Lapce::start(two_files());
     open_confirmed(&mut lapce, "b.txt");
     open_confirmed(&mut lapce, "a.txt");
     lapce.run_command("Split Vertical");
-    open_confirmed(&mut lapce, "b.txt");
-    open_confirmed(&mut lapce, "a.txt");
     lapce
 }
 
 fn a_deleted_file_with_no_unsaved_text_keeps_its_tabs_and_their_neighbours() {
-    let mut lapce = a_and_b_in_two_splits();
+    let mut lapce = a_in_two_splits_beside_b();
     let before = (editors_on(&lapce, "a.txt"), editors_on(&lapce, "b.txt"));
-    assert_eq!((before.0.len(), before.1.len()), (2, 2), "two of each");
+    assert_eq!((before.0.len(), before.1.len()), (2, 1), "a.txt and b.txt");
     std::fs::remove_file(lapce.fixture.workspace().join("a.txt")).unwrap();
     wait_deleted(&mut lapce, "a.txt");
     assert_nothing_asked(&mut lapce);
@@ -7403,7 +7860,7 @@ fn a_deleted_file_with_no_unsaved_text_keeps_its_tabs_and_their_neighbours() {
 }
 
 fn a_deleted_file_with_unsaved_text_keeps_its_tabs_and_their_undo() {
-    let mut lapce = a_and_b_in_two_splits();
+    let mut lapce = a_in_two_splits_beside_b();
     type_unsaved(&mut lapce, "NEW ");
     let before = (editors_on(&lapce, "a.txt"), editors_on(&lapce, "b.txt"));
     std::fs::remove_file(lapce.fixture.workspace().join("a.txt")).unwrap();
@@ -7605,9 +8062,9 @@ fn autosave_does_not_write_a_deleted_file_again() {
     });
     // A save ends it.
     save(&mut lapce);
-    wait_saved(&mut lapce, "a.txt", "NEW xalpha\n");
+    wait_saved(&mut lapce, "a.txt", "xNEW alpha\n");
     type_unsaved(&mut lapce, "y");
-    wait_saved(&mut lapce, "a.txt", "NEW xyalpha\n");
+    wait_saved(&mut lapce, "a.txt", "yxNEW alpha\n");
 }
 
 fn autosave_races_no_deletion_it_has_not_seen() {
@@ -7732,6 +8189,8 @@ fn a_file_lapce_deleted_keeps_only_the_tabs_with_unsaved_text() {
     assert_eq!(open, [0, 1, 0, 1]);
 }
 
+/// On macOS the trash is the Finder's, which a test must not ask.
+#[cfg(target_os = "linux")]
 fn a_file_that_cannot_go_to_the_trash_keeps_its_tab_and_says_so() {
     let mut lapce = Lapce::start(two_files());
     open_confirmed(&mut lapce, "a.txt");
@@ -7852,4 +8311,46 @@ fn an_autosave_that_keeps_failing_says_so_once() {
     std::fs::remove_dir(&new).unwrap();
     save(&mut lapce);
     wait_saved(&mut lapce, "new.txt", "xxxx");
+}
+
+fn a_diff_scrolls_as_far_as_the_lines_it_shows() {
+    use floem::reactive::SignalGet;
+    /// Turns the wheel far down over `(x, y)` and back, and returns how far the
+    /// right side went.
+    fn length(lapce: &mut Lapce, x: f64, y: f64) -> f64 {
+        turn_wheel(lapce, x, y, 0.0, -1000.0);
+        lapce.settle();
+        let end = read_first_tab(lapce, |tab| {
+            let diffs = tab.main_split.diff_editors.get_untracked();
+            let diff = diffs.values().next().unwrap();
+            diff.right.viewport().get_untracked().y0
+        });
+        turn_wheel(lapce, x, y, 0.0, 1000.0);
+        lapce.settle();
+        end
+    }
+    let lines = |changed: &[usize]| -> String {
+        (0..300)
+            .map(|line| match changed.contains(&line) {
+                true => format!("changed {line}\n"),
+                false => format!("line {line}\n"),
+            })
+            .collect()
+    };
+    let changed = lines(&[25, 45, 70, 90, 120, 150, 180, 210, 240]);
+    let fixture = Fixture::new().file("changed.txt", &lines(&[]));
+    let mut lapce =
+        Lapce::start(fixture.git("main", &[("changed.txt", changed.as_str())]));
+    resized_window_layout(&mut lapce, 1200, 900);
+    open_a_diff_editor(&mut lapce);
+    let expand = "Label value=\"Expand Down\"";
+    let outline =
+        lapce.wait_for("the diff folds its lines", |o| has_node(o, expand));
+    let (x, y, w, h) = find_node(&outline, expand).and_then(bounds).unwrap();
+    let (x, text_y) = (x + w / 2.0, y + 3.0 * h);
+    let folded = length(&mut lapce, x, text_y);
+    lapce.click_at(x, y + h / 2.0);
+    lapce.settle();
+    let expanded = length(&mut lapce, x, text_y);
+    assert!(expanded > folded + 20.0, "{folded} then {expanded}");
 }
