@@ -30,6 +30,9 @@ struct WatcherState {
 /// Tracks a registered 'that-which-is-watched'.
 #[doc(hidden)]
 struct Watchee {
+    /// The path as `watch` was given it, which can go through a link.
+    asked: PathBuf,
+    /// The canonical path, under which the reports come.
     path: PathBuf,
     recursive: bool,
     token: WatchToken,
@@ -85,8 +88,7 @@ impl FileWatcher {
                     watchees
                         .iter()
                         .filter(|w| w.wants_event(&event))
-                        .map(|w| w.token)
-                        .for_each(|t| events.push((t, event.clone())));
+                        .for_each(|w| events.push((w.token, w.as_asked(&event))));
                 }
 
                 peer.notify(events);
@@ -94,7 +96,7 @@ impl FileWatcher {
         });
     }
 
-    /// Begin watching `path`. As `Event`s (documented in the
+    /// Begin watching `path`, whose events name it as given here. As `Event`s (documented in the
     /// [notify](https://docs.rs/notify) crate) arrive, they are stored
     /// with the associated `token` and a task is added to the runloop's
     /// idle queue.
@@ -127,6 +129,7 @@ impl FileWatcher {
         token: WatchToken,
         filter: Option<Box<PathFilter>>,
     ) {
+        let asked = path.to_owned();
         let path = match path.canonicalize() {
             Ok(ref p) => p.to_owned(),
             Err(_) => {
@@ -137,6 +140,7 @@ impl FileWatcher {
         let mut state = self.state.lock();
 
         let w = Watchee {
+            asked,
             path,
             recursive,
             token,
@@ -238,6 +242,22 @@ impl Watchee {
         }
     }
 
+    /// The event with every path under this one named as it was asked for.
+    fn as_asked(&self, event: &Event) -> Event {
+        let mut event = event.clone();
+        for path in &mut event.paths {
+            match path.strip_prefix(&self.path) {
+                // A join with nothing would end the path in a separator.
+                Ok(rest) if rest.as_os_str().is_empty() => {
+                    path.clone_from(&self.asked)
+                }
+                Ok(rest) => *path = self.asked.join(rest),
+                Err(_) => {}
+            }
+        }
+        event
+    }
+
     fn applies_to_path(&self, path: &Path) -> bool {
         let general_case = if path.starts_with(&self.path) {
             (self.recursive || self.path == path)
@@ -271,5 +291,57 @@ fn mode_from_bool(is_recursive: bool) -> RecursiveMode {
         RecursiveMode::Recursive
     } else {
         RecursiveMode::NonRecursive
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::{path::PathBuf, time::Duration};
+
+    use crossbeam_channel::{Sender, unbounded};
+    use notify::Event;
+
+    use super::{FileWatcher, Notify, WatchToken};
+
+    struct Paths(Sender<(usize, PathBuf)>);
+
+    impl Notify for Paths {
+        fn notify(&self, events: Vec<(WatchToken, Event)>) {
+            for (token, event) in events {
+                for path in event.paths {
+                    let _ = self.0.send((token.0, path));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_report_names_the_path_each_watch_asked_for() {
+        let folder = tempfile::tempdir().unwrap();
+        let real = folder.path().join("real");
+        let linked = folder.path().join("linked");
+        std::fs::create_dir(&real).unwrap();
+        std::fs::write(real.join("a.txt"), "alpha").unwrap();
+        std::os::unix::fs::symlink(&real, &linked).unwrap();
+
+        let (sender, receiver) = unbounded();
+        let mut watcher = FileWatcher::new();
+        watcher.notify(Paths(sender));
+        watcher.watch(&linked, true, WatchToken(1));
+        watcher.watch(&real.join("a.txt"), false, WatchToken(2));
+        watcher.watch(&linked.join("a.txt"), false, WatchToken(3));
+        std::fs::write(real.join("a.txt"), "beta").unwrap();
+
+        let mut waited_for = vec![
+            (1, linked.join("a.txt")),
+            (2, real.join("a.txt")),
+            (3, linked.join("a.txt")),
+        ];
+        while !waited_for.is_empty() {
+            let (token, path) = receiver
+                .recv_timeout(Duration::from_secs(20))
+                .unwrap_or_else(|_| panic!("no report of {waited_for:?}"));
+            waited_for.retain(|waited| *waited != (token, path.clone()));
+        }
     }
 }

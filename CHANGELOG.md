@@ -15,6 +15,7 @@
 
 - Fix incorrect syntax property lookup for Fish, Fluent, Forth, Fortran and F#
 - Fix an open file read half written when another program empties it before writing it
+- Fix an open file that never takes another program's changes when it was opened through a linked folder or a link
 - Fix crash on Save All after closing settings (<https://github.com/lapce/lapce/issues/3867>)
 
 ## 0.4.6

@@ -1330,22 +1330,10 @@ impl FileWatchNotifier {
     fn handle_open_file_fs_event(&self, event: notify::Event) {
         if event.kind.is_modify() || event.kind.is_remove() {
             for path in event.paths {
-                #[cfg(windows)]
-                if let Some(path_str) = path.to_str() {
-                    const PREFIX: &str = r"\\?\";
-                    if let Some(path_str) = path_str.strip_prefix(PREFIX) {
-                        self.open_file_reported(PathBuf::from(&path_str));
-                        continue;
-                    }
+                if let Err(err) = self.changed_files.send(path) {
+                    tracing::error!("{:?}", err);
                 }
-                self.open_file_reported(path);
             }
-        }
-    }
-
-    fn open_file_reported(&self, path: PathBuf) {
-        if let Err(err) = self.changed_files.send(path) {
-            tracing::error!("{:?}", err);
         }
     }
 

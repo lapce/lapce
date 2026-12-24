@@ -737,6 +737,16 @@ pub const ALL: &[Test] = &[
         "a_scroll_bar_handle_changes_colour_under_the_pointer_in_a_light_theme",
         a_scroll_bar_handle_changes_colour_under_the_pointer_in_a_light_theme,
     ),
+    #[cfg(unix)]
+    Test::headless_only(
+        "a_file_in_a_linked_workspace_takes_another_programs_text",
+        a_file_in_a_linked_workspace_takes_another_programs_text,
+    ),
+    #[cfg(unix)]
+    Test::headless_only(
+        "a_linked_file_takes_the_text_written_to_its_target",
+        a_linked_file_takes_the_text_written_to_its_target,
+    ),
 ];
 
 fn the_explorer_lists_the_fixtures_files() {
@@ -781,9 +791,12 @@ fn a_file_emptied_and_then_written_by_another_program_is_one_change() {
         })
     };
     // A machine that stalls between the steps makes them two changes, and the try is void.
+    let (start, held): (_, &[&str]) = match cfg!(target_os = "macos") {
+        true => ("ArrowUp", &["meta"]),
+        false => ("Home", &["ctrl"]),
+    };
     for n in 0.. {
-        lapce.press_key("ArrowUp", &[]);
-        lapce.press_command_key("Home", &[]);
+        lapce.press_key(start, held);
         lapce.press_key("ArrowRight", &[]);
         lapce.press_key("ArrowRight", &[]);
         lapce.settle();
@@ -808,6 +821,67 @@ fn a_file_emptied_and_then_written_by_another_program_is_one_change() {
         assert_eq!(editor(&lapce).0, before, "after one undo");
         break;
     }
+}
+
+/// Waits until each of `files`, by the path it was opened under, shows `text`.
+#[cfg(unix)]
+fn wait_for_text(lapce: &mut Lapce, files: &[std::path::PathBuf], text: &str) {
+    let shown = |lapce: &Lapce| {
+        let files = files.to_vec();
+        lapce.with_app(move |app| {
+            use floem::reactive::SignalWith;
+            let docs = app.active_window_tab().unwrap().main_split.docs;
+            let text = |file| {
+                docs.with_untracked(|docs| {
+                    let doc = docs.get(file)?;
+                    Some(doc.buffer.with_untracked(|b| b.to_string()))
+                })
+            };
+            files.iter().map(text).collect::<Vec<_>>()
+        })
+    };
+    let started = std::time::Instant::now();
+    loop {
+        lapce.settle();
+        let shown = shown(lapce);
+        if shown.iter().all(|shown| shown.as_deref() == Some(text)) {
+            return;
+        }
+        assert!(started.elapsed() < Duration::from_secs(20), "{shown:?}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[cfg(unix)]
+fn a_file_in_a_linked_workspace_takes_another_programs_text() {
+    let fixture = Fixture::new().file("a.txt", "alpha\n");
+    let linked = fixture.workspace().to_path_buf();
+    let real = fixture.profile().join("workspace");
+    std::fs::rename(&linked, &real).unwrap();
+    std::os::unix::fs::symlink(&real, &linked).unwrap();
+    let mut lapce = Lapce::start(fixture);
+    open_confirmed(&mut lapce, "a.txt");
+    for text in ["beta\n", "gamma\n"] {
+        std::fs::write(real.join("a.txt"), text).unwrap();
+        wait_for_text(&mut lapce, &[linked.join("a.txt")], text);
+    }
+}
+
+#[cfg(unix)]
+fn a_linked_file_takes_the_text_written_to_its_target() {
+    let fixture = Fixture::new().file("a.txt", "alpha\n");
+    let real = fixture.workspace().join("a.txt");
+    let linked = fixture.workspace().join("linked.txt");
+    std::os::unix::fs::symlink(&real, &linked).unwrap();
+    let mut lapce = Lapce::start(fixture);
+    open_confirmed(&mut lapce, "linked.txt");
+    std::fs::write(&real, "beta\n").unwrap();
+    wait_for_text(&mut lapce, std::slice::from_ref(&linked), "beta\n");
+    open_confirmed(&mut lapce, "a.txt");
+    let both = [linked, real.clone()];
+    wait_for_text(&mut lapce, &both, "beta\n");
+    std::fs::write(&real, "gamma\n").unwrap();
+    wait_for_text(&mut lapce, &both, "gamma\n");
 }
 
 fn a_file_opened_from_the_explorer_shows_after_one_settle() {
