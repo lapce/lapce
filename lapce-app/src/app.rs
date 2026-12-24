@@ -1376,11 +1376,12 @@ fn editor_tab_header(
                     })
                     .ensure_visible(move || {
                         let active = editor_tab_active.get();
+                        // The group can have lost its tabs by now.
                         editor_tab
                             .with_untracked(|editor_tab| {
-                                editor_tab.children[active].1
+                                Some(editor_tab.children.get(active)?.1)
                             })
-                            .get_untracked()
+                            .map_or(Rect::ZERO, |rect| rect.get_untracked())
                     })
                     .custom_style(|s| s.hide_bars(true))
                     .style(|s| {

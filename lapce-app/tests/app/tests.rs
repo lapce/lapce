@@ -45,6 +45,14 @@ pub const ALL: &[Test] = &[
         a_ui_scale_change_with_no_resize_moves_the_panel_space_to_the_window,
     ),
     Test::both(
+        "close_all_closes_a_group_whose_last_tab_is_active",
+        close_all_closes_a_group_whose_last_tab_is_active,
+    ),
+    Test::both(
+        "a_file_deleted_outside_closes_a_group_whose_last_tab_is_active",
+        a_file_deleted_outside_closes_a_group_whose_last_tab_is_active,
+    ),
+    Test::both(
         "closing_the_last_window_by_request_and_starting_again_reopens_the_file",
         closing_the_last_window_by_request_and_starting_again_reopens_the_file,
     ),
@@ -5477,6 +5485,30 @@ fn each_state_reaches_the_semantics_stream_without_a_frame() {
 
 /// Closes the last window by the platform's close request, with no Lapce command and so no
 /// command's own session save, then starts Lapce again on the same profile.
+fn two_files_with_the_second_active() -> Lapce {
+    let mut lapce = Lapce::start(
+        Fixture::new()
+            .file("a.txt", "alpha\n")
+            .file("b.txt", "beta\n"),
+    );
+    for file in ["a.txt", "b.txt"] {
+        open_confirmed(&mut lapce, file);
+    }
+    lapce
+}
+
+fn close_all_closes_a_group_whose_last_tab_is_active() {
+    let mut lapce = two_files_with_the_second_active();
+    lapce.click_node("Button \"Close All\"");
+    lapce.wait_for("no tab is left", |o| !has_node(o, "Tab "));
+}
+
+fn a_file_deleted_outside_closes_a_group_whose_last_tab_is_active() {
+    let mut lapce = two_files_with_the_second_active();
+    std::fs::remove_file(lapce.fixture.workspace().join("b.txt")).unwrap();
+    lapce.wait_for("no tab is left", |o| !has_node(o, "Tab "));
+}
+
 fn closing_the_last_window_by_request_and_starting_again_reopens_the_file() {
     let fixture = Fixture::new().file("a.txt", "alpha\n");
     let mut lapce = Lapce::start(fixture.clone());
