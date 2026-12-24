@@ -542,7 +542,7 @@ impl Doc {
         // self.inlay_hints = None;
         Effect::batch(|| {
             let reload = |buffer: &mut Buffer| buffer.reload(content, set_pristine);
-            if let Some(delta) = self.edit_buffer(reload) {
+            if let Some(delta) = self.loaded_buffer(reload) {
                 self.apply_deltas(&[delta]);
             }
         });
@@ -558,14 +558,22 @@ impl Doc {
         }
     }
 
-    /// Every edit goes through here. None is made before the file's text is there: the text would
-    /// then be put into an edited one, which freezes the app, and the proxy has no such text.
+    /// Every edit goes through here. A read-only file takes none.
     fn edit_buffer<T>(&self, edit: impl FnOnce(&mut Buffer) -> T) -> Option<T> {
+        if self.content.with_untracked(|c| c.read_only()) {
+            return None;
+        }
+        self.loaded_buffer(edit)
+    }
+
+    /// The buffer, once the file's text is there. The text would otherwise be put into an edited
+    /// one, which freezes the app, and the proxy has no such text.
+    fn loaded_buffer<T>(&self, change: impl FnOnce(&mut Buffer) -> T) -> Option<T> {
         if !self.loaded() {
             tracing::warn!("An edit before the text is there is dropped");
             return None;
         }
-        self.buffer.try_update(edit)
+        self.buffer.try_update(change)
     }
 
     pub fn do_insert(
@@ -574,10 +582,6 @@ impl Doc {
         s: &str,
         config: &LapceConfig,
     ) -> Vec<(Rope, RopeDelta, InvalLines)> {
-        if self.content.with_untracked(|c| c.read_only()) {
-            return Vec::new();
-        }
-
         let old_cursor = cursor.mode.clone();
         let deltas = self.syntax.with_untracked(|syntax| {
             self.edit_buffer(|buffer| {
@@ -610,10 +614,6 @@ impl Doc {
         edits: &[(impl AsRef<Selection>, &str)],
         edit_type: EditType,
     ) -> Option<(Rope, RopeDelta, InvalLines)> {
-        if self.content.with_untracked(|c| c.read_only()) {
-            return None;
-        }
-
         let (text, delta, inval_lines) =
             self.edit_buffer(|buffer| buffer.edit(edits, edit_type))?;
         self.apply_deltas(&[(text.clone(), delta.clone(), inval_lines.clone())]);
@@ -628,12 +628,6 @@ impl Doc {
         register: &mut Register,
         smart_tab: bool,
     ) -> Vec<(Rope, RopeDelta, InvalLines)> {
-        if self.content.with_untracked(|c| c.read_only())
-            && !cmd.not_changing_buffer()
-        {
-            return Vec::new();
-        }
-
         let mut clipboard = SystemClipboard::new();
         let old_cursor = cursor.mode.clone();
         let deltas = self.syntax.with_untracked(|syntax| {
@@ -2084,20 +2078,25 @@ impl CommonAction for Doc {
         is_vertical: bool,
         register: &mut Register,
     ) {
-        let deltas = self
-            .buffer
-            .try_update(move |buffer| {
-                Action::execute_motion_mode(
-                    cursor,
-                    buffer,
-                    motion_mode,
-                    range,
-                    is_vertical,
-                    register,
-                )
-            })
-            .unwrap();
-        self.apply_deltas(&deltas);
+        let copies = matches!(motion_mode, MotionMode::Yank { .. });
+        let run = move |buffer: &mut Buffer| {
+            Action::execute_motion_mode(
+                cursor,
+                buffer,
+                motion_mode,
+                range,
+                is_vertical,
+                register,
+            )
+        };
+        let deltas = if copies {
+            self.loaded_buffer(run)
+        } else {
+            self.edit_buffer(run)
+        };
+        if let Some(deltas) = deltas.filter(|deltas| !deltas.is_empty()) {
+            self.apply_deltas(&deltas);
+        }
     }
 
     fn do_edit(

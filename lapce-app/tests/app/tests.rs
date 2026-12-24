@@ -376,6 +376,14 @@ pub const ALL: &[Test] = &[
         other_edits_before_the_text_is_there_do_nothing,
     ),
     Test::headless_only(
+        "vims_line_commands_before_the_text_is_there_do_nothing",
+        vims_line_commands_before_the_text_is_there_do_nothing,
+    ),
+    Test::headless_only(
+        "vims_line_commands_leave_a_read_only_file_as_it_is",
+        vims_line_commands_leave_a_read_only_file_as_it_is,
+    ),
+    Test::headless_only(
         "an_edit_lapce_makes_itself_waits_for_the_text",
         an_edit_lapce_makes_itself_waits_for_the_text,
     ),
@@ -1168,6 +1176,79 @@ fn other_edits_before_the_text_is_there_do_nothing() {
         doc.edit(&mut [(start(), "edit")].into_iter(), EditType::Completion);
         doc.reload("reload".into(), true);
     });
+}
+
+/// Vim's command for whole lines, which is its letter typed twice.
+fn line_command(
+    editor: &lapce_app::editor::EditorData,
+    command: lapce_core::command::MotionModeCommand,
+) {
+    use lapce_app::{
+        command::{CommandKind, LapceCommand},
+        keypress::KeyPressFocus,
+    };
+    let command = LapceCommand {
+        kind: CommandKind::MotionMode(command),
+        data: None,
+    };
+    for _ in 0..2 {
+        let modifiers = floem::ui_events::keyboard::Modifiers::empty();
+        editor.run_command(&command, None, modifiers);
+    }
+}
+
+fn vim(fixture: Fixture) -> Fixture {
+    fixture.settings("[core]\nmodal = true\n")
+}
+
+fn vims_line_commands_before_the_text_is_there_do_nothing() {
+    use lapce_core::command::MotionModeCommand::*;
+    let fixture = Fixture::new().file("a.txt", "alpha\nbeta\n");
+    let mut lapce = Lapce::start(vim(fixture));
+    before_the_text(&mut lapce, Some(1), |editor| {
+        let commands = [
+            MotionModeIndent,
+            MotionModeOutdent,
+            MotionModeDelete,
+            MotionModeYank,
+        ];
+        for command in commands {
+            line_command(editor, command);
+        }
+    });
+    assert_eq!(active_editor_text(&lapce), "alpha\nbeta\n");
+    lapce.press_key("i", &[]);
+    lapce.type_text("x");
+    lapce.settle();
+    assert_eq!(active_editor_text(&lapce), "alpha\nxbeta\n");
+    lapce.press_command_key("s", &[]);
+    lapce.settle();
+    let saved = std::fs::read_to_string(lapce.fixture.workspace().join("a.txt"));
+    assert_eq!(
+        saved.unwrap(),
+        "alpha\nxbeta\n",
+        "the disk has what Lapce shows"
+    );
+}
+
+fn vims_line_commands_leave_a_read_only_file_as_it_is() {
+    use lapce_core::command::MotionModeCommand::*;
+    let mut lapce = Lapce::start(vim(Fixture::new().file("a.txt", "")));
+    lapce.settle();
+    let path = lapce.fixture.workspace().join("a.txt");
+    std::fs::write(&path, [0xff, 0xfe, 0xfd]).unwrap();
+    before_the_text(&mut lapce, None, |_| {});
+    let shown = active_editor_text(&lapce);
+    assert!(!shown.is_empty(), "why the file cannot be read");
+    with_first_tab(&mut lapce, |tab| {
+        use floem::reactive::{SignalGet, SignalWith};
+        let editor = tab.main_split.active_editor.get_untracked().unwrap();
+        assert!(editor.doc().content.with_untracked(|c| c.read_only()));
+        for command in [MotionModeIndent, MotionModeDelete] {
+            line_command(&editor, command);
+        }
+    });
+    assert_eq!(active_editor_text(&lapce), shown);
 }
 
 fn an_edit_lapce_makes_itself_waits_for_the_text() {
