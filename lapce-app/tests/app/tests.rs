@@ -1031,6 +1031,14 @@ pub const ALL: &[Test] = &[
         "an_untitled_file_deleted_after_its_first_save_is_marked",
         an_untitled_file_deleted_after_its_first_save_is_marked,
     ),
+    Test::headless_only(
+        "each_split_of_a_file_keeps_its_caret_over_a_restart",
+        each_split_of_a_file_keeps_its_caret_over_a_restart,
+    ),
+    Test::headless_only(
+        "each_split_of_unsaved_text_keeps_its_caret_over_a_restart",
+        each_split_of_unsaved_text_keeps_its_caret_over_a_restart,
+    ),
 ];
 
 fn the_explorer_lists_the_fixtures_files() {
@@ -9166,6 +9174,44 @@ fn keeps_its_unsaved_text(mut lapce: Lapce, name: &str, before: Vec<OpenEditor>)
     let mut lapce = restart(lapce);
     assert_eq!(editors_on(&lapce, name), before, "after a restart");
     type_and_save(&mut lapce, name, "x");
+}
+
+fn each_split_of_a_file_keeps_its_caret_over_a_restart() {
+    two_carets_over_a_restart(false);
+}
+
+/// The file's own text is there first, and the unsaved text then takes its place.
+fn each_split_of_unsaved_text_keeps_its_caret_over_a_restart() {
+    two_carets_over_a_restart(true);
+}
+
+fn two_carets_over_a_restart(unsaved: bool) {
+    let fixture = Fixture::new().file("a.txt", "alpha\nbeta\n");
+    let mut lapce = Lapce::start(fixture.clone());
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.run_command("Split Vertical");
+    if unsaved {
+        select_in_a_txt(&mut lapce, 0, &[(0, 0)]);
+        select_in_a_txt(&mut lapce, 1, &[(0, 0)]);
+        lapce.focus_editor();
+        lapce.type_text("one two ");
+        lapce.settle();
+    }
+    select_in_a_txt(&mut lapce, 0, &[(2, 2)]);
+    select_in_a_txt(&mut lapce, 1, &[(7, 7)]);
+    // The order of the restored editors is not that of the first ones.
+    let carets = |lapce: &Lapce| {
+        let mut carets = a_txt_carets(lapce);
+        carets.sort();
+        carets
+    };
+    let before = carets(&lapce);
+    assert_eq!((&before[0].1, &before[1].1), (&vec![(2, 2)], &vec![(7, 7)]));
+    lapce.close_the_last_window_by_request();
+    drop(lapce);
+    let mut lapce = Lapce::start(fixture);
+    lapce.settle();
+    assert_eq!(carets(&lapce), before);
 }
 
 /// Opens the theme's colours, whose view leaves editors behind that have ended, and closes them.

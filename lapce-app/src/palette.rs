@@ -1587,7 +1587,6 @@ impl PaletteData {
                             ignore_unconfirmed: false,
                             same_editor_tab: false,
                         },
-                        false,
                         None,
                     );
                 }
@@ -1601,14 +1600,10 @@ impl PaletteData {
                 PaletteItemContent::LineEnding { .. } => {}
                 PaletteItemContent::Reference { location, .. } => {
                     self.has_preview.set(true);
-                    let (doc, new_doc) =
+                    let (doc, _) =
                         self.main_split.get_doc(location.path.clone(), None);
                     self.preview_editor.update_doc(doc);
-                    self.preview_editor.go_to_location(
-                        location.clone(),
-                        new_doc,
-                        None,
-                    );
+                    self.preview_editor.go_to_location(location.clone(), None);
                 }
                 PaletteItemContent::DocumentSymbol { range, .. } => {
                     self.has_preview.set(true);
@@ -1635,20 +1630,15 @@ impl PaletteData {
                             ignore_unconfirmed: false,
                             same_editor_tab: false,
                         },
-                        false,
                         None,
                     );
                 }
                 PaletteItemContent::WorkspaceSymbol { location, .. } => {
                     self.has_preview.set(true);
-                    let (doc, new_doc) =
+                    let (doc, _) =
                         self.main_split.get_doc(location.path.clone(), None);
                     self.preview_editor.update_doc(doc);
-                    self.preview_editor.go_to_location(
-                        location.clone(),
-                        new_doc,
-                        None,
-                    );
+                    self.preview_editor.go_to_location(location.clone(), None);
                 }
                 PaletteItemContent::ColorTheme { name } => self
                     .common
