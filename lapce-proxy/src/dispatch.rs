@@ -59,8 +59,9 @@ pub struct Dispatcher {
     core_rpc: CoreRpcHandler,
     catalog_rpc: PluginCatalogRpcHandler,
     buffers: HashMap<PathBuf, Buffer>,
-    /// For an open file that is not there, the folder that is watched for it.
-    awaited_in: HashMap<PathBuf, PathBuf>,
+    /// For an open file outside the workspace, the folder that is watched for it: its own, or the
+    /// nearest above if that is not there.
+    watched_in: HashMap<PathBuf, PathBuf>,
     terminals: HashMap<TermId, TerminalSender>,
     file_watcher: FileWatcher,
     window_id: usize,
@@ -407,11 +408,7 @@ impl ProxyHandler for Dispatcher {
                     content.clone(),
                 );
                 let on_disk = path.exists();
-                if on_disk {
-                    self.file_watcher.watch(&path, false, OPEN_FILE_EVENT_TOKEN);
-                } else {
-                    self.watch_open_file(&path);
-                }
+                self.watch_open_file(&path);
                 self.buffers.insert(path, buffer);
                 self.respond_rpc(
                     id,
@@ -1276,7 +1273,7 @@ impl Dispatcher {
             core_rpc,
             catalog_rpc: plugin_rpc,
             buffers: HashMap::new(),
-            awaited_in: HashMap::new(),
+            watched_in: HashMap::new(),
             terminals: HashMap::new(),
             file_watcher,
             window_id: 1,
@@ -1287,25 +1284,28 @@ impl Dispatcher {
     /// Tells the app what has become of an open file, once a report of it, or of a folder it is in,
     /// has come.
     fn open_file_reported(&mut self, path: PathBuf) {
+        let Some(deleted) = self.buffers.get(&path).map(|buffer| buffer.deleted)
+        else {
+            return;
+        };
+        let is_file = path.is_file();
+        if deleted || !is_file {
+            self.watch_open_file(&path);
+        }
         let Some(buffer) = self.buffers.get_mut(&path) else {
             return;
         };
-        if path.is_file() {
+        if is_file {
             let mod_time = get_mod_time(&path);
-            if !buffer.deleted && mod_time == buffer.mod_time {
+            if !deleted && mod_time == buffer.mod_time {
                 return;
             }
             match load_file(&path) {
                 Ok(content) => {
                     buffer.mod_time = mod_time;
-                    let is_back = std::mem::take(&mut buffer.deleted);
-                    self.core_rpc.open_file_changed(
-                        path.clone(),
-                        FileChanged::Change(content),
-                    );
-                    if is_back {
-                        self.watch_open_file(&path);
-                    }
+                    buffer.deleted = false;
+                    self.core_rpc
+                        .open_file_changed(path, FileChanged::Change(content));
                 }
                 Err(err) => {
                     tracing::error!(
@@ -1313,40 +1313,39 @@ impl Dispatcher {
                     );
                 }
             }
-        } else if buffer.mod_time.is_some() {
-            if !std::mem::replace(&mut buffer.deleted, true) {
-                self.core_rpc
-                    .open_file_changed(path.clone(), FileChanged::Delete);
-            }
-            self.watch_open_file(&path);
+        } else if buffer.mod_time.is_some() && !deleted {
+            buffer.deleted = true;
+            self.core_rpc.open_file_changed(path, FileChanged::Delete);
         }
     }
 
-    /// Watches an open file that has come or gone: the file, or the nearest folder above it if it
-    /// is not there. The workspace is watched as a whole, and needs neither.
+    /// Watches an open file, or watches it again once it has come or gone. The file's own watch
+    /// ends with the file, and the folder's sees the next one of that name. The workspace is
+    /// watched as a whole.
     fn watch_open_file(&mut self, path: &Path) {
+        self.file_watcher.unwatch(path, OPEN_FILE_EVENT_TOKEN);
+        if let Some(folder) = self.watched_in.remove(path) {
+            self.file_watcher.unwatch(&folder, OPEN_FILE_EVENT_TOKEN);
+        }
+        let was_there = path.exists();
+        if was_there {
+            self.file_watcher.watch(path, false, OPEN_FILE_EVENT_TOKEN);
+        }
         if self.workspace.as_ref().is_some_and(|w| path.starts_with(w)) {
             return;
         }
-        self.file_watcher.unwatch(path, OPEN_FILE_EVENT_TOKEN);
-        if let Some(folder) = self.awaited_in.remove(path) {
-            self.file_watcher.unwatch(&folder, OPEN_FILE_EVENT_TOKEN);
-        }
-        if path.exists() {
-            self.file_watcher.watch(path, false, OPEN_FILE_EVENT_TOKEN);
-            return;
-        }
         let folder = path.ancestors().skip(1).find(|folder| folder.is_dir());
-        if let Some(folder) = folder.and_then(|folder| folder.canonicalize().ok()) {
+        if let Some(folder) = folder {
             self.file_watcher
-                .watch(&folder, false, OPEN_FILE_EVENT_TOKEN);
-            self.awaited_in.insert(path.to_path_buf(), folder);
-            // It can have come before the folder was watched.
-            if path.exists() {
-                let path = path.to_path_buf();
-                self.proxy_rpc
-                    .notification(ProxyNotification::OpenFileChanged { path });
-            }
+                .watch(folder, false, OPEN_FILE_EVENT_TOKEN);
+            self.watched_in
+                .insert(path.to_path_buf(), folder.to_path_buf());
+        }
+        // It can have come before the folder was watched.
+        if !was_there && path.exists() {
+            let path = path.to_path_buf();
+            self.proxy_rpc
+                .notification(ProxyNotification::OpenFileChanged { path });
         }
     }
 
@@ -1433,11 +1432,6 @@ impl FileWatchNotifier {
 
     /// Passes on that a file which can be open has changed, or a folder that can hold one.
     fn open_file_reported(&self, path: PathBuf) {
-        #[cfg(windows)]
-        let path = match path.to_str().and_then(|p| p.strip_prefix(r"\\?\")) {
-            Some(path) => PathBuf::from(path),
-            None => path,
-        };
         if let Err(err) = self.changed_files.send(path) {
             tracing::error!("{:?}", err);
         }
