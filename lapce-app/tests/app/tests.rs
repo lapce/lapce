@@ -8855,7 +8855,14 @@ fn a_language_server_is_told_of_a_rename_as_a_close_and_an_open() {
     assert_eq!(text, "NEW alpha\n", "with its unsaved text");
     type_unsaved(&mut lapce, "x");
     let fixture = lapce.fixture.clone();
-    let after = move || fixture.server_received().split_off(opened);
+    let after = move || {
+        let mut all = fixture.server_received().split_off(opened);
+        all.retain(|m| {
+            let method = m["method"].as_str().unwrap_or_default();
+            method.starts_with("textDocument/did")
+        });
+        all
+    };
     lapce.wait_until("the change is sent", || after().len() > 1);
     let after: Vec<_> = after()
         .into_iter()
