@@ -766,6 +766,19 @@ impl Lapce {
         }
     }
 
+    /// [`Lapce::wait_until`], for Lapce's own state. Headless only.
+    #[track_caller]
+    pub fn wait_until_app(&mut self, what: &str, done: impl Fn(&Lapce) -> bool) {
+        let bound = remaining();
+        match self.wait_settled(bound, |lapce| done(lapce).then_some(())) {
+            Waited::Done(()) => {}
+            Waited::NeverSettled(pending) => {
+                panic!("{what}: Lapce did not settle in {bound:?}; {pending}")
+            }
+            Waited::NeverHeld => panic!("{what} did not happen in {bound:?}"),
+        }
+    }
+
     /// Keeps Lapce running for `period`, settling it, and asserts `wrong` never holds once Lapce
     /// has settled. Fails when no moment in `period` settled.
     #[track_caller]
@@ -1000,7 +1013,7 @@ impl Lapce {
 
 impl Drop for Lapce {
     /// Stops Lapce before the fixture's folders are deleted, which Lapce would otherwise see
-    /// and act on after the test: it closes the editors of deleted files, and saves its windows
+    /// and act on after the test: it marks the editors of deleted files, and saves its windows
     /// into the deleted profile.
     fn drop(&mut self) {
         match self.backend {

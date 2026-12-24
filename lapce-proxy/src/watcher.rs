@@ -157,7 +157,7 @@ impl FileWatcher {
         state.watchees.push(w);
     }
 
-    /// Removes the provided token/path pair from the watch list.
+    /// Removes the provided token/path pair from the watch list, by the path `watch` was given.
     /// Does not stop watching this path, if it is associated with
     /// other tokens.
     pub fn unwatch(&mut self, path: &Path, token: WatchToken) {
@@ -166,7 +166,7 @@ impl FileWatcher {
         let idx = state
             .watchees
             .iter()
-            .position(|w| w.token == token && w.path == path);
+            .position(|w| w.token == token && w.asked == path);
 
         if let Some(idx) = idx {
             let removed = state.watchees.remove(idx);

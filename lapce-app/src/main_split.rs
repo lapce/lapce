@@ -343,26 +343,6 @@ impl Editors {
         self.0.try_update(|editors| editors.remove(&id)).unwrap()
     }
 
-    pub fn get_editor_id_by_path(&self, path: &Path) -> Option<EditorId> {
-        self.0.with_untracked(|x| {
-            for (id, data) in x {
-                let Some(doc) = data.try_doc_untracked() else {
-                    continue;
-                };
-                if doc.content.with_untracked(|x| {
-                    if let Some(doc_path) = x.path() {
-                        doc_path == path
-                    } else {
-                        false
-                    }
-                }) {
-                    return Some(*id);
-                }
-            }
-            None
-        })
-    }
-
     pub fn contains_untracked(&self, id: EditorId) -> bool {
         self.0.with_untracked(|editors| editors.contains_key(&id))
     }
@@ -762,10 +742,12 @@ impl MainSplitData {
         self.go_to_location(location, edits);
     }
 
+    /// The document of `path`, and whether it is new. `unsaved` is the text a session kept, and
+    /// whether its file had been on disk.
     pub fn get_doc(
         &self,
         path: PathBuf,
-        unsaved: Option<String>,
+        unsaved: Option<(String, bool)>,
     ) -> (Rc<Doc>, bool) {
         let cx = self.scope;
         let doc = self.docs.with_untracked(|docs| docs.get(&path).cloned());
@@ -793,8 +775,10 @@ impl MainSplitData {
                     if let Ok(ProxyResponse::NewBufferResponse {
                         content,
                         read_only,
+                        on_disk,
                     }) = result
                     {
+                        local_doc.was_on_disk.set(on_disk);
                         local_doc.init_content(Rope::from(content));
                         if read_only {
                             local_doc.content.update(|content| {
@@ -802,7 +786,11 @@ impl MainSplitData {
                                     *read_only = true;
                                 }
                             });
-                        } else if let Some(unsaved) = unsaved {
+                        } else if let Some((unsaved, was_on_disk)) = unsaved {
+                            if was_on_disk && !on_disk {
+                                local_doc.was_on_disk.set(true);
+                                local_doc.deleted.set(true);
+                            }
                             local_doc.reload(Rope::from(unsaved), false);
                         }
                     }
@@ -2537,31 +2525,36 @@ impl MainSplitData {
                 doc.handle_file_changed(Rope::from(content));
             }
             FileChanged::Delete => {
-                if self.docs.with_untracked(|x| x.get(path).is_none()) {
-                    return;
+                let doc = self.docs.with_untracked(|docs| docs.get(path).cloned());
+                if let Some(doc) = doc {
+                    doc.deleted.set(true);
                 }
-                let Some(editor_id) = self.editors.get_editor_id_by_path(path)
-                else {
-                    return;
-                };
-                let id = editor_id.to_raw();
-                if let Some(tab_id) = self.editor_tabs.with_untracked(|x| {
-                    for (tab_id, tab_data) in x {
-                        if tab_data.with_untracked(|x| {
-                            x.children.iter().any(|(_, _, child)| child.id() == id)
-                        }) {
-                            return Some(*tab_id);
-                        }
-                    }
-                    None
-                }) {
-                    self.editor_tab_close(tab_id);
-                }
-                self.editors.remove(editor_id);
-                self.docs.update(|x| {
-                    x.remove(path);
-                });
             }
+        }
+    }
+
+    /// Closes the editor tabs of the files at or in `path` that have no unsaved text.
+    pub fn close_unchanged_in(&self, path: &Path) {
+        let mut tabs = Vec::new();
+        for (id, editor_tab) in self.editor_tabs.get_untracked() {
+            for (_, _, child) in editor_tab.get_untracked().children {
+                let EditorTabChild::Editor(editor_id) = child else {
+                    continue;
+                };
+                let Some(editor) = self.editors.editor_untracked(editor_id) else {
+                    continue;
+                };
+                let doc = editor.doc();
+                let is_in = doc.content.with_untracked(|content| {
+                    content.path().is_some_and(|file| file.starts_with(path))
+                });
+                if is_in && doc.is_pristine() {
+                    tabs.push((id, child));
+                }
+            }
+        }
+        for (id, child) in tabs {
+            self.editor_tab_child_close(id, child, false);
         }
     }
 

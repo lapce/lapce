@@ -9,6 +9,7 @@
 - (Un)confirmed state of the editor is properly (re)stored
 - Implemented Folder/File choosing in remotes
 - The file explorer can now be focused with the mouse, and has keybinds for renaming/deleting files
+- Moving a file to the trash closes its tabs, except where they have unsaved text
 - A scroll bar's handle lights up in the theme's text colour under the pointer and while dragged
 - Lapce runs on floem 0.3
 - The mouse wheel glides, and a notch goes as far as in a browser: 120 pixels on Linux, 100 on Windows, where the system's setting counts. With Shift it goes sideways
@@ -27,6 +28,8 @@
 - Fix a rename that missed files that were not open, or froze Lapce, with `show-tab` off
 - Fix an open file read half written when another program empties it before writing it
 - Fix an open file that never takes another program's changes when it was opened through a linked folder or a link
+- Fix a crash that lost unsaved text after another program deleted an open file: its tabs now stay with their text, marked as deleted, and a save writes the file again
+- Show a message when a file can't be saved
 - Fix a file open in two splits losing the caret of one of them on a restart
 - Fix crash on Save All after closing settings (<https://github.com/lapce/lapce/issues/3867>)
 - Fix a crash on opening the theme colour settings, and on closing, renaming or deleting a file after they were open

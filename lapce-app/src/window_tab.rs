@@ -164,6 +164,30 @@ pub struct CommonData {
     pub window_common: Rc<WindowCommonData>,
 }
 
+impl CommonData {
+    /// Moves a file or a folder to the trash, and closes the tabs that have no unsaved text of it.
+    pub fn trash(&self, path: PathBuf) {
+        let internal_command = self.internal_command;
+        let trashed = path.clone();
+        let send = create_ext_action(self.scope, move |result| match result {
+            Ok(_) => {
+                internal_command.send(InternalCommand::PathDeleted { path: trashed })
+            }
+            Err(RpcError { message, .. }) => {
+                internal_command.send(InternalCommand::ShowError {
+                    title: "Move to Trash".to_string(),
+                    message: format!(
+                        "Can't move {} to the trash: {}",
+                        trashed.display(),
+                        message
+                    ),
+                })
+            }
+        });
+        self.proxy.trash_path(path, send);
+    }
+}
+
 impl std::fmt::Debug for CommonData {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CommonData")
@@ -1366,7 +1390,7 @@ impl WindowTabData {
                 {
                     match diff {
                         FileDiff::Added(path) => {
-                            self.common.proxy.trash_path(path, Box::new(|_| {}));
+                            self.common.trash(path);
                         }
                         FileDiff::Modified(path) | FileDiff::Deleted(path) => {
                             self.common.proxy.git_discard_files_changes(vec![path]);
@@ -1375,7 +1399,7 @@ impl WindowTabData {
                             self.common
                                 .proxy
                                 .git_discard_files_changes(vec![old_path]);
-                            self.common.proxy.trash_path(new_path, Box::new(|_| {}));
+                            self.common.trash(new_path);
                         }
                     }
                 }
@@ -1768,7 +1792,13 @@ impl WindowTabData {
                                         if let Ok(suffix) =
                                             path.strip_prefix(&send_current_path)
                                         {
-                                            *path = new_path.join(suffix);
+                                            // A join with nothing ends the path in a separator.
+                                            *path = if suffix.as_os_str().is_empty()
+                                            {
+                                                new_path.clone()
+                                            } else {
+                                                new_path.join(suffix)
+                                            };
                                         }
                                     }
                                 });
@@ -2036,6 +2066,13 @@ impl WindowTabData {
             }
             InternalCommand::HideAlert => {
                 self.alert_data.active.set(false);
+            }
+            InternalCommand::ShowError { title, message } => {
+                let typ = lsp_types::MessageType::ERROR;
+                self.show_message(&title, &ShowMessageParams { typ, message });
+            }
+            InternalCommand::PathDeleted { path } => {
+                self.main_split.close_unchanged_in(&path);
             }
             InternalCommand::SaveScratchDoc { doc } => {
                 self.main_split.save_scratch_doc(doc);
