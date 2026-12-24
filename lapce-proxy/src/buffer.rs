@@ -101,6 +101,15 @@ impl Buffer {
             }
     }
 
+    fn chunks(&self) -> impl Iterator<Item = &[u8]> {
+        self.rope.iter_chunks(..).map(str::as_bytes)
+    }
+
+    fn is_text_of(&self, on_disk: &DiskStamp) -> bool {
+        matches!(on_disk, DiskStamp::Bytes(_))
+            && *on_disk == disk::stamp_of_bytes(self.chunks())
+    }
+
     /// The disk has the text already.
     fn is_on_disk_as(&mut self, on_disk: DiskStamp) {
         self.mod_time = get_mod_time(&self.path);
@@ -114,9 +123,7 @@ impl Buffer {
         if self.can_write_over(&on_disk, over) {
             return Ok(None);
         }
-        if on_disk
-            != disk::stamp_of_bytes(self.rope.iter_chunks(..).map(str::as_bytes))
-        {
+        if !self.is_text_of(&on_disk) {
             return Ok(Some(on_disk));
         }
         self.is_on_disk_as(on_disk);
@@ -166,13 +173,11 @@ impl Buffer {
 
         // Nothing comes between this and the write.
         let on_disk = disk::stamp(&path)?;
-        let chunks = || self.rope.iter_chunks(..).map(str::as_bytes);
-        let ours = disk::stamp_of_bytes(chunks());
         if !self.can_write_over(&on_disk, over) {
             if !new_file {
                 fs::remove_file(bak_file_path)?;
             }
-            if on_disk != ours {
+            if !self.is_text_of(&on_disk) {
                 return Ok(Saved::Refused(on_disk));
             }
             self.is_on_disk_as(on_disk);
@@ -184,7 +189,7 @@ impl Buffer {
             .write(true)
             .truncate(true)
             .open(&path)?;
-        if let Err(err) = write_all(&mut f, chunks()) {
+        if let Err(err) = write_all(&mut f, self.chunks()) {
             drop(f);
             self.mod_time = get_mod_time(&path);
             if let Ok(left) = disk::stamp(&path) {
@@ -205,7 +210,7 @@ impl Buffer {
         self.text_from = metadata
             .ok()
             .and_then(|metadata| disk::stamp_of_large(&metadata))
-            .unwrap_or(ours);
+            .unwrap_or_else(|| disk::stamp_of_bytes(self.chunks()));
         self.deleted = false;
         if !new_file {
             fs::remove_file(bak_file_path)?;
@@ -555,6 +560,30 @@ mod tests {
         assert_eq!(save(&mut buffer, &Overwrite::Nothing), Saved::Written);
         std::fs::remove_file(&path).unwrap();
         assert_eq!(buffer.check_save(&Overwrite::Nothing).unwrap(), None);
+    }
+
+    #[test]
+    fn a_large_file_is_asked_about_only_once_it_has_changed() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("a.txt");
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len(17 * 1024 * 1024).unwrap();
+        let mut buffer = Buffer::new(BufferId::next(), path.clone());
+        assert!(matches!(buffer.text_from, DiskStamp::Large { .. }));
+        for _ in 0..2 {
+            assert_eq!(buffer.check_save(&Overwrite::Nothing).unwrap(), None);
+            assert_eq!(save(&mut buffer, &Overwrite::Nothing), Saved::Written);
+            assert!(matches!(buffer.text_from, DiskStamp::Large { .. }));
+        }
+        file.set_len(18 * 1024 * 1024).unwrap();
+        let theirs = disk::stamp(&path).unwrap();
+        let checked = buffer.check_save(&Overwrite::Nothing).unwrap();
+        assert_eq!(checked, Some(theirs.clone()));
+        let ended = save(&mut buffer, &Overwrite::Nothing);
+        assert_eq!(ended, Saved::Refused(theirs.clone()));
+        let ended = save(&mut buffer, &Overwrite::Only(theirs));
+        assert_eq!(ended, Saved::Written);
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 17 * 1024 * 1024);
     }
 
     #[test]

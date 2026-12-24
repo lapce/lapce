@@ -976,10 +976,6 @@ pub const ALL: &[Test] = &[
         a_file_that_was_not_there_and_was_made_since_is_asked_about,
     ),
     Test::headless_only(
-        "a_large_file_is_asked_about_only_once_it_has_changed",
-        a_large_file_is_asked_about_only_once_it_has_changed,
-    ),
-    Test::headless_only(
         "a_renamed_file_keeps_its_mark_and_is_asked_about",
         a_renamed_file_keeps_its_mark_and_is_asked_about,
     ),
@@ -9181,22 +9177,6 @@ fn a_file_that_was_not_there_and_was_made_since_is_asked_about() {
     assert_eq!(on_disk(&lapce, "new.txt").as_deref(), Some("theirs\n"));
     save_and_answer(&mut lapce, "new.txt", "Overwrite");
     wait_saved(&mut lapce, "new.txt", "MINE");
-}
-
-fn a_large_file_is_asked_about_only_once_it_has_changed() {
-    let line = "0123456789abcde\n";
-    let large = line.repeat(17 * 1024 * 1024 / line.len());
-    let mut lapce = Lapce::start(two_files().file("big.txt", &large));
-    let big = lapce.fixture.workspace().join("big.txt");
-    open_path(&mut lapce, big.clone());
-    for text in ["one ", "two "] {
-        type_unsaved(&mut lapce, text);
-        save_unasked(&mut lapce, "big.txt");
-    }
-    type_unsaved(&mut lapce, "MINE ");
-    std::fs::write(&big, large.replace('0', "1")).unwrap();
-    save_and_answer(&mut lapce, "big.txt", "Cancel");
-    assert!(std::fs::read(&big).unwrap().starts_with(b"1123"));
 }
 
 fn a_renamed_file_keeps_its_mark_and_is_asked_about() {
