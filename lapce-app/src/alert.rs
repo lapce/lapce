@@ -92,6 +92,7 @@ pub fn alert_box(
                             }),
                             Label::new(move || title.get()).style(move |s| {
                                 wrapped(s)
+                                    .line_height(1.4)
                                     .margin_top(20.0)
                                     .width_pct(100.0)
                                     .font_bold()
@@ -100,7 +101,10 @@ pub fn alert_box(
                                     )
                             }),
                             Label::new(move || msg.get()).style(move |s| {
-                                wrapped(s).width_pct(100.0).margin_top(10.0)
+                                wrapped(s)
+                                    .line_height(1.4)
+                                    .width_pct(100.0)
+                                    .margin_top(10.0)
                             }),
                             keyed_stack(
                                 move || buttons.get(),
