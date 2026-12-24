@@ -911,6 +911,23 @@ pub const ALL: &[Test] = &[
         an_undo_under_the_mark_does_not_take_the_disks_text,
     ),
     Test::headless_only(
+        "an_undo_under_the_mark_can_be_redone_after_the_file_was_gone",
+        an_undo_under_the_mark_can_be_redone_after_the_file_was_gone,
+    ),
+    #[cfg(unix)]
+    Test::headless_only(
+        "autosave_goes_on_after_an_overwrite_that_broke_off",
+        autosave_goes_on_after_an_overwrite_that_broke_off,
+    ),
+    Test::headless_only(
+        "cancelling_a_save_that_formats_leaves_the_text_unformatted",
+        cancelling_a_save_that_formats_leaves_the_text_unformatted,
+    ),
+    Test::headless_only(
+        "an_autosave_that_is_refused_leaves_the_text_unformatted",
+        an_autosave_that_is_refused_leaves_the_text_unformatted,
+    ),
+    Test::headless_only(
         "a_disk_that_has_lapces_text_already_is_not_asked_about",
         a_disk_that_has_lapces_text_already_is_not_asked_about,
     ),
@@ -8378,6 +8395,18 @@ fn wait_deleted(lapce: &mut Lapce, name: &str) {
     });
 }
 
+/// Saves a document that no editor has to show, and asks if it must.
+fn save_doc(doc: &lapce_app::doc::Doc) {
+    use lapce_app::doc::SaveBy;
+    use lapce_rpc::disk::Overwrite;
+    fn again(doc: lapce_app::doc::Doc) -> SaveBy {
+        SaveBy::Person(std::rc::Rc::new(move |over, after| {
+            doc.write(again(doc.clone()), over, after)
+        }))
+    }
+    doc.write(again(doc.clone()), Overwrite::Nothing, Box::new(|| {}));
+}
+
 /// Types at the start of the active editor's text.
 fn type_unsaved(lapce: &mut Lapce, text: &str) {
     lapce.focus_editor();
@@ -8614,7 +8643,7 @@ fn close_a_deleted_file_and_answer(button: &str) -> (Lapce, usize) {
             let found = docs.iter().find(|(path, _)| path.ends_with("b.txt"));
             found.expect("b.txt's document").1.clone()
         });
-        doc.save(|| {});
+        save_doc(&doc);
     });
     wait_saved(&mut lapce, "b.txt", "OTHER beta\n");
     let fixture = lapce.fixture.clone();
@@ -9037,6 +9066,111 @@ fn a_deleted_file_back_with_other_text_is_marked_as_changed() {
     assert_nothing_asked(&mut lapce);
 }
 
+/// Unsaved text undone under the mark, then the file goes and comes back with other text.
+fn an_undo_under_the_mark_can_be_redone_after_the_file_was_gone() {
+    let mut lapce = unsaved_and_changed("theirs\n");
+    lapce.focus_editor();
+    lapce.press_command_key("z", &[]);
+    lapce.settle();
+    std::fs::remove_file(lapce.fixture.workspace().join("a.txt")).unwrap();
+    wait_deleted(&mut lapce, "a.txt");
+    write_on_disk(&lapce, "a.txt", "theirs again\n");
+    wait_marked(&mut lapce, "a.txt");
+    lapce.press_command_key("z", &["shift"]);
+    lapce.settle();
+    assert_eq!(active_editor_text(&lapce), "MINE alpha\n", "the redo");
+}
+
+/// The limit on a file's size stands in for a full disk.
+#[cfg(unix)]
+fn autosave_goes_on_after_an_overwrite_that_broke_off() {
+    let limit_file_size = |size: Option<u64>| {
+        let mut limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: the limit outlives the calls. A write over it fails once the signal is ignored.
+        unsafe {
+            libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
+            assert_eq!(libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit), 0);
+            limit.rlim_cur = size.map_or(limit.rlim_max, |size| size as _);
+            assert_eq!(libc::setrlimit(libc::RLIMIT_FSIZE, &limit), 0);
+        }
+    };
+    let mut lapce = Lapce::start(autosaving(two_files()));
+    open_confirmed(&mut lapce, "a.txt");
+    let long = "0123456789abcde\n".repeat(3 << 16);
+    let mine = long.clone() + "alpha\n";
+    with_first_tab(&mut lapce, move |tab| {
+        use floem::reactive::SignalGet;
+        use lapce_core::{
+            cursor::CursorAffinity, editor::EditType, selection::Selection,
+        };
+        let editor = tab.main_split.active_editor.get_untracked().unwrap();
+        let start = Selection::caret(0, CursorAffinity::Backward);
+        editor
+            .doc()
+            .do_raw_edit(&[(start, long.as_str())], EditType::InsertChars);
+    });
+    write_on_disk(&lapce, "a.txt", "theirs\n");
+    wait_marked(&mut lapce, "a.txt");
+    save(&mut lapce);
+    lapce.wait_for("the question", |o| asks(o, "a.txt"));
+    limit_file_size(Some(1 << 20));
+    give_answer(&mut lapce, "Overwrite");
+    let said = messages(&lapce);
+    limit_file_size(None);
+    assert!(said.iter().any(|m| m.contains("Can't save")), "{said:?}");
+    assert_eq!(on_disk(&lapce, "a.txt").unwrap().len(), 1 << 20);
+    assert!(!has_node(&lapce.snapshot(), &changed("a.txt")), "marked");
+    type_unsaved(&mut lapce, "x");
+    pass_autosaves(&mut lapce);
+    assert!(
+        on_disk(&lapce, "a.txt") == Some(format!("x{mine}")),
+        "saved"
+    );
+}
+
+/// a.txt with "MINE " typed and a formatter that is up, which puts an "f" before the text.
+fn unsaved_with_a_formatter(settings: &str) -> Lapce {
+    let settings = format!("[editor]\nformat-on-save = true\n{settings}");
+    let fixture = two_files().settings(&settings);
+    let fixture = fixture.language_server(crate::language_server::Script::new());
+    let mut lapce = Lapce::start(fixture);
+    open_confirmed(&mut lapce, "a.txt");
+    let started = std::time::Instant::now();
+    while !active_editor_text(&lapce).starts_with('f') {
+        assert!(started.elapsed() < Duration::from_secs(30), "no formatter");
+        type_unsaved(&mut lapce, "x");
+        save(&mut lapce);
+    }
+    type_unsaved(&mut lapce, "MINE ");
+    lapce
+}
+
+/// The change comes right before the save, so Lapce has not heard of it.
+fn cancelling_a_save_that_formats_leaves_the_text_unformatted() {
+    let mut lapce = unsaved_with_a_formatter("");
+    let mine = active_editor_text(&lapce);
+    write_on_disk(&lapce, "a.txt", "theirs\n");
+    lapce.press_command_key("s", &[]);
+    lapce.wait_for("the question", |o| asks(o, "a.txt"));
+    give_answer(&mut lapce, "Cancel");
+    assert_eq!(active_editor_text(&lapce), mine);
+    save_and_answer(&mut lapce, "a.txt", "Overwrite");
+    wait_saved(&mut lapce, "a.txt", &format!("f{mine}"));
+}
+
+fn an_autosave_that_is_refused_leaves_the_text_unformatted() {
+    let mut lapce = unsaved_with_a_formatter("autosave-interval = 100\n");
+    let mine = active_editor_text(&lapce);
+    write_on_disk(&lapce, "a.txt", "theirs\n");
+    pass_autosaves(&mut lapce);
+    wait_marked(&mut lapce, "a.txt");
+    assert_eq!(active_editor_text(&lapce), mine);
+    assert_eq!(on_disk(&lapce, "a.txt").as_deref(), Some("theirs\n"));
+}
+
 fn a_file_that_was_not_there_and_was_made_since_is_asked_about() {
     let mut lapce = Lapce::start(two_files());
     let new = lapce.fixture.workspace().join("new.txt");
@@ -9116,7 +9250,7 @@ fn two_windows_on_one_folder_ask_about_each_others_saves() {
                 assert!(doc.loaded.get_untracked());
                 let start = Selection::caret(0, CursorAffinity::Backward);
                 doc.do_raw_edit(&[(start, text)], EditType::InsertChars);
-                doc.save(|| {});
+                save_doc(&doc);
             }
         });
         lapce.settle();

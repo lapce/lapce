@@ -2558,7 +2558,6 @@ impl MainSplitData {
                 let doc = self.docs.with_untracked(|docs| docs.get(path).cloned());
                 if let Some(doc) = doc {
                     doc.deleted.set(true);
-                    doc.changed_on_disk.set(false);
                 }
             }
         }

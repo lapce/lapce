@@ -91,6 +91,38 @@ impl Buffer {
         self.path = path;
     }
 
+    fn can_write_over(&self, on_disk: &DiskStamp, over: &Overwrite) -> bool {
+        *on_disk == DiskStamp::NoFile
+            || *on_disk == self.text_from
+            || match over {
+                Overwrite::Anything => true,
+                Overwrite::Nothing => false,
+                Overwrite::Only(known) => on_disk == known,
+            }
+    }
+
+    /// The disk has the text already.
+    fn is_on_disk_as(&mut self, on_disk: DiskStamp) {
+        self.mod_time = get_mod_time(&self.path);
+        self.text_from = on_disk;
+        self.deleted = false;
+    }
+
+    /// What is on disk, if a save would be refused for it.
+    pub fn check_save(&mut self, over: &Overwrite) -> io::Result<Option<DiskStamp>> {
+        let on_disk = disk::stamp(&self.path)?;
+        if self.can_write_over(&on_disk, over) {
+            return Ok(None);
+        }
+        if on_disk
+            != disk::stamp_of_bytes(self.rope.iter_chunks(..).map(str::as_bytes))
+        {
+            return Ok(Some(on_disk));
+        }
+        self.is_on_disk_as(on_disk);
+        Ok(None)
+    }
+
     /// Writes the text to the file, unless something else is there than what the text comes from
     /// and `over` allows.
     pub fn save(
@@ -134,25 +166,16 @@ impl Buffer {
 
         // Nothing comes between this and the write.
         let on_disk = disk::stamp(&path)?;
-        let is_known = on_disk == DiskStamp::NoFile
-            || on_disk == self.text_from
-            || match over {
-                Overwrite::Anything => true,
-                Overwrite::Nothing => false,
-                Overwrite::Only(known) => on_disk == *known,
-            };
         let chunks = || self.rope.iter_chunks(..).map(str::as_bytes);
         let ours = disk::stamp_of_bytes(chunks());
-        if !is_known {
+        if !self.can_write_over(&on_disk, over) {
             if !new_file {
                 fs::remove_file(bak_file_path)?;
             }
             if on_disk != ours {
                 return Ok(Saved::Refused(on_disk));
             }
-            self.mod_time = get_mod_time(&path);
-            self.text_from = on_disk;
-            self.deleted = false;
+            self.is_on_disk_as(on_disk);
             return Ok(Saved::Written);
         }
 
@@ -402,8 +425,6 @@ fn get_document_content_changes(
     }
 }
 
-/// Returns the modification timestamp for the file at a given path,
-/// if present.
 fn write_all<'a>(
     file: &mut File,
     parts: impl Iterator<Item = &'a [u8]>,
@@ -425,6 +446,8 @@ fn write_all<'a>(
     file.flush()
 }
 
+/// Returns the modification timestamp for the file at a given path,
+/// if present.
 pub fn get_mod_time<P: AsRef<Path>>(path: P) -> Option<SystemTime> {
     File::open(path)
         .and_then(|f| f.metadata())
@@ -511,6 +534,27 @@ mod tests {
         std::fs::write(&path, "three").unwrap();
         assert_eq!(save(&mut buffer, &Overwrite::Anything), Saved::Written);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "mine");
+    }
+
+    #[test]
+    fn a_check_refuses_what_the_save_would() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("a.txt");
+        std::fs::write(&path, "alpha").unwrap();
+        let mut buffer = open(&path, "mine");
+        let mut check = |over: &Overwrite| buffer.check_save(over).unwrap();
+        assert_eq!(check(&Overwrite::Nothing), None);
+        std::fs::write(&path, "theirs").unwrap();
+        let theirs = disk::stamp(&path).unwrap();
+        assert_eq!(check(&Overwrite::Nothing), Some(theirs.clone()));
+        assert_eq!(check(&Overwrite::Only(theirs)), None);
+        std::fs::write(&path, "mine").unwrap();
+        assert_eq!(check(&Overwrite::Nothing), None);
+        // The disk had the text, so what a formatter makes of it can be written.
+        buffer.rope = Rope::from("mine, formatted");
+        assert_eq!(save(&mut buffer, &Overwrite::Nothing), Saved::Written);
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(buffer.check_save(&Overwrite::Nothing).unwrap(), None);
     }
 
     #[test]

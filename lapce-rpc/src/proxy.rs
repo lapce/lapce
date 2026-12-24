@@ -197,6 +197,12 @@ pub enum ProxyRequest {
         #[serde(default)]
         over: Overwrite,
     },
+    /// Whether a save could write over what is on disk now. An app that formats as it saves asks
+    /// first, so that a save that is refused leaves the text as it was.
+    CheckSave {
+        path: PathBuf,
+        over: Overwrite,
+    },
     /// The file's text as it is on disk now.
     ReadDiskText {
         path: PathBuf,
@@ -856,6 +862,15 @@ impl ProxyRpcHandler {
         f: impl ProxyCallback + 'static,
     ) {
         self.request_async(ProxyRequest::TestCreateAtPath { path }, f);
+    }
+
+    pub fn check_save(
+        &self,
+        path: PathBuf,
+        over: Overwrite,
+        f: impl ProxyCallback + 'static,
+    ) {
+        self.request_async(ProxyRequest::CheckSave { path, over }, f);
     }
 
     pub fn read_disk_text(&self, path: PathBuf, f: impl ProxyCallback + 'static) {

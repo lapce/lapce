@@ -996,7 +996,6 @@ impl Doc {
             let rev = self.rev();
             let doc = self.clone();
             let scope = self.scope;
-            let proxy = self.common.proxy.clone();
             let format = config.editor.format_on_save;
             exec_after(
                 Duration::from_millis(config.editor.autosave_interval),
@@ -1018,25 +1017,34 @@ impl Doc {
                     }
 
                     if format {
-                        let send = create_ext_action(scope, move |result| {
-                            let current_rev = doc.rev();
-                            if current_rev != rev
-                                || doc.deleted.get_untracked()
-                                || doc.changed_on_disk.get_untracked()
-                            {
-                                return;
-                            }
-                            if let Ok(ProxyResponse::GetDocumentFormatting {
-                                edits,
-                            }) = result
-                            {
-                                doc.do_text_edit(&edits);
-                            }
-                            doc.autosave();
-                        });
-                        proxy.get_document_formatting(path, move |result| {
-                            send(result);
-                        });
+                        let formatted = doc.clone();
+                        let format = move |by, over, after| {
+                            let proxy = formatted.common.proxy.clone();
+                            let send = create_ext_action(scope, move |result| {
+                                let doc = formatted;
+                                let current_rev = doc.rev();
+                                if current_rev != rev
+                                    || doc.deleted.get_untracked()
+                                    || doc.changed_on_disk.get_untracked()
+                                {
+                                    return;
+                                }
+                                if let Ok(ProxyResponse::GetDocumentFormatting {
+                                    edits,
+                                }) = result
+                                {
+                                    doc.do_text_edit(&edits);
+                                }
+                                doc.write(by, over, after);
+                            });
+                            proxy.get_document_formatting(path, send);
+                        };
+                        doc.check_before_format(
+                            SaveBy::Autosave,
+                            Overwrite::Nothing,
+                            Box::new(|| {}),
+                            format,
+                        );
                     } else {
                         doc.autosave();
                     }
@@ -1695,22 +1703,6 @@ impl Doc {
         });
     }
 
-    pub fn save(&self, after_action: impl FnOnce() + 'static) {
-        let doc = self.clone();
-        let again = move |over, after| doc.write_again(over, after);
-        self.write(
-            SaveBy::Person(Rc::new(again)),
-            Overwrite::Nothing,
-            Box::new(after_action),
-        );
-    }
-
-    fn write_again(&self, over: Overwrite, after: AfterSave) {
-        let doc = self.clone();
-        let again = move |over, after| doc.write_again(over, after);
-        self.write(SaveBy::Person(Rc::new(again)), over, after);
-    }
-
     fn autosave(&self) {
         self.write(SaveBy::Autosave, Overwrite::Nothing, Box::new(|| {}));
     }
@@ -1733,17 +1725,11 @@ impl Doc {
                 };
                 match result {
                     Ok(ProxyResponse::SaveRefused { on_disk }) => {
-                        doc.changed_on_disk.set(true);
-                        match by {
-                            SaveBy::Person(again) => {
-                                doc.ask_to_overwrite(&file, on_disk, again, after)
-                            }
-                            SaveBy::SaveAll(left_out) => left_out.add(&file),
-                            SaveBy::Autosave => {}
-                        }
+                        doc.refused(&file, on_disk, by, after)
                     }
                     Ok(ProxyResponse::SaveBroken { message, on_disk }) => {
                         *doc.text_from.borrow_mut() = on_disk;
+                        doc.changed_on_disk.set(false);
                         failed(message);
                     }
                     Ok(response) => {
@@ -1778,6 +1764,51 @@ impl Doc {
                 .save(rev, path, true, autosave, over, move |result| {
                     send(result);
                 })
+        }
+    }
+
+    /// Goes on with `format` unless the save would be refused, which then leaves the text as it is.
+    pub fn check_before_format(
+        &self,
+        by: SaveBy,
+        over: Overwrite,
+        after: AfterSave,
+        format: impl FnOnce(SaveBy, Overwrite, AfterSave) + 'static,
+    ) {
+        let path = self.content.with_untracked(|c| c.path().cloned());
+        // An older proxy says nothing of where the text comes from, and does not know the request.
+        let (Some(path), true) = (path, self.text_from.borrow().is_some()) else {
+            return format(by, over, after);
+        };
+        let doc = self.clone();
+        let file = path.clone();
+        let send = {
+            let over = over.clone();
+            create_ext_action(self.scope, move |result| match result {
+                Ok(ProxyResponse::SaveRefused { on_disk }) => {
+                    doc.refused(&file, on_disk, by, after)
+                }
+                // What else can be wrong, the save itself says.
+                _ => format(by, over, after),
+            })
+        };
+        self.common.proxy.check_save(path, over, send);
+    }
+
+    fn refused(
+        &self,
+        file: &Path,
+        on_disk: DiskStamp,
+        by: SaveBy,
+        after: AfterSave,
+    ) {
+        self.changed_on_disk.set(true);
+        match by {
+            SaveBy::Person(again) => {
+                self.ask_to_overwrite(file, on_disk, again, after)
+            }
+            SaveBy::SaveAll(left_out) => left_out.add(file),
+            SaveBy::Autosave => {}
         }
     }
 

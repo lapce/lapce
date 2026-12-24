@@ -935,6 +935,23 @@ impl ProxyHandler for Dispatcher {
                 }
                 self.respond_rpc(id, result);
             }
+            CheckSave { path, over } => {
+                let path = self.current_path(path);
+                let result = match self.buffers.get_mut(&path) {
+                    Some(buffer) => match buffer.check_save(&over) {
+                        Ok(None) => Ok(ProxyResponse::Success {}),
+                        Ok(Some(on_disk)) => {
+                            Ok(ProxyResponse::SaveRefused { on_disk })
+                        }
+                        Err(err) => Err(RpcError {
+                            code: 0,
+                            message: err.to_string(),
+                        }),
+                    },
+                    None => Err(not_open(&path)),
+                };
+                self.respond_rpc(id, result);
+            }
             ReadDiskText { path } => {
                 let path = self.current_path(path);
                 let result = disk::read(&path)
