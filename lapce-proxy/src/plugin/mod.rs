@@ -133,6 +133,10 @@ pub enum PluginCatalogRpc {
     DidOpenTextDocument {
         document: TextDocumentItem,
     },
+    DidCloseTextDocument {
+        language_id: String,
+        document: TextDocumentIdentifier,
+    },
     DidChangeTextDocument {
         language_id: String,
         document: VersionedTextDocumentIdentifier,
@@ -306,6 +310,12 @@ impl PluginCatalogRpcHandler {
                 }
                 PluginCatalogRpc::DidOpenTextDocument { document } => {
                     plugin.handle_did_open_text_document(document);
+                }
+                PluginCatalogRpc::DidCloseTextDocument {
+                    language_id,
+                    document,
+                } => {
+                    plugin.handle_did_close_text_document(language_id, document);
                 }
                 PluginCatalogRpc::DidSaveTextDocument {
                     language_id,
@@ -1325,6 +1335,22 @@ impl PluginCatalogRpcHandler {
             Err(_) => {
                 tracing::error!("Failed to parse URL from file path: {path:?}");
             }
+        }
+    }
+
+    pub fn did_close_document(&self, path: &Path, language_id: String) {
+        let Ok(uri) = Url::from_file_path(path) else {
+            tracing::error!("Failed to parse URL from file path: {path:?}");
+            return;
+        };
+        let document = TextDocumentIdentifier::new(uri);
+        if let Err(err) =
+            self.plugin_tx.send(PluginCatalogRpc::DidCloseTextDocument {
+                language_id,
+                document,
+            })
+        {
+            tracing::error!("{:?}", err);
         }
     }
 

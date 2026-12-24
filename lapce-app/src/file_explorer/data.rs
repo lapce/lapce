@@ -25,7 +25,7 @@ use lapce_core::{
 use lapce_rpc::{
     file::{
         Duplicating, FileNodeItem, FileNodeViewKind, Naming, NamingState, NewNode,
-        Renaming,
+        Renaming, plain_path,
     },
     proxy::{PathRequest, ProxyResponse},
 };
@@ -362,6 +362,10 @@ impl FileExplorerData {
                         .parent()
                         .unwrap_or("".as_ref())
                         .join(new_relative_path);
+                    let new_path = plain_path(&new_path);
+                    if new_path == *current_path {
+                        return RenamedPath::NameUnchanged;
+                    }
 
                     RenamedPath::Renamed {
                         current_path: current_path.to_owned(),

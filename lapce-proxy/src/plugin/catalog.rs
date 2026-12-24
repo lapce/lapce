@@ -18,9 +18,11 @@ use lapce_rpc::{
 };
 use lapce_xi_rope::{Rope, RopeDelta};
 use lsp_types::{
-    DidOpenTextDocumentParams, MessageType, SemanticTokens, ShowMessageParams,
-    TextDocumentIdentifier, TextDocumentItem, VersionedTextDocumentIdentifier,
-    notification::DidOpenTextDocument, request::Request,
+    DidCloseTextDocumentParams, DidOpenTextDocumentParams, MessageType,
+    SemanticTokens, ShowMessageParams, TextDocumentIdentifier, TextDocumentItem,
+    VersionedTextDocumentIdentifier,
+    notification::{DidCloseTextDocument, DidOpenTextDocument},
+    request::Request,
 };
 use parking_lot::Mutex;
 use psp_types::Notification;
@@ -314,6 +316,28 @@ impl PluginCatalog {
                     text_document: document.clone(),
                 },
                 Some(document.language_id.clone()),
+                path.clone(),
+                true,
+            );
+        }
+    }
+
+    pub fn handle_did_close_text_document(
+        &mut self,
+        language_id: String,
+        document: TextDocumentIdentifier,
+    ) {
+        let path = document.uri.to_file_path().ok();
+        if let Some(path) = &path {
+            self.open_files.remove(path);
+        }
+        for plugin in self.plugins.values() {
+            plugin.server_notification(
+                DidCloseTextDocument::METHOD,
+                DidCloseTextDocumentParams {
+                    text_document: document.clone(),
+                },
+                Some(language_id.clone()),
                 path.clone(),
                 true,
             );
