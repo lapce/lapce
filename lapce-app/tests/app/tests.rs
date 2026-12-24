@@ -8596,7 +8596,8 @@ fn close_a_deleted_file_and_answer(button: &str) -> (Lapce, usize) {
     std::fs::remove_file(lapce.fixture.workspace().join("a.txt")).unwrap();
     wait_deleted(&mut lapce, "a.txt");
     if !has_node(&lapce.snapshot(), "AlertDialog") {
-        close_focused_editor(&mut lapce);
+        lapce.press_command_key("w", &[]);
+        lapce.settle();
     }
     lapce.wait_for("the question", |o| has_node(o, "AlertDialog"));
     lapce.click_node(&format!("Label value=\"{button}\""));
