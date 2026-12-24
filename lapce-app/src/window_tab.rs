@@ -13,9 +13,8 @@ use std::{
 use alacritty_terminal::vte::ansi::Handler;
 use floem::{
     Application, Timer, ViewId,
-    action::open_file,
     event::ImeEvent,
-    file::FileDialogOptions,
+    file::FileDialog,
     kurbo::Size,
     peniko::kurbo::{Point, Rect, Vec2},
     prelude::SignalTrack,
@@ -791,17 +790,17 @@ impl WindowTabData {
             OpenFolder => {
                 if !self.workspace.kind.is_remote() {
                     let window_command = self.common.window_common.window_command;
-                    let mut options = FileDialogOptions::new().title("Choose a folder").select_directories();
+                    let mut options = FileDialog::new().title("Choose a folder").select_directories();
                     options = if let Some(parent) = self.workspace.path.as_ref().and_then(|x| x.parent()) {
                         options.force_starting_directory(parent)
                     } else {
                         options
                     };
-                    open_file(options, move |file| {
-                        if let Some(mut file) = file {
+                    options.open(move |file| {
+                        if let Some(file) = file {
                             let workspace = LapceWorkspace {
                                 kind: LapceWorkspaceType::Local,
-                                path: Some(if let Some(path) = file.path.pop() {
+                                path: Some(if let Some(path) = file.paths().last().cloned() {
                                     path
                                 } else {
                                     tracing::error!("No path");
@@ -834,11 +833,11 @@ impl WindowTabData {
             OpenFile => {
                 if !self.workspace.kind.is_remote() {
                     let internal_command = self.common.internal_command;
-                    let options = FileDialogOptions::new().title("Choose a file");
-                    open_file(options, move |file| {
-                        if let Some(mut file) = file {
+                    let options = FileDialog::new().title("Choose a file");
+                    options.open(move |file| {
+                        if let Some(file) = file {
                             internal_command.send(InternalCommand::OpenFile {
-                                path: if let Some(path) = file.path.pop() {
+                                path: if let Some(path) = file.paths().last().cloned() {
                                     path
                                 } else {
                                     tracing::error!("No path");

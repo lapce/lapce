@@ -7,8 +7,7 @@ use std::{
 
 use floem::{
     Timer,
-    action::save_as,
-    file::{FileDialogOptions, FileInfo},
+    file::{FileDialog, FileInfo},
     peniko::kurbo::{Point, Rect, Vec2},
     reactive::{Effect, Memo, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
     ui_events::keyboard::Modifiers,
@@ -2213,16 +2212,17 @@ impl MainSplitData {
                             let main_split = main_split.clone();
                             let doc = doc.clone();
                             internal_command.send(InternalCommand::HideAlert);
-                            save_as(
-                                FileDialogOptions::new().title("Save File"),
+                            FileDialog::new().title("Save File").save(
                                 move |file: Option<FileInfo>| {
                                     let main_split = main_split.clone();
                                     let child = child.clone();
                                     let local_main_split = main_split.clone();
-                                    if let Some(mut file) = file {
+                                    if let Some(file) = file {
                                         main_split.save_as(
                                             doc.clone(),
-                                            if let Some(path) = file.path.pop() {
+                                            if let Some(path) =
+                                                file.paths().last().cloned()
+                                            {
                                                 path
                                             } else {
                                                 tracing::error!("No path");
@@ -2810,13 +2810,13 @@ impl MainSplitData {
 
     pub fn save_scratch_doc(&self, doc: Rc<Doc>) {
         let main_split = self.clone();
-        save_as(
-            FileDialogOptions::new().title("Save File"),
-            move |file: Option<FileInfo>| {
-                if let Some(mut file) = file {
+        FileDialog::new()
+            .title("Save File")
+            .save(move |file: Option<FileInfo>| {
+                if let Some(file) = file {
                     main_split.save_as(
                         doc.clone(),
-                        if let Some(path) = file.path.pop() {
+                        if let Some(path) = file.paths().last().cloned() {
                             path
                         } else {
                             tracing::error!("No path");
@@ -2825,8 +2825,7 @@ impl MainSplitData {
                         move || {},
                     );
                 }
-            },
-        );
+            });
     }
 
     pub fn move_editor_tab_child(
