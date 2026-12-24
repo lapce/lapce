@@ -21,6 +21,7 @@ use floem::{
     reactive::{
         Effect, ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith,
     },
+    settle::PendingWork,
     text::{Attrs, AttrsList, FamilyOwned, TextLayout},
     ui_events::keyboard::Modifiers,
     views::editor::{
@@ -1459,6 +1460,7 @@ impl Doc {
         let text = self.buffer.with_untracked(|b| b.text().clone());
         let case_matching = self.common.find.case_matching.get_untracked();
         let whole_words = self.common.find.whole_words.get_untracked();
+        let pending = PendingWork::current().guard("find");
         rayon::spawn(move || {
             let mut occurrences = Selection::new();
             Find::find(
@@ -1472,6 +1474,7 @@ impl Doc {
                 &mut occurrences,
             );
             send(occurrences);
+            drop(pending);
         });
     }
 
