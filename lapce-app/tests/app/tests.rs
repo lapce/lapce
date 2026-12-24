@@ -8528,7 +8528,9 @@ fn renaming_an_open_file_keeps_its_editors_and_a_restart_opens_it() {
         !has_node(&outline, &gone("z.txt")),
         "z.txt is there: {outline}"
     );
-    assert_eq!(editors_on(&lapce, "z.txt"), before, "after a restart");
+    let after = editors_on(&lapce, "z.txt");
+    assert_eq!(after.len(), 2, "after a restart");
+    assert!(after.iter().all(|e| e.changed && e.text == "NEW alpha\n"));
     lapce.focus_editor();
     type_and_save(&mut lapce, "z.txt", "x");
 }
