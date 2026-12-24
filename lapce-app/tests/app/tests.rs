@@ -7996,8 +7996,18 @@ fn a_later_run_names_the_function_at_an_address_in_a_crash_file() {
     let lines: Vec<_> = report.lines().collect();
     let at = lines
         .iter()
-        .position(|line| line.ends_with("panics_with_a_str"))
+        .position(|line| {
+            let name = line.rsplit_once("+0x").map_or(*line, |(name, _)| name);
+            name.ends_with("::panics_with_a_str")
+        })
         .unwrap_or_else(|| panic!("{report}"));
+    // Only Windows says where a symbol starts, and a name with a line needs none.
+    let has_line = lines[at + 1].trim_start().starts_with("at ");
+    assert_eq!(
+        lines[at].contains("+0x"),
+        cfg!(windows) && !has_line,
+        "{report}"
+    );
     let (module, address) = lines[at - 1].rsplit_once('+').expect(&report);
     assert!(module.contains(": lapce"), "{report}");
     let named = lapce
