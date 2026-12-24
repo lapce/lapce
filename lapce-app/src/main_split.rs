@@ -795,27 +795,21 @@ impl MainSplitData {
                         on_disk,
                     }) = result
                     {
-                        // The editors place their carets once it is loaded, so the text is all
-                        // there by then.
-                        Effect::batch(|| {
-                            local_doc.was_on_disk.set(on_disk);
-                            local_doc.init_content(Rope::from(content));
-                            if read_only {
-                                local_doc.content.update(|content| {
-                                    if let DocContent::File { read_only, .. } =
-                                        content
-                                    {
-                                        *read_only = true;
-                                    }
-                                });
-                            } else if let Some((unsaved, was_on_disk)) = unsaved {
-                                if was_on_disk && !on_disk {
-                                    local_doc.was_on_disk.set(true);
-                                    local_doc.deleted.set(true);
+                        local_doc.was_on_disk.set(on_disk);
+                        local_doc.init_content(Rope::from(content));
+                        if read_only {
+                            local_doc.content.update(|content| {
+                                if let DocContent::File { read_only, .. } = content {
+                                    *read_only = true;
                                 }
-                                local_doc.reload(Rope::from(unsaved), false);
+                            });
+                        } else if let Some((unsaved, was_on_disk)) = unsaved {
+                            if was_on_disk && !on_disk {
+                                local_doc.was_on_disk.set(true);
+                                local_doc.deleted.set(true);
                             }
-                        });
+                            local_doc.reload(Rope::from(unsaved), false);
+                        }
                     }
                 });
 
