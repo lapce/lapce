@@ -8,7 +8,7 @@ use std::{
 
 use floem::{
     ViewId,
-    action::{TimerToken, exec_after, show_context_menu},
+    action::{exec_after, show_context_menu},
     ext_event::create_ext_action,
     kurbo::{Point, Rect, Vec2},
     menu::Menu,
