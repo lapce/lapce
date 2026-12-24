@@ -19,7 +19,9 @@
 - Fix incorrect syntax property lookup for Fish, Fluent, Forth, Fortran and F#
 - Fix an open file read half written when another program empties it before writing it
 - Fix an open file that never takes another program's changes when it was opened through a linked folder or a link
+- Fix a file open in two splits losing the caret of one of them on a restart
 - Fix crash on Save All after closing settings (<https://github.com/lapce/lapce/issues/3867>)
+- Fix a crash on opening the theme colour settings, and on closing, renaming or deleting a file after they were open
 - Fix a crash on typing after another program made an open file shorter, and keep the caret, selections and snippet placeholders of every editor on a file in place as its text changes
 - Fix typed letters showing late in the find field, the palette and other inputs
 - Fix a diff that stops before its end after its hidden lines are shown, or does not scroll at all

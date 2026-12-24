@@ -810,6 +810,18 @@ pub const ALL: &[Test] = &[
         "a_scroll_bar_handle_changes_colour_under_the_pointer_in_a_light_theme",
         a_scroll_bar_handle_changes_colour_under_the_pointer_in_a_light_theme,
     ),
+    Test::headless_only(
+        "typing_goes_on_after_the_theme_color_settings_are_closed",
+        typing_goes_on_after_the_theme_color_settings_are_closed,
+    ),
+    Test::headless_only(
+        "a_file_deleted_outside_closes_with_the_theme_color_settings_closed_before",
+        a_file_deleted_outside_closes_with_the_theme_color_settings_closed_before,
+    ),
+    Test::headless_only(
+        "files_close_and_are_renamed_with_the_theme_color_settings_closed_before",
+        files_close_and_are_renamed_with_the_theme_color_settings_closed_before,
+    ),
     #[cfg(unix)]
     Test::headless_only(
         "a_file_in_a_linked_workspace_takes_another_programs_text",
@@ -819,6 +831,14 @@ pub const ALL: &[Test] = &[
     Test::headless_only(
         "a_linked_file_takes_the_text_written_to_its_target",
         a_linked_file_takes_the_text_written_to_its_target,
+    ),
+    Test::headless_only(
+        "each_split_of_a_file_keeps_its_caret_over_a_restart",
+        each_split_of_a_file_keeps_its_caret_over_a_restart,
+    ),
+    Test::headless_only(
+        "each_split_of_unsaved_text_keeps_its_caret_over_a_restart",
+        each_split_of_unsaved_text_keeps_its_caret_over_a_restart,
     ),
 ];
 
@@ -7714,4 +7734,117 @@ fn a_diff_scrolls_as_far_as_the_lines_it_shows() {
     lapce.settle();
     let expanded = length(&mut lapce, x, text_y);
     assert!(expanded > folded + 20.0, "{folded} then {expanded}");
+}
+
+fn each_split_of_a_file_keeps_its_caret_over_a_restart() {
+    two_carets_over_a_restart(false);
+}
+
+/// The file's own text is there first, and the unsaved text then takes its place.
+fn each_split_of_unsaved_text_keeps_its_caret_over_a_restart() {
+    two_carets_over_a_restart(true);
+}
+
+fn two_carets_over_a_restart(unsaved: bool) {
+    let fixture = Fixture::new().file("a.txt", "alpha\nbeta\n");
+    let mut lapce = Lapce::start(fixture.clone());
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.run_command("Split Vertical");
+    if unsaved {
+        select_in_a_txt(&mut lapce, 0, &[(0, 0)]);
+        select_in_a_txt(&mut lapce, 1, &[(0, 0)]);
+        lapce.focus_editor();
+        lapce.type_text("one two ");
+        lapce.settle();
+    }
+    select_in_a_txt(&mut lapce, 0, &[(2, 2)]);
+    select_in_a_txt(&mut lapce, 1, &[(7, 7)]);
+    // The order of the restored editors is not that of the first ones.
+    let carets = |lapce: &Lapce| {
+        let mut carets = a_txt_carets(lapce);
+        carets.sort();
+        carets
+    };
+    let before = carets(&lapce);
+    assert_eq!((&before[0].1, &before[1].1), (&vec![(2, 2)], &vec![(7, 7)]));
+    lapce.close_the_last_window_by_request();
+    drop(lapce);
+    let mut lapce = Lapce::start(fixture);
+    lapce.settle();
+    assert_eq!(carets(&lapce), before);
+}
+
+/// Opens the theme's colours, whose view leaves editors behind that have ended, and closes them.
+fn open_and_close_theme_colors(lapce: &mut Lapce) {
+    lapce.run_command("Open Theme Color Settings");
+    with_first_tab(lapce, |tab| {
+        tab.main_split.editor_tab_child_close_active();
+    });
+    lapce.settle();
+}
+
+fn typing_goes_on_after_the_theme_color_settings_are_closed() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    open_confirmed(&mut lapce, "a.txt");
+    open_and_close_theme_colors(&mut lapce);
+    lapce.focus_editor();
+    lapce.type_text("x");
+    lapce.settle();
+    assert_eq!(lapce.document_text("a.txt").as_deref(), Some("alpha\nx"));
+}
+
+fn a_file_deleted_outside_closes_with_the_theme_color_settings_closed_before() {
+    let mut lapce = Lapce::start(
+        Fixture::new()
+            .file("a.txt", "alpha\n")
+            .file("b.txt", "beta\n"),
+    );
+    open_confirmed(&mut lapce, "a.txt");
+    open_and_close_theme_colors(&mut lapce);
+    let path = lapce.fixture.workspace().join("a.txt");
+    with_first_tab(&mut lapce, move |tab| {
+        let deleted = lapce_rpc::core::FileChanged::Delete;
+        tab.main_split.open_file_changed(&path, &deleted);
+    });
+    lapce.settle();
+    assert_eq!(lapce.document_text("a.txt"), None);
+}
+
+fn files_close_and_are_renamed_with_the_theme_color_settings_closed_before() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    open_confirmed(&mut lapce, "a.txt");
+    open_and_close_theme_colors(&mut lapce);
+    let close = |lapce: &mut Lapce| {
+        with_first_tab(lapce, |tab| {
+            tab.main_split.editor_tab_child_close_active();
+        });
+        lapce.settle();
+    };
+    open_an_untitled_file(&mut lapce);
+    close(&mut lapce);
+
+    let (from, to) = (
+        lapce.fixture.workspace().join("a.txt"),
+        lapce.fixture.workspace().join("b.txt"),
+    );
+    with_first_tab(&mut lapce, move |tab| {
+        tab.common.internal_command.send(
+            lapce_app::command::InternalCommand::FinishRenamePath {
+                current_path: from,
+                new_path: to,
+            },
+        );
+    });
+    lapce.wait_for("the tab has the file's new name", |o| {
+        count_nodes(o, "Label value=\"b.txt\"") > 1
+            && !has_node(o, "Label value=\"a.txt\"")
+    });
+
+    lapce.focus_editor();
+    lapce.type_text("x");
+    lapce.settle();
+    close(&mut lapce);
+    lapce.wait_for("the question about the unsaved text", |o| {
+        has_node(o, "Label value=\"Save\"")
+    });
 }
