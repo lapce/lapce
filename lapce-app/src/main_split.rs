@@ -6,7 +6,8 @@ use std::{
 };
 
 use floem::{
-    action::{exec_after, save_as},
+    Timer,
+    action::save_as,
     file::{FileDialogOptions, FileInfo},
     peniko::kurbo::{Point, Rect, Vec2},
     reactive::{Effect, Memo, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
@@ -3320,7 +3321,7 @@ pub fn dispose_after_update(scope: Scope) {
         ending.len() == 1
     });
     if first {
-        exec_after(Duration::ZERO, |_| {
+        Timer::after(Duration::ZERO, || {
             for scope in ENDING.take() {
                 scope.dispose();
             }

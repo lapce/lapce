@@ -2,9 +2,9 @@ use crate::viewport::OnViewport;
 use std::{collections::BTreeMap, rc::Rc, sync::Arc, time::Duration};
 
 use floem::{
-    IntoView, ParentView, View,
+    IntoView, ParentView, Timer, View,
     accesskit::{Role, Toggled},
-    action::{exec_after, remove_overlay},
+    action::remove_overlay,
     event::listener,
     peniko::kurbo::{Point, Rect, Size},
     reactive::{
@@ -588,7 +588,7 @@ fn settings_item_view(
         None
     };
 
-    let timer = RwSignal::new(None);
+    let timer = RwSignal::new(None::<Timer>);
 
     let editor_value = match &item.value {
         SettingsValue::Float(n) => Some(n.to_string()),
@@ -626,12 +626,12 @@ fn settings_item_view(
                     let field = field.clone();
                     let buffer = doc.buffer;
                     let item_value = item_value.clone();
-                    let token =
-                        exec_after(Duration::from_millis(500), move |token| {
-                            let Some(timer) = timer.try_get_untracked() else {
-                                return;
-                            };
-                            if timer != Some(token) {
+                    if let Some(earlier) = timer.get_untracked() {
+                        earlier.cancel();
+                    }
+                    let latest =
+                        Timer::after(Duration::from_millis(500), move || {
+                            if timer.try_get_untracked().is_none() {
                                 return;
                             }
 
@@ -668,7 +668,7 @@ fn settings_item_view(
                                 LapceConfig::update_file(&kind, &field, value);
                             }
                         });
-                    timer.set(Some(token));
+                    timer.set(Some(latest));
 
                     rev
                 });
@@ -878,68 +878,73 @@ fn color_section_list(
     let config = common.config;
 
     let kind = kind.to_string();
-    Stack::new().children((
-        Label::new(header).style(|s| {
-            s.margin_top(10)
-                .margin_horiz(20)
-                .font_bold()
-                .line_height(2.0)
-        }),
-        VirtualStack::full(
-            move || BTreeMapVirtualList(list()),
-            move |(key, _)| key.to_owned(),
-            move |(key, value)| {
-                let cx = Scope::current();
-                let text_input_view = TextInputBuilder::new()
-                    .value(value.clone())
-                    .build(cx, editors, common.clone());
-                let doc = text_input_view.doc_signal();
-
-                {
-                    let kind = kind.clone();
-                    let key = key.clone();
+    Stack::new()
+        .children((
+            Label::new(header).style(|s| {
+                s.margin_top(10)
+                    .margin_horiz(20)
+                    .font_bold()
+                    .line_height(2.0)
+            }),
+            VirtualStack::full(
+                move || BTreeMapVirtualList(list()),
+                move |(key, _)| key.to_owned(),
+                move |(key, value)| {
+                    let cx = Scope::current();
+                    let text_input_view = TextInputBuilder::new()
+                        .value(value.clone())
+                        .build(cx, editors, common.clone());
                     let doc = text_input_view.doc_signal();
-                    Effect::new(move |_| {
-                        let doc = doc.get_untracked();
-                        let config = config.get();
-                        let current = doc.buffer.with_untracked(|b| b.to_string());
 
-                        let value = match kind.as_str() {
-                            "base" => config.color_theme.base.get(&key),
-                            "ui" => config.color_theme.ui.get(&key),
-                            "syntax" => config.color_theme.syntax.get(&key),
-                            _ => None,
-                        };
-
-                        if let Some(value) = value {
-                            if value != &current {
-                                doc.reload(Rope::from(value.to_string()), true);
-                            }
-                        }
-                    });
-                }
-
-                {
-                    let timer = RwSignal::new(None);
-                    let kind = kind.clone();
-                    let field = key.clone();
-                    Effect::new(move |last| {
-                        let doc = doc.get_untracked();
-
-                        let rev = doc.buffer.with(|b| b.rev());
-                        if last.is_none() {
-                            return rev;
-                        }
-                        if last == Some(rev) {
-                            return rev;
-                        }
+                    {
                         let kind = kind.clone();
-                        let field = field.clone();
-                        let buffer = doc.buffer;
-                        let token =
-                            exec_after(Duration::from_millis(500), move |token| {
-                                if let Some(timer) = timer.try_get_untracked() {
-                                    if timer == Some(token) {
+                        let key = key.clone();
+                        let doc = text_input_view.doc_signal();
+                        Effect::new(move |_| {
+                            let doc = doc.get_untracked();
+                            let config = config.get();
+                            let current =
+                                doc.buffer.with_untracked(|b| b.to_string());
+
+                            let value = match kind.as_str() {
+                                "base" => config.color_theme.base.get(&key),
+                                "ui" => config.color_theme.ui.get(&key),
+                                "syntax" => config.color_theme.syntax.get(&key),
+                                _ => None,
+                            };
+
+                            if let Some(value) = value {
+                                if value != &current {
+                                    doc.reload(Rope::from(value.to_string()), true);
+                                }
+                            }
+                        });
+                    }
+
+                    {
+                        let timer = RwSignal::new(None::<Timer>);
+                        let kind = kind.clone();
+                        let field = key.clone();
+                        Effect::new(move |last| {
+                            let doc = doc.get_untracked();
+
+                            let rev = doc.buffer.with(|b| b.rev());
+                            if last.is_none() {
+                                return rev;
+                            }
+                            if last == Some(rev) {
+                                return rev;
+                            }
+                            let kind = kind.clone();
+                            let field = field.clone();
+                            let buffer = doc.buffer;
+                            if let Some(earlier) = timer.get_untracked() {
+                                earlier.cancel();
+                            }
+                            let latest = Timer::after(
+                                Duration::from_millis(500),
+                                move || {
+                                    if timer.try_get_untracked().is_some() {
                                         let value =
                                             buffer.with_untracked(|b| b.to_string());
 
@@ -982,106 +987,122 @@ fn color_section_list(
                                             );
                                         }
                                     }
-                                }
-                            });
-                        timer.set(Some(token));
+                                },
+                            );
+                            timer.set(Some(latest));
 
-                        rev
-                    });
-                }
+                            rev
+                        });
+                    }
 
-                let local_kind = kind.clone();
-                let local_key = key.clone();
-                Stack::new().children((
-                    Label::new(&key).style(move |s| {
-                        s.width(max_width.get()).margin_left(20).margin_right(10)
-                    }),
-                    text_input_view.style(move |s| {
-                        s.width(150.0)
-                            .margin_vert(6)
-                            .border(1)
-                            .border_radius(6)
-                            .border_color(
-                                config.get().color(LapceColor::LAPCE_BORDER),
-                            )
-                    }),
-                    Empty::new().style(move |s| {
-                        let size = text_height.get() + 12.0;
-                        let config = config.get();
-                        let color = match local_kind.as_str() {
-                            "base" => config.color.base.get(&local_key),
-                            "ui" => config.color.ui.get(&local_key).copied(),
-                            "syntax" => config.color.syntax.get(&local_key).copied(),
-                            _ => None,
-                        };
-                        s.border(1)
-                            .border_radius(6)
-                            .size(size, size)
-                            .margin_left(10)
-                            .border_color(config.color(LapceColor::LAPCE_BORDER))
-                            .background(color.unwrap_or_else(|| {
-                                config.color(LapceColor::EDITOR_FOREGROUND)
-                            }))
-                    }),
-                    {
-                        let kind = kind.clone();
-                        let key = key.clone();
-                        let local_key = key.clone();
-                        let local_kind = kind.clone();
-                        Label::new("Reset")
-                            .on_event_stop(listener::Click, move |_, _| {
-                                LapceConfig::reset_setting(
-                                    &format!("color-theme.{local_kind}"),
-                                    &local_key,
-                                );
-                            })
-                            .style(move |s| {
-                                let doc = doc.get_untracked();
-                                let config = config.get();
-                                let buffer = doc.buffer;
-                                let content = buffer.with(|b| b.to_string());
-
-                                let same = match kind.as_str() {
-                                    "base" => {
-                                        config.default_color_theme().base.get(&key)
-                                            == Some(&content)
-                                    }
-                                    "ui" => {
-                                        config.default_color_theme().ui.get(&key)
-                                            == Some(&content)
-                                    }
-                                    "syntax" => {
-                                        config.default_color_theme().syntax.get(&key)
-                                            == Some(&content)
-                                    }
-                                    _ => false,
-                                };
-
-                                s.margin_left(10)
-                                    .padding(6)
-                                    .cursor(CursorStyle::Pointer)
+                    let local_kind = kind.clone();
+                    let local_key = key.clone();
+                    Stack::new()
+                        .children((
+                            Label::new(&key).style(move |s| {
+                                s.width(max_width.get())
+                                    .margin_left(20)
+                                    .margin_right(10)
+                            }),
+                            text_input_view.style(move |s| {
+                                s.width(150.0)
+                                    .margin_vert(6)
                                     .border(1)
                                     .border_radius(6)
                                     .border_color(
+                                        config.get().color(LapceColor::LAPCE_BORDER),
+                                    )
+                            }),
+                            Empty::new().style(move |s| {
+                                let size = text_height.get() + 12.0;
+                                let config = config.get();
+                                let color = match local_kind.as_str() {
+                                    "base" => config.color.base.get(&local_key),
+                                    "ui" => config.color.ui.get(&local_key).copied(),
+                                    "syntax" => {
+                                        config.color.syntax.get(&local_key).copied()
+                                    }
+                                    _ => None,
+                                };
+                                s.border(1)
+                                    .border_radius(6)
+                                    .size(size, size)
+                                    .margin_left(10)
+                                    .border_color(
                                         config.color(LapceColor::LAPCE_BORDER),
                                     )
-                                    .apply_if(same, |s| s.hide())
-                                    .active(|s| {
-                                        s.background(
-                                            config
-                                                .color(LapceColor::PANEL_BACKGROUND),
-                                        )
+                                    .background(color.unwrap_or_else(|| {
+                                        config.color(LapceColor::EDITOR_FOREGROUND)
+                                    }))
+                            }),
+                            {
+                                let kind = kind.clone();
+                                let key = key.clone();
+                                let local_key = key.clone();
+                                let local_kind = kind.clone();
+                                Label::new("Reset")
+                                    .on_event_stop(listener::Click, move |_, _| {
+                                        LapceConfig::reset_setting(
+                                            &format!("color-theme.{local_kind}"),
+                                            &local_key,
+                                        );
                                     })
-                            })
-                    },
-                ))
-                .style(|s| s.items_center())
-            },
-        )
-        .item_size_fixed(move || text_height.get() + 24.0)
-        .style(|s| s.flex_col().padding_right(20)),
-    ))
-    .style(|s| s.flex_col())
+                                    .style(move |s| {
+                                        let doc = doc.get_untracked();
+                                        let config = config.get();
+                                        let buffer = doc.buffer;
+                                        let content = buffer.with(|b| b.to_string());
+
+                                        let same = match kind.as_str() {
+                                            "base" => {
+                                                config
+                                                    .default_color_theme()
+                                                    .base
+                                                    .get(&key)
+                                                    == Some(&content)
+                                            }
+                                            "ui" => {
+                                                config
+                                                    .default_color_theme()
+                                                    .ui
+                                                    .get(&key)
+                                                    == Some(&content)
+                                            }
+                                            "syntax" => {
+                                                config
+                                                    .default_color_theme()
+                                                    .syntax
+                                                    .get(&key)
+                                                    == Some(&content)
+                                            }
+                                            _ => false,
+                                        };
+
+                                        s.margin_left(10)
+                                            .padding(6)
+                                            .cursor(CursorStyle::Pointer)
+                                            .border(1)
+                                            .border_radius(6)
+                                            .border_color(
+                                                config
+                                                    .color(LapceColor::LAPCE_BORDER),
+                                            )
+                                            .apply_if(same, |s| s.hide())
+                                            .active(|s| {
+                                                s.background(config.color(
+                                                    LapceColor::PANEL_BACKGROUND,
+                                                ))
+                                            })
+                                    })
+                            },
+                        ))
+                        .style(|s| s.items_center())
+                },
+            )
+            .item_size_fixed(move || text_height.get() + 24.0)
+            .style(|s| s.flex_col().padding_right(20)),
+        ))
+        .style(|s| s.flex_col())
 }
 
 pub fn theme_color_settings_view(

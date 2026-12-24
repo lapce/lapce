@@ -14,8 +14,7 @@ use std::{
 };
 
 use floem::{
-    ViewId,
-    action::exec_after,
+    Timer, ViewId,
     peniko::Color,
     reactive::{
         Effect, ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith,
@@ -1003,9 +1002,9 @@ impl Doc {
             let doc = self.clone();
             let scope = self.scope;
             let format = config.editor.format_on_save;
-            exec_after(
+            Timer::after(
                 Duration::from_millis(config.editor.autosave_interval),
-                move |_| {
+                move || {
                     let current_rev = match doc
                         .buffer
                         .try_with_untracked(|b| b.as_ref().map(|b| b.rev()))

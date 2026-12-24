@@ -9,8 +9,8 @@ use std::{
 
 use crossbeam_channel::RecvTimeoutError;
 use floem::{
-    ViewId,
-    action::{exec_after, show_context_menu},
+    Timer, ViewId,
+    action::show_context_menu,
     kurbo::{Point, Rect, Vec2},
     menu::Menu,
     prelude::SignalTrack,
@@ -2991,20 +2991,26 @@ impl EditorData {
                     .with_untracked(|buffer| buffer.prev_code_boundary(offset));
 
                 let editor = self.clone();
-                let mouse_hover_timer = self.common.mouse_hover_timer;
-                let timer_token =
-                    exec_after(Duration::from_millis(hover_delay), move |token| {
-                        if mouse_hover_timer.try_get_untracked() == Some(Some(token))
-                            && editor.editor_tab_id.try_get_untracked().is_some()
-                        {
+                let timer =
+                    Timer::after(Duration::from_millis(hover_delay), move || {
+                        if editor.editor_tab_id.try_get_untracked().is_some() {
                             editor.update_hover(start_offset);
                         }
                     });
-                mouse_hover_timer.set(Some(timer_token));
+                self.set_mouse_hover_timer(Some(timer));
             } else {
-                self.common.mouse_hover_timer.set(None);
+                self.set_mouse_hover_timer(None);
             }
         }
+    }
+
+    /// Stops the timer that was to show a hover, and has `timer` in its place.
+    fn set_mouse_hover_timer(&self, timer: Option<Timer>) {
+        let mouse_hover_timer = self.common.mouse_hover_timer;
+        if let Some(earlier) = mouse_hover_timer.get_untracked() {
+            earlier.cancel();
+        }
+        mouse_hover_timer.set(timer);
     }
 
     #[instrument]
@@ -3014,7 +3020,7 @@ impl EditorData {
 
     #[instrument]
     pub fn pointer_leave(&self) {
-        self.common.mouse_hover_timer.set(None);
+        self.set_mouse_hover_timer(None);
     }
 
     #[instrument]
