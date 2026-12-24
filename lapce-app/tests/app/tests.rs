@@ -643,6 +643,10 @@ pub const ALL: &[Test] = &[
         every_editor_on_a_file_keeps_its_caret_within_the_text,
     ),
     Test::headless_only(
+        "a_caret_where_another_split_types_goes_behind_the_text",
+        a_caret_where_another_split_types_goes_behind_the_text,
+    ),
+    Test::headless_only(
         "a_caret_in_unsaved_text_is_there_again_after_a_restart",
         a_caret_in_unsaved_text_is_there_again_after_a_restart,
     ),
@@ -5908,6 +5912,14 @@ fn snippet_placeholders_move_with_the_text() {
     lapce.type_text("x");
     lapce.settle();
     assert_eq!(placeholders(&lapce), Some(vec![(1, (0, 4)), (2, (6, 9))]));
+    select_in_a_txt(&mut lapce, 0, &[(4, 4)]);
+    lapce.type_text("y");
+    lapce.settle();
+    assert_eq!(
+        placeholders(&lapce),
+        Some(vec![(1, (0, 5)), (2, (7, 10))]),
+        "after typing at the first one's end"
+    );
 }
 
 fn every_editor_on_a_file_keeps_its_caret_within_the_text() {
@@ -5942,6 +5954,20 @@ fn every_editor_on_a_file_keeps_its_caret_within_the_text() {
         a_txt_carets(&lapce),
         [(text.clone(), vec![(1, 1)]), (text, vec![(2, 2)])],
         "after an edit of a part of the text"
+    );
+}
+
+fn a_caret_where_another_split_types_goes_behind_the_text() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\nbeta\n"));
+    split_a_file(&mut lapce);
+    select_in_a_txt(&mut lapce, 0, &[(2, 2)]);
+    select_in_a_txt(&mut lapce, 1, &[(2, 2)]);
+    lapce.type_text("xy");
+    lapce.settle();
+    let text = "alxypha\nbeta\n".to_string();
+    assert_eq!(
+        a_txt_carets(&lapce),
+        [(text.clone(), vec![(4, 4)]), (text, vec![(4, 4)])]
     );
 }
 
