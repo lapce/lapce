@@ -936,6 +936,7 @@ impl ProxyHandler for Dispatcher {
                 self.respond_rpc(id, result);
             }
             ReadDiskText { path } => {
+                let path = self.current_path(path);
                 let result = disk::read(&path)
                     .map_err(|err| err.to_string())
                     .and_then(|read| {
