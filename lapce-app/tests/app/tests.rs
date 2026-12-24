@@ -637,6 +637,14 @@ pub const ALL: &[Test] = &[
         "undo_and_redo_of_another_programs_change_keep_the_caret_within_the_text",
         undo_and_redo_of_another_programs_change_keep_the_caret_within_the_text,
     ),
+    Test::headless_only(
+        "a_letter_typed_in_the_find_field_is_painted_with_its_matches",
+        a_letter_typed_in_the_find_field_is_painted_with_its_matches,
+    ),
+    Test::headless_only(
+        "a_letter_that_leaves_the_palette_empty_is_painted",
+        a_letter_that_leaves_the_palette_empty_is_painted,
+    ),
     Test::both(
         "go_to_location_from_the_palette_confirms_a_preview_tab",
         go_to_location_from_the_palette_confirms_a_preview_tab,
@@ -740,6 +748,10 @@ pub const ALL: &[Test] = &[
     Test::headless_only(
         "settings_controls_fit_a_narrow_settings_list",
         settings_controls_fit_a_narrow_settings_list,
+    ),
+    Test::headless_only(
+        "a_diff_scrolls_as_far_as_the_lines_it_shows",
+        a_diff_scrolls_as_far_as_the_lines_it_shows,
     ),
     Test::headless_only(
         "a_narrow_settings_list_does_not_scroll_sideways",
@@ -5864,6 +5876,44 @@ fn a_file_changed_and_saved_shows_as_changed_in_the_explorer_status_bar_and_sour
     });
 }
 
+/// The frames Lapce paints for a press of `key`.
+fn paints_for_key(lapce: &mut Lapce, key: &str) -> u64 {
+    lapce.settle();
+    lapce.counts();
+    lapce.press_key(key, &[]);
+    lapce.settle();
+    lapce.counts()["paints"].as_u64().unwrap()
+}
+
+fn a_letter_typed_in_the_find_field_is_painted_with_its_matches() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\nbeta\n"));
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.focus_editor();
+    lapce.press_command_key("f", &[]);
+    for key in ["b", "e"] {
+        let paints = paints_for_key(&mut lapce, key);
+        assert!(paints > 0, "no frame shows the typed {key}");
+    }
+    let matches = lapce.with_app(|app| {
+        use floem::reactive::{SignalGet, SignalWith};
+        let tab = app.active_window_tab().unwrap();
+        let editor = tab.main_split.active_editor.get_untracked().unwrap();
+        let find = editor.doc().find_result.occurrences;
+        find.with_untracked(|found| found.regions().len())
+    });
+    assert_eq!(matches, 1, "matches of be");
+}
+
+fn a_letter_that_leaves_the_palette_empty_is_painted() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    lapce.settle();
+    lapce.press_command_key("p", &[]);
+    lapce.settle();
+    lapce.type_text("qqq");
+    let paints = paints_for_key(&mut lapce, "q");
+    assert!(paints > 0, "no frame shows the typed q");
+}
+
 fn go_to_location_from_the_palette_confirms_a_preview_tab() {
     let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
     lapce.settle();
@@ -7353,4 +7403,46 @@ fn a_finished_server_message_that_is_not_json_fails_the_test() {
         fixture.server_received()
     }));
     assert!(read.is_err(), "{read:?}");
+}
+
+fn a_diff_scrolls_as_far_as_the_lines_it_shows() {
+    use floem::reactive::SignalGet;
+    /// Turns the wheel far down over `(x, y)` and back, and returns how far the
+    /// right side went.
+    fn length(lapce: &mut Lapce, x: f64, y: f64) -> f64 {
+        turn_wheel(lapce, x, y, 0.0, -1000.0);
+        lapce.settle();
+        let end = read_first_tab(lapce, |tab| {
+            let diffs = tab.main_split.diff_editors.get_untracked();
+            let diff = diffs.values().next().unwrap();
+            diff.right.viewport().get_untracked().y0
+        });
+        turn_wheel(lapce, x, y, 0.0, 1000.0);
+        lapce.settle();
+        end
+    }
+    let lines = |changed: &[usize]| -> String {
+        (0..300)
+            .map(|line| match changed.contains(&line) {
+                true => format!("changed {line}\n"),
+                false => format!("line {line}\n"),
+            })
+            .collect()
+    };
+    let changed = lines(&[25, 45, 70, 90, 120, 150, 180, 210, 240]);
+    let fixture = Fixture::new().file("changed.txt", &lines(&[]));
+    let mut lapce =
+        Lapce::start(fixture.git("main", &[("changed.txt", changed.as_str())]));
+    resized_window_layout(&mut lapce, 1200, 900);
+    open_a_diff_editor(&mut lapce);
+    let expand = "Label value=\"Expand Down\"";
+    let outline =
+        lapce.wait_for("the diff folds its lines", |o| has_node(o, expand));
+    let (x, y, w, h) = find_node(&outline, expand).and_then(bounds).unwrap();
+    let (x, text_y) = (x + w / 2.0, y + 3.0 * h);
+    let folded = length(&mut lapce, x, text_y);
+    lapce.click_at(x, y + h / 2.0);
+    lapce.settle();
+    let expanded = length(&mut lapce, x, text_y);
+    assert!(expanded > folded + 20.0, "{folded} then {expanded}");
 }
