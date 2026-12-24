@@ -409,6 +409,13 @@ impl EditorData {
         doc
     }
 
+    /// The editor's document, or `None` once the editor's scope has ended. [`Editors`] can still
+    /// hold such an editor.
+    pub fn try_doc_untracked(&self) -> Option<Rc<Doc>> {
+        let doc: Rc<dyn ::std::any::Any> = self.editor.try_doc_untracked()?;
+        doc.downcast().ok()
+    }
+
     /// The signal for the editor's document.
     pub fn doc_signal(&self) -> DocSignal {
         DocSignal {

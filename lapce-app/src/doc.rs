@@ -715,7 +715,11 @@ impl Doc {
             self.editors.with_editors_untracked(|editors| {
                 editors
                     .values()
-                    .filter(|editor| editor.doc().buffer_id == self.buffer_id)
+                    .filter(|editor| {
+                        editor
+                            .try_doc_untracked()
+                            .is_some_and(|doc| doc.buffer_id == self.buffer_id)
+                    })
                     .cloned()
                     .collect()
             });
