@@ -1116,6 +1116,8 @@ pub const ALL: &[Test] = &[
         "an_edit_on_its_way_as_an_untitled_file_is_saved_is_saved_too",
         an_edit_on_its_way_as_an_untitled_file_is_saved_is_saved_too,
     ),
+    Test::headless_only("an_untitled_file_saved_once_and_deleted_is_marked_after_a_restart", an_untitled_file_saved_once_and_deleted_is_marked_after_a_restart),
+    Test::headless_only("a_server_is_told_the_language_of_the_new_name", a_server_is_told_the_language_of_the_new_name),
     Test::headless_only(
         "changes_just_before_a_folder_is_renamed_are_taken",
         changes_just_before_a_folder_is_renamed_are_taken,
@@ -10071,4 +10073,48 @@ fn a_crash_notice_goes_to_notify_send() {
             assert!(shown.contains(&file), "{shown}");
         }
     }
+}
+
+fn an_untitled_file_saved_once_and_deleted_is_marked_after_a_restart() {
+    let fixture = two_files();
+    let mut lapce = Lapce::start(fixture.clone());
+    open_an_untitled_file(&mut lapce);
+    type_unsaved(&mut lapce, "NEW ");
+    save_untitled_as(&mut lapce, "z.txt");
+    wait_saved(&mut lapce, "z.txt", "NEW ");
+    type_unsaved(&mut lapce, "MORE ");
+    let z = fixture.workspace().join("z.txt");
+    std::fs::remove_file(&z).unwrap();
+    wait_deleted(&mut lapce, "z.txt");
+    drop(lapce);
+    let mut lapce = Lapce::start(autosaving(fixture));
+    lapce.settle();
+    pass_autosaves(&mut lapce);
+    type_unsaved(&mut lapce, "x");
+    pass_autosaves(&mut lapce);
+    assert!(!z.exists(), "autosave wrote a deleted file");
+    assert!(
+        has_node(&lapce.snapshot(), &gone("z.txt")),
+        "no mark after a restart"
+    );
+}
+
+fn a_server_is_told_the_language_of_the_new_name() {
+    use crate::language_server::Script;
+    let fixture = two_files().file("x.rs", "fn main() {}\n");
+    let mut lapce = Lapce::start(fixture.language_server(Script::new()));
+    open_confirmed(&mut lapce, "a.txt");
+    open_confirmed(&mut lapce, "x.rs");
+    rename(&mut lapce, "x.rs", "x.txt");
+    let fixture = lapce.fixture.clone();
+    let told = move |name: &str| {
+        fixture.server_received().into_iter().find_map(|m| {
+            let document = &m["params"]["textDocument"];
+            let is_it = m["method"] == "textDocument/didOpen"
+                && document["uri"].as_str()?.ends_with(name);
+            is_it.then(|| document["languageId"].as_str().unwrap().to_string())
+        })
+    };
+    lapce.wait_until("x.txt opened", || told("x.txt").is_some());
+    assert_eq!(told("x.txt"), told("a.txt"));
 }
