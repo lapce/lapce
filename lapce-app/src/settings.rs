@@ -1471,7 +1471,7 @@ fn dropdown_scroll(
             .font_family(config.ui.font_family.clone())
             .color(config.color(LapceColor::EDITOR_FOREGROUND))
             .background(config.color(LapceColor::EDITOR_BACKGROUND))
-            .class(floem::views::scroll::Handle, |s| {
+            .class(floem::views::scroll::ScrollHandleClass, |s| {
                 scroll_handle_style(s, &config)
             })
             .border(1)

@@ -3929,7 +3929,7 @@ fn window_tab(window_tab_data: Rc<WindowTabData>) -> impl View {
                 .apply_if(!config.ui.font_family.is_empty(), |s| {
                     s.font_family(config.ui.font_family.clone())
                 })
-                .class(floem::views::scroll::Handle, |s| {
+                .class(floem::views::scroll::ScrollHandleClass, |s| {
                     scroll_handle_style(s, &config)
                 })
         })
