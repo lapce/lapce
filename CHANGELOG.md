@@ -21,7 +21,6 @@
 - Fix crash on Save All after closing settings (<https://github.com/lapce/lapce/issues/3867>)
 - Fix a diff that stops before its end after its hidden lines are shown, or does not scroll at all
 - Fix the global search building every file it found, not only those in view (<https://github.com/lapce/lapce/issues/4044>)
-- Fix dragging an editor tab or a window tab onto another, and dropping a file on the window, which did nothing
 - Fix Lapce's windows having no icon of their own in a Wayland dock. On X11 the window class is `dev.lapce.lapce` now, no longer `lapce`
 
 ## 0.4.6

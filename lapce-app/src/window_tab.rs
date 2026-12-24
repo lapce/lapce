@@ -12,8 +12,8 @@ use std::{
 
 use alacritty_terminal::vte::ansi::Handler;
 use floem::{
-    ViewId,
-    action::{TimerToken, open_file, remove_overlay},
+    Timer, ViewId,
+    action::{open_file, remove_overlay},
     event::ImeEvent,
     ext_event::create_ext_action,
     file::FileDialogOptions,
@@ -156,7 +156,7 @@ pub struct CommonData {
     pub dragging: RwSignal<Option<DragContent>>,
     pub config: ReadSignal<Arc<LapceConfig>>,
     pub proxy_status: RwSignal<Option<ProxyStatus>>,
-    pub mouse_hover_timer: RwSignal<Option<TimerToken>>,
+    pub mouse_hover_timer: RwSignal<Option<Timer>>,
     pub breakpoints: RwSignal<BTreeMap<PathBuf, BTreeMap<usize, LapceBreakpoint>>>,
     // the current focused view which will receive keyboard events
     pub keyboard_focus: RwSignal<Option<ViewId>>,
