@@ -994,6 +994,23 @@ pub const ALL: &[Test] = &[
         "going_back_and_forward_in_a_tab_group_leads_to_a_renamed_file",
         going_back_and_forward_in_a_tab_group_leads_to_a_renamed_file,
     ),
+    Test::headless_only(
+        "renaming_a_file_with_unsaved_text_keeps_it_over_a_restart",
+        renaming_a_file_with_unsaved_text_keeps_it_over_a_restart,
+    ),
+    Test::headless_only(
+        "the_unsaved_files_of_a_renamed_folder_are_the_same_ones",
+        the_unsaved_files_of_a_renamed_folder_are_the_same_ones,
+    ),
+    Test::headless_only(
+        "a_moved_file_keeps_its_unsaved_text",
+        a_moved_file_keeps_its_unsaved_text,
+    ),
+    #[cfg(unix)]
+    Test::headless_only(
+        "a_file_renamed_in_a_linked_workspace_keeps_its_unsaved_text",
+        a_file_renamed_in_a_linked_workspace_keeps_its_unsaved_text,
+    ),
 ];
 
 fn the_explorer_lists_the_fixtures_files() {
@@ -8551,10 +8568,20 @@ fn save_untitled_as(lapce: &mut Lapce, name: &str) {
 }
 
 fn renaming_an_open_file_keeps_its_editors_and_a_restart_opens_it() {
+    rename_and_restart(false);
+}
+
+fn renaming_a_file_with_unsaved_text_keeps_it_over_a_restart() {
+    rename_and_restart(true);
+}
+
+fn rename_and_restart(unsaved: bool) {
     let mut lapce = Lapce::start(two_files());
     open_confirmed(&mut lapce, "a.txt");
     lapce.run_command("Split Vertical");
-    type_unsaved(&mut lapce, "NEW ");
+    if unsaved {
+        type_unsaved(&mut lapce, "NEW ");
+    }
     let before = editors_on(&lapce, "a.txt");
     rename(&mut lapce, "a.txt", "z.txt");
     assert_eq!(editors_on(&lapce, "z.txt"), before);
@@ -8570,7 +8597,12 @@ fn renaming_an_open_file_keeps_its_editors_and_a_restart_opens_it() {
     );
     let after = editors_on(&lapce, "z.txt");
     assert_eq!(after.len(), 2, "after a restart");
-    assert!(after.iter().all(|e| e.changed && e.text == "NEW alpha\n"));
+    let text = &before[0].text;
+    assert!(
+        after
+            .iter()
+            .all(|e| e.changed == unsaved && e.text == *text)
+    );
     lapce.focus_editor();
     type_and_save(&mut lapce, "z.txt", "x");
 }
@@ -8635,11 +8667,21 @@ fn another_programs_text_reaches_a_renamed_file() {
 }
 
 fn the_files_of_a_renamed_folder_are_the_same_ones() {
+    rename_a_folder(false);
+}
+
+fn the_unsaved_files_of_a_renamed_folder_are_the_same_ones() {
+    rename_a_folder(true);
+}
+
+fn rename_a_folder(unsaved: bool) {
     let fixture = two_files().file("dir/deep/c.txt", "c\n");
     let mut lapce = Lapce::start(fixture);
     let c = lapce.fixture.workspace().join("dir/deep/c.txt");
     open_path(&mut lapce, c);
-    type_unsaved(&mut lapce, "NEW ");
+    if unsaved {
+        type_unsaved(&mut lapce, "NEW ");
+    }
     let before = editors_on(&lapce, "dir/deep/c.txt");
     rename(&mut lapce, "dir", "moved");
     assert_eq!(editors_on(&lapce, "moved/deep/c.txt"), before);
@@ -9058,4 +9100,50 @@ fn an_untitled_file_that_cannot_be_saved_stays_untitled() {
     wait_saved(&mut lapce, "z.txt", "NEW");
     let lapce = restart(lapce);
     assert_eq!(editors_on(&lapce, "z.txt")[0].text, "NEW");
+}
+
+fn a_moved_file_keeps_its_unsaved_text() {
+    let mut lapce = Lapce::start(two_files().file("one/c.txt", "c\n"));
+    lapce.settle();
+    lapce.click_node("Label value=\"one\"");
+    open_confirmed(&mut lapce, "c.txt");
+    type_unsaved(&mut lapce, "NEW ");
+    let before = editors_on(&lapce, "one/c.txt");
+    type_new_name(&mut lapce, "../two/./d.txt");
+    let d = lapce.fixture.workspace().join("two/d.txt");
+    lapce.wait_until("the file is moved", || d.exists());
+    keeps_its_unsaved_text(lapce, "two/d.txt", before);
+}
+
+#[cfg(unix)]
+fn a_file_renamed_in_a_linked_workspace_keeps_its_unsaved_text() {
+    let fixture = two_files();
+    let linked = fixture.workspace().to_path_buf();
+    let real = fixture.profile().join("workspace");
+    std::fs::rename(&linked, &real).unwrap();
+    std::os::unix::fs::symlink(&real, &linked).unwrap();
+    let mut lapce = Lapce::start(fixture);
+    open_confirmed(&mut lapce, "a.txt");
+    type_unsaved(&mut lapce, "NEW ");
+    let before = editors_on(&lapce, "a.txt");
+    rename(&mut lapce, "a.txt", "z.txt");
+    keeps_its_unsaved_text(lapce, "z.txt", before);
+}
+
+/// The file `name`, which has just got that name, has the editors it had `before`, also after
+/// another program has written it and over a restart, and its text is then saved.
+fn keeps_its_unsaved_text(mut lapce: Lapce, name: &str, before: Vec<OpenEditor>) {
+    assert!(before[0].changed);
+    assert_eq!(editors_on(&lapce, name), before, "once renamed");
+    let path = lapce.fixture.workspace().join(name);
+    std::fs::write(&path, "theirs\n").unwrap();
+    lapce.never(Duration::from_secs(1), "", || false);
+    assert_eq!(
+        editors_on(&lapce, name),
+        before,
+        "written by another program"
+    );
+    let mut lapce = restart(lapce);
+    assert_eq!(editors_on(&lapce, name), before, "after a restart");
+    type_and_save(&mut lapce, name, "x");
 }

@@ -22,7 +22,8 @@
 - Fix a crash that lost unsaved text after another program deleted an open file: its tabs now stay with their text, marked as deleted, and a save writes the file again
 - Show a message when a file can't be saved
 - Fix a renamed open file whose saves were lost or that did not take another program's changes: it is now the same open file under its new name, with its breakpoints, problems and places to go back to
-- Tell language servers of a renamed file, and of changes only to files of their own language
+- Tell language servers of a renamed file
+- Fix every language server being sent the changes to files of every language: each hears of its own now
 - Fix crash on Save All after closing settings (<https://github.com/lapce/lapce/issues/3867>)
 - Fix a crash on typing after another program made an open file shorter, and keep the caret, selections and snippet placeholders of every editor on a file in place as its text changes
 - Fix typed letters showing late in the find field, the palette and other inputs
