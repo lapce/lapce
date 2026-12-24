@@ -343,6 +343,10 @@ pub const ALL: &[Test] = &[
         the_explorer_lists_the_fixtures_files,
     ),
     Test::headless_only(
+        "a_file_emptied_and_then_written_by_another_program_is_one_change",
+        a_file_emptied_and_then_written_by_another_program_is_one_change,
+    ),
+    Test::headless_only(
         "a_file_opened_from_the_explorer_shows_after_one_settle",
         a_file_opened_from_the_explorer_shows_after_one_settle,
     ),
@@ -756,6 +760,54 @@ fn new_window_opens_a_second_window() {
     assert_eq!(lapce.windows().len(), 1, "windows at start");
     lapce.run_command("New Window");
     assert_eq!(lapce.windows().len(), 2, "windows after New Window");
+}
+
+/// Another program's write in two steps, 10 ms apart: the file is emptied and then written.
+fn a_file_emptied_and_then_written_by_another_program_is_one_change() {
+    use std::{io::Write, time::Instant};
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\nbeta\n"));
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.focus_editor();
+    let path = lapce.fixture.workspace().join("a.txt");
+    let editor = |lapce: &Lapce| {
+        lapce.with_app(|app| {
+            use floem::reactive::{SignalGet, SignalWith};
+            let tab = app.active_window_tab().unwrap();
+            let editor = tab.main_split.active_editor.get_untracked().unwrap();
+            (
+                editor.doc().buffer.with_untracked(|b| b.to_string()),
+                editor.cursor().with_untracked(|c| c.offset()),
+            )
+        })
+    };
+    // A machine that stalls between the steps makes them two changes, and the try is void.
+    for n in 0.. {
+        lapce.press_key("ArrowUp", &[]);
+        lapce.press_command_key("Home", &[]);
+        lapce.press_key("ArrowRight", &[]);
+        lapce.press_key("ArrowRight", &[]);
+        lapce.settle();
+        let (before, caret) = editor(&lapce);
+        assert_eq!(caret, 2);
+        let after = format!("alpha\nnumber {n}\n");
+        let start = Instant::now();
+        let mut file = std::fs::File::create(&path).unwrap();
+        std::thread::sleep(Duration::from_millis(10));
+        file.write_all(after.as_bytes()).unwrap();
+        drop(file);
+        let stalled = start.elapsed() > Duration::from_millis(30);
+        lapce.wait_for("the new text", |o| {
+            has_node(o, &format!("MultilineTextInput value={after:?}"))
+        });
+        if stalled {
+            continue;
+        }
+        assert_eq!(editor(&lapce), (after, 2), "the caret stays");
+        lapce.press_command_key("z", &[]);
+        lapce.settle();
+        assert_eq!(editor(&lapce).0, before, "after one undo");
+        break;
+    }
 }
 
 fn a_file_opened_from_the_explorer_shows_after_one_settle() {

@@ -45,6 +45,7 @@ use parking_lot::Mutex;
 use crate::{
     buffer::{Buffer, get_mod_time, load_file},
     plugin::{PluginCatalogRpcHandler, catalog::PluginCatalog},
+    quiet_paths::when_quiet,
     terminal::{Terminal, TerminalSender},
     watcher::{FileWatcher, Notify, WatchToken},
 };
@@ -1274,7 +1275,7 @@ impl Dispatcher {
 
 struct FileWatchNotifier {
     core_rpc: CoreRpcHandler,
-    proxy_rpc: ProxyRpcHandler,
+    changed_files: Sender<PathBuf>,
     workspace: Option<PathBuf>,
     workspace_fs_change_handler: Arc<Mutex<Option<Sender<bool>>>>,
     last_diff: Arc<Mutex<DiffInfo>>,
@@ -1295,7 +1296,9 @@ impl FileWatchNotifier {
         let notifier = Self {
             workspace,
             core_rpc,
-            proxy_rpc,
+            changed_files: when_quiet(move |path| {
+                proxy_rpc.notification(ProxyNotification::OpenFileChanged { path });
+            }),
             workspace_fs_change_handler: Arc::new(Mutex::new(None)),
             last_diff: Arc::new(Mutex::new(DiffInfo::default())),
         };
@@ -1331,16 +1334,18 @@ impl FileWatchNotifier {
                 if let Some(path_str) = path.to_str() {
                     const PREFIX: &str = r"\\?\";
                     if let Some(path_str) = path_str.strip_prefix(PREFIX) {
-                        let path = PathBuf::from(&path_str);
-                        self.proxy_rpc.notification(
-                            ProxyNotification::OpenFileChanged { path },
-                        );
+                        self.open_file_reported(PathBuf::from(&path_str));
                         continue;
                     }
                 }
-                self.proxy_rpc
-                    .notification(ProxyNotification::OpenFileChanged { path });
+                self.open_file_reported(path);
             }
+        }
+    }
+
+    fn open_file_reported(&self, path: PathBuf) {
+        if let Err(err) = self.changed_files.send(path) {
+            tracing::error!("{:?}", err);
         }
     }
 
