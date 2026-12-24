@@ -173,14 +173,13 @@ impl CommonData {
             Ok(_) => {
                 internal_command.send(InternalCommand::PathDeleted { path: trashed })
             }
-            Err(err) => {
-                let err: RpcError = err;
+            Err(RpcError { message, .. }) => {
                 internal_command.send(InternalCommand::ShowError {
                     title: "Move to Trash".to_string(),
                     message: format!(
                         "Can't move {} to the trash: {}",
                         trashed.display(),
-                        err.message
+                        message
                     ),
                 })
             }
