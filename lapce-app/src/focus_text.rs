@@ -270,6 +270,7 @@ impl View for FocusText {
             }
             self.set_text_layout();
             self.id.request_layout();
+            self.id.request_paint();
         }
     }
 
@@ -277,6 +278,7 @@ impl View for FocusText {
         if self.style.read(cx) {
             self.set_text_layout();
             self.id.request_layout();
+            self.id.request_paint();
         }
     }
 
@@ -292,5 +294,78 @@ impl View for FocusText {
         } else if let Some(text_layout) = self.text_layout.as_ref() {
             text_layout.draw(cx, point);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use floem::{
+        headless::{HeadlessHarness, TestRoot},
+        peniko::Color,
+        prelude::*,
+    };
+
+    use super::focus_text;
+
+    /// The frames painted after `change` to a text in a box that stays the size it is.
+    fn paints_after(change: impl FnOnce(Signals)) -> u64 {
+        let root = TestRoot::new();
+        let signals = Signals {
+            text: RwSignal::new("a".to_string()),
+            indices: RwSignal::new(Vec::new()),
+            focus_color: RwSignal::new(Color::BLACK),
+            color: RwSignal::new(Color::BLACK),
+        };
+        let Signals {
+            text,
+            indices,
+            focus_color,
+            color,
+        } = signals;
+        let view = focus_text(
+            move || text.get(),
+            move || indices.get(),
+            move || focus_color.get(),
+        )
+        .style(move |s| s.size(100.0, 20.0).color(color.get()));
+        let mut harness = HeadlessHarness::new(root, view);
+        harness.settle().unwrap();
+        harness.counts();
+        change(signals);
+        harness.settle().unwrap();
+        harness.counts().paints
+    }
+
+    #[derive(Clone, Copy)]
+    struct Signals {
+        text: RwSignal<String>,
+        indices: RwSignal<Vec<usize>>,
+        focus_color: RwSignal<Color>,
+        color: RwSignal<Color>,
+    }
+
+    #[test]
+    fn a_change_that_keeps_the_size_is_painted() {
+        let paints = [
+            ("nothing", paints_after(|_| {})),
+            ("text", paints_after(|s| s.text.set("b".to_string()))),
+            ("indices", paints_after(|s| s.indices.set(vec![0]))),
+            (
+                "focus colour",
+                paints_after(|s| s.focus_color.set(Color::WHITE)),
+            ),
+            ("colour", paints_after(|s| s.color.set(Color::WHITE))),
+        ]
+        .map(|(what, paints)| (what, paints > 0));
+        assert_eq!(
+            paints,
+            [
+                ("nothing", false),
+                ("text", true),
+                ("indices", true),
+                ("focus colour", true),
+                ("colour", true),
+            ]
+        );
     }
 }
