@@ -346,7 +346,10 @@ impl Editors {
     pub fn get_editor_id_by_path(&self, path: &Path) -> Option<EditorId> {
         self.0.with_untracked(|x| {
             for (id, data) in x {
-                if data.doc().content.with_untracked(|x| {
+                let Some(doc) = data.try_doc_untracked() else {
+                    continue;
+                };
+                if doc.content.with_untracked(|x| {
                     if let Some(doc_path) = x.path() {
                         doc_path == path
                     } else {
@@ -1494,7 +1497,9 @@ impl MainSplitData {
             if let DocContent::Scratch { name, .. } = content {
                 let doc_exists = self.editors.with_editors_untracked(|editors| {
                     editors.iter().any(|(_, editor_data)| {
-                        let doc = editor_data.doc();
+                        let Some(doc) = editor_data.try_doc_untracked() else {
+                            return false;
+                        };
 
                         if let DocContent::Scratch {
                             name: current_name, ..
@@ -2058,7 +2063,9 @@ impl MainSplitData {
                 if is_dirty {
                     let exists = self.editors.with_editors_untracked(|editors| {
                         editors.iter().any(|(id, editor)| {
-                            let doc = editor.doc();
+                            let Some(doc) = editor.try_doc_untracked() else {
+                                return false;
+                            };
                             id != editor_id
                                 && doc.content.with_untracked(|content| {
                                     content == &doc_content

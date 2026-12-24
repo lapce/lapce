@@ -1752,7 +1752,10 @@ impl WindowTabData {
                                 .with_editors_untracked(|editors| {
                                     editors
                                         .values()
-                                        .map(|editor| editor.doc().content)
+                                        .filter_map(|editor| {
+                                            editor.try_doc_untracked()
+                                        })
+                                        .map(|doc| doc.content)
                                         .filter(|content| {
                                             content.with_untracked(|content| {
                                                 match content {
