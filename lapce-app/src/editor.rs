@@ -48,7 +48,12 @@ use lapce_core::{
     rope_text_pos::RopeTextPosition,
     selection::{InsertDrift, SelRegion, Selection},
 };
-use lapce_rpc::{buffer::BufferId, plugin::PluginId, proxy::ProxyResponse};
+use lapce_rpc::{
+    buffer::BufferId,
+    disk::{DiskStamp, Overwrite},
+    plugin::PluginId,
+    proxy::ProxyResponse,
+};
 use lapce_xi_rope::{Rope, RopeDelta, Transformer};
 use lsp_types::{
     CodeActionResponse, CompletionItem, CompletionTextEdit, GotoDefinitionResponse,
@@ -68,13 +73,15 @@ use crate::{
     completion::CompletionStatus,
     config::LapceConfig,
     db::LapceDb,
-    doc::{Doc, DocContent, DocumentHighlight, hold_within},
+    doc::{AfterSave, Doc, DocContent, DocumentHighlight, SaveBy, hold_within},
     editor_tab::EditorTabChild,
     id::{DiffEditorId, EditorTabId},
     inline_completion::{InlineCompletionItem, InlineCompletionStatus},
     keypress::{KeyPressFocus, condition::Condition},
     lsp::path_from_url,
-    main_split::{Editors, MainSplitData, SplitDirection, SplitMoveDirection},
+    main_split::{
+        Editors, MainSplitData, SplitDirection, SplitMoveDirection, UnsavedText,
+    },
     markdown::{
         MarkdownContent, from_marked_string, from_plaintext, parse_markdown,
     },
@@ -106,6 +113,9 @@ pub struct EditorInfo {
     /// Whether the file had been on disk when the session was stored.
     #[serde(default)]
     pub was_on_disk: bool,
+    /// What was on disk when the unsaved text was read from it or last saved.
+    #[serde(default)]
+    pub text_from: Option<DiskStamp>,
     pub offset: usize,
     pub scroll_offset: (f64, f64),
     pub confirmed: Option<bool>,
@@ -121,7 +131,11 @@ impl EditorInfo {
         let common = data.common.clone();
         match &self.content {
             DocContent::File { path, .. } => {
-                let unsaved = self.unsaved.clone().map(|u| (u, self.was_on_disk));
+                let unsaved = self.unsaved.clone().map(|text| UnsavedText {
+                    text,
+                    was_on_disk: self.was_on_disk,
+                    text_from: self.text_from.clone(),
+                });
                 let (doc, _) = data.get_doc(path.clone(), unsaved);
                 let editor = editors.make_from_doc(
                     data.scope,
@@ -368,6 +382,10 @@ impl EditorData {
         };
         EditorInfo {
             content: self.doc().content.get_untracked(),
+            text_from: unsaved
+                .is_some()
+                .then(|| doc.text_from.borrow().clone())
+                .flatten(),
             unsaved,
             was_on_disk: doc.was_on_disk.get(),
             offset,
@@ -2340,14 +2358,32 @@ impl EditorData {
         }
     }
 
-    fn do_save(&self, after_action: impl FnOnce() + 'static) {
-        self.doc().save(after_action);
-    }
-
     pub fn save(
         &self,
         allow_formatting: bool,
         after_action: impl FnOnce() + 'static,
+    ) {
+        self.save_over(allow_formatting, Overwrite::Nothing, Box::new(after_action));
+    }
+
+    fn save_over(&self, allow_formatting: bool, over: Overwrite, after: AfterSave) {
+        let editor = self.clone();
+        let again =
+            move |over, after| editor.save_over(allow_formatting, over, after);
+        self.save_by(
+            SaveBy::Person(Rc::new(again)),
+            allow_formatting,
+            over,
+            after,
+        );
+    }
+
+    pub fn save_by(
+        &self,
+        by: SaveBy,
+        allow_formatting: bool,
+        over: Overwrite,
+        after: AfterSave,
     ) {
         let doc = self.doc();
         let is_pristine = doc.is_pristine();
@@ -2360,9 +2396,17 @@ impl EditorData {
             return;
         }
 
-        if content.path().is_some() && is_pristine && !doc.deleted.get_untracked() {
+        let changed_on_disk = doc.changed_on_disk.get_untracked();
+        if content.path().is_some()
+            && is_pristine
+            && !doc.deleted.get_untracked()
+            && !changed_on_disk
+        {
             return;
         }
+        // The person is asked first, and "Cancel" leaves the text as it is.
+        let allow_formatting =
+            allow_formatting && (!changed_on_disk || over != Overwrite::Nothing);
 
         let config = self.common.config.get_untracked();
         let DocContent::File { path, .. } = content else {
@@ -2389,7 +2433,7 @@ impl EditorData {
                         editor.do_text_edit(&edits);
                     }
                 }
-                editor.do_save(after_action);
+                editor.doc().write(by, over, after);
             });
 
             let (tx, rx) = crossbeam_channel::bounded(1);
@@ -2404,7 +2448,7 @@ impl EditorData {
                 send(result);
             });
         } else {
-            self.do_save(after_action);
+            doc.write(by, over, after);
         }
     }
 

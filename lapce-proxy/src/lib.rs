@@ -2,6 +2,7 @@
 
 pub mod buffer;
 pub mod cli;
+pub mod disk;
 pub mod dispatch;
 pub mod plugin;
 mod quiet_paths;

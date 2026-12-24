@@ -27,6 +27,7 @@ use crate::{
     RequestId, RpcError, RpcMessage,
     buffer::BufferId,
     dap_types::{self, DapId, RunDebugConfig, SourceBreakpoint, ThreadId},
+    disk::{DiskStamp, Overwrite},
     file::{FileNodeItem, PathObject},
     file_line::FileLine,
     plugin::{PluginId, VoltInfo, VoltMetadata},
@@ -191,6 +192,14 @@ pub enum ProxyRequest {
         /// fails with [`RpcError::FILE_DELETED`] then.
         #[serde(default)]
         autosave: bool,
+        /// The file is not written over anything else. [`ProxyResponse::SaveRefused`] says what is
+        /// there.
+        #[serde(default)]
+        over: Overwrite,
+    },
+    /// The file's text as it is on disk now.
+    ReadDiskText {
+        path: PathBuf,
     },
     SaveBufferAs {
         buffer_id: BufferId,
@@ -272,6 +281,11 @@ pub enum ProxyNotification {
         path: PathBuf,
         delta: RopeDelta,
         rev: u64,
+    },
+    /// The text of an open file comes from what `on_disk` stands for.
+    TextComesFrom {
+        path: PathBuf,
+        on_disk: DiskStamp,
     },
     UpdatePluginConfigs {
         configs: HashMap<String, HashMap<String, serde_json::Value>>,
@@ -386,6 +400,9 @@ pub enum ProxyResponse {
         /// Whether there is a file at the path.
         #[serde(default = "on_disk")]
         on_disk: bool,
+        /// What `content` comes from.
+        #[serde(default)]
+        text_from: Option<DiskStamp>,
     },
     BufferHeadResponse {
         version: String,
@@ -488,7 +505,24 @@ pub enum ProxyResponse {
         path: PathBuf,
     },
     Success {},
-    SaveResponse {},
+    SaveResponse {
+        /// What the save left on disk.
+        #[serde(default)]
+        on_disk: Option<DiskStamp>,
+    },
+    /// Nothing was written: the disk has `on_disk`, which the save cannot write over.
+    SaveRefused {
+        on_disk: DiskStamp,
+    },
+    /// The save failed after it had begun to write, and left `on_disk`.
+    SaveBroken {
+        message: String,
+        on_disk: Option<DiskStamp>,
+    },
+    DiskText {
+        content: String,
+        on_disk: DiskStamp,
+    },
     ReferencesResolveResponse {
         items: Vec<FileLine>,
     },
@@ -824,6 +858,14 @@ impl ProxyRpcHandler {
         self.request_async(ProxyRequest::TestCreateAtPath { path }, f);
     }
 
+    pub fn read_disk_text(&self, path: PathBuf, f: impl ProxyCallback + 'static) {
+        self.request_async(ProxyRequest::ReadDiskText { path }, f);
+    }
+
+    pub fn text_comes_from(&self, path: PathBuf, on_disk: DiskStamp) {
+        self.notification(ProxyNotification::TextComesFrom { path, on_disk });
+    }
+
     pub fn save_buffer_as(
         &self,
         buffer_id: BufferId,
@@ -870,6 +912,7 @@ impl ProxyRpcHandler {
         path: PathBuf,
         create_parents: bool,
         autosave: bool,
+        over: Overwrite,
         f: impl ProxyCallback + 'static,
     ) {
         self.request_async(
@@ -878,6 +921,7 @@ impl ProxyRpcHandler {
                 path,
                 create_parents,
                 autosave,
+                over,
             },
             f,
         );

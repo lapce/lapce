@@ -1,0 +1,117 @@
+//! Reads files so that another program's write to one can be told.
+
+use std::{
+    fs::{File, Metadata},
+    io::{self, Read},
+    path::Path,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use lapce_rpc::disk::DiskStamp;
+use sha2::{Digest, Sha256};
+
+/// Above this a file's time and length stand in for its bytes, so that a save does not read it.
+const LARGE: u64 = 16 * 1024 * 1024;
+
+pub struct OnDisk {
+    pub bytes: Vec<u8>,
+    pub stamp: DiskStamp,
+    pub mod_time: Option<SystemTime>,
+}
+
+/// Reads the file at `path`. Its time and length are those from before the read, so a write in
+/// between is not taken for known.
+pub fn read(path: &Path) -> io::Result<OnDisk> {
+    let mut file = File::open(path)?;
+    let metadata = file.metadata()?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    let stamp = match stamp_of_large(&metadata) {
+        Some(stamp) => stamp,
+        None => stamp_of_bytes([bytes.as_slice()]),
+    };
+    Ok(OnDisk {
+        bytes,
+        stamp,
+        mod_time: metadata.modified().ok(),
+    })
+}
+
+/// What is at `path` now.
+pub fn stamp(path: &Path) -> io::Result<DiskStamp> {
+    let mut file = match File::open(path) {
+        Ok(file) => file,
+        Err(err)
+            if matches!(
+                err.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return Ok(DiskStamp::NoFile);
+        }
+        Err(err) => return Err(err),
+    };
+    if let Some(stamp) = stamp_of_large(&file.metadata()?) {
+        return Ok(stamp);
+    }
+    let mut hash = Sha256::new();
+    io::copy(&mut file, &mut hash)?;
+    Ok(DiskStamp::Bytes(format!("{:x}", hash.finalize())))
+}
+
+pub fn stamp_of_large(metadata: &Metadata) -> Option<DiskStamp> {
+    let since_1970 = |time: SystemTime| {
+        let since = time.duration_since(UNIX_EPOCH).ok()?;
+        Some((since.as_secs(), since.subsec_nanos()))
+    };
+    (metadata.len() > LARGE).then(|| DiskStamp::Large {
+        len: metadata.len(),
+        modified: metadata.modified().ok().and_then(since_1970),
+    })
+}
+
+pub fn stamp_of_bytes<'a>(parts: impl IntoIterator<Item = &'a [u8]>) -> DiskStamp {
+    let mut hash = Sha256::new();
+    for part in parts {
+        hash.update(part);
+    }
+    DiskStamp::Bytes(format!("{:x}", hash.finalize()))
+}
+
+#[cfg(test)]
+mod tests {
+    use lapce_rpc::disk::DiskStamp;
+
+    use super::{LARGE, read, stamp};
+
+    /// Sessions store it, so a later Lapce has to come to the same one.
+    #[test]
+    fn the_stamp_of_a_known_text() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("a.txt");
+        std::fs::write(&path, "alpha\n").unwrap();
+        let known = r#"{"bytes":"b6a98d9ce9a2d9149288fa3df42d377c3e42737afdcdaf714e33c0a100b51060"}"#;
+        assert_eq!(
+            serde_json::to_string(&stamp(&path).unwrap()).unwrap(),
+            known
+        );
+        assert_eq!(read(&path).unwrap().stamp, stamp(&path).unwrap());
+        let gone = stamp(&folder.path().join("b.txt")).unwrap();
+        assert_eq!(serde_json::to_string(&gone).unwrap(), r#""no_file""#);
+    }
+
+    #[test]
+    fn a_large_file_is_told_by_its_time_and_length() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("a.txt");
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len(LARGE).unwrap();
+        assert!(matches!(stamp(&path).unwrap(), DiskStamp::Bytes(_)));
+        file.set_len(LARGE + 1).unwrap();
+        let before = stamp(&path).unwrap();
+        assert!(matches!(before, DiskStamp::Large { len, .. } if len == LARGE + 1));
+        assert_eq!(read(&path).unwrap().stamp, before);
+        file.set_len(LARGE + 2).unwrap();
+        assert_ne!(stamp(&path).unwrap(), before);
+    }
+}
