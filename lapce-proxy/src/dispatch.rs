@@ -1589,6 +1589,9 @@ impl FileWatchNotifier {
     }
 
     fn handle_workspace_fs_event(&self, event: notify::Event) {
+        if !event.paths.is_empty() && event.paths.iter().all(|p| disk::is_copy(p)) {
+            return;
+        }
         let explorer_change = match &event.kind {
             notify::EventKind::Create(_)
             | notify::EventKind::Remove(_)
@@ -2065,7 +2068,7 @@ mod tests {
     use lapce_xi_rope::{Rope, RopeDelta};
     use lsp_types::{InlineCompletionTriggerKind, Location, Position, Range, Url};
 
-    use super::{Dispatcher, folder_to_await_in};
+    use super::{Dispatcher, FileWatchNotifier, folder_to_await_in};
 
     /// Runs a proxy that has no plugin and no workspace.
     fn proxy() -> ProxyRpcHandler {
@@ -2267,6 +2270,31 @@ mod tests {
         });
         assert!(matches!(ask(save()), ProxyResponse::SaveResponse { .. }));
         assert_eq!(std::fs::read_to_string(&new).unwrap(), "alpha\n");
+    }
+
+    /// Each save makes one and removes it, and the explorer reads its folders again at a report.
+    #[test]
+    fn the_explorer_takes_no_notice_of_a_saves_copy() {
+        let folder = tempfile::tempdir().unwrap();
+        let notifier = FileWatchNotifier::new(
+            Some(folder.path().to_path_buf()),
+            CoreRpcHandler::new(),
+            ProxyRpcHandler::new(),
+        );
+        let is_told = |name: &str| {
+            for kind in [
+                notify::EventKind::Create(notify::event::CreateKind::File),
+                notify::EventKind::Remove(notify::event::RemoveKind::File),
+            ] {
+                let event =
+                    notify::Event::new(kind).add_path(folder.path().join(name));
+                notifier.handle_workspace_fs_event(event);
+            }
+            notifier.workspace_fs_change_handler.lock().is_some()
+        };
+        assert!(!is_told("a.txt.lapce-copy"));
+        assert!(!is_told("a.txt.lapce-copy2"));
+        assert!(is_told("a.txt.bak"));
     }
 
     #[test]

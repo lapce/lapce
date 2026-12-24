@@ -1016,7 +1016,6 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_new_file_made_by_another_program_and_deleted_is_marked_after_a_restart", a_new_file_made_by_another_program_and_deleted_is_marked_after_a_restart),
     #[cfg(not(windows))]
     Test::headless_only("a_folder_moved_away_and_back_marks_and_unmarks_its_file", a_folder_moved_away_and_back_marks_and_unmarks_its_file),
-    #[cfg(unix)]
     Test::headless_only("an_autosave_that_fails_again_after_a_save_says_so_again", an_autosave_that_fails_again_after_a_save_says_so_again),
     Test::headless_only(
         "autosave_does_not_write_a_deleted_file_again",
@@ -9147,22 +9146,24 @@ fn an_undo_under_the_mark_can_be_redone_after_the_file_was_gone() {
     assert_eq!(active_editor_text(&lapce), "MINE alpha\n", "the redo");
 }
 
-/// The limit on a file's size stands in for a full disk.
+/// Stands in for a full disk, in this process alone. It holds for root too.
+#[cfg(unix)]
+fn limit_file_size(size: Option<u64>) {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: the limit outlives the calls. A write over it fails once the signal is ignored.
+    unsafe {
+        libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
+        assert_eq!(libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit), 0);
+        limit.rlim_cur = size.map_or(limit.rlim_max, |size| size as _);
+        assert_eq!(libc::setrlimit(libc::RLIMIT_FSIZE, &limit), 0);
+    }
+}
+
 #[cfg(unix)]
 fn autosave_goes_on_after_an_overwrite_that_broke_off() {
-    let limit_file_size = |size: Option<u64>| {
-        let mut limit = libc::rlimit {
-            rlim_cur: 0,
-            rlim_max: 0,
-        };
-        // SAFETY: the limit outlives the calls. A write over it fails once the signal is ignored.
-        unsafe {
-            libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
-            assert_eq!(libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit), 0);
-            limit.rlim_cur = size.map_or(limit.rlim_max, |size| size as _);
-            assert_eq!(libc::setrlimit(libc::RLIMIT_FSIZE, &limit), 0);
-        }
-    };
     let mut lapce = Lapce::start(autosaving(two_files()));
     open_confirmed(&mut lapce, "a.txt");
     let long = "0123456789abcde\n".repeat(3 << 16);
@@ -9186,7 +9187,13 @@ fn autosave_goes_on_after_an_overwrite_that_broke_off() {
     give_answer(&mut lapce, "Overwrite");
     let said = messages(&lapce);
     limit_file_size(None);
-    assert!(said.iter().any(|m| m.contains("Can't save")), "{said:?}");
+    let copy = "a.txt.lapce-copy";
+    assert!(
+        said.iter()
+            .any(|m| m.contains("Can't save") && m.contains(copy)),
+        "{said:?}"
+    );
+    assert_eq!(on_disk(&lapce, copy).as_deref(), Some("theirs\n"));
     assert_eq!(on_disk(&lapce, "a.txt").unwrap().len(), 1 << 20);
     assert!(!has_node(&lapce.snapshot(), &changed("a.txt")), "marked");
     type_unsaved(&mut lapce, "x");
@@ -9195,6 +9202,7 @@ fn autosave_goes_on_after_an_overwrite_that_broke_off() {
         on_disk(&lapce, "a.txt") == Some(format!("x{mine}")),
         "saved"
     );
+    assert_eq!(on_disk(&lapce, copy), None);
 }
 
 /// a.txt with "MINE " typed and a formatter that is up, which puts an "f" before the text.
@@ -10650,19 +10658,29 @@ fn a_folder_moved_away_and_back_marks_and_unmarks_its_file() {
     lapce.wait_for("no mark", |o| !has_node(o, &gone("c.txt")));
 }
 
+#[cfg(unix)]
+fn let_saves_fail(_: &std::path::Path, fail: bool) {
+    limit_file_size(fail.then_some(0));
+}
+
+#[cfg(windows)]
+fn let_saves_fail(file: &std::path::Path, fail: bool) {
+    let mut permissions = std::fs::metadata(file).unwrap().permissions();
+    permissions.set_readonly(fail);
+    std::fs::set_permissions(file, permissions).unwrap();
+}
+
 fn an_autosave_that_fails_again_after_a_save_says_so_again() {
     let mut lapce = Lapce::start(autosaving(two_files()));
     open_confirmed(&mut lapce, "a.txt");
-    // A save keeps a copy there while it writes, and none can be made in a folder's place, not by
-    // root either.
-    let in_the_way = lapce.fixture.workspace().join("a.txt.bak");
+    let a = lapce.fixture.workspace().join("a.txt");
     let mut told = Vec::new();
     for text in ["1", "2"] {
-        std::fs::create_dir(&in_the_way).unwrap();
+        let_saves_fail(&a, true);
         type_unsaved(&mut lapce, text);
         pass_autosaves(&mut lapce);
         told.push(messages(&lapce).len());
-        std::fs::remove_dir(&in_the_way).unwrap();
+        let_saves_fail(&a, false);
         type_unsaved(&mut lapce, "x");
         pass_autosaves(&mut lapce);
         assert!(!editors_on(&lapce, "a.txt")[0].changed, "saved");
