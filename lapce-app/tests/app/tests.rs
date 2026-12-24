@@ -7857,7 +7857,7 @@ impl Crashing {
     }
 
     fn logs(&self) -> std::path::PathBuf {
-        self.profile.path().join("data/logs")
+        self.profile.path().join("data").join("logs")
     }
 
     fn notice(&self) -> std::path::PathBuf {
