@@ -17,11 +17,13 @@ use floem::{
 use itertools::Itertools;
 use lapce_core::{
     buffer::rope_text::RopeText, command::FocusCommand, cursor::Cursor,
-    rope_text_pos::RopeTextPosition, selection::Selection, syntax::Syntax,
+    rope_text_pos::RopeTextPosition, selection::Selection,
 };
 use lapce_rpc::{
+    RpcError,
     buffer::BufferId,
     core::FileChanged,
+    file::path_after_rename,
     plugin::{PluginId, VoltID},
     proxy::ProxyResponse,
 };
@@ -2609,109 +2611,138 @@ impl MainSplitData {
         self.get_editor_tab_child(EditorTabChildSource::NewFileEditor, false, false)
     }
 
+    /// Saves an untitled file at `path`, and goes on with it as the file there.
     pub fn save_as(&self, doc: Rc<Doc>, path: PathBuf, action: impl Fn() + 'static) {
-        let (buffer_id, doc_content, rev, content) = (
-            doc.buffer_id,
-            doc.content.get_untracked(),
-            doc.rev(),
-            doc.buffer.with_untracked(|b| b.to_string()),
-        );
-        match doc_content {
-            DocContent::Scratch { .. } => {
-                let send = {
-                    let path = path.clone();
-                    create_ext_action(self.scope, move |result| {
-                        if let Err(err) = result {
-                            event!(
-                                Level::WARN,
-                                "Failed to save as a file: {:?}",
-                                err
-                            );
-                        } else {
-                            let syntax = Syntax::init(&path);
-                            doc.content.set(DocContent::File {
-                                path: path.clone(),
-                                read_only: false,
-                            });
-                            doc.buffer.update(|buffer| {
-                                buffer.set_pristine();
-                            });
-                            doc.set_syntax(syntax);
-                            doc.trigger_syntax_change(None);
-                            action();
-                        }
-                    })
-                };
-                self.common.proxy.save_buffer_as(
-                    buffer_id,
-                    path,
-                    rev,
-                    content,
-                    true,
-                    Box::new(move |result| {
-                        send(result);
-                    }),
-                );
-            }
-            DocContent::Local => {}
-            DocContent::File { .. } => {}
-            DocContent::History(_) => {}
+        let DocContent::Scratch { name, .. } = doc.content.get_untracked() else {
+            return;
+        };
+        let error = |message| InternalCommand::ShowError {
+            title: "Save".to_string(),
+            message,
+        };
+        if let Some(open) = self.open_in_a_tab(&path) {
+            self.common.internal_command.send(error(open));
+            return;
         }
+        let rev = doc.rev();
+        let content = doc.buffer.with_untracked(|b| b.to_string());
+        let buffer_id = doc.buffer_id;
+        let send = {
+            let path = path.clone();
+            let main_split = self.clone();
+            create_ext_action(self.scope, move |result| {
+                if let Err(RpcError { message, .. }) = result {
+                    let message =
+                        format!("Can't save {}: {}", path.display(), message);
+                    main_split.common.internal_command.send(error(message));
+                } else if doc.rev() != rev {
+                    // The proxy has a text that later edits do not fit.
+                    main_split.save_as(doc, path, action);
+                } else {
+                    main_split.scratch_docs.update(|docs| {
+                        docs.remove(&name);
+                    });
+                    doc.was_on_disk.set(true);
+                    doc.buffer.update(|buffer| {
+                        buffer.set_pristine();
+                    });
+                    main_split.goes_on_as(&doc, path);
+                    action();
+                }
+            })
+        };
+        self.common
+            .proxy
+            .save_buffer_as(buffer_id, path, rev, content, true, send);
     }
 
-    pub fn save_as2(
-        &self,
-        doc: Rc<Doc>,
-        path: PathBuf,
-        action: impl Fn() + 'static,
-    ) {
-        let (buffer_id, doc_content, rev, content) = (
-            doc.buffer_id,
-            doc.content.get_untracked(),
-            doc.rev(),
-            doc.buffer.with_untracked(|b| b.to_string()),
-        );
-        match doc_content {
-            DocContent::Scratch { .. } => {
-                let send = {
-                    let path = path.clone();
-                    create_ext_action(self.scope, move |result| {
-                        if let Err(err) = result {
-                            event!(
-                                Level::WARN,
-                                "Failed to save as a file: {:?}",
-                                err
-                            );
-                        } else {
-                            let syntax = Syntax::init(&path);
-                            doc.content.set(DocContent::File {
-                                path: path.clone(),
-                                read_only: false,
-                            });
-                            doc.buffer.update(|buffer| {
-                                buffer.set_pristine();
-                            });
-                            doc.set_syntax(syntax);
-                            doc.trigger_syntax_change(None);
-                            action();
-                        }
-                    })
-                };
-                self.common.proxy.save_buffer_as(
-                    buffer_id,
-                    path,
-                    rev,
-                    content,
-                    true,
-                    Box::new(move |result| {
-                        send(result);
-                    }),
-                );
+    /// Why nothing can take the place of `path`, if a file at or in it is open in a tab.
+    pub fn open_in_a_tab(&self, path: &Path) -> Option<String> {
+        let editors = self.editor_tabs.get_untracked();
+        let mut docs = editors
+            .values()
+            .flat_map(|editor_tab| editor_tab.get_untracked().children)
+            .flat_map(|(_, _, child)| match child {
+                EditorTabChild::Editor(id) => {
+                    let editor = self.editors.editor_untracked(id);
+                    vec![editor.map(|editor| editor.doc())]
+                }
+                EditorTabChild::DiffEditor(id) => {
+                    let diff = self
+                        .diff_editors
+                        .with_untracked(|diffs| diffs.get(&id).cloned());
+                    vec![diff.map(|diff| diff.right.doc())]
+                }
+                _ => Vec::new(),
+            })
+            .flatten();
+        let open = docs.find_map(|doc| {
+            let open = doc.content.with_untracked(|c| c.path().cloned())?;
+            open.starts_with(path).then_some(open)
+        })?;
+        Some(format!("{} is open in a tab", open.display()))
+    }
+
+    /// Goes on with every file at or in `from`, which is now `to`, under its new path.
+    pub fn path_renamed(&self, from: &Path, to: &Path) {
+        let after = |path: &Path| path_after_rename(path, from, to);
+        Effect::batch(|| {
+            let moved: Vec<_> = self.docs.with_untracked(|docs| {
+                docs.iter()
+                    .filter_map(|(path, doc)| Some((doc.clone(), after(path)?)))
+                    .collect()
+            });
+            self.docs
+                .update(|docs| docs.retain(|path, _| after(path).is_none()));
+            for (doc, path) in moved {
+                self.goes_on_as(&doc, path);
             }
-            DocContent::Local => {}
-            DocContent::File { .. } => {}
-            DocContent::History(_) => {}
-        }
+            // Those of files with no document too. What is there now the servers say themselves.
+            self.diagnostics
+                .update(|all| all.retain(|path, _| after(path).is_none()));
+
+            let rename = |locations: RwSignal<im::Vector<EditorLocation>>| {
+                locations.update(|locations| {
+                    for location in locations.iter_mut() {
+                        if let Some(path) = after(&location.path) {
+                            location.path = path;
+                        }
+                    }
+                });
+            };
+            rename(self.locations);
+            for editor_tab in self.editor_tabs.get_untracked().values() {
+                rename(editor_tab.with_untracked(|editor_tab| editor_tab.locations));
+            }
+
+            self.common.breakpoints.update(|all| {
+                let paths: Vec<_> = all.keys().cloned().collect();
+                for old in paths {
+                    if let Some(path) = after(&old) {
+                        if let Some(moved) = all.remove(&old) {
+                            all.insert(path, moved);
+                        }
+                    }
+                }
+            });
+        });
+    }
+
+    /// Goes on with `doc` as the file at `path`, in place of a document without a tab.
+    fn goes_on_as(&self, doc: &Rc<Doc>, path: PathBuf) {
+        // The servers can have told of the new name already.
+        let told = self.diagnostics.with_untracked(|all| {
+            let told = all.get(&path)?;
+            Some(told.diagnostics.get_untracked())
+        });
+        doc.diagnostics.diagnostics.set(told.unwrap_or_default());
+        self.diagnostics.update(|all| {
+            all.insert(path.clone(), doc.diagnostics.clone());
+        });
+        self.docs.update(|docs| {
+            docs.insert(path.clone(), doc.clone());
+        });
+        doc.goes_on_as(path);
     }
 
     fn get_name_for_new_file(&self) -> String {
@@ -2770,27 +2801,6 @@ impl MainSplitData {
             move |file: Option<FileInfo>| {
                 if let Some(mut file) = file {
                     main_split.save_as(
-                        doc.clone(),
-                        if let Some(path) = file.path.pop() {
-                            path
-                        } else {
-                            tracing::error!("No path");
-                            return;
-                        },
-                        move || {},
-                    );
-                }
-            },
-        );
-    }
-
-    pub fn save_scratch_doc2(&self, doc: Rc<Doc>) {
-        let main_split = self.clone();
-        save_as(
-            FileDialogOptions::new().title("Save File"),
-            move |file: Option<FileInfo>| {
-                if let Some(mut file) = file {
-                    main_split.save_as2(
                         doc.clone(),
                         if let Some(path) = file.path.pop() {
                             path

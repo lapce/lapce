@@ -785,9 +785,6 @@ pub enum InternalCommand {
     SaveScratchDoc {
         doc: Rc<Doc>,
     },
-    SaveScratchDoc2 {
-        doc: Rc<Doc>,
-    },
     UpdateProxyStatus {
         status: ProxyStatus,
     },

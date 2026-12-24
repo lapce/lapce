@@ -67,6 +67,12 @@ impl Buffer {
         }
     }
 
+    /// Goes on as the file at `path`, whose name can be that of another language.
+    pub fn set_path(&mut self, path: PathBuf) {
+        self.language_id = language_id_from_path(&path).unwrap_or("");
+        self.path = path;
+    }
+
     pub fn save(&mut self, rev: u64, create_parents: bool) -> Result<()> {
         if self.read_only {
             return Err(anyhow!("can't save to read only file"));

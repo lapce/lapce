@@ -24,7 +24,7 @@ use lapce_rpc::{
     RequestId, RpcError,
     buffer::BufferId,
     core::{CoreNotification, CoreRpcHandler, FileChanged},
-    file::FileNodeItem,
+    file::{FileNodeItem, path_after_rename},
     file_line::FileLine,
     proxy::{
         ProxyHandler, ProxyNotification, ProxyRequest, ProxyResponse,
@@ -61,6 +61,9 @@ pub struct Dispatcher {
     buffers: HashMap<PathBuf, Buffer>,
     /// For an open file outside the workspace that is gone, the folder that is watched for it.
     awaited_in: HashMap<PathBuf, PathBuf>,
+    /// The new paths of renamed open files by their old ones. The app goes on with an old one until
+    /// it has the answer to the rename.
+    renamed: HashMap<PathBuf, PathBuf>,
     terminals: HashMap<TermId, TerminalSender>,
     file_watcher: FileWatcher,
     window_id: usize,
@@ -155,6 +158,7 @@ impl ProxyHandler for Dispatcher {
                 self.proxy_rpc.shutdown();
             }
             Update { path, delta, rev } => {
+                let path = self.current_path(path);
                 let Some(buffer) = self.buffers.get_mut(&path) else {
                     tracing::error!("An edit of {path:?}, which is not open");
                     return;
@@ -397,15 +401,11 @@ impl ProxyHandler for Dispatcher {
         use ProxyRequest::*;
         match rpc {
             NewBuffer { buffer_id, path } => {
+                self.renamed.remove(&path);
                 let buffer = Buffer::new(buffer_id, path.clone());
                 let content = buffer.rope.to_string();
                 let read_only = buffer.read_only;
-                self.catalog_rpc.did_open_document(
-                    &path,
-                    buffer.language_id.to_string(),
-                    buffer.rev as i32,
-                    content.clone(),
-                );
+                self.tell_opened(&buffer);
                 let on_disk = path.exists();
                 self.watch_open_file(&path);
                 self.buffers.insert(path, buffer);
@@ -881,6 +881,7 @@ impl ProxyHandler for Dispatcher {
                 create_parents,
                 autosave,
             } => {
+                let path = self.current_path(path);
                 let Some(buffer) = self.buffers.get_mut(&path) else {
                     return self.respond_rpc(id, Err(not_open(&path)));
                 };
@@ -922,12 +923,14 @@ impl ProxyHandler for Dispatcher {
                 buffer.rev = rev;
                 let result = buffer
                     .save(rev, create_parents)
-                    .map(|_| ProxyResponse::Success {})
+                    .map(|_| {
+                        self.open_buffer(buffer);
+                        ProxyResponse::Success {}
+                    })
                     .map_err(|e| RpcError {
                         code: 0,
                         message: e.to_string(),
                     });
-                self.buffers.insert(path, buffer);
                 self.respond_rpc(id, result);
             }
             CreateFile { path } => {
@@ -1027,48 +1030,7 @@ impl ProxyHandler for Dispatcher {
 
                 let result = result
                     .map(|_| {
-                        let to = to.canonicalize().unwrap_or(to);
-
-                        let (is_dir, is_file) = to
-                            .metadata()
-                            .map(|metadata| (metadata.is_dir(), metadata.is_file()))
-                            .unwrap_or((false, false));
-
-                        if is_dir {
-                            // Update all buffers in which a file the renamed directory is an
-                            // ancestor of is open to use the file's new path.
-                            // This could be written more nicely if `HashMap::extract_if` were
-                            // stable.
-                            let child_buffers: Vec<_> = self
-                                .buffers
-                                .keys()
-                                .filter_map(|path| {
-                                    path.strip_prefix(&from).ok().map(|suffix| {
-                                        (path.clone(), suffix.to_owned())
-                                    })
-                                })
-                                .collect();
-
-                            for (path, suffix) in child_buffers {
-                                if let Some(mut buffer) = self.buffers.remove(&path)
-                                {
-                                    let new_path = to.join(suffix);
-                                    buffer.path = new_path;
-
-                                    self.buffers.insert(buffer.path.clone(), buffer);
-                                }
-                            }
-                        } else if is_file {
-                            // If the renamed file is open in a buffer, update it to use the new
-                            // path.
-                            let buffer = self.buffers.remove(&from);
-
-                            if let Some(mut buffer) = buffer {
-                                buffer.path.clone_from(&to);
-                                self.buffers.insert(to.clone(), buffer);
-                            }
-                        }
-
+                        self.path_renamed(&from, &to);
                         ProxyResponse::CreatePathResponse { path: to }
                     })
                     .map_err(|message| RpcError { code: 0, message });
@@ -1280,6 +1242,7 @@ impl Dispatcher {
             catalog_rpc: plugin_rpc,
             buffers: HashMap::new(),
             awaited_in: HashMap::new(),
+            renamed: HashMap::new(),
             terminals: HashMap::new(),
             file_watcher,
             window_id: 1,
@@ -1327,6 +1290,60 @@ impl Dispatcher {
         }
     }
 
+    fn tell_opened(&self, buffer: &Buffer) {
+        self.catalog_rpc.did_open_document(
+            &buffer.path,
+            buffer.language_id.to_string(),
+            buffer.rev as i32,
+            buffer.rope.to_string(),
+        );
+    }
+
+    /// Goes on with `buffer` as the file at its path, in place of one that was there before.
+    fn open_buffer(&mut self, buffer: Buffer) {
+        let path = buffer.path.clone();
+        self.renamed.remove(&path);
+        if let Some(dropped) = self.buffers.remove(&path) {
+            let language_id = dropped.language_id.to_string();
+            self.catalog_rpc.did_close_document(&path, language_id);
+        }
+        self.tell_opened(&buffer);
+        self.buffers.insert(path.clone(), buffer);
+        self.watch_open_file(&path);
+    }
+
+    /// Goes on with the open files at or in `from` under their new paths.
+    fn path_renamed(&mut self, from: &Path, to: &Path) {
+        let moved: Vec<_> = self
+            .buffers
+            .keys()
+            .filter_map(|path| {
+                Some((path.clone(), path_after_rename(path, from, to)?))
+            })
+            .collect();
+        for (old, new) in moved {
+            let Some(mut buffer) = self.buffers.remove(&old) else {
+                continue;
+            };
+            self.unwatch_open_file(&old);
+            let language_id = buffer.language_id.to_string();
+            self.catalog_rpc.did_close_document(&old, language_id);
+            buffer.set_path(new.clone());
+            self.open_buffer(buffer);
+            self.renamed.insert(old, new.clone());
+            // Another program's change can have come before the rename, under the old name.
+            self.open_file_reported(new);
+        }
+    }
+
+    /// The path that the open file at `path` has now.
+    fn current_path(&self, mut path: PathBuf) -> PathBuf {
+        while let Some(new) = self.renamed.get(&path) {
+            path.clone_from(new);
+        }
+        path
+    }
+
     fn in_workspace(&self, path: &Path) -> bool {
         self.workspace.as_ref().is_some_and(|w| path.starts_with(w))
     }
@@ -1334,10 +1351,7 @@ impl Dispatcher {
     /// Watches an open file, or watches it again once it has come or gone. For one that is gone
     /// the nearest folder above it is watched, unless the workspace is, which it is in.
     fn watch_open_file(&mut self, path: &Path) {
-        self.file_watcher.unwatch(path, OPEN_FILE_EVENT_TOKEN);
-        if let Some(folder) = self.awaited_in.remove(path) {
-            self.file_watcher.unwatch(&folder, OPEN_FILE_EVENT_TOKEN);
-        }
+        self.unwatch_open_file(path);
         if path.exists() {
             self.file_watcher.watch(path, false, OPEN_FILE_EVENT_TOKEN);
             return;
@@ -1356,6 +1370,13 @@ impl Dispatcher {
             let path = path.to_path_buf();
             self.proxy_rpc
                 .notification(ProxyNotification::OpenFileChanged { path });
+        }
+    }
+
+    fn unwatch_open_file(&mut self, path: &Path) {
+        self.file_watcher.unwatch(path, OPEN_FILE_EVENT_TOKEN);
+        if let Some(folder) = self.awaited_in.remove(path) {
+            self.file_watcher.unwatch(&folder, OPEN_FILE_EVENT_TOKEN);
         }
     }
 

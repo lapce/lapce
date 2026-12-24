@@ -1748,84 +1748,34 @@ impl WindowTabData {
                 current_path,
                 new_path,
             } => {
-                let send_current_path = current_path.clone();
-                let send_new_path = new_path.clone();
+                let naming = self.file_explorer.naming;
+                if let Some(open) = self.main_split.open_in_a_tab(&new_path) {
+                    naming.update(|naming| naming.set_err(open));
+                    return;
+                }
+                let from = current_path.clone();
                 let file_explorer = self.file_explorer.clone();
-                let editors = self.main_split.editors;
+                let main_split = self.main_split.clone();
 
                 let send = create_ext_action(
                     self.scope,
                     move |response: Result<ProxyResponse, RpcError>| match response {
-                        Ok(response) => {
-                            // Get the canonicalized new path from the proxy.
-                            let new_path =
-                                if let ProxyResponse::CreatePathResponse { path } =
-                                    response
-                                {
-                                    path
-                                } else {
-                                    send_new_path
-                                };
-
-                            // If the renamed item is a file, update any editors the file is open
-                            // in to use the new path.
-                            // If the renamed item is a directory, update any editors in which a
-                            // file the renamed directory is an ancestor of is open to use the
-                            // file's new path.
-                            let renamed_editors_content: Vec<_> = editors
-                                .with_editors_untracked(|editors| {
-                                    editors
-                                        .values()
-                                        .map(|editor| editor.doc().content)
-                                        .filter(|content| {
-                                            content.with_untracked(|content| {
-                                                match content {
-                                                    DocContent::File {
-                                                        path,
-                                                        ..
-                                                    } => path.starts_with(
-                                                        &send_current_path,
-                                                    ),
-                                                    _ => false,
-                                                }
-                                            })
-                                        })
-                                        .collect()
-                                });
-
-                            for content in renamed_editors_content {
-                                content.update(|content| {
-                                    if let DocContent::File { path, .. } = content {
-                                        if let Ok(suffix) =
-                                            path.strip_prefix(&send_current_path)
-                                        {
-                                            // A join with nothing ends the path in a separator.
-                                            *path = if suffix.as_os_str().is_empty()
-                                            {
-                                                new_path.clone()
-                                            } else {
-                                                new_path.join(suffix)
-                                            };
-                                        }
-                                    }
-                                });
-                            }
-
+                        Ok(ProxyResponse::CreatePathResponse { path }) => {
+                            main_split.path_renamed(&from, &path);
                             file_explorer.reload();
-                            file_explorer.naming.set(Naming::None);
+                            naming.set(Naming::None);
+                        }
+                        Ok(response) => {
+                            tracing::error!("Not a rename's answer: {response:?}");
                         }
                         Err(err) => {
-                            file_explorer
-                                .naming
-                                .update(|naming| naming.set_err(err.message));
+                            naming.update(|naming| naming.set_err(err.message));
                         }
                     },
                 );
 
-                self.file_explorer.naming.update(Naming::set_pending);
-                self.common
-                    .proxy
-                    .rename_path(current_path.clone(), new_path, send);
+                naming.update(Naming::set_pending);
+                self.common.proxy.rename_path(current_path, new_path, send);
             }
             InternalCommand::FinishNewNode { is_dir, path } => {
                 let file_explorer = self.file_explorer.clone();
@@ -2083,9 +2033,6 @@ impl WindowTabData {
             }
             InternalCommand::SaveScratchDoc { doc } => {
                 self.main_split.save_scratch_doc(doc);
-            }
-            InternalCommand::SaveScratchDoc2 { doc } => {
-                self.main_split.save_scratch_doc2(doc);
             }
             InternalCommand::UpdateProxyStatus { status } => {
                 self.common.proxy_status.set(Some(status));

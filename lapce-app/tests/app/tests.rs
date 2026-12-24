@@ -954,6 +954,46 @@ pub const ALL: &[Test] = &[
         "a_closed_file_that_changed_shows_its_new_text_when_opened_again",
         a_closed_file_that_changed_shows_its_new_text_when_opened_again,
     ),
+    Test::headless_only(
+        "a_file_moved_by_a_name_with_dots_is_the_same_one",
+        a_file_moved_by_a_name_with_dots_is_the_same_one,
+    ),
+    Test::headless_only(
+        "an_edit_on_its_way_as_the_file_is_renamed_is_not_lost",
+        an_edit_on_its_way_as_the_file_is_renamed_is_not_lost,
+    ),
+    Test::headless_only(
+        "a_diff_tab_of_a_renamed_file_goes_on",
+        a_diff_tab_of_a_renamed_file_goes_on,
+    ),
+    Test::headless_only(
+        "going_back_and_forward_leads_to_a_renamed_file",
+        going_back_and_forward_leads_to_a_renamed_file,
+    ),
+    Test::headless_only(
+        "a_renamed_files_problems_are_those_of_its_new_name",
+        a_renamed_files_problems_are_those_of_its_new_name,
+    ),
+    Test::headless_only(
+        "a_breakpoint_moves_with_its_file",
+        a_breakpoint_moves_with_its_file,
+    ),
+    Test::headless_only(
+        "a_new_extension_gives_a_file_another_language",
+        a_new_extension_gives_a_file_another_language,
+    ),
+    Test::headless_only(
+        "an_untitled_file_is_not_saved_onto_an_open_one",
+        an_untitled_file_is_not_saved_onto_an_open_one,
+    ),
+    Test::headless_only(
+        "an_untitled_file_that_cannot_be_saved_stays_untitled",
+        an_untitled_file_that_cannot_be_saved_stays_untitled,
+    ),
+    Test::headless_only(
+        "going_back_and_forward_in_a_tab_group_leads_to_a_renamed_file",
+        going_back_and_forward_in_a_tab_group_leads_to_a_renamed_file,
+    ),
 ];
 
 fn the_explorer_lists_the_fixtures_files() {
@@ -8666,15 +8706,14 @@ fn a_rename_to_the_name_of_an_open_file_is_refused() {
     open_path(&mut lapce, new.clone());
     type_unsaved(&mut lapce, "NEW");
     open_confirmed(&mut lapce, "a.txt");
-    ask_for_rename(&mut lapce, "a.txt", "new.txt");
-    lapce.settle();
+    type_new_name(&mut lapce, "new.txt");
     assert!(!new.exists(), "a.txt is not renamed");
     assert_eq!(on_disk(&lapce, "a.txt").as_deref(), Some("alpha\n"));
     assert_eq!(editors_on(&lapce, "a.txt")[0].text, "alpha\n");
     assert_eq!(editors_on(&lapce, "new.txt")[0].text, "NEW");
+    assert!(naming(&lapce), "the naming goes on");
     let outline = lapce.snapshot();
-    let said = !messages(&lapce).is_empty() || outline.contains("is open");
-    assert!(said, "a message says why; outline:\n{outline}");
+    assert!(outline.contains("is open in a tab"), "why; {outline}");
 }
 
 fn a_rename_that_fails_changes_nothing() {
@@ -8708,6 +8747,9 @@ fn a_file_renamed_in_a_linked_workspace_stays_in_it() {
     });
     assert_eq!(path, Some(linked.join("z.txt")));
     write_from_outside(&mut lapce, "z.txt", "theirs\n");
+    type_and_save(&mut lapce, "z.txt", "x");
+    let lapce = restart(lapce);
+    assert_eq!(editors_on(&lapce, "z.txt")[0].text, "xtheirs\n");
 }
 
 fn a_language_server_is_told_of_a_rename_as_a_close_and_an_open() {
@@ -8750,4 +8792,270 @@ fn a_closed_file_that_changed_shows_its_new_text_when_opened_again() {
     });
     open_path(&mut lapce, a);
     assert_eq!(editors_on(&lapce, "a.txt")[0].text, "theirs\n");
+    // After a rename too.
+    rename(&mut lapce, "a.txt", "z.txt");
+    close_focused_editor(&mut lapce);
+    let z = lapce.fixture.workspace().join("z.txt");
+    std::fs::write(&z, "theirs again\n").unwrap();
+    lapce.wait_until_app("the new text", |lapce| {
+        lapce.document_text("z.txt").as_deref() == Some("theirs again\n")
+    });
+    open_path(&mut lapce, z);
+    assert_eq!(editors_on(&lapce, "z.txt")[0].text, "theirs again\n");
+}
+
+/// Renames the active editor's file by the explorer's naming box.
+fn type_new_name(lapce: &mut Lapce, name: &str) {
+    lapce.run_command("Rename File");
+    lapce.press_command_key("a", &[]);
+    lapce.type_text(name);
+    lapce.press_key("Enter", &[]);
+    lapce.settle();
+}
+
+fn restart(lapce: Lapce) -> Lapce {
+    let fixture = lapce.fixture.clone();
+    drop(lapce);
+    let mut lapce = Lapce::start(fixture);
+    lapce.settle();
+    lapce
+}
+
+fn a_file_moved_by_a_name_with_dots_is_the_same_one() {
+    let mut lapce = Lapce::start(two_files().file("one/c.txt", "c\n"));
+    lapce.settle();
+    lapce.click_node("Label value=\"one\"");
+    open_confirmed(&mut lapce, "c.txt");
+    type_new_name(&mut lapce, "../two/./d.txt");
+    let d = lapce.fixture.workspace().join("two/d.txt");
+    lapce.wait_until("the file is moved", || d.exists());
+    let path = read_first_tab(&lapce, |tab| {
+        use floem::reactive::{SignalGet, SignalWith};
+        let editor = tab.main_split.active_editor.get_untracked().unwrap();
+        let content = editor.doc().content;
+        content.with_untracked(|content| content.path().cloned())
+    });
+    assert_eq!(path.unwrap().as_os_str(), d.as_os_str());
+    write_from_outside(&mut lapce, "two/d.txt", "theirs\n");
+    type_and_save(&mut lapce, "two/d.txt", "x");
+    let mut lapce = restart(lapce);
+    assert_eq!(editors_on(&lapce, "two/d.txt")[0].text, "xtheirs\n");
+    type_and_save(&mut lapce, "two/d.txt", "y");
+}
+
+/// The proxy has renamed the file, and the app does not know yet.
+fn an_edit_on_its_way_as_the_file_is_renamed_is_not_lost() {
+    let mut lapce = Lapce::start(two_files());
+    open_confirmed(&mut lapce, "a.txt");
+    let workspace = lapce.fixture.workspace().to_path_buf();
+    with_first_tab(&mut lapce, move |tab| {
+        use floem::reactive::SignalGet;
+        use lapce_app::command::InternalCommand;
+        use lapce_core::{
+            cursor::CursorAffinity, editor::EditType, selection::Selection,
+        };
+        tab.common
+            .internal_command
+            .send(InternalCommand::FinishRenamePath {
+                current_path: workspace.join("a.txt"),
+                new_path: workspace.join("z.txt"),
+            });
+        let editor = tab.main_split.active_editor.get_untracked().unwrap();
+        let start = Selection::caret(0, CursorAffinity::Backward);
+        editor
+            .doc()
+            .do_raw_edit(&[(start, "typed ")], EditType::InsertChars);
+    });
+    assert_eq!(editors_on(&lapce, "z.txt")[0].text, "typed alpha\n");
+    type_and_save(&mut lapce, "z.txt", "x");
+}
+
+fn a_diff_tab_of_a_renamed_file_goes_on() {
+    let mut lapce = Lapce::start(repository(true));
+    open_a_diff_editor(&mut lapce);
+    rename(&mut lapce, "changed.txt", "z.txt");
+    let shows = |o: &str| o.contains("z.txt") && o.contains("(Diff)");
+    lapce.wait_for("the diff tab's new name", shows);
+    let right = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| {
+            use floem::reactive::{SignalGet, SignalWith};
+            let diffs = tab.main_split.diff_editors.get_untracked();
+            let doc = diffs.values().next().expect("a diff").right.doc();
+            doc.buffer.with_untracked(|b| b.to_string())
+        })
+    };
+    assert_eq!(right(&lapce), "after\n");
+    let path = lapce.fixture.workspace().join("z.txt");
+    std::fs::write(path, "theirs\n").unwrap();
+    lapce.wait_until_app("another program's text", |l| right(l) == "theirs\n");
+    let mut lapce = restart(lapce);
+    lapce.wait_for("the diff tab after a restart", shows);
+    assert_eq!(right(&lapce), "theirs\n");
+}
+
+fn going_back_and_forward_leads_to_a_renamed_file() {
+    back_and_forward_over_a_rename(false);
+}
+
+fn going_back_and_forward_in_a_tab_group_leads_to_a_renamed_file() {
+    back_and_forward_over_a_rename(true);
+}
+
+fn back_and_forward_over_a_rename(in_the_group: bool) {
+    let mut lapce = Lapce::start(two_files());
+    let go = move |lapce: &mut Lapce, back: bool| {
+        with_first_tab(lapce, move |tab| match back {
+            true => tab.main_split.jump_location_backward(in_the_group),
+            false => tab.main_split.jump_location_forward(in_the_group),
+        });
+    };
+    open_confirmed(&mut lapce, "a.txt");
+    open_confirmed(&mut lapce, "b.txt");
+    rename(&mut lapce, "a.txt", "z.txt");
+    let active = |lapce: &Lapce| {
+        let count = |name: &str| editors_on(lapce, name).len();
+        (active_editor_text(lapce), count("z.txt"), count("a.txt"))
+    };
+    go(&mut lapce, true);
+    assert_eq!(active(&lapce), ("alpha\n".to_string(), 1, 0), "back");
+    go(&mut lapce, false);
+    assert_eq!(active(&lapce), ("beta\n".to_string(), 1, 0), "forward");
+}
+
+fn a_renamed_files_problems_are_those_of_its_new_name() {
+    use crate::language_server::{Script, diagnostic};
+    let script = Script::new().on_open(vec![diagnostic(0, 5, 1, "an error")]);
+    let mut lapce = Lapce::start(two_files().language_server(script));
+    open_confirmed(&mut lapce, "a.txt");
+    let problems = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| {
+            use floem::reactive::{SignalGet, SignalWith};
+            let mut found: Vec<_> =
+                tab.main_split.diagnostics.with_untracked(|all| {
+                    all.iter()
+                        .map(|(path, d)| {
+                            let name = path.file_name().unwrap().to_string_lossy();
+                            (name.to_string(), d.diagnostics.get_untracked().len())
+                        })
+                        .filter(|(_, count)| *count > 0)
+                        .collect()
+                });
+            found.sort();
+            let editor = tab.main_split.active_editor.get_untracked().unwrap();
+            let shown = editor.doc().diagnostics.diagnostics_span;
+            (found, shown.with_untracked(|spans| spans.iter().count()))
+        })
+    };
+    let of = |name: &str| (vec![(name.to_string(), 1)], 1);
+    lapce.wait_until_app("a.txt's problem", |l| problems(l) == of("a.txt"));
+    rename(&mut lapce, "a.txt", "z.txt");
+    lapce.wait_until_app("z.txt's problem alone", |l| problems(l) == of("z.txt"));
+}
+
+fn a_breakpoint_moves_with_its_file() {
+    use lapce_app::debug::LapceBreakpoint;
+    let mut lapce = Lapce::start(two_files());
+    open_confirmed(&mut lapce, "a.txt");
+    let a = lapce.fixture.workspace().join("a.txt");
+    with_first_tab(&mut lapce, move |tab| {
+        use floem::reactive::SignalUpdate;
+        let breakpoint = LapceBreakpoint {
+            id: None,
+            verified: false,
+            message: None,
+            line: 0,
+            offset: 0,
+            dap_line: None,
+            active: true,
+        };
+        tab.common.breakpoints.update(|all| {
+            all.insert(a, [(0, breakpoint)].into());
+        });
+    });
+    rename(&mut lapce, "a.txt", "z.txt");
+    let z = lapce.fixture.workspace().join("z.txt");
+    let breakpoints = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| {
+            use floem::reactive::SignalWith;
+            let all = |all: &std::collections::BTreeMap<_, _>| {
+                all.keys().cloned().collect::<Vec<std::path::PathBuf>>()
+            };
+            tab.common.breakpoints.with_untracked(all)
+        })
+    };
+    assert_eq!(breakpoints(&lapce), std::slice::from_ref(&z));
+    let lapce = restart(lapce);
+    assert_eq!(breakpoints(&lapce), [z], "after a restart");
+}
+
+fn a_new_extension_gives_a_file_another_language() {
+    use crate::language_server::Script;
+    let fixture = Fixture::new().file("x.txt", "fn main() {}\n");
+    let mut lapce = Lapce::start(fixture.language_server(Script::new()));
+    open_confirmed(&mut lapce, "x.txt");
+    let uri = |name: &str| {
+        let path = lapce.fixture.workspace().join(name);
+        url::Url::from_file_path(path).unwrap().to_string()
+    };
+    let (txt, rs) = (uri("x.txt"), uri("x.rs"));
+    let language = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| {
+            use floem::reactive::{SignalGet, SignalWith};
+            let editor = tab.main_split.active_editor.get_untracked().unwrap();
+            editor.doc().syntax.with_untracked(|s| s.language)
+        })
+    };
+    use lapce_core::language::LapceLanguage;
+    // The server is one for plain text.
+    let fixture = lapce.fixture.clone();
+    let sent = move || -> Vec<(String, String)> {
+        let of = |m: &serde_json::Value| {
+            let method = m["method"].as_str()?.strip_prefix("textDocument/did")?;
+            let uri = m["params"]["textDocument"]["uri"].as_str()?;
+            Some((method.to_string(), uri.to_string()))
+        };
+        fixture.server_received().iter().filter_map(of).collect()
+    };
+    let opened = |uri: &String| ("Open".to_string(), uri.clone());
+    let closed = ("Close".to_string(), txt.clone());
+    lapce.wait_until("x.txt opened", || sent() == [opened(&txt)]);
+    rename(&mut lapce, "x.txt", "x.rs");
+    assert_eq!(language(&lapce), LapceLanguage::Rust);
+    let told = [opened(&txt), closed.clone()];
+    lapce.wait_until("x.txt closed", || sent() == told);
+    type_and_save(&mut lapce, "x.rs", "// ");
+    assert_eq!(sent(), told, "nothing of {rs}");
+    rename(&mut lapce, "x.rs", "x.txt");
+    assert_eq!(language(&lapce), LapceLanguage::PlainText);
+    let told = [opened(&txt), closed, opened(&txt)];
+    lapce.wait_until("x.txt opened again", || sent() == told);
+}
+
+fn an_untitled_file_is_not_saved_onto_an_open_one() {
+    let mut lapce = Lapce::start(two_files());
+    open_confirmed(&mut lapce, "a.txt");
+    open_an_untitled_file(&mut lapce);
+    type_unsaved(&mut lapce, "NEW");
+    save_untitled_as(&mut lapce, "a.txt");
+    assert_eq!(on_disk(&lapce, "a.txt").as_deref(), Some("alpha\n"));
+    let messages = messages(&lapce);
+    assert!(messages[0].contains("is open in a tab"), "{messages:?}");
+    assert_eq!(active_editor_text(&lapce), "NEW");
+    assert_eq!(editors_on(&lapce, "a.txt").len(), 1);
+}
+
+fn an_untitled_file_that_cannot_be_saved_stays_untitled() {
+    let mut lapce = Lapce::start(two_files());
+    open_an_untitled_file(&mut lapce);
+    type_unsaved(&mut lapce, "NEW");
+    let z = lapce.fixture.workspace().join("z.txt");
+    std::fs::create_dir(&z).unwrap();
+    save_untitled_as(&mut lapce, "z.txt");
+    let messages = messages(&lapce);
+    assert!(messages[0].contains("Can't save"), "{messages:?}");
+    std::fs::remove_dir(&z).unwrap();
+    save_untitled_as(&mut lapce, "z.txt");
+    wait_saved(&mut lapce, "z.txt", "NEW");
+    let lapce = restart(lapce);
+    assert_eq!(editors_on(&lapce, "z.txt")[0].text, "NEW");
 }

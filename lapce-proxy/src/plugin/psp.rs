@@ -34,9 +34,9 @@ use lsp_types::{
     TextDocumentSyncKind, TextDocumentSyncSaveOptions,
     VersionedTextDocumentIdentifier,
     notification::{
-        Cancel, DidChangeTextDocument, DidOpenTextDocument, DidSaveTextDocument,
-        Initialized, LogMessage, Notification, Progress, PublishDiagnostics,
-        ShowMessage,
+        Cancel, DidChangeTextDocument, DidCloseTextDocument, DidOpenTextDocument,
+        DidSaveTextDocument, Initialized, LogMessage, Notification, Progress,
+        PublishDiagnostics, ShowMessage,
     },
     request::{
         CallHierarchyIncomingCalls, CallHierarchyPrepare, CodeActionRequest,
@@ -718,7 +718,7 @@ impl PluginHostHandler {
                 .as_ref()
                 .and_then(|c| c.resolve_provider)
                 .unwrap_or(false),
-            DidOpenTextDocument::METHOD => {
+            DidOpenTextDocument::METHOD | DidCloseTextDocument::METHOD => {
                 match &self.server_capabilities.text_document_sync {
                     Some(TextDocumentSyncCapability::Kind(kind)) => {
                         kind != &TextDocumentSyncKind::NONE
@@ -1249,6 +1249,11 @@ impl PluginHostHandler {
             )>,
         >,
     ) {
+        let path = document.uri.to_file_path().ok();
+        if !self.document_supported(Some(&language_id), path.as_deref()) {
+            return;
+        }
+
         let kind = match &self.server_capabilities.text_document_sync {
             Some(TextDocumentSyncCapability::Kind(kind)) => *kind,
             Some(TextDocumentSyncCapability::Options(options)) => {
@@ -1289,8 +1294,6 @@ impl PluginHostHandler {
             TextDocumentSyncKind::NONE => return,
             _ => return,
         };
-
-        let path = document.uri.to_file_path().ok();
 
         let params = DidChangeTextDocumentParams {
             text_document: document,

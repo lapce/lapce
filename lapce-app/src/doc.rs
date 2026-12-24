@@ -505,6 +505,28 @@ impl Doc {
         self.syntax.set(Syntax::from_language(language));
     }
 
+    /// Goes on as the file at `path`, whose name can be that of another language.
+    pub fn goes_on_as(&self, path: PathBuf) {
+        let language = |path: &Path| LapceLanguage::from_path(path);
+        let old = self
+            .content
+            .with_untracked(|c| c.path().map(|p| language(p)));
+        let read_only = self.content.with_untracked(|c| c.read_only());
+        self.content.set(DocContent::File {
+            path: path.clone(),
+            read_only,
+        });
+        // A language the user chose stays with a name of the same kind.
+        if old != Some(language(&path)) {
+            self.semantic_styles.set(None);
+            self.inlay_hints.set(None);
+            self.code_lens.set(im::HashMap::new());
+            self.set_syntax(Syntax::init(&path));
+        }
+        self.init_diagnostics();
+        self.on_update(None);
+    }
+
     pub fn find(&self) -> &Find {
         &self.common.find
     }
