@@ -792,22 +792,16 @@ impl MainSplitData {
                         read_only,
                     }) = result
                     {
-                        // The editors go to their saved places once the document is loaded, and
-                        // those are places in the unsaved text.
-                        Effect::batch(|| {
-                            local_doc.init_content(Rope::from(content));
-                            if read_only {
-                                local_doc.content.update(|content| {
-                                    if let DocContent::File { read_only, .. } =
-                                        content
-                                    {
-                                        *read_only = true;
-                                    }
-                                });
-                            } else if let Some(unsaved) = unsaved {
-                                local_doc.reload(Rope::from(unsaved), false);
-                            }
-                        });
+                        local_doc.init_content(Rope::from(content));
+                        if read_only {
+                            local_doc.content.update(|content| {
+                                if let DocContent::File { read_only, .. } = content {
+                                    *read_only = true;
+                                }
+                            });
+                        } else if let Some(unsaved) = unsaved {
+                            local_doc.reload(Rope::from(unsaved), false);
+                        }
                     }
                 });
 
