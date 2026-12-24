@@ -2662,20 +2662,16 @@ impl MainSplitData {
         let mut docs = editors
             .values()
             .flat_map(|editor_tab| editor_tab.get_untracked().children)
-            .flat_map(|(_, _, child)| match child {
+            .filter_map(|(_, _, child)| match child {
                 EditorTabChild::Editor(id) => {
-                    let editor = self.editors.editor_untracked(id);
-                    vec![editor.map(|editor| editor.doc())]
+                    Some(self.editors.editor_untracked(id)?.doc())
                 }
                 EditorTabChild::DiffEditor(id) => {
-                    let diff = self
-                        .diff_editors
-                        .with_untracked(|diffs| diffs.get(&id).cloned());
-                    vec![diff.map(|diff| diff.right.doc())]
+                    let diffs = self.diff_editors.get_untracked();
+                    Some(diffs.get(&id)?.right.doc())
                 }
-                _ => Vec::new(),
-            })
-            .flatten();
+                _ => None,
+            });
         let open = docs.find_map(|doc| {
             let open = doc.content.with_untracked(|c| c.path().cloned())?;
             open.starts_with(path).then_some(open)
