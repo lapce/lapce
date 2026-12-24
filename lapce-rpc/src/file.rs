@@ -1,10 +1,37 @@
 use std::{
     cmp::{Ord, Ordering, PartialOrd},
     collections::HashMap,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
 use serde::{Deserialize, Serialize};
+
+/// The path of the file at `path` once `from`, which is the file or a folder it is in, has become
+/// `to`. `None` if it is not in `from`.
+pub fn path_after_rename(path: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
+    let rest = path.strip_prefix(from).ok()?;
+    // A join with nothing would end the path in a separator.
+    Some(if rest.as_os_str().is_empty() {
+        to.to_path_buf()
+    } else {
+        to.join(rest)
+    })
+}
+
+/// `path` with no `.` or `..` in it. It is not asked what is on disk, so a link stays one.
+pub fn plain_path(path: &Path) -> PathBuf {
+    let mut plain = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                plain.pop();
+            }
+            part => plain.push(part),
+        }
+    }
+    plain
+}
 
 /// UTF8 line and column-offset
 #[derive(
@@ -587,5 +614,41 @@ impl FileNodeItem {
         }
 
         i
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::{path_after_rename, plain_path};
+
+    #[test]
+    fn a_renamed_path_does_not_end_in_a_separator() {
+        let after = |path, from, to| {
+            let path =
+                path_after_rename(Path::new(path), Path::new(from), Path::new(to));
+            path.map(|path| path.into_os_string().into_string().unwrap())
+        };
+        assert_eq!(
+            after("/w/a.txt", "/w/a.txt", "/w/b.txt").unwrap(),
+            "/w/b.txt"
+        );
+        assert_eq!(after("/w/a.txt", "/w/a", "/w/b"), None);
+        let moved = after("/w/a/c.txt", "/w/a", "/w/b").unwrap();
+        assert_eq!(Path::new(&moved), Path::new("/w/b/c.txt"));
+    }
+
+    #[test]
+    fn a_plain_path_has_no_dots() {
+        for (path, plain) in [
+            ("/w/a/../b/./c.txt", "/w/b/c.txt"),
+            ("/w/a/", "/w/a"),
+            ("/../a", "/a"),
+        ] {
+            // As text, since a comparison of paths lets a separator at the end by.
+            let plain = plain.replace('/', std::path::MAIN_SEPARATOR_STR);
+            assert_eq!(plain_path(Path::new(path)).as_os_str(), plain.as_str());
+        }
     }
 }

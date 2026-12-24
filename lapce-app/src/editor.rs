@@ -2356,7 +2356,7 @@ impl EditorData {
         if let DocContent::Scratch { .. } = &content {
             self.common
                 .internal_command
-                .send(InternalCommand::SaveScratchDoc2 { doc });
+                .send(InternalCommand::SaveScratchDoc { doc });
             return;
         }
 
