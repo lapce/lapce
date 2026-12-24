@@ -5483,8 +5483,6 @@ fn each_state_reaches_the_semantics_stream_without_a_frame() {
     );
 }
 
-/// Closes the last window by the platform's close request, with no Lapce command and so no
-/// command's own session save, then starts Lapce again on the same profile.
 fn two_files_with_the_second_active() -> Lapce {
     let mut lapce = Lapce::start(
         Fixture::new()
@@ -5509,6 +5507,8 @@ fn a_file_deleted_outside_closes_a_group_whose_last_tab_is_active() {
     lapce.wait_for("no tab is left", |o| !has_node(o, "Tab "));
 }
 
+/// Closes the last window by the platform's close request, with no Lapce command and so no
+/// command's own session save, then starts Lapce again on the same profile.
 fn closing_the_last_window_by_request_and_starting_again_reopens_the_file() {
     let fixture = Fixture::new().file("a.txt", "alpha\n");
     let mut lapce = Lapce::start(fixture.clone());
