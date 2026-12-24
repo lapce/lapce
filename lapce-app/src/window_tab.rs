@@ -1799,7 +1799,13 @@ impl WindowTabData {
                                         if let Ok(suffix) =
                                             path.strip_prefix(&send_current_path)
                                         {
-                                            *path = new_path.join(suffix);
+                                            // A join with nothing ends the path in a separator.
+                                            *path = if suffix.as_os_str().is_empty()
+                                            {
+                                                new_path.clone()
+                                            } else {
+                                                new_path.join(suffix)
+                                            };
                                         }
                                     }
                                 });

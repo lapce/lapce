@@ -8635,6 +8635,7 @@ fn autosave_writes_a_renamed_file_under_its_new_name() {
         wait_saved(&mut lapce, "z.txt", text);
     }
     assert_eq!(on_disk(&lapce, "a.txt"), None);
+    assert!(!has_node(&lapce.snapshot(), &gone("z.txt")));
 }
 
 fn a_rename_to_the_name_of_a_closed_file_takes_its_place() {
