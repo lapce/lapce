@@ -16,7 +16,8 @@ use std::{
 };
 
 use floem::reactive::{SignalGet, SignalWith};
-use lapce_rpc::terminal::TermId;
+use floem::window::WindowId;
+use lapce_rpc::core::CoreRpcHandler;
 use serde_json::{Value, json};
 
 use crate::Test;
@@ -972,17 +973,28 @@ impl Lapce {
 }
 
 impl Lapce {
-    /// Stops Lapce as a drop does, then has its proxy report that a terminal's process ended, as
-    /// a terminal that is slow to end reports it. Headless backend only.
-    pub fn stop_with_a_late_notice(self) {
-        assert!(self.backend == Backend::Headless);
-        let core_rpc = on_main(|state| {
-            let app_data = &state.lapce.as_ref().expect("Lapce runs").lapce.app_data;
-            let tab = app_data.active_window_tab().expect("a window tab");
-            tab.proxy.core_rpc.clone()
+    /// Asks one of Lapce's windows to close, as a window manager's close button does. Headless
+    /// only.
+    pub fn close_by_request(&mut self, window: WindowId) {
+        on_main(move |state| {
+            let app = &mut state.lapce.as_mut().expect("Lapce is running").lapce.app;
+            app.send_window_event(window, winit::event::WindowEvent::CloseRequested);
         });
-        drop(self);
-        core_rpc.terminal_process_stopped(TermId::next(), None);
+    }
+
+    /// Each window with where its proxy sends its notifications, to send one after the window
+    /// or Lapce has ended, as a terminal that is slow to end does. Headless only.
+    pub fn proxies(&self) -> Vec<(WindowId, CoreRpcHandler)> {
+        self.with_app(|app| {
+            let windows = app.windows.get_untracked();
+            windows
+                .iter()
+                .map(|(id, window)| {
+                    let tabs = window.window_tabs.get_untracked();
+                    (*id, tabs[0].1.proxy.core_rpc.clone())
+                })
+                .collect()
+        })
     }
 }
 

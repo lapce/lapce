@@ -371,6 +371,7 @@ impl AppData {
                     .try_update(|windows| windows.remove(&window_id))
                     .unwrap();
                 if let Some(window_data) = window_data {
+                    window_data.shutdown_proxies();
                     dispose_after_update(window_data.scope);
                 }
                 if let Err(err) = db.save_app(self) {
