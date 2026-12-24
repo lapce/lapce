@@ -7969,10 +7969,13 @@ fn a_deleted_file_outside_the_workspace_is_watched_again_once_saved() {
     lapce.wait_for("the other program's text", |o| {
         has_node(o, "MultilineTextInput value=\"theirs\\n\"")
     });
-    // Deleted and put back by another program, folder and all.
+    // Deleted and put back by another program, with its folder.
     std::fs::remove_file(&path).unwrap();
     wait_deleted(&mut lapce, "out.txt");
-    std::fs::remove_dir(path.parent().unwrap()).unwrap();
+    // Windows tells the watch of a folder nothing of that folder's own deletion.
+    if cfg!(not(windows)) {
+        std::fs::remove_dir(path.parent().unwrap()).unwrap();
+    }
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, "back\n").unwrap();
     lapce.wait_for("the text that came back", |o| {
