@@ -915,6 +915,14 @@ pub const ALL: &[Test] = &[
         an_undo_under_the_mark_can_be_redone_after_the_file_was_gone,
     ),
     #[cfg(unix)]
+    Test::headless_only("a_copy_that_stays_is_listed", a_copy_that_stays_is_listed),
+    #[cfg(unix)]
+    Test::headless_only("a_copy_that_a_save_removes_is_listed_no_more", a_copy_that_a_save_removes_is_listed_no_more),
+    #[cfg(unix)]
+    Test::headless_only("a_copy_that_the_person_removes_is_listed_no_more", a_copy_that_the_person_removes_is_listed_no_more),
+    #[cfg(unix)]
+    Test::headless_only("a_copy_open_in_a_tab", a_copy_open_in_a_tab),
+    #[cfg(unix)]
     Test::headless_only(
         "autosave_goes_on_after_an_overwrite_that_broke_off",
         autosave_goes_on_after_an_overwrite_that_broke_off,
@@ -9203,6 +9211,104 @@ fn autosave_goes_on_after_an_overwrite_that_broke_off() {
         "saved"
     );
     assert_eq!(on_disk(&lapce, copy), None);
+}
+
+/// a.txt with a long unsaved text over "theirs\n", whose save has broken off, and the copy's name.
+#[cfg(unix)]
+fn a_broken_overwrite(lapce: &mut Lapce) -> &'static str {
+    open_confirmed(lapce, "a.txt");
+    let long = "0123456789abcde\n".repeat(3 << 16);
+    with_first_tab(lapce, move |tab| {
+        use floem::reactive::SignalGet;
+        use lapce_core::{
+            cursor::CursorAffinity, editor::EditType, selection::Selection,
+        };
+        let editor = tab.main_split.active_editor.get_untracked().unwrap();
+        let start = Selection::caret(0, CursorAffinity::Backward);
+        editor
+            .doc()
+            .do_raw_edit(&[(start, long.as_str())], EditType::InsertChars);
+    });
+    write_on_disk(lapce, "a.txt", "theirs\n");
+    wait_marked(lapce, "a.txt");
+    save(lapce);
+    lapce.wait_for("the question", |o| asks(o, "a.txt"));
+    limit_file_size(Some(1 << 20));
+    give_answer(lapce, "Overwrite");
+    limit_file_size(None);
+    let copy = "a.txt.lapce-copy";
+    assert_eq!(on_disk(lapce, copy).as_deref(), Some("theirs\n"));
+    copy
+}
+
+fn is_listed(o: &str, name: &str) -> bool {
+    has_node(o, &format!("TreeItem \"{name}\""))
+}
+
+/// Another program makes a file, so that the explorer reads its folder again.
+fn a_reread(lapce: &mut Lapce, name: &str) {
+    write_on_disk(lapce, name, "x\n");
+    lapce.wait_for("the new file is listed", |o| is_listed(o, name));
+}
+
+#[cfg(unix)]
+fn a_copy_that_stays_is_listed() {
+    let mut lapce = Lapce::start(two_files());
+    let copy = a_broken_overwrite(&mut lapce);
+    lapce.wait_for_within(Duration::from_secs(5), "the copy is listed", |o| {
+        is_listed(o, copy)
+    });
+}
+
+#[cfg(unix)]
+fn a_copy_that_a_save_removes_is_listed_no_more() {
+    let mut lapce = Lapce::start(two_files());
+    let copy = a_broken_overwrite(&mut lapce);
+    a_reread(&mut lapce, "n1.txt");
+    let outline = lapce.snapshot();
+    assert!(is_listed(&outline, copy), "{outline}");
+    save(&mut lapce);
+    assert_eq!(on_disk(&lapce, copy), None);
+    lapce.wait_for_within(
+        Duration::from_secs(5),
+        "the copy is gone from the list",
+        |o| !is_listed(o, copy),
+    );
+}
+
+#[cfg(unix)]
+fn a_copy_that_the_person_removes_is_listed_no_more() {
+    let mut lapce = Lapce::start(two_files());
+    let copy = a_broken_overwrite(&mut lapce);
+    a_reread(&mut lapce, "n1.txt");
+    std::fs::remove_file(lapce.fixture.workspace().join(copy)).unwrap();
+    lapce.wait_for_within(
+        Duration::from_secs(5),
+        "the copy is gone from the list",
+        |o| !is_listed(o, copy),
+    );
+}
+
+/// Opened to look at what was there, with a change of its own to it.
+#[cfg(unix)]
+fn a_copy_open_in_a_tab() {
+    let mut lapce = Lapce::start(two_files());
+    let copy = a_broken_overwrite(&mut lapce);
+    let path = lapce.fixture.workspace().join(copy);
+    open_path(&mut lapce, path.clone());
+    lapce.wait_until_app("the copy is open", |l| editors_on(l, copy).len() == 1);
+    assert_eq!(editors_on(&lapce, copy)[0].text, "theirs\n");
+    std::fs::write(&path, "theirs, changed\n").unwrap();
+    lapce.wait_until_app("the change shows", |l| {
+        editors_on(l, copy)[0].text == "theirs, changed\n"
+    });
+    type_unsaved(&mut lapce, "x");
+    save_unasked(&mut lapce, copy);
+    assert_eq!(on_disk(&lapce, copy).as_deref(), Some("xtheirs, changed\n"));
+    std::fs::remove_file(&path).unwrap();
+    lapce.wait_for_within(Duration::from_secs(5), "seen as deleted", |o| {
+        has_node(o, &gone(copy)) || !has_node(o, &format!("Label value=\"{copy}\""))
+    });
 }
 
 /// a.txt with "MINE " typed and a formatter that is up, which puts an "f" before the text.

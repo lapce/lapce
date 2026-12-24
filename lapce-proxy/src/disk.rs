@@ -109,6 +109,14 @@ impl KeptCopy {
         }
     }
 
+    /// The file is at `path` now, and has taken the copy along if its folder was renamed.
+    pub fn goes_beside(&mut self, path: &Path) {
+        let moved = path.with_file_name(self.path.file_name().unwrap_or_default());
+        if !self.path.exists() && moved.exists() {
+            self.path = moved;
+        }
+    }
+
     /// Removes the copy, but not what another program has made of it.
     pub fn remove(self) {
         if stamp(&self.path).is_ok_and(|holds| holds == self.holds) {
@@ -157,7 +165,7 @@ fn create_beside(path: &Path) -> io::Result<(PathBuf, File)> {
 mod tests {
     use lapce_rpc::disk::DiskStamp;
 
-    use super::{LARGE, read, stamp};
+    use super::{KeptCopy, LARGE, read, stamp};
 
     /// Sessions store it, so a later Lapce has to come to the same one.
     #[test]
@@ -188,5 +196,16 @@ mod tests {
         assert_eq!(read(&path).unwrap().stamp, before);
         file.set_len(LARGE + 2).unwrap();
         assert_ne!(stamp(&path).unwrap(), before);
+    }
+
+    /// A folder can be opened and not read, as a file on a failing disk.
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_that_fails_leaves_nothing() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("a.txt");
+        std::fs::create_dir(&path).unwrap();
+        assert!(KeptCopy::of(&path).is_err());
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
     }
 }
