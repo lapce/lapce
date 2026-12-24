@@ -1,9 +1,6 @@
 use std::{collections::HashMap, path::PathBuf, rc::Rc, sync::Arc};
 
-use floem::{
-    ext_event::create_ext_action,
-    reactive::{Memo, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
-};
+use floem::reactive::{Memo, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith};
 use lapce_core::mode::Mode;
 use lapce_rpc::{
     dap_types::{
@@ -785,7 +782,7 @@ impl TerminalPanelData {
     pub fn dap_frame_scopes(&self, dap_id: DapId, frame_id: usize) {
         if let Some(dap) = self.debug.daps.get_untracked().get(&dap_id) {
             let variables = dap.variables;
-            let send = create_ext_action(self.common.scope, move |result| {
+            let send = self.common.scope.create_sender(move |result| {
                 if let Ok(ProxyResponse::DapGetScopesResponse { scopes }) = result {
                     variables.update(|dap_var| {
                         dap_var.children = scopes

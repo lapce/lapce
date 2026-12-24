@@ -1,7 +1,6 @@
 use std::{path::PathBuf, rc::Rc};
 
 use floem::{
-    ext_event::create_ext_action,
     peniko::kurbo::Rect,
     reactive::{RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
     ui_events::keyboard::Modifiers,
@@ -146,7 +145,7 @@ impl RenameData {
             let path = self.path.get_untracked();
             let position = self.position.get_untracked();
             let internal_command = self.common.internal_command;
-            let send = create_ext_action(self.common.scope, move |result| {
+            let send = self.common.scope.create_sender(move |result| {
                 if let Ok(ProxyResponse::Rename { edit }) = result {
                     internal_command
                         .send(InternalCommand::ApplyWorkspaceEdit { edit });

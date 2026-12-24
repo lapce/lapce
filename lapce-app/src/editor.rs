@@ -11,7 +11,6 @@ use crossbeam_channel::RecvTimeoutError;
 use floem::{
     ViewId,
     action::{exec_after, show_context_menu},
-    ext_event::create_ext_action,
     kurbo::{Point, Rect, Vec2},
     menu::Menu,
     prelude::SignalTrack,
@@ -1327,7 +1326,7 @@ impl EditorData {
 
         let internal_command = self.common.internal_command;
         let cursor = self.cursor().read_only();
-        let send = create_ext_action(self.scope, move |d| {
+        let send = self.scope.create_sender(move |d| {
             let current_offset = cursor.with_untracked(|c| c.offset());
             if current_offset != offset {
                 return;
@@ -1466,7 +1465,7 @@ impl EditorData {
         self.common.proxy.show_call_hierarchy(
             path,
             position,
-            create_ext_action(self.scope, move |result| {
+            self.scope.create_sender(move |result| {
                 if let Ok(ProxyResponse::ShowCallHierarchyResponse {
                     items, ..
                 }) = result
@@ -1515,7 +1514,7 @@ impl EditorData {
             (start_position, position)
         });
         let scope = window_tab_data.scope;
-        let update_implementation = create_ext_action(self.scope, {
+        let update_implementation = self.scope.create_sender({
             let window_tab_data = window_tab_data.clone();
             move |result| {
                 if let Ok(ProxyResponse::ReferencesResolveResponse { items }) =
@@ -1533,7 +1532,7 @@ impl EditorData {
         self.common.proxy.get_references(
             path,
             position,
-            create_ext_action(self.scope, move |result| {
+            self.scope.create_sender(move |result| {
                 if let Ok(ProxyResponse::GetReferencesResponse { references }) =
                     result
                 {
@@ -1571,7 +1570,7 @@ impl EditorData {
             (start_position, position)
         });
         let scope = window_tab_data.scope;
-        let update_implementation = create_ext_action(self.scope, {
+        let update_implementation = self.scope.create_sender({
             let window_tab_data = window_tab_data.clone();
             move |result| {
                 if let Ok(ProxyResponse::ReferencesResolveResponse { items }) =
@@ -1589,7 +1588,7 @@ impl EditorData {
         self.common.proxy.go_to_implementation(
             path,
             position,
-            create_ext_action(self.scope, {
+            self.scope.create_sender({
                 move |result| {
                     if let Ok(ProxyResponse::GotoImplementationResponse {
                         resp,
@@ -1733,8 +1732,7 @@ impl EditorData {
         }
 
         let path2 = path.clone();
-        let send = create_ext_action(
-            self.scope,
+        let send = self.scope.create_sender(
             move |items: Vec<lsp_types::InlineCompletionItem>| {
                 let items = doc.buffer.with_untracked(|buffer| {
                     items
@@ -1796,7 +1794,7 @@ impl EditorData {
                 let offset = self.cursor().with_untracked(|c| c.offset());
                 let buffer = doc.buffer;
                 let content = doc.content;
-                let send = create_ext_action(self.scope, move |item| {
+                let send = self.scope.create_sender(move |item| {
                     if editor.cursor().with_untracked(|c| c.offset() != offset) {
                         return;
                     }
@@ -2330,16 +2328,15 @@ impl EditorData {
             (position, rev, diagnostics)
         });
 
-        let send = create_ext_action(
-            self.scope,
-            move |resp: (PluginId, CodeActionResponse)| {
-                if doc.rev() == rev {
-                    doc.code_actions().update(|c| {
-                        c.insert(offset, (resp.0, resp.1.into()));
-                    });
-                }
-            },
-        );
+        let send =
+            self.scope
+                .create_sender(move |resp: (PluginId, CodeActionResponse)| {
+                    if doc.rev() == rev {
+                        doc.code_actions().update(|c| {
+                            c.insert(offset, (resp.0, resp.1.into()));
+                        });
+                    }
+                });
 
         self.common.proxy.get_code_actions(
             path,
@@ -2473,7 +2470,7 @@ impl EditorData {
     ) {
         let rev = self.doc().rev();
         let editor = self.clone();
-        let send = create_ext_action(self.scope, move |result| {
+        let send = self.scope.create_sender(move |result| {
             if let Ok(Ok(ProxyResponse::GetDocumentFormatting { edits })) = result {
                 let current_rev = editor.doc().rev();
                 if current_rev == rev {
@@ -2517,7 +2514,7 @@ impl EditorData {
 
         if let DocContent::File { path, .. } = content {
             let editor = self.clone();
-            let send = create_ext_action(self.scope, move |result| {
+            let send = self.scope.create_sender(move |result| {
                 if let Ok(Ok(ProxyResponse::GetDocumentFormatting { edits })) =
                     result
                 {
@@ -2671,7 +2668,7 @@ impl EditorData {
         let buffer = doc.buffer;
         let internal_command = self.common.internal_command;
         let local_path = path.clone();
-        let send = create_ext_action(self.scope, move |result| {
+        let send = self.scope.create_sender(move |result| {
             if let Ok(ProxyResponse::PrepareRename { resp }) = result {
                 if buffer.with_untracked(|buffer| buffer.rev()) != rev {
                     return;
@@ -3161,7 +3158,7 @@ impl EditorData {
         let config = self.common.config;
         let hover_data = self.common.hover.clone();
         let editor_id = self.id();
-        let send = create_ext_action(self.scope, move |resp| {
+        let send = self.scope.create_sender(move |resp| {
             if let Ok(ProxyResponse::HoverResponse { hover, .. }) = resp {
                 let content = parse_hover_resp(hover, &config.get_untracked());
                 hover_data.content.set(content);

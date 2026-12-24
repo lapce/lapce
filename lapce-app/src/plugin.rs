@@ -5,7 +5,6 @@ use floem::{
     IntoView, ParentView, View,
     action::show_context_menu,
     event::listener,
-    ext_event::create_ext_action,
     kurbo::Rect,
     menu::Menu,
     reactive::{Effect, Memo, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
@@ -190,8 +189,7 @@ impl PluginData {
             let extra_plugin_paths =
                 plugin.common.window_common.extra_plugin_paths.clone();
 
-            let send = create_ext_action(
-                cx,
+            let send = cx.create_sender(
                 move |volts: Vec<(Option<Vec<u8>>, VoltMetadata)>| {
                     for (icon, meta) in volts {
                         plugin.volt_installed(&meta, &icon);
@@ -289,7 +287,7 @@ impl PluginData {
                 "https://plugins.lapce.dev/api/v1/plugins/{}/{}/latest",
                 volt.author, volt.name
             );
-            let send = create_ext_action(self.common.scope, move |info| {
+            let send = self.common.scope.create_sender(move |info| {
                 if let Some(info) = info {
                     latest.set(info);
                 }
@@ -354,8 +352,10 @@ impl PluginData {
         let query_id = self.available.query_id;
         let current_query_id = self.available.query_id.get_untracked();
         let all = self.all;
-        let send =
-            create_ext_action(self.common.scope, move |new: Result<VoltsInfo>| {
+        let send = self
+            .common
+            .scope
+            .create_sender(move |new: Result<VoltsInfo>| {
                 loading.set(false);
                 if query_id.get_untracked() != current_query_id {
                     return;
@@ -366,7 +366,7 @@ impl PluginData {
                         volts.update(|volts| {
                             volts.extend(new.plugins.into_iter().map(|volt| {
                                 let icon = cx.create_rw_signal(None);
-                                let send = create_ext_action(cx, move |result| {
+                                let send = cx.create_sender(move |result| {
                                     if let Ok(i) = result {
                                         icon.set(Some(i));
                                     }
@@ -507,7 +507,7 @@ impl PluginData {
             self.common.proxy.install_volt(info);
         } else {
             let plugin = self.clone();
-            let send = create_ext_action(self.common.scope, move |result| {
+            let send = self.common.scope.create_sender(move |result| {
                 if let Ok((meta, icon)) = result {
                     plugin.volt_installed(&meta, &icon);
                 }
@@ -585,12 +585,11 @@ impl PluginData {
         } else {
             let plugin = self.clone();
             let info = volt.info();
-            let send =
-                create_ext_action(self.common.scope, move |result: Result<()>| {
-                    if let Ok(()) = result {
-                        plugin.volt_removed(&info);
-                    }
-                });
+            let send = self.common.scope.create_sender(move |result: Result<()>| {
+                if let Ok(()) = result {
+                    plugin.volt_removed(&info);
+                }
+            });
             std::thread::spawn(move || {
                 let uninstall = || -> Result<()> {
                     let path = volt
@@ -979,12 +978,11 @@ pub fn plugin_info_view(plugin: PluginData, volt: VoltID) -> impl View {
                                     let info = info.clone();
                                     if let Some(info) = info {
                                         let cx = Scope::current();
-                                        let send =
-                                            create_ext_action(cx, move |result| {
-                                                if let Ok(md) = result {
-                                                    readme.set(Some(md));
-                                                }
-                                            });
+                                        let send = cx.create_sender(move |result| {
+                                            if let Ok(md) = result {
+                                                readme.set(Some(md));
+                                            }
+                                        });
                                         std::thread::spawn(move || {
                                             let result = PluginData::download_readme(
                                                 &info, &config,

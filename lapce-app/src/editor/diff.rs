@@ -3,7 +3,6 @@ use std::{rc::Rc, sync::atomic};
 use floem::{
     ParentView, View,
     event::listener,
-    ext_event::create_ext_action,
     reactive::{RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
     style::CursorStyle,
     views::{Clip, Decorators, Empty, Label, Stack, Svg, editor::id::EditorId},
@@ -71,7 +70,7 @@ impl DiffEditorInfo {
 
                     {
                         let doc = doc.clone();
-                        let send = create_ext_action(cx, move |result| {
+                        let send = cx.create_sender(move |result| {
                             if let Ok(ProxyResponse::BufferHeadResponse {
                                 content,
                                 ..
@@ -262,7 +261,7 @@ impl DiffEditorData {
 
             let send = {
                 let right_atomic_rev = right_atomic_rev.clone();
-                create_ext_action(cx, move |changes: Option<Vec<DiffLines>>| {
+                cx.create_sender(move |changes: Option<Vec<DiffLines>>| {
                     let changes = if let Some(changes) = changes {
                         changes
                     } else {

@@ -14,7 +14,6 @@ use std::{
 
 use anyhow::Result;
 use floem::{
-    ext_event::create_ext_action,
     reactive::{ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
     settle::{PendingGuard, PendingWork},
     ui_events::keyboard::Modifiers,
@@ -197,7 +196,7 @@ impl PaletteFilter {
             let scope = cx.create_child();
             latest.set(Some(scope));
             let applied_input = filter_input.clone();
-            let reply = create_ext_action(scope, move |new_items| {
+            let reply = scope.create_sender(move |new_items| {
                 if run_id.get_untracked() == run
                     && input.get_untracked().input == applied_input
                 {
@@ -532,66 +531,65 @@ impl PaletteData {
         let items_set = self.items.write_only();
         let internal_command_sender = self.common.internal_command.clone();
         let file_chooser_directory_writer = self.file_chooser_directory.write_only();
-        let send =
-            create_ext_action(self.common.scope, move |result| match result {
-                Ok(ProxyResponse::ReadDirResponse { items, dir }) => {
-                    let mut palette_items = Vec::new();
-                    let main_path = dir.path.clone();
+        let send = self.common.scope.create_sender(move |result| match result {
+            Ok(ProxyResponse::ReadDirResponse { items, dir }) => {
+                let mut palette_items = Vec::new();
+                let main_path = dir.path.clone();
+                palette_items.push(PaletteItem {
+                    content: PaletteItemContent::ConfirmFileChooserEntry {
+                        full_path: main_path.clone(),
+                    },
+                    filter_text: main_path
+                        .file_name()
+                        .unwrap_or(&OsString::from("/"))
+                        .to_str()
+                        .unwrap()
+                        .to_string(),
+                    score: 0,
+                    indices: vec![],
+                });
+                if let Some(parent) = main_path.parent() {
                     palette_items.push(PaletteItem {
-                        content: PaletteItemContent::ConfirmFileChooserEntry {
-                            full_path: main_path.clone(),
+                        content: PaletteItemContent::FileChooserEntry {
+                            path: parent.to_path_buf(),
+                            full_path: parent.to_path_buf(),
+                            is_dir: true,
                         },
-                        filter_text: main_path
+                        filter_text: "..".to_string(),
+                        score: 0,
+                        indices: vec![],
+                    });
+                }
+                for item in items {
+                    palette_items.push(PaletteItem {
+                        content: PaletteItemContent::FileChooserEntry {
+                            path: item.path.clone(),
+                            full_path: item.path.clone(),
+                            is_dir: item.is_dir,
+                        },
+                        filter_text: item
+                            .path
                             .file_name()
-                            .unwrap_or(&OsString::from("/"))
+                            .unwrap()
                             .to_str()
                             .unwrap()
                             .to_string(),
                         score: 0,
                         indices: vec![],
                     });
-                    if let Some(parent) = main_path.parent() {
-                        palette_items.push(PaletteItem {
-                            content: PaletteItemContent::FileChooserEntry {
-                                path: parent.to_path_buf(),
-                                full_path: parent.to_path_buf(),
-                                is_dir: true,
-                            },
-                            filter_text: "..".to_string(),
-                            score: 0,
-                            indices: vec![],
-                        });
-                    }
-                    for item in items {
-                        palette_items.push(PaletteItem {
-                            content: PaletteItemContent::FileChooserEntry {
-                                path: item.path.clone(),
-                                full_path: item.path.clone(),
-                                is_dir: item.is_dir,
-                            },
-                            filter_text: item
-                                .path
-                                .file_name()
-                                .unwrap()
-                                .to_str()
-                                .unwrap()
-                                .to_string(),
-                            score: 0,
-                            indices: vec![],
-                        });
-                    }
-                    // let item_len = palette_items.len();
-                    items_set.set(palette_items.into());
                 }
-                _ => {
-                    internal_command_sender.send(InternalCommand::ShowAlert {
-                        title: format!("Error loading files."),
-                        msg: format!("Could not load file picker."),
-                        buttons: Vec::new(),
-                    });
-                    file_chooser_directory_writer.set(None);
-                }
-            });
+                // let item_len = palette_items.len();
+                items_set.set(palette_items.into());
+            }
+            _ => {
+                internal_command_sender.send(InternalCommand::ShowAlert {
+                    title: format!("Error loading files."),
+                    msg: format!("Could not load file picker."),
+                    buttons: Vec::new(),
+                });
+                file_chooser_directory_writer.set(None);
+            }
+        });
         let input = match input {
             None => PathRequest::Home,
             Some(path) => PathRequest::Path(path),
@@ -641,37 +639,36 @@ impl PaletteData {
     fn get_files_and_prepend(&self, prepend: Option<im::Vector<PaletteItem>>) {
         let workspace = self.workspace.clone();
         let set_items = self.items.write_only();
-        let send =
-            create_ext_action(self.common.scope, move |items: Vec<PathBuf>| {
-                let items = items
-                    .into_iter()
-                    .map(|full_path| {
-                        // Strip the workspace prefix off the path, to avoid clutter
-                        let path =
-                            if let Some(workspace_path) = workspace.path.as_ref() {
-                                full_path
-                                    .strip_prefix(workspace_path)
-                                    .unwrap_or(&full_path)
-                                    .to_path_buf()
-                            } else {
-                                full_path.clone()
-                            };
-                        let filter_text = path.to_string_lossy().into_owned();
-                        PaletteItem {
-                            content: PaletteItemContent::File { path, full_path },
-                            filter_text,
-                            score: 0,
-                            indices: Vec::new(),
-                        }
-                    })
-                    .collect::<im::Vector<_>>();
-                let mut new_items = im::Vector::new();
-                if let Some(prepend) = prepend {
-                    new_items.append(prepend);
-                }
-                new_items.append(items);
-                set_items.set(new_items);
-            });
+        let send = self.common.scope.create_sender(move |items: Vec<PathBuf>| {
+            let items = items
+                .into_iter()
+                .map(|full_path| {
+                    // Strip the workspace prefix off the path, to avoid clutter
+                    let path = if let Some(workspace_path) = workspace.path.as_ref()
+                    {
+                        full_path
+                            .strip_prefix(workspace_path)
+                            .unwrap_or(&full_path)
+                            .to_path_buf()
+                    } else {
+                        full_path.clone()
+                    };
+                    let filter_text = path.to_string_lossy().into_owned();
+                    PaletteItem {
+                        content: PaletteItemContent::File { path, full_path },
+                        filter_text,
+                        score: 0,
+                        indices: Vec::new(),
+                    }
+                })
+                .collect::<im::Vector<_>>();
+            let mut new_items = im::Vector::new();
+            if let Some(prepend) = prepend {
+                new_items.append(prepend);
+            }
+            new_items.append(items);
+            set_items.set(new_items);
+        });
         self.common.proxy.get_files(move |result| {
             if let Ok(ProxyResponse::GetFilesResponse { items }) = result {
                 send(items);
@@ -852,7 +849,7 @@ impl PaletteData {
         };
 
         let set_items = self.items.write_only();
-        let send = create_ext_action(self.common.scope, move |result| {
+        let send = self.common.scope.create_sender(move |result| {
             if let Ok(ProxyResponse::GetDocumentSymbols { resp }) = result {
                 let items = Self::format_document_symbol_resp(resp);
                 set_items.set(items);
@@ -928,7 +925,7 @@ impl PaletteData {
         let input = self.input.get_untracked().input;
 
         let set_items = self.items.write_only();
-        let send = create_ext_action(self.common.scope, move |result| {
+        let send = self.common.scope.create_sender(move |result| {
             if let Ok(ProxyResponse::GetWorkspaceSymbols { symbols }) = result {
                 let items: im::Vector<PaletteItem> = symbols
                     .iter()

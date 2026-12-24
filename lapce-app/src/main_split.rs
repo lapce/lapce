@@ -7,7 +7,6 @@ use std::{
 
 use floem::{
     action::{exec_after, save_as},
-    ext_event::create_ext_action,
     file::{FileDialogOptions, FileInfo},
     peniko::kurbo::{Point, Rect, Vec2},
     reactive::{Effect, Memo, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
@@ -781,7 +780,7 @@ impl MainSplitData {
             {
                 let doc = doc.clone();
                 let local_doc = doc.clone();
-                let send = create_ext_action(cx, move |result| {
+                let send = cx.create_sender(move |result| {
                     if let Ok(ProxyResponse::NewBufferResponse {
                         content,
                         read_only,
@@ -868,7 +867,7 @@ impl MainSplitData {
 
         let send = {
             let left = left.clone();
-            create_ext_action(self.scope, move |result| {
+            self.scope.create_sender(move |result| {
                 if let Ok(ProxyResponse::BufferHeadResponse { content, .. }) = result
                 {
                     left.init_content(Rope::from(content));
@@ -2386,7 +2385,7 @@ impl MainSplitData {
     /// Resolve a code action and apply its held workspace edit
     fn resolve_code_action(&self, plugin_id: PluginId, action: CodeAction) {
         let main_split = self.clone();
-        let send = create_ext_action(self.scope, move |edit| {
+        let send = self.scope.create_sender(move |edit| {
             main_split.apply_workspace_edit(&edit);
         });
         self.common
@@ -2645,7 +2644,7 @@ impl MainSplitData {
         let send = {
             let path = path.clone();
             let main_split = self.clone();
-            create_ext_action(self.scope, move |result| {
+            self.scope.create_sender(move |result| {
                 if let Ok(ProxyResponse::SaveResponse { on_disk }) = &result {
                     doc.text_from.borrow_mut().clone_from(on_disk);
                 }

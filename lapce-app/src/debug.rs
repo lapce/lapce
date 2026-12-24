@@ -7,7 +7,6 @@ use std::{
 };
 
 use floem::{
-    ext_event::create_ext_action,
     reactive::{Memo, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
     views::VirtualVector,
 };
@@ -360,7 +359,7 @@ impl DapData {
         let parent = parent.to_vec();
         let variables_id = self.variables_id;
 
-        let send = create_ext_action(self.common.scope, move |result| {
+        let send = self.common.scope.create_sender(move |result| {
             if let Ok(ProxyResponse::DapVariableResponse { variables }) = result {
                 variables_id.update(|id| {
                     *id += 1;

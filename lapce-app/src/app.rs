@@ -25,7 +25,6 @@ use floem::{
     accesskit::Role,
     action::show_context_menu,
     event::{EventPropagation, listener},
-    ext_event::create_ext_action,
     menu::Menu,
     peniko::{
         Color,
@@ -4594,7 +4593,7 @@ pub fn launch() {
     {
         let cx = Scope::new();
         let app_data = app_data.clone();
-        let send = create_ext_action(cx, move |updated| {
+        let send = cx.create_sender(move |updated| {
             if updated {
                 trace!(
                     TraceLevel::INFO,
