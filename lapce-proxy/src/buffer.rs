@@ -837,7 +837,7 @@ mod tests {
     }
 
     #[test]
-    fn a_file_of_the_copys_name_stays() {
+    fn a_file_with_the_name_of_the_copy_stays() {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("a.txt");
         std::fs::write(&path, "alpha").unwrap();
