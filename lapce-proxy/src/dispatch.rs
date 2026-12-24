@@ -1,7 +1,7 @@
 use std::{
     collections::{HashMap, HashSet},
     fs, io,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -59,9 +59,8 @@ pub struct Dispatcher {
     core_rpc: CoreRpcHandler,
     catalog_rpc: PluginCatalogRpcHandler,
     buffers: HashMap<PathBuf, Buffer>,
-    /// For an open file outside the workspace, the folder that is watched for it: its own, or the
-    /// nearest above if that is not there.
-    watched_in: HashMap<PathBuf, PathBuf>,
+    /// For an open file outside the workspace that is gone, the folder that is watched for it.
+    awaited_in: HashMap<PathBuf, PathBuf>,
     terminals: HashMap<TermId, TerminalSender>,
     file_watcher: FileWatcher,
     window_id: usize,
@@ -892,6 +891,7 @@ impl ProxyHandler for Dispatcher {
                         code: RpcError::FILE_DELETED,
                         message: format!("{} was deleted", path.display()),
                     };
+                    self.open_file_reported(path);
                     return self.respond_rpc(id, Err(error));
                 }
                 let result = buffer
@@ -1279,7 +1279,7 @@ impl Dispatcher {
             core_rpc,
             catalog_rpc: plugin_rpc,
             buffers: HashMap::new(),
-            watched_in: HashMap::new(),
+            awaited_in: HashMap::new(),
             terminals: HashMap::new(),
             file_watcher,
             window_id: 1,
@@ -1295,7 +1295,9 @@ impl Dispatcher {
             return;
         };
         let is_file = path.is_file();
-        if deleted || !is_file {
+        // inotify watches the file and not its name, so a new file of that name is not heard.
+        let by_name = cfg!(any(target_os = "macos", windows));
+        if deleted || !is_file || !(by_name || self.in_workspace(&path)) {
             self.watch_open_file(&path);
         }
         let Some(buffer) = self.buffers.get_mut(&path) else {
@@ -1325,30 +1327,32 @@ impl Dispatcher {
         }
     }
 
-    /// Watches an open file, or watches it again once it has come or gone. The file's own watch
-    /// ends with the file, and the folder's sees the next one of that name. The workspace is
-    /// watched as a whole.
+    fn in_workspace(&self, path: &Path) -> bool {
+        self.workspace.as_ref().is_some_and(|w| path.starts_with(w))
+    }
+
+    /// Watches an open file, or watches it again once it has come or gone. For one that is gone
+    /// the nearest folder above it is watched, unless the workspace is, which it is in.
     fn watch_open_file(&mut self, path: &Path) {
         self.file_watcher.unwatch(path, OPEN_FILE_EVENT_TOKEN);
-        if let Some(folder) = self.watched_in.remove(path) {
+        if let Some(folder) = self.awaited_in.remove(path) {
             self.file_watcher.unwatch(&folder, OPEN_FILE_EVENT_TOKEN);
         }
-        let was_there = path.exists();
-        if was_there {
+        if path.exists() {
             self.file_watcher.watch(path, false, OPEN_FILE_EVENT_TOKEN);
-        }
-        if self.workspace.as_ref().is_some_and(|w| path.starts_with(w)) {
             return;
         }
-        let folder = path.ancestors().skip(1).find(|folder| folder.is_dir());
-        if let Some(folder) = folder {
+        if self.in_workspace(path) {
+            return;
+        }
+        if let Some(folder) = folder_to_await_in(path) {
             self.file_watcher
                 .watch(folder, false, OPEN_FILE_EVENT_TOKEN);
-            self.watched_in
+            self.awaited_in
                 .insert(path.to_path_buf(), folder.to_path_buf());
         }
         // It can have come before the folder was watched.
-        if !was_there && path.exists() {
+        if path.exists() {
             let path = path.to_path_buf();
             self.proxy_rpc
                 .notification(ProxyNotification::OpenFileChanged { path });
@@ -1364,6 +1368,18 @@ impl Dispatcher {
             .entry(path.clone())
             .or_insert(Buffer::new(BufferId::next(), path))
     }
+}
+
+/// The nearest folder above `path` that is there. On macOS a watched folder reports all that is
+/// below it, so none right under the root is taken, except the file's own.
+fn folder_to_await_in(path: &Path) -> Option<&Path> {
+    let folder = path.ancestors().skip(1).find(|folder| folder.is_dir())?;
+    let is_own = path.parent() == Some(folder);
+    let depth = folder
+        .components()
+        .filter(|part| matches!(part, Component::Normal(_)))
+        .count();
+    (is_own || depth > 1).then_some(folder)
 }
 
 fn not_open(path: &Path) -> RpcError {
@@ -1919,7 +1935,7 @@ mod tests {
     use lapce_xi_rope::{Rope, RopeDelta};
     use lsp_types::{InlineCompletionTriggerKind, Location, Position, Range, Url};
 
-    use super::Dispatcher;
+    use super::{Dispatcher, folder_to_await_in};
 
     /// Runs a proxy that has no plugin and no workspace.
     fn proxy() -> ProxyRpcHandler {
@@ -2076,6 +2092,24 @@ mod tests {
             assert_answers(&proxy, &name);
             proxy.shutdown();
         }
+    }
+
+    #[test]
+    fn a_file_that_is_gone_is_awaited_in_no_folder_right_under_the_root() {
+        let folder = tempfile::tempdir().unwrap();
+        let awaited = |path: &str| {
+            let path = folder.path().join(path);
+            let found = folder_to_await_in(&path).map(Path::to_path_buf);
+            (found, folder.path().to_path_buf())
+        };
+        let (found, there) = awaited("a.txt");
+        assert_eq!(found, Some(there));
+        let (found, there) = awaited("not/there/a.txt");
+        assert_eq!(found, Some(there));
+        let root = folder.path().ancestors().last().unwrap();
+        let far = root.join("lapce-not-there/deep/a.txt");
+        assert_eq!(folder_to_await_in(&far), None);
+        assert_eq!(folder_to_await_in(&root.join("a.txt")), Some(root));
     }
 
     #[test]

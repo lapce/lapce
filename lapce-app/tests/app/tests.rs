@@ -893,6 +893,10 @@ pub const ALL: &[Test] = &[
         "a_linked_file_takes_the_text_written_to_its_target",
         a_linked_file_takes_the_text_written_to_its_target,
     ),
+    Test::headless_only(
+        "a_file_outside_the_workspace_that_is_replaced_twice_is_read_twice",
+        a_file_outside_the_workspace_that_is_replaced_twice_is_read_twice,
+    ),
 ];
 
 fn the_explorer_lists_the_fixtures_files() {
@@ -7929,8 +7933,10 @@ fn a_deleted_file_outside_the_workspace_is_watched_again_once_saved() {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, "out\n").unwrap();
     open_path(&mut lapce, path.clone());
-    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    // macOS reports nothing of a file that goes at once with its folder.
+    std::fs::remove_file(&path).unwrap();
     wait_deleted(&mut lapce, "out.txt");
+    std::fs::remove_dir(path.parent().unwrap()).unwrap();
     save(&mut lapce);
     let written = path.clone();
     lapce.wait_until("out.txt on disk", || written.exists());
@@ -7940,14 +7946,41 @@ fn a_deleted_file_outside_the_workspace_is_watched_again_once_saved() {
         has_node(o, "MultilineTextInput value=\"theirs\\n\"")
     });
     // Deleted and put back by another program, folder and all.
-    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::remove_file(&path).unwrap();
     wait_deleted(&mut lapce, "out.txt");
+    std::fs::remove_dir(path.parent().unwrap()).unwrap();
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, "back\n").unwrap();
     lapce.wait_for("the text that came back", |o| {
         has_node(o, "MultilineTextInput value=\"back\\n\"")
             && !has_node(o, &gone("out.txt"))
     });
+}
+
+fn a_file_outside_the_workspace_that_is_replaced_twice_is_read_twice() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    let outside = tempfile::tempdir().unwrap();
+    let path = outside.path().join("out.txt");
+    std::fs::write(&path, "out\n").unwrap();
+    open_path(&mut lapce, path.clone());
+    let shows = |lapce: &mut Lapce, text: &str| {
+        let node = format!("MultilineTextInput value={text:?}");
+        lapce.wait_for(text, |o| {
+            has_node(o, &node) && !has_node(o, &gone("out.txt"))
+        });
+    };
+    // Too fast for the deletion to be seen.
+    for text in ["one\n", "two\n"] {
+        std::fs::remove_file(&path).unwrap();
+        std::fs::write(&path, text).unwrap();
+        shows(&mut lapce, text);
+    }
+    for text in ["three\n", "four\n"] {
+        let new = outside.path().join("new");
+        std::fs::write(&new, text).unwrap();
+        std::fs::rename(&new, &path).unwrap();
+        shows(&mut lapce, text);
+    }
 }
 
 /// Opens `path` in the active editor tab, on disk or not.
