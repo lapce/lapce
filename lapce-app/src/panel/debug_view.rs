@@ -315,7 +315,7 @@ fn debug_processes(
                     .style(move |s| {
                         let config = config.get();
                         s.padding_vert(6.0)
-                            .width_pct(100.0)
+                            .width_full()
                             .items_center()
                             .apply_if(is_active(), |s| {
                                 s.background(
@@ -334,7 +334,7 @@ fn debug_processes(
                     })
             },
         )
-        .style(|s| s.width_pct(100.0).flex_col())
+        .style(|s| s.width_full().flex_col())
     })
     .style(|s| s.overflow_x(floem::taffy::Overflow::Hidden))
 }
@@ -459,7 +459,7 @@ fn variables_view(window_tab_data: Rc<WindowTabData>) -> impl View {
                                 s.items_center()
                                     .padding_right(10.0)
                                     .padding_left((level * 10) as f32)
-                                    .min_width_pct(100.0)
+                                    .min_width_full()
                                     .hover(|s| {
                                         s.apply_if(reference > 0, |s| {
                                             s.background(config.get().color(
@@ -502,7 +502,7 @@ fn debug_stack_frames(
                     });
                 })
                 .style(move |s| {
-                    s.padding_horiz(10.0).min_width_pct(100.0).hover(move |s| {
+                    s.padding_horiz(10.0).min_width_full().hover(move |s| {
                         s.cursor(CursorStyle::Pointer).background(
                             config.get().color(LapceColor::PANEL_HOVERED_BACKGROUND),
                         )
@@ -589,7 +589,7 @@ fn debug_stack_frames(
                             let config = config.get();
                             s.padding_left(20.0)
                                 .padding_right(10.0)
-                                .min_width_pct(100.0)
+                                .min_width_full()
                                 .apply_if(!has_source, |s| {
                                     s.color(config.color(LapceColor::EDITOR_DIM))
                                 })
@@ -606,9 +606,9 @@ fn debug_stack_frames(
                         })
                 },
             )
-            .style(|s| s.flex_col().min_width_pct(100.0)),
+            .style(|s| s.flex_col().min_width_full()),
         ))
-        .style(|s| s.flex_col().min_width_pct(100.0))
+        .style(|s| s.flex_col().min_width_full())
 }
 
 fn debug_stack_traces(
@@ -664,12 +664,12 @@ fn debug_stack_traces(
                         )
                     },
                 )
-                .style(|s| s.flex_col().min_width_pct(100.0))
+                .style(|s| s.flex_col().min_width_full())
             })
-            .style(|s| s.absolute().size_pct(100.0, 100.0)),
+            .style(|s| s.absolute().size_full()),
         )
         .style(|s| {
-            s.width_pct(100.0)
+            s.width_full()
                 .line_height(1.6)
                 .flex_grow(1.0f32)
                 .flex_basis(0.0)
@@ -788,7 +788,7 @@ fn breakpoints_view(window_tab_data: Rc<WindowTabData>) -> impl View {
                             .style(move |s| {
                                 s.items_center()
                                     .padding_horiz(10.0)
-                                    .width_pct(100.0)
+                                    .width_full()
                                     .hover(|s| {
                                         s.background(config.get().color(
                                             LapceColor::PANEL_HOVERED_BACKGROUND,
@@ -812,7 +812,7 @@ fn breakpoints_view(window_tab_data: Rc<WindowTabData>) -> impl View {
                             })
                     },
                 )
-                .style(|s| s.flex_col().line_height(1.6).width_pct(100.0)),
+                .style(|s| s.flex_col().line_height(1.6).width_full()),
             )
             .style(|s| s.overflow_x(floem::taffy::Overflow::Hidden))
             .on_event_stop(floem::event::listener::LayoutChanged, move |_, e| {
@@ -822,7 +822,7 @@ fn breakpoints_view(window_tab_data: Rc<WindowTabData>) -> impl View {
                     available_width.set(width);
                 }
             })
-            .style(|s| s.absolute().size_pct(100.0, 100.0)),
+            .style(|s| s.absolute().size_full()),
         )
-        .style(|s| s.size_pct(100.0, 100.0))
+        .style(|s| s.size_full())
 }

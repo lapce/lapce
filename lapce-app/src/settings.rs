@@ -419,7 +419,7 @@ pub fn settings_view(
             .style(move |s| {
                 let config = config.get();
                 s.padding_horiz(20.0)
-                    .width_pct(100.0)
+                    .width_full()
                     .apply_if(kind == current_kind.get(), |s| {
                         s.background(
                             config.color(LapceColor::PANEL_CURRENT_BACKGROUND),
@@ -449,7 +449,7 @@ pub fn settings_view(
                         switcher_item(k, Box::new(move || Some(pos)), 0.0)
                     },
                 )
-                .style(|s| s.flex_col().width_pct(100.0)),
+                .style(|s| s.flex_col().width_full()),
                 Stack::new()
                     .children((
                         switcher_item(
@@ -468,10 +468,10 @@ pub fn settings_view(
                                 switcher_item(k, Box::new(move || Some(pos)), 10.0)
                             },
                         )
-                        .style(|s| s.flex_col().width_pct(100.0)),
+                        .style(|s| s.flex_col().width_full()),
                     ))
                     .style(move |s| {
-                        s.width_pct(100.0)
+                        s.width_full()
                             .flex_col()
                             .apply_if(plugin_kinds.with(|k| k.is_empty()), |s| {
                                 s.hide()
@@ -479,7 +479,7 @@ pub fn settings_view(
                     }),
             ))
             .style(move |s| {
-                s.width_pct(100.0)
+                s.width_full()
                     .flex_col()
                     .line_height(1.8)
                     .font_size(config.get().ui.font_size() as f32 + 1.0)
@@ -493,13 +493,13 @@ pub fn settings_view(
                     Scroll::new({
                         Stack::new()
                             .children(switcher())
-                            .style(|s| s.padding_vert(20.0).width_pct(100.0))
+                            .style(|s| s.padding_vert(20.0).width_full())
                     })
                     .style(|s| s.overflow_x(floem::taffy::Overflow::Hidden))
-                    .style(|s| s.absolute().size_pct(100.0, 100.0))
+                    .style(|s| s.absolute().size_full())
                 })
                 .style(move |s| {
-                    s.height_pct(100.0)
+                    s.height_full()
                         .width(200.0)
                         .border_right(1.0)
                         .border_color(config.get().color(LapceColor::LAPCE_BORDER))
@@ -512,7 +512,7 @@ pub fn settings_view(
                                 .build_editor(search_editor)
                                 .placeholder(|| "Search Settings".to_string())
                                 .style(move |s| {
-                                    s.width_pct(100.0)
+                                    s.width_full()
                                         .border_radius(6.0)
                                         .border(1.0)
                                         .border_color(
@@ -547,7 +547,7 @@ pub fn settings_view(
                                 .style(|s| {
                                     s.flex_col()
                                         .padding_horiz(50.0)
-                                        .min_width_pct(100.0)
+                                        .min_width_full()
                                         .max_width(400.0)
                                 })
                             })
@@ -562,13 +562,13 @@ pub fn settings_view(
                                     settings_content_size.set(rect.size());
                                 },
                             )
-                            .style(|s| s.absolute().size_pct(100.0, 100.0))
+                            .style(|s| s.absolute().size_full())
                         })
-                        .style(|s| s.size_pct(100.0, 100.0)),
+                        .style(|s| s.size_full()),
                 ))
-                .style(|s| s.flex_col().size_pct(100.0, 100.0)),
+                .style(|s| s.flex_col().size_full()),
         ))
-        .style(|s| s.absolute().size_pct(100.0, 100.0))
+        .style(|s| s.absolute().size_full())
         .debug_name("Settings")
         .on_cleanup(move || {
             editors.remove(search_editor_id);
@@ -675,7 +675,7 @@ fn settings_item_view(
 
                 text_input_view
                     .style(move |s| {
-                        s.width_pct(100.0)
+                        s.width_full()
                             .max_width(300.0)
                             .border(1.0)
                             .border_radius(6.0)
@@ -709,7 +709,7 @@ fn settings_item_view(
                         let config = config.get();
                         s.line_height(2.0)
                             .font_bold()
-                            .width_pct(100.0)
+                            .width_full()
                             .padding_horiz(10.0)
                             .font_size(config.ui.font_size() as f32 + 2.0)
                             .background(config.color(LapceColor::PANEL_BACKGROUND))
@@ -727,14 +727,14 @@ fn settings_item_view(
                 s.font_bold()
                     .text_ellipsis()
                     .min_width(0.0)
-                    .max_width_pct(100.0)
+                    .max_width_full()
                     .line_height(1.8)
                     .font_size(config.get().ui.font_size() as f32 + 1.0)
             }),
             Stack::new().children((
                 Label::new(move || item.description.clone()).style(move |s| {
                     s.min_width(0.0)
-                        .max_width_pct(100.0)
+                        .max_width_full()
                         .line_height(1.8)
                         .apply_if(is_ticked.is_some(), |s| {
                             s.margin_left(config.get().ui.font_size() as f32 + 8.0)
@@ -778,7 +778,7 @@ fn settings_item_view(
                         .style(|s| {
                             s.absolute()
                                 .cursor(CursorStyle::Pointer)
-                                .size_pct(100.0, 100.0)
+                                .size_full()
                                 .items_start()
                         })
                 } else {
@@ -801,7 +801,7 @@ fn settings_item_view(
         .style(|s| {
             s.flex_col()
                 .padding_vert(10.0)
-                .min_width_pct(100.0)
+                .min_width_full()
                 .max_width(300.0)
         })
 }
@@ -1145,7 +1145,7 @@ pub fn theme_color_settings_view(
                             .build_editor(search_editor)
                             .placeholder(|| "Search Settings".to_string())
                             .style(move |s| {
-                                s.width_pct(100.0)
+                                s.width_full()
                                     .border_radius(6.0)
                                     .border(1.0)
                                     .border_color(
@@ -1285,7 +1285,7 @@ fn dropdown_view(
         .children((
             Label::new(move || current_value.get()).style(move |s| {
                 s.text_ellipsis()
-                    .width_pct(100.0)
+                    .width_full()
                     .padding_horiz(10.0)
                     .selectable(false)
             }),
@@ -1329,7 +1329,7 @@ fn dropdown_view(
                 .border_color(config.get().color(LapceColor::LAPCE_BORDER))
                 .border(1.0)
                 .border_radius(6.0)
-                .width_pct(100.0)
+                .width_full()
                 .max_width(250.0)
                 .line_height(1.8)
         })
@@ -1397,11 +1397,11 @@ fn dropdown_scroll(
 
     Scroll::new({
         keyed_stack(move || items.clone(), |item| item.to_string(), view_fn)
-            .style(|s| s.flex_col().width_pct(100.0).cursor(CursorStyle::Pointer))
+            .style(|s| s.flex_col().width_full().cursor(CursorStyle::Pointer))
     })
     .style(|s| s.overflow_x(floem::taffy::Overflow::Hidden))
     .style(move |s| {
-        s.width_pct(100.0)
+        s.width_full()
             .max_height(200.0)
             .set(PropagatePointerWheel, false)
             .text_center_edge(TextBoxEdge::Cap)

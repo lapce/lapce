@@ -361,7 +361,7 @@ pub fn diff_show_more_section_view(
             .children((
                 wave_box().style(move |s| {
                     s.absolute()
-                        .size_pct(100.0, 100.0)
+                        .size_full()
                         .color(config.get().color(LapceColor::PANEL_BACKGROUND))
                 }),
                 Label::new(move || format!("{} Hidden Lines", section.lines)),
@@ -404,7 +404,7 @@ pub fn diff_show_more_section_view(
                     })
                     .style(|s| {
                         s.margin_left(10.0)
-                            .height_pct(100.0)
+                            .height_full()
                             .items_center()
                             .hover(|s| s.cursor(CursorStyle::Pointer))
                     }),
@@ -447,7 +447,7 @@ pub fn diff_show_more_section_view(
                     })
                     .style(move |s| {
                         s.margin_left(10.0)
-                            .height_pct(100.0)
+                            .height_full()
                             .items_center()
                             .hover(|s| s.cursor(CursorStyle::Pointer))
                     }),
@@ -490,7 +490,7 @@ pub fn diff_show_more_section_view(
                     })
                     .style(move |s| {
                         s.margin_left(10.0)
-                            .height_pct(100.0)
+                            .height_full()
                             .items_center()
                             .hover(|s| s.cursor(CursorStyle::Pointer))
                     }),
@@ -528,7 +528,7 @@ pub fn diff_show_more_section_view(
                 }
 
                 s.absolute()
-                    .width_pct(100.0)
+                    .width_full()
                     .height(line_height as f32)
                     .justify_center()
                     .items_center()
@@ -546,15 +546,10 @@ pub fn diff_show_more_section_view(
             Clip::new()
                 .children(
                     keyed_stack(each_fn, key_fn, view_fn)
-                        .style(|s| s.flex_col().size_pct(100.0, 100.0)),
+                        .style(|s| s.flex_col().size_full()),
                 )
-                .style(|s| s.size_pct(100.0, 100.0)),
+                .style(|s| s.size_full()),
         ))
-        .style(|s| {
-            s.absolute()
-                .flex_col()
-                .size_pct(100.0, 100.0)
-                .pointer_events_none()
-        })
+        .style(|s| s.absolute().flex_col().size_full().pointer_events_none())
         .debug_name("Diff Show More Section")
 }

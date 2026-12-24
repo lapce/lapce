@@ -42,7 +42,7 @@ pub fn terminal_panel(window_tab_data: Rc<WindowTabData>) -> impl View {
                 focus.set(Focus::Panel(PanelKind::Terminal));
             }
         })
-        .style(|s| s.absolute().size_pct(100.0, 100.0).flex_col())
+        .style(|s| s.absolute().size_full().flex_col())
         .debug_name("Terminal Panel")
 }
 
@@ -199,7 +199,7 @@ fn terminal_tab_header(window_tab_data: Rc<WindowTabData>) -> impl View {
                             Stack::new()
                                 .children({
                                     Label::new(|| "".to_string()).style(move |s| {
-                                        s.size_pct(100.0, 100.0)
+                                        s.size_full()
                                 .border_bottom(if active_index() == index.get() {
                                     2.0
                                 } else {
@@ -219,7 +219,7 @@ fn terminal_tab_header(window_tab_data: Rc<WindowTabData>) -> impl View {
                                 .style(|s| {
                                     s.absolute()
                                         .padding_horiz(3.0)
-                                        .size_pct(100.0, 100.0)
+                                        .size_full()
                                         .pointer_events_none()
                                 }),
                         ))
@@ -293,7 +293,7 @@ fn terminal_tab_header(window_tab_data: Rc<WindowTabData>) -> impl View {
         })
         .style(move |s| {
             let config = config.get();
-            s.width_pct(100.0)
+            s.width_full()
                 .items_center()
                 .border_bottom(1.0)
                 .border_color(config.color(LapceColor::LAPCE_BORDER))
@@ -359,10 +359,10 @@ fn terminal_tab_split(
                         .on_cleanup(move || {
                             dispose_after_update(terminal_scope);
                         })
-                        .style(|s| s.size_pct(100.0, 100.0))
+                        .style(|s| s.size_full())
                 })
                 .style(move |s| {
-                    s.size_pct(100.0, 100.0).padding_horiz(10.0).apply_if(
+                    s.size_full().padding_horiz(10.0).apply_if(
                         index.get() > 0,
                         |s| {
                             s.border_left(1.0).border_color(
@@ -376,7 +376,7 @@ fn terminal_tab_split(
     .on_cleanup(move || {
         dispose_after_update(terminal_tab_scope);
     })
-    .style(|s| s.size_pct(100.0, 100.0))
+    .style(|s| s.size_full())
 }
 
 fn terminal_tab_content(window_tab_data: Rc<WindowTabData>) -> impl View {
@@ -389,7 +389,7 @@ fn terminal_tab_content(window_tab_data: Rc<WindowTabData>) -> impl View {
             terminal_tab_split(terminal.clone(), tab, tab_index.get_untracked())
         },
     )
-    .style(|s| s.size_pct(100.0, 100.0))
+    .style(|s| s.size_full())
 }
 
 fn tab_secondary_click(

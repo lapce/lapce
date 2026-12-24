@@ -98,7 +98,7 @@ pub fn source_control_panel(
                                     ))
                                     .style(|s| {
                                         s.absolute()
-                                            .min_size_pct(100.0, 100.0)
+                                            .min_size_full()
                                             .padding_left(10.0)
                                             .padding_vert(6.0)
                                             .hover(|s| s.cursor(CursorStyle::Text))
@@ -176,11 +176,11 @@ pub fn source_control_panel(
                                 )
                                 .inflate(30.0, 10.0)
                             })
-                            .style(|s| s.absolute().size_pct(100.0, 100.0))
+                            .style(|s| s.absolute().size_full())
                         })
                         .style(move |s| {
                             let config = config.get();
-                            s.width_pct(100.0)
+                            s.width_full()
                                 .height(120.0)
                                 .border(1.0)
                                 .padding(-1.0)
@@ -200,7 +200,7 @@ pub fn source_control_panel(
                                 let config = config.get();
                                 s.margin_top(10.0)
                                     .line_height(1.6)
-                                    .width_pct(100.0)
+                                    .width_full()
                                     .justify_center()
                                     .border(1.0)
                                     .border_radius(6.0)
@@ -223,21 +223,21 @@ pub fn source_control_panel(
                             })
                     },
                 ))
-                .style(|s| s.flex_col().width_pct(100.0).padding(10.0)),
+                .style(|s| s.flex_col().width_full().padding(10.0)),
             foldable_panel_section(
                 Label::new("Changes"),
                 file_diffs_view(source_control),
                 window_tab_data.panel.section_open(PanelSection::Changes),
                 config,
             )
-            .style(|s| s.flex_col().size_pct(100.0, 100.0)),
+            .style(|s| s.flex_col().size_full()),
         ))
         .on_event_stop(listener::PointerDown, move |_, _| {
             if focus.get_untracked() != Focus::Panel(PanelKind::SourceControl) {
                 focus.set(Focus::Panel(PanelKind::SourceControl));
             }
         })
-        .style(|s| s.flex_col().size_pct(100.0, 100.0))
+        .style(|s| s.flex_col().size_full())
         .debug_name("Source Control Panel")
 }
 
@@ -365,7 +365,7 @@ fn file_diffs_view(source_control: SourceControlData) -> impl View {
                     })
                     .style(|s| {
                         s.absolute()
-                            .size_pct(100.0, 100.0)
+                            .size_full()
                             .padding_right(20.0)
                             .items_center()
                             .justify_end()
@@ -407,7 +407,7 @@ fn file_diffs_view(source_control: SourceControlData) -> impl View {
                 let size = config.ui.icon_size() as f32;
                 s.padding_left(10.0)
                     .padding_right(10.0 + size + 6.0)
-                    .width_pct(100.0)
+                    .width_full()
                     .items_center()
                     .cursor(CursorStyle::Pointer)
                     .hover(|s| {
@@ -429,14 +429,14 @@ fn file_diffs_view(source_control: SourceControlData) -> impl View {
                     view_fn,
                 )
                 .accessible_role(Role::ListBox)
-                .style(|s| s.line_height(1.6).flex_col().width_pct(100.0))
+                .style(|s| s.line_height(1.6).flex_col().width_full())
             })
             .style(|s| s.overflow_x(floem::taffy::Overflow::Hidden))
-            .style(|s| s.absolute().size_pct(100.0, 100.0))
+            .style(|s| s.absolute().size_full())
         })
         .on_event_stop(floem::event::listener::LayoutChanged, move |_, e| {
             let rect = e.new_box;
             panel_rect.set(rect);
         })
-        .style(|s| s.size_pct(100.0, 100.0))
+        .style(|s| s.size_full())
 }

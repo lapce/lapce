@@ -51,7 +51,7 @@ pub fn global_search_panel(
                                 .is_focused(is_focused)
                                 .build_editor(editor.clone())
                                 .accessible_label("Search")
-                                .style(|s| s.width_pct(100.0)),
+                                .style(|s| s.width_full()),
                             clickable_icon(
                                 || LapceIcons::SEARCH_CASE_SENSITIVE,
                                 move || {
@@ -102,7 +102,7 @@ pub fn global_search_panel(
                             focus.set(Focus::Panel(PanelKind::Search));
                         })
                         .style(move |s| {
-                            s.width_pct(100.0)
+                            s.width_full()
                                 .padding_right(6.0)
                                 .items_center()
                                 .border(1.0)
@@ -112,10 +112,10 @@ pub fn global_search_panel(
                                 )
                         }),
                 )
-                .style(|s| s.width_pct(100.0).padding(10.0)),
+                .style(|s| s.width_full().padding(10.0)),
             search_result(workspace, global_search, internal_command, config),
         ))
-        .style(|s| s.absolute().size_pct(100.0, 100.0).flex_col())
+        .style(|s| s.absolute().size_full().flex_col())
         .debug_name("Global Search Panel")
 }
 
@@ -200,7 +200,7 @@ fn search_result(
                                                 })
                                                 .style(|s| {
                                                     s.margin_right(6.0)
-                                                        .max_width_pct(100.0)
+                                                        .max_width_full()
                                                         .text_ellipsis()
                                                 }),
                                                 Label::new(move || folder.clone())
@@ -222,8 +222,8 @@ fn search_result(
                                         });
                                     })
                                     .style(move |s| {
-                                        s.width_pct(100.0)
-                                .min_width_pct(100.0)
+                                        s.width_full()
+                                .min_width_full()
                                 .items_center()
                                 .hover(|s| {
                                     s.cursor(CursorStyle::Pointer).background(
@@ -339,9 +339,9 @@ fn search_result(
                 .item_size_fn(|(_, match_data): &(PathBuf, SearchMatchData)| {
                     match_data.height()
                 })
-                .style(|s| s.flex_col().min_width_pct(100.0).line_height(1.8))
+                .style(|s| s.flex_col().min_width_full().line_height(1.8))
             })
-            .style(|s| s.absolute().size_pct(100.0, 100.0))
+            .style(|s| s.absolute().size_full())
         })
-        .style(|s| s.size_pct(100.0, 100.0))
+        .style(|s| s.size_full())
 }

@@ -82,14 +82,14 @@ pub fn alert_box(
                             }),
                             Label::new(move || title.get()).style(move |s| {
                                 s.margin_top(20.0)
-                                    .width_pct(100.0)
+                                    .width_full()
                                     .font_bold()
                                     .font_size(
                                         (config.get().ui.font_size() + 1) as f32,
                                     )
                             }),
                             Label::new(move || msg.get())
-                                .style(move |s| s.width_pct(100.0).margin_top(10.0)),
+                                .style(move |s| s.width_full().margin_top(10.0)),
                             keyed_stack(
                                 move || buttons.get(),
                                 move |_button| {
@@ -110,7 +110,7 @@ pub fn alert_box(
                                         .style(move |s| {
                                             let config = config.get();
                                             s.margin_top(10.0)
-                                    .width_pct(100.0)
+                                    .width_full()
                                     .justify_center()
                                     .font_size((config.ui.font_size() + 1) as f32)
                                     .line_height(1.6)
@@ -134,9 +134,7 @@ pub fn alert_box(
                                         })
                                 },
                             )
-                            .style(|s| {
-                                s.flex_col().width_pct(100.0).margin_top(10.0)
-                            }),
+                            .style(|s| s.flex_col().width_full().margin_top(10.0)),
                             Label::new(|| "Cancel".to_string())
                                 .on_event_stop(listener::Click, move |_, _| {
                                     active.set(false);
@@ -145,7 +143,7 @@ pub fn alert_box(
                                 .style(move |s| {
                                     let config = config.get();
                                     s.margin_top(20.0)
-                                        .width_pct(100.0)
+                                        .width_full()
                                         .justify_center()
                                         .font_size(
                                             (config.ui.font_size() + 1) as f32,
@@ -169,7 +167,7 @@ pub fn alert_box(
                                         })
                                 }),
                         ))
-                        .style(|s| s.flex_col().items_center().width_pct(100.0))
+                        .style(|s| s.flex_col().items_center().width_full())
                 })
                 .on_event_stop(listener::PointerDown, |_, _| {})
                 .style(move |s| {
@@ -193,7 +191,7 @@ pub fn alert_box(
         .on_event_stop(listener::PointerDown, move |_, _| {})
         .style(move |s| {
             s.absolute()
-                .size_pct(100.0, 100.0)
+                .size_full()
                 .items_center()
                 .justify_center()
                 .apply_if(!active.get(), |s| s.hide())

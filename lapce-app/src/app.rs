@@ -46,7 +46,7 @@ use floem::{
         style_helpers::{self, auto, fr},
     },
     text::{FontStyle, FontWeight, TextBoxEdge},
-    unit::LengthAuto,
+    unit::{LengthAuto, UnitExt},
     views::{
         Clip, Decorators, DragResizeWindowArea, DragWindowArea, Empty, Label,
         RichText, Stack, Svg, Tab, Tooltip, VirtualStack, VirtualVector,
@@ -1823,7 +1823,7 @@ fn editor_tab(
                                 None => 0.0,
                             };
                             s.absolute()
-                                .size_pct(width, height)
+                                .size(width.pct(), height.pct())
                                 .margin_top(margin_top as f32)
                                 .margin_left(margin_left as f32)
                                 .apply_if(pos.is_none(), |s| s.hide())
@@ -3484,7 +3484,7 @@ fn window_message_view(
                 )
                 .style(|s| {
                     s.width(360.0)
-                        .max_width_pct(80.0)
+                        .max_width(80.pct())
                         .padding(10.0)
                         .height_full()
                 }),

@@ -1349,7 +1349,7 @@ pub fn editor_container_view(
                     Empty::new().style(move |s| {
                         let config = config.get();
                         s.absolute()
-                            .width_pct(100.0)
+                            .width_full()
                             .height(sticky_header_height.get() as f32)
                             // .box_shadow_blur(5.0)
                             // .border_bottom(1.0)
@@ -1405,7 +1405,7 @@ pub fn editor_container_view(
                 }
             }
         })
-        .style(|s| s.flex_col().absolute().size_pct(100.0, 100.0))
+        .style(|s| s.flex_col().absolute().size_full())
         .debug_name("Editor Container")
 }
 
@@ -1626,13 +1626,13 @@ fn editor_gutter_breakpoints(
                                 })
                         },
                     )
-                    .style(|s| s.absolute().size_pct(100.0, 100.0)),
+                    .style(|s| s.absolute().size_full()),
                 ))
-                .style(|s| s.size_pct(100.0, 100.0)),
+                .style(|s| s.size_full()),
         )
         .style(move |s| {
             s.absolute()
-                .size_pct(100.0, 100.0)
+                .size_full()
                 .background(config.get().color(LapceColor::EDITOR_BACKGROUND))
         })
 }
@@ -1964,7 +1964,7 @@ fn editor_gutter(
                     Empty::new().style(move |s| s.width(gutter_padding_right.get())),
                 ))
                 .debug_name("Centered Last Line Count")
-                .style(|s| s.height_pct(100.0)),
+                .style(|s| s.height_full()),
             editor_gutter_breakpoints(window_tab_data.clone(), e_data, icon_padding),
             Clip::new()
                 .children(
@@ -1988,21 +1988,21 @@ fn editor_gutter(
                                     gutter_rect.set(rect);
                                 },
                             )
-                            .style(|s| s.size_pct(100.0, 100.0)),
+                            .style(|s| s.size_full()),
                             editor_gutter_code_actions(
                                 e_data,
                                 gutter_width,
                                 icon_padding,
                             ),
                         ))
-                        .style(|s| s.size_pct(100.0, 100.0)),
+                        .style(|s| s.size_full()),
                 )
-                .style(move |s| s.absolute().size_pct(100.0, 100.0)),
+                .style(move |s| s.absolute().size_full()),
         ))
         .on_event(listener::PointerWheel, move |cx, _| {
             crate::pointer::wheel_to_text(cx, &ed)
         })
-        .style(|s| s.height_pct(100.0))
+        .style(|s| s.height_full())
         .debug_name("Editor Gutter")
 }
 
@@ -2109,7 +2109,7 @@ fn editor_breadcrumbs(
             .custom_style(|s| s.hide_bars(true))
             .style(move |s| {
                 s.absolute()
-                    .size_pct(100.0, 100.0)
+                    .size_full()
                     .scrollbar_width(0.0)
                     .border_bottom(1.0)
                     .border_color(config.get().color(LapceColor::LAPCE_BORDER))
@@ -2120,7 +2120,7 @@ fn editor_breadcrumbs(
             let config = config.get_untracked();
             let line_height = config.editor.line_height();
             s.items_center()
-                .width_pct(100.0)
+                .width_full()
                 .height(line_height as f32)
                 .apply_if(doc_path.get().is_none(), |s| s.hide())
                 .apply_if(!config.editor.show_bread_crumbs, |s| s.hide())
@@ -2308,7 +2308,7 @@ fn search_editor_view(
                     find_focus.set(true);
                     replace_focus.set(false);
                 })
-                .style(|s| s.width_pct(100.0)),
+                .style(|s| s.width_full()),
             clickable_icon(
                 || LapceIcons::SEARCH_CASE_SENSITIVE,
                 move || {
@@ -2391,7 +2391,7 @@ fn replace_editor_view(
                     find_focus.set(true);
                     replace_focus.set(true);
                 })
-                .style(|s| s.width_pct(100.0)),
+                .style(|s| s.width_full()),
             Empty::new().style(move |s| {
                 let config = config.get();
                 let size = config.ui.icon_size() as f32 + 10.0;
@@ -2614,7 +2614,7 @@ fn find_view(
         .style(move |s| {
             s.absolute()
                 .margin_top(-1.0)
-                .width_pct(100.0)
+                .width_full()
                 .justify_end()
                 .apply_if(!find_visual.get(), |s| s.hide())
         })

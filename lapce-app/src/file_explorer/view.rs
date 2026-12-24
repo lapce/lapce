@@ -656,7 +656,7 @@ fn open_editors_view(window_tab_data: Rc<WindowTabData>) -> impl View {
             .style(move |s| {
                 let config = config.get();
                 s.items_center()
-                    .width_pct(100.0)
+                    .width_full()
                     .cursor(CursorStyle::Pointer)
                     .apply_if(
                         active_editor_tab.get() == Some(editor_tab_id)
@@ -709,12 +709,12 @@ fn open_editors_view(window_tab_data: Rc<WindowTabData>) -> impl View {
                                 )
                             },
                         )
-                        .style(|s| s.flex_col().width_pct(100.0)),
+                        .style(|s| s.flex_col().width_full()),
                     ))
                     .style(|s| s.flex_col())
             },
         )
-        .style(|s| s.flex_col().width_pct(100.0)),
+        .style(|s| s.flex_col().width_full()),
     )
     .style(|s| s.overflow_x(floem::taffy::Overflow::Hidden))
     .style(|s| s.absolute().size_full().line_height(1.8))
