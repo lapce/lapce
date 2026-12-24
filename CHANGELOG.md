@@ -15,6 +15,7 @@
 
 - Fix incorrect syntax property lookup for Fish, Fluent, Forth, Fortran and F#
 - Fix crash on Save All after closing settings (<https://github.com/lapce/lapce/issues/3867>)
+- Fix typed letters showing late in the find field, the palette and other inputs
 - Fix a diff that stops before its end after its hidden lines are shown, or does not scroll at all
 
 ## 0.4.6

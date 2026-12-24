@@ -605,6 +605,14 @@ pub const ALL: &[Test] = &[
         "a_file_changed_and_saved_shows_as_changed_in_the_explorer_status_bar_and_source_control",
         a_file_changed_and_saved_shows_as_changed_in_the_explorer_status_bar_and_source_control,
     ),
+    Test::headless_only(
+        "a_letter_typed_in_the_find_field_is_painted_with_its_matches",
+        a_letter_typed_in_the_find_field_is_painted_with_its_matches,
+    ),
+    Test::headless_only(
+        "a_letter_that_leaves_the_palette_empty_is_painted",
+        a_letter_that_leaves_the_palette_empty_is_painted,
+    ),
     Test::both(
         "go_to_location_from_the_palette_confirms_a_preview_tab",
         go_to_location_from_the_palette_confirms_a_preview_tab,
@@ -5592,6 +5600,44 @@ fn a_file_changed_and_saved_shows_as_changed_in_the_explorer_status_bar_and_sour
         find_node(o, "ListBoxOption \"changed.txt\"")
             .is_some_and(|row| description_of(row) == Some("modified"))
     });
+}
+
+/// The frames Lapce paints for a press of `key`.
+fn paints_for_key(lapce: &mut Lapce, key: &str) -> u64 {
+    lapce.settle();
+    lapce.counts();
+    lapce.press_key(key, &[]);
+    lapce.settle();
+    lapce.counts()["paints"].as_u64().unwrap()
+}
+
+fn a_letter_typed_in_the_find_field_is_painted_with_its_matches() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\nbeta\n"));
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.focus_editor();
+    lapce.press_command_key("f", &[]);
+    for key in ["b", "e"] {
+        let paints = paints_for_key(&mut lapce, key);
+        assert!(paints > 0, "no frame shows the typed {key}");
+    }
+    let matches = lapce.with_app(|app| {
+        use floem::reactive::{SignalGet, SignalWith};
+        let tab = app.active_window_tab().unwrap();
+        let editor = tab.main_split.active_editor.get_untracked().unwrap();
+        let find = editor.doc().find_result.occurrences;
+        find.with_untracked(|found| found.regions().len())
+    });
+    assert_eq!(matches, 1, "matches of be");
+}
+
+fn a_letter_that_leaves_the_palette_empty_is_painted() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    lapce.settle();
+    lapce.press_command_key("p", &[]);
+    lapce.settle();
+    lapce.type_text("qqq");
+    let paints = paints_for_key(&mut lapce, "q");
+    assert!(paints > 0, "no frame shows the typed q");
 }
 
 fn go_to_location_from_the_palette_confirms_a_preview_tab() {
