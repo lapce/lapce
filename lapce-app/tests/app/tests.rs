@@ -524,6 +524,10 @@ pub const ALL: &[Test] = &[
         "without_the_flags_lapce_reaches_the_proxy",
         without_the_flags_lapce_reaches_the_proxy,
     ),
+    Test::headless_only(
+        "plugin_requests_can_be_limited_to_searches",
+        plugin_requests_can_be_limited_to_searches,
+    ),
     #[cfg(feature = "automation")]
     Test::window_only(
         "quitting_and_starting_again_reopens_the_file",
@@ -909,6 +913,41 @@ fn without_the_flags_lapce_reaches_the_proxy() {
             .env("HTTPS_PROXY", proxy.url()),
     );
     lapce.wait_until("a connection to the proxy", || proxy.connections() > 0);
+}
+
+// The window backend also checks for grammar updates through this proxy.
+fn plugin_requests_can_be_limited_to_searches() {
+    let proxy = CountingListener::start();
+    let mut lapce = Lapce::start(
+        Fixture::new()
+            .without_flags()
+            .env("https_proxy", proxy.url())
+            .env("HTTPS_PROXY", proxy.url())
+            .settings("[core]\nauto-plugin-requests = false\n")
+            .plugin(
+                "test.local",
+                &[(
+                    "volt.toml",
+                    br#"
+name = "local"
+version = "1.0.0"
+display-name = "Local plugin"
+author = "test"
+description = "Installed locally"
+"#,
+                )],
+            ),
+    );
+    lapce.settle();
+    lapce.press_command_key("x", &["shift"]);
+    lapce.wait_for("the installed plugin", |outline| {
+        has_node(outline, "Label value=\"Local plugin\"")
+    });
+    lapce.never(QUIET, "automatic plugin request", || {
+        proxy.connections() > 0
+    });
+    lapce.type_keys("a");
+    lapce.wait_until("a plugin search", || proxy.connections() > 0);
 }
 
 /// Opens `name` from the explorer and confirms its tab, so another file opens beside it.

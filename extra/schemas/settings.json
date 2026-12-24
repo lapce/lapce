@@ -183,6 +183,9 @@
                 "auto-reload-plugin": {
                     "type": "boolean"
                 },
+                "auto-plugin-requests": {
+                    "type": "boolean"
+                },
                 "shortcuts-by-position": {
                     "type": "boolean"
                 }

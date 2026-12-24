@@ -23,6 +23,10 @@ pub struct CoreConfig {
     )]
     pub auto_reload_plugin: bool,
     #[field_names(
+        desc = "Automatically load the plugin catalog and READMEs and check for updates. You can still search for plugins when this is off."
+    )]
+    pub auto_plugin_requests: bool,
+    #[field_names(
         desc = "Match keyboard shortcuts by key position on a US keyboard, not by the character typed"
     )]
     pub shortcuts_by_position: bool,
