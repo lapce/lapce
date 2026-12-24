@@ -1008,6 +1008,14 @@ pub const ALL: &[Test] = &[
         a_deleted_file_back_with_other_text_is_marked_as_changed,
     ),
     Test::headless_only(
+        "a_question_wraps_its_text_and_a_long_name",
+        a_question_wraps_its_text_and_a_long_name,
+    ),
+    Test::headless_only(
+        "a_message_wraps_a_long_path",
+        a_message_wraps_a_long_path,
+    ),
+    Test::headless_only(
         "a_file_that_was_not_there_and_was_made_since_is_asked_about",
         a_file_that_was_not_there_and_was_made_since_is_asked_about,
     ),
@@ -9433,6 +9441,74 @@ fn an_autosave_that_is_refused_leaves_the_text_unformatted() {
     wait_marked(&mut lapce, "a.txt");
     assert_eq!(active_editor_text(&lapce), mine);
     assert_eq!(on_disk(&lapce, "a.txt").as_deref(), Some("theirs\n"));
+}
+
+/// Each label of the node, as its value and its place: x, y, width and height.
+fn labels_in(outline: &str, node: &str) -> Vec<(String, (f64, f64, f64, f64))> {
+    let indent = |line: &str| line.len() - line.trim_start().len();
+    let mut lines = outline
+        .lines()
+        .skip_while(|line| !line.trim_start().starts_with(node));
+    let depth = indent(lines.next().expect("the node"));
+    lines
+        .take_while(|line| indent(line) > depth)
+        .filter(|line| line.trim_start().starts_with("Label value="))
+        .map(|line| {
+            let value = line.split('"').nth(1).unwrap().to_string();
+            (value, bounds(line).unwrap())
+        })
+        .collect()
+}
+
+/// The name has no space at which it could be broken.
+fn a_question_wraps_its_text_and_a_long_name() {
+    let name = format!("{}.txt", "a_long_name".repeat(8));
+    let mut lapce = Lapce::start(Fixture::new().file(&name, "alpha\n"));
+    let path = lapce.fixture.workspace().join(&name);
+    open_path(&mut lapce, path);
+    type_unsaved(&mut lapce, "MINE ");
+    write_on_disk(&lapce, &name, "theirs\n");
+    wait_marked(&mut lapce, &name);
+    save(&mut lapce);
+    lapce.wait_for("the question", |o| asks(o, &name));
+    let outline = lapce.snapshot();
+    let question = find_node(&outline, "AlertDialog").and_then(bounds);
+    let (x, y, width, height) = question.unwrap();
+    let labels = labels_in(&outline, "AlertDialog");
+    let button = labels.iter().find(|(text, _)| text == "Cancel").unwrap();
+    let line = button.1.3;
+    for (text, place) in &labels[..2] {
+        assert!(place.3 > 1.5 * line, "one line of {place:?}: {text}");
+    }
+    for (text, place) in &labels {
+        let is_in = place.0 >= x
+            && place.1 >= y
+            && place.0 + place.2 <= x + width
+            && place.1 + place.3 <= y + height;
+        assert!(is_in, "{place:?} is out of {question:?}: {text}");
+    }
+    for pair in labels.windows(2) {
+        let (above, below) = (pair[0].1, pair[1].1);
+        assert!(above.1 + above.3 <= below.1, "{pair:?}");
+    }
+}
+
+fn a_message_wraps_a_long_path() {
+    let path = format!("/{}/a.txt", "a_long_folder".repeat(12));
+    let mut lapce = Lapce::start(two_files());
+    let message = format!("Can't save {path}");
+    let told = message.clone();
+    with_first_tab(&mut lapce, move |tab| {
+        tab.common.show_error("Save", told);
+    });
+    lapce.settle();
+    let outline = lapce.snapshot();
+    let title = find_node(&outline, "Label value=\"Save\"").and_then(bounds);
+    let text = find_node(&outline, &format!("Label value=\"{message}\""));
+    let ((_, _, _, line), (x, _, width, height)) =
+        (title.unwrap(), text.and_then(bounds).unwrap());
+    assert!(height > 1.5 * line, "one line of {height}");
+    assert!(x + width <= 800.0, "{x} and {width} in a window of 800");
 }
 
 fn a_file_that_was_not_there_and_was_made_since_is_asked_about() {

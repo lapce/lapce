@@ -9,7 +9,8 @@ use floem::{
     accesskit::Role,
     event::listener,
     reactive::{ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate},
-    style::CursorStyle,
+    style::{CursorStyle, Style, TextOverflow},
+    text::{OverflowWrap, WordBreak},
     views::{Decorators, Label, Stack, Svg},
 };
 
@@ -32,6 +33,15 @@ impl fmt::Debug for AlertButton {
         s.field("text", &self.text);
         s.finish()
     }
+}
+
+/// Text that takes as many lines as it needs. A word that is too long for one, as a path can be, is
+/// broken.
+pub fn wrapped(s: Style) -> Style {
+    s.text_overflow(TextOverflow::Wrap {
+        overflow_wrap: OverflowWrap::Anywhere,
+        word_break: WordBreak::Normal,
+    })
 }
 
 #[derive(Clone)]
@@ -81,15 +91,17 @@ pub fn alert_box(
                                 )
                             }),
                             Label::new(move || title.get()).style(move |s| {
-                                s.margin_top(20.0)
+                                wrapped(s)
+                                    .margin_top(20.0)
                                     .width_pct(100.0)
                                     .font_bold()
                                     .font_size(
                                         (config.get().ui.font_size() + 1) as f32,
                                     )
                             }),
-                            Label::new(move || msg.get())
-                                .style(move |s| s.width_pct(100.0).margin_top(10.0)),
+                            Label::new(move || msg.get()).style(move |s| {
+                                wrapped(s).width_pct(100.0).margin_top(10.0)
+                            }),
                             keyed_stack(
                                 move || buttons.get(),
                                 move |_button| {
