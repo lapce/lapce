@@ -710,6 +710,10 @@ pub const ALL: &[Test] = &[
         settings_controls_fit_a_narrow_settings_list,
     ),
     Test::headless_only(
+        "a_diff_scrolls_as_far_as_the_lines_it_shows",
+        a_diff_scrolls_as_far_as_the_lines_it_shows,
+    ),
+    Test::headless_only(
         "a_narrow_settings_list_does_not_scroll_sideways",
         a_narrow_settings_list_does_not_scroll_sideways,
     ),
@@ -7079,4 +7083,46 @@ fn a_finished_server_message_that_is_not_json_fails_the_test() {
         fixture.server_received()
     }));
     assert!(read.is_err(), "{read:?}");
+}
+
+fn a_diff_scrolls_as_far_as_the_lines_it_shows() {
+    use floem::reactive::SignalGet;
+    /// Turns the wheel far down over `(x, y)` and back, and returns how far the
+    /// right side went.
+    fn length(lapce: &mut Lapce, x: f64, y: f64) -> f64 {
+        turn_wheel(lapce, x, y, 0.0, -1000.0);
+        lapce.settle();
+        let end = read_first_tab(lapce, |tab| {
+            let diffs = tab.main_split.diff_editors.get_untracked();
+            let diff = diffs.values().next().unwrap();
+            diff.right.viewport().get_untracked().y0
+        });
+        turn_wheel(lapce, x, y, 0.0, 1000.0);
+        lapce.settle();
+        end
+    }
+    let lines = |changed: &[usize]| -> String {
+        (0..300)
+            .map(|line| match changed.contains(&line) {
+                true => format!("changed {line}\n"),
+                false => format!("line {line}\n"),
+            })
+            .collect()
+    };
+    let changed = lines(&[25, 45, 70, 90, 120, 150, 180, 210, 240]);
+    let fixture = Fixture::new().file("changed.txt", &lines(&[]));
+    let mut lapce =
+        Lapce::start(fixture.git("main", &[("changed.txt", changed.as_str())]));
+    resized_window_layout(&mut lapce, 1200, 900);
+    open_a_diff_editor(&mut lapce);
+    let expand = "Label value=\"Expand Down\"";
+    let outline =
+        lapce.wait_for("the diff folds its lines", |o| has_node(o, expand));
+    let (x, y, w, h) = find_node(&outline, expand).and_then(bounds).unwrap();
+    let (x, text_y) = (x + w / 2.0, y + 3.0 * h);
+    let folded = length(&mut lapce, x, text_y);
+    lapce.click_at(x, y + h / 2.0);
+    lapce.settle();
+    let expanded = length(&mut lapce, x, text_y);
+    assert!(expanded > folded + 20.0, "{folded} then {expanded}");
 }

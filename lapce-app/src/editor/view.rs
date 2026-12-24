@@ -163,6 +163,7 @@ pub fn editor_view(
     Effect::new(move |_| {
         doc.track();
         view_kind.track();
+        id.request_mark_view_layout_dirty();
         id.request_layout();
     });
 
@@ -180,6 +181,7 @@ pub fn editor_view(
         if last_rev == Some(rev) {
             return rev;
         }
+        id.request_mark_view_layout_dirty();
         id.request_layout();
         rev
     });
