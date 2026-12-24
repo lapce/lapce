@@ -1025,8 +1025,9 @@ impl ProxyHandler for Dispatcher {
                     }
                 });
 
-                let result = result
-                    .and_then(|_| fs::rename(&from, &to).map_err(|e| e.to_string()));
+                let result = result.and_then(|_| {
+                    self.rename(&from, &to).map_err(|e| e.to_string())
+                });
 
                 let result = result
                     .map(|_| {
@@ -1312,6 +1313,41 @@ impl Dispatcher {
         self.watch_open_file(&path);
     }
 
+    /// Renames a file, or a folder that open files can be in.
+    fn rename(&mut self, from: &Path, to: &Path) -> io::Result<()> {
+        let open: Vec<_> = self
+            .buffers
+            .keys()
+            .filter(|path| path.starts_with(from))
+            .cloned()
+            .collect();
+        // The watch of an open file holds the folder it is in, and Windows renames no folder above
+        // one that is held. The watch's own thread lets go of it a little later.
+        for path in &open {
+            self.unwatch_open_file(path);
+        }
+        let mut result = fs::rename(from, to);
+        let mut tries = if cfg!(windows) && !open.is_empty() {
+            20
+        } else {
+            0
+        };
+        while tries > 0
+            && matches!(&result, Err(e) if e.kind() == io::ErrorKind::PermissionDenied)
+        {
+            thread::sleep(Duration::from_millis(50));
+            result = fs::rename(from, to);
+            tries -= 1;
+        }
+        if result.is_err() {
+            for path in open {
+                self.watch_open_file(&path);
+                self.open_file_reported(path);
+            }
+        }
+        result
+    }
+
     /// Goes on with the open files at or in `from` under their new paths.
     fn path_renamed(&mut self, from: &Path, to: &Path) {
         let moved: Vec<_> = self
@@ -1325,7 +1361,6 @@ impl Dispatcher {
             let Some(mut buffer) = self.buffers.remove(&old) else {
                 continue;
             };
-            self.unwatch_open_file(&old);
             let language_id = buffer.language_id.to_string();
             self.catalog_rpc.did_close_document(&old, language_id);
             buffer.set_path(new.clone());

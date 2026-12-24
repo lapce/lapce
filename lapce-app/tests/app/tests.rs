@@ -8932,7 +8932,7 @@ fn a_file_moved_by_a_name_with_dots_is_the_same_one() {
     lapce.click_node("Label value=\"one\"");
     open_confirmed(&mut lapce, "c.txt");
     type_new_name(&mut lapce, "../two/./d.txt");
-    let d = lapce.fixture.workspace().join("two/d.txt");
+    let d = lapce.fixture.workspace().join("two").join("d.txt");
     lapce.wait_until("the file is moved", || d.exists());
     let path = read_first_tab(&lapce, |tab| {
         use floem::reactive::{SignalGet, SignalWith};

@@ -646,7 +646,9 @@ mod tests {
             ("/w/a/", "/w/a"),
             ("/../a", "/a"),
         ] {
-            assert_eq!(plain_path(Path::new(path)).as_os_str(), plain);
+            // As text, since a comparison of paths lets a separator at the end by.
+            let plain = plain.replace('/', std::path::MAIN_SEPARATOR_STR);
+            assert_eq!(plain_path(Path::new(path)).as_os_str(), plain.as_str());
         }
     }
 }
