@@ -13,9 +13,10 @@
 
 ### Bug Fixes
 
+- Fix a crash on Windows when a workspace is closed while a plugin still waits for its language server to start
+- End the plugins, language servers and terminals of a window when it is closed and others stay open
 - Fix incorrect syntax property lookup for Fish, Fluent, Forth, Fortran and F#
 - Fix crash on Save All after closing settings (<https://github.com/lapce/lapce/issues/3867>)
-- Fix a crash on Windows when a workspace is closed while a plugin still waits for its language server to start
 
 ## 0.4.6
 

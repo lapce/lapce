@@ -97,17 +97,10 @@ impl HeadlessLapce {
     /// would with the process: a later notification from one would stay pending for the next
     /// Lapce on this thread.
     pub fn stop(self) {
-        let proxies: Vec<_> = self
-            .app_data
-            .windows
-            .get_untracked()
-            .values()
-            .flat_map(|window| window.window_tabs.get_untracked())
-            .map(|(_, tab)| tab.proxy.clone())
-            .collect();
+        let windows = self.app_data.windows.get_untracked();
         drop(self.app);
-        for proxy in proxies {
-            proxy.shutdown();
+        for window in windows.values() {
+            window.shutdown_proxies();
         }
         LapceDb::global().wait_until_written();
     }
