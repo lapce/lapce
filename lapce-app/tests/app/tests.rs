@@ -1016,7 +1016,6 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_new_file_made_by_another_program_and_deleted_is_marked_after_a_restart", a_new_file_made_by_another_program_and_deleted_is_marked_after_a_restart),
     #[cfg(not(windows))]
     Test::headless_only("a_folder_moved_away_and_back_marks_and_unmarks_its_file", a_folder_moved_away_and_back_marks_and_unmarks_its_file),
-    #[cfg(unix)]
     Test::headless_only("an_autosave_that_fails_again_after_a_save_says_so_again", an_autosave_that_fails_again_after_a_save_says_so_again),
     Test::headless_only(
         "autosave_does_not_write_a_deleted_file_again",
@@ -9320,8 +9319,23 @@ fn two_windows_on_one_folder_ask_about_each_others_saves() {
     save_and_answer(&mut lapce, "a.txt", "Overwrite");
     wait_saved(&mut lapce, "a.txt", "FIRST alpha\n");
     lapce.run_command("Go To Next Window Tab");
+    // Its own text was saved, so it takes the first one's.
+    let a = path.clone();
+    lapce.wait_until_app(
+        "the second has taken the first one's text",
+        move |lapce| {
+            let a = a.clone();
+            lapce.with_app(move |app| {
+                use floem::reactive::SignalWith;
+                let docs = app.active_window_tab().unwrap().main_split.docs;
+                docs.with_untracked(|docs| {
+                    let text = docs[&a].buffer.with_untracked(|b| b.to_string());
+                    text == "FIRST alpha\n"
+                })
+            })
+        },
+    );
     in_second(&mut lapce, "THIRD ");
-    // Its own text was saved, so it has taken the first one's.
     lapce.wait_until("the second saves over what it has taken", || {
         std::fs::read_to_string(&path)
             .is_ok_and(|text| text == "THIRD FIRST alpha\n")
