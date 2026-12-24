@@ -827,7 +827,7 @@ impl MainSplitData {
             self.common.focus.set(Focus::Workbench);
         }
         let path = location.path.clone();
-        let (doc, new_doc) = self.get_doc(path.clone(), None);
+        let (doc, _) = self.get_doc(path.clone(), None);
 
         let child = self.get_editor_tab_child(
             EditorTabChildSource::Editor { path, doc },
@@ -836,7 +836,7 @@ impl MainSplitData {
         );
         if let EditorTabChild::Editor(editor_id) = child {
             if let Some(editor) = self.editors.editor_untracked(editor_id) {
-                editor.go_to_location(location, new_doc, edits);
+                editor.go_to_location(location, edits);
             }
         }
     }
