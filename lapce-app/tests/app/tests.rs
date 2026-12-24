@@ -1050,6 +1050,15 @@ pub const ALL: &[Test] = &[
         "an_edit_on_its_way_as_an_untitled_file_is_saved_is_saved_too",
         an_edit_on_its_way_as_an_untitled_file_is_saved_is_saved_too,
     ),
+    Test::headless_only(
+        "changes_just_before_a_folder_is_renamed_are_taken",
+        changes_just_before_a_folder_is_renamed_are_taken,
+    ),
+    #[cfg(unix)]
+    Test::headless_only(
+        "a_rename_that_fails_on_the_disk_keeps_the_file_watched",
+        a_rename_that_fails_on_the_disk_keeps_the_file_watched,
+    ),
 ];
 
 fn the_explorer_lists_the_fixtures_files() {
@@ -9471,4 +9480,54 @@ fn an_autosave_that_fails_again_after_a_save_says_so_again() {
     }
     // The first message is still shown.
     assert_eq!(told, [1, 2]);
+}
+
+fn changes_just_before_a_folder_is_renamed_are_taken() {
+    const FILES: usize = 40;
+    let files = (0..FILES).map(|n| format!("f{n}.txt"));
+    let fixture = files.clone().fold(two_files(), |fixture, name| {
+        fixture.file(&format!("dir/{name}"), "old\n")
+    });
+    let mut lapce = Lapce::start(fixture);
+    let workspace = lapce.fixture.workspace().to_path_buf();
+    for name in files.clone() {
+        open_path(&mut lapce, workspace.join("dir").join(name));
+    }
+    for (from, to, text) in [
+        ("dir", "moved", "theirs\n"),
+        ("moved", "dir", "theirs again\n"),
+    ] {
+        for name in files.clone() {
+            std::fs::write(workspace.join(from).join(name), text).unwrap();
+        }
+        rename(&mut lapce, from, to);
+        lapce.wait_until_app("every file shows the new text", |lapce| {
+            files.clone().all(|name| {
+                let editors = editors_on(lapce, &format!("{to}/{name}"));
+                editors.len() == 1 && editors[0].text == text
+            })
+        });
+    }
+}
+
+#[cfg(unix)]
+fn a_rename_that_fails_on_the_disk_keeps_the_file_watched() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut lapce = Lapce::start(two_files().file("full/c.txt", "c\n"));
+    open_confirmed(&mut lapce, "a.txt");
+    let folder = lapce.fixture.workspace().join("full");
+    let allow = |mode| {
+        let mode = std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(&folder, mode).unwrap();
+    };
+    allow(0o555);
+    ask_for_rename(&mut lapce, "a.txt", "full/z.txt");
+    lapce.settle();
+    allow(0o755);
+    assert_eq!(on_disk(&lapce, "a.txt").as_deref(), Some("alpha\n"));
+    assert_eq!(on_disk(&lapce, "full/z.txt"), None);
+    for text in ["theirs\n", "theirs again\n"] {
+        write_from_outside(&mut lapce, "a.txt", text);
+    }
+    type_and_save(&mut lapce, "a.txt", "x");
 }

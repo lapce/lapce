@@ -1029,14 +1029,20 @@ impl ProxyHandler for Dispatcher {
                     self.rename(&from, &to).map_err(|e| e.to_string())
                 });
 
+                let mut renamed = Vec::new();
                 let result = result
                     .map(|_| {
-                        self.path_renamed(&from, &to);
+                        renamed = self.path_renamed(&from, &to);
                         ProxyResponse::CreatePathResponse { path: to }
                     })
                     .map_err(|message| RpcError { code: 0, message });
 
                 self.respond_rpc(id, result);
+                // Another program's change can have come just before the rename. The app knows the
+                // new names only once it has the answer.
+                for path in renamed {
+                    self.open_file_reported(path);
+                }
             }
             TestCreateAtPath { path } => {
                 // This performs a best effort test to see if an attempt to create an item at
@@ -1348,8 +1354,8 @@ impl Dispatcher {
         result
     }
 
-    /// Goes on with the open files at or in `from` under their new paths.
-    fn path_renamed(&mut self, from: &Path, to: &Path) {
+    /// Goes on with the open files at or in `from` under their new paths, and returns those.
+    fn path_renamed(&mut self, from: &Path, to: &Path) -> Vec<PathBuf> {
         let moved: Vec<_> = self
             .buffers
             .keys()
@@ -1357,6 +1363,7 @@ impl Dispatcher {
                 Some((path.clone(), path_after_rename(path, from, to)?))
             })
             .collect();
+        let mut renamed = Vec::new();
         for (old, new) in moved {
             let Some(mut buffer) = self.buffers.remove(&old) else {
                 continue;
@@ -1366,9 +1373,9 @@ impl Dispatcher {
             buffer.set_path(new.clone());
             self.open_buffer(buffer);
             self.renamed.insert(old, new.clone());
-            // Another program's change can have come before the rename, under the old name.
-            self.open_file_reported(new);
+            renamed.push(new);
         }
+        renamed
     }
 
     /// The path that the open file at `path` has now.
