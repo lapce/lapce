@@ -1119,6 +1119,10 @@ pub const ALL: &[Test] = &[
     Test::headless_only("an_untitled_file_saved_once_and_deleted_is_marked_after_a_restart", an_untitled_file_saved_once_and_deleted_is_marked_after_a_restart),
     Test::headless_only("a_server_is_told_the_language_of_the_new_name", a_server_is_told_the_language_of_the_new_name),
     Test::headless_only(
+        "a_save_evens_the_line_endings_out",
+        a_save_evens_the_line_endings_out,
+    ),
+    Test::headless_only(
         "changes_just_before_a_folder_is_renamed_are_taken",
         changes_just_before_a_folder_is_renamed_are_taken,
     ),
@@ -9581,6 +9585,20 @@ fn an_autosave_that_fails_again_after_a_save_says_so_again() {
     assert_eq!(told, [1, 2]);
 }
 
+fn a_save_evens_the_line_endings_out() {
+    let text = "one\r\ntwo\nthree\r\nfour\r\n";
+    let mut lapce = Lapce::start(two_files().file("m.txt", text));
+    open_confirmed(&mut lapce, "m.txt");
+    type_unsaved(&mut lapce, "t");
+    save(&mut lapce);
+    let text = on_disk(&lapce, "m.txt").unwrap();
+    assert!(text.starts_with("tone"), "{text:?}");
+    let (crlf, lf) = (text.matches("\r\n").count(), text.matches('\n').count());
+    assert!(crlf == 0 || crlf == lf, "still mixed: {text:?}");
+    assert_eq!(text, active_editor_text(&lapce));
+    assert!(!editors_on(&lapce, "m.txt")[0].changed);
+}
+
 fn changes_just_before_a_folder_is_renamed_are_taken() {
     const FILES: usize = 40;
     let files = (0..FILES).map(|n| format!("f{n}.txt"));
@@ -9589,9 +9607,24 @@ fn changes_just_before_a_folder_is_renamed_are_taken() {
     });
     let mut lapce = Lapce::start(fixture);
     let workspace = lapce.fixture.workspace().to_path_buf();
-    for name in files.clone() {
-        open_path(&mut lapce, workspace.join("dir").join(name));
-    }
+    lapce.settle();
+    let paths: Vec<_> = files
+        .clone()
+        .map(|name| workspace.join("dir").join(name))
+        .collect();
+    with_first_tab(&mut lapce, |tab| {
+        for path in paths {
+            let location = lapce_app::editor::location::EditorLocation {
+                path,
+                position: None,
+                scroll_offset: None,
+                // Each in a tab of its own.
+                ignore_unconfirmed: true,
+                same_editor_tab: false,
+            };
+            tab.main_split.jump_to_location(location, None);
+        }
+    });
     for (from, to, text) in [
         ("dir", "moved", "theirs\n"),
         ("moved", "dir", "theirs again\n"),
