@@ -2201,23 +2201,14 @@ impl EditorData {
         location: EditorLocation,
         edits: Option<Vec<TextEdit>>,
     ) {
-        if self.doc().loaded() {
-            self.do_go_to_location(location, edits);
-        } else {
-            let loaded = self.doc().loaded;
-            let editor = self.clone();
-            self.scope.create_effect(move |prev_loaded| {
-                if prev_loaded == Some(true) {
-                    return true;
-                }
-
-                let loaded = loaded.get();
-                if loaded {
-                    editor.do_go_to_location(location.clone(), edits.clone());
-                }
-                loaded
-            });
-        }
+        let doc = self.doc();
+        let editor = self.clone();
+        let buffer_id = doc.buffer_id;
+        doc.when_loaded(self.scope, move || {
+            if editor.doc().buffer_id == buffer_id {
+                editor.do_go_to_location(location, edits);
+            }
+        });
     }
 
     pub fn go_to_position(

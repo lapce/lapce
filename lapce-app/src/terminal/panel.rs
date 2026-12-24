@@ -466,74 +466,87 @@ impl TerminalPanelData {
 
     /// Return whether it is in debug mode.
     pub fn restart_run_debug(&self, term_id: TermId) -> Option<bool> {
-        let (_, terminal_tab, index, terminal) =
-            self.get_terminal_in_tab(&term_id)?;
-        let mut run_debug = terminal.run_debug.get_untracked()?;
-        if run_debug.config.config_source.from_palette() {
-            if let Some(new_config) =
-                self.get_run_config_by_name(&run_debug.config.name)
-            {
-                run_debug.config = new_config;
-            }
-        }
-        let mut is_debug = false;
-        let new_term_id = match run_debug.mode {
+        let run_debug = self.get_terminal(&term_id)?.run_debug.get_untracked()?;
+        match run_debug.mode {
             RunDebugMode::Run => {
-                self.common.proxy.terminal_close(term_id);
-                let mut run_debug = run_debug;
-                run_debug.stopped = false;
-                run_debug.is_prelaunch = true;
-                let new_terminal = TerminalData::new_run_debug(
-                    terminal_tab.scope,
-                    self.workspace.clone(),
-                    Some(run_debug),
-                    None,
-                    self.common.clone(),
-                );
-                let new_term_id = new_terminal.term_id;
-                terminal_tab.terminals.update(|terminals| {
-                    terminals[index] =
-                        (new_terminal.scope.create_rw_signal(0), new_terminal);
-                });
-                self.debug.active_term.set(Some(new_term_id));
-                new_term_id
+                if run_debug.config.config_source.from_palette() {
+                    let panel = self.clone();
+                    let name = run_debug.config.name;
+                    self.with_run_config_by_name(name, move |config| {
+                        panel.restart_run(term_id, config);
+                    });
+                } else {
+                    self.restart_run(term_id, None);
+                }
+                Some(false)
             }
             RunDebugMode::Debug => {
-                is_debug = true;
-                let dap_id =
-                    terminal.run_debug.get_untracked().as_ref()?.config.dap_id;
                 let daps = self.debug.daps.get_untracked();
-                let dap = daps.get(&dap_id)?;
+                let dap = daps.get(&run_debug.config.dap_id)?;
                 self.common
                     .proxy
                     .dap_restart(dap.dap_id, self.debug.source_breakpoints());
-                term_id
-            }
-        };
-
-        self.focus_terminal(new_term_id);
-
-        Some(is_debug)
-    }
-
-    fn get_run_config_by_name(&self, name: &str) -> Option<RunDebugConfig> {
-        if let Some(workspace) = self.common.workspace.path.as_deref() {
-            let run_toml = workspace.join(".lapce").join("run.toml");
-            let (doc, new_doc) = self.main_split.get_doc(run_toml.clone(), None);
-            if !new_doc {
-                let content = doc.buffer.with_untracked(|b| b.to_string());
-                match toml::from_str::<RunDebugConfigs>(&content) {
-                    Ok(configs) => {
-                        return configs.configs.into_iter().find(|x| x.name == name);
-                    }
-                    Err(err) => {
-                        // todo show message window
-                        tracing::error!("deser fail {:?}", err);
-                    }
-                }
+                self.focus_terminal(term_id);
+                Some(true)
             }
         }
-        None
+    }
+
+    /// Runs what `term_id` ran in a new terminal at its place, as `config` says if there is one.
+    fn restart_run(
+        &self,
+        term_id: TermId,
+        config: Option<RunDebugConfig>,
+    ) -> Option<()> {
+        let (_, terminal_tab, index, terminal) =
+            self.get_terminal_in_tab(&term_id)?;
+        let mut run_debug = terminal.run_debug.get_untracked()?;
+        if let Some(config) = config {
+            run_debug.config = config;
+        }
+        run_debug.stopped = false;
+        run_debug.is_prelaunch = true;
+        self.common.proxy.terminal_close(term_id);
+        let new_terminal = TerminalData::new_run_debug(
+            terminal_tab.scope,
+            self.workspace.clone(),
+            Some(run_debug),
+            None,
+            self.common.clone(),
+        );
+        let new_term_id = new_terminal.term_id;
+        terminal_tab.terminals.update(|terminals| {
+            terminals[index] =
+                (new_terminal.scope.create_rw_signal(0), new_terminal);
+        });
+        self.debug.active_term.set(Some(new_term_id));
+        self.focus_terminal(new_term_id);
+        Some(())
+    }
+
+    /// Gives `then` the configuration run.toml has under `name`, once its text is there.
+    fn with_run_config_by_name(
+        &self,
+        name: String,
+        then: impl FnOnce(Option<RunDebugConfig>) + 'static,
+    ) {
+        let Some(workspace) = self.common.workspace.path.as_deref() else {
+            return then(None);
+        };
+        let run_toml = workspace.join(".lapce").join("run.toml");
+        let (doc, _) = self.main_split.get_doc(run_toml, None);
+        let buffer = doc.buffer;
+        doc.when_loaded(self.common.scope, move || {
+            let content = buffer.with_untracked(|b| b.to_string());
+            then(match toml::from_str::<RunDebugConfigs>(&content) {
+                Ok(configs) => configs.configs.into_iter().find(|x| x.name == name),
+                Err(err) => {
+                    // todo show message window
+                    tracing::error!("deser fail {:?}", err);
+                    None
+                }
+            });
+        });
     }
 
     pub fn focus_terminal(&self, term_id: TermId) {

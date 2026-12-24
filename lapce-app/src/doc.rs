@@ -536,6 +536,23 @@ impl Doc {
         self.loaded.get_untracked()
     }
 
+    /// Runs `f` once the text is there, at once if it is. It never runs if `cx` ends before.
+    pub fn when_loaded(&self, cx: Scope, f: impl FnOnce() + 'static) {
+        if self.loaded() {
+            f();
+            return;
+        }
+        let loaded = self.loaded;
+        let f = std::cell::Cell::new(Some(f));
+        cx.create_effect(move |_| {
+            if loaded.get()
+                && let Some(f) = f.take()
+            {
+                Effect::untrack(f);
+            }
+        });
+    }
+
     //// Initialize the content with some text, this marks the document as loaded.
     pub fn init_content(&self, content: Rope) {
         Effect::batch(|| {
