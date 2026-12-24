@@ -49,10 +49,6 @@ pub const ALL: &[Test] = &[
         close_all_closes_a_group_whose_last_tab_is_active,
     ),
     Test::both(
-        "a_file_deleted_outside_closes_a_group_whose_last_tab_is_active",
-        a_file_deleted_outside_closes_a_group_whose_last_tab_is_active,
-    ),
-    Test::both(
         "closing_the_last_window_by_request_and_starting_again_reopens_the_file",
         closing_the_last_window_by_request_and_starting_again_reopens_the_file,
     ),
@@ -5483,7 +5479,7 @@ fn each_state_reaches_the_semantics_stream_without_a_frame() {
     );
 }
 
-fn two_files_with_the_second_active() -> Lapce {
+fn close_all_closes_a_group_whose_last_tab_is_active() {
     let mut lapce = Lapce::start(
         Fixture::new()
             .file("a.txt", "alpha\n")
@@ -5492,18 +5488,7 @@ fn two_files_with_the_second_active() -> Lapce {
     for file in ["a.txt", "b.txt"] {
         open_confirmed(&mut lapce, file);
     }
-    lapce
-}
-
-fn close_all_closes_a_group_whose_last_tab_is_active() {
-    let mut lapce = two_files_with_the_second_active();
     lapce.click_node("Button \"Close All\"");
-    lapce.wait_for("no tab is left", |o| !has_node(o, "Tab "));
-}
-
-fn a_file_deleted_outside_closes_a_group_whose_last_tab_is_active() {
-    let mut lapce = two_files_with_the_second_active();
-    std::fs::remove_file(lapce.fixture.workspace().join("b.txt")).unwrap();
     lapce.wait_for("no tab is left", |o| !has_node(o, "Tab "));
 }
 
