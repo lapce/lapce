@@ -1,11 +1,13 @@
 use std::{
     collections::{HashMap, HashSet},
+    path::PathBuf,
     rc::Rc,
     str::FromStr,
     sync::Arc,
     time::Duration,
 };
 
+use crossbeam_channel::RecvTimeoutError;
 use floem::{
     ViewId,
     action::{exec_after, show_context_menu},
@@ -17,6 +19,7 @@ use floem::{
         Effect, Memo, ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate,
         SignalWith,
     },
+    settle::PendingWork,
     ui_events::keyboard::Modifiers,
     ui_events::pointer::{PointerButton, PointerButtonEvent, PointerUpdate},
     views::editor::{
@@ -48,7 +51,13 @@ use lapce_core::{
     rope_text_pos::RopeTextPosition,
     selection::{InsertDrift, SelRegion, Selection},
 };
-use lapce_rpc::{buffer::BufferId, plugin::PluginId, proxy::ProxyResponse};
+use lapce_rpc::{
+    RpcError,
+    buffer::BufferId,
+    disk::{DiskStamp, Overwrite},
+    plugin::PluginId,
+    proxy::ProxyResponse,
+};
 use lapce_xi_rope::{Rope, RopeDelta, Transformer};
 use lsp_types::{
     CodeActionResponse, CompletionItem, CompletionTextEdit, GotoDefinitionResponse,
@@ -68,13 +77,15 @@ use crate::{
     completion::CompletionStatus,
     config::LapceConfig,
     db::LapceDb,
-    doc::{Doc, DocContent, DocumentHighlight, hold_within},
+    doc::{AfterSave, Doc, DocContent, DocumentHighlight, SaveBy, hold_within},
     editor_tab::EditorTabChild,
     id::{DiffEditorId, EditorTabId},
     inline_completion::{InlineCompletionItem, InlineCompletionStatus},
     keypress::{KeyPressFocus, condition::Condition},
     lsp::path_from_url,
-    main_split::{Editors, MainSplitData, SplitDirection, SplitMoveDirection},
+    main_split::{
+        Editors, MainSplitData, SplitDirection, SplitMoveDirection, UnsavedText,
+    },
     markdown::{
         MarkdownContent, from_marked_string, from_plaintext, parse_markdown,
     },
@@ -106,6 +117,9 @@ pub struct EditorInfo {
     /// Whether the file had been on disk when the session was stored.
     #[serde(default)]
     pub was_on_disk: bool,
+    /// What was on disk when the unsaved text was read from it or last saved.
+    #[serde(default)]
+    pub text_from: Option<DiskStamp>,
     pub offset: usize,
     pub scroll_offset: (f64, f64),
     pub confirmed: Option<bool>,
@@ -121,7 +135,11 @@ impl EditorInfo {
         let common = data.common.clone();
         match &self.content {
             DocContent::File { path, .. } => {
-                let unsaved = self.unsaved.clone().map(|u| (u, self.was_on_disk));
+                let unsaved = self.unsaved.clone().map(|text| UnsavedText {
+                    text,
+                    was_on_disk: self.was_on_disk,
+                    text_from: self.text_from.clone(),
+                });
                 let (doc, _) = data.get_doc(path.clone(), unsaved);
                 let editor = editors.make_from_doc(
                     data.scope,
@@ -368,6 +386,10 @@ impl EditorData {
         };
         EditorInfo {
             content: self.doc().content.get_untracked(),
+            text_from: unsaved
+                .is_some()
+                .then(|| doc.text_from.borrow().clone())
+                .flatten(),
             unsaved,
             was_on_disk: doc.was_on_disk.get(),
             offset,
@@ -2355,14 +2377,32 @@ impl EditorData {
         }
     }
 
-    fn do_save(&self, after_action: impl FnOnce() + 'static) {
-        self.doc().save(after_action);
-    }
-
     pub fn save(
         &self,
         allow_formatting: bool,
         after_action: impl FnOnce() + 'static,
+    ) {
+        self.save_over(allow_formatting, Overwrite::Nothing, Box::new(after_action));
+    }
+
+    fn save_over(&self, allow_formatting: bool, over: Overwrite, after: AfterSave) {
+        let editor = self.clone();
+        let again =
+            move |over, after| editor.save_over(allow_formatting, over, after);
+        self.save_by(
+            SaveBy::Person(Rc::new(again)),
+            allow_formatting,
+            over,
+            after,
+        );
+    }
+
+    pub fn save_by(
+        &self,
+        by: SaveBy,
+        allow_formatting: bool,
+        over: Overwrite,
+        after: AfterSave,
     ) {
         let doc = self.doc();
         let is_pristine = doc.is_pristine();
@@ -2375,11 +2415,14 @@ impl EditorData {
             return;
         }
 
-        if content.path().is_some() && is_pristine && !doc.deleted.get_untracked() {
+        if content.path().is_some()
+            && is_pristine
+            && !doc.deleted.get_untracked()
+            && !doc.changed_on_disk.get_untracked()
+        {
             return;
         }
 
-        let config = self.common.config.get_untracked();
         let DocContent::File { path, .. } = content else {
             return;
         };
@@ -2387,40 +2430,84 @@ impl EditorData {
         // If we are disallowing formatting (such as due to a manual save without formatting),
         // then we skip normalizing line endings as a common reason for that is large files.
         // (but if the save is typical, even if config format_on_save is false, we normalize)
-        if allow_formatting && config.editor.normalize_line_endings {
-            self.run_edit_command(&EditCommand::NormalizeLineEndings);
-        }
-
-        let rev = doc.rev();
+        let config = self.common.config.get_untracked();
+        let normalize = allow_formatting
+            && config.editor.normalize_line_endings
+            && doc.buffer.with_untracked(|buffer| {
+                buffer
+                    .line_ending()
+                    .normalize_delta(buffer.text())
+                    .is_some()
+            });
         let format_on_save = allow_formatting && config.editor.format_on_save;
-        if format_on_save {
-            let editor = self.clone();
-            let send = create_ext_action(self.scope, move |result| {
-                if let Ok(Ok(ProxyResponse::GetDocumentFormatting { edits })) =
-                    result
-                {
-                    let current_rev = editor.doc().rev();
-                    if current_rev == rev {
-                        editor.do_text_edit(&edits);
-                    }
-                }
-                editor.do_save(after_action);
-            });
-
-            let (tx, rx) = crossbeam_channel::bounded(1);
-            let proxy = self.common.proxy.clone();
-            std::thread::spawn(move || {
-                proxy.get_document_formatting(path, move |result| {
-                    if let Err(err) = tx.send(result) {
-                        tracing::error!("{:?}", err);
-                    }
-                });
-                let result = rx.recv_timeout(std::time::Duration::from_secs(1));
-                send(result);
-            });
-        } else {
-            self.do_save(after_action);
+        if !normalize && !format_on_save {
+            doc.write(by, over, after);
+            return;
         }
+
+        let editor = self.clone();
+        let checked = doc.clone();
+        doc.check_before_format(by, over, after, move |by, over, after| {
+            // The editor can have been closed since.
+            if editor.try_doc_untracked().is_none() {
+                checked.write(by, over, after);
+                return;
+            }
+            if normalize {
+                editor.run_edit_command(&EditCommand::NormalizeLineEndings);
+            }
+            if format_on_save {
+                editor.format_and_write(path, by, over, after);
+            } else {
+                checked.write(by, over, after);
+            }
+        });
+    }
+
+    fn format_and_write(
+        &self,
+        path: PathBuf,
+        by: SaveBy,
+        over: Overwrite,
+        after: AfterSave,
+    ) {
+        let rev = self.doc().rev();
+        let editor = self.clone();
+        let send = create_ext_action(self.scope, move |result| {
+            if let Ok(Ok(ProxyResponse::GetDocumentFormatting { edits })) = result {
+                let current_rev = editor.doc().rev();
+                if current_rev == rev {
+                    editor.do_text_edit(&edits);
+                }
+            }
+            editor.doc().write(by, over, after);
+        });
+
+        self.request_formatting(path, send);
+    }
+
+    /// Gives `send` the edits, or an error after a second without an answer.
+    fn request_formatting(
+        &self,
+        path: PathBuf,
+        send: impl FnOnce(Result<Result<ProxyResponse, RpcError>, RecvTimeoutError>)
+        + Send
+        + 'static,
+    ) {
+        // The request is over before its answer has passed through the thread.
+        let work = PendingWork::current().guard("formatting");
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let proxy = self.common.proxy.clone();
+        std::thread::spawn(move || {
+            proxy.get_document_formatting(path, move |result| {
+                if let Err(err) = tx.send(result) {
+                    tracing::error!("{:?}", err);
+                }
+            });
+            let result = rx.recv_timeout(Duration::from_secs(1));
+            send(result);
+            drop(work);
+        });
     }
 
     pub fn format(&self) {
@@ -2441,17 +2528,7 @@ impl EditorData {
                 }
             });
 
-            let (tx, rx) = crossbeam_channel::bounded(1);
-            let proxy = self.common.proxy.clone();
-            std::thread::spawn(move || {
-                proxy.get_document_formatting(path, move |result| {
-                    if let Err(err) = tx.send(result) {
-                        tracing::error!("{:?}", err);
-                    }
-                });
-                let result = rx.recv_timeout(std::time::Duration::from_secs(1));
-                send(result);
-            });
+            self.request_formatting(path, send);
         }
     }
 

@@ -60,6 +60,7 @@ use lapce_core::{
 use lapce_rpc::{
     RpcError,
     buffer::BufferId,
+    disk::{DiskStamp, Overwrite},
     plugin::PluginId,
     proxy::ProxyResponse,
     style::{LineStyle, LineStyles, Style},
@@ -76,6 +77,7 @@ use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 
 use crate::{
+    alert::AlertButton,
     command::{CommandKind, InternalCommand, LapceCommand},
     config::{LapceConfig, color::LapceColor},
     editor::{EditorData, compute_screen_lines, gutter::FoldingRanges},
@@ -209,6 +211,54 @@ impl DocumentHighlight {
     }
 }
 
+pub type AfterSave = Box<dyn FnOnce()>;
+
+/// Saves once more, over what the person has agreed to.
+pub type SaveAgain = Rc<dyn Fn(Overwrite, AfterSave)>;
+
+/// Who asks for a save, and so who hears that the file has changed on disk.
+#[derive(Clone)]
+pub enum SaveBy {
+    /// Is asked what to do, and the answer can be to save again.
+    Person(SaveAgain),
+    SaveAll(Rc<LeftOut>),
+    /// Hears nothing. The mark on the tab says why the file is not saved.
+    Autosave,
+}
+
+/// The files that Save All does not save since they have changed on disk. Names them in one message
+/// when the last of its saves has ended.
+pub struct LeftOut {
+    names: RefCell<Vec<String>>,
+    common: Rc<CommonData>,
+}
+
+impl LeftOut {
+    pub fn new(common: Rc<CommonData>) -> Self {
+        Self {
+            names: Default::default(),
+            common,
+        }
+    }
+
+    fn add(&self, file: &Path) {
+        let name = file.file_name().unwrap_or_default().to_string_lossy();
+        self.names.borrow_mut().push(name.into_owned());
+    }
+}
+
+impl Drop for LeftOut {
+    fn drop(&mut self) {
+        let mut names = self.names.take();
+        if !names.is_empty() {
+            names.sort();
+            let message =
+                format!("Not saved, changed on disk: {}", names.join(", "));
+            self.common.show_error("Save All", message);
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Doc {
     pub scope: Scope,
@@ -222,6 +272,12 @@ pub struct Doc {
     pub deleted: RwSignal<bool>,
     /// Whether the document's file has been on disk.
     pub was_on_disk: Rc<Cell<bool>>,
+    /// Whether the file has changed on disk to what this text does not come from. No save writes
+    /// over that unasked.
+    pub changed_on_disk: RwSignal<bool>,
+    /// What was on disk when this text was read from it or last saved. `None` with a proxy that
+    /// does not tell.
+    pub text_from: Rc<RefCell<Option<DiskStamp>>>,
     /// Whether the last autosave failed, which the user has been told.
     autosave_failed: Rc<Cell<bool>>,
     pub buffer: RwSignal<Buffer>,
@@ -310,6 +366,8 @@ impl Doc {
             loaded: cx.create_rw_signal(false),
             deleted: cx.create_rw_signal(false),
             was_on_disk: Default::default(),
+            changed_on_disk: cx.create_rw_signal(false),
+            text_from: Default::default(),
             autosave_failed: Default::default(),
             histories: cx.create_rw_signal(im::HashMap::new()),
             head_changes: cx.create_rw_signal(im::Vector::new()),
@@ -370,6 +428,8 @@ impl Doc {
             loaded: cx.create_rw_signal(true),
             deleted: cx.create_rw_signal(false),
             was_on_disk: Default::default(),
+            changed_on_disk: cx.create_rw_signal(false),
+            text_from: Default::default(),
             autosave_failed: Default::default(),
             find_result: FindResult::new(cx),
             code_actions: cx.create_rw_signal(im::HashMap::new()),
@@ -425,6 +485,8 @@ impl Doc {
             loaded: cx.create_rw_signal(true),
             deleted: cx.create_rw_signal(false),
             was_on_disk: Default::default(),
+            changed_on_disk: cx.create_rw_signal(false),
+            text_from: Default::default(),
             autosave_failed: Default::default(),
             histories: cx.create_rw_signal(im::HashMap::new()),
             head_changes: cx.create_rw_signal(im::Vector::new()),
@@ -605,16 +667,67 @@ impl Doc {
         });
     }
 
-    /// Another program has written the file, or put it back.
-    pub fn handle_file_changed(&self, content: Rope) {
+    /// The file has changed on disk to `content`, or to what is no text, or has come back.
+    /// `on_disk` stands for what is there, if the proxy tells.
+    pub fn handle_file_changed(
+        &self,
+        content: Option<Rope>,
+        on_disk: Option<DiskStamp>,
+    ) {
         self.deleted.set(false);
         self.was_on_disk.set(true);
+        if on_disk.is_some() && *self.text_from.borrow() == on_disk {
+            self.changed_on_disk.set(false);
+            return;
+        }
+        // With the mark there, an undo can have made the text pristine. The disk's text in its
+        // place would end the redo.
+        let keeps_its_text =
+            !self.is_pristine() || self.changed_on_disk.get_untracked();
+        match (content, on_disk) {
+            (Some(content), on_disk) if !keeps_its_text => {
+                self.take_disk_text(content, on_disk)
+            }
+            (_, Some(_)) => self.changed_on_disk.set(true),
+            _ => {}
+        }
+    }
+
+    /// Goes on with the disk's text, as one step to undo.
+    fn take_disk_text(&self, content: Rope, on_disk: Option<DiskStamp>) {
         // One change of a file can be reported more than once. Each reload is a step to undo.
         let changed = self
             .buffer
             .with_untracked(|b| String::from(b.text()) != String::from(&content));
-        if changed && self.is_pristine() {
+        if changed {
             self.reload(content, true);
+        } else {
+            self.buffer.update(|buffer| buffer.set_pristine());
+        }
+        self.changed_on_disk.set(false);
+        self.deleted.set(false);
+        self.was_on_disk.set(true);
+        if let Some(on_disk) = on_disk {
+            self.comes_from(on_disk);
+        }
+    }
+
+    /// Notes what the text comes from, here and in the proxy, which checks it at each save.
+    pub fn comes_from(&self, on_disk: DiskStamp) {
+        if let Some(path) = self.content.with_untracked(|c| c.path().cloned()) {
+            self.common.proxy.text_comes_from(path, on_disk.clone());
+        }
+        *self.text_from.borrow_mut() = Some(on_disk);
+    }
+
+    /// What the file's name in a tab is followed by.
+    pub fn disk_mark(&self) -> &'static str {
+        if self.deleted.get() {
+            " (deleted)"
+        } else if self.changed_on_disk.get() {
+            " (changed on disk)"
+        } else {
+            ""
         }
     }
 
@@ -890,7 +1003,6 @@ impl Doc {
             let rev = self.rev();
             let doc = self.clone();
             let scope = self.scope;
-            let proxy = self.common.proxy.clone();
             let format = config.editor.format_on_save;
             exec_after(
                 Duration::from_millis(config.editor.autosave_interval),
@@ -906,27 +1018,40 @@ impl Doc {
                     if current_rev != rev
                         || doc.is_pristine()
                         || doc.deleted.get_untracked()
+                        || doc.changed_on_disk.get_untracked()
                     {
                         return;
                     }
 
                     if format {
-                        let send = create_ext_action(scope, move |result| {
-                            let current_rev = doc.rev();
-                            if current_rev != rev || doc.deleted.get_untracked() {
-                                return;
-                            }
-                            if let Ok(ProxyResponse::GetDocumentFormatting {
-                                edits,
-                            }) = result
-                            {
-                                doc.do_text_edit(&edits);
-                            }
-                            doc.autosave();
-                        });
-                        proxy.get_document_formatting(path, move |result| {
-                            send(result);
-                        });
+                        let formatted = doc.clone();
+                        let format = move |by, over, after| {
+                            let proxy = formatted.common.proxy.clone();
+                            let send = create_ext_action(scope, move |result| {
+                                let doc = formatted;
+                                let current_rev = doc.rev();
+                                if current_rev != rev
+                                    || doc.deleted.get_untracked()
+                                    || doc.changed_on_disk.get_untracked()
+                                {
+                                    return;
+                                }
+                                if let Ok(ProxyResponse::GetDocumentFormatting {
+                                    edits,
+                                }) = result
+                                {
+                                    doc.do_text_edit(&edits);
+                                }
+                                doc.write(by, over, after);
+                            });
+                            proxy.get_document_formatting(path, send);
+                        };
+                        doc.check_before_format(
+                            SaveBy::Autosave,
+                            Overwrite::Nothing,
+                            Box::new(|| {}),
+                            format,
+                        );
                     } else {
                         doc.autosave();
                     }
@@ -1587,61 +1712,183 @@ impl Doc {
         });
     }
 
-    pub fn save(&self, after_action: impl FnOnce() + 'static) {
-        self.write(false, after_action);
-    }
-
     fn autosave(&self) {
-        self.write(true, || {});
+        self.write(SaveBy::Autosave, Overwrite::Nothing, Box::new(|| {}));
     }
 
-    fn write(&self, autosave: bool, after_action: impl FnOnce() + 'static) {
+    /// Writes the text to the file, but not over anything else than what it comes from and `over`.
+    pub fn write(&self, by: SaveBy, over: Overwrite, after: AfterSave) {
         let content = self.content.get_untracked();
         if let DocContent::File { path, .. } = content {
             let rev = self.rev();
             let doc = self.clone();
             let file = path.clone();
-            let send = create_ext_action(self.scope, move |result| match result {
-                Ok(_) => {
-                    doc.deleted.set(false);
-                    doc.was_on_disk.set(true);
-                    doc.autosave_failed.set(false);
-                    let buffer = doc.buffer;
-                    let current_rev = buffer.with_untracked(|buffer| buffer.rev());
-                    if current_rev == rev {
-                        buffer.update(|buffer| {
-                            buffer.set_pristine();
-                        });
-                        after_action();
-                    }
-                }
-                // The proxy tells of the deletion itself.
-                Err(RpcError {
-                    code: RpcError::FILE_DELETED,
-                    ..
-                }) => {}
-                Err(err) => {
+            let autosave = matches!(by, SaveBy::Autosave);
+            let send = create_ext_action(self.scope, move |result| {
+                let failed = |message: String| {
                     if !(autosave && doc.autosave_failed.replace(true)) {
-                        doc.common.internal_command.send(
-                            InternalCommand::ShowError {
-                                title: "Save".to_string(),
-                                message: format!(
-                                    "Can't save {}: {}",
-                                    file.display(),
-                                    err.message
-                                ),
-                            },
-                        );
+                        let message =
+                            format!("Can't save {}: {message}", file.display());
+                        doc.common.show_error("Save", message);
                     }
+                };
+                match result {
+                    Ok(ProxyResponse::SaveRefused { on_disk }) => {
+                        doc.refused(&file, on_disk, by, after)
+                    }
+                    Ok(ProxyResponse::SaveBroken { message, on_disk }) => {
+                        *doc.text_from.borrow_mut() = on_disk;
+                        doc.changed_on_disk.set(false);
+                        failed(message);
+                    }
+                    Ok(response) => {
+                        if let ProxyResponse::SaveResponse { on_disk } = response {
+                            *doc.text_from.borrow_mut() = on_disk;
+                        }
+                        doc.deleted.set(false);
+                        doc.changed_on_disk.set(false);
+                        doc.was_on_disk.set(true);
+                        doc.autosave_failed.set(false);
+                        let buffer = doc.buffer;
+                        let current_rev =
+                            buffer.with_untracked(|buffer| buffer.rev());
+                        if current_rev == rev {
+                            buffer.update(|buffer| {
+                                buffer.set_pristine();
+                            });
+                            after();
+                        }
+                    }
+                    // The proxy tells of the deletion itself.
+                    Err(RpcError {
+                        code: RpcError::FILE_DELETED,
+                        ..
+                    }) => {}
+                    Err(err) => failed(err.message),
                 }
             });
 
             self.common
                 .proxy
-                .save(rev, path, true, autosave, move |result| {
+                .save(rev, path, true, autosave, over, move |result| {
                     send(result);
                 })
         }
+    }
+
+    /// Goes on with `format` unless the save would be refused, which then leaves the text as it is.
+    pub fn check_before_format(
+        &self,
+        by: SaveBy,
+        over: Overwrite,
+        after: AfterSave,
+        format: impl FnOnce(SaveBy, Overwrite, AfterSave) + 'static,
+    ) {
+        let path = self.content.with_untracked(|c| c.path().cloned());
+        // An older proxy says nothing of where the text comes from, and does not know the request.
+        let (Some(path), true) = (path, self.text_from.borrow().is_some()) else {
+            return format(by, over, after);
+        };
+        let doc = self.clone();
+        let file = path.clone();
+        let send = {
+            let over = over.clone();
+            create_ext_action(self.scope, move |result| match result {
+                Ok(ProxyResponse::SaveRefused { on_disk }) => {
+                    doc.refused(&file, on_disk, by, after)
+                }
+                // What else can be wrong, the save itself says.
+                _ => format(by, over, after),
+            })
+        };
+        self.common.proxy.check_save(path, over, send);
+    }
+
+    fn refused(
+        &self,
+        file: &Path,
+        on_disk: DiskStamp,
+        by: SaveBy,
+        after: AfterSave,
+    ) {
+        self.changed_on_disk.set(true);
+        match by {
+            SaveBy::Person(again) => {
+                self.ask_to_overwrite(file, on_disk, again, after)
+            }
+            SaveBy::SaveAll(left_out) => left_out.add(file),
+            SaveBy::Autosave => {}
+        }
+    }
+
+    /// Asks which text the file is to have: this one, or that on disk, which `on_disk` stands for.
+    fn ask_to_overwrite(
+        &self,
+        file: &Path,
+        on_disk: DiskStamp,
+        again: SaveAgain,
+        after: AfterSave,
+    ) {
+        let name = file.file_name().unwrap_or_default().to_string_lossy();
+        let internal_command = self.common.internal_command;
+        // Either answer goes on with what was to come after the save.
+        let after = Rc::new(Cell::new(Some(after)));
+        let overwrite = {
+            let after = after.clone();
+            move || {
+                internal_command.send(InternalCommand::HideAlert);
+                if let Some(after) = after.take() {
+                    again(Overwrite::Only(on_disk.clone()), after);
+                }
+            }
+        };
+        let take = {
+            let doc = self.clone();
+            move || {
+                internal_command.send(InternalCommand::HideAlert);
+                if let Some(after) = after.take() {
+                    doc.use_disk_text(after);
+                }
+            }
+        };
+        internal_command.send(InternalCommand::ShowAlert {
+            title: format!("{name} has changed on disk. Overwrite it?"),
+            msg: "Overwriting it loses what is on disk now. If you use the disk's text, \
+                  one undo brings yours back."
+                .to_string(),
+            buttons: vec![
+                AlertButton {
+                    text: "Overwrite".to_string(),
+                    action: Rc::new(overwrite),
+                },
+                AlertButton {
+                    text: "Use the disk's text".to_string(),
+                    action: Rc::new(take),
+                },
+            ],
+        });
+    }
+
+    fn use_disk_text(&self, after: AfterSave) {
+        let Some(path) = self.content.with_untracked(|c| c.path().cloned()) else {
+            return;
+        };
+        let doc = self.clone();
+        let file = path.clone();
+        let send = create_ext_action(self.scope, move |result| match result {
+            Ok(ProxyResponse::DiskText { content, on_disk }) => {
+                doc.take_disk_text(Rope::from(content), Some(on_disk));
+                after();
+            }
+            Ok(response) => {
+                tracing::error!("Not the disk's text: {response:?}");
+            }
+            Err(RpcError { message, .. }) => {
+                let message = format!("Can't read {}: {message}", file.display());
+                doc.common.show_error("Use the disk's text", message);
+            }
+        });
+        self.common.proxy.read_disk_text(path, send);
     }
 
     pub fn set_inline_completion(

@@ -3,7 +3,7 @@ use std::{
     ffi::OsString,
     fs,
     fs::File,
-    io::{Read, Write},
+    io::{self, ErrorKind, Write},
     path::{Path, PathBuf},
     time::SystemTime,
 };
@@ -11,9 +11,24 @@ use std::{
 use anyhow::{Result, anyhow};
 use floem_editor_core::buffer::rope_text::CharIndicesJoin;
 use lapce_core::encoding::offset_utf8_to_utf16;
-use lapce_rpc::buffer::BufferId;
+use lapce_rpc::{
+    buffer::BufferId,
+    disk::{DiskStamp, Overwrite},
+};
 use lapce_xi_rope::{RopeDelta, interval::IntervalBounds, rope::Rope};
 use lsp_types::*;
+
+use crate::disk;
+
+/// How a save ended that got as far as the disk.
+#[derive(Debug, PartialEq)]
+pub enum Saved {
+    Written,
+    /// Nothing was written over this.
+    Refused(DiskStamp),
+    /// The write failed after it had begun.
+    Broken(String),
+}
 
 #[derive(Clone)]
 pub struct Buffer {
@@ -26,35 +41,37 @@ pub struct Buffer {
     /// When the file was last written, as of the last time it was read or saved here. `None` if
     /// there was no file.
     pub mod_time: Option<SystemTime>,
+    /// What was on disk when the text was read from it or last saved. A mere report of a change
+    /// does not move it on.
+    pub text_from: DiskStamp,
     /// Whether another program has deleted the file. The text stays.
     pub deleted: bool,
 }
 
 impl Buffer {
     pub fn new(id: BufferId, path: PathBuf) -> Buffer {
-        let (s, read_only) = match load_file(&path) {
-            Ok(s) => (s, false),
-            Err(err) => {
-                use std::io::ErrorKind;
-                match err.downcast_ref::<std::io::Error>() {
-                    Some(err) => match err.kind() {
-                        ErrorKind::PermissionDenied => {
-                            ("Permission Denied".to_string(), true)
-                        }
-                        ErrorKind::NotFound => ("".to_string(), false),
-                        ErrorKind::OutOfMemory => {
-                            ("File too big (out of memory)".to_string(), false)
-                        }
-                        _ => (format!("Not supported: {err}"), true),
-                    },
-                    None => (format!("Not supported: {err}"), true),
+        let read = disk::read(&path);
+        let (text_from, mod_time) = match &read {
+            Ok(read) => (read.stamp.clone(), read.mod_time),
+            Err(_) => (DiskStamp::NoFile, None),
+        };
+        let (s, read_only) = match read.map(|read| String::from_utf8(read.bytes)) {
+            Ok(Ok(s)) => (s, false),
+            Ok(Err(err)) => (format!("Not supported: {}", err.utf8_error()), true),
+            Err(err) => match err.kind() {
+                ErrorKind::PermissionDenied => {
+                    ("Permission Denied".to_string(), true)
                 }
-            }
+                ErrorKind::NotFound => ("".to_string(), false),
+                ErrorKind::OutOfMemory => {
+                    ("File too big (out of memory)".to_string(), false)
+                }
+                _ => (format!("Not supported: {err}"), true),
+            },
         };
         let rope = Rope::from(s);
         let rev = u64::from(!rope.is_empty());
         let language_id = language_id_from_path(&path).unwrap_or("");
-        let mod_time = get_mod_time(&path);
         Buffer {
             id,
             rope,
@@ -63,6 +80,7 @@ impl Buffer {
             language_id,
             rev,
             mod_time,
+            text_from,
             deleted: false,
         }
     }
@@ -73,7 +91,53 @@ impl Buffer {
         self.path = path;
     }
 
-    pub fn save(&mut self, rev: u64, create_parents: bool) -> Result<()> {
+    fn can_write_over(&self, on_disk: &DiskStamp, over: &Overwrite) -> bool {
+        *on_disk == DiskStamp::NoFile
+            || *on_disk == self.text_from
+            || match over {
+                Overwrite::Anything => true,
+                Overwrite::Nothing => false,
+                Overwrite::Only(known) => on_disk == known,
+            }
+    }
+
+    fn chunks(&self) -> impl Iterator<Item = &[u8]> {
+        self.rope.iter_chunks(..).map(str::as_bytes)
+    }
+
+    fn is_text_of(&self, on_disk: &DiskStamp) -> bool {
+        matches!(on_disk, DiskStamp::Bytes(_))
+            && *on_disk == disk::stamp_of_bytes(self.chunks())
+    }
+
+    /// The disk has the text already.
+    fn is_on_disk_as(&mut self, on_disk: DiskStamp) {
+        self.mod_time = get_mod_time(&self.path);
+        self.text_from = on_disk;
+        self.deleted = false;
+    }
+
+    /// What is on disk, if a save would be refused for it.
+    pub fn check_save(&mut self, over: &Overwrite) -> io::Result<Option<DiskStamp>> {
+        let on_disk = disk::stamp(&self.path)?;
+        if self.can_write_over(&on_disk, over) {
+            return Ok(None);
+        }
+        if !self.is_text_of(&on_disk) {
+            return Ok(Some(on_disk));
+        }
+        self.is_on_disk_as(on_disk);
+        Ok(None)
+    }
+
+    /// Writes the text to the file, unless something else is there than what the text comes from
+    /// and `over` allows.
+    pub fn save(
+        &mut self,
+        rev: u64,
+        create_parents: bool,
+        over: &Overwrite,
+    ) -> Result<Saved> {
         if self.read_only {
             return Err(anyhow!("can't save to read only file"));
         }
@@ -107,22 +171,52 @@ impl Buffer {
             }
         }
 
+        // Nothing comes between this and the write.
+        let on_disk = disk::stamp(&path)?;
+        if !self.can_write_over(&on_disk, over) {
+            if !new_file {
+                fs::remove_file(bak_file_path)?;
+            }
+            if !self.is_text_of(&on_disk) {
+                return Ok(Saved::Refused(on_disk));
+            }
+            self.is_on_disk_as(on_disk);
+            return Ok(Saved::Written);
+        }
+
         let mut f = fs::OpenOptions::new()
             .create(true)
             .write(true)
             .truncate(true)
             .open(&path)?;
-        for chunk in self.rope.iter_chunks(..self.rope.len()) {
-            f.write_all(chunk.as_bytes())?;
+        if let Err(err) = write_all(&mut f, self.chunks()) {
+            drop(f);
+            self.mod_time = get_mod_time(&path);
+            if let Ok(left) = disk::stamp(&path) {
+                self.text_from = left;
+            }
+            return Ok(Saved::Broken(err.to_string()));
         }
 
-        self.mod_time = get_mod_time(&path);
+        // Windows can write the time as the file closes. Elsewhere that of the open file is surely
+        // of this write.
+        let metadata = if cfg!(windows) {
+            drop(f);
+            fs::metadata(&path)
+        } else {
+            f.metadata()
+        };
+        self.mod_time = metadata.as_ref().ok().and_then(|m| m.modified().ok());
+        self.text_from = metadata
+            .ok()
+            .and_then(|metadata| disk::stamp_of_large(&metadata))
+            .unwrap_or_else(|| disk::stamp_of_bytes(self.chunks()));
         self.deleted = false;
         if !new_file {
             fs::remove_file(bak_file_path)?;
         }
 
-        Ok(())
+        Ok(Saved::Written)
     }
 
     pub fn update(
@@ -202,24 +296,6 @@ impl Buffer {
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
-}
-
-pub fn load_file(path: &Path) -> Result<String> {
-    read_path_to_string(path)
-}
-
-pub fn read_path_to_string<P: AsRef<Path>>(path: P) -> Result<String> {
-    let path = path.as_ref();
-
-    let mut file = File::open(path)?;
-    // Read the file in as bytes
-    let mut buffer = Vec::new();
-    file.read_to_end(&mut buffer)?;
-
-    // Parse the file contents as utf8
-    let contents = String::from_utf8(buffer)?;
-
-    Ok(contents.to_string())
 }
 
 pub fn language_id_from_path(path: &Path) -> Option<&'static str> {
@@ -354,6 +430,27 @@ fn get_document_content_changes(
     }
 }
 
+fn write_all<'a>(
+    file: &mut File,
+    parts: impl Iterator<Item = &'a [u8]>,
+) -> io::Result<()> {
+    #[cfg(test)]
+    let mut left = tests::WRITES_LEFT.take();
+    for part in parts {
+        #[cfg(test)]
+        if let Some(left) = &mut left {
+            file.write_all(&part[..part.len().min(*left)])?;
+            *left = left.saturating_sub(part.len());
+            if *left == 0 {
+                return Err(io::Error::other("the disk is full"));
+            }
+            continue;
+        }
+        file.write_all(part)?;
+    }
+    file.flush()
+}
+
 /// Returns the modification timestamp for the file at a given path,
 /// if present.
 pub fn get_mod_time<P: AsRef<Path>>(path: P) -> Option<SystemTime> {
@@ -361,4 +458,147 @@ pub fn get_mod_time<P: AsRef<Path>>(path: P) -> Option<SystemTime> {
         .and_then(|f| f.metadata())
         .and_then(|meta| meta.modified())
         .ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::Cell, path::Path};
+
+    use lapce_rpc::{
+        buffer::BufferId,
+        disk::{DiskStamp, Overwrite},
+    };
+    use lapce_xi_rope::Rope;
+
+    use super::{Buffer, Saved};
+    use crate::disk;
+
+    thread_local! {
+        /// How many bytes the next save can write before the disk is full.
+        pub static WRITES_LEFT: Cell<Option<usize>> = const { Cell::new(None) };
+    }
+
+    fn open(path: &Path, text: &str) -> Buffer {
+        let mut buffer = Buffer::new(BufferId::next(), path.to_path_buf());
+        buffer.rope = Rope::from(text);
+        buffer
+    }
+
+    fn save(buffer: &mut Buffer, over: &Overwrite) -> Saved {
+        buffer.save(buffer.rev, true, over).unwrap()
+    }
+
+    /// Saves "mine, longer" over "alpha", and the disk is full after four bytes.
+    fn a_broken_save(path: &Path) -> Buffer {
+        std::fs::write(path, "alpha").unwrap();
+        let mut buffer = open(path, "mine, longer");
+        WRITES_LEFT.set(Some(4));
+        let ended = save(&mut buffer, &Overwrite::Nothing);
+        assert!(matches!(ended, Saved::Broken(_)), "{ended:?}");
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "mine");
+        buffer
+    }
+
+    #[test]
+    fn a_save_after_one_that_broke_off_is_not_refused() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("a.txt");
+        let mut buffer = a_broken_save(&path);
+        assert_eq!(save(&mut buffer, &Overwrite::Nothing), Saved::Written);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "mine, longer");
+    }
+
+    #[test]
+    fn a_change_after_a_save_that_broke_off_is_not_written_over() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("a.txt");
+        let mut buffer = a_broken_save(&path);
+        std::fs::write(&path, "theirs").unwrap();
+        let theirs = disk::stamp(&path).unwrap();
+        let ended = save(&mut buffer, &Overwrite::Nothing);
+        assert_eq!(ended, Saved::Refused(theirs));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "theirs");
+    }
+
+    #[test]
+    fn a_save_writes_over_what_it_names_and_no_other_change() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("a.txt");
+        std::fs::write(&path, "alpha").unwrap();
+        let mut buffer = open(&path, "mine");
+        std::fs::write(&path, "one").unwrap();
+        let one = disk::stamp(&path).unwrap();
+        std::fs::write(&path, "two").unwrap();
+        let two = disk::stamp(&path).unwrap();
+        let ended = save(&mut buffer, &Overwrite::Only(one));
+        assert_eq!(ended, Saved::Refused(two.clone()));
+        // The copy that a save keeps while it writes does not stay either.
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
+        assert_eq!(save(&mut buffer, &Overwrite::Only(two)), Saved::Written);
+        assert_eq!(buffer.text_from, disk::stamp(&path).unwrap());
+        std::fs::write(&path, "three").unwrap();
+        assert_eq!(save(&mut buffer, &Overwrite::Anything), Saved::Written);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "mine");
+    }
+
+    #[test]
+    fn a_check_refuses_what_the_save_would() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("a.txt");
+        std::fs::write(&path, "alpha").unwrap();
+        let mut buffer = open(&path, "mine");
+        let mut check = |over: &Overwrite| buffer.check_save(over).unwrap();
+        assert_eq!(check(&Overwrite::Nothing), None);
+        std::fs::write(&path, "theirs").unwrap();
+        let theirs = disk::stamp(&path).unwrap();
+        assert_eq!(check(&Overwrite::Nothing), Some(theirs.clone()));
+        assert_eq!(check(&Overwrite::Only(theirs)), None);
+        std::fs::write(&path, "mine").unwrap();
+        assert_eq!(check(&Overwrite::Nothing), None);
+        // The disk had the text, so what a formatter makes of it can be written.
+        buffer.rope = Rope::from("mine, formatted");
+        assert_eq!(save(&mut buffer, &Overwrite::Nothing), Saved::Written);
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(buffer.check_save(&Overwrite::Nothing).unwrap(), None);
+    }
+
+    #[test]
+    fn a_large_file_is_asked_about_only_once_it_has_changed() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("a.txt");
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len(17 * 1024 * 1024).unwrap();
+        let mut buffer = Buffer::new(BufferId::next(), path.clone());
+        assert!(matches!(buffer.text_from, DiskStamp::Large { .. }));
+        for _ in 0..2 {
+            assert_eq!(buffer.check_save(&Overwrite::Nothing).unwrap(), None);
+            assert_eq!(save(&mut buffer, &Overwrite::Nothing), Saved::Written);
+            assert!(matches!(buffer.text_from, DiskStamp::Large { .. }));
+        }
+        file.set_len(18 * 1024 * 1024).unwrap();
+        let theirs = disk::stamp(&path).unwrap();
+        let checked = buffer.check_save(&Overwrite::Nothing).unwrap();
+        assert_eq!(checked, Some(theirs.clone()));
+        let ended = save(&mut buffer, &Overwrite::Nothing);
+        assert_eq!(ended, Saved::Refused(theirs.clone()));
+        let ended = save(&mut buffer, &Overwrite::Only(theirs));
+        assert_eq!(ended, Saved::Written);
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 17 * 1024 * 1024);
+    }
+
+    #[test]
+    fn a_text_can_come_from_no_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("a.txt");
+        let mut buffer = open(&path, "mine");
+        assert_eq!(buffer.text_from, DiskStamp::NoFile);
+        std::fs::write(&path, "").unwrap();
+        let ended = save(&mut buffer, &Overwrite::Nothing);
+        assert!(
+            matches!(ended, Saved::Refused(_)),
+            "an empty file is one too"
+        );
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(save(&mut buffer, &Overwrite::Nothing), Saved::Written);
+    }
 }
