@@ -838,6 +838,13 @@ pub const ALL: &[Test] = &[
         "cancelling_the_close_of_a_deleted_file_keeps_it_over_a_restart",
         cancelling_the_close_of_a_deleted_file_keeps_it_over_a_restart,
     ),
+    Test::headless_only("unsaved_text_of_a_file_on_disk_is_restored_unmarked", unsaved_text_of_a_file_on_disk_is_restored_unmarked),
+    Test::headless_only("a_new_file_saved_and_deleted_is_marked_after_a_restart", a_new_file_saved_and_deleted_is_marked_after_a_restart),
+    Test::headless_only("a_new_file_made_by_another_program_and_deleted_is_marked_after_a_restart", a_new_file_made_by_another_program_and_deleted_is_marked_after_a_restart),
+    #[cfg(not(windows))]
+    Test::headless_only("a_folder_moved_away_and_back_marks_and_unmarks_its_file", a_folder_moved_away_and_back_marks_and_unmarks_its_file),
+    #[cfg(unix)]
+    Test::headless_only("an_autosave_that_fails_again_after_a_save_says_so_again", an_autosave_that_fails_again_after_a_save_says_so_again),
     Test::headless_only(
         "autosave_does_not_write_a_deleted_file_again",
         autosave_does_not_write_a_deleted_file_again,
@@ -8498,7 +8505,6 @@ fn an_autosave_that_keeps_failing_says_so_once() {
         pass_autosaves(&mut lapce);
     }
     assert_eq!(messages(&lapce).len(), 1, "{:?}", messages(&lapce));
-    // A save that succeeds makes the next failure news again.
     std::fs::remove_dir(&new).unwrap();
     save(&mut lapce);
     wait_saved(&mut lapce, "new.txt", "xxxx");
@@ -9369,4 +9375,100 @@ fn an_edit_on_its_way_as_an_untitled_file_is_saved_is_saved_too() {
     wait_saved(&mut lapce, "z.txt", "typed NEW");
     assert!(!editors_on(&lapce, "z.txt")[0].changed);
     type_and_save(&mut lapce, "z.txt", "x");
+}
+
+fn unsaved_text_of_a_file_on_disk_is_restored_unmarked() {
+    let fixture = two_files();
+    let mut lapce = Lapce::start(fixture.clone());
+    open_confirmed(&mut lapce, "a.txt");
+    type_unsaved(&mut lapce, "NEW ");
+    drop(lapce);
+    let mut lapce = Lapce::start(autosaving(fixture));
+    lapce.settle();
+    assert!(!has_node(&lapce.snapshot(), &gone("a.txt")), "marked");
+    assert_eq!(editors_on(&lapce, "a.txt")[0].text, "NEW alpha\n");
+    pass_autosaves(&mut lapce);
+    type_unsaved(&mut lapce, "x");
+    pass_autosaves(&mut lapce);
+    wait_saved(&mut lapce, "a.txt", "xNEW alpha\n");
+}
+
+/// A file that was not there when it was opened, came by `how`, and is then deleted.
+fn came_and_went(how: impl FnOnce(&mut Lapce, &std::path::Path)) {
+    let fixture = two_files();
+    let new = fixture.workspace().join("new.txt");
+    let mut lapce = Lapce::start(fixture.clone());
+    open_path(&mut lapce, new.clone());
+    how(&mut lapce, &new);
+    type_unsaved(&mut lapce, "MORE ");
+    std::fs::remove_file(&new).unwrap();
+    wait_deleted(&mut lapce, "new.txt");
+    drop(lapce);
+    let mut lapce = Lapce::start(autosaving(fixture));
+    lapce.settle();
+    pass_autosaves(&mut lapce);
+    type_unsaved(&mut lapce, "x");
+    pass_autosaves(&mut lapce);
+    assert!(!new.exists(), "autosave wrote a deleted file");
+    assert!(
+        has_node(&lapce.snapshot(), &gone("new.txt")),
+        "no mark after a restart"
+    );
+}
+
+fn a_new_file_saved_and_deleted_is_marked_after_a_restart() {
+    came_and_went(|lapce, _| {
+        type_unsaved(lapce, "text ");
+        save(lapce);
+        wait_saved(lapce, "new.txt", "text ");
+    });
+}
+
+fn a_new_file_made_by_another_program_and_deleted_is_marked_after_a_restart() {
+    came_and_went(|lapce, new| {
+        std::fs::write(new, "theirs\n").unwrap();
+        lapce.wait_until_app("their text", |l| {
+            editors_on(l, "new.txt")[0].text == "theirs\n"
+        });
+    });
+}
+
+/// Windows moves no folder above a file that Lapce watches.
+#[cfg(not(windows))]
+fn a_folder_moved_away_and_back_marks_and_unmarks_its_file() {
+    let mut lapce = Lapce::start(two_files().file("d/e/c.txt", "c\n"));
+    let workspace = lapce.fixture.workspace().to_path_buf();
+    open_path(&mut lapce, workspace.join("d/e/c.txt"));
+    lapce.settle();
+    let away = tempfile::tempdir_in(workspace.parent().unwrap()).unwrap();
+    std::fs::rename(workspace.join("d"), away.path().join("d")).unwrap();
+    lapce.wait_for("c.txt's mark", |o| has_node(o, &gone("c.txt")));
+    std::fs::rename(away.path().join("d"), workspace.join("d")).unwrap();
+    lapce.wait_for("no mark", |o| !has_node(o, &gone("c.txt")));
+}
+
+#[cfg(unix)]
+fn an_autosave_that_fails_again_after_a_save_says_so_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut lapce = Lapce::start(autosaving(two_files().file("d/c.txt", "c\n")));
+    let folder = lapce.fixture.workspace().join("d");
+    open_path(&mut lapce, folder.join("c.txt"));
+    let writable = |yes: bool| {
+        let mode = if yes { 0o755 } else { 0o555 };
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode))
+            .unwrap();
+    };
+    let mut told = Vec::new();
+    for text in ["1", "2"] {
+        writable(false);
+        type_unsaved(&mut lapce, text);
+        pass_autosaves(&mut lapce);
+        told.push(messages(&lapce).len());
+        writable(true);
+        type_unsaved(&mut lapce, "x");
+        pass_autosaves(&mut lapce);
+        assert!(!editors_on(&lapce, "c.txt")[0].changed, "saved");
+    }
+    // The first message is still shown.
+    assert_eq!(told, [1, 2]);
 }
