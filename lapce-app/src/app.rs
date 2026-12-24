@@ -4561,7 +4561,7 @@ pub fn launch() {
     #[cfg(feature = "automation")]
     let _automation = cli.automation.then(start_automation);
 
-    let config = floem::AppConfig::default();
+    let config = floem::AppConfig::default().app_id("dev.lapce.lapce");
     #[cfg(feature = "automation")]
     let config = config.activate(!cli.automation);
     let (app_data, app) = AppData::start(
