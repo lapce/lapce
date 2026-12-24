@@ -4,6 +4,8 @@ use floem::peniko::kurbo::Vec2;
 use lapce_core::{buffer::rope_text::RopeText, rope_text_pos::RopeTextPosition};
 use lsp_types::Position;
 
+use crate::doc::offset_within;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct EditorLocation {
     pub path: PathBuf,
@@ -28,7 +30,24 @@ impl EditorPosition {
         match self {
             EditorPosition::Line(n) => text.first_non_blank_character_on_line(*n),
             EditorPosition::Position(position) => text.offset_of_position(position),
-            EditorPosition::Offset(offset) => *offset,
+            // The text can have changed since the offset was saved.
+            EditorPosition::Offset(offset) => offset_within(text.text(), *offset),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use lapce_core::buffer::rope_text::RopeTextVal;
+    use lapce_xi_rope::Rope;
+
+    use super::EditorPosition;
+
+    #[test]
+    fn a_saved_offset_is_held_within_a_text_that_changed_since() {
+        let text = RopeTextVal::new(Rope::from("a\u{e9}b"));
+        let offsets = [1, 2, 3, 4, 9]
+            .map(|offset| EditorPosition::Offset(offset).to_offset(&text));
+        assert_eq!(offsets, [1, 1, 3, 4, 4]);
     }
 }

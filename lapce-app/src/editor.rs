@@ -2157,36 +2157,7 @@ impl EditorData {
         if !deltas.is_empty() && !self.confirmed.get_untracked() {
             self.confirmed.set(true);
         }
-        for (_, delta, _) in deltas {
-            // self.inactive_apply_delta(delta);
-            self.update_snippet_offset(delta);
-            // self.update_breakpoints(delta);
-        }
         // self.update_signature();
-    }
-
-    fn update_snippet_offset(&self, delta: &RopeDelta) {
-        if self.snippet.with_untracked(|s| s.is_some()) {
-            self.snippet.update(|snippet| {
-                let mut transformer = Transformer::new(delta);
-                *snippet = Some(
-                    snippet
-                        .as_ref()
-                        .unwrap()
-                        .iter()
-                        .map(|(tab, (start, end))| {
-                            (
-                                *tab,
-                                (
-                                    transformer.transform(*start, false),
-                                    transformer.transform(*end, true),
-                                ),
-                            )
-                        })
-                        .collect(),
-                );
-            });
-        }
     }
 
     fn do_go_to_location(
