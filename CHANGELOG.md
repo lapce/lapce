@@ -31,7 +31,6 @@
 - Fix a crash that lost unsaved text after another program deleted an open file: its tabs now stay with their text, marked as deleted, and a save writes the file again
 - Show a message when a file can't be saved
 - Fix a save writing over what another program or window had written to the file: Lapce now marks a file that has changed on disk and asks before it overwrites it
-- Fix the text of a question or a message running out of its box: it wraps, and a long name or path is broken
 - Fix a renamed open file whose saves were lost or that did not take another program's changes: it is now the same open file under its new name, with its breakpoints, problems and places to go back to
 - Tell language servers of a renamed file
 - Fix every language server being sent the changes to files of every language: each hears of its own now
@@ -43,6 +42,7 @@
 - Fix a crash on typing after another program made an open file shorter, and keep the caret, selections and snippet placeholders of every editor on a file in place as its text changes
 - Start without `stderr.log` and `stdout.log` when they cannot be opened, and name a plugin that does not fit in the log instead of panicking
 - Fix typed letters showing late in the find field, the palette and other inputs
+- Fix the text of a question or a message running out of its box: it wraps, and a long name or path is broken
 - Fix a diff that stops before its end after its hidden lines are shown, or does not scroll at all
 - Fix the global search building every file it found, not only those in view (<https://github.com/lapce/lapce/issues/4044>)
 - Fix Lapce's windows having no icon of their own in a Wayland dock. On X11 the window class is `dev.lapce.lapce` now, no longer `lapce`
