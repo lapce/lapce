@@ -15,6 +15,7 @@
 
 - Fix a crash on Windows when a workspace is closed while a plugin still waits for its language server to start
 - End the plugins, language servers and terminals of a window when it is closed and others stay open
+- Fix a crash on closing all tabs of a group, or when another program deletes an open file, with a tab other than the first active
 - Fix incorrect syntax property lookup for Fish, Fluent, Forth, Fortran and F#
 - Fix an open file read half written when another program empties it before writing it
 - Fix an open file that never takes another program's changes when it was opened through a linked folder or a link
