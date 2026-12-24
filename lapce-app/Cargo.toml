@@ -65,12 +65,16 @@ zip              = { version = "0.6.6", default-features = false, features = ["d
 percent-encoding = { version = "2.3.1" }
 
 [target.'cfg(target_os="macos")'.dependencies]
-fs_extra = "1.2.0"
-dmg      = "0.1.1"
+core-foundation-sys = "0.8.6"
+dmg                 = "0.1.1"
+fs_extra            = "1.2.0"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [target.'cfg(windows)'.dependencies.windows-sys]
 workspace = true
-features  = ["Win32_Foundation", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"]
+features  = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"]
 
 [features]
 default        = ["updater", "vendored-fonts"]
@@ -85,11 +89,10 @@ vendored-fonts = []
 [dev-dependencies]
 criterion = "0.5"
 floem_mcp = { workspace = true }
+# Decodes screenshots, to check the focus ring's pixels.
+png = "0.17"
 # The tests send an input method's preedit as a window event; floem pins this version.
 winit = "=0.31.0-beta.5"
-
-[target.'cfg(unix)'.dev-dependencies]
-libc = "0.2"
 
 [[test]]
 name              = "app"

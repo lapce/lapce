@@ -17,6 +17,7 @@ use crate::{
     app::tooltip_label,
     command::LapceCommand,
     config::{LapceConfig, color::LapceColor},
+    focus_target::navigable,
     keyed_stack::keyed_stack,
     keypress::{
         KeyPress, KeyPressData,
@@ -303,7 +304,6 @@ pub fn keymap_view(editors: Editors, common: Rc<CommonData>) -> impl View {
                 .children(
                     text_input_view
                         .placeholder(|| "Search Key Bindings".to_string())
-                        .style(|s| s.keyboard_navigable())
                         .request_focus(|| {})
                         .style(move |s| {
                             s.width_pct(100.0)
@@ -556,7 +556,7 @@ fn keyboard_picker_view(
                         .background(config.color(LapceColor::PANEL_BACKGROUND))
                 }),
         )
-        .style(|s| s.keyboard_navigable())
+        .style(move |s| navigable(s, &config.get()))
         .on_event_stop(listener::KeyDown, move |cx, event| {
             // The picker records every key, Tab and Alt+Arrow included, so floem's focus moves
             // stay off.

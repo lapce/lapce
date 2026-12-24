@@ -191,7 +191,6 @@ impl CodeActionData {
 
     fn cancel(&self) {
         self.status.set(CodeActionStatus::Inactive);
-        self.common.focus.set(Focus::Workbench);
     }
 
     pub fn select(&self) {
@@ -204,6 +203,7 @@ impl CodeActionData {
                 });
         }
         self.cancel();
+        self.common.focus.set(Focus::Workbench);
     }
 
     fn run_focus_command(&self, cmd: &FocusCommand) -> CommandExecuted {

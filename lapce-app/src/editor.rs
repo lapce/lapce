@@ -1,11 +1,13 @@
 use std::{
     collections::{HashMap, HashSet},
+    path::PathBuf,
     rc::Rc,
     str::FromStr,
     sync::Arc,
     time::Duration,
 };
 
+use crossbeam_channel::RecvTimeoutError;
 use floem::{
     ViewId,
     action::{TimerToken, exec_after, show_context_menu},
@@ -14,8 +16,10 @@ use floem::{
     menu::Menu,
     prelude::SignalTrack,
     reactive::{
-        Effect, ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith,
+        Effect, Memo, ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate,
+        SignalWith,
     },
+    settle::PendingWork,
     ui_events::keyboard::Modifiers,
     ui_events::pointer::{PointerButton, PointerButtonEvent, PointerUpdate},
     views::editor::{
@@ -47,7 +51,13 @@ use lapce_core::{
     rope_text_pos::RopeTextPosition,
     selection::{InsertDrift, SelRegion, Selection},
 };
-use lapce_rpc::{buffer::BufferId, plugin::PluginId, proxy::ProxyResponse};
+use lapce_rpc::{
+    RpcError,
+    buffer::BufferId,
+    disk::{DiskStamp, Overwrite},
+    plugin::PluginId,
+    proxy::ProxyResponse,
+};
 use lapce_xi_rope::{Rope, RopeDelta, Transformer};
 use lsp_types::{
     CodeActionResponse, CompletionItem, CompletionTextEdit, GotoDefinitionResponse,
@@ -67,13 +77,15 @@ use crate::{
     completion::CompletionStatus,
     config::LapceConfig,
     db::LapceDb,
-    doc::{Doc, DocContent, DocumentHighlight},
+    doc::{AfterSave, Doc, DocContent, DocumentHighlight, SaveBy, hold_within},
     editor_tab::EditorTabChild,
     id::{DiffEditorId, EditorTabId},
     inline_completion::{InlineCompletionItem, InlineCompletionStatus},
     keypress::{KeyPressFocus, condition::Condition},
     lsp::path_from_url,
-    main_split::{Editors, MainSplitData, SplitDirection, SplitMoveDirection},
+    main_split::{
+        Editors, MainSplitData, SplitDirection, SplitMoveDirection, UnsavedText,
+    },
     markdown::{
         MarkdownContent, from_marked_string, from_plaintext, parse_markdown,
     },
@@ -102,6 +114,12 @@ pub enum InlineFindDirection {
 pub struct EditorInfo {
     pub content: DocContent,
     pub unsaved: Option<String>,
+    /// Whether the file had been on disk when the session was stored.
+    #[serde(default)]
+    pub was_on_disk: bool,
+    /// What was on disk when the unsaved text was read from it or last saved.
+    #[serde(default)]
+    pub text_from: Option<DiskStamp>,
     pub offset: usize,
     pub scroll_offset: (f64, f64),
     pub confirmed: Option<bool>,
@@ -117,8 +135,12 @@ impl EditorInfo {
         let common = data.common.clone();
         match &self.content {
             DocContent::File { path, .. } => {
-                let (doc, new_doc) =
-                    data.get_doc(path.clone(), self.unsaved.clone());
+                let unsaved = self.unsaved.clone().map(|text| UnsavedText {
+                    text,
+                    was_on_disk: self.was_on_disk,
+                    text_from: self.text_from.clone(),
+                });
+                let (doc, _) = data.get_doc(path.clone(), unsaved);
                 let editor = editors.make_from_doc(
                     data.scope,
                     doc,
@@ -141,7 +163,6 @@ impl EditorInfo {
                         ignore_unconfirmed: false,
                         same_editor_tab: false,
                     },
-                    new_doc,
                     None,
                 );
 
@@ -384,7 +405,12 @@ impl EditorData {
         };
         EditorInfo {
             content: self.doc().content.get_untracked(),
+            text_from: unsaved
+                .is_some()
+                .then(|| doc.text_from.borrow().clone())
+                .flatten(),
             unsaved,
+            was_on_disk: doc.was_on_disk.get(),
             offset,
             scroll_offset: (scroll_offset.x, scroll_offset.y),
             confirmed: Some(self.confirmed.get_untracked()),
@@ -416,7 +442,7 @@ impl EditorData {
     }
 
     /// Get the line information for lines on the screen.
-    pub fn screen_lines(&self) -> RwSignal<ScreenLines> {
+    pub fn screen_lines(&self) -> Memo<ScreenLines> {
         self.editor.screen_lines
     }
 
@@ -427,6 +453,13 @@ impl EditorData {
         };
 
         doc
+    }
+
+    /// The editor's document, or `None` once the editor's scope has ended. [`Editors`] can still
+    /// hold such an editor.
+    pub fn try_doc_untracked(&self) -> Option<Rc<Doc>> {
+        let doc: Rc<dyn ::std::any::Any> = self.editor.try_doc_untracked()?;
+        doc.downcast().ok()
     }
 
     /// The signal for the editor's document.
@@ -691,7 +724,11 @@ impl EditorData {
                     cursor.set_insert(selection);
                 }
             }
-            _ => movement::do_multi_selection(&self.editor, &mut cursor, cmd),
+            _ => {
+                movement::do_multi_selection(&self.editor, &mut cursor, cmd);
+                // An undone selection can be one from before an edit made the text shorter.
+                hold_within(&mut cursor, rope_text.text());
+            }
         };
 
         self.editor.cursor.set(cursor);
@@ -2158,7 +2195,22 @@ impl EditorData {
         self.apply_deltas(&[(text, delta, inval_lines)]);
     }
 
+    /// Makes edits that no person typed. Before the file's text is there they wait for it.
     pub fn do_text_edit(&self, edits: &[TextEdit]) {
+        let doc = self.doc();
+        if !doc.loaded() {
+            if let Some(path) = doc.content.with_untracked(|c| c.path().cloned()) {
+                let location = EditorLocation {
+                    path,
+                    position: None,
+                    scroll_offset: None,
+                    ignore_unconfirmed: false,
+                    same_editor_tab: false,
+                };
+                self.go_to_location(location, Some(edits.to_vec()));
+            }
+            return;
+        }
         let (selection, edits) = self.doc().buffer.with_untracked(|buffer| {
             let selection = self.cursor().get_untracked().edit_selection(buffer);
             let edits = edits
@@ -2182,36 +2234,7 @@ impl EditorData {
         if !deltas.is_empty() && !self.confirmed.get_untracked() {
             self.confirmed.set(true);
         }
-        for (_, delta, _) in deltas {
-            // self.inactive_apply_delta(delta);
-            self.update_snippet_offset(delta);
-            // self.update_breakpoints(delta);
-        }
         // self.update_signature();
-    }
-
-    fn update_snippet_offset(&self, delta: &RopeDelta) {
-        if self.snippet.with_untracked(|s| s.is_some()) {
-            self.snippet.update(|snippet| {
-                let mut transformer = Transformer::new(delta);
-                *snippet = Some(
-                    snippet
-                        .as_ref()
-                        .unwrap()
-                        .iter()
-                        .map(|(tab, (start, end))| {
-                            (
-                                *tab,
-                                (
-                                    transformer.transform(*start, false),
-                                    transformer.transform(*end, true),
-                                ),
-                            )
-                        })
-                        .collect(),
-                );
-            });
-        }
     }
 
     fn do_go_to_location(
@@ -2239,26 +2262,16 @@ impl EditorData {
     pub fn go_to_location(
         &self,
         location: EditorLocation,
-        new_doc: bool,
         edits: Option<Vec<TextEdit>>,
     ) {
-        if !new_doc {
-            self.do_go_to_location(location, edits);
-        } else {
-            let loaded = self.doc().loaded;
-            let editor = self.clone();
-            self.scope.create_effect(move |prev_loaded| {
-                if prev_loaded == Some(true) {
-                    return true;
-                }
-
-                let loaded = loaded.get();
-                if loaded {
-                    editor.do_go_to_location(location.clone(), edits.clone());
-                }
-                loaded
-            });
-        }
+        let doc = self.doc();
+        let editor = self.clone();
+        let buffer_id = doc.buffer_id;
+        doc.when_loaded(self.scope, move || {
+            if editor.doc().buffer_id == buffer_id {
+                editor.do_go_to_location(location, edits);
+            }
+        });
     }
 
     pub fn go_to_position(
@@ -2390,14 +2403,32 @@ impl EditorData {
         }
     }
 
-    fn do_save(&self, after_action: impl FnOnce() + 'static) {
-        self.doc().save(after_action);
-    }
-
     pub fn save(
         &self,
         allow_formatting: bool,
         after_action: impl FnOnce() + 'static,
+    ) {
+        self.save_over(allow_formatting, Overwrite::Nothing, Box::new(after_action));
+    }
+
+    fn save_over(&self, allow_formatting: bool, over: Overwrite, after: AfterSave) {
+        let editor = self.clone();
+        let again =
+            move |over, after| editor.save_over(allow_formatting, over, after);
+        self.save_by(
+            SaveBy::Person(Rc::new(again)),
+            allow_formatting,
+            over,
+            after,
+        );
+    }
+
+    pub fn save_by(
+        &self,
+        by: SaveBy,
+        allow_formatting: bool,
+        over: Overwrite,
+        after: AfterSave,
     ) {
         let doc = self.doc();
         let is_pristine = doc.is_pristine();
@@ -2406,15 +2437,18 @@ impl EditorData {
         if let DocContent::Scratch { .. } = &content {
             self.common
                 .internal_command
-                .send(InternalCommand::SaveScratchDoc2 { doc });
+                .send(InternalCommand::SaveScratchDoc { doc });
             return;
         }
 
-        if content.path().is_some() && is_pristine {
+        if content.path().is_some()
+            && is_pristine
+            && !doc.deleted.get_untracked()
+            && !doc.changed_on_disk.get_untracked()
+        {
             return;
         }
 
-        let config = self.common.config.get_untracked();
         let DocContent::File { path, .. } = content else {
             return;
         };
@@ -2422,40 +2456,84 @@ impl EditorData {
         // If we are disallowing formatting (such as due to a manual save without formatting),
         // then we skip normalizing line endings as a common reason for that is large files.
         // (but if the save is typical, even if config format_on_save is false, we normalize)
-        if allow_formatting && config.editor.normalize_line_endings {
-            self.run_edit_command(&EditCommand::NormalizeLineEndings);
-        }
-
-        let rev = doc.rev();
+        let config = self.common.config.get_untracked();
+        let normalize = allow_formatting
+            && config.editor.normalize_line_endings
+            && doc.buffer.with_untracked(|buffer| {
+                buffer
+                    .line_ending()
+                    .normalize_delta(buffer.text())
+                    .is_some()
+            });
         let format_on_save = allow_formatting && config.editor.format_on_save;
-        if format_on_save {
-            let editor = self.clone();
-            let send = create_ext_action(self.scope, move |result| {
-                if let Ok(Ok(ProxyResponse::GetDocumentFormatting { edits })) =
-                    result
-                {
-                    let current_rev = editor.doc().rev();
-                    if current_rev == rev {
-                        editor.do_text_edit(&edits);
-                    }
-                }
-                editor.do_save(after_action);
-            });
-
-            let (tx, rx) = crossbeam_channel::bounded(1);
-            let proxy = self.common.proxy.clone();
-            std::thread::spawn(move || {
-                proxy.get_document_formatting(path, move |result| {
-                    if let Err(err) = tx.send(result) {
-                        tracing::error!("{:?}", err);
-                    }
-                });
-                let result = rx.recv_timeout(std::time::Duration::from_secs(1));
-                send(result);
-            });
-        } else {
-            self.do_save(after_action);
+        if !normalize && !format_on_save {
+            doc.write(by, over, after);
+            return;
         }
+
+        let editor = self.clone();
+        let checked = doc.clone();
+        doc.check_before_format(by, over, after, move |by, over, after| {
+            // The editor can have been closed since.
+            if editor.try_doc_untracked().is_none() {
+                checked.write(by, over, after);
+                return;
+            }
+            if normalize {
+                editor.run_edit_command(&EditCommand::NormalizeLineEndings);
+            }
+            if format_on_save {
+                editor.format_and_write(path, by, over, after);
+            } else {
+                checked.write(by, over, after);
+            }
+        });
+    }
+
+    fn format_and_write(
+        &self,
+        path: PathBuf,
+        by: SaveBy,
+        over: Overwrite,
+        after: AfterSave,
+    ) {
+        let rev = self.doc().rev();
+        let editor = self.clone();
+        let send = create_ext_action(self.scope, move |result| {
+            if let Ok(Ok(ProxyResponse::GetDocumentFormatting { edits })) = result {
+                let current_rev = editor.doc().rev();
+                if current_rev == rev {
+                    editor.do_text_edit(&edits);
+                }
+            }
+            editor.doc().write(by, over, after);
+        });
+
+        self.request_formatting(path, send);
+    }
+
+    /// Gives `send` the edits, or an error after a second without an answer.
+    fn request_formatting(
+        &self,
+        path: PathBuf,
+        send: impl FnOnce(Result<Result<ProxyResponse, RpcError>, RecvTimeoutError>)
+        + Send
+        + 'static,
+    ) {
+        // The request is over before its answer has passed through the thread.
+        let work = PendingWork::current().guard("formatting");
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let proxy = self.common.proxy.clone();
+        std::thread::spawn(move || {
+            proxy.get_document_formatting(path, move |result| {
+                if let Err(err) = tx.send(result) {
+                    tracing::error!("{:?}", err);
+                }
+            });
+            let result = rx.recv_timeout(Duration::from_secs(1));
+            send(result);
+            drop(work);
+        });
     }
 
     pub fn format(&self) {
@@ -2476,17 +2554,7 @@ impl EditorData {
                 }
             });
 
-            let (tx, rx) = crossbeam_channel::bounded(1);
-            let proxy = self.common.proxy.clone();
-            std::thread::spawn(move || {
-                proxy.get_document_formatting(path, move |result| {
-                    if let Err(err) = tx.send(result) {
-                        tracing::error!("{:?}", err);
-                    }
-                });
-                let result = rx.recv_timeout(std::time::Duration::from_secs(1));
-                send(result);
-            });
+            self.request_formatting(path, send);
         }
     }
 

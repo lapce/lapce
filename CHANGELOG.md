@@ -9,12 +9,37 @@
 - (Un)confirmed state of the editor is properly (re)stored
 - Implemented Folder/File choosing in remotes
 - The file explorer can now be focused with the mouse, and has keybinds for renaming/deleting files
+- Moving a file to the trash closes its tabs, except where they have unsaved text
+- A scroll bar's handle lights up in the theme's text colour under the pointer and while dragged
+- When Lapce hits an internal error (a panic), it writes a `crash-*.log` file with a backtrace to its logs folder and shows a notice with the file's path
 
 ### Bug Fixes
 
+- Fix a crash on Windows when a workspace is closed while a plugin still waits for its language server to start
+- End the plugins, language servers and terminals of a window when it is closed and others stay open
+- Fix a crash on closing all tabs of a group, or when another program deletes an open file, with a tab other than the first active
 - Fix incorrect syntax property lookup for Fish, Fluent, Forth, Fortran and F#
 - Fix typing after disabling modal editing in Normal mode (<https://github.com/lapce/lapce/issues/3811>)
+- Fix Run and Debug opening `run.toml` in place of its list, and a restarted run using its old configuration, while `run.toml` is still loading
+- Fix a preview going to the place of the file shown before it
+- Fix a rename that missed files that were not open, or froze Lapce, with `show-tab` off
+- Fix an open file read half written when another program empties it before writing it
+- Fix an open file that never takes another program's changes when it was opened through a linked folder or a link
+- Fix a crash that lost unsaved text after another program deleted an open file: its tabs now stay with their text, marked as deleted, and a save writes the file again
+- Show a message when a file can't be saved
+- Fix a save writing over what another program or window had written to the file: Lapce now marks a file that has changed on disk and asks before it overwrites it
+- Fix a renamed open file whose saves were lost or that did not take another program's changes: it is now the same open file under its new name, with its breakpoints, problems and places to go back to
+- Tell language servers of a renamed file
+- Fix every language server being sent the changes to files of every language: each hears of its own now
+- Fix a file open in two splits losing the caret of one of them on a restart
+- Fix a freeze after typing into a file before its text was there, as with a large file or a remote workspace
+- Fix Vim's line commands, such as `dd`, taking lines out of a read-only file's view
 - Fix crash on Save All after closing settings (<https://github.com/lapce/lapce/issues/3867>)
+- Fix a crash on opening the theme colour settings, and on closing, renaming or deleting a file after they were open
+- Fix a crash on typing after another program made an open file shorter, and keep the caret, selections and snippet placeholders of every editor on a file in place as its text changes
+- Start without `stderr.log` and `stdout.log` when they cannot be opened, and name a plugin that does not fit in the log instead of panicking
+- Fix typed letters showing late in the find field, the palette and other inputs
+- Fix a diff that stops before its end after its hidden lines are shown, or does not scroll at all
 
 ## 0.4.6
 

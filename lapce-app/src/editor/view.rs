@@ -9,7 +9,7 @@ use floem::{
     ParentView, Renderer, View, ViewId,
     action::{set_ime_allowed, set_ime_cursor_area},
     context::{PaintCx, StyleCx},
-    event::{EventPropagation, ImeEvent, listener},
+    event::listener,
     kurbo::Stroke,
     peniko::{
         Color,
@@ -61,6 +61,7 @@ use crate::{
     debug::{DapData, LapceBreakpoint},
     doc::DocContent,
     editor::gutter::FoldingDisplayItem,
+    focus_target::FocusTarget,
     keyed_stack::keyed_stack,
     main_split::dispose_after_update,
     text_input::TextInputBuilder,
@@ -162,6 +163,7 @@ pub fn editor_view(
     Effect::new(move |_| {
         doc.track();
         view_kind.track();
+        id.request_mark_view_layout_dirty();
         id.request_layout();
     });
 
@@ -179,6 +181,7 @@ pub fn editor_view(
         if last_rev == Some(rev) {
             return rev;
         }
+        id.request_mark_view_layout_dirty();
         id.request_layout();
         rev
     });
@@ -189,13 +192,15 @@ pub fn editor_view(
     Effect::new(move |last_rev| {
         let config = config.get();
         if !config.editor.sticky_header {
-            return (DocContent::Local, 0, 0, Rect::ZERO, 0, None);
+            return (DocContent::Local, 0, 0, Rect::ZERO, 0, None, None);
         }
 
         let doc = doc.get();
         let rect = viewport.get();
         let (screen_lines_len, screen_lines_first) = screen_lines
             .with(|lines| (lines.lines.len(), lines.lines.first().copied()));
+        // A sticky line's height follows the wrap, which building its layout does not track.
+        let wrap = editor2.editor.es.with(|es| es.wrap_method());
         let rev = (
             doc.content.get(),
             doc.buffer.with(|b| b.rev()),
@@ -203,6 +208,7 @@ pub fn editor_view(
             rect,
             screen_lines_len,
             screen_lines_first,
+            Some(wrap),
         );
         if last_rev.as_ref() == Some(&rev) {
             return rev;
@@ -235,15 +241,12 @@ pub fn editor_view(
     });
 
     let ed1 = e_data.editor.clone();
-    let ed2 = ed1.clone();
-    let ed3 = ed1.clone();
 
     let editor_window_origin = e_data.window_origin();
     let cursor = e_data.cursor();
     let find_focus = e_data.find_focus;
     let ime_allowed = e_data.common.window_common.ime_allowed;
     let editor_viewport = e_data.viewport();
-    let editor_cursor = e_data.cursor();
     Effect::new(move |_| {
         let active = is_active.get();
         if active && !find_focus.get() {
@@ -258,6 +261,8 @@ pub fn editor_view(
                     set_ime_allowed(true);
                 }
                 let (offset, affinity) = cursor.with(|c| (c.offset(), c.affinity()));
+                // The point follows the wrap, which building its layout does not track.
+                ed1.es.with(|es| es.wrap_method());
                 let (_, point_below) = ed1.points_of_offset(offset, affinity);
                 let window_origin = editor_window_origin.get();
                 let viewport = editor_viewport.get();
@@ -284,6 +289,9 @@ pub fn editor_view(
     }
 
     let doc = e_data.doc_signal();
+    let focus_targets = e_data.common.focus_targets;
+    let target = FocusTarget::Editor(e_data.id());
+    focus_targets.register(target.clone(), id);
     EditorView {
         id,
         editor: e_data,
@@ -291,35 +299,9 @@ pub fn editor_view(
         viewport,
         debug_breakline,
     }
-    .on_event(listener::ImePreedit, move |_, event| {
-        if !is_active.get_untracked() {
-            return EventPropagation::Continue;
-        }
-
-        if let ImeEvent::Preedit { text, cursor } = event {
-            if text.is_empty() {
-                ed2.clear_preedit();
-            } else {
-                let offset = editor_cursor.with_untracked(|c| c.offset());
-                ed2.set_preedit(text.clone(), *cursor, offset);
-            }
-        }
-        EventPropagation::Stop
-    })
-    .on_event(listener::ImeCommit, move |_, event| {
-        if !is_active.get_untracked() {
-            return EventPropagation::Continue;
-        }
-
-        {
-            let text = event;
-            ed3.clear_preedit();
-            ed3.receive_char(text);
-        }
-        EventPropagation::Stop
-    })
+    .on_cleanup(move || focus_targets.unregister(&target, id))
     .class(EditorViewClass)
-    .style(move |s| editor_style(config, doc, s))
+    .style(move |s| editor_style(config, doc, s).focusable())
 }
 
 impl EditorView {
@@ -1276,7 +1258,7 @@ fn get_sticky_header_info(
     };
 
     if total_sticky_lines == 0 {
-        sticky_header_height_signal.set(0.0);
+        set_sticky_header_height(sticky_header_height_signal, 0.0);
         return StickyHeaderInfo {
             sticky_lines: Vec::new(),
             last_sticky_should_scroll: false,
@@ -1307,11 +1289,17 @@ fn get_sticky_header_info(
         })
         .sum();
 
-    sticky_header_height_signal.set(sticky_header_height);
+    set_sticky_header_height(sticky_header_height_signal, sticky_header_height);
     StickyHeaderInfo {
         sticky_lines,
         last_sticky_should_scroll,
         y_diff,
+    }
+}
+
+fn set_sticky_header_height(signal: RwSignal<f64>, height: f64) {
+    if signal.get_untracked() != height {
+        signal.set(height);
     }
 }
 
@@ -1427,7 +1415,7 @@ fn editor_gutter_breakpoint_view(
     doc: DocSignal,
     daps: RwSignal<im::HashMap<DapId, DapData>>,
     breakpoints: RwSignal<BTreeMap<PathBuf, BTreeMap<usize, LapceBreakpoint>>>,
-    screen_lines: RwSignal<ScreenLines>,
+    screen_lines: Memo<ScreenLines>,
     common: Rc<CommonData>,
     icon_padding: f32,
 ) -> impl View {
@@ -1654,7 +1642,7 @@ fn editor_gutter_code_lens_view(
     window_tab_data: Rc<WindowTabData>,
     line: usize,
     lens: (PluginId, usize, im::Vector<CodeLens>),
-    screen_lines: RwSignal<ScreenLines>,
+    screen_lines: Memo<ScreenLines>,
     viewport: RwSignal<Rect>,
     icon_padding: f32,
 ) -> impl View {
@@ -1709,7 +1697,7 @@ fn editor_gutter_code_lens_view(
 
 fn editor_gutter_folding_view(
     window_tab_data: Rc<WindowTabData>,
-    screen_lines: RwSignal<ScreenLines>,
+    screen_lines: Memo<ScreenLines>,
     viewport: RwSignal<Rect>,
     folding_display_item: FoldingDisplayItem,
 ) -> impl View {
@@ -1766,7 +1754,7 @@ fn editor_gutter_folding_view(
 fn editor_gutter_code_lens(
     window_tab_data: Rc<WindowTabData>,
     doc: DocSignal,
-    screen_lines: RwSignal<ScreenLines>,
+    screen_lines: Memo<ScreenLines>,
     viewport: RwSignal<Rect>,
     icon_padding: f32,
 ) -> impl View {
@@ -1803,7 +1791,7 @@ fn editor_gutter_code_lens(
 fn editor_gutter_folding_range(
     window_tab_data: Rc<WindowTabData>,
     doc: DocSignal,
-    screen_lines: RwSignal<ScreenLines>,
+    screen_lines: Memo<ScreenLines>,
     viewport: RwSignal<Rect>,
 ) -> impl View {
     let config = window_tab_data.common.config;
@@ -2197,14 +2185,7 @@ fn editor_content(
         let id = editor_content_view.id();
         editor.editor_view_id.set(Some(id));
 
-        let editor2 = editor.clone();
         editor_content_view
-            .on_event_cont(listener::FocusGained, move |_, _| {
-                editor.editor_view_focused.notify();
-            })
-            .on_event_cont(listener::FocusLost, move |_, _| {
-                editor2.editor_view_focus_lost.notify();
-            })
             .on_event_cont(listener::PointerDown, move |cx, event| {
                 crate::pointer::capture_pointer(cx, event);
                 e_data.get_untracked().pointer_down(event);
@@ -2302,6 +2283,7 @@ fn editor_content(
 }
 
 fn search_editor_view(
+    owner: floem::views::editor::id::EditorId,
     find_editor: EditorData,
     find_focus: RwSignal<bool>,
     is_active: impl Fn(bool) -> bool + 'static + Copy,
@@ -2317,6 +2299,8 @@ fn search_editor_view(
     Stack::new()
         .children((
             TextInputBuilder::new()
+                .routed_as(FocusTarget::Find(owner))
+                .tab_by_keymap()
                 .is_focused(move || {
                     is_active(true)
                         && visual.get()
@@ -2324,6 +2308,7 @@ fn search_editor_view(
                         && !replace_focus.get()
                 })
                 .build_editor(find_editor)
+                .accessible_label("Find")
                 .on_event_cont(listener::PointerDown, move |_, _| {
                     find_focus.set(true);
                     replace_focus.set(false);
@@ -2383,6 +2368,7 @@ fn search_editor_view(
 }
 
 fn replace_editor_view(
+    owner: floem::views::editor::id::EditorId,
     replace_editor: EditorData,
     replace_active: RwSignal<bool>,
     replace_focus: RwSignal<bool>,
@@ -2395,6 +2381,8 @@ fn replace_editor_view(
     Stack::new()
         .children((
             TextInputBuilder::new()
+                .routed_as(FocusTarget::Replace(owner))
+                .tab_by_keymap()
                 .is_focused(move || {
                     is_active(true)
                         && visual.get()
@@ -2403,6 +2391,7 @@ fn replace_editor_view(
                         && replace_focus.get()
                 })
                 .build_editor(replace_editor)
+                .accessible_label("Replace")
                 .on_event_cont(listener::PointerDown, move |_, _| {
                     find_focus.set(true);
                     replace_focus.set(true);
@@ -2434,6 +2423,7 @@ fn find_view(
     replace_focus: RwSignal<bool>,
     is_active: impl Fn(bool) -> bool + 'static + Copy,
 ) -> impl View {
+    let owner = editor.with_untracked(|editor| editor.id());
     let common = find_editor.common.clone();
     let config = common.config;
     let find_visual = common.find.visual;
@@ -2484,6 +2474,7 @@ fn find_view(
                             )
                             .style(|s| s.padding_horiz(6.0)),
                             search_editor_view(
+                                owner,
                                 find_editor,
                                 find_focus,
                                 is_active,
@@ -2546,6 +2537,7 @@ fn find_view(
                                 s.width(width)
                             }),
                             replace_editor_view(
+                                owner,
                                 replace_editor,
                                 replace_active,
                                 replace_focus,
@@ -2795,10 +2787,58 @@ fn cancel_when_inactive(
 
 #[cfg(test)]
 mod tests {
-    use floem::reactive::{Effect, RwSignal, Scope, SignalGet, SignalUpdate};
+    use floem::{
+        headless::{HeadlessHarness, TestRoot},
+        reactive::{Effect, RwSignal, Scope, SignalGet, SignalUpdate},
+        views::{Decorators, Empty},
+    };
 
-    use super::cancel_when_inactive;
+    use super::{cancel_when_inactive, set_sticky_header_height};
     use crate::listener::Listener;
+
+    /// A window whose one view takes its height from `height`, as the sticky header does, with
+    /// its first passes settled and counted.
+    fn a_view_sized_by(height: RwSignal<f64>) -> HeadlessHarness {
+        let root = TestRoot::new();
+        let view =
+            Empty::new().style(move |s| s.width(100.0).height(height.get() as f32));
+        let mut harness = HeadlessHarness::new_with_size(root, view, 200.0, 200.0);
+        harness.settle().unwrap();
+        harness.counts();
+        harness
+    }
+
+    #[test]
+    fn writing_the_sticky_header_height_it_already_has_restyles_nothing() {
+        let height = RwSignal::new(40.0);
+        let mut harness = a_view_sized_by(height);
+        set_sticky_header_height(height, 40.0);
+        harness.settle().unwrap();
+        let counts = harness.counts();
+        assert_eq!(counts.restyles, 0, "{counts:?}");
+    }
+
+    #[test]
+    fn a_new_sticky_header_height_restyles_the_header() {
+        let height = RwSignal::new(40.0);
+        let mut harness = a_view_sized_by(height);
+        set_sticky_header_height(height, 60.0);
+        harness.settle().unwrap();
+        let counts = harness.counts();
+        assert_eq!(counts.restyles, 1, "{counts:?}");
+        assert_eq!(height.get_untracked(), 60.0);
+    }
+
+    #[test]
+    fn no_sticky_lines_after_a_header_write_a_height_of_0() {
+        let height = RwSignal::new(40.0);
+        let mut harness = a_view_sized_by(height);
+        set_sticky_header_height(height, 0.0);
+        harness.settle().unwrap();
+        let counts = harness.counts();
+        assert_eq!(counts.restyles, 1, "{counts:?}");
+        assert_eq!(height.get_untracked(), 0.0);
+    }
 
     #[test]
     fn a_completion_a_command_starts_as_its_editor_becomes_active_is_kept() {

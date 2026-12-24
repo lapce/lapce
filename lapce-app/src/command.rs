@@ -774,10 +774,15 @@ pub enum InternalCommand {
         buttons: Vec<AlertButton>,
     },
     HideAlert,
-    SaveScratchDoc {
-        doc: Rc<Doc>,
+    ShowError {
+        title: String,
+        message: String,
     },
-    SaveScratchDoc2 {
+    /// Lapce itself has deleted the file, or the folder with what is in it.
+    PathDeleted {
+        path: PathBuf,
+    },
+    SaveScratchDoc {
         doc: Rc<Doc>,
     },
     UpdateProxyStatus {

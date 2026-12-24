@@ -269,14 +269,18 @@ impl View for FocusText {
                 }
             }
             self.set_text_layout();
+            self.id.request_mark_view_layout_dirty();
             self.id.request_layout();
+            self.id.request_paint();
         }
     }
 
     fn style_pass(&mut self, cx: &mut floem::context::StyleCx<'_>) {
         if self.style.read(cx) {
             self.set_text_layout();
+            self.id.request_mark_view_layout_dirty();
             self.id.request_layout();
+            self.id.request_paint();
         }
     }
 
@@ -292,5 +296,103 @@ impl View for FocusText {
         } else if let Some(text_layout) = self.text_layout.as_ref() {
             text_layout.draw(cx, point);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use floem::{
+        headless::{HeadlessHarness, TestRoot},
+        peniko::Color,
+        prelude::*,
+    };
+
+    use super::focus_text;
+
+    /// The frames painted after `change` to a text in a box that stays the size it is.
+    fn paints_after(change: impl FnOnce(Signals)) -> u64 {
+        let root = TestRoot::new();
+        let signals = Signals {
+            text: RwSignal::new("a".to_string()),
+            indices: RwSignal::new(Vec::new()),
+            focus_color: RwSignal::new(Color::BLACK),
+            color: RwSignal::new(Color::BLACK),
+        };
+        let Signals {
+            text,
+            indices,
+            focus_color,
+            color,
+        } = signals;
+        let view = focus_text(
+            move || text.get(),
+            move || indices.get(),
+            move || focus_color.get(),
+        )
+        .style(move |s| s.size(100.0, 20.0).color(color.get()));
+        let mut harness = HeadlessHarness::new(root, view);
+        harness.settle().unwrap();
+        harness.counts();
+        change(signals);
+        harness.settle().unwrap();
+        harness.counts().paints
+    }
+
+    #[derive(Clone, Copy)]
+    struct Signals {
+        text: RwSignal<String>,
+        indices: RwSignal<Vec<usize>>,
+        focus_color: RwSignal<Color>,
+        color: RwSignal<Color>,
+    }
+
+    #[test]
+    fn a_change_that_keeps_the_size_is_painted() {
+        let paints = [
+            ("nothing", paints_after(|_| {})),
+            ("text", paints_after(|s| s.text.set("b".to_string()))),
+            ("indices", paints_after(|s| s.indices.set(vec![0]))),
+            (
+                "focus colour",
+                paints_after(|s| s.focus_color.set(Color::WHITE)),
+            ),
+            ("colour", paints_after(|s| s.color.set(Color::WHITE))),
+        ]
+        .map(|(what, paints)| (what, paints > 0));
+        assert_eq!(
+            paints,
+            [
+                ("nothing", false),
+                ("text", true),
+                ("indices", true),
+                ("focus colour", true),
+                ("colour", true),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_text_that_changed_is_as_large_as_one_that_was_so_from_the_start() {
+        let root = TestRoot::new();
+        let text = RwSignal::new("a".to_string());
+        let size = RwSignal::new(10.0);
+        let changed = focus_text(move || text.get(), Vec::new, || Color::BLACK)
+            .style(move |s| s.font_size(size.get()));
+        let fresh =
+            focus_text(|| "a longer text".to_string(), Vec::new, || Color::BLACK)
+                .style(|s| s.font_size(20.0));
+        let ids = [changed.id(), fresh.id()];
+        let mut harness = HeadlessHarness::new(
+            root,
+            Stack::vertical()
+                .children([changed.into_any(), fresh.into_any()])
+                .style(|s| s.items_start()),
+        );
+        harness.settle().unwrap();
+        let sizes = || ids.map(|id| id.get_layout().unwrap().size);
+        text.set("a longer text".to_string());
+        size.set(20.0);
+        harness.settle().unwrap();
+        assert_eq!(sizes()[0], sizes()[1]);
     }
 }

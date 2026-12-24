@@ -25,7 +25,7 @@ use lapce_core::{
 use lapce_rpc::{
     file::{
         Duplicating, FileNodeItem, FileNodeViewKind, Naming, NamingState, NewNode,
-        Renaming,
+        Renaming, plain_path,
     },
     proxy::{PathRequest, ProxyResponse},
 };
@@ -178,11 +178,7 @@ impl FileExplorerData {
     pub fn trash_selected(&self) {
         if let Some(file) = self.select.get_untracked() {
             if let Some(path) = file.path() {
-                self.common.proxy.trash_path(path.to_path_buf(), |res| {
-                    if let Err(err) = res {
-                        tracing::warn!("Failed to trash path: {:?}", err);
-                    }
-                })
+                self.common.trash(path.to_path_buf());
             }
         }
     }
@@ -366,6 +362,10 @@ impl FileExplorerData {
                         .parent()
                         .unwrap_or("".as_ref())
                         .join(new_relative_path);
+                    let new_path = plain_path(&new_path);
+                    if new_path == *current_path {
+                        return RenamedPath::NameUnchanged;
+                    }
 
                     RenamedPath::Renamed {
                         current_path: current_path.to_owned(),
@@ -650,20 +650,14 @@ impl FileExplorerData {
             // TODO: it is common for shift+right click to make 'Move file to trash' an actual
             // Delete, which can be useful for large files.
             let path = path_a.clone();
-            let proxy = common.proxy.clone();
+            let trash_common = common.clone();
             let trash_text = if is_dir {
                 "Move Directory to Trash"
             } else {
                 "Move File to Trash"
             };
             menu = menu.item(trash_text, |i| {
-                i.action(move || {
-                    proxy.trash_path(path.clone(), |res| {
-                        if let Err(err) = res {
-                            tracing::warn!("Failed to trash path: {:?}", err);
-                        }
-                    })
-                })
+                i.action(move || trash_common.trash(path.clone()))
             });
         }
 

@@ -10,18 +10,21 @@ use floem::{
     ext_event::create_ext_action,
     file::{FileDialogOptions, FileInfo},
     peniko::kurbo::{Point, Rect, Vec2},
-    reactive::{Memo, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
+    reactive::{Effect, Memo, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
     ui_events::keyboard::Modifiers,
     views::editor::id::EditorId,
 };
 use itertools::Itertools;
 use lapce_core::{
     buffer::rope_text::RopeText, command::FocusCommand, cursor::Cursor,
-    rope_text_pos::RopeTextPosition, selection::Selection, syntax::Syntax,
+    rope_text_pos::RopeTextPosition, selection::Selection,
 };
 use lapce_rpc::{
+    RpcError,
     buffer::BufferId,
     core::FileChanged,
+    disk::DiskStamp,
+    file::path_after_rename,
     plugin::{PluginId, VoltID},
     proxy::ProxyResponse,
 };
@@ -47,6 +50,7 @@ use crate::{
     editor_tab::{
         EditorTabChild, EditorTabChildSource, EditorTabData, EditorTabInfo,
     },
+    focus_target::FocusTarget,
     id::{
         DiffEditorId, EditorTabId, KeymapId, SettingsId, SplitId,
         ThemeColorSettingsId, VoltViewId,
@@ -342,23 +346,6 @@ impl Editors {
         self.0.try_update(|editors| editors.remove(&id)).unwrap()
     }
 
-    pub fn get_editor_id_by_path(&self, path: &Path) -> Option<EditorId> {
-        self.0.with_untracked(|x| {
-            for (id, data) in x {
-                if data.doc().content.with_untracked(|x| {
-                    if let Some(doc_path) = x.path() {
-                        doc_path == path
-                    } else {
-                        false
-                    }
-                }) {
-                    return Some(*id);
-                }
-            }
-            None
-        })
-    }
-
     pub fn contains_untracked(&self, id: EditorId) -> bool {
         self.0.with_untracked(|editors| editors.contains_key(&id))
     }
@@ -386,6 +373,14 @@ impl Editors {
     ) -> O {
         self.0.with_untracked(f)
     }
+}
+
+/// The text of a document that a session kept, since it was not saved.
+pub struct UnsavedText {
+    pub text: String,
+    pub was_on_disk: bool,
+    /// What was on disk when the text was read from it or last saved, if the session says so.
+    pub text_from: Option<DiskStamp>,
 }
 
 #[derive(Clone)]
@@ -421,6 +416,36 @@ impl std::fmt::Debug for MainSplitData {
 }
 
 impl MainSplitData {
+    /// The editor tabs in split layout order: depth first from the root split, so left to right
+    /// and top to bottom.
+    pub fn editor_tabs_in_layout_order(
+        &self,
+    ) -> Vec<(EditorTabId, RwSignal<EditorTabData>)> {
+        let splits = self.splits.get();
+        let editor_tabs = self.editor_tabs.get();
+        let mut order = Vec::new();
+        let mut stack = vec![SplitContent::Split(self.root_split)];
+        while let Some(content) = stack.pop() {
+            match content {
+                SplitContent::EditorTab(id) => {
+                    if let Some(editor_tab) = editor_tabs.get(&id) {
+                        order.push((id, *editor_tab));
+                    }
+                }
+                SplitContent::Split(id) => {
+                    if let Some(split) = splits.get(&id) {
+                        split.with(|split| {
+                            stack.extend(
+                                split.children.iter().rev().map(|(_, c)| *c),
+                            );
+                        });
+                    }
+                }
+            }
+        }
+        order
+    }
+
     pub fn new(cx: Scope, common: Rc<CommonData>) -> Self {
         let splits = cx.create_rw_signal(im::HashMap::new());
         let active_editor_tab = cx.create_rw_signal(None);
@@ -511,6 +536,117 @@ impl MainSplitData {
         let handle = keypress.key_down(event, &editor);
         editor.get_code_actions();
         Some(handle)
+    }
+
+    /// What the workbench sends keys to, tracked: the active tab's editor, the focused side of its
+    /// diff editor, or the find or replace input while that has find focus; a tab that is not an
+    /// editor is itself the target.
+    pub fn focus_target(&self) -> Option<FocusTarget> {
+        let active_editor_tab = self.active_editor_tab.get()?;
+        let editor_tab = self
+            .editor_tabs
+            .with(|editor_tabs| editor_tabs.get(&active_editor_tab).copied())?;
+        let (_, _, child) = editor_tab.with(|editor_tab| {
+            editor_tab.children.get(editor_tab.active).cloned()
+        })?;
+        let editor = match &child {
+            EditorTabChild::Editor(editor_id) => self.editors.editor(*editor_id)?,
+            EditorTabChild::DiffEditor(diff_editor_id) => {
+                let diff_editor = self.diff_editors.with(|diff_editors| {
+                    diff_editors.get(diff_editor_id).cloned()
+                })?;
+                if diff_editor.focus_right.get() {
+                    diff_editor.right
+                } else {
+                    diff_editor.left
+                }
+            }
+            _ => return Some(FocusTarget::EditorTabChild(child)),
+        };
+        let find = &self.common.find;
+        if find.visual.get() && editor.find_focus.get() {
+            return Some(if find.replace_active.get() && find.replace_focus.get() {
+                FocusTarget::Replace(editor.id())
+            } else {
+                FocusTarget::Find(editor.id())
+            });
+        }
+        Some(FocusTarget::Editor(editor.id()))
+    }
+
+    /// Makes the editor tab showing `child` active with it, untracked. False when no editor tab
+    /// shows it.
+    pub fn focus_child(&self, child: &EditorTabChild) -> bool {
+        let shown = self.editor_tabs.with_untracked(|editor_tabs| {
+            editor_tabs.iter().find_map(|(id, editor_tab)| {
+                editor_tab
+                    .with_untracked(|editor_tab| {
+                        editor_tab.children.iter().position(|(_, _, c)| c == child)
+                    })
+                    .map(|index| (*id, *editor_tab, index))
+            })
+        });
+        let Some((id, editor_tab, index)) = shown else {
+            return false;
+        };
+        if editor_tab.with_untracked(|editor_tab| editor_tab.active) != index {
+            editor_tab.update(|editor_tab| editor_tab.active = index);
+        }
+        if self.active_editor_tab.get_untracked() != Some(id) {
+            self.active_editor_tab.set(Some(id));
+        }
+        true
+    }
+
+    /// Makes the editor tab showing `editor` active with it, as a diff editor's focused side if
+    /// it is one, untracked. Find focus is on with `find`, and replace focus as `find` holds.
+    /// False when no editor tab shows it.
+    pub fn focus_editor(&self, editor: EditorId, find: Option<bool>) -> bool {
+        let side = self.diff_editors.with_untracked(|diff_editors| {
+            diff_editors.values().find_map(|diff_editor| {
+                if diff_editor.left.id() == editor {
+                    Some((diff_editor.clone(), false))
+                } else if diff_editor.right.id() == editor {
+                    Some((diff_editor.clone(), true))
+                } else {
+                    None
+                }
+            })
+        });
+        let (data, child, side) = match side {
+            Some((diff_editor, right)) => (
+                if right {
+                    diff_editor.right.clone()
+                } else {
+                    diff_editor.left.clone()
+                },
+                EditorTabChild::DiffEditor(diff_editor.id),
+                Some((diff_editor.focus_right, right)),
+            ),
+            None => {
+                let Some(data) = self.editors.editor_untracked(editor) else {
+                    return false;
+                };
+                (data, EditorTabChild::Editor(editor), None)
+            }
+        };
+        if !self.focus_child(&child) {
+            return false;
+        }
+        if let Some((focus_right, right)) = side
+            && focus_right.get_untracked() != right
+        {
+            focus_right.set(right);
+        }
+        if data.find_focus.get_untracked() != find.is_some() {
+            data.find_focus.set(find.is_some());
+        }
+        if let Some(replace) = find
+            && self.common.find.replace_focus.get_untracked() != replace
+        {
+            self.common.find.replace_focus.set(replace);
+        }
+        true
     }
 
     /// The editor key presses and input method text go to: the active tab's editor, or the
@@ -617,10 +753,11 @@ impl MainSplitData {
         self.go_to_location(location, edits);
     }
 
+    /// The document of `path`, and whether it is new. `unsaved` is what a session kept of it.
     pub fn get_doc(
         &self,
         path: PathBuf,
-        unsaved: Option<String>,
+        unsaved: Option<UnsavedText>,
     ) -> (Rc<Doc>, bool) {
         let cx = self.scope;
         let doc = self.docs.with_untracked(|docs| docs.get(&path).cloned());
@@ -648,8 +785,12 @@ impl MainSplitData {
                     if let Ok(ProxyResponse::NewBufferResponse {
                         content,
                         read_only,
+                        on_disk,
+                        text_from,
                     }) = result
                     {
+                        local_doc.was_on_disk.set(on_disk);
+                        *local_doc.text_from.borrow_mut() = text_from.clone();
                         local_doc.init_content(Rope::from(content));
                         if read_only {
                             local_doc.content.update(|content| {
@@ -658,7 +799,20 @@ impl MainSplitData {
                                 }
                             });
                         } else if let Some(unsaved) = unsaved {
-                            local_doc.reload(Rope::from(unsaved), false);
+                            if unsaved.was_on_disk && !on_disk {
+                                local_doc.was_on_disk.set(true);
+                                local_doc.deleted.set(true);
+                            }
+                            if let (Some(unsaved_from), Some(text_from)) =
+                                (unsaved.text_from, text_from)
+                            {
+                                // The proxy has read the file as it is now.
+                                if unsaved_from != text_from {
+                                    local_doc.changed_on_disk.set(on_disk);
+                                    local_doc.comes_from(unsaved_from);
+                                }
+                            }
+                            local_doc.reload(Rope::from(unsaved.text), false);
                         }
                     }
                 });
@@ -685,7 +839,7 @@ impl MainSplitData {
             self.common.focus.set(Focus::Workbench);
         }
         let path = location.path.clone();
-        let (doc, new_doc) = self.get_doc(path.clone(), None);
+        let (doc, _) = self.get_doc(path.clone(), None);
 
         let child = self.get_editor_tab_child(
             EditorTabChildSource::Editor { path, doc },
@@ -694,7 +848,7 @@ impl MainSplitData {
         );
         if let EditorTabChild::Editor(editor_id) = child {
             if let Some(editor) = self.editors.editor_untracked(editor_id) {
-                editor.go_to_location(location, new_doc, edits);
+                editor.go_to_location(location, edits);
             }
         }
     }
@@ -803,9 +957,16 @@ impl MainSplitData {
             self.active_editor_tab.set(Some(editor_tab_id));
             editor_tab
         } else {
-            let (editor_tab_id, editor_tab) = editor_tabs.iter().next().unwrap();
-            self.active_editor_tab.set(Some(*editor_tab_id));
-            *editor_tab
+            let (editor_tab_id, editor_tab) =
+                Effect::untrack(|| self.editor_tabs_in_layout_order())
+                    .into_iter()
+                    .next()
+                    .or_else(|| {
+                        editor_tabs.iter().next().map(|(id, tab)| (*id, *tab))
+                    })
+                    .unwrap();
+            self.active_editor_tab.set(Some(editor_tab_id));
+            editor_tab
         };
 
         let is_same_diff_editor =
@@ -846,8 +1007,8 @@ impl MainSplitData {
                                         false
                                     };
 
-                                same_path
-                                    || doc.buffer.with_untracked(|b| b.is_pristine())
+                                // An edit can wait for the text of one that has none yet.
+                                same_path || (doc.loaded() && doc.is_pristine())
                             } else {
                                 false
                             }
@@ -1219,8 +1380,10 @@ impl MainSplitData {
 
         // check file exists in non active editor tabs
         if config.editor.show_tab && !ignore_unconfirmed && !same_editor_tab {
-            for (editor_tab_id, editor_tab) in &editor_tabs {
-                if Some(*editor_tab_id) != active_editor_tab_id {
+            for (editor_tab_id, editor_tab) in
+                Effect::untrack(|| self.editor_tabs_in_layout_order())
+            {
+                if Some(editor_tab_id) != active_editor_tab_id {
                     if let Some(index) =
                         editor_tab.with_untracked(|editor_tab| match &source {
                             EditorTabChildSource::Editor { path, .. } => editor_tab
@@ -1280,7 +1443,7 @@ impl MainSplitData {
                             EditorTabChildSource::NewFileEditor => None,
                         })
                     {
-                        self.active_editor_tab.set(Some(*editor_tab_id));
+                        self.active_editor_tab.set(Some(editor_tab_id));
                         editor_tab.update(|editor_tab| {
                             editor_tab.active = index;
                         });
@@ -1343,7 +1506,9 @@ impl MainSplitData {
             if let DocContent::Scratch { name, .. } = content {
                 let doc_exists = self.editors.with_editors_untracked(|editors| {
                     editors.iter().any(|(_, editor_data)| {
-                        let doc = editor_data.doc();
+                        let Some(doc) = editor_data.try_doc_untracked() else {
+                            return false;
+                        };
 
                         if let DocContent::Scratch {
                             name: current_name, ..
@@ -1907,7 +2072,9 @@ impl MainSplitData {
                 if is_dirty {
                     let exists = self.editors.with_editors_untracked(|editors| {
                         editors.iter().any(|(id, editor)| {
-                            let doc = editor.doc();
+                            let Some(doc) = editor.try_doc_untracked() else {
+                                return false;
+                            };
                             id != editor_id
                                 && doc.content.with_untracked(|content| {
                                     content == &doc_content
@@ -2367,43 +2534,57 @@ impl MainSplitData {
         }
     }
 
-    pub fn open_file_changed(&self, path: &Path, content: &FileChanged) {
+    pub fn open_file_changed(
+        &self,
+        path: &Path,
+        content: &FileChanged,
+        on_disk: Option<DiskStamp>,
+    ) {
         tracing::debug!("open_file_changed {:?}", path);
         match content {
             FileChanged::Change(content) => {
                 let doc = self.docs.with_untracked(|docs| docs.get(path).cloned());
-                let doc = match doc {
-                    Some(doc) => doc,
-                    None => return,
-                };
-                doc.handle_file_changed(Rope::from(content));
+                if let Some(doc) = doc {
+                    doc.handle_file_changed(Some(Rope::from(content)), on_disk);
+                }
+            }
+            FileChanged::Unreadable => {
+                let doc = self.docs.with_untracked(|docs| docs.get(path).cloned());
+                if let Some(doc) = doc {
+                    doc.handle_file_changed(None, on_disk);
+                }
             }
             FileChanged::Delete => {
-                if self.docs.with_untracked(|x| x.get(path).is_none()) {
-                    return;
+                let doc = self.docs.with_untracked(|docs| docs.get(path).cloned());
+                if let Some(doc) = doc {
+                    doc.deleted.set(true);
                 }
-                let Some(editor_id) = self.editors.get_editor_id_by_path(path)
-                else {
-                    return;
-                };
-                let id = editor_id.to_raw();
-                if let Some(tab_id) = self.editor_tabs.with_untracked(|x| {
-                    for (tab_id, tab_data) in x {
-                        if tab_data.with_untracked(|x| {
-                            x.children.iter().any(|(_, _, child)| child.id() == id)
-                        }) {
-                            return Some(*tab_id);
-                        }
-                    }
-                    None
-                }) {
-                    self.editor_tab_close(tab_id);
-                }
-                self.editors.remove(editor_id);
-                self.docs.update(|x| {
-                    x.remove(path);
-                });
             }
+        }
+    }
+
+    /// Closes the editor tabs of the files at or in `path` that have no unsaved text.
+    pub fn close_unchanged_in(&self, path: &Path) {
+        let mut tabs = Vec::new();
+        for (id, editor_tab) in self.editor_tabs.get_untracked() {
+            for (_, _, child) in editor_tab.get_untracked().children {
+                let EditorTabChild::Editor(editor_id) = child else {
+                    continue;
+                };
+                let Some(editor) = self.editors.editor_untracked(editor_id) else {
+                    continue;
+                };
+                let doc = editor.doc();
+                let is_in = doc.content.with_untracked(|content| {
+                    content.path().is_some_and(|file| file.starts_with(path))
+                });
+                if is_in && doc.is_pristine() {
+                    tabs.push((id, child));
+                }
+            }
+        }
+        for (id, child) in tabs {
+            self.editor_tab_child_close(id, child, false);
         }
     }
 
@@ -2445,109 +2626,137 @@ impl MainSplitData {
         self.get_editor_tab_child(EditorTabChildSource::NewFileEditor, false, false)
     }
 
+    /// Saves an untitled file at `path`, and goes on with it as the file there.
     pub fn save_as(&self, doc: Rc<Doc>, path: PathBuf, action: impl Fn() + 'static) {
-        let (buffer_id, doc_content, rev, content) = (
-            doc.buffer_id,
-            doc.content.get_untracked(),
-            doc.rev(),
-            doc.buffer.with_untracked(|b| b.to_string()),
-        );
-        match doc_content {
-            DocContent::Scratch { .. } => {
-                let send = {
-                    let path = path.clone();
-                    create_ext_action(self.scope, move |result| {
-                        if let Err(err) = result {
-                            event!(
-                                Level::WARN,
-                                "Failed to save as a file: {:?}",
-                                err
-                            );
-                        } else {
-                            let syntax = Syntax::init(&path);
-                            doc.content.set(DocContent::File {
-                                path: path.clone(),
-                                read_only: false,
-                            });
-                            doc.buffer.update(|buffer| {
-                                buffer.set_pristine();
-                            });
-                            doc.set_syntax(syntax);
-                            doc.trigger_syntax_change(None);
-                            action();
-                        }
-                    })
-                };
-                self.common.proxy.save_buffer_as(
-                    buffer_id,
-                    path,
-                    rev,
-                    content,
-                    true,
-                    Box::new(move |result| {
-                        send(result);
-                    }),
-                );
-            }
-            DocContent::Local => {}
-            DocContent::File { .. } => {}
-            DocContent::History(_) => {}
+        let DocContent::Scratch { name, .. } = doc.content.get_untracked() else {
+            return;
+        };
+        let error = |message| InternalCommand::ShowError {
+            title: "Save".to_string(),
+            message,
+        };
+        if let Some(open) = self.open_in_a_tab(&path) {
+            self.common.internal_command.send(error(open));
+            return;
         }
+        let rev = doc.rev();
+        let content = doc.buffer.with_untracked(|b| b.to_string());
+        let buffer_id = doc.buffer_id;
+        let send = {
+            let path = path.clone();
+            let main_split = self.clone();
+            create_ext_action(self.scope, move |result| {
+                if let Ok(ProxyResponse::SaveResponse { on_disk }) = &result {
+                    doc.text_from.borrow_mut().clone_from(on_disk);
+                }
+                if let Err(RpcError { message, .. }) = result {
+                    let message =
+                        format!("Can't save {}: {}", path.display(), message);
+                    main_split.common.internal_command.send(error(message));
+                } else if doc.rev() != rev {
+                    // The proxy has a text that later edits do not fit.
+                    main_split.save_as(doc, path, action);
+                } else {
+                    main_split.scratch_docs.update(|docs| {
+                        docs.remove(&name);
+                    });
+                    doc.was_on_disk.set(true);
+                    doc.buffer.update(|buffer| {
+                        buffer.set_pristine();
+                    });
+                    main_split.goes_on_as(&doc, path);
+                    action();
+                }
+            })
+        };
+        self.common
+            .proxy
+            .save_buffer_as(buffer_id, path, rev, content, true, send);
     }
 
-    pub fn save_as2(
-        &self,
-        doc: Rc<Doc>,
-        path: PathBuf,
-        action: impl Fn() + 'static,
-    ) {
-        let (buffer_id, doc_content, rev, content) = (
-            doc.buffer_id,
-            doc.content.get_untracked(),
-            doc.rev(),
-            doc.buffer.with_untracked(|b| b.to_string()),
-        );
-        match doc_content {
-            DocContent::Scratch { .. } => {
-                let send = {
-                    let path = path.clone();
-                    create_ext_action(self.scope, move |result| {
-                        if let Err(err) = result {
-                            event!(
-                                Level::WARN,
-                                "Failed to save as a file: {:?}",
-                                err
-                            );
-                        } else {
-                            let syntax = Syntax::init(&path);
-                            doc.content.set(DocContent::File {
-                                path: path.clone(),
-                                read_only: false,
-                            });
-                            doc.buffer.update(|buffer| {
-                                buffer.set_pristine();
-                            });
-                            doc.set_syntax(syntax);
-                            doc.trigger_syntax_change(None);
-                            action();
-                        }
-                    })
-                };
-                self.common.proxy.save_buffer_as(
-                    buffer_id,
-                    path,
-                    rev,
-                    content,
-                    true,
-                    Box::new(move |result| {
-                        send(result);
-                    }),
-                );
+    /// Why nothing can take the place of `path`, if a file at or in it is open in a tab.
+    pub fn open_in_a_tab(&self, path: &Path) -> Option<String> {
+        let editors = self.editor_tabs.get_untracked();
+        let mut docs = editors
+            .values()
+            .flat_map(|editor_tab| editor_tab.get_untracked().children)
+            .filter_map(|(_, _, child)| match child {
+                EditorTabChild::Editor(id) => {
+                    Some(self.editors.editor_untracked(id)?.doc())
+                }
+                EditorTabChild::DiffEditor(id) => {
+                    let diffs = self.diff_editors.get_untracked();
+                    Some(diffs.get(&id)?.right.doc())
+                }
+                _ => None,
+            });
+        let open = docs.find_map(|doc| {
+            let open = doc.content.with_untracked(|c| c.path().cloned())?;
+            open.starts_with(path).then_some(open)
+        })?;
+        Some(format!("{} is open in a tab", open.display()))
+    }
+
+    /// Goes on with every file at or in `from`, which is now `to`, under its new path.
+    pub fn path_renamed(&self, from: &Path, to: &Path) {
+        let after = |path: &Path| path_after_rename(path, from, to);
+        Effect::batch(|| {
+            let moved: Vec<_> = self.docs.with_untracked(|docs| {
+                docs.iter()
+                    .filter_map(|(path, doc)| Some((doc.clone(), after(path)?)))
+                    .collect()
+            });
+            self.docs
+                .update(|docs| docs.retain(|path, _| after(path).is_none()));
+            for (doc, path) in moved {
+                self.goes_on_as(&doc, path);
             }
-            DocContent::Local => {}
-            DocContent::File { .. } => {}
-            DocContent::History(_) => {}
-        }
+            // Those of files with no document too. What is there now the servers say themselves.
+            self.diagnostics
+                .update(|all| all.retain(|path, _| after(path).is_none()));
+
+            let rename = |locations: RwSignal<im::Vector<EditorLocation>>| {
+                locations.update(|locations| {
+                    for location in locations.iter_mut() {
+                        if let Some(path) = after(&location.path) {
+                            location.path = path;
+                        }
+                    }
+                });
+            };
+            rename(self.locations);
+            for editor_tab in self.editor_tabs.get_untracked().values() {
+                rename(editor_tab.with_untracked(|editor_tab| editor_tab.locations));
+            }
+
+            self.common.breakpoints.update(|all| {
+                let paths: Vec<_> = all.keys().cloned().collect();
+                for old in paths {
+                    if let Some(path) = after(&old) {
+                        if let Some(moved) = all.remove(&old) {
+                            all.insert(path, moved);
+                        }
+                    }
+                }
+            });
+        });
+    }
+
+    /// Goes on with `doc` as the file at `path`, in place of a document without a tab.
+    fn goes_on_as(&self, doc: &Rc<Doc>, path: PathBuf) {
+        // The servers can have told of the new name already.
+        let told = self.diagnostics.with_untracked(|all| {
+            let told = all.get(&path)?;
+            Some(told.diagnostics.get_untracked())
+        });
+        doc.diagnostics.diagnostics.set(told.unwrap_or_default());
+        self.diagnostics.update(|all| {
+            all.insert(path.clone(), doc.diagnostics.clone());
+        });
+        self.docs.update(|docs| {
+            docs.insert(path.clone(), doc.clone());
+        });
+        doc.goes_on_as(path);
     }
 
     fn get_name_for_new_file(&self) -> String {
@@ -2606,27 +2815,6 @@ impl MainSplitData {
             move |file: Option<FileInfo>| {
                 if let Some(mut file) = file {
                     main_split.save_as(
-                        doc.clone(),
-                        if let Some(path) = file.path.pop() {
-                            path
-                        } else {
-                            tracing::error!("No path");
-                            return;
-                        },
-                        move || {},
-                    );
-                }
-            },
-        );
-    }
-
-    pub fn save_scratch_doc2(&self, doc: Rc<Doc>) {
-        let main_split = self.clone();
-        save_as(
-            FileDialogOptions::new().title("Save File"),
-            move |file: Option<FileInfo>| {
-                if let Some(mut file) = file {
-                    main_split.save_as2(
                         doc.clone(),
                         if let Some(path) = file.path.pop() {
                             path

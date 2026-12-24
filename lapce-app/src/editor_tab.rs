@@ -132,7 +132,7 @@ pub enum EditorTabChildSource {
     Volt(VoltID),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum EditorTabChild {
     Editor(EditorId),
     DiffEditor(DiffEditorId),
@@ -163,6 +163,12 @@ impl EditorTabChildViewInfo {
                 .collect();
         (!states.is_empty()).then(|| states.join(", "))
     }
+}
+
+/// The file's name, and what there is to say of the file on disk.
+fn tab_name(path: &Path, disk_mark: &str) -> String {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    format!("{name}{disk_mark}")
 }
 
 impl EditorTabChild {
@@ -230,27 +236,24 @@ impl EditorTabChild {
                     );
                     match content {
                         DocContent::File { path, .. } => {
-                            Some((path, confirmed, is_pristine))
+                            Some((path, confirmed, is_pristine, doc.disk_mark()))
                         }
                         DocContent::Local => None,
                         DocContent::History(_) => None,
                         DocContent::Scratch { name, .. } => {
-                            Some((PathBuf::from(name), confirmed, is_pristine))
+                            Some((PathBuf::from(name), confirmed, is_pristine, ""))
                         }
                     }
                 } else {
                     None
                 };
                 let (icon, color, name, confirmed, is_pristine) = match path {
-                    Some((ref path, confirmed, is_pritine)) => {
+                    Some((ref path, confirmed, is_pritine, mark)) => {
                         let (svg, color) = config.file_svg(path);
                         (
                             svg,
                             color,
-                            path.file_name()
-                                .unwrap_or_default()
-                                .to_string_lossy()
-                                .into_owned(),
+                            tab_name(path, mark),
                             Some(confirmed),
                             is_pritine,
                         )
@@ -281,21 +284,22 @@ impl EditorTabChild {
                 let info = diff_editor_data
                     .map(|diff_editor_data| {
                         [diff_editor_data.left, diff_editor_data.right].map(|data| {
-                            let (content, is_pristine) =
+                            let (content, is_pristine, mark) =
                                 data.doc_signal().with(|doc| {
                                     (
                                         doc.content.get(),
                                         doc.buffer.with(|b| b.is_pristine()),
+                                        doc.disk_mark(),
                                     )
                                 });
                             match content {
                                 DocContent::File { path, .. } => {
-                                    Some((path, is_pristine))
+                                    Some((path, is_pristine, mark))
                                 }
                                 DocContent::Local => None,
                                 DocContent::History(_) => None,
                                 DocContent::Scratch { name, .. } => {
-                                    Some((PathBuf::from(name), is_pristine))
+                                    Some((PathBuf::from(name), is_pristine, ""))
                                 }
                             }
                         })
@@ -303,33 +307,24 @@ impl EditorTabChild {
                     .unwrap_or([None, None]);
 
                 let (icon, color, path, is_pristine) = match info {
-                    [Some((path, is_pristine)), None]
-                    | [None, Some((path, is_pristine))] => {
+                    [Some((path, is_pristine, mark)), None]
+                    | [None, Some((path, is_pristine, mark))] => {
                         let (svg, color) = config.file_svg(&path);
                         (
                             svg,
                             color,
-                            format!(
-                                "{} (Diff)",
-                                path.file_name()
-                                    .unwrap_or_default()
-                                    .to_string_lossy()
-                            ),
+                            format!("{} (Diff)", tab_name(&path, mark)),
                             is_pristine,
                         )
                     }
                     [
-                        Some((left_path, left_is_pristine)),
-                        Some((right_path, right_is_pristine)),
+                        Some((left_path, left_is_pristine, left_mark)),
+                        Some((right_path, right_is_pristine, right_mark)),
                     ] => {
                         let (svg, color) =
                             config.files_svg(&[&left_path, &right_path]);
-                        let [left_file_name, right_file_name] =
-                            [&left_path, &right_path].map(|path| {
-                                path.file_name()
-                                    .unwrap_or_default()
-                                    .to_string_lossy()
-                            });
+                        let left_file_name = tab_name(&left_path, left_mark);
+                        let right_file_name = tab_name(&right_path, right_mark);
                         (
                             svg,
                             color,

@@ -20,6 +20,7 @@ use crate::{
     dap_types::{
         self, DapId, RunDebugConfig, Scope, StackFrame, Stopped, ThreadId, Variable,
     },
+    disk::DiskStamp,
     file::PathObject,
     plugin::{PluginId, VoltInfo, VoltMetadata},
     proxy::ProxyStatus,
@@ -37,6 +38,8 @@ pub enum CoreRpc {
 #[serde(rename_all = "snake_case")]
 pub enum FileChanged {
     Change(String),
+    /// The file has changed to what is no text.
+    Unreadable,
     Delete,
 }
 
@@ -50,6 +53,9 @@ pub enum CoreNotification {
     OpenFileChanged {
         path: PathBuf,
         content: FileChanged,
+        /// What is on disk now, which `content` was read with.
+        #[serde(default)]
+        on_disk: Option<DiskStamp>,
     },
     CompletionResponse {
         request_id: usize,
@@ -258,8 +264,17 @@ impl CoreRpcHandler {
         self.notification(CoreNotification::DiffInfo { diff });
     }
 
-    pub fn open_file_changed(&self, path: PathBuf, content: FileChanged) {
-        self.notification(CoreNotification::OpenFileChanged { path, content });
+    pub fn open_file_changed(
+        &self,
+        path: PathBuf,
+        content: FileChanged,
+        on_disk: DiskStamp,
+    ) {
+        self.notification(CoreNotification::OpenFileChanged {
+            path,
+            content,
+            on_disk: Some(on_disk),
+        });
     }
 
     pub fn completion_response(

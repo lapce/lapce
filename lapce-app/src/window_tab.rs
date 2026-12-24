@@ -40,6 +40,7 @@ use lapce_rpc::{
     RpcError,
     core::CoreNotification,
     dap_types::{ConfigSource, RunDebugConfig},
+    disk::Overwrite,
     file::{Naming, PathObject},
     plugin::PluginId,
     proxy::{ProxyResponse, ProxyRpcHandler, ProxyStatus},
@@ -65,7 +66,7 @@ use crate::{
     config::LapceConfig,
     db::LapceDb,
     debug::{DapData, LapceBreakpoint, RunDebugMode, RunDebugProcess},
-    doc::DocContent,
+    doc::{DocContent, LeftOut, SaveBy},
     editor::{
         InlineFindDirection,
         location::{EditorLocation, EditorPosition},
@@ -73,6 +74,7 @@ use crate::{
     editor_tab::EditorTabChild,
     file_explorer::data::FileExplorerData,
     find::Find,
+    focus_target::{FocusTarget, FocusTargets},
     global_search::GlobalSearchData,
     hover::HoverData,
     id::WindowTabId,
@@ -159,7 +161,39 @@ pub struct CommonData {
     pub breakpoints: RwSignal<BTreeMap<PathBuf, BTreeMap<usize, LapceBreakpoint>>>,
     // the current focused view which will receive keyboard events
     pub keyboard_focus: RwSignal<Option<ViewId>>,
+    pub focus_targets: FocusTargets,
     pub window_common: Rc<WindowCommonData>,
+}
+
+impl CommonData {
+    pub fn show_error(&self, title: &str, message: String) {
+        self.internal_command.send(InternalCommand::ShowError {
+            title: title.to_string(),
+            message,
+        });
+    }
+
+    /// Moves a file or a folder to the trash, and closes the tabs that have no unsaved text of it.
+    pub fn trash(&self, path: PathBuf) {
+        let internal_command = self.internal_command;
+        let trashed = path.clone();
+        let send = create_ext_action(self.scope, move |result| match result {
+            Ok(_) => {
+                internal_command.send(InternalCommand::PathDeleted { path: trashed })
+            }
+            Err(RpcError { message, .. }) => {
+                internal_command.send(InternalCommand::ShowError {
+                    title: "Move to Trash".to_string(),
+                    message: format!(
+                        "Can't move {} to the trash: {}",
+                        trashed.display(),
+                        message
+                    ),
+                })
+            }
+        });
+        self.proxy.trash_path(path, send);
+    }
 }
 
 impl std::fmt::Debug for CommonData {
@@ -348,6 +382,7 @@ impl WindowTabData {
         }
 
         let proxy = new_proxy(
+            cx,
             workspace.clone(),
             all_disabled_volts,
             window_common.extra_plugin_paths.as_ref().clone(),
@@ -406,6 +441,7 @@ impl WindowTabData {
             window_origin: cx.create_rw_signal(Point::ZERO),
             breakpoints: cx.create_rw_signal(BTreeMap::new()),
             keyboard_focus: cx.create_rw_signal(None),
+            focus_targets: FocusTargets::new(cx),
             window_common: window_common.clone(),
         });
 
@@ -836,25 +872,16 @@ impl WindowTabData {
             }
 
             SaveAll => {
+                let left_out = Rc::new(LeftOut::new(self.common.clone()));
                 self.main_split.editors.with_editors_untracked(|editors| {
                     let mut paths = HashSet::new();
                     for (editor_id, editor_data) in editors.iter() {
-                        // Defensive safeguard: `floem`'s `Editor::doc()` panics if the reactive scope was
-                        // already destroyed. This catches "ghost" editors (like closed Settings or Plugin tabs)
-                        // that leaked into the map, preventing "Save All" from crashing the entire app.
-                        let doc_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            editor_data.doc()
-                        }));
-
-                        let doc = match doc_result {
-                            Ok(document) => document,
-                            Err(_) => {
-                                tracing::warn!(
-                                    "Ghost editor caught and bypassed during Save All. View ID: {:?}",
-                                    editor_id
-                                );
-                                continue;
-                            }
+                        let Some(doc) = editor_data.try_doc_untracked() else {
+                            tracing::warn!(
+                                "Save All passes over an editor that has ended: {:?}",
+                                editor_id
+                            );
+                            continue;
                         };
 
                         let should_save = if let DocContent::File { path, .. } =
@@ -871,7 +898,12 @@ impl WindowTabData {
                         };
 
                         if should_save {
-                            editor_data.save(true, || {});
+                            editor_data.save_by(
+                                SaveBy::SaveAll(left_out.clone()),
+                                true,
+                                Overwrite::Nothing,
+                                Box::new(|| {}),
+                            );
                         }
                     }
                 });
@@ -1373,7 +1405,7 @@ impl WindowTabData {
                 {
                     match diff {
                         FileDiff::Added(path) => {
-                            self.common.proxy.trash_path(path, Box::new(|_| {}));
+                            self.common.trash(path);
                         }
                         FileDiff::Modified(path) | FileDiff::Deleted(path) => {
                             self.common.proxy.git_discard_files_changes(vec![path]);
@@ -1382,7 +1414,7 @@ impl WindowTabData {
                             self.common
                                 .proxy
                                 .git_discard_files_changes(vec![old_path]);
-                            self.common.proxy.trash_path(new_path, Box::new(|_| {}));
+                            self.common.trash(new_path);
                         }
                     }
                 }
@@ -1721,78 +1753,34 @@ impl WindowTabData {
                 current_path,
                 new_path,
             } => {
-                let send_current_path = current_path.clone();
-                let send_new_path = new_path.clone();
+                let naming = self.file_explorer.naming;
+                if let Some(open) = self.main_split.open_in_a_tab(&new_path) {
+                    naming.update(|naming| naming.set_err(open));
+                    return;
+                }
+                let from = current_path.clone();
                 let file_explorer = self.file_explorer.clone();
-                let editors = self.main_split.editors;
+                let main_split = self.main_split.clone();
 
                 let send = create_ext_action(
                     self.scope,
                     move |response: Result<ProxyResponse, RpcError>| match response {
-                        Ok(response) => {
-                            // Get the canonicalized new path from the proxy.
-                            let new_path =
-                                if let ProxyResponse::CreatePathResponse { path } =
-                                    response
-                                {
-                                    path
-                                } else {
-                                    send_new_path
-                                };
-
-                            // If the renamed item is a file, update any editors the file is open
-                            // in to use the new path.
-                            // If the renamed item is a directory, update any editors in which a
-                            // file the renamed directory is an ancestor of is open to use the
-                            // file's new path.
-                            let renamed_editors_content: Vec<_> = editors
-                                .with_editors_untracked(|editors| {
-                                    editors
-                                        .values()
-                                        .map(|editor| editor.doc().content)
-                                        .filter(|content| {
-                                            content.with_untracked(|content| {
-                                                match content {
-                                                    DocContent::File {
-                                                        path,
-                                                        ..
-                                                    } => path.starts_with(
-                                                        &send_current_path,
-                                                    ),
-                                                    _ => false,
-                                                }
-                                            })
-                                        })
-                                        .collect()
-                                });
-
-                            for content in renamed_editors_content {
-                                content.update(|content| {
-                                    if let DocContent::File { path, .. } = content {
-                                        if let Ok(suffix) =
-                                            path.strip_prefix(&send_current_path)
-                                        {
-                                            *path = new_path.join(suffix);
-                                        }
-                                    }
-                                });
-                            }
-
+                        Ok(ProxyResponse::CreatePathResponse { path }) => {
+                            main_split.path_renamed(&from, &path);
                             file_explorer.reload();
-                            file_explorer.naming.set(Naming::None);
+                            naming.set(Naming::None);
+                        }
+                        Ok(response) => {
+                            tracing::error!("Not a rename's answer: {response:?}");
                         }
                         Err(err) => {
-                            file_explorer
-                                .naming
-                                .update(|naming| naming.set_err(err.message));
+                            naming.update(|naming| naming.set_err(err.message));
                         }
                     },
                 );
 
-                self.file_explorer.naming.update(Naming::set_pending);
-                self.common
-                    .proxy
-                    .rename_path(current_path.clone(), new_path, send);
+                naming.update(Naming::set_pending);
+                self.common.proxy.rename_path(current_path, new_path, send);
             }
             InternalCommand::FinishNewNode { is_dir, path } => {
                 let file_explorer = self.file_explorer.clone();
@@ -2041,11 +2029,15 @@ impl WindowTabData {
             InternalCommand::HideAlert => {
                 self.alert_data.active.set(false);
             }
+            InternalCommand::ShowError { title, message } => {
+                let typ = lsp_types::MessageType::ERROR;
+                self.show_message(&title, &ShowMessageParams { typ, message });
+            }
+            InternalCommand::PathDeleted { path } => {
+                self.main_split.close_unchanged_in(&path);
+            }
             InternalCommand::SaveScratchDoc { doc } => {
                 self.main_split.save_scratch_doc(doc);
-            }
-            InternalCommand::SaveScratchDoc2 { doc } => {
-                self.main_split.save_scratch_doc2(doc);
             }
             InternalCommand::UpdateProxyStatus { status } => {
                 self.common.proxy_status.set(Some(status));
@@ -2313,8 +2305,13 @@ impl WindowTabData {
                     }
                 });
             }
-            CoreNotification::OpenFileChanged { path, content } => {
-                self.main_split.open_file_changed(path, content);
+            CoreNotification::OpenFileChanged {
+                path,
+                content,
+                on_disk,
+            } => {
+                self.main_split
+                    .open_file_changed(path, content, on_disk.clone());
             }
             CoreNotification::VoltInstalled { volt, icon } => {
                 self.plugin.volt_installed(volt, icon);
@@ -2420,6 +2417,144 @@ impl WindowTabData {
             Focus::Panel(PanelKind::FileExplorer) => send(&self.file_explorer),
             _ => {}
         }
+    }
+
+    /// What Lapce sends keys to for its focus, tracked.
+    pub fn focus_target(&self) -> Option<FocusTarget> {
+        if self.alert_data.active.get() {
+            return Some(FocusTarget::Alert);
+        }
+        self.focus_state_target()
+    }
+
+    /// What Lapce's focus state sends keys to, tracked: [`WindowTabData::focus_target`] with no
+    /// alert showing.
+    pub fn focus_state_target(&self) -> Option<FocusTarget> {
+        Some(match self.common.focus.get() {
+            Focus::Workbench => return self.main_split.focus_target(),
+            Focus::Palette => FocusTarget::Editor(self.palette.input_editor.id()),
+            Focus::CodeAction => FocusTarget::CodeAction,
+            Focus::Rename => FocusTarget::Editor(self.rename.editor.id()),
+            Focus::AboutPopup => FocusTarget::About,
+            Focus::Panel(PanelKind::Terminal) => self
+                .terminal
+                .active_tab(true)
+                .and_then(|tab| tab.active_terminal(true))
+                .map(|terminal| FocusTarget::Terminal(terminal.term_id))
+                .unwrap_or(FocusTarget::Panel(PanelKind::Terminal)),
+            Focus::Panel(PanelKind::Search) => {
+                FocusTarget::Editor(self.global_search.editor.id())
+            }
+            Focus::Panel(PanelKind::Plugin) => {
+                FocusTarget::Editor(self.plugin.available.query_editor.id())
+            }
+            Focus::Panel(PanelKind::SourceControl) => {
+                FocusTarget::Editor(self.source_control.editor.id())
+            }
+            Focus::Panel(kind) => FocusTarget::Panel(kind),
+        })
+    }
+
+    /// Sets Lapce's focus to `target`, which floem's focus has moved into, untracked. The alert
+    /// and the panels Lapce sends no keys to leave it as it is.
+    pub fn follow_floem_focus(&self, target: &FocusTarget) {
+        let focus = match target {
+            FocusTarget::Editor(id) if *id == self.palette.input_editor.id() => {
+                Focus::Palette
+            }
+            FocusTarget::Editor(id) if *id == self.rename.editor.id() => {
+                Focus::Rename
+            }
+            FocusTarget::Editor(id) if *id == self.global_search.editor.id() => {
+                Focus::Panel(PanelKind::Search)
+            }
+            FocusTarget::Editor(id)
+                if *id == self.plugin.available.query_editor.id() =>
+            {
+                Focus::Panel(PanelKind::Plugin)
+            }
+            FocusTarget::Editor(id) if *id == self.source_control.editor.id() => {
+                Focus::Panel(PanelKind::SourceControl)
+            }
+            FocusTarget::Editor(id) => {
+                if !self.main_split.focus_editor(*id, None) {
+                    return;
+                }
+                Focus::Workbench
+            }
+            FocusTarget::Find(id) | FocusTarget::Replace(id) => {
+                let replace = matches!(target, FocusTarget::Replace(_));
+                if !self.main_split.focus_editor(*id, Some(replace)) {
+                    return;
+                }
+                Focus::Workbench
+            }
+            FocusTarget::EditorTabChild(child) => {
+                if !self.main_split.focus_child(child) {
+                    return;
+                }
+                Focus::Workbench
+            }
+            FocusTarget::CodeAction => Focus::CodeAction,
+            FocusTarget::About => Focus::AboutPopup,
+            FocusTarget::Alert => return,
+            FocusTarget::Panel(
+                kind @ (PanelKind::FileExplorer
+                | PanelKind::Search
+                | PanelKind::Plugin
+                | PanelKind::SourceControl
+                | PanelKind::Terminal),
+            ) => Focus::Panel(*kind),
+            FocusTarget::Panel(_) => return,
+            FocusTarget::Terminal(term_id) => {
+                self.terminal.focus_terminal(*term_id);
+                return;
+            }
+        };
+        if self.common.focus.get_untracked() != focus {
+            self.common.focus.set(focus);
+        }
+    }
+
+    /// Whether every key goes to Lapce while floem's focus is in `target`: an editor view or a
+    /// terminal, not a single-line input.
+    pub fn takes_every_key(&self, target: &FocusTarget) -> bool {
+        match target {
+            FocusTarget::Editor(id) => ![
+                self.palette.input_editor.id(),
+                self.rename.editor.id(),
+                self.global_search.editor.id(),
+                self.plugin.available.query_editor.id(),
+            ]
+            .contains(id),
+            FocusTarget::Terminal(_) => true,
+            _ => false,
+        }
+    }
+
+    /// Sets Lapce's focus to the workbench if it is still on a popup that has closed, untracked.
+    pub fn leave_closed_popup(&self) {
+        let closed = match self.common.focus.get_untracked() {
+            Focus::Palette => {
+                self.palette.status.get_untracked() == PaletteStatus::Inactive
+            }
+            Focus::Rename => !self.rename.active.get_untracked(),
+            Focus::CodeAction => {
+                self.code_action.get_untracked().status.get_untracked()
+                    == CodeActionStatus::Inactive
+            }
+            Focus::AboutPopup => !self.about_data.visible.get_untracked(),
+            Focus::Workbench | Focus::Panel(_) => false,
+        };
+        if closed {
+            self.common.focus.set(Focus::Workbench);
+        }
+    }
+
+    /// The view [`WindowTabData::focus_target`] is shown in, tracked.
+    pub fn focus_target_view(&self) -> Option<ViewId> {
+        let target = self.focus_target()?;
+        self.common.focus_targets.view(&target)
     }
 
     pub fn key_down<'a>(&self, event: impl Into<EventRef<'a>> + Copy) -> bool {

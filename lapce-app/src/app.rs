@@ -5,6 +5,7 @@ use floem::ui_events::pointer::PointerButton;
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
 use std::{
+    cell::Cell,
     io::{BufReader, IsTerminal, Read, Write},
     ops::Range,
     path::PathBuf,
@@ -15,6 +16,7 @@ use std::{
         atomic::AtomicU64,
         mpsc::{SyncSender, channel, sync_channel},
     },
+    time::Duration,
 };
 
 use anyhow::{Context, Result, anyhow};
@@ -38,7 +40,7 @@ use floem::{
     receiver_signal::ChannelSignal,
     style::{
         AlignItems, CursorStyle, Display, FlexDirection, JustifyContent, Position,
-        Style,
+        Style, Transition,
     },
     taffy::{
         Line,
@@ -89,6 +91,7 @@ use crate::{
         view::editor_container_view,
     },
     editor_tab::{EditorTabChild, EditorTabData},
+    focus_target::{FocusTarget, focus_target_view, popup_focus_scope},
     focus_text::focus_text,
     id::{EditorTabId, SplitId},
     keyed_stack::keyed_stack,
@@ -117,6 +120,7 @@ use crate::{
     workspace::{LapceWorkspace, LapceWorkspaceType},
 };
 
+pub mod crash;
 mod grammars;
 pub(crate) mod logging;
 
@@ -368,6 +372,7 @@ impl AppData {
                     .try_update(|windows| windows.remove(&window_id))
                     .unwrap();
                 if let Some(window_data) = window_data {
+                    window_data.shutdown_proxies();
                     dispose_after_update(window_data.scope);
                 }
                 if let Err(err) = db.save_app(self) {
@@ -717,16 +722,118 @@ impl AppData {
         let view_id = view.id();
         app_view_id.set(view_id);
 
+        // floem's focus follows Lapce's onto the view Lapce sends keys to, or the root when there
+        // is none.
+        let target_view = {
+            let window_data = window_data.clone();
+            Memo::new(move |_| window_data.focus_target_view().unwrap_or(view_id))
+        };
         view_id.request_focus();
+        let target_changed = Rc::new(Cell::new(false));
+        {
+            let target_changed = target_changed.clone();
+            Effect::new(move |_| {
+                target_view.track();
+                target_changed.set(true);
+            });
+        }
+        // Set when Lapce writes its focus state to a new target, which an alert showing or a
+        // popup's view closing does not do.
+        let focus_written = Rc::new(Cell::new(false));
+        {
+            let window_data = window_data.clone();
+            let focus_written = focus_written.clone();
+            let written = Memo::new(move |_| window_data.focus_state_target());
+            Effect::new(move |_| {
+                written.track();
+                focus_written.set(true);
+            });
+        }
+        let pocket_before = Cell::new(false);
+        let requested = Cell::new(None::<floem::ViewId>);
+        let last_target = Cell::new(None::<floem::ViewId>);
+        let last_focused = Cell::new(None::<floem::ViewId>);
+        let complete_window_data = window_data.clone();
 
         view.window_scale(move || window_scale.get())
-            .style(|s| s.keyboard_navigable())
+            .style(|s| s.focusable())
             .on_event_stop(listener::KeyDown, move |cx, key_event| {
-                // Lapce's keymaps own every key, so floem's focus moves and
-                // Space/Enter clicks stay off.
-                cx.prevent_default();
-                if key_down_window_data.key_down(key_event) {
-                    view_id.request_focus();
+                // floem's default for a key (Tab and Alt+arrow focus moves, Enter and Space
+                // clicks) acts only where Lapce neither handles the key nor routes every key.
+                let handled = key_down_window_data.key_down(key_event);
+                let keys_to_lapce = key_down_window_data
+                    .active_window_tab()
+                    .and_then(|tab| {
+                        tab.common
+                            .focus_targets
+                            .holding_focus(|view| {
+                                cx.window_state
+                                    .is_focus_within(view.get_element_id())
+                            })
+                            .map(|(target, _)| tab.takes_every_key(&target))
+                    })
+                    .unwrap_or(false);
+                if handled || keys_to_lapce {
+                    cx.prevent_default();
+                }
+            })
+            // Checked once each update has finished, so an input that asks for focus in the same
+            // update as a change of target, before Lapce's focus has settled, keeps it.
+            .on_event_cont(listener::UpdatePhaseComplete, move |cx, _| {
+                let window_state = &cx.window_state;
+                let tab = complete_window_data.active_window_tab();
+                let holder = tab.as_ref().and_then(|tab| {
+                    tab.common.focus_targets.holding_focus(|view| {
+                        window_state.is_focus_within(view.get_element_id())
+                    })
+                });
+                let focused = window_state.focused_view();
+                let moved = last_focused.replace(focused) != focused;
+                let written = focus_written.replace(false);
+                // A Lapce focus write earlier in this update wins over floem's move.
+                if moved
+                    && !written
+                    && let (Some(tab), Some((held, view))) = (&tab, &holder)
+                    && *view != target_view.get_untracked()
+                    && !tab.alert_data.active.get_untracked()
+                {
+                    tab.follow_floem_focus(held);
+                }
+                if let Some(tab) = &tab {
+                    tab.leave_closed_popup();
+                }
+                let target = target_view.get_untracked();
+                let changed = target_changed.replace(false);
+                if changed {
+                    requested.set(None);
+                }
+                let previous = last_target.replace(Some(target));
+                if window_state.is_focus_within(target.get_element_id()) {
+                    requested.set(None);
+                    pocket_before.set(false);
+                    return;
+                }
+                // Still on the view Lapce sent keys to before, which may be in another window tab.
+                let on_previous = previous.is_some_and(|previous| {
+                    previous != target
+                        && window_state.is_focus_within(previous.get_element_id())
+                });
+                // A pocket: a view Lapce does not route keys to that took floem's focus itself, such
+                // as an input or a list shown in an overlay.
+                let input = focused.is_some_and(|view| {
+                    tab.as_ref()
+                        .is_some_and(|tab| tab.common.focus_targets.is_input(view))
+                });
+                let outside_targets =
+                    focused != Some(view_id) && tab.is_some() && holder.is_none();
+                let nothing_focused = focused.is_none();
+                let pocket =
+                    !on_previous && !nothing_focused && (input || outside_targets);
+                let keep = pocket && !(changed && pocket_before.get());
+                pocket_before.set(keep);
+                if !keep && requested.get() != Some(target) {
+                    requested.set(Some(target));
+                    target.request_focus();
                 }
             })
             // floem sends IME events to the focused view, which is this one while Lapce routes
@@ -1270,11 +1377,12 @@ fn editor_tab_header(
                     })
                     .ensure_visible(move || {
                         let active = editor_tab_active.get();
+                        // The group can have lost its tabs by now.
                         editor_tab
                             .with_untracked(|editor_tab| {
-                                editor_tab.children[active].1
+                                Some(editor_tab.children.get(active)?.1)
                             })
-                            .get_untracked()
+                            .map_or(Rect::ZERO, |rect| rect.get_untracked())
                     })
                     .custom_style(|s| s.hide_bars(true))
                     .style(|s| {
@@ -1415,8 +1523,10 @@ fn editor_tab_content(
             .map(|(_, _, child)| child)
     };
     let key = |child: &EditorTabChild| child.id();
-    let view_fn = move |child| {
+    let view_fn = move |child: EditorTabChild| {
         let common = common.clone();
+        let focus_targets = common.focus_targets;
+        let target = child.clone();
         let child = match child {
             EditorTabChild::Editor(editor_id) => {
                 if let Some(editor_data) = editors.editor_untracked(editor_id) {
@@ -1587,6 +1697,25 @@ fn editor_tab_content(
             EditorTabChild::Volt(_, id) => {
                 plugin_info_view(plugin.clone(), id).into_any()
             }
+        };
+        let name = match &target {
+            EditorTabChild::Editor(_) | EditorTabChild::DiffEditor(_) => None,
+            EditorTabChild::Settings(_) => Some("Settings".to_string()),
+            EditorTabChild::ThemeColorSettings(_) => {
+                Some("Theme Colors".to_string())
+            }
+            EditorTabChild::Keymap(_) => Some("Keyboard Shortcuts".to_string()),
+            EditorTabChild::Volt(_, id) => Some(id.name.clone()),
+        };
+        let child = match name {
+            Some(name) => focus_target_view(
+                child,
+                focus_targets,
+                FocusTarget::EditorTabChild(target),
+                Role::Group,
+                move || name.clone(),
+            ),
+            None => child,
         };
         child.style(|s| s.size_full())
     };
@@ -2256,6 +2385,17 @@ fn main_split(window_tab_data: Rc<WindowTabData>) -> impl View {
             .flex_basis(0.0)
     })
     .debug_name("Main Split")
+}
+
+pub fn scroll_handle_style(s: Style, config: &LapceConfig) -> Style {
+    let lit = config
+        .color(LapceColor::EDITOR_FOREGROUND)
+        .multiply_alpha(0.5);
+    s.background(config.color(LapceColor::LAPCE_SCROLL_BAR))
+        .border_radius(4.0)
+        .transition_background(Transition::ease_in_out(Duration::from_millis(300)))
+        .hover(|s| s.background(lit))
+        .active(|s| s.background(lit))
 }
 
 pub fn not_clickable_icon<S: std::fmt::Display + 'static>(
@@ -2961,6 +3101,7 @@ fn palette_input(window_tab_data: Rc<WindowTabData>) -> impl View {
 
     let palette = window_tab_data.palette.clone();
     let input = TextInputBuilder::new()
+        .routed()
         .is_focused(is_focused)
         .build_editor(editor)
         .placeholder(move || window_tab_data.palette.placeholder_text().to_owned())
@@ -3674,8 +3815,10 @@ fn rename(window_tab_data: Rc<WindowTabData>) -> impl View {
             Stack::new()
                 .children(
                     TextInputBuilder::new()
+                        .routed()
                         .is_focused(move || active.get())
                         .build_editor(editor)
+                        .accessible_label("Rename")
                         .style(|s| s.width(150.0)),
                 )
                 .style(move |s| {
@@ -3743,11 +3886,22 @@ fn window_tab(window_tab_data: Rc<WindowTabData>) -> impl View {
                 .debug_name("Base Layer"),
             completion(window_tab_data.clone()),
             hover(window_tab_data.clone()),
-            code_action(window_tab_data.clone()),
-            rename(window_tab_data.clone()),
-            palette(window_tab_data.clone()),
-            about::about_popup(window_tab_data.clone()),
-            alert::alert_box(window_tab_data.alert_data.clone()),
+            focus_target_view(
+                code_action(window_tab_data.clone()),
+                window_tab_data.common.focus_targets,
+                FocusTarget::CodeAction,
+                Role::ListBox,
+                || "Code Actions".to_string(),
+            )
+            .style(popup_focus_scope),
+            rename(window_tab_data.clone()).style(popup_focus_scope),
+            palette(window_tab_data.clone()).style(popup_focus_scope),
+            about::about_popup(window_tab_data.clone()).style(popup_focus_scope),
+            alert::alert_box(
+                window_tab_data.alert_data.clone(),
+                window_tab_data.common.focus_targets,
+            )
+            .style(popup_focus_scope),
         ))
         .on_cleanup(move || {
             dispose_after_update(window_tab_scope);
@@ -3767,7 +3921,7 @@ fn window_tab(window_tab_data: Rc<WindowTabData>) -> impl View {
                     s.font_family(config.ui.font_family.clone())
                 })
                 .class(floem::views::scroll::Handle, |s| {
-                    s.background(config.color(LapceColor::LAPCE_SCROLL_BAR))
+                    scroll_handle_style(s, &config)
                 })
         })
         .debug_name("Window Tab");
@@ -4256,6 +4410,11 @@ pub fn launch() {
     if let Some(dir) = &cli.profile_dir {
         Directory::set_profile_dir(dir.clone());
     }
+    #[cfg(feature = "automation")]
+    let notice = !cli.automation;
+    #[cfg(not(feature = "automation"))]
+    let notice = true;
+    crash::install(Directory::logs_directory(), notice);
     set_start_flags(cli.offline, cli.disable_plugins);
     // The detached relaunch writes standard output to a log file, and the token must not land
     // in a file.
@@ -4263,10 +4422,6 @@ pub fn launch() {
     let (wait, new) = (cli.wait || cli.automation, cli.new || cli.automation);
     #[cfg(not(feature = "automation"))]
     let (wait, new) = (cli.wait, cli.new);
-
-    if !wait {
-        logging::panic_hook();
-    }
 
     let (reload_handle, _guard) = logging::logging();
     trace!(TraceLevel::INFO, "Starting up Lapce..");
@@ -4294,38 +4449,41 @@ pub fn launch() {
         #[cfg(target_os = "windows")]
         cmd.creation_flags(windows::Win32::System::Threading::CREATE_NO_WINDOW);
 
-        let stderr_file_path =
-            Directory::logs_directory().unwrap().join("stderr.log");
-        let stderr_file = std::fs::OpenOptions::new()
-            .write(true)
-            .truncate(true)
-            .create(true)
-            .read(true)
-            .open(stderr_file_path)
-            .unwrap();
-        let stderr = Stdio::from(stderr_file);
-
-        let stdout_file_path =
-            Directory::logs_directory().unwrap().join("stdout.log");
-        let stdout_file = std::fs::OpenOptions::new()
-            .write(true)
-            .truncate(true)
-            .create(true)
-            .read(true)
-            .open(stdout_file_path)
-            .unwrap();
-        let stdout = Stdio::from(stdout_file);
+        let logs = Directory::logs_directory();
+        let output = |name: &str| {
+            let opened = logs.as_deref().map(|logs| {
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .truncate(true)
+                    .create(true)
+                    .read(true)
+                    .open(logs.join(name))
+            });
+            match opened {
+                Some(Ok(file)) => Stdio::from(file),
+                Some(Err(err)) => {
+                    trace!(TraceLevel::ERROR, "no {name}: {err}");
+                    Stdio::null()
+                }
+                None => Stdio::null(),
+            }
+        };
 
         if let Err(why) = cmd
             .args(&args[1..])
-            .stderr(stderr)
-            .stdout(stdout)
+            .stderr(output("stderr.log"))
+            .stdout(output("stdout.log"))
             .env("LAPCE_LOG", "lapce_app::app=error,off")
             .spawn()
         {
             eprintln!("Failed to launch lapce: {why}");
             std::process::exit(1);
         };
+        return;
+    }
+
+    #[cfg(any(feature = "test-support", feature = "automation"))]
+    if crash::testing::panic_on_request() {
         return;
     }
 

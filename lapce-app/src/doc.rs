@@ -1,6 +1,6 @@
 use std::{
     borrow::Cow,
-    cell::RefCell,
+    cell::{Cell, RefCell},
     cmp::Ordering,
     collections::HashMap,
     ops::Range,
@@ -21,6 +21,7 @@ use floem::{
     reactive::{
         Effect, ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith,
     },
+    settle::PendingWork,
     text::{Attrs, AttrsList, FamilyOwned, TextLayout},
     ui_events::keyboard::Modifiers,
     views::editor::{
@@ -43,7 +44,7 @@ use lapce_core::{
     },
     char_buffer::CharBuffer,
     command::EditCommand,
-    cursor::{Cursor, CursorAffinity},
+    cursor::{Cursor, CursorAffinity, CursorMode},
     editor::{Action, EditConf, EditType},
     indent::IndentStyle,
     language::LapceLanguage,
@@ -51,19 +52,21 @@ use lapce_core::{
     mode::MotionMode,
     register::Register,
     rope_text_pos::RopeTextPosition,
-    selection::{InsertDrift, Selection},
+    selection::{InsertDrift, SelRegion, Selection},
     style::line_styles,
     syntax::{BracketParser, Syntax, edit::SyntaxEdit},
     word::{CharClassification, WordCursor, get_char_property},
 };
 use lapce_rpc::{
+    RpcError,
     buffer::BufferId,
+    disk::{DiskStamp, Overwrite},
     plugin::PluginId,
     proxy::ProxyResponse,
     style::{LineStyle, LineStyles, Style},
 };
 use lapce_xi_rope::{
-    Interval, Rope, RopeDelta, Transformer,
+    DeltaElement, Interval, Rope, RopeDelta, Transformer,
     spans::{Spans, SpansBuilder},
 };
 use lsp_types::{
@@ -74,7 +77,8 @@ use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 
 use crate::{
-    command::{CommandKind, LapceCommand},
+    alert::AlertButton,
+    command::{CommandKind, InternalCommand, LapceCommand},
     config::{LapceConfig, color::LapceColor},
     editor::{EditorData, compute_screen_lines, gutter::FoldingRanges},
     find::{Find, FindProgress, FindResult},
@@ -207,6 +211,54 @@ impl DocumentHighlight {
     }
 }
 
+pub type AfterSave = Box<dyn FnOnce()>;
+
+/// Saves once more, over what the person has agreed to.
+pub type SaveAgain = Rc<dyn Fn(Overwrite, AfterSave)>;
+
+/// Who asks for a save, and so who hears that the file has changed on disk.
+#[derive(Clone)]
+pub enum SaveBy {
+    /// Is asked what to do, and the answer can be to save again.
+    Person(SaveAgain),
+    SaveAll(Rc<LeftOut>),
+    /// Hears nothing. The mark on the tab says why the file is not saved.
+    Autosave,
+}
+
+/// The files that Save All does not save since they have changed on disk. Names them in one message
+/// when the last of its saves has ended.
+pub struct LeftOut {
+    names: RefCell<Vec<String>>,
+    common: Rc<CommonData>,
+}
+
+impl LeftOut {
+    pub fn new(common: Rc<CommonData>) -> Self {
+        Self {
+            names: Default::default(),
+            common,
+        }
+    }
+
+    fn add(&self, file: &Path) {
+        let name = file.file_name().unwrap_or_default().to_string_lossy();
+        self.names.borrow_mut().push(name.into_owned());
+    }
+}
+
+impl Drop for LeftOut {
+    fn drop(&mut self) {
+        let mut names = self.names.take();
+        if !names.is_empty() {
+            names.sort();
+            let message =
+                format!("Not saved, changed on disk: {}", names.join(", "));
+            self.common.show_error("Save All", message);
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Doc {
     pub scope: Scope,
@@ -215,6 +267,19 @@ pub struct Doc {
     pub cache_rev: RwSignal<u64>,
     /// Whether the buffer's content has been loaded/initialized into the buffer.
     pub loaded: RwSignal<bool>,
+    /// Whether the document's file was on disk and is not now. Its text stays, and only a save the
+    /// user asks for writes the file again.
+    pub deleted: RwSignal<bool>,
+    /// Whether the document's file has been on disk.
+    pub was_on_disk: Rc<Cell<bool>>,
+    /// Whether the file has changed on disk to what this text does not come from. No save writes
+    /// over that unasked.
+    pub changed_on_disk: RwSignal<bool>,
+    /// What was on disk when this text was read from it or last saved. `None` with a proxy that
+    /// does not tell.
+    pub text_from: Rc<RefCell<Option<DiskStamp>>>,
+    /// Whether the last autosave failed, which the user has been told.
+    autosave_failed: Rc<Cell<bool>>,
     pub buffer: RwSignal<Buffer>,
     pub syntax: RwSignal<Syntax>,
     semantic_styles: RwSignal<Option<Spans<Style>>>,
@@ -299,6 +364,11 @@ impl Doc {
                 read_only: false,
             }),
             loaded: cx.create_rw_signal(false),
+            deleted: cx.create_rw_signal(false),
+            was_on_disk: Default::default(),
+            changed_on_disk: cx.create_rw_signal(false),
+            text_from: Default::default(),
+            autosave_failed: Default::default(),
             histories: cx.create_rw_signal(im::HashMap::new()),
             head_changes: cx.create_rw_signal(im::Vector::new()),
             sticky_headers: Rc::new(RefCell::new(HashMap::new())),
@@ -356,6 +426,11 @@ impl Doc {
             head_changes: cx.create_rw_signal(im::Vector::new()),
             sticky_headers: Rc::new(RefCell::new(HashMap::new())),
             loaded: cx.create_rw_signal(true),
+            deleted: cx.create_rw_signal(false),
+            was_on_disk: Default::default(),
+            changed_on_disk: cx.create_rw_signal(false),
+            text_from: Default::default(),
+            autosave_failed: Default::default(),
             find_result: FindResult::new(cx),
             code_actions: cx.create_rw_signal(im::HashMap::new()),
             preedit: PreeditData::new(cx),
@@ -408,6 +483,11 @@ impl Doc {
             content: cx.create_rw_signal(content),
             sticky_headers: Rc::new(RefCell::new(HashMap::new())),
             loaded: cx.create_rw_signal(true),
+            deleted: cx.create_rw_signal(false),
+            was_on_disk: Default::default(),
+            changed_on_disk: cx.create_rw_signal(false),
+            text_from: Default::default(),
+            autosave_failed: Default::default(),
             histories: cx.create_rw_signal(im::HashMap::new()),
             head_changes: cx.create_rw_signal(im::Vector::new()),
             code_actions: cx.create_rw_signal(im::HashMap::new()),
@@ -488,6 +568,28 @@ impl Doc {
         self.syntax.set(Syntax::from_language(language));
     }
 
+    /// Goes on as the file at `path`, whose name can be that of another language.
+    pub fn goes_on_as(&self, path: PathBuf) {
+        let language = |path: &Path| LapceLanguage::from_path(path);
+        let old = self
+            .content
+            .with_untracked(|c| c.path().map(|p| language(p)));
+        let read_only = self.content.with_untracked(|c| c.read_only());
+        self.content.set(DocContent::File {
+            path: path.clone(),
+            read_only,
+        });
+        // A language the user chose stays with a name of the same kind.
+        if old != Some(language(&path)) {
+            self.semantic_styles.set(None);
+            self.inlay_hints.set(None);
+            self.code_lens.set(im::HashMap::new());
+            self.set_syntax(Syntax::init(&path));
+        }
+        self.init_diagnostics();
+        self.on_update(None);
+    }
+
     pub fn find(&self) -> &Find {
         &self.common.find
     }
@@ -495,6 +597,23 @@ impl Doc {
     /// Whether or not the underlying buffer is loaded
     pub fn loaded(&self) -> bool {
         self.loaded.get_untracked()
+    }
+
+    /// Runs `f` once the text is there, at once if it is. It never runs if `cx` ends before.
+    pub fn when_loaded(&self, cx: Scope, f: impl FnOnce() + 'static) {
+        if self.loaded() {
+            f();
+            return;
+        }
+        let loaded = self.loaded;
+        let f = std::cell::Cell::new(Some(f));
+        cx.create_effect(move |_| {
+            if loaded.get()
+                && let Some(f) = f.take()
+            {
+                Effect::untrack(f);
+            }
+        });
     }
 
     //// Initialize the content with some text, this marks the document as loaded.
@@ -540,17 +659,94 @@ impl Doc {
     pub fn reload(&self, content: Rope, set_pristine: bool) {
         // self.code_actions.clear();
         // self.inlay_hints = None;
-        let delta = self
-            .buffer
-            .try_update(|buffer| buffer.reload(content, set_pristine))
-            .unwrap();
-        self.apply_deltas(&[delta]);
+        Effect::batch(|| {
+            let reload = |buffer: &mut Buffer| buffer.reload(content, set_pristine);
+            if let Some(delta) = self.loaded_buffer(reload) {
+                self.apply_deltas(&[delta]);
+            }
+        });
     }
 
-    pub fn handle_file_changed(&self, content: Rope) {
-        if self.is_pristine() {
-            self.reload(content, true);
+    /// The file has changed on disk to `content`, or to what is no text, or has come back.
+    /// `on_disk` stands for what is there, if the proxy tells.
+    pub fn handle_file_changed(
+        &self,
+        content: Option<Rope>,
+        on_disk: Option<DiskStamp>,
+    ) {
+        self.deleted.set(false);
+        self.was_on_disk.set(true);
+        if on_disk.is_some() && *self.text_from.borrow() == on_disk {
+            self.changed_on_disk.set(false);
+            return;
         }
+        // With the mark there, an undo can have made the text pristine. The disk's text in its
+        // place would end the redo.
+        let keeps_its_text =
+            !self.is_pristine() || self.changed_on_disk.get_untracked();
+        match (content, on_disk) {
+            (Some(content), on_disk) if !keeps_its_text => {
+                self.take_disk_text(content, on_disk)
+            }
+            (_, Some(_)) => self.changed_on_disk.set(true),
+            _ => {}
+        }
+    }
+
+    /// Goes on with the disk's text, as one step to undo.
+    fn take_disk_text(&self, content: Rope, on_disk: Option<DiskStamp>) {
+        // One change of a file can be reported more than once. Each reload is a step to undo.
+        let changed = self
+            .buffer
+            .with_untracked(|b| String::from(b.text()) != String::from(&content));
+        if changed {
+            self.reload(content, true);
+        } else {
+            self.buffer.update(|buffer| buffer.set_pristine());
+        }
+        self.changed_on_disk.set(false);
+        self.deleted.set(false);
+        self.was_on_disk.set(true);
+        if let Some(on_disk) = on_disk {
+            self.comes_from(on_disk);
+        }
+    }
+
+    /// Notes what the text comes from, here and in the proxy, which checks it at each save.
+    pub fn comes_from(&self, on_disk: DiskStamp) {
+        if let Some(path) = self.content.with_untracked(|c| c.path().cloned()) {
+            self.common.proxy.text_comes_from(path, on_disk.clone());
+        }
+        *self.text_from.borrow_mut() = Some(on_disk);
+    }
+
+    /// What the file's name in a tab is followed by.
+    pub fn disk_mark(&self) -> &'static str {
+        if self.deleted.get() {
+            " (deleted)"
+        } else if self.changed_on_disk.get() {
+            " (changed on disk)"
+        } else {
+            ""
+        }
+    }
+
+    /// Every edit goes through here. A read-only file takes none.
+    fn edit_buffer<T>(&self, edit: impl FnOnce(&mut Buffer) -> T) -> Option<T> {
+        if self.content.with_untracked(|c| c.read_only()) {
+            return None;
+        }
+        self.loaded_buffer(edit)
+    }
+
+    /// The buffer, once the file's text is there. The text would otherwise be put into an edited
+    /// one, which freezes the app, and the proxy has no such text.
+    fn loaded_buffer<T>(&self, change: impl FnOnce(&mut Buffer) -> T) -> Option<T> {
+        if !self.loaded() {
+            tracing::warn!("An edit before the text is there is dropped");
+            return None;
+        }
+        self.buffer.try_update(change)
     }
 
     pub fn do_insert(
@@ -559,27 +755,24 @@ impl Doc {
         s: &str,
         config: &LapceConfig,
     ) -> Vec<(Rope, RopeDelta, InvalLines)> {
-        if self.content.with_untracked(|c| c.read_only()) {
-            return Vec::new();
-        }
-
         let old_cursor = cursor.mode.clone();
         let deltas = self.syntax.with_untracked(|syntax| {
-            self.buffer
-                .try_update(|buffer| {
-                    Action::insert(
-                        cursor,
-                        buffer,
-                        s,
-                        &|buffer, c, offset| {
-                            syntax_prev_unmatched(buffer, syntax, c, offset)
-                        },
-                        config.editor.auto_closing_matching_pairs,
-                        config.editor.auto_surround,
-                    )
-                })
-                .unwrap()
+            self.edit_buffer(|buffer| {
+                Action::insert(
+                    cursor,
+                    buffer,
+                    s,
+                    &|buffer, c, offset| {
+                        syntax_prev_unmatched(buffer, syntax, c, offset)
+                    },
+                    config.editor.auto_closing_matching_pairs,
+                    config.editor.auto_surround,
+                )
+            })
         });
+        let Some(deltas) = deltas else {
+            return Vec::new();
+        };
         // Keep track of the change in the cursor mode for undo/redo
         self.buffer.update(|buffer| {
             buffer.set_cursor_before(old_cursor);
@@ -594,14 +787,8 @@ impl Doc {
         edits: &[(impl AsRef<Selection>, &str)],
         edit_type: EditType,
     ) -> Option<(Rope, RopeDelta, InvalLines)> {
-        if self.content.with_untracked(|c| c.read_only()) {
-            return None;
-        }
-
-        let (text, delta, inval_lines) = self
-            .buffer
-            .try_update(|buffer| buffer.edit(edits, edit_type))
-            .unwrap();
+        let (text, delta, inval_lines) =
+            self.edit_buffer(|buffer| buffer.edit(edits, edit_type))?;
         self.apply_deltas(&[(text.clone(), delta.clone(), inval_lines.clone())]);
         Some((text, delta, inval_lines))
     }
@@ -614,36 +801,38 @@ impl Doc {
         register: &mut Register,
         smart_tab: bool,
     ) -> Vec<(Rope, RopeDelta, InvalLines)> {
-        if self.content.with_untracked(|c| c.read_only())
-            && !cmd.not_changing_buffer()
-        {
-            return Vec::new();
-        }
-
         let mut clipboard = SystemClipboard::new();
         let old_cursor = cursor.mode.clone();
         let deltas = self.syntax.with_untracked(|syntax| {
-            self.buffer
-                .try_update(|buffer| {
-                    Action::do_edit(
-                        cursor,
-                        buffer,
-                        cmd,
-                        &mut clipboard,
-                        register,
-                        EditConf {
-                            comment_token: syntax.language.comment_token(),
-                            modal,
-                            smart_tab,
-                            keep_indent: true,
-                            auto_indent: true,
-                        },
-                    )
-                })
-                .unwrap()
+            let edit = |buffer: &mut Buffer| {
+                Action::do_edit(
+                    cursor,
+                    buffer,
+                    cmd,
+                    &mut clipboard,
+                    register,
+                    EditConf {
+                        comment_token: syntax.language.comment_token(),
+                        modal,
+                        smart_tab,
+                        keep_indent: true,
+                        auto_indent: true,
+                    },
+                )
+            };
+            if cmd.not_changing_buffer() {
+                self.buffer.try_update(edit)
+            } else {
+                self.edit_buffer(edit)
+            }
+            .unwrap_or_default()
         });
 
         if !deltas.is_empty() {
+            // An undo or redo that swaps the whole text leaves the cursor as it was.
+            self.buffer.with_untracked(|buffer| {
+                hold_within(cursor, buffer.text());
+            });
             self.buffer.update(|buffer| {
                 buffer.set_cursor_before(old_cursor);
                 buffer.set_cursor_after(cursor.mode.clone());
@@ -657,7 +846,8 @@ impl Doc {
     pub fn apply_deltas(&self, deltas: &[(Rope, RopeDelta, InvalLines)]) {
         let rev = self.rev() - deltas.len() as u64;
         Effect::batch(|| {
-            for (i, (_, delta, inval)) in deltas.iter().enumerate() {
+            for (i, (before, delta, inval)) in deltas.iter().enumerate() {
+                self.move_carets(before, delta);
                 self.update_styles(delta);
                 self.update_inlay_hints(delta);
                 self.update_diagnostics(delta);
@@ -684,6 +874,53 @@ impl Doc {
             })
             .collect();
         self.on_update(Some(edits));
+    }
+
+    /// Moves the carets, selections and snippet placeholders of every editor on this document
+    /// with its text. The editor that made the change sets its own cursor after this.
+    fn move_carets(&self, before: &Rope, delta: &RopeDelta) {
+        let swapped = !delta
+            .els
+            .iter()
+            .any(|el| matches!(el, DeltaElement::Copy(..)));
+        let kept = swapped.then(|| KeptEnds::new(before, delta.apply(before)));
+        // `after`: whether an offset where text is inserted goes behind that text.
+        let new_offset = |offset, after| match &kept {
+            Some(kept) => kept.new_offset(offset),
+            None => Transformer::new(delta).transform(offset, after),
+        };
+
+        let editors: Vec<EditorData> =
+            self.editors.with_editors_untracked(|editors| {
+                editors
+                    .values()
+                    .filter(|editor| {
+                        editor
+                            .try_doc_untracked()
+                            .is_some_and(|doc| doc.buffer_id == self.buffer_id)
+                    })
+                    .cloned()
+                    .collect()
+            });
+        for editor in editors {
+            let old = editor.cursor().get_untracked();
+            let mut cursor = old.clone();
+            move_cursor(&mut cursor, |offset| new_offset(offset, true));
+            if cursor != old {
+                if cursor.mode != old.mode {
+                    cursor.horiz = None;
+                }
+                editor.cursor().set(cursor);
+            }
+            if editor.snippet.with_untracked(|snippet| snippet.is_some()) {
+                editor.snippet.update(|snippet| {
+                    for (_, (start, end)) in snippet.iter_mut().flatten() {
+                        *start = new_offset(*start, false);
+                        *end = new_offset(*end, true);
+                    }
+                });
+            }
+        }
     }
 
     pub fn is_pristine(&self) -> bool {
@@ -766,7 +1003,6 @@ impl Doc {
             let rev = self.rev();
             let doc = self.clone();
             let scope = self.scope;
-            let proxy = self.common.proxy.clone();
             let format = config.editor.format_on_save;
             exec_after(
                 Duration::from_millis(config.editor.autosave_interval),
@@ -779,29 +1015,45 @@ impl Doc {
                         None => return,
                     };
 
-                    if current_rev != rev || doc.is_pristine() {
+                    if current_rev != rev
+                        || doc.is_pristine()
+                        || doc.deleted.get_untracked()
+                        || doc.changed_on_disk.get_untracked()
+                    {
                         return;
                     }
 
                     if format {
-                        let send = create_ext_action(scope, move |result| {
-                            let current_rev = doc.rev();
-                            if current_rev != rev {
-                                return;
-                            }
-                            if let Ok(ProxyResponse::GetDocumentFormatting {
-                                edits,
-                            }) = result
-                            {
-                                doc.do_text_edit(&edits);
-                            }
-                            doc.save(|| {});
-                        });
-                        proxy.get_document_formatting(path, move |result| {
-                            send(result);
-                        });
+                        let formatted = doc.clone();
+                        let format = move |by, over, after| {
+                            let proxy = formatted.common.proxy.clone();
+                            let send = create_ext_action(scope, move |result| {
+                                let doc = formatted;
+                                let current_rev = doc.rev();
+                                if current_rev != rev
+                                    || doc.deleted.get_untracked()
+                                    || doc.changed_on_disk.get_untracked()
+                                {
+                                    return;
+                                }
+                                if let Ok(ProxyResponse::GetDocumentFormatting {
+                                    edits,
+                                }) = result
+                                {
+                                    doc.do_text_edit(&edits);
+                                }
+                                doc.write(by, over, after);
+                            });
+                            proxy.get_document_formatting(path, send);
+                        };
+                        doc.check_before_format(
+                            SaveBy::Autosave,
+                            Overwrite::Nothing,
+                            Box::new(|| {}),
+                            format,
+                        );
                     } else {
-                        doc.save(|| {});
+                        doc.autosave();
                     }
                 },
             );
@@ -1333,6 +1585,7 @@ impl Doc {
         let text = self.buffer.with_untracked(|b| b.text().clone());
         let case_matching = self.common.find.case_matching.get_untracked();
         let whole_words = self.common.find.whole_words.get_untracked();
+        let pending = PendingWork::current().guard("find");
         rayon::spawn(move || {
             let mut occurrences = Selection::new();
             Find::find(
@@ -1346,6 +1599,7 @@ impl Doc {
                 &mut occurrences,
             );
             send(occurrences);
+            drop(pending);
         });
     }
 
@@ -1458,27 +1712,183 @@ impl Doc {
         });
     }
 
-    pub fn save(&self, after_action: impl FnOnce() + 'static) {
+    fn autosave(&self) {
+        self.write(SaveBy::Autosave, Overwrite::Nothing, Box::new(|| {}));
+    }
+
+    /// Writes the text to the file, but not over anything else than what it comes from and `over`.
+    pub fn write(&self, by: SaveBy, over: Overwrite, after: AfterSave) {
         let content = self.content.get_untracked();
         if let DocContent::File { path, .. } = content {
             let rev = self.rev();
-            let buffer = self.buffer;
+            let doc = self.clone();
+            let file = path.clone();
+            let autosave = matches!(by, SaveBy::Autosave);
             let send = create_ext_action(self.scope, move |result| {
-                if let Ok(ProxyResponse::SaveResponse {}) = result {
-                    let current_rev = buffer.with_untracked(|buffer| buffer.rev());
-                    if current_rev == rev {
-                        buffer.update(|buffer| {
-                            buffer.set_pristine();
-                        });
-                        after_action();
+                let failed = |message: String| {
+                    if !(autosave && doc.autosave_failed.replace(true)) {
+                        let message =
+                            format!("Can't save {}: {message}", file.display());
+                        doc.common.show_error("Save", message);
                     }
+                };
+                match result {
+                    Ok(ProxyResponse::SaveRefused { on_disk }) => {
+                        doc.refused(&file, on_disk, by, after)
+                    }
+                    Ok(ProxyResponse::SaveBroken { message, on_disk }) => {
+                        *doc.text_from.borrow_mut() = on_disk;
+                        doc.changed_on_disk.set(false);
+                        failed(message);
+                    }
+                    Ok(response) => {
+                        if let ProxyResponse::SaveResponse { on_disk } = response {
+                            *doc.text_from.borrow_mut() = on_disk;
+                        }
+                        doc.deleted.set(false);
+                        doc.changed_on_disk.set(false);
+                        doc.was_on_disk.set(true);
+                        doc.autosave_failed.set(false);
+                        let buffer = doc.buffer;
+                        let current_rev =
+                            buffer.with_untracked(|buffer| buffer.rev());
+                        if current_rev == rev {
+                            buffer.update(|buffer| {
+                                buffer.set_pristine();
+                            });
+                            after();
+                        }
+                    }
+                    // The proxy tells of the deletion itself.
+                    Err(RpcError {
+                        code: RpcError::FILE_DELETED,
+                        ..
+                    }) => {}
+                    Err(err) => failed(err.message),
                 }
             });
 
-            self.common.proxy.save(rev, path, true, move |result| {
-                send(result);
-            })
+            self.common
+                .proxy
+                .save(rev, path, true, autosave, over, move |result| {
+                    send(result);
+                })
         }
+    }
+
+    /// Goes on with `format` unless the save would be refused, which then leaves the text as it is.
+    pub fn check_before_format(
+        &self,
+        by: SaveBy,
+        over: Overwrite,
+        after: AfterSave,
+        format: impl FnOnce(SaveBy, Overwrite, AfterSave) + 'static,
+    ) {
+        let path = self.content.with_untracked(|c| c.path().cloned());
+        // An older proxy says nothing of where the text comes from, and does not know the request.
+        let (Some(path), true) = (path, self.text_from.borrow().is_some()) else {
+            return format(by, over, after);
+        };
+        let doc = self.clone();
+        let file = path.clone();
+        let send = {
+            let over = over.clone();
+            create_ext_action(self.scope, move |result| match result {
+                Ok(ProxyResponse::SaveRefused { on_disk }) => {
+                    doc.refused(&file, on_disk, by, after)
+                }
+                // What else can be wrong, the save itself says.
+                _ => format(by, over, after),
+            })
+        };
+        self.common.proxy.check_save(path, over, send);
+    }
+
+    fn refused(
+        &self,
+        file: &Path,
+        on_disk: DiskStamp,
+        by: SaveBy,
+        after: AfterSave,
+    ) {
+        self.changed_on_disk.set(true);
+        match by {
+            SaveBy::Person(again) => {
+                self.ask_to_overwrite(file, on_disk, again, after)
+            }
+            SaveBy::SaveAll(left_out) => left_out.add(file),
+            SaveBy::Autosave => {}
+        }
+    }
+
+    /// Asks which text the file is to have: this one, or that on disk, which `on_disk` stands for.
+    fn ask_to_overwrite(
+        &self,
+        file: &Path,
+        on_disk: DiskStamp,
+        again: SaveAgain,
+        after: AfterSave,
+    ) {
+        let name = file.file_name().unwrap_or_default().to_string_lossy();
+        let internal_command = self.common.internal_command;
+        // Either answer goes on with what was to come after the save.
+        let after = Rc::new(Cell::new(Some(after)));
+        let overwrite = {
+            let after = after.clone();
+            move || {
+                internal_command.send(InternalCommand::HideAlert);
+                if let Some(after) = after.take() {
+                    again(Overwrite::Only(on_disk.clone()), after);
+                }
+            }
+        };
+        let take = {
+            let doc = self.clone();
+            move || {
+                internal_command.send(InternalCommand::HideAlert);
+                if let Some(after) = after.take() {
+                    doc.use_disk_text(after);
+                }
+            }
+        };
+        internal_command.send(InternalCommand::ShowAlert {
+            title: format!("{name} has changed on disk. Overwrite it?"),
+            msg: "Overwriting it loses what is on disk now. If you use the disk's text, \
+                  one undo brings yours back."
+                .to_string(),
+            buttons: vec![
+                AlertButton {
+                    text: "Overwrite".to_string(),
+                    action: Rc::new(overwrite),
+                },
+                AlertButton {
+                    text: "Use the disk's text".to_string(),
+                    action: Rc::new(take),
+                },
+            ],
+        });
+    }
+
+    fn use_disk_text(&self, after: AfterSave) {
+        let Some(path) = self.content.with_untracked(|c| c.path().cloned()) else {
+            return;
+        };
+        let doc = self.clone();
+        let file = path.clone();
+        let send = create_ext_action(self.scope, move |result| match result {
+            Ok(ProxyResponse::DiskText { content, on_disk }) => {
+                doc.take_disk_text(Rope::from(content), Some(on_disk));
+                after();
+            }
+            Ok(response) => {
+                tracing::error!("Not the disk's text: {response:?}");
+            }
+            Err(RpcError { message, .. }) => {
+                let message = format!("Can't read {}: {message}", file.display());
+                doc.common.show_error("Use the disk's text", message);
+            }
+        });
+        self.common.proxy.read_disk_text(path, send);
     }
 
     pub fn set_inline_completion(
@@ -1758,11 +2168,10 @@ impl Document for Doc {
         iter: &mut dyn Iterator<Item = (Selection, &str)>,
         edit_type: EditType,
     ) {
-        let delta = self
-            .buffer
-            .try_update(|buffer| buffer.edit(iter, edit_type))
-            .unwrap();
-        self.apply_deltas(&[delta]);
+        if let Some(delta) = self.edit_buffer(|buffer| buffer.edit(iter, edit_type))
+        {
+            self.apply_deltas(&[delta]);
+        }
     }
 }
 
@@ -2015,20 +2424,25 @@ impl CommonAction for Doc {
         is_vertical: bool,
         register: &mut Register,
     ) {
-        let deltas = self
-            .buffer
-            .try_update(move |buffer| {
-                Action::execute_motion_mode(
-                    cursor,
-                    buffer,
-                    motion_mode,
-                    range,
-                    is_vertical,
-                    register,
-                )
-            })
-            .unwrap();
-        self.apply_deltas(&deltas);
+        let copies = matches!(motion_mode, MotionMode::Yank { .. });
+        let run = move |buffer: &mut Buffer| {
+            Action::execute_motion_mode(
+                cursor,
+                buffer,
+                motion_mode,
+                range,
+                is_vertical,
+                register,
+            )
+        };
+        let deltas = if copies {
+            self.loaded_buffer(run)
+        } else {
+            self.edit_buffer(run)
+        };
+        if let Some(deltas) = deltas.filter(|deltas| !deltas.is_empty()) {
+            self.apply_deltas(&deltas);
+        }
     }
 
     fn do_edit(
@@ -2375,6 +2789,99 @@ fn extra_styles_for_range(
     styles.into_iter()
 }
 
+fn move_cursor(cursor: &mut Cursor, new_offset: impl Fn(usize) -> usize) {
+    let move_selection = |selection: &mut Selection| {
+        let Some(last) = selection.last_inserted().cloned() else {
+            return;
+        };
+        let others = selection.regions().iter().filter(|region| **region != last);
+        let mut moved = Selection::new();
+        // The region added last is the main one.
+        for region in others.chain([&last]) {
+            moved.add_region(SelRegion::new(
+                new_offset(region.start),
+                new_offset(region.end),
+                region.affinity,
+                region.horiz.clone(),
+            ));
+        }
+        *selection = moved;
+    };
+    match &mut cursor.mode {
+        CursorMode::Normal { offset, .. } => *offset = new_offset(*offset),
+        CursorMode::Visual { start, end, .. } => {
+            *start = new_offset(*start);
+            *end = new_offset(*end);
+        }
+        CursorMode::Insert(selection) => move_selection(selection),
+    }
+    cursor
+        .history_selections
+        .iter_mut()
+        .for_each(move_selection);
+}
+
+/// Holds the cursor's offsets, those of its earlier selections too, within `text`.
+pub fn hold_within(cursor: &mut Cursor, text: &Rope) {
+    move_cursor(cursor, |offset| offset_within(text, offset));
+}
+
+/// `offset`, or the end of `text` past it, at the start of a character.
+pub fn offset_within(text: &Rope, offset: usize) -> usize {
+    text.at_or_prev_codepoint_boundary(offset.min(text.len()))
+        .unwrap_or(0)
+}
+
+/// What a text that was swapped whole has in common with the one before it: its start and end.
+struct KeptEnds {
+    start: usize,
+    end: usize,
+    before_len: usize,
+    after: Rope,
+}
+
+impl KeptEnds {
+    fn new(before: &Rope, after: Rope) -> Self {
+        let (old, new) = (String::from(before), String::from(&after));
+        let mut start = old
+            .bytes()
+            .zip(new.bytes())
+            .take_while(|(a, b)| a == b)
+            .count();
+        while !old.is_char_boundary(start) {
+            start -= 1;
+        }
+        let mut end = old[start..]
+            .bytes()
+            .rev()
+            .zip(new[start..].bytes().rev())
+            .take_while(|(a, b)| a == b)
+            .count();
+        while !old.is_char_boundary(old.len() - end) {
+            end -= 1;
+        }
+        KeptEnds {
+            start,
+            end,
+            before_len: before.len(),
+            after,
+        }
+    }
+
+    /// Where the text at `offset` is now. An offset between the ends stays as it is, or goes to
+    /// the new end of what is between them.
+    fn new_offset(&self, offset: usize) -> usize {
+        let from_end = self.before_len.saturating_sub(offset);
+        if offset <= self.start {
+            offset
+        } else if from_end <= self.end {
+            self.after.len() - from_end
+        } else {
+            offset_within(&self.after, offset.min(self.after.len() - self.end))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use floem::{
@@ -2385,7 +2892,14 @@ mod tests {
         },
     };
 
-    use super::extra_styles_for_range;
+    use lapce_core::{
+        cursor::{Cursor, CursorAffinity, CursorMode},
+        mode::VisualMode,
+        selection::Selection,
+    };
+    use lapce_xi_rope::Rope;
+
+    use super::{KeptEnds, extra_styles_for_range, move_cursor};
 
     // DejaVu Sans Mono: 2048 units per em, ascent 1901 and descent 483. At 20 px the
     // glyphs reach 18.56 above the baseline and 4.72 below it; a 30 px line adds 3.36
@@ -2422,5 +2936,76 @@ mod tests {
                 && (bottom - (baseline + DESCENT)).abs() <= 0.5,
             "the style spans {top} to {bottom} about the baseline {baseline}"
         );
+    }
+
+    /// Where offsets of `before` are in `after`, another program's version of it.
+    fn moved(before: &str, after: &str, offsets: &[usize]) -> Vec<usize> {
+        let kept = KeptEnds::new(&Rope::from(before), Rope::from(after));
+        offsets
+            .iter()
+            .map(|&offset| kept.new_offset(offset))
+            .collect()
+    }
+
+    #[test]
+    fn texts_that_part_within_a_character_are_cut_beside_it() {
+        // Both characters start with the same byte.
+        assert_eq!(moved("a\u{e9}b", "a\u{e8}b", &[0, 1, 3, 4]), [0, 1, 3, 4]);
+        // And these two end with the same byte.
+        assert_eq!(moved("axx\u{e9}b", "a\u{129}b", &[3, 5]), [3, 3]);
+    }
+
+    #[test]
+    fn an_offset_right_behind_changed_text_stays_right_behind_it() {
+        assert_eq!(moved("abc def", "wxyz def", &[3, 7]), [4, 8]);
+    }
+
+    #[test]
+    fn an_offset_in_changed_text_goes_to_its_new_end_at_most() {
+        assert_eq!(moved("one three two", "one x two", &[8, 13]), [5, 9]);
+    }
+
+    #[test]
+    fn a_repeated_text_made_shorter_keeps_offsets_in_order() {
+        assert_eq!(moved("aaaa", "aa", &[0, 1, 2, 3, 4]), [0, 1, 2, 2, 2]);
+    }
+
+    #[test]
+    fn the_cursors_of_modal_editing_move_too() {
+        let mut cursor = Cursor::new(
+            CursorMode::Normal {
+                offset: 9,
+                affinity: CursorAffinity::Backward,
+            },
+            None,
+            None,
+        );
+        move_cursor(&mut cursor, |offset| offset - 5);
+        assert_eq!(cursor.offset(), 4);
+        cursor.mode = CursorMode::Visual {
+            start: 9,
+            end: 7,
+            mode: VisualMode::Normal,
+            affinity: CursorAffinity::Backward,
+        };
+        move_cursor(&mut cursor, |offset| offset - 5);
+        assert!(matches!(
+            cursor.mode,
+            CursorMode::Visual {
+                start: 4,
+                end: 2,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn the_selections_a_cursor_had_before_move_with_it() {
+        let caret = |offset| Selection::caret(offset, CursorAffinity::Backward);
+        let mut cursor = Cursor::new(CursorMode::Insert(caret(9)), None, None);
+        cursor.history_selections.push(caret(8));
+        move_cursor(&mut cursor, |offset| offset - 5);
+        assert_eq!(cursor.mode, CursorMode::Insert(caret(4)));
+        assert_eq!(cursor.history_selections, [caret(3)]);
     }
 }

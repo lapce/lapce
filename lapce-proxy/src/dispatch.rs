@@ -1,7 +1,7 @@
 use std::{
     collections::{HashMap, HashSet},
     fs, io,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -24,7 +24,8 @@ use lapce_rpc::{
     RequestId, RpcError,
     buffer::BufferId,
     core::{CoreNotification, CoreRpcHandler, FileChanged},
-    file::FileNodeItem,
+    disk::{DiskStamp, Overwrite},
+    file::{FileNodeItem, path_after_rename},
     file_line::FileLine,
     proxy::{
         ProxyHandler, ProxyNotification, ProxyRequest, ProxyResponse,
@@ -43,8 +44,10 @@ use lsp_types::{
 use parking_lot::Mutex;
 
 use crate::{
-    buffer::{Buffer, get_mod_time, load_file},
+    buffer::{Buffer, Saved, get_mod_time},
+    disk,
     plugin::{PluginCatalogRpcHandler, catalog::PluginCatalog},
+    quiet_paths::when_quiet,
     terminal::{Terminal, TerminalSender},
     watcher::{FileWatcher, Notify, WatchToken},
 };
@@ -58,6 +61,11 @@ pub struct Dispatcher {
     core_rpc: CoreRpcHandler,
     catalog_rpc: PluginCatalogRpcHandler,
     buffers: HashMap<PathBuf, Buffer>,
+    /// For an open file outside the workspace that is gone, the folder that is watched for it.
+    awaited_in: HashMap<PathBuf, PathBuf>,
+    /// The new paths of renamed open files by their old ones. The app goes on with an old one until
+    /// it has the answer to the rename.
+    renamed: HashMap<PathBuf, PathBuf>,
     terminals: HashMap<TermId, TerminalSender>,
     file_watcher: FileWatcher,
     window_id: usize,
@@ -117,29 +125,15 @@ impl ProxyHandler for Dispatcher {
                     .notification(CoreNotification::OpenPaths { paths });
             }
             OpenFileChanged { path } => {
-                if path.exists() {
-                    if let Some(buffer) = self.buffers.get(&path) {
-                        if get_mod_time(&buffer.path) == buffer.mod_time {
-                            return;
-                        }
-                        match load_file(&buffer.path) {
-                            Ok(content) => {
-                                self.core_rpc.open_file_changed(
-                                    path,
-                                    FileChanged::Change(content),
-                                );
-                            }
-                            Err(err) => {
-                                tracing::event!(
-                                    tracing::Level::ERROR,
-                                    "Failed to re-read file after change notification: {err}"
-                                );
-                            }
-                        }
-                    }
-                } else {
-                    self.buffers.remove(&path);
-                    self.core_rpc.open_file_changed(path, FileChanged::Delete);
+                // It can be a folder, that came or went with what is in it.
+                let open: Vec<_> = self
+                    .buffers
+                    .keys()
+                    .filter(|open| open.starts_with(&path))
+                    .cloned()
+                    .collect();
+                for path in open {
+                    self.open_file_reported(path);
                 }
             }
             Completion {
@@ -165,8 +159,18 @@ impl ProxyHandler for Dispatcher {
                 }
                 self.proxy_rpc.shutdown();
             }
+            TextComesFrom { path, on_disk } => {
+                let path = self.current_path(path);
+                if let Some(buffer) = self.buffers.get_mut(&path) {
+                    buffer.text_from = on_disk;
+                }
+            }
             Update { path, delta, rev } => {
-                let buffer = self.buffers.get_mut(&path).unwrap();
+                let path = self.current_path(path);
+                let Some(buffer) = self.buffers.get_mut(&path) else {
+                    tracing::error!("An edit of {path:?}, which is not open");
+                    return;
+                };
                 let old_text = buffer.rope.clone();
                 buffer.update(&delta, rev);
                 self.catalog_rpc.did_change_text_document(
@@ -405,20 +409,23 @@ impl ProxyHandler for Dispatcher {
         use ProxyRequest::*;
         match rpc {
             NewBuffer { buffer_id, path } => {
+                self.renamed.remove(&path);
                 let buffer = Buffer::new(buffer_id, path.clone());
                 let content = buffer.rope.to_string();
                 let read_only = buffer.read_only;
-                self.catalog_rpc.did_open_document(
-                    &path,
-                    buffer.language_id.to_string(),
-                    buffer.rev as i32,
-                    content.clone(),
-                );
-                self.file_watcher.watch(&path, false, OPEN_FILE_EVENT_TOKEN);
+                let text_from = buffer.text_from.clone();
+                self.tell_opened(&buffer);
+                let on_disk = path.exists();
+                self.watch_open_file(&path);
                 self.buffers.insert(path, buffer);
                 self.respond_rpc(
                     id,
-                    Ok(ProxyResponse::NewBufferResponse { content, read_only }),
+                    Ok(ProxyResponse::NewBufferResponse {
+                        content,
+                        read_only,
+                        on_disk,
+                        text_from: Some(text_from),
+                    }),
                 );
             }
             BufferHead { path } => {
@@ -613,7 +620,9 @@ impl ProxyHandler for Dispatcher {
             }
             GetInlayHints { path } => {
                 let proxy_rpc = self.proxy_rpc.clone();
-                let buffer = self.buffers.get(&path).unwrap();
+                let Some(buffer) = self.buffers.get(&path) else {
+                    return self.respond_rpc(id, Err(not_open(&path)));
+                };
                 let range = Range {
                     start: Position::new(0, 0),
                     end: buffer.offset_to_position(buffer.len()),
@@ -644,7 +653,9 @@ impl ProxyHandler for Dispatcher {
                 );
             }
             GetSemanticTokens { path } => {
-                let buffer = self.buffers.get(&path).unwrap();
+                let Some(buffer) = self.buffers.get(&path) else {
+                    return self.respond_rpc(id, Err(not_open(&path)));
+                };
                 let text = buffer.rope.clone();
                 let rev = buffer.rev;
                 let len = buffer.len();
@@ -810,11 +821,13 @@ impl ProxyHandler for Dispatcher {
                 let items = self
                     .buffers
                     .iter()
-                    .map(|(path, buffer)| TextDocumentItem {
-                        uri: Url::from_file_path(path).unwrap(),
-                        language_id: buffer.language_id.to_string(),
-                        version: buffer.rev as i32,
-                        text: buffer.get_document(),
+                    .filter_map(|(path, buffer)| {
+                        Some(TextDocumentItem {
+                            uri: Url::from_file_path(path).ok()?,
+                            language_id: buffer.language_id.to_string(),
+                            version: buffer.rev as i32,
+                            text: buffer.get_document(),
+                        })
                     })
                     .collect();
                 let resp = ProxyResponse::GetOpenFilesContentResponse { items };
@@ -876,19 +889,82 @@ impl ProxyHandler for Dispatcher {
                 rev,
                 path,
                 create_parents,
+                autosave,
+                over,
             } => {
-                let buffer = self.buffers.get_mut(&path).unwrap();
-                let result = buffer
-                    .save(rev, create_parents)
-                    .map(|_r| {
-                        self.catalog_rpc
-                            .did_save_text_document(&path, buffer.rope.clone());
-                        ProxyResponse::SaveResponse {}
-                    })
-                    .map_err(|e| RpcError {
+                let path = self.current_path(path);
+                let Some(buffer) = self.buffers.get_mut(&path) else {
+                    return self.respond_rpc(id, Err(not_open(&path)));
+                };
+                let is_new = !path.exists();
+                // The report of the deletion can still be on its way.
+                if autosave && is_new && buffer.mod_time.is_some() {
+                    let error = RpcError {
+                        code: RpcError::FILE_DELETED,
+                        message: format!("{} was deleted", path.display()),
+                    };
+                    self.open_file_reported(path);
+                    return self.respond_rpc(id, Err(error));
+                }
+                let result = buffer.save(rev, create_parents, &over);
+                let on_disk = Some(buffer.text_from.clone());
+                let written = matches!(result, Ok(Saved::Written));
+                if written {
+                    self.catalog_rpc
+                        .did_save_text_document(&path, buffer.rope.clone());
+                }
+                let result = match result {
+                    Ok(Saved::Written) => {
+                        Ok(ProxyResponse::SaveResponse { on_disk })
+                    }
+                    Ok(Saved::Refused(on_disk)) => {
+                        Ok(ProxyResponse::SaveRefused { on_disk })
+                    }
+                    // Only an app that names what it writes over knows the answers of its own.
+                    Ok(Saved::Broken(message)) if over != Overwrite::Anything => {
+                        Ok(ProxyResponse::SaveBroken { message, on_disk })
+                    }
+                    Ok(Saved::Broken(message)) => Err(RpcError { code: 0, message }),
+                    Err(err) => Err(RpcError {
                         code: 0,
-                        message: e.to_string(),
-                    });
+                        message: err.to_string(),
+                    }),
+                };
+                if is_new && written {
+                    self.watch_open_file(&path);
+                }
+                self.respond_rpc(id, result);
+            }
+            CheckSave { path, over } => {
+                let path = self.current_path(path);
+                let result = match self.buffers.get_mut(&path) {
+                    Some(buffer) => match buffer.check_save(&over) {
+                        Ok(None) => Ok(ProxyResponse::Success {}),
+                        Ok(Some(on_disk)) => {
+                            Ok(ProxyResponse::SaveRefused { on_disk })
+                        }
+                        Err(err) => Err(RpcError {
+                            code: 0,
+                            message: err.to_string(),
+                        }),
+                    },
+                    None => Err(not_open(&path)),
+                };
+                self.respond_rpc(id, result);
+            }
+            ReadDiskText { path } => {
+                let path = self.current_path(path);
+                let result = disk::read(&path)
+                    .map_err(|err| err.to_string())
+                    .and_then(|read| {
+                        let content = String::from_utf8(read.bytes)
+                            .map_err(|_| "it is not UTF-8 text".to_string())?;
+                        Ok(ProxyResponse::DiskText {
+                            content,
+                            on_disk: read.stamp,
+                        })
+                    })
+                    .map_err(|message| RpcError { code: 0, message });
                 self.respond_rpc(id, result);
             }
             SaveBufferAs {
@@ -901,14 +977,19 @@ impl ProxyHandler for Dispatcher {
                 let mut buffer = Buffer::new(buffer_id, path.clone());
                 buffer.rope = Rope::from(content);
                 buffer.rev = rev;
-                let result = buffer
-                    .save(rev, create_parents)
-                    .map(|_| ProxyResponse::Success {})
-                    .map_err(|e| RpcError {
-                        code: 0,
-                        message: e.to_string(),
-                    });
-                self.buffers.insert(path, buffer);
+                // The person has chosen the file, and the dialog has asked about one that is there.
+                let result = buffer.save(rev, create_parents, &Overwrite::Anything);
+                let result = match result {
+                    Ok(Saved::Written) => {
+                        let on_disk = Some(buffer.text_from.clone());
+                        self.open_buffer(buffer);
+                        Ok(ProxyResponse::SaveResponse { on_disk })
+                    }
+                    Ok(Saved::Refused(_)) => Err("the file has changed".to_string()),
+                    Ok(Saved::Broken(message)) => Err(message),
+                    Err(err) => Err(err.to_string()),
+                }
+                .map_err(|message| RpcError { code: 0, message });
                 self.respond_rpc(id, result);
             }
             CreateFile { path } => {
@@ -1003,58 +1084,24 @@ impl ProxyHandler for Dispatcher {
                     }
                 });
 
-                let result = result
-                    .and_then(|_| fs::rename(&from, &to).map_err(|e| e.to_string()));
+                let result = result.and_then(|_| {
+                    self.rename(&from, &to).map_err(|e| e.to_string())
+                });
 
+                let mut renamed = Vec::new();
                 let result = result
                     .map(|_| {
-                        let to = to.canonicalize().unwrap_or(to);
-
-                        let (is_dir, is_file) = to
-                            .metadata()
-                            .map(|metadata| (metadata.is_dir(), metadata.is_file()))
-                            .unwrap_or((false, false));
-
-                        if is_dir {
-                            // Update all buffers in which a file the renamed directory is an
-                            // ancestor of is open to use the file's new path.
-                            // This could be written more nicely if `HashMap::extract_if` were
-                            // stable.
-                            let child_buffers: Vec<_> = self
-                                .buffers
-                                .keys()
-                                .filter_map(|path| {
-                                    path.strip_prefix(&from).ok().map(|suffix| {
-                                        (path.clone(), suffix.to_owned())
-                                    })
-                                })
-                                .collect();
-
-                            for (path, suffix) in child_buffers {
-                                if let Some(mut buffer) = self.buffers.remove(&path)
-                                {
-                                    let new_path = to.join(suffix);
-                                    buffer.path = new_path;
-
-                                    self.buffers.insert(buffer.path.clone(), buffer);
-                                }
-                            }
-                        } else if is_file {
-                            // If the renamed file is open in a buffer, update it to use the new
-                            // path.
-                            let buffer = self.buffers.remove(&from);
-
-                            if let Some(mut buffer) = buffer {
-                                buffer.path.clone_from(&to);
-                                self.buffers.insert(to.clone(), buffer);
-                            }
-                        }
-
+                        renamed = self.path_renamed(&from, &to);
                         ProxyResponse::CreatePathResponse { path: to }
                     })
                     .map_err(|message| RpcError { code: 0, message });
 
                 self.respond_rpc(id, result);
+                // Another program's change can have come just before the rename. The app knows the
+                // new names only once it has the answer.
+                for path in renamed {
+                    self.open_file_reported(path);
+                }
             }
             TestCreateAtPath { path } => {
                 // This performs a best effort test to see if an attempt to create an item at
@@ -1213,7 +1260,13 @@ impl ProxyHandler for Dispatcher {
                         };
                         let buffer = self.get_buffer_or_insert(path.clone());
                         let line_num = location.range.start.line as usize;
-                        let content = buffer.line_to_cow(line_num).to_string();
+                        // The file can be shorter than the server knows, or gone.
+                        let last = buffer.line_of_offset(buffer.len());
+                        let content = if line_num <= last {
+                            buffer.line_to_cow(line_num).to_string()
+                        } else {
+                            String::new()
+                        };
                         Some(FileLine {
                             path,
                             position: location.range.start,
@@ -1254,10 +1307,184 @@ impl Dispatcher {
             core_rpc,
             catalog_rpc: plugin_rpc,
             buffers: HashMap::new(),
+            awaited_in: HashMap::new(),
+            renamed: HashMap::new(),
             terminals: HashMap::new(),
             file_watcher,
             window_id: 1,
             tab_id: 1,
+        }
+    }
+
+    /// Tells the app what has become of an open file, once a report of it, or of a folder it is in,
+    /// has come.
+    fn open_file_reported(&mut self, path: PathBuf) {
+        let Some(deleted) = self.buffers.get(&path).map(|buffer| buffer.deleted)
+        else {
+            return;
+        };
+        let is_file = path.is_file();
+        // inotify watches the file and not its name, so a new file of that name is not heard.
+        let by_name = cfg!(any(target_os = "macos", windows));
+        if deleted || !is_file || !(by_name || self.in_workspace(&path)) {
+            self.watch_open_file(&path);
+        }
+        let Some(buffer) = self.buffers.get_mut(&path) else {
+            return;
+        };
+        if is_file {
+            let mod_time = get_mod_time(&path);
+            if !deleted && mod_time == buffer.mod_time {
+                return;
+            }
+            match disk::read(&path) {
+                Ok(read) => {
+                    buffer.mod_time = read.mod_time;
+                    buffer.deleted = false;
+                    let content = match String::from_utf8(read.bytes) {
+                        Ok(content) => FileChanged::Change(content),
+                        Err(_) => FileChanged::Unreadable,
+                    };
+                    self.core_rpc.open_file_changed(path, content, read.stamp);
+                }
+                Err(err) => {
+                    tracing::error!(
+                        "Failed to re-read file after change notification: {err}"
+                    );
+                }
+            }
+        } else if buffer.mod_time.is_some() && !deleted {
+            buffer.deleted = true;
+            self.core_rpc.open_file_changed(
+                path,
+                FileChanged::Delete,
+                DiskStamp::NoFile,
+            );
+        }
+    }
+
+    fn tell_opened(&self, buffer: &Buffer) {
+        self.catalog_rpc.did_open_document(
+            &buffer.path,
+            buffer.language_id.to_string(),
+            buffer.rev as i32,
+            buffer.rope.to_string(),
+        );
+    }
+
+    /// Goes on with `buffer` as the file at its path, in place of one that was there before.
+    fn open_buffer(&mut self, buffer: Buffer) {
+        let path = buffer.path.clone();
+        self.renamed.remove(&path);
+        if let Some(dropped) = self.buffers.remove(&path) {
+            let language_id = dropped.language_id.to_string();
+            self.catalog_rpc.did_close_document(&path, language_id);
+        }
+        self.tell_opened(&buffer);
+        self.buffers.insert(path.clone(), buffer);
+        self.watch_open_file(&path);
+    }
+
+    /// Renames a file, or a folder that open files can be in.
+    fn rename(&mut self, from: &Path, to: &Path) -> io::Result<()> {
+        let open: Vec<_> = self
+            .buffers
+            .keys()
+            .filter(|path| path.starts_with(from))
+            .cloned()
+            .collect();
+        // The watch of an open file holds the folder it is in, and Windows renames no folder above
+        // one that is held. The watch's own thread lets go of it a little later.
+        for path in &open {
+            self.unwatch_open_file(path);
+        }
+        let mut result = fs::rename(from, to);
+        let mut tries = if cfg!(windows) && !open.is_empty() {
+            20
+        } else {
+            0
+        };
+        while tries > 0
+            && matches!(&result, Err(e) if e.kind() == io::ErrorKind::PermissionDenied)
+        {
+            thread::sleep(Duration::from_millis(50));
+            result = fs::rename(from, to);
+            tries -= 1;
+        }
+        if result.is_err() {
+            for path in open {
+                self.watch_open_file(&path);
+                self.open_file_reported(path);
+            }
+        }
+        result
+    }
+
+    /// Goes on with the open files at or in `from` under their new paths, and returns those.
+    fn path_renamed(&mut self, from: &Path, to: &Path) -> Vec<PathBuf> {
+        let moved: Vec<_> = self
+            .buffers
+            .keys()
+            .filter_map(|path| {
+                Some((path.clone(), path_after_rename(path, from, to)?))
+            })
+            .collect();
+        let mut renamed = Vec::new();
+        for (old, new) in moved {
+            let Some(mut buffer) = self.buffers.remove(&old) else {
+                continue;
+            };
+            let language_id = buffer.language_id.to_string();
+            self.catalog_rpc.did_close_document(&old, language_id);
+            buffer.set_path(new.clone());
+            self.open_buffer(buffer);
+            self.renamed.insert(old, new.clone());
+            renamed.push(new);
+        }
+        renamed
+    }
+
+    /// The path that the open file at `path` has now.
+    fn current_path(&self, mut path: PathBuf) -> PathBuf {
+        while let Some(new) = self.renamed.get(&path) {
+            path.clone_from(new);
+        }
+        path
+    }
+
+    fn in_workspace(&self, path: &Path) -> bool {
+        self.workspace.as_ref().is_some_and(|w| path.starts_with(w))
+    }
+
+    /// Watches an open file, or watches it again once it has come or gone. For one that is gone
+    /// the nearest folder above it is watched, unless the workspace is, which it is in.
+    fn watch_open_file(&mut self, path: &Path) {
+        self.unwatch_open_file(path);
+        if path.exists() {
+            self.file_watcher.watch(path, false, OPEN_FILE_EVENT_TOKEN);
+            return;
+        }
+        if self.in_workspace(path) {
+            return;
+        }
+        if let Some(folder) = folder_to_await_in(path) {
+            self.file_watcher
+                .watch(folder, false, OPEN_FILE_EVENT_TOKEN);
+            self.awaited_in
+                .insert(path.to_path_buf(), folder.to_path_buf());
+        }
+        // It can have come before the folder was watched.
+        if path.exists() {
+            let path = path.to_path_buf();
+            self.proxy_rpc
+                .notification(ProxyNotification::OpenFileChanged { path });
+        }
+    }
+
+    fn unwatch_open_file(&mut self, path: &Path) {
+        self.file_watcher.unwatch(path, OPEN_FILE_EVENT_TOKEN);
+        if let Some(folder) = self.awaited_in.remove(path) {
+            self.file_watcher.unwatch(&folder, OPEN_FILE_EVENT_TOKEN);
         }
     }
 
@@ -1272,9 +1499,28 @@ impl Dispatcher {
     }
 }
 
+/// The nearest folder above `path` that is there. On macOS a watched folder reports all that is
+/// below it, so none right under the root is taken, except the file's own.
+fn folder_to_await_in(path: &Path) -> Option<&Path> {
+    let folder = path.ancestors().skip(1).find(|folder| folder.is_dir())?;
+    let is_own = path.parent() == Some(folder);
+    let depth = folder
+        .components()
+        .filter(|part| matches!(part, Component::Normal(_)))
+        .count();
+    (is_own || depth > 1).then_some(folder)
+}
+
+fn not_open(path: &Path) -> RpcError {
+    RpcError {
+        code: 0,
+        message: format!("{} is not open", path.display()),
+    }
+}
+
 struct FileWatchNotifier {
     core_rpc: CoreRpcHandler,
-    proxy_rpc: ProxyRpcHandler,
+    changed_files: Sender<PathBuf>,
     workspace: Option<PathBuf>,
     workspace_fs_change_handler: Arc<Mutex<Option<Sender<bool>>>>,
     last_diff: Arc<Mutex<DiffInfo>>,
@@ -1295,7 +1541,9 @@ impl FileWatchNotifier {
         let notifier = Self {
             workspace,
             core_rpc,
-            proxy_rpc,
+            changed_files: when_quiet(move |path| {
+                proxy_rpc.notification(ProxyNotification::OpenFileChanged { path });
+            }),
             workspace_fs_change_handler: Arc::new(Mutex::new(None)),
             last_diff: Arc::new(Mutex::new(DiffInfo::default())),
         };
@@ -1325,22 +1573,18 @@ impl FileWatchNotifier {
     }
 
     fn handle_open_file_fs_event(&self, event: notify::Event) {
-        if event.kind.is_modify() || event.kind.is_remove() {
+        let kind = event.kind;
+        if kind.is_create() || kind.is_modify() || kind.is_remove() {
             for path in event.paths {
-                #[cfg(windows)]
-                if let Some(path_str) = path.to_str() {
-                    const PREFIX: &str = r"\\?\";
-                    if let Some(path_str) = path_str.strip_prefix(PREFIX) {
-                        let path = PathBuf::from(&path_str);
-                        self.proxy_rpc.notification(
-                            ProxyNotification::OpenFileChanged { path },
-                        );
-                        continue;
-                    }
-                }
-                self.proxy_rpc
-                    .notification(ProxyNotification::OpenFileChanged { path });
+                self.open_file_reported(path);
             }
+        }
+    }
+
+    /// Passes on that a file which can be open has changed, or a folder that can hold one.
+    fn open_file_reported(&self, path: PathBuf) {
+        if let Err(err) = self.changed_files.send(path) {
+            tracing::error!("{:?}", err);
         }
     }
 
@@ -1352,6 +1596,12 @@ impl FileWatchNotifier {
             notify::EventKind::Modify(_) => false,
             _ => return,
         };
+        if explorer_change {
+            // A folder that is moved says nothing of the files in it.
+            for path in &event.paths {
+                self.open_file_reported(path.clone());
+            }
+        }
 
         let mut handler = self.workspace_fs_change_handler.lock();
         if let Some(sender) = handler.as_mut() {
@@ -1794,4 +2044,316 @@ fn search_in_path(
     }
 
     Ok(ProxyResponse::GlobalSearchResponse { matches })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{path::Path, sync::mpsc, thread, time::Duration};
+
+    use lapce_rpc::{
+        RpcError,
+        buffer::BufferId,
+        core::CoreRpcHandler,
+        disk::Overwrite,
+        file::PathObject,
+        proxy::{
+            PathRequest, ProxyNotification, ProxyRequest, ProxyResponse,
+            ProxyRpcHandler,
+        },
+        source_control::FileDiff,
+    };
+    use lapce_xi_rope::{Rope, RopeDelta};
+    use lsp_types::{InlineCompletionTriggerKind, Location, Position, Range, Url};
+
+    use super::{Dispatcher, folder_to_await_in};
+
+    /// Runs a proxy that has no plugin and no workspace.
+    fn proxy() -> ProxyRpcHandler {
+        let proxy_rpc = ProxyRpcHandler::new();
+        let mut dispatcher =
+            Dispatcher::new(CoreRpcHandler::new(), proxy_rpc.clone());
+        let rpc = proxy_rpc.clone();
+        thread::spawn(move || rpc.mainloop(&mut dispatcher));
+        proxy_rpc
+    }
+
+    fn answer(
+        proxy: &ProxyRpcHandler,
+        request: ProxyRequest,
+    ) -> Option<Result<ProxyResponse, RpcError>> {
+        let (sender, receiver) = mpsc::channel();
+        proxy.request_async(request, move |result| {
+            let _ = sender.send(result);
+        });
+        receiver.recv_timeout(Duration::from_secs(10)).ok()
+    }
+
+    fn assert_answers(proxy: &ProxyRpcHandler, after: &str) {
+        let answer = answer(proxy, ProxyRequest::GetOpenFilesContent {});
+        assert!(
+            matches!(
+                answer,
+                Some(Ok(ProxyResponse::GetOpenFilesContentResponse { .. }))
+            ),
+            "the proxy answers after {after}"
+        );
+    }
+
+    #[test]
+    fn a_request_of_a_file_that_is_not_open_leaves_the_proxy_running() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("not/there.txt");
+        let position = Position::new(3, 3);
+        let location = Location::new(
+            Url::from_file_path(&path).unwrap(),
+            Range::new(position, position),
+        );
+        use ProxyRequest::*;
+        let p = || path.clone();
+        let mut requests = vec![
+            BufferHead { path: p() },
+            GetHover {
+                request_id: 1,
+                path: p(),
+                position,
+            },
+            GetSelectionRange {
+                path: p(),
+                positions: vec![position],
+            },
+            GitGetRemoteFileUrl { file: p() },
+            GetReferences {
+                path: p(),
+                position,
+            },
+            GotoImplementation {
+                path: p(),
+                position,
+            },
+            GetDefinition {
+                request_id: 1,
+                path: p(),
+                position,
+            },
+            ShowCallHierarchy {
+                path: p(),
+                position,
+            },
+            GetTypeDefinition {
+                request_id: 1,
+                path: p(),
+                position,
+            },
+            GetInlayHints { path: p() },
+            GetInlineCompletions {
+                path: p(),
+                position,
+                trigger_kind: InlineCompletionTriggerKind::Invoked,
+            },
+            GetSemanticTokens { path: p() },
+            LspFoldingRange { path: p() },
+            PrepareRename {
+                path: p(),
+                position,
+            },
+            Rename {
+                path: p(),
+                position,
+                new_name: "new".to_string(),
+            },
+            GetCodeActions {
+                path: p(),
+                position,
+                diagnostics: Vec::new(),
+            },
+            GetCodeLens { path: p() },
+            GetDocumentSymbols { path: p() },
+            GetDocumentFormatting { path: p() },
+            ReadDir {
+                path: PathRequest::Path(p()),
+            },
+            Save {
+                rev: 1,
+                path: p(),
+                create_parents: true,
+                autosave: false,
+                over: Overwrite::Nothing,
+            },
+            Save {
+                rev: 1,
+                path: p(),
+                create_parents: true,
+                autosave: true,
+                over: Overwrite::Nothing,
+            },
+            CreateFile {
+                path: Path::new("").to_path_buf(),
+            },
+            DuplicatePath {
+                existing_path: p(),
+                new_path: p(),
+            },
+            RenamePath {
+                from: p(),
+                to: p().with_extension("new"),
+            },
+            TestCreateAtPath { path: p() },
+            GetDocumentHighlights {
+                path: p(),
+                position,
+            },
+            ReferencesResolve {
+                items: vec![location],
+            },
+            SaveBufferAs {
+                buffer_id: BufferId::next(),
+                path: p(),
+                rev: 1,
+                content: "text".to_string(),
+                create_parents: false,
+            },
+        ];
+        // The macOS trash is the Finder's, which a test must not ask.
+        if cfg!(not(target_os = "macos")) {
+            requests.push(TrashPath { path: p() });
+        }
+        for request in requests {
+            let name = format!("{request:?}");
+            let proxy = proxy();
+            proxy.request_async(request, |_| {});
+            assert_answers(&proxy, &name);
+            proxy.shutdown();
+        }
+    }
+
+    /// A request can be on its way while the file is renamed.
+    #[test]
+    fn requests_by_the_old_name_of_a_renamed_file_reach_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let (old, new) = (folder.path().join("a.txt"), folder.path().join("z.txt"));
+        std::fs::write(&old, "alpha\n").unwrap();
+        let proxy = proxy();
+        let ask = |request| answer(&proxy, request).expect("an answer").unwrap();
+        ask(ProxyRequest::NewBuffer {
+            buffer_id: BufferId::next(),
+            path: old.clone(),
+        });
+        ask(ProxyRequest::RenamePath {
+            from: old.clone(),
+            to: new.clone(),
+        });
+        std::fs::write(&new, "theirs\n").unwrap();
+        let save = || ProxyRequest::Save {
+            rev: 1,
+            path: old.clone(),
+            create_parents: true,
+            autosave: false,
+            over: Overwrite::Nothing,
+        };
+        assert!(matches!(ask(save()), ProxyResponse::SaveRefused { .. }));
+        let check = ProxyRequest::CheckSave {
+            path: old.clone(),
+            over: Overwrite::Nothing,
+        };
+        assert!(matches!(ask(check), ProxyResponse::SaveRefused { .. }));
+        let read = ask(ProxyRequest::ReadDiskText { path: old.clone() });
+        let ProxyResponse::DiskText { content, on_disk } = read else {
+            panic!("{read:?}");
+        };
+        assert_eq!(content, "theirs\n");
+        proxy.notification(ProxyNotification::TextComesFrom {
+            path: old.clone(),
+            on_disk,
+        });
+        assert!(matches!(ask(save()), ProxyResponse::SaveResponse { .. }));
+        assert_eq!(std::fs::read_to_string(&new).unwrap(), "alpha\n");
+    }
+
+    #[test]
+    fn a_file_that_is_gone_is_awaited_in_no_folder_right_under_the_root() {
+        let folder = tempfile::tempdir().unwrap();
+        let awaited = |path: &str| {
+            let path = folder.path().join(path);
+            let found = folder_to_await_in(&path).map(Path::to_path_buf);
+            (found, folder.path().to_path_buf())
+        };
+        let (found, there) = awaited("a.txt");
+        assert_eq!(found, Some(there));
+        let (found, there) = awaited("not/there/a.txt");
+        assert_eq!(found, Some(there));
+        let root = folder.path().ancestors().last().unwrap();
+        let far = root.join("lapce-not-there/deep/a.txt");
+        assert_eq!(folder_to_await_in(&far), None);
+        assert_eq!(folder_to_await_in(&root.join("a.txt")), Some(root));
+    }
+
+    #[test]
+    fn a_save_of_a_file_that_is_not_open_is_an_error() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("a.txt");
+        let proxy = proxy();
+        for request in [
+            ProxyRequest::Save {
+                rev: 1,
+                path: path.clone(),
+                create_parents: true,
+                autosave: false,
+                over: Overwrite::Nothing,
+            },
+            ProxyRequest::GetInlayHints { path: path.clone() },
+            ProxyRequest::GetSemanticTokens { path: path.clone() },
+        ] {
+            let name = format!("{request:?}");
+            assert!(matches!(answer(&proxy, request), Some(Err(_))), "{name}");
+        }
+        assert!(!path.exists());
+        proxy.shutdown();
+    }
+
+    #[test]
+    fn a_notification_of_a_file_that_is_not_open_leaves_the_proxy_running() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("not/there.txt");
+        let position = Position::new(3, 3);
+        use ProxyNotification::*;
+        for notification in [
+            OpenFileChanged { path: path.clone() },
+            OpenPaths {
+                paths: vec![PathObject::from_path(path.clone(), false)],
+            },
+            Completion {
+                request_id: 1,
+                path: path.clone(),
+                input: String::new(),
+                position,
+            },
+            SignatureHelp {
+                request_id: 1,
+                path: path.clone(),
+                position,
+            },
+            Update {
+                path: path.clone(),
+                delta: RopeDelta::simple_edit(
+                    lapce_xi_rope::Interval::new(0, 0),
+                    Rope::from("a"),
+                    0,
+                ),
+                rev: 1,
+            },
+            GitCommit {
+                message: String::new(),
+                diffs: vec![FileDiff::Added(path.clone())],
+            },
+            GitDiscardFilesChanges {
+                files: vec![path.clone()],
+            },
+        ] {
+            let name = format!("{notification:?}");
+            let proxy = proxy();
+            proxy.notification(notification);
+            assert_answers(&proxy, &name);
+            proxy.shutdown();
+        }
+    }
 }

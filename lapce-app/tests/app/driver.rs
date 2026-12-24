@@ -16,6 +16,8 @@ use std::{
 };
 
 use floem::reactive::{SignalGet, SignalWith};
+use floem::window::WindowId;
+use lapce_rpc::core::CoreRpcHandler;
 use serde_json::{Value, json};
 
 use crate::Test;
@@ -54,18 +56,50 @@ type Job = Box<dyn FnOnce(&mut MainState) + Send>;
 static MAIN: OnceLock<mpsc::Sender<Job>> = OnceLock::new();
 static STARTED: OnceLock<Instant> = OnceLock::new();
 
+/// How a wait on settled moments ended.
+enum Waited<T> {
+    Done(T),
+    /// Lapce settled at least once, and the condition never held then.
+    NeverHeld,
+    /// Lapce never settled, so nothing was judged. It holds what was pending last.
+    NeverSettled(String),
+}
+
 /// What the main thread holds while a headless Lapce runs.
 #[derive(Default)]
 pub struct MainState {
     lapce: Option<HeadlessMain>,
-    /// Set when the test's `Lapce` is dropped: the app is no longer run.
-    stopped: bool,
+    /// Set when a stopped Lapce had raised a diagnostic its test did not expect.
+    diagnostics_failed: bool,
+}
+
+impl MainState {
+    /// Checks the diagnostics raised while Lapce ran, unless `test_failed`: a failed test reports
+    /// its own panic. Then stops Lapce, outside that check.
+    fn stop(&mut self, test_failed: bool) {
+        let Some(HeadlessMain {
+            mut diagnostics,
+            server,
+            lapce,
+        }) = self.lapce.take()
+        else {
+            return;
+        };
+        if test_failed {
+            diagnostics.ignore();
+        }
+        let check = std::panic::AssertUnwindSafe(|| drop(diagnostics));
+        self.diagnostics_failed |= std::panic::catch_unwind(check).is_err();
+        drop(server);
+        // Before the terminals close: what their shells started is found through them.
+        crate::kill_tree(std::process::id());
+        lapce.stop();
+    }
 }
 
 struct HeadlessMain {
-    // Dropped first: it checks the diagnostics raised while Lapce ran.
     diagnostics: floem::diagnostics::DiagnosticsGuard,
-    _server: floem_mcp::McpServer,
+    server: floem_mcp::McpServer,
     lapce: lapce_app::test_support::HeadlessLapce,
 }
 
@@ -87,24 +121,14 @@ pub fn run_in_this_process(test: &Test) -> ! {
         if let Ok(job) = jobs.recv_timeout(Duration::from_millis(2)) {
             job(&mut state);
         }
-        if let Some(main) = &mut state.lapce
-            && !state.stopped
-        {
+        if let Some(main) = &mut state.lapce {
             let _ = main.lapce.app.settle_within(Duration::ZERO);
         }
     }
     let passed = worker.join().is_ok();
     crate::kill_tree(std::process::id());
-    // A failed test reports its own panic; the diagnostics check is for one that passed.
-    if !passed {
-        if let Some(mut main) = state.lapce.take() {
-            main.diagnostics.ignore();
-        }
-        std::process::exit(101);
-    }
-    let checked =
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(state)));
-    std::process::exit(if checked.is_ok() { 0 } else { 101 });
+    let passed = passed && !state.diagnostics_failed;
+    std::process::exit(if passed { 0 } else { 101 });
 }
 
 /// Runs `job` on the main thread and returns its result.
@@ -247,11 +271,22 @@ impl Fixture {
     }
 
     /// Writes `toml` as the profile's keymaps.toml.
-    #[cfg(feature = "automation")]
     pub fn keymaps(self, toml: &str) -> Fixture {
         let config = self.profile.path().join("config");
         std::fs::create_dir_all(&config).unwrap();
         std::fs::write(config.join("keymaps.toml"), toml).unwrap();
+        self
+    }
+
+    /// Adds colour themes named `Theme 1` to `Theme <count>` to the profile, with the default
+    /// colours.
+    pub fn themes(self, count: usize) -> Fixture {
+        let themes = self.profile.path().join("data/themes");
+        std::fs::create_dir_all(&themes).unwrap();
+        for n in 1..=count {
+            let theme = format!("[color-theme]\nname = \"Theme {n}\"\n");
+            std::fs::write(themes.join(format!("{n}.toml")), theme).unwrap();
+        }
         self
     }
 
@@ -371,19 +406,22 @@ impl Lapce {
     #[cfg(feature = "automation")]
     #[track_caller]
     pub fn wait_for_windows(&mut self, count: usize) -> Vec<u64> {
+        let bound = remaining();
         let mut last = Vec::new();
-        while !remaining().is_zero() {
-            let _ = self.mcp.call("settle", json!({ "timeout_ms": 1000 }));
-            last = self.windows();
-            if last.len() == count {
-                return last;
+        match self.wait_settled(bound, |lapce| {
+            last = lapce.windows();
+            (last.len() == count).then(|| last.clone())
+        }) {
+            Waited::Done(windows) => windows,
+            Waited::NeverSettled(pending) => {
+                panic!(
+                    "Lapce did not settle in {bound:?}, waiting for {count} windows; {pending}"
+                )
             }
-            std::thread::sleep(Duration::from_millis(100));
+            Waited::NeverHeld => panic!(
+                "Lapce did not reach {count} windows in {bound:?}; settled, it has {last:?}"
+            ),
         }
-        panic!(
-            "Lapce did not reach {count} windows in {:?}; it has {last:?}",
-            test_bound()
-        );
     }
 
     /// Sends every later tool call but `list_windows` and `diagnostics` to `window`.
@@ -427,17 +465,37 @@ impl Lapce {
         self.mcp.call("click", json!({ "node": node })).unwrap();
     }
 
+    /// Focuses a node, as an assistive technology does: floem's focus moves with no click.
+    pub fn focus(&mut self, node: u64) {
+        self.mcp.call("focus", json!({ "node": node })).unwrap();
+    }
+
     pub fn click_at(&mut self, x: f64, y: f64) {
         self.mcp
             .call("click_at", json!({ "x": x, "y": y }))
             .unwrap();
     }
 
-    /// Clicks at `x`, `y` with `button` (`primary`, `middle` or `secondary`), the press and
-    /// release in one batch as a fast click's arrive.
+    /// Clicks at `x`, `y` with `button` (`primary`, `middle`, `secondary`, `back` or
+    /// `forward`), the press and release in one batch as a fast click's arrive.
     pub fn click_at_with(&mut self, button: &str, x: f64, y: f64) {
+        self.click_at_holding(button, &[], x, y);
+    }
+
+    /// Clicks at `x`, `y` with `button` while `modifiers` (`ctrl`, `shift`, `alt`, `meta`) are
+    /// held.
+    pub fn click_at_holding(
+        &mut self,
+        button: &str,
+        modifiers: &[&str],
+        x: f64,
+        y: f64,
+    ) {
         self.mcp
-            .call("click_at", json!({ "x": x, "y": y, "button": button }))
+            .call(
+                "click_at",
+                json!({ "x": x, "y": y, "button": button, "modifiers": modifiers }),
+            )
             .unwrap();
     }
 
@@ -479,6 +537,28 @@ impl Lapce {
         serde_json::from_str(&reply).unwrap_or_else(|e| panic!("{e}: {reply}"))
     }
 
+    /// The signal writes floem counted in effects on Lapce's thread so far, as (write site,
+    /// effect site, writes). Counting is on only with `FLOEM_EFFECT_WRITES_DIR` set when Lapce
+    /// starts. Headless backend only: the window backend's Lapce is another process.
+    pub fn effect_writes(&mut self) -> Vec<(String, String, u64)> {
+        assert!(
+            self.backend != Backend::Window,
+            "effect writes are counted in Lapce's process"
+        );
+        on_main(|_| {
+            floem::reactive::effect_write_counts()
+                .into_iter()
+                .map(|c| {
+                    (
+                        c.write_site.to_string(),
+                        c.effect_site.to_string(),
+                        c.writes,
+                    )
+                })
+                .collect()
+        })
+    }
+
     /// Writes a PNG of the window to `path`, for looking at by hand; no test compares it.
     #[allow(dead_code)]
     pub fn save_screenshot(&mut self, path: &Path) {
@@ -514,6 +594,11 @@ impl Lapce {
         let node = find_node(&outline, role_and_name)
             .and_then(node_id)
             .unwrap_or_else(|| panic!("no {role_and_name}; outline:\n{outline}"));
+        self.scroll_node_into_view(node);
+    }
+
+    /// Scrolls the node with id `node` into view.
+    pub fn scroll_node_into_view(&mut self, node: u64) {
         self.mcp
             .call("scroll_into_view", json!({ "node": node }))
             .unwrap();
@@ -640,43 +725,106 @@ impl Lapce {
     /// returns it; fails at the test's bound.
     #[track_caller]
     pub fn wait_for(&mut self, what: &str, done: impl Fn(&str) -> bool) -> String {
+        self.wait_for_within(remaining(), what, done)
+    }
+
+    /// [`Lapce::wait_for`], failing once `bound` has passed.
+    #[track_caller]
+    pub fn wait_for_within(
+        &mut self,
+        bound: Duration,
+        what: &str,
+        done: impl Fn(&str) -> bool,
+    ) -> String {
         let mut last = String::new();
-        while !remaining().is_zero() {
-            let _ = self.mcp.call("settle", json!({ "timeout_ms": 1000 }));
-            last = self.snapshot();
-            if done(&last) {
-                return last;
-            }
-            std::thread::sleep(Duration::from_millis(100));
+        match self.wait_settled(bound, |lapce| {
+            last = lapce.snapshot();
+            done(&last).then(|| last.clone())
+        }) {
+            Waited::Done(outline) => outline,
+            Waited::NeverSettled(pending) => panic!(
+                "{what}: Lapce did not settle in {bound:?}; {pending}\nlast outline:\n{}",
+                self.snapshot()
+            ),
+            Waited::NeverHeld => panic!(
+                "{what} did not happen in {bound:?}; last settled outline:\n{last}"
+            ),
         }
-        panic!(
-            "{what} did not happen in {:?}; last outline:\n{last}",
-            test_bound()
-        );
     }
 
     /// Waits until `done` holds, settling Lapce meanwhile, for something outside it; fails at the
     /// test's bound.
     #[track_caller]
     pub fn wait_until(&mut self, what: &str, done: impl Fn() -> bool) {
-        while !remaining().is_zero() {
-            let _ = self.mcp.call("settle", json!({ "timeout_ms": 1000 }));
-            if done() {
-                return;
+        let bound = remaining();
+        match self.wait_settled(bound, |_| done().then_some(())) {
+            Waited::Done(()) => {}
+            Waited::NeverSettled(pending) => {
+                panic!("{what}: Lapce did not settle in {bound:?}; {pending}")
+            }
+            Waited::NeverHeld => panic!("{what} did not happen in {bound:?}"),
+        }
+    }
+
+    /// [`Lapce::wait_until`], for Lapce's own state. Headless only.
+    #[track_caller]
+    pub fn wait_until_app(&mut self, what: &str, done: impl Fn(&Lapce) -> bool) {
+        let bound = remaining();
+        match self.wait_settled(bound, |lapce| done(lapce).then_some(())) {
+            Waited::Done(()) => {}
+            Waited::NeverSettled(pending) => {
+                panic!("{what}: Lapce did not settle in {bound:?}; {pending}")
+            }
+            Waited::NeverHeld => panic!("{what} did not happen in {bound:?}"),
+        }
+    }
+
+    /// Keeps Lapce running for `period`, settling it, and asserts `wrong` never holds once Lapce
+    /// has settled. Fails when no moment in `period` settled.
+    #[track_caller]
+    pub fn never(&mut self, period: Duration, what: &str, wrong: impl Fn() -> bool) {
+        match self.wait_settled(period, |_| wrong().then_some(())) {
+            Waited::Done(()) => panic!("{what}"),
+            Waited::NeverSettled(pending) => {
+                panic!(
+                    "{what}: Lapce did not settle in {period:?}, so nothing was judged; {pending}"
+                )
+            }
+            Waited::NeverHeld => {}
+        }
+    }
+
+    /// Settles Lapce until `bound` has passed, running `judge` only on moments when it settled,
+    /// and returns the first value `judge` gives.
+    fn wait_settled<T>(
+        &mut self,
+        bound: Duration,
+        mut judge: impl FnMut(&mut Self) -> Option<T>,
+    ) -> Waited<T> {
+        let until = Instant::now() + bound;
+        let mut settled = false;
+        let mut pending = String::new();
+        while Instant::now() < until {
+            // floem's settle reports pending work this way. Any other failure means there is
+            // no window to settle, so the moment is as settled as it gets.
+            let error = self.mcp.call("settle", json!({ "timeout_ms": 1000 })).err();
+            let left = error.filter(|error| {
+                error.contains("still pending when the settle bound ran out")
+            });
+            if let Some(left) = left {
+                pending = left;
+            } else {
+                settled = true;
+                if let Some(value) = judge(self) {
+                    return Waited::Done(value);
+                }
             }
             std::thread::sleep(Duration::from_millis(100));
         }
-        panic!("{what} did not happen in {:?}", test_bound());
-    }
-
-    /// Keeps Lapce running for `period`, settling it, and asserts `wrong` never holds.
-    #[track_caller]
-    pub fn never(&mut self, period: Duration, what: &str, wrong: impl Fn() -> bool) {
-        let until = Instant::now() + period;
-        while Instant::now() < until {
-            let _ = self.mcp.call("settle", json!({ "timeout_ms": 1000 }));
-            assert!(!wrong(), "{what}");
-            std::thread::sleep(Duration::from_millis(100));
+        if settled {
+            Waited::NeverHeld
+        } else {
+            Waited::NeverSettled(pending)
         }
     }
 
@@ -837,12 +985,42 @@ impl Lapce {
     }
 }
 
+impl Lapce {
+    /// Asks one of Lapce's windows to close, as a window manager's close button does. Headless
+    /// only.
+    pub fn close_by_request(&mut self, window: WindowId) {
+        on_main(move |state| {
+            let app = &mut state.lapce.as_mut().expect("Lapce is running").lapce.app;
+            app.send_window_event(window, winit::event::WindowEvent::CloseRequested);
+        });
+    }
+
+    /// Each window with where its proxy sends its notifications, to send one after the window
+    /// or Lapce has ended, as a terminal that is slow to end does. Headless only.
+    pub fn proxies(&self) -> Vec<(WindowId, CoreRpcHandler)> {
+        self.with_app(|app| {
+            let windows = app.windows.get_untracked();
+            windows
+                .iter()
+                .map(|(id, window)| {
+                    let tabs = window.window_tabs.get_untracked();
+                    (*id, tabs[0].1.proxy.core_rpc.clone())
+                })
+                .collect()
+        })
+    }
+}
+
 impl Drop for Lapce {
     /// Stops Lapce before the fixture's folders are deleted, which Lapce would otherwise see
-    /// and act on after the test: it closes the editors of deleted files.
+    /// and act on after the test: it marks the editors of deleted files, and saves its windows
+    /// into the deleted profile.
     fn drop(&mut self) {
         match self.backend {
-            Backend::Headless => on_main(|state| state.stopped = true),
+            Backend::Headless => {
+                let test_failed = std::thread::panicking();
+                on_main(move |state| state.stop(test_failed));
+            }
             #[cfg(feature = "automation")]
             Backend::Window => self.stop_window(),
             #[cfg(not(feature = "automation"))]
@@ -1045,11 +1223,9 @@ fn start_headless(
         .as_ref()
         .is_some_and(|main| closed(&main.lapce.app))
     {
-        // Dropping it checks the diagnostics it raised.
-        state.lapce = None;
+        state.stop(false);
     }
     assert!(state.lapce.is_none(), "one running Lapce per test");
-    state.stopped = false;
     let diagnostics = floem::diagnostics::DiagnosticsGuard::new();
     let lapce =
         lapce_app::test_support::HeadlessLapce::start(profile, workspace, flags);
@@ -1061,7 +1237,7 @@ fn start_headless(
     let reach = (server.url().to_string(), server.token().to_string());
     state.lapce = Some(HeadlessMain {
         diagnostics,
-        _server: server,
+        server,
         lapce,
     });
     reach

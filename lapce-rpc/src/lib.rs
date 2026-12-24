@@ -4,6 +4,7 @@ pub mod buffer;
 pub mod core;
 pub mod counter;
 pub mod dap_types;
+pub mod disk;
 pub mod file;
 pub mod file_line;
 mod parse;
@@ -30,4 +31,9 @@ pub enum RpcMessage<Req, Notif, Resp> {
 pub struct RpcError {
     pub code: i64,
     pub message: String,
+}
+
+impl RpcError {
+    /// The code of an autosave that would write a file another program has deleted.
+    pub const FILE_DELETED: i64 = 1;
 }

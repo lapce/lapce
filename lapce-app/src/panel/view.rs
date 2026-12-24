@@ -3,6 +3,7 @@ use std::{rc::Rc, sync::Arc};
 
 use floem::{
     AnyView, IntoView, ParentView, View,
+    accesskit::Role,
     event::{EventPropagation, listener},
     kurbo::{Point, Size},
     reactive::{ReadSignal, RwSignal, SignalGet, SignalUpdate, SignalWith},
@@ -26,6 +27,7 @@ use crate::{
     app::{clickable_icon_base, clickable_icon_with_state},
     config::{LapceConfig, color::LapceColor, icon::LapceIcons},
     file_explorer::view::file_explorer_panel,
+    focus_target::{FocusTarget, focus_target_view},
     keyed_stack::keyed_stack,
     panel::{
         call_hierarchy_view::show_hierarchy_panel, document_symbol::symbol_panel,
@@ -512,7 +514,14 @@ fn panel_view(
                         .into_any()
                 }
             };
-            view.style(|s| s.size_pct(100.0, 100.0))
+            focus_target_view(
+                view,
+                window_tab_data.common.focus_targets,
+                FocusTarget::Panel(kind),
+                Role::Group,
+                move || kind.title().to_string(),
+            )
+            .style(|s| s.size_pct(100.0, 100.0))
         },
     )
     .style(move |s| {
@@ -557,19 +566,7 @@ fn panel_picker(
         |p| *p,
         move |p| {
             let window_tab_data = window_tab_data.clone();
-            let tooltip = match p {
-                PanelKind::Terminal => "Terminal",
-                PanelKind::FileExplorer => "File Explorer",
-                PanelKind::SourceControl => "Source Control",
-                PanelKind::Plugin => "Plugins",
-                PanelKind::Search => "Search",
-                PanelKind::Problem => "Problems",
-                PanelKind::Debug => "Debug",
-                PanelKind::CallHierarchy => "Call Hierarchy",
-                PanelKind::DocumentSymbol => "Document Symbol",
-                PanelKind::References => "References",
-                PanelKind::Implementation => "Implementation",
-            };
+            let tooltip = p.title();
             let icon = p.svg_name();
             let is_active = {
                 let window_tab_data = window_tab_data.clone();

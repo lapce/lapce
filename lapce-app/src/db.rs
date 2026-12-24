@@ -36,6 +36,9 @@ pub enum SaveEvent {
     DisabledVolts(Vec<VoltID>),
     WorkspaceDisabledVolts(Arc<LapceWorkspace>, Vec<VoltID>),
     PanelOrder(PanelOrder),
+    /// Answered once every event sent before it is written.
+    #[cfg(feature = "test-support")]
+    Written(Sender<()>),
 }
 
 static GLOBAL: OnceLock<Arc<LapceDb>> = OnceLock::new();
@@ -120,6 +123,10 @@ impl LapceDb {
                             {
                                 tracing::error!("{:?}", err);
                             }
+                        }
+                        #[cfg(feature = "test-support")]
+                        SaveEvent::Written(reply) => {
+                            let _ = reply.send(());
                         }
                         SaveEvent::PanelOrder(order) => {
                             if let Err(err) = local_db.insert_panel_orders(&order) {
@@ -272,6 +279,15 @@ impl LapceDb {
         let workspace_info = serde_json::to_string_pretty(info)?;
         std::fs::write(folder.join(WORKSPACE_INFO), workspace_info)?;
         Ok(())
+    }
+
+    /// Waits until everything saved so far is on disk.
+    #[cfg(feature = "test-support")]
+    pub(crate) fn wait_until_written(&self) {
+        let (reply, written) = unbounded();
+        if self.save_tx.send(SaveEvent::Written(reply)).is_ok() {
+            let _ = written.recv();
+        }
     }
 
     pub fn save_app(&self, data: &AppData) -> Result<()> {

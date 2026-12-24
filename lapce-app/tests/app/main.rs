@@ -232,6 +232,7 @@ pub fn run_in_child_with(
     command
         .envs(env.iter().copied())
         .env(RUN_ONE, name)
+        .env("FLOEM_RUN_TRACES_LABEL", name)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());

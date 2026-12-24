@@ -27,6 +27,7 @@ use crate::{
     RequestId, RpcError, RpcMessage,
     buffer::BufferId,
     dap_types::{self, DapId, RunDebugConfig, SourceBreakpoint, ThreadId},
+    disk::{DiskStamp, Overwrite},
     file::{FileNodeItem, PathObject},
     file_line::FileLine,
     plugin::{PluginId, VoltInfo, VoltMetadata},
@@ -187,6 +188,24 @@ pub enum ProxyRequest {
         path: PathBuf,
         /// Whether to create the parent directories if they do not exist.
         create_parents: bool,
+        /// Whether no user asked for it. It writes no file that another program has deleted, and
+        /// fails with [`RpcError::FILE_DELETED`] then.
+        #[serde(default)]
+        autosave: bool,
+        /// The file is not written over anything else. [`ProxyResponse::SaveRefused`] says what is
+        /// there.
+        #[serde(default)]
+        over: Overwrite,
+    },
+    /// Whether a save could write over what is on disk now. An app that formats as it saves asks
+    /// first, so that a save that is refused leaves the text as it was.
+    CheckSave {
+        path: PathBuf,
+        over: Overwrite,
+    },
+    /// The file's text as it is on disk now.
+    ReadDiskText {
+        path: PathBuf,
     },
     SaveBufferAs {
         buffer_id: BufferId,
@@ -268,6 +287,11 @@ pub enum ProxyNotification {
         path: PathBuf,
         delta: RopeDelta,
         rev: u64,
+    },
+    /// The text of an open file comes from what `on_disk` stands for.
+    TextComesFrom {
+        path: PathBuf,
+        on_disk: DiskStamp,
     },
     UpdatePluginConfigs {
         configs: HashMap<String, HashMap<String, serde_json::Value>>,
@@ -364,6 +388,11 @@ pub enum ProxyNotification {
     },
 }
 
+/// What a proxy that says nothing of it means.
+fn on_disk() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[serde(tag = "method", content = "params")]
@@ -374,6 +403,12 @@ pub enum ProxyResponse {
     NewBufferResponse {
         content: String,
         read_only: bool,
+        /// Whether there is a file at the path.
+        #[serde(default = "on_disk")]
+        on_disk: bool,
+        /// What `content` comes from.
+        #[serde(default)]
+        text_from: Option<DiskStamp>,
     },
     BufferHeadResponse {
         version: String,
@@ -476,7 +511,24 @@ pub enum ProxyResponse {
         path: PathBuf,
     },
     Success {},
-    SaveResponse {},
+    SaveResponse {
+        /// What the save left on disk.
+        #[serde(default)]
+        on_disk: Option<DiskStamp>,
+    },
+    /// Nothing was written: the disk has `on_disk`, which the save cannot write over.
+    SaveRefused {
+        on_disk: DiskStamp,
+    },
+    /// The save failed after it had begun to write, and left `on_disk`.
+    SaveBroken {
+        message: String,
+        on_disk: Option<DiskStamp>,
+    },
+    DiskText {
+        content: String,
+        on_disk: DiskStamp,
+    },
     ReferencesResolveResponse {
         items: Vec<FileLine>,
     },
@@ -534,7 +586,8 @@ pub struct ProxyRpcHandler {
     tx: Sender<ProxyRpc>,
     rx: Receiver<ProxyRpc>,
     id: Arc<AtomicU64>,
-    pending: Arc<Mutex<HashMap<u64, Pending>>>,
+    /// The requests with no answer yet, `None` once the proxy has shut down: none comes after that.
+    pending: Arc<Mutex<Option<HashMap<u64, Pending>>>>,
     pending_hook: Arc<Mutex<Option<PendingHook>>>,
 }
 
@@ -545,7 +598,7 @@ impl ProxyRpcHandler {
             tx,
             rx,
             id: Arc::new(AtomicU64::new(0)),
-            pending: Arc::new(Mutex::new(HashMap::new())),
+            pending: Arc::new(Mutex::new(Some(HashMap::new()))),
             pending_hook: Arc::new(Mutex::new(None)),
         }
     }
@@ -574,6 +627,8 @@ impl ProxyRpcHandler {
                     handler.handle_notification(notification);
                 }
                 Shutdown => {
+                    let unanswered = self.pending.lock().take();
+                    drop(unanswered);
                     return;
                 }
             }
@@ -585,13 +640,17 @@ impl ProxyRpcHandler {
         let hook = self.pending_hook.lock().clone();
         let token = hook.map(|hook| hook(format!("proxy request {id}")));
 
-        self.pending.lock().insert(
-            id,
-            Pending {
-                handler: rh,
-                _token: token,
-            },
-        );
+        if let Some(pending) = self.pending.lock().as_mut() {
+            pending.insert(
+                id,
+                Pending {
+                    handler: rh,
+                    _token: token,
+                },
+            );
+        } else {
+            return;
+        }
 
         if let Err(err) = self.tx.send(ProxyRpc::Request(id, request)) {
             tracing::error!("{:?}", err);
@@ -622,7 +681,10 @@ impl ProxyRpcHandler {
         id: RequestId,
         result: Result<ProxyResponse, RpcError>,
     ) {
-        let pending = { self.pending.lock().remove(&id) };
+        let pending = {
+            let mut pending = self.pending.lock();
+            pending.as_mut().and_then(|pending| pending.remove(&id))
+        };
         if let Some(pending) = pending {
             // The token drops after the handler has run, so the work stays pending until then.
             pending.handler.invoke(result);
@@ -802,6 +864,23 @@ impl ProxyRpcHandler {
         self.request_async(ProxyRequest::TestCreateAtPath { path }, f);
     }
 
+    pub fn check_save(
+        &self,
+        path: PathBuf,
+        over: Overwrite,
+        f: impl ProxyCallback + 'static,
+    ) {
+        self.request_async(ProxyRequest::CheckSave { path, over }, f);
+    }
+
+    pub fn read_disk_text(&self, path: PathBuf, f: impl ProxyCallback + 'static) {
+        self.request_async(ProxyRequest::ReadDiskText { path }, f);
+    }
+
+    pub fn text_comes_from(&self, path: PathBuf, on_disk: DiskStamp) {
+        self.notification(ProxyNotification::TextComesFrom { path, on_disk });
+    }
+
     pub fn save_buffer_as(
         &self,
         buffer_id: BufferId,
@@ -847,6 +926,8 @@ impl ProxyRpcHandler {
         rev: u64,
         path: PathBuf,
         create_parents: bool,
+        autosave: bool,
+        over: Overwrite,
         f: impl ProxyCallback + 'static,
     ) {
         self.request_async(
@@ -854,6 +935,8 @@ impl ProxyRpcHandler {
                 rev,
                 path,
                 create_parents,
+                autosave,
+                over,
             },
             f,
         );
@@ -1280,8 +1363,10 @@ mod tests {
         atomic::{AtomicUsize, Ordering},
     };
 
-    use super::{ProxyRequest, ProxyRpc, ProxyRpcHandler};
-    use crate::RpcError;
+    use super::{
+        ProxyHandler, ProxyNotification, ProxyRequest, ProxyRpc, ProxyRpcHandler,
+    };
+    use crate::{RequestId, RpcError};
 
     /// A handler whose hook counts the live tokens it made.
     fn counted() -> (ProxyRpcHandler, Arc<AtomicUsize>) {
@@ -1299,6 +1384,27 @@ mod tests {
             Box::new(Token(made.clone()))
         }));
         (rpc, live)
+    }
+
+    #[test]
+    fn no_request_is_pending_once_the_proxy_has_shut_down() {
+        struct NoAnswer;
+        impl ProxyHandler for NoAnswer {
+            fn handle_notification(&mut self, _: ProxyNotification) {}
+            fn handle_request(&mut self, _: RequestId, _: ProxyRequest) {}
+        }
+        let (rpc, live) = counted();
+        let request = || ProxyRequest::BufferHead {
+            path: "a.txt".into(),
+        };
+        rpc.request_async(request(), |_| {});
+        rpc.shutdown();
+        rpc.request_async(request(), |_| {});
+        assert_eq!(live.load(Ordering::SeqCst), 2);
+        rpc.mainloop(&mut NoAnswer);
+        assert_eq!(live.load(Ordering::SeqCst), 0, "sent before the shutdown");
+        rpc.request_async(request(), |_| {});
+        assert_eq!(live.load(Ordering::SeqCst), 0, "sent after it");
     }
 
     #[test]
