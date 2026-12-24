@@ -165,6 +165,16 @@ impl EditorTabChildViewInfo {
     }
 }
 
+/// The file's name, and whether the file is gone from the disk.
+fn tab_name(path: &Path, deleted: bool) -> String {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    if deleted {
+        format!("{name} (deleted)")
+    } else {
+        name.into_owned()
+    }
+}
+
 impl EditorTabChild {
     pub fn id(&self) -> u64 {
         match self {
@@ -230,27 +240,27 @@ impl EditorTabChild {
                     );
                     match content {
                         DocContent::File { path, .. } => {
-                            Some((path, confirmed, is_pristine))
+                            Some((path, confirmed, is_pristine, doc.deleted.get()))
                         }
                         DocContent::Local => None,
                         DocContent::History(_) => None,
-                        DocContent::Scratch { name, .. } => {
-                            Some((PathBuf::from(name), confirmed, is_pristine))
-                        }
+                        DocContent::Scratch { name, .. } => Some((
+                            PathBuf::from(name),
+                            confirmed,
+                            is_pristine,
+                            false,
+                        )),
                     }
                 } else {
                     None
                 };
                 let (icon, color, name, confirmed, is_pristine) = match path {
-                    Some((ref path, confirmed, is_pritine)) => {
+                    Some((ref path, confirmed, is_pritine, deleted)) => {
                         let (svg, color) = config.file_svg(path);
                         (
                             svg,
                             color,
-                            path.file_name()
-                                .unwrap_or_default()
-                                .to_string_lossy()
-                                .into_owned(),
+                            tab_name(path, deleted),
                             Some(confirmed),
                             is_pritine,
                         )
@@ -281,21 +291,22 @@ impl EditorTabChild {
                 let info = diff_editor_data
                     .map(|diff_editor_data| {
                         [diff_editor_data.left, diff_editor_data.right].map(|data| {
-                            let (content, is_pristine) =
+                            let (content, is_pristine, deleted) =
                                 data.doc_signal().with(|doc| {
                                     (
                                         doc.content.get(),
                                         doc.buffer.with(|b| b.is_pristine()),
+                                        doc.deleted.get(),
                                     )
                                 });
                             match content {
                                 DocContent::File { path, .. } => {
-                                    Some((path, is_pristine))
+                                    Some((path, is_pristine, deleted))
                                 }
                                 DocContent::Local => None,
                                 DocContent::History(_) => None,
                                 DocContent::Scratch { name, .. } => {
-                                    Some((PathBuf::from(name), is_pristine))
+                                    Some((PathBuf::from(name), is_pristine, false))
                                 }
                             }
                         })
@@ -303,33 +314,24 @@ impl EditorTabChild {
                     .unwrap_or([None, None]);
 
                 let (icon, color, path, is_pristine) = match info {
-                    [Some((path, is_pristine)), None]
-                    | [None, Some((path, is_pristine))] => {
+                    [Some((path, is_pristine, deleted)), None]
+                    | [None, Some((path, is_pristine, deleted))] => {
                         let (svg, color) = config.file_svg(&path);
                         (
                             svg,
                             color,
-                            format!(
-                                "{} (Diff)",
-                                path.file_name()
-                                    .unwrap_or_default()
-                                    .to_string_lossy()
-                            ),
+                            format!("{} (Diff)", tab_name(&path, deleted)),
                             is_pristine,
                         )
                     }
                     [
-                        Some((left_path, left_is_pristine)),
-                        Some((right_path, right_is_pristine)),
+                        Some((left_path, left_is_pristine, left_deleted)),
+                        Some((right_path, right_is_pristine, right_deleted)),
                     ] => {
                         let (svg, color) =
                             config.files_svg(&[&left_path, &right_path]);
-                        let [left_file_name, right_file_name] =
-                            [&left_path, &right_path].map(|path| {
-                                path.file_name()
-                                    .unwrap_or_default()
-                                    .to_string_lossy()
-                            });
+                        let left_file_name = tab_name(&left_path, left_deleted);
+                        let right_file_name = tab_name(&right_path, right_deleted);
                         (
                             svg,
                             color,
