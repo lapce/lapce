@@ -843,8 +843,8 @@ pub const ALL: &[Test] = &[
         autosave_does_not_write_a_deleted_file_again,
     ),
     Test::headless_only(
-        "autosave_races_no_deletion_it_has_not_seen",
-        autosave_races_no_deletion_it_has_not_seen,
+        "an_autosave_due_as_the_file_is_deleted_does_not_write_it",
+        an_autosave_due_as_the_file_is_deleted_does_not_write_it,
     ),
     Test::headless_only(
         "a_deleted_file_that_comes_back_loses_its_mark",
@@ -7852,7 +7852,8 @@ fn a_deleted_file_with_no_unsaved_text_keeps_its_tabs_and_their_neighbours() {
         before,
         "the tabs of a.txt and b.txt"
     );
-    assert_eq!(count_nodes(&lapce.snapshot(), &gone("a.txt")), 2);
+    // Each on its tab and in Open Editors.
+    assert_eq!(count_nodes(&lapce.snapshot(), &gone("a.txt")), 4);
     // With nothing unsaved the tab closes without a question.
     close_focused_editor(&mut lapce);
     assert_nothing_asked(&mut lapce);
@@ -7874,7 +7875,8 @@ fn a_deleted_file_with_unsaved_text_keeps_its_tabs_and_their_undo() {
             .iter()
             .all(|e| e.changed && e.text.starts_with("NEW "))
     );
-    assert_eq!(count_nodes(&lapce.snapshot(), &gone("a.txt")), 2);
+    // Each on its tab and in Open Editors.
+    assert_eq!(count_nodes(&lapce.snapshot(), &gone("a.txt")), 4);
     lapce.focus_editor();
     lapce.press_command_key("z", &[]);
     lapce.settle();
@@ -8027,8 +8029,15 @@ fn cancelling_the_close_of_a_deleted_file_keeps_it_over_a_restart() {
     assert_eq!(restored, [expected]);
 }
 
-/// Long enough for several autosaves at the tests' interval.
-const AUTOSAVES: Duration = Duration::from_millis(1500);
+/// Lets the time of several autosaves pass on the headless clock.
+fn pass_autosaves(lapce: &mut Lapce) {
+    for _ in 0..3 {
+        lapce.with_headless(|lapce| {
+            lapce.app.advance_clock(Duration::from_millis(150))
+        });
+        lapce.settle();
+    }
+}
 
 fn autosaving(fixture: Fixture) -> Fixture {
     fixture.settings("[editor]\nautosave-interval = 100\n")
@@ -8050,33 +8059,31 @@ fn autosave_does_not_write_a_deleted_file_again() {
     let restored = editors_on(&lapce, "a.txt");
     assert_eq!(restored[0].text, "NEW alpha\n");
     assert_eq!(restored[0].caret, 4, "the caret after the restart");
-    let gone_file = path.clone();
-    lapce.never(AUTOSAVES, "a.txt written after a restart", || {
-        gone_file.exists()
-    });
-    // Nor after another letter.
+    pass_autosaves(&mut lapce);
+    assert!(!path.exists(), "a.txt written after a restart");
     type_unsaved(&mut lapce, "x");
-    let gone_file = path.clone();
-    lapce.never(AUTOSAVES, "a.txt written after a letter", || {
-        gone_file.exists()
-    });
+    pass_autosaves(&mut lapce);
+    assert!(!path.exists(), "a.txt written after a letter");
     // A save ends it.
     save(&mut lapce);
     wait_saved(&mut lapce, "a.txt", "xNEW alpha\n");
     type_unsaved(&mut lapce, "y");
+    pass_autosaves(&mut lapce);
     wait_saved(&mut lapce, "a.txt", "yxNEW alpha\n");
 }
 
-fn autosave_races_no_deletion_it_has_not_seen() {
+fn an_autosave_due_as_the_file_is_deleted_does_not_write_it() {
     let mut lapce =
         Lapce::start(autosaving(Fixture::new().file("a.txt", "alpha\n")));
     open_confirmed(&mut lapce, "a.txt");
     let path = lapce.fixture.workspace().join("a.txt");
-    // The autosave is due before the deletion can have been reported.
-    lapce.type_text("NEW ");
+    type_unsaved(&mut lapce, "NEW ");
+    // The autosave comes before the report of the deletion can.
     std::fs::remove_file(&path).unwrap();
-    let gone_file = path.clone();
-    lapce.never(AUTOSAVES, "a.txt written again", || gone_file.exists());
+    pass_autosaves(&mut lapce);
+    wait_deleted(&mut lapce, "a.txt");
+    pass_autosaves(&mut lapce);
+    assert!(!path.exists(), "a.txt written again");
     assert!(has_node(&lapce.snapshot(), &gone("a.txt")));
     let messages = messages(&lapce);
     assert!(messages.is_empty(), "no message: {messages:?}");
@@ -8146,6 +8153,7 @@ fn a_file_never_on_disk_is_not_marked_and_autosave_writes_it() {
     lapce.wait_for("a.txt, deleted between the runs, is marked", |o| {
         has_node(o, &gone("a.txt"))
     });
+    pass_autosaves(&mut lapce);
     lapce.wait_until("new.txt is written", || {
         std::fs::read_to_string(&new).is_ok_and(|text| text == "NEW")
     });
@@ -8223,8 +8231,11 @@ fn the_palettes_preview_of_a_deleted_file_goes_on() {
     lapce.settle();
     lapce.type_keys("a.txt");
     lapce.settle();
+    let shown = count_nodes(&lapce.snapshot(), "Label value=\"a.txt\"");
     std::fs::remove_file(lapce.fixture.workspace().join("a.txt")).unwrap();
-    lapce.never(AUTOSAVES, "", || false);
+    lapce.wait_for("the explorer without a.txt", |o| {
+        count_nodes(o, "Label value=\"a.txt\"") < shown
+    });
     lapce.press_key("Escape", &[]);
     lapce.settle();
     assert_eq!(editors_on(&lapce, "b.txt").len(), 1);
@@ -8300,11 +8311,9 @@ fn an_autosave_that_keeps_failing_says_so_once() {
     let mut lapce = Lapce::start(autosaving(fixture));
     open_path(&mut lapce, new.clone());
     std::fs::create_dir(&new).unwrap();
-    type_unsaved(&mut lapce, "x");
-    lapce.wait_until_app("a message", |lapce| !messages(lapce).is_empty());
-    for _ in 0..3 {
+    for _ in 0..4 {
         type_unsaved(&mut lapce, "x");
-        lapce.never(Duration::from_millis(500), "", || false);
+        pass_autosaves(&mut lapce);
     }
     assert_eq!(messages(&lapce).len(), 1, "{:?}", messages(&lapce));
     // A save that succeeds makes the next failure news again.

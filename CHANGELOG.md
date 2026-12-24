@@ -9,6 +9,7 @@
 - (Un)confirmed state of the editor is properly (re)stored
 - Implemented Folder/File choosing in remotes
 - The file explorer can now be focused with the mouse, and has keybinds for renaming/deleting files
+- Moving a file to the trash closes its tabs, except where they have unsaved text
 - A scroll bar's handle lights up in the theme's text colour under the pointer and while dragged
 
 ### Bug Fixes
@@ -18,6 +19,8 @@
 - Fix incorrect syntax property lookup for Fish, Fluent, Forth, Fortran and F#
 - Fix an open file read half written when another program empties it before writing it
 - Fix an open file that never takes another program's changes when it was opened through a linked folder or a link
+- Fix a crash that lost unsaved text after another program deleted an open file: its tabs now stay with their text, marked as deleted, and a save writes the file again
+- Show a message when a file can't be saved
 - Fix crash on Save All after closing settings (<https://github.com/lapce/lapce/issues/3867>)
 - Fix a crash on typing after another program made an open file shorter, and keep the caret, selections and snippet placeholders of every editor on a file in place as its text changes
 - Fix typed letters showing late in the find field, the palette and other inputs

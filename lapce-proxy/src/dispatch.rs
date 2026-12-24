@@ -1232,7 +1232,13 @@ impl ProxyHandler for Dispatcher {
                         };
                         let buffer = self.get_buffer_or_insert(path.clone());
                         let line_num = location.range.start.line as usize;
-                        let content = buffer.line_to_cow(line_num).to_string();
+                        // The file can be shorter than the server knows, or gone.
+                        let last = buffer.line_of_offset(buffer.len());
+                        let content = if line_num <= last {
+                            buffer.line_to_cow(line_num).to_string()
+                        } else {
+                            String::new()
+                        };
                         Some(FileLine {
                             path,
                             position: location.range.start,
@@ -1893,4 +1899,251 @@ fn search_in_path(
     }
 
     Ok(ProxyResponse::GlobalSearchResponse { matches })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{path::Path, sync::mpsc, thread, time::Duration};
+
+    use lapce_rpc::{
+        RpcError,
+        buffer::BufferId,
+        core::CoreRpcHandler,
+        file::PathObject,
+        proxy::{
+            PathRequest, ProxyNotification, ProxyRequest, ProxyResponse,
+            ProxyRpcHandler,
+        },
+        source_control::FileDiff,
+    };
+    use lapce_xi_rope::{Rope, RopeDelta};
+    use lsp_types::{InlineCompletionTriggerKind, Location, Position, Range, Url};
+
+    use super::Dispatcher;
+
+    /// Runs a proxy that has no plugin and no workspace.
+    fn proxy() -> ProxyRpcHandler {
+        let proxy_rpc = ProxyRpcHandler::new();
+        let mut dispatcher =
+            Dispatcher::new(CoreRpcHandler::new(), proxy_rpc.clone());
+        let rpc = proxy_rpc.clone();
+        thread::spawn(move || rpc.mainloop(&mut dispatcher));
+        proxy_rpc
+    }
+
+    fn answer(
+        proxy: &ProxyRpcHandler,
+        request: ProxyRequest,
+    ) -> Option<Result<ProxyResponse, RpcError>> {
+        let (sender, receiver) = mpsc::channel();
+        proxy.request_async(request, move |result| {
+            let _ = sender.send(result);
+        });
+        receiver.recv_timeout(Duration::from_secs(10)).ok()
+    }
+
+    fn assert_answers(proxy: &ProxyRpcHandler, after: &str) {
+        let answer = answer(proxy, ProxyRequest::GetOpenFilesContent {});
+        assert!(
+            matches!(
+                answer,
+                Some(Ok(ProxyResponse::GetOpenFilesContentResponse { .. }))
+            ),
+            "the proxy answers after {after}"
+        );
+    }
+
+    #[test]
+    fn a_request_of_a_file_that_is_not_open_leaves_the_proxy_running() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("not/there.txt");
+        let position = Position::new(3, 3);
+        let location = Location::new(
+            Url::from_file_path(&path).unwrap(),
+            Range::new(position, position),
+        );
+        use ProxyRequest::*;
+        let p = || path.clone();
+        let mut requests = vec![
+            BufferHead { path: p() },
+            GetHover {
+                request_id: 1,
+                path: p(),
+                position,
+            },
+            GetSelectionRange {
+                path: p(),
+                positions: vec![position],
+            },
+            GitGetRemoteFileUrl { file: p() },
+            GetReferences {
+                path: p(),
+                position,
+            },
+            GotoImplementation {
+                path: p(),
+                position,
+            },
+            GetDefinition {
+                request_id: 1,
+                path: p(),
+                position,
+            },
+            ShowCallHierarchy {
+                path: p(),
+                position,
+            },
+            GetTypeDefinition {
+                request_id: 1,
+                path: p(),
+                position,
+            },
+            GetInlayHints { path: p() },
+            GetInlineCompletions {
+                path: p(),
+                position,
+                trigger_kind: InlineCompletionTriggerKind::Invoked,
+            },
+            GetSemanticTokens { path: p() },
+            LspFoldingRange { path: p() },
+            PrepareRename {
+                path: p(),
+                position,
+            },
+            Rename {
+                path: p(),
+                position,
+                new_name: "new".to_string(),
+            },
+            GetCodeActions {
+                path: p(),
+                position,
+                diagnostics: Vec::new(),
+            },
+            GetCodeLens { path: p() },
+            GetDocumentSymbols { path: p() },
+            GetDocumentFormatting { path: p() },
+            ReadDir {
+                path: PathRequest::Path(p()),
+            },
+            Save {
+                rev: 1,
+                path: p(),
+                create_parents: true,
+                autosave: false,
+            },
+            Save {
+                rev: 1,
+                path: p(),
+                create_parents: true,
+                autosave: true,
+            },
+            CreateFile {
+                path: Path::new("").to_path_buf(),
+            },
+            DuplicatePath {
+                existing_path: p(),
+                new_path: p(),
+            },
+            RenamePath {
+                from: p(),
+                to: p().with_extension("new"),
+            },
+            TestCreateAtPath { path: p() },
+            GetDocumentHighlights {
+                path: p(),
+                position,
+            },
+            ReferencesResolve {
+                items: vec![location],
+            },
+            SaveBufferAs {
+                buffer_id: BufferId::next(),
+                path: p(),
+                rev: 1,
+                content: "text".to_string(),
+                create_parents: false,
+            },
+        ];
+        // The macOS trash is the Finder's, which a test must not ask.
+        if cfg!(not(target_os = "macos")) {
+            requests.push(TrashPath { path: p() });
+        }
+        for request in requests {
+            let name = format!("{request:?}");
+            let proxy = proxy();
+            proxy.request_async(request, |_| {});
+            assert_answers(&proxy, &name);
+            proxy.shutdown();
+        }
+    }
+
+    #[test]
+    fn a_save_of_a_file_that_is_not_open_is_an_error() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("a.txt");
+        let proxy = proxy();
+        for request in [
+            ProxyRequest::Save {
+                rev: 1,
+                path: path.clone(),
+                create_parents: true,
+                autosave: false,
+            },
+            ProxyRequest::GetInlayHints { path: path.clone() },
+            ProxyRequest::GetSemanticTokens { path: path.clone() },
+        ] {
+            let name = format!("{request:?}");
+            assert!(matches!(answer(&proxy, request), Some(Err(_))), "{name}");
+        }
+        assert!(!path.exists());
+        proxy.shutdown();
+    }
+
+    #[test]
+    fn a_notification_of_a_file_that_is_not_open_leaves_the_proxy_running() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("not/there.txt");
+        let position = Position::new(3, 3);
+        use ProxyNotification::*;
+        for notification in [
+            OpenFileChanged { path: path.clone() },
+            OpenPaths {
+                paths: vec![PathObject::from_path(path.clone(), false)],
+            },
+            Completion {
+                request_id: 1,
+                path: path.clone(),
+                input: String::new(),
+                position,
+            },
+            SignatureHelp {
+                request_id: 1,
+                path: path.clone(),
+                position,
+            },
+            Update {
+                path: path.clone(),
+                delta: RopeDelta::simple_edit(
+                    lapce_xi_rope::Interval::new(0, 0),
+                    Rope::from("a"),
+                    0,
+                ),
+                rev: 1,
+            },
+            GitCommit {
+                message: String::new(),
+                diffs: vec![FileDiff::Added(path.clone())],
+            },
+            GitDiscardFilesChanges {
+                files: vec![path.clone()],
+            },
+        ] {
+            let name = format!("{notification:?}");
+            let proxy = proxy();
+            proxy.notification(notification);
+            assert_answers(&proxy, &name);
+            proxy.shutdown();
+        }
+    }
 }
