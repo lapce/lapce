@@ -17,6 +17,7 @@
 - End the plugins, language servers and terminals of a window when it is closed and others stay open
 - Fix incorrect syntax property lookup for Fish, Fluent, Forth, Fortran and F#
 - Fix crash on Save All after closing settings (<https://github.com/lapce/lapce/issues/3867>)
+- Fix a crash on typing after another program made an open file shorter, and keep the caret, selections and snippet placeholders of every editor on a file in place as its text changes
 - Fix typed letters showing late in the find field, the palette and other inputs
 - Fix a diff that stops before its end after its hidden lines are shown, or does not scroll at all
 

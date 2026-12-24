@@ -43,7 +43,7 @@ use lapce_core::{
     },
     char_buffer::CharBuffer,
     command::EditCommand,
-    cursor::{Cursor, CursorAffinity},
+    cursor::{Cursor, CursorAffinity, CursorMode},
     editor::{Action, EditConf, EditType},
     indent::IndentStyle,
     language::LapceLanguage,
@@ -51,7 +51,7 @@ use lapce_core::{
     mode::MotionMode,
     register::Register,
     rope_text_pos::RopeTextPosition,
-    selection::{InsertDrift, Selection},
+    selection::{InsertDrift, SelRegion, Selection},
     style::line_styles,
     syntax::{BracketParser, Syntax, edit::SyntaxEdit},
     word::{CharClassification, WordCursor, get_char_property},
@@ -63,7 +63,7 @@ use lapce_rpc::{
     style::{LineStyle, LineStyles, Style},
 };
 use lapce_xi_rope::{
-    Interval, Rope, RopeDelta, Transformer,
+    DeltaElement, Interval, Rope, RopeDelta, Transformer,
     spans::{Spans, SpansBuilder},
 };
 use lsp_types::{
@@ -540,15 +540,21 @@ impl Doc {
     pub fn reload(&self, content: Rope, set_pristine: bool) {
         // self.code_actions.clear();
         // self.inlay_hints = None;
-        let delta = self
-            .buffer
-            .try_update(|buffer| buffer.reload(content, set_pristine))
-            .unwrap();
-        self.apply_deltas(&[delta]);
+        Effect::batch(|| {
+            let delta = self
+                .buffer
+                .try_update(|buffer| buffer.reload(content, set_pristine))
+                .unwrap();
+            self.apply_deltas(&[delta]);
+        });
     }
 
     pub fn handle_file_changed(&self, content: Rope) {
-        if self.is_pristine() {
+        // One change of a file can be reported more than once. Each reload is a step to undo.
+        let changed = self
+            .buffer
+            .with_untracked(|b| String::from(b.text()) != String::from(&content));
+        if changed && self.is_pristine() {
             self.reload(content, true);
         }
     }
@@ -644,6 +650,10 @@ impl Doc {
         });
 
         if !deltas.is_empty() {
+            // An undo or redo that swaps the whole text leaves the cursor as it was.
+            self.buffer.with_untracked(|buffer| {
+                hold_within(cursor, buffer.text());
+            });
             self.buffer.update(|buffer| {
                 buffer.set_cursor_before(old_cursor);
                 buffer.set_cursor_after(cursor.mode.clone());
@@ -657,7 +667,8 @@ impl Doc {
     pub fn apply_deltas(&self, deltas: &[(Rope, RopeDelta, InvalLines)]) {
         let rev = self.rev() - deltas.len() as u64;
         Effect::batch(|| {
-            for (i, (_, delta, inval)) in deltas.iter().enumerate() {
+            for (i, (before, delta, inval)) in deltas.iter().enumerate() {
+                self.move_carets(before, delta);
                 self.update_styles(delta);
                 self.update_inlay_hints(delta);
                 self.update_diagnostics(delta);
@@ -684,6 +695,49 @@ impl Doc {
             })
             .collect();
         self.on_update(Some(edits));
+    }
+
+    /// Moves the carets, selections and snippet placeholders of every editor on this document
+    /// with its text. The editor that made the change sets its own cursor after this.
+    fn move_carets(&self, before: &Rope, delta: &RopeDelta) {
+        let swapped = !delta
+            .els
+            .iter()
+            .any(|el| matches!(el, DeltaElement::Copy(..)));
+        let kept = swapped.then(|| KeptEnds::new(before, delta.apply(before)));
+        // `after`: whether an offset where text is inserted goes behind that text.
+        let new_offset = |offset, after| match &kept {
+            Some(kept) => kept.new_offset(offset),
+            None => Transformer::new(delta).transform(offset, after),
+        };
+
+        let editors: Vec<EditorData> =
+            self.editors.with_editors_untracked(|editors| {
+                editors
+                    .values()
+                    .filter(|editor| editor.doc().buffer_id == self.buffer_id)
+                    .cloned()
+                    .collect()
+            });
+        for editor in editors {
+            let old = editor.cursor().get_untracked();
+            let mut cursor = old.clone();
+            move_cursor(&mut cursor, |offset| new_offset(offset, true));
+            if cursor != old {
+                if cursor.mode != old.mode {
+                    cursor.horiz = None;
+                }
+                editor.cursor().set(cursor);
+            }
+            if editor.snippet.with_untracked(|snippet| snippet.is_some()) {
+                editor.snippet.update(|snippet| {
+                    for (_, (start, end)) in snippet.iter_mut().flatten() {
+                        *start = new_offset(*start, false);
+                        *end = new_offset(*end, true);
+                    }
+                });
+            }
+        }
     }
 
     pub fn is_pristine(&self) -> bool {
@@ -2375,6 +2429,99 @@ fn extra_styles_for_range(
     styles.into_iter()
 }
 
+fn move_cursor(cursor: &mut Cursor, new_offset: impl Fn(usize) -> usize) {
+    let move_selection = |selection: &mut Selection| {
+        let Some(last) = selection.last_inserted().cloned() else {
+            return;
+        };
+        let others = selection.regions().iter().filter(|region| **region != last);
+        let mut moved = Selection::new();
+        // The region added last is the main one.
+        for region in others.chain([&last]) {
+            moved.add_region(SelRegion::new(
+                new_offset(region.start),
+                new_offset(region.end),
+                region.affinity,
+                region.horiz.clone(),
+            ));
+        }
+        *selection = moved;
+    };
+    match &mut cursor.mode {
+        CursorMode::Normal { offset, .. } => *offset = new_offset(*offset),
+        CursorMode::Visual { start, end, .. } => {
+            *start = new_offset(*start);
+            *end = new_offset(*end);
+        }
+        CursorMode::Insert(selection) => move_selection(selection),
+    }
+    cursor
+        .history_selections
+        .iter_mut()
+        .for_each(move_selection);
+}
+
+/// Holds the cursor's offsets, those of its earlier selections too, within `text`.
+pub fn hold_within(cursor: &mut Cursor, text: &Rope) {
+    move_cursor(cursor, |offset| offset_within(text, offset));
+}
+
+/// `offset`, or the end of `text` past it, at the start of a character.
+pub fn offset_within(text: &Rope, offset: usize) -> usize {
+    text.at_or_prev_codepoint_boundary(offset.min(text.len()))
+        .unwrap_or(0)
+}
+
+/// What a text that was swapped whole has in common with the one before it: its start and end.
+struct KeptEnds {
+    start: usize,
+    end: usize,
+    before_len: usize,
+    after: Rope,
+}
+
+impl KeptEnds {
+    fn new(before: &Rope, after: Rope) -> Self {
+        let (old, new) = (String::from(before), String::from(&after));
+        let mut start = old
+            .bytes()
+            .zip(new.bytes())
+            .take_while(|(a, b)| a == b)
+            .count();
+        while !old.is_char_boundary(start) {
+            start -= 1;
+        }
+        let mut end = old[start..]
+            .bytes()
+            .rev()
+            .zip(new[start..].bytes().rev())
+            .take_while(|(a, b)| a == b)
+            .count();
+        while !old.is_char_boundary(old.len() - end) {
+            end -= 1;
+        }
+        KeptEnds {
+            start,
+            end,
+            before_len: before.len(),
+            after,
+        }
+    }
+
+    /// Where the text at `offset` is now. An offset between the ends stays as it is, or goes to
+    /// the new end of what is between them.
+    fn new_offset(&self, offset: usize) -> usize {
+        let from_end = self.before_len.saturating_sub(offset);
+        if offset <= self.start {
+            offset
+        } else if from_end <= self.end {
+            self.after.len() - from_end
+        } else {
+            offset_within(&self.after, offset.min(self.after.len() - self.end))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use floem::{
@@ -2385,7 +2532,12 @@ mod tests {
         },
     };
 
-    use super::extra_styles_for_range;
+    use lapce_core::{
+        cursor::{Cursor, CursorAffinity, CursorMode},
+        selection::Selection,
+    };
+
+    use super::{extra_styles_for_range, move_cursor};
 
     // DejaVu Sans Mono: 2048 units per em, ascent 1901 and descent 483. At 20 px the
     // glyphs reach 18.56 above the baseline and 4.72 below it; a 30 px line adds 3.36
@@ -2422,5 +2574,15 @@ mod tests {
                 && (bottom - (baseline + DESCENT)).abs() <= 0.5,
             "the style spans {top} to {bottom} about the baseline {baseline}"
         );
+    }
+
+    #[test]
+    fn the_selections_a_cursor_had_before_move_with_it() {
+        let caret = |offset| Selection::caret(offset, CursorAffinity::Backward);
+        let mut cursor = Cursor::new(CursorMode::Insert(caret(9)), None, None);
+        cursor.history_selections.push(caret(8));
+        move_cursor(&mut cursor, |offset| offset - 5);
+        assert_eq!(cursor.mode, CursorMode::Insert(caret(4)));
+        assert_eq!(cursor.history_selections, [caret(3)]);
     }
 }
