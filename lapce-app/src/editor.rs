@@ -10,7 +10,7 @@ use std::{
 use crossbeam_channel::RecvTimeoutError;
 use floem::{
     ViewId,
-    action::{TimerToken, exec_after, show_context_menu},
+    action::{exec_after, show_context_menu},
     ext_event::create_ext_action,
     kurbo::{Point, Rect, Vec2},
     menu::Menu,
@@ -2997,15 +2997,15 @@ impl EditorData {
                 let mouse_hover_timer = self.common.mouse_hover_timer;
                 let timer_token =
                     exec_after(Duration::from_millis(hover_delay), move |token| {
-                        if mouse_hover_timer.try_get_untracked() == Some(token)
+                        if mouse_hover_timer.try_get_untracked() == Some(Some(token))
                             && editor.editor_tab_id.try_get_untracked().is_some()
                         {
                             editor.update_hover(start_offset);
                         }
                     });
-                mouse_hover_timer.set(timer_token);
+                mouse_hover_timer.set(Some(timer_token));
             } else {
-                self.common.mouse_hover_timer.set(TimerToken::INVALID);
+                self.common.mouse_hover_timer.set(None);
             }
         }
     }
@@ -3017,7 +3017,7 @@ impl EditorData {
 
     #[instrument]
     pub fn pointer_leave(&self) {
-        self.common.mouse_hover_timer.set(TimerToken::INVALID);
+        self.common.mouse_hover_timer.set(None);
     }
 
     #[instrument]

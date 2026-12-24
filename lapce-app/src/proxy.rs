@@ -10,8 +10,7 @@ use std::{
 };
 
 use floem::{
-    reactive::Scope,
-    receiver_signal::ChannelSignal,
+    reactive::{ChannelSignal, Scope},
     settle::{PendingGuard, PendingWork},
 };
 use lapce_proxy::dispatch::Dispatcher;

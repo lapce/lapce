@@ -1,4 +1,3 @@
-use floem::context::LayoutChangedListener;
 use std::{
     rc::Rc,
     sync::{Arc, atomic::AtomicU64},
@@ -477,7 +476,7 @@ pub fn status(
                         .justify_end()
                 }),
         ))
-        .on_event_stop(LayoutChangedListener, move |_, e| {
+        .on_event_stop(floem::event::listener::LayoutChanged, move |_, e| {
             let rect = e.new_box;
             let height = rect.height();
             if height != status_height.get_untracked() {

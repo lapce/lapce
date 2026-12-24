@@ -1,8 +1,7 @@
 use std::{path::PathBuf, rc::Rc, sync::Arc};
 
 use floem::{
-    ViewId,
-    action::TimerToken,
+    Timer, ViewId,
     peniko::kurbo::{Point, Size},
     reactive::{
         Memo, ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith,
@@ -51,7 +50,7 @@ pub struct WindowCommonData {
     pub window_tab_header_height: RwSignal<f64>,
     pub latest_release: ReadSignal<Arc<Option<ReleaseInfo>>>,
     pub ime_allowed: RwSignal<bool>,
-    pub cursor_blink_timer: RwSignal<TimerToken>,
+    pub cursor_blink_timer: RwSignal<Option<Timer>>,
     // the value to be update by cursor blinking
     pub hide_cursor: RwSignal<bool>,
     pub app_view_id: RwSignal<ViewId>,
@@ -123,7 +122,7 @@ impl WindowData {
             Size::new(size.width / scale, size.height / scale)
         });
         let window_tab_header_height = cx.create_rw_signal(0.0);
-        let cursor_blink_timer = cx.create_rw_signal(TimerToken::INVALID);
+        let cursor_blink_timer = cx.create_rw_signal(None);
         let hide_cursor = cx.create_rw_signal(false);
 
         let common = Rc::new(WindowCommonData {

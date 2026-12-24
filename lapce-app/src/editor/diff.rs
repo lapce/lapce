@@ -318,7 +318,7 @@ pub fn diff_show_more_section_view(
     let left_editor_view = left_editor.kind;
     let right_editor_view = right_editor.kind;
     let right_screen_lines = right_editor.screen_lines();
-    let right_scroll_delta = right_editor.editor.scroll_delta;
+    let right_text = right_editor.editor.clone();
     let viewport = right_editor.viewport();
     let config = right_editor.common.config;
 
@@ -495,8 +495,9 @@ pub fn diff_show_more_section_view(
                             .hover(|s| s.cursor(CursorStyle::Pointer))
                     }),
             ))
-            .on_event_cont(listener::PointerWheel, move |_, event| {
-                right_scroll_delta.set(crate::pointer::wheel_delta(event));
+            .on_event(listener::PointerWheel, {
+                let right_text = right_text.clone();
+                move |cx, _| crate::pointer::wheel_to_text(cx, &right_text)
             })
             .style(move |s| {
                 let right_screen_lines = right_screen_lines.get();

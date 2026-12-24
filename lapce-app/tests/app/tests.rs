@@ -839,6 +839,30 @@ pub const ALL: &[Test] = &[
         settings_controls_fit_a_narrow_settings_list,
     ),
     Test::headless_only(
+        "the_wheel_scrolls_as_far_over_the_gutter_as_over_the_text",
+        the_wheel_scrolls_as_far_over_the_gutter_as_over_the_text,
+    ),
+    Test::headless_only(
+        "the_wheel_over_the_folded_lines_of_a_diff_scrolls_as_over_the_text",
+        the_wheel_over_the_folded_lines_of_a_diff_scrolls_as_over_the_text,
+    ),
+    Test::headless_only(
+        "a_search_builds_the_files_that_show",
+        a_search_builds_the_files_that_show,
+    ),
+    Test::headless_only(
+        "an_editor_tab_dropped_on_another_goes_beside_it",
+        an_editor_tab_dropped_on_another_goes_beside_it,
+    ),
+    Test::headless_only(
+        "a_window_tab_dropped_on_another_goes_beside_it",
+        a_window_tab_dropped_on_another_goes_beside_it,
+    ),
+    Test::headless_only(
+        "a_file_dropped_over_an_editor_opens",
+        a_file_dropped_over_an_editor_opens,
+    ),
+    Test::headless_only(
         "a_diff_scrolls_as_far_as_the_lines_it_shows",
         a_diff_scrolls_as_far_as_the_lines_it_shows,
     ),
@@ -7781,10 +7805,10 @@ fn window_layout(lapce: &mut Lapce) -> WindowLayout {
         let window = windows.values().next().unwrap();
         let root = window.common.app_view_id.get_untracked();
         let in_window = |id: floem::ViewId| {
-            let mut rect = id.get_layout_rect();
+            let mut rect = id.layout_rect_in_parent();
             let mut parent = id.parent();
             while let Some(above) = parent.filter(|above| *above != root) {
-                rect = rect + above.get_layout_rect().origin().to_vec2();
+                rect = rect + above.layout_rect_in_parent().origin().to_vec2();
                 parent = above.parent();
             }
             rect
@@ -7803,7 +7827,7 @@ fn window_layout(lapce: &mut Lapce) -> WindowLayout {
         let tab = &tabs[window.active.get_untracked()].1;
         let available = tab.panel.available_size.get_untracked();
         WindowLayout {
-            window: root.get_layout_rect().size(),
+            window: root.layout_rect_in_parent().size(),
             drag_areas_hidden: areas.is_hidden(),
             drag_areas: areas.children().into_iter().map(in_window).collect(),
             panel_space: floem::kurbo::Size::new(
@@ -8232,7 +8256,103 @@ fn turn_wheel(lapce: &Lapce, x: f64, y: f64, across: f32, down: f32) {
                 source: winit::event::ScrollSource::Unknown,
             },
         );
+        // The content glides there.
+        lapce.app.advance_clock(Duration::from_secs(1));
     });
+}
+
+/// How far the editor, or the right one of a diff, scrolls for two turns of the wheel at `x`,
+/// `y`, down and then half way back.
+fn wheel_scrolls(lapce: &mut Lapce, x: f64, y: f64) -> [f64; 2] {
+    wheel_scrolls_by(lapce, x, y, [-2.0, 1.0])
+}
+
+fn wheel_scrolls_by(lapce: &mut Lapce, x: f64, y: f64, turns: [f32; 2]) -> [f64; 2] {
+    use floem::reactive::SignalGet;
+    fn top(lapce: &Lapce) -> f64 {
+        read_first_tab(lapce, |tab| {
+            let diffs = tab.main_split.diff_editors.get_untracked();
+            let editor = match diffs.values().next() {
+                Some(diff) => diff.right.clone(),
+                None => tab.main_split.active_editor.get_untracked().unwrap(),
+            };
+            editor.viewport().get_untracked().y0
+        })
+    }
+    turns.map(|lines| {
+        let before = top(lapce);
+        turn_wheel(lapce, x, y, 0.0, lines);
+        lapce.settle();
+        top(lapce) - before
+    })
+}
+
+fn the_wheel_scrolls_as_far_over_the_gutter_as_over_the_text() {
+    let text: String = (0..300).map(|line| format!("line {line}\n")).collect();
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", &text));
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.settle();
+    let outline = lapce.snapshot();
+    let editor = nodes(&outline).find(|n| n.starts_with("MultilineTextInput"));
+    let (left, top, _, _) = editor.and_then(bounds).unwrap();
+    let over_text = wheel_scrolls(&mut lapce, left + 100.0, top + 80.0);
+    assert_eq!(over_text, [80.0, -40.0], "two lines down and one up");
+    // The line numbers, and the breakpoints left of them.
+    for x in [left - 25.0, left - 50.0] {
+        assert_eq!(
+            wheel_scrolls(&mut lapce, x, top + 80.0),
+            over_text,
+            "at {x}, the text starts at {left}"
+        );
+    }
+}
+
+/// A diff of a file of 300 lines with nine of them changed, and the place of the first button that
+/// shows more of the lines folded between them.
+fn a_folded_diff() -> (Lapce, floem::kurbo::Rect) {
+    let lines = |changed: &[usize]| -> String {
+        (0..300)
+            .map(|line| match changed.contains(&line) {
+                true => format!("changed {line}\n"),
+                false => format!("line {line}\n"),
+            })
+            .collect()
+    };
+    let changed = lines(&[25, 45, 70, 90, 120, 150, 180, 210, 240]);
+    let fixture = Fixture::new().file("changed.txt", &lines(&[]));
+    let mut lapce =
+        Lapce::start(fixture.git("main", &[("changed.txt", changed.as_str())]));
+    resized_window_layout(&mut lapce, 1200, 900);
+    open_a_diff_editor(&mut lapce);
+    let expand = "Label value=\"Expand Down\"";
+    let outline =
+        lapce.wait_for("the diff folds its lines", |o| has_node(o, expand));
+    let (x, y, w, h) = find_node(&outline, expand).and_then(bounds).unwrap();
+    (lapce, floem::kurbo::Rect::new(x, y, x + w, y + h))
+}
+
+fn the_wheel_over_the_folded_lines_of_a_diff_scrolls_as_over_the_text() {
+    let (mut lapce, expand) = a_folded_diff();
+    let (x, y) = expand.center().into();
+    let on_fold = wheel_scrolls(&mut lapce, x, y);
+    let over_text = wheel_scrolls(&mut lapce, x, expand.y0 + 3.0 * expand.height());
+    assert_eq!(over_text, [80.0, -40.0], "two lines down and one up");
+    assert_eq!(on_fold, over_text);
+}
+
+fn a_diff_scrolls_as_far_as_the_lines_it_shows() {
+    let (mut lapce, expand) = a_folded_diff();
+    let (x, y) = expand.center().into();
+    let text_y = expand.y0 + 3.0 * expand.height();
+    let length = |lapce: &mut Lapce| {
+        let [down, _] = wheel_scrolls_by(lapce, x, text_y, [-1000.0, 1000.0]);
+        down
+    };
+    let folded = length(&mut lapce);
+    lapce.click_at(x, y);
+    lapce.settle();
+    let expanded = length(&mut lapce);
+    assert!(expanded > folded + 20.0, "{folded} then {expanded}");
 }
 
 fn a_narrow_settings_list_does_not_scroll_sideways() {
@@ -9985,46 +10105,142 @@ fn an_autosave_that_keeps_failing_says_so_once() {
     wait_saved(&mut lapce, "new.txt", "xxxx");
 }
 
-fn a_diff_scrolls_as_far_as_the_lines_it_shows() {
-    use floem::reactive::SignalGet;
-    /// Turns the wheel far down over `(x, y)` and back, and returns how far the
-    /// right side went.
-    fn length(lapce: &mut Lapce, x: f64, y: f64) -> f64 {
-        turn_wheel(lapce, x, y, 0.0, -1000.0);
-        lapce.settle();
-        let end = read_first_tab(lapce, |tab| {
-            let diffs = tab.main_split.diff_editors.get_untracked();
-            let diff = diffs.values().next().unwrap();
-            diff.right.viewport().get_untracked().y0
-        });
-        turn_wheel(lapce, x, y, 0.0, 1000.0);
-        lapce.settle();
-        end
+fn a_search_builds_the_files_that_show() {
+    const FILES: usize = 120;
+    let mut fixture = Fixture::new();
+    for file in 0..FILES {
+        fixture = fixture.file(&format!("dir/f{file}.txt"), "needle\nneedle\n");
     }
-    let lines = |changed: &[usize]| -> String {
-        (0..300)
-            .map(|line| match changed.contains(&line) {
-                true => format!("changed {line}\n"),
-                false => format!("line {line}\n"),
-            })
+    let mut lapce = Lapce::start(fixture);
+    lapce.settle();
+    lapce.run_command("Toggle Search Focus");
+    lapce.type_keys("needle");
+    let found = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| {
+            use floem::reactive::SignalWith;
+            tab.global_search.search_result.with_untracked(|r| r.len())
+        })
+    };
+    lapce.wait_for("a file is listed", |o| has_node(o, "Label value=\"f"));
+    lapce.settle();
+    assert_eq!(found(&lapce), FILES);
+    let last = read_first_tab(&lapce, |tab| {
+        use floem::reactive::SignalWith;
+        let result = tab.global_search.search_result;
+        let last = result.with_untracked(|r| r.keys().last().cloned());
+        last.unwrap().file_name().unwrap().to_owned()
+    });
+    let last = format!("Label value={last:?}");
+    let built = |outline: &str| {
+        let files = nodes(outline).filter(|n| n.starts_with("Label value=\"f"));
+        files.count()
+    };
+    let outline = lapce.snapshot();
+    let count = built(&outline);
+    assert!((2..FILES / 2).contains(&count), "{count} of {FILES} files");
+    assert!(!has_node(&outline, &last), "{last} is not in view");
+    let first = nodes(&outline).find(|n| n.starts_with("Label value=\"f"));
+    let (x, y, w, h) = first.and_then(bounds).unwrap();
+    turn_wheel(&lapce, x + w / 2.0, y + h / 2.0, 0.0, -1000.0);
+    lapce.settle();
+    let outline = lapce.snapshot();
+    let count = built(&outline);
+    assert!(
+        (2..FILES / 2).contains(&count),
+        "{count} of {FILES} at the end"
+    );
+    assert!(has_node(&outline, &last), "{last} at the end");
+}
+
+/// Drags from the middle of one box to `part` of the width of another.
+fn drag(
+    lapce: &mut Lapce,
+    from: (f64, f64, f64, f64),
+    to: (f64, f64, f64, f64),
+    part: f64,
+) {
+    let (x, y) = (from.0 + from.2 / 2.0, from.1 + from.3 / 2.0);
+    let (to_x, to_y) = (to.0 + to.2 * part, to.1 + to.3 / 2.0);
+    move_pointer(lapce, x, y);
+    lapce.pointer_down("primary", x, y);
+    for step in 1..=10 {
+        let along = f64::from(step) / 10.0;
+        move_pointer(lapce, x + (to_x - x) * along, y + (to_y - y) * along);
+    }
+    lapce.pointer_up("primary", to_x, to_y);
+    lapce.settle();
+}
+
+fn an_editor_tab_dropped_on_another_goes_beside_it() {
+    let fixture = ["a.txt", "b.txt", "c.txt"]
+        .iter()
+        .fold(Fixture::new(), |fixture, name| fixture.file(name, "text\n"));
+    let mut lapce = Lapce::start(fixture);
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        open_confirmed(&mut lapce, name);
+        lapce.settle();
+    }
+    let tabs = |lapce: &mut Lapce| -> Vec<String> {
+        let outline = lapce.snapshot();
+        let tabs = nodes(&outline).filter(|node| node.starts_with("Tab "));
+        tabs.map(|tab| tab.split('"').nth(1).unwrap().to_owned())
             .collect()
     };
-    let changed = lines(&[25, 45, 70, 90, 120, 150, 180, 210, 240]);
-    let fixture = Fixture::new().file("changed.txt", &lines(&[]));
-    let mut lapce =
-        Lapce::start(fixture.git("main", &[("changed.txt", changed.as_str())]));
-    resized_window_layout(&mut lapce, 1200, 900);
-    open_a_diff_editor(&mut lapce);
-    let expand = "Label value=\"Expand Down\"";
-    let outline =
-        lapce.wait_for("the diff folds its lines", |o| has_node(o, expand));
-    let (x, y, w, h) = find_node(&outline, expand).and_then(bounds).unwrap();
-    let (x, text_y) = (x + w / 2.0, y + 3.0 * h);
-    let folded = length(&mut lapce, x, text_y);
-    lapce.click_at(x, y + h / 2.0);
+    assert_eq!(tabs(&mut lapce), ["a.txt", "b.txt", "c.txt"]);
+    for (dragged, onto, part, order) in [
+        ("a.txt", "c.txt", 0.75, ["b.txt", "c.txt", "a.txt"]),
+        ("a.txt", "b.txt", 0.25, ["a.txt", "b.txt", "c.txt"]),
+    ] {
+        let from = lapce.node_bounds(&format!("Tab {dragged:?}"));
+        let to = lapce.node_bounds(&format!("Tab {onto:?}"));
+        drag(&mut lapce, from, to, part);
+        assert_eq!(tabs(&mut lapce), order, "{dragged} onto {onto}");
+    }
+}
+
+fn a_window_tab_dropped_on_another_goes_beside_it() {
+    let mut lapce = Lapce::start(two_files());
     lapce.settle();
-    let expanded = length(&mut lapce, x, text_y);
-    assert!(expanded > folded + 20.0, "{folded} then {expanded}");
+    let folder = lapce.fixture.workspace().file_name().unwrap().to_owned();
+    lapce.run_command("Create New Window Tab");
+    lapce.settle();
+    let have_a_folder = |lapce: &Lapce| -> Vec<bool> {
+        lapce.with_headless(|lapce| {
+            use floem::reactive::SignalGet;
+            let windows = lapce.app_data.windows.get_untracked();
+            let tabs = windows.values().next().unwrap().window_tabs.get_untracked();
+            tabs.iter()
+                .map(|(_, tab)| tab.workspace.path.is_some())
+                .collect()
+        })
+    };
+    assert_eq!(have_a_folder(&lapce), [true, false]);
+    let from = lapce.node_bounds(&format!("Label value={folder:?}"));
+    let to = lapce.node_bounds("Label value=\"New Tab\"");
+    drag(&mut lapce, from, to, 0.9);
+    assert_eq!(have_a_folder(&lapce), [false, true]);
+}
+
+fn a_file_dropped_over_an_editor_opens() {
+    let mut lapce = Lapce::start(two_files());
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.settle();
+    let outside = tempfile::tempdir().unwrap();
+    let path = outside.path().join("dropped.txt");
+    std::fs::write(&path, "from outside\n").unwrap();
+    assert_eq!(count_nodes(&lapce.snapshot(), "Tab \"dropped.txt\""), 0);
+    let dropped = path.clone();
+    lapce.with_headless(move |lapce| {
+        let window = lapce.app.windows()[0];
+        // Over the text of a.txt.
+        let position = floem::kurbo::Point::new(500.0, 200.0);
+        lapce.app.drop_files(window, position, [dropped]);
+    });
+    lapce.wait_for("the dropped file is open", |o| {
+        has_node(o, "Tab \"dropped.txt\"")
+    });
+    let text = lapce.document_text(path.to_str().unwrap());
+    assert_eq!(text.as_deref(), Some("from outside\n"));
 }
 
 /// Renames `from` to `to`, both relative to the workspace, as the explorer does.
