@@ -17,6 +17,8 @@
 - Fix a crash on Windows when a workspace is closed while a plugin still waits for its language server to start
 - End the plugins, language servers and terminals of a window when it is closed and others stay open
 - Fix incorrect syntax property lookup for Fish, Fluent, Forth, Fortran and F#
+- Fix an open file read half written when another program empties it before writing it
+- Fix an open file that never takes another program's changes when it was opened through a linked folder or a link
 - Fix crash on Save All after closing settings (<https://github.com/lapce/lapce/issues/3867>)
 - Fix a crash on opening the theme colour settings, and on closing, renaming or deleting a file after they were open
 - Fix a crash on typing after another program made an open file shorter, and keep the caret, selections and snippet placeholders of every editor on a file in place as its text changes
