@@ -546,7 +546,8 @@ pub struct ProxyRpcHandler {
     tx: Sender<ProxyRpc>,
     rx: Receiver<ProxyRpc>,
     id: Arc<AtomicU64>,
-    pending: Arc<Mutex<HashMap<u64, Pending>>>,
+    /// The requests with no answer yet, `None` once the proxy has shut down: none comes after that.
+    pending: Arc<Mutex<Option<HashMap<u64, Pending>>>>,
     pending_hook: Arc<Mutex<Option<PendingHook>>>,
 }
 
@@ -557,7 +558,7 @@ impl ProxyRpcHandler {
             tx,
             rx,
             id: Arc::new(AtomicU64::new(0)),
-            pending: Arc::new(Mutex::new(HashMap::new())),
+            pending: Arc::new(Mutex::new(Some(HashMap::new()))),
             pending_hook: Arc::new(Mutex::new(None)),
         }
     }
@@ -586,6 +587,8 @@ impl ProxyRpcHandler {
                     handler.handle_notification(notification);
                 }
                 Shutdown => {
+                    let unanswered = self.pending.lock().take();
+                    drop(unanswered);
                     return;
                 }
             }
@@ -597,13 +600,17 @@ impl ProxyRpcHandler {
         let hook = self.pending_hook.lock().clone();
         let token = hook.map(|hook| hook(format!("proxy request {id}")));
 
-        self.pending.lock().insert(
-            id,
-            Pending {
-                handler: rh,
-                _token: token,
-            },
-        );
+        if let Some(pending) = self.pending.lock().as_mut() {
+            pending.insert(
+                id,
+                Pending {
+                    handler: rh,
+                    _token: token,
+                },
+            );
+        } else {
+            return;
+        }
 
         if let Err(err) = self.tx.send(ProxyRpc::Request(id, request)) {
             tracing::error!("{:?}", err);
@@ -634,7 +641,10 @@ impl ProxyRpcHandler {
         id: RequestId,
         result: Result<ProxyResponse, RpcError>,
     ) {
-        let pending = { self.pending.lock().remove(&id) };
+        let pending = {
+            let mut pending = self.pending.lock();
+            pending.as_mut().and_then(|pending| pending.remove(&id))
+        };
         if let Some(pending) = pending {
             // The token drops after the handler has run, so the work stays pending until then.
             pending.handler.invoke(result);
@@ -1294,8 +1304,10 @@ mod tests {
         atomic::{AtomicUsize, Ordering},
     };
 
-    use super::{ProxyRequest, ProxyRpc, ProxyRpcHandler};
-    use crate::RpcError;
+    use super::{
+        ProxyHandler, ProxyNotification, ProxyRequest, ProxyRpc, ProxyRpcHandler,
+    };
+    use crate::{RequestId, RpcError};
 
     /// A handler whose hook counts the live tokens it made.
     fn counted() -> (ProxyRpcHandler, Arc<AtomicUsize>) {
@@ -1313,6 +1325,27 @@ mod tests {
             Box::new(Token(made.clone()))
         }));
         (rpc, live)
+    }
+
+    #[test]
+    fn no_request_is_pending_once_the_proxy_has_shut_down() {
+        struct NoAnswer;
+        impl ProxyHandler for NoAnswer {
+            fn handle_notification(&mut self, _: ProxyNotification) {}
+            fn handle_request(&mut self, _: RequestId, _: ProxyRequest) {}
+        }
+        let (rpc, live) = counted();
+        let request = || ProxyRequest::BufferHead {
+            path: "a.txt".into(),
+        };
+        rpc.request_async(request(), |_| {});
+        rpc.shutdown();
+        rpc.request_async(request(), |_| {});
+        assert_eq!(live.load(Ordering::SeqCst), 2);
+        rpc.mainloop(&mut NoAnswer);
+        assert_eq!(live.load(Ordering::SeqCst), 0, "sent before the shutdown");
+        rpc.request_async(request(), |_| {});
+        assert_eq!(live.load(Ordering::SeqCst), 0, "sent after it");
     }
 
     #[test]
