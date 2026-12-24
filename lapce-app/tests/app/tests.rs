@@ -9628,8 +9628,8 @@ fn a_message_wraps_a_long_path() {
     let text = find_node(&outline, &format!("Label value=\"{message}\""));
     let ((_, _, _, line), (x, _, width, height)) =
         (title.unwrap(), text.and_then(bounds).unwrap());
-    // It would have two lines if it were broken at its spaces alone.
-    assert!(height > 2.5 * line, "too few lines in {height}");
+    // It would have three lines if it were broken at its spaces and slashes alone.
+    assert!(height > 4.0 * line, "too few lines in {height}");
     assert!(x + width <= 800.0, "{x} and {width} in a window of 800");
 }
 
