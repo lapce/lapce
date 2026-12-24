@@ -710,6 +710,14 @@ pub const ALL: &[Test] = &[
         settings_controls_fit_a_narrow_settings_list,
     ),
     Test::headless_only(
+        "the_wheel_scrolls_as_far_over_the_gutter_as_over_the_text",
+        the_wheel_scrolls_as_far_over_the_gutter_as_over_the_text,
+    ),
+    Test::headless_only(
+        "the_wheel_over_the_folded_lines_of_a_diff_scrolls_as_over_the_text",
+        the_wheel_over_the_folded_lines_of_a_diff_scrolls_as_over_the_text,
+    ),
+    Test::headless_only(
         "a_diff_scrolls_as_far_as_the_lines_it_shows",
         a_diff_scrolls_as_far_as_the_lines_it_shows,
     ),
@@ -6311,10 +6319,10 @@ fn window_layout(lapce: &mut Lapce) -> WindowLayout {
         let window = windows.values().next().unwrap();
         let root = window.common.app_view_id.get_untracked();
         let in_window = |id: floem::ViewId| {
-            let mut rect = id.get_layout_rect();
+            let mut rect = id.layout_rect_in_parent();
             let mut parent = id.parent();
             while let Some(above) = parent.filter(|above| *above != root) {
-                rect = rect + above.get_layout_rect().origin().to_vec2();
+                rect = rect + above.layout_rect_in_parent().origin().to_vec2();
                 parent = above.parent();
             }
             rect
@@ -6333,7 +6341,7 @@ fn window_layout(lapce: &mut Lapce) -> WindowLayout {
         let tab = &tabs[window.active.get_untracked()].1;
         let available = tab.panel.available_size.get_untracked();
         WindowLayout {
-            window: root.get_layout_rect().size(),
+            window: root.layout_rect_in_parent().size(),
             drag_areas_hidden: areas.is_hidden(),
             drag_areas: areas.children().into_iter().map(in_window).collect(),
             panel_space: floem::kurbo::Size::new(
@@ -6762,7 +6770,103 @@ fn turn_wheel(lapce: &Lapce, x: f64, y: f64, across: f32, down: f32) {
                 source: winit::event::ScrollSource::Unknown,
             },
         );
+        // The content glides there.
+        lapce.app.advance_clock(Duration::from_secs(1));
     });
+}
+
+/// How far the editor, or the right one of a diff, scrolls for two turns of the wheel at `x`,
+/// `y`, down and then half way back.
+fn wheel_scrolls(lapce: &mut Lapce, x: f64, y: f64) -> [f64; 2] {
+    wheel_scrolls_by(lapce, x, y, [-2.0, 1.0])
+}
+
+fn wheel_scrolls_by(lapce: &mut Lapce, x: f64, y: f64, turns: [f32; 2]) -> [f64; 2] {
+    use floem::reactive::SignalGet;
+    fn top(lapce: &Lapce) -> f64 {
+        read_first_tab(lapce, |tab| {
+            let diffs = tab.main_split.diff_editors.get_untracked();
+            let editor = match diffs.values().next() {
+                Some(diff) => diff.right.clone(),
+                None => tab.main_split.active_editor.get_untracked().unwrap(),
+            };
+            editor.viewport().get_untracked().y0
+        })
+    }
+    turns.map(|lines| {
+        let before = top(lapce);
+        turn_wheel(lapce, x, y, 0.0, lines);
+        lapce.settle();
+        top(lapce) - before
+    })
+}
+
+fn the_wheel_scrolls_as_far_over_the_gutter_as_over_the_text() {
+    let text: String = (0..300).map(|line| format!("line {line}\n")).collect();
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", &text));
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.settle();
+    let outline = lapce.snapshot();
+    let editor = nodes(&outline).find(|n| n.starts_with("MultilineTextInput"));
+    let (left, top, _, _) = editor.and_then(bounds).unwrap();
+    let over_text = wheel_scrolls(&mut lapce, left + 100.0, top + 80.0);
+    assert_eq!(over_text, [80.0, -40.0], "two lines down and one up");
+    // The line numbers, and the breakpoints left of them.
+    for x in [left - 25.0, left - 50.0] {
+        assert_eq!(
+            wheel_scrolls(&mut lapce, x, top + 80.0),
+            over_text,
+            "at {x}, the text starts at {left}"
+        );
+    }
+}
+
+/// A diff of a file of 300 lines with nine of them changed, and the place of the first button that
+/// shows more of the lines folded between them.
+fn a_folded_diff() -> (Lapce, floem::kurbo::Rect) {
+    let lines = |changed: &[usize]| -> String {
+        (0..300)
+            .map(|line| match changed.contains(&line) {
+                true => format!("changed {line}\n"),
+                false => format!("line {line}\n"),
+            })
+            .collect()
+    };
+    let changed = lines(&[25, 45, 70, 90, 120, 150, 180, 210, 240]);
+    let fixture = Fixture::new().file("changed.txt", &lines(&[]));
+    let mut lapce =
+        Lapce::start(fixture.git("main", &[("changed.txt", changed.as_str())]));
+    resized_window_layout(&mut lapce, 1200, 900);
+    open_a_diff_editor(&mut lapce);
+    let expand = "Label value=\"Expand Down\"";
+    let outline =
+        lapce.wait_for("the diff folds its lines", |o| has_node(o, expand));
+    let (x, y, w, h) = find_node(&outline, expand).and_then(bounds).unwrap();
+    (lapce, floem::kurbo::Rect::new(x, y, x + w, y + h))
+}
+
+fn the_wheel_over_the_folded_lines_of_a_diff_scrolls_as_over_the_text() {
+    let (mut lapce, expand) = a_folded_diff();
+    let (x, y) = expand.center().into();
+    let on_fold = wheel_scrolls(&mut lapce, x, y);
+    let over_text = wheel_scrolls(&mut lapce, x, expand.y0 + 3.0 * expand.height());
+    assert_eq!(over_text, [80.0, -40.0], "two lines down and one up");
+    assert_eq!(on_fold, over_text);
+}
+
+fn a_diff_scrolls_as_far_as_the_lines_it_shows() {
+    let (mut lapce, expand) = a_folded_diff();
+    let (x, y) = expand.center().into();
+    let text_y = expand.y0 + 3.0 * expand.height();
+    let length = |lapce: &mut Lapce| {
+        let [down, _] = wheel_scrolls_by(lapce, x, text_y, [-1000.0, 1000.0]);
+        down
+    };
+    let folded = length(&mut lapce);
+    lapce.click_at(x, y);
+    lapce.settle();
+    let expanded = length(&mut lapce);
+    assert!(expanded > folded + 20.0, "{folded} then {expanded}");
 }
 
 fn a_narrow_settings_list_does_not_scroll_sideways() {
@@ -7083,46 +7187,4 @@ fn a_finished_server_message_that_is_not_json_fails_the_test() {
         fixture.server_received()
     }));
     assert!(read.is_err(), "{read:?}");
-}
-
-fn a_diff_scrolls_as_far_as_the_lines_it_shows() {
-    use floem::reactive::SignalGet;
-    /// Turns the wheel far down over `(x, y)` and back, and returns how far the
-    /// right side went.
-    fn length(lapce: &mut Lapce, x: f64, y: f64) -> f64 {
-        turn_wheel(lapce, x, y, 0.0, -1000.0);
-        lapce.settle();
-        let end = read_first_tab(lapce, |tab| {
-            let diffs = tab.main_split.diff_editors.get_untracked();
-            let diff = diffs.values().next().unwrap();
-            diff.right.viewport().get_untracked().y0
-        });
-        turn_wheel(lapce, x, y, 0.0, 1000.0);
-        lapce.settle();
-        end
-    }
-    let lines = |changed: &[usize]| -> String {
-        (0..300)
-            .map(|line| match changed.contains(&line) {
-                true => format!("changed {line}\n"),
-                false => format!("line {line}\n"),
-            })
-            .collect()
-    };
-    let changed = lines(&[25, 45, 70, 90, 120, 150, 180, 210, 240]);
-    let fixture = Fixture::new().file("changed.txt", &lines(&[]));
-    let mut lapce =
-        Lapce::start(fixture.git("main", &[("changed.txt", changed.as_str())]));
-    resized_window_layout(&mut lapce, 1200, 900);
-    open_a_diff_editor(&mut lapce);
-    let expand = "Label value=\"Expand Down\"";
-    let outline =
-        lapce.wait_for("the diff folds its lines", |o| has_node(o, expand));
-    let (x, y, w, h) = find_node(&outline, expand).and_then(bounds).unwrap();
-    let (x, text_y) = (x + w / 2.0, y + 3.0 * h);
-    let folded = length(&mut lapce, x, text_y);
-    lapce.click_at(x, y + h / 2.0);
-    lapce.settle();
-    let expanded = length(&mut lapce, x, text_y);
-    assert!(expanded > folded + 20.0, "{folded} then {expanded}");
 }

@@ -5,7 +5,7 @@ use std::{
     sync::{Arc, Mutex, mpsc::Sender},
 };
 
-use floem::receiver_signal::ChannelSignal;
+use floem::reactive::ChannelSignal;
 use lapce_proxy::dispatch::Dispatcher;
 use lapce_rpc::{
     core::{CoreHandler, CoreNotification, CoreRpcHandler},

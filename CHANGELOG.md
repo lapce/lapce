@@ -10,6 +10,10 @@
 - Implemented Folder/File choosing in remotes
 - The file explorer can now be focused with the mouse, and has keybinds for renaming/deleting files
 - A scroll bar's handle lights up in the theme's text colour under the pointer and while dragged
+- Lapce runs on floem 0.3
+- The mouse wheel glides, and a notch goes as far as in a browser: 120 pixels on Linux, 100 on Windows, where the system's setting counts. With Shift it goes sideways
+- A swipe stays in the list or editor it began over, and near an axis on that axis. On Wayland the text goes on after a swipe on a touchpad
+- The wheel over the line numbers and over the hidden lines of a diff scrolls as over the text
 
 ### Bug Fixes
 

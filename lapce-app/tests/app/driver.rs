@@ -544,7 +544,7 @@ impl Lapce {
             "effect writes are counted in Lapce's process"
         );
         on_main(|_| {
-            floem::reactive::effect_write_counts()
+            floem::reactive::debug::effect_write_counts()
                 .into_iter()
                 .map(|c| {
                     (

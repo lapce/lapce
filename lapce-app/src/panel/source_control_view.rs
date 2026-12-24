@@ -1,6 +1,5 @@
 use crate::pointer::{capture_pointer, offset_state};
 use crate::viewport::OnViewport;
-use floem::context::{LayoutChangedListener, VisualChangedListener};
 use floem::kurbo::Vec2;
 use floem::ui_events::pointer::PointerButton;
 use floem::views::Scroll;
@@ -145,10 +144,13 @@ pub fn source_control_panel(
                                     },
                                 )
                             })
-                            .on_event_stop(VisualChangedListener, move |_, e| {
-                                let pos = e.visual_window_origin();
-                                window_origin.set(pos + (10.0, 6.0));
-                            })
+                            .on_event_stop(
+                                floem::event::listener::VisualChanged,
+                                move |_, e| {
+                                    let pos = e.visual_window_origin();
+                                    window_origin.set(pos + (10.0, 6.0));
+                                },
+                            )
                             .on_viewport(move |rect| {
                                 viewport.set(rect);
                             })
@@ -432,7 +434,7 @@ fn file_diffs_view(source_control: SourceControlData) -> impl View {
             .style(|s| s.overflow_x(floem::taffy::Overflow::Hidden))
             .style(|s| s.absolute().size_pct(100.0, 100.0))
         })
-        .on_event_stop(LayoutChangedListener, move |_, e| {
+        .on_event_stop(floem::event::listener::LayoutChanged, move |_, e| {
             let rect = e.new_box;
             panel_rect.set(rect);
         })

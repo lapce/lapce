@@ -1,5 +1,4 @@
 use crate::viewport::OnViewport;
-use floem::context::{LayoutChangedListener, VisualChangedListener};
 use floem::style::CustomStylable;
 use floem::ui_events::pointer::PointerButton;
 #[cfg(target_os = "windows")]
@@ -33,11 +32,11 @@ use floem::{
         kurbo::{Point, Rect, Size},
     },
     prelude::SignalTrack,
+    reactive::ChannelSignal,
     reactive::{
         Effect, Memo, ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate,
         SignalWith,
     },
-    receiver_signal::ChannelSignal,
     style::{
         AlignItems, CursorStyle, Display, FlexDirection, JustifyContent, Position,
         Style, Transition,
@@ -765,8 +764,7 @@ impl AppData {
                         tab.common
                             .focus_targets
                             .holding_focus(|view| {
-                                cx.window_state
-                                    .is_focus_within(view.get_element_id())
+                                cx.window_state.is_focus_within(view.element_id())
                             })
                             .map(|(target, _)| tab.takes_every_key(&target))
                     })
@@ -782,7 +780,7 @@ impl AppData {
                 let tab = complete_window_data.active_window_tab();
                 let holder = tab.as_ref().and_then(|tab| {
                     tab.common.focus_targets.holding_focus(|view| {
-                        window_state.is_focus_within(view.get_element_id())
+                        window_state.is_focus_within(view.element_id())
                     })
                 });
                 let focused = window_state.focused_view();
@@ -806,7 +804,7 @@ impl AppData {
                     requested.set(None);
                 }
                 let previous = last_target.replace(Some(target));
-                if window_state.is_focus_within(target.get_element_id()) {
+                if window_state.is_focus_within(target.element_id()) {
                     requested.set(None);
                     pocket_before.set(false);
                     return;
@@ -814,7 +812,7 @@ impl AppData {
                 // Still on the view Lapce sent keys to before, which may be in another window tab.
                 let on_previous = previous.is_some_and(|previous| {
                     previous != target
-                        && window_state.is_focus_within(previous.get_element_id())
+                        && window_state.is_focus_within(previous.element_id())
                 });
                 // A pocket: a view Lapce does not route keys to that took floem's focus itself, such
                 // as an input or a list shown in an overlay.
@@ -1142,10 +1140,13 @@ fn editor_tab_header(
                     .on_event_stop(listener::DragCancel, move |_, _| {
                         dragging.set(None);
                     })
-                    .on_event_stop(LayoutChangedListener, move |_, e| {
-                        let rect = e.new_box;
-                        header_content_size.set(rect.size());
-                    })
+                    .on_event_stop(
+                        floem::event::listener::LayoutChanged,
+                        move |_, e| {
+                            let rect = e.new_box;
+                            header_content_size.set(rect.size());
+                        },
+                    )
                     .draggable()
                     .dragging_style(move |s| {
                         let config = config.get();
@@ -1212,7 +1213,7 @@ fn editor_tab_header(
                     })
                     .debug_name("Active Tab Indicator"),
             ))
-            .on_event_stop(LayoutChangedListener, move |_, e| {
+            .on_event_stop(floem::event::listener::LayoutChanged, move |_, e| {
                 let rect = e.new_box;
                 layout_rect.set(rect);
             })
@@ -1346,10 +1347,13 @@ fn editor_tab_header(
                                 )
                                 .style(|s| s.margin_right(6.0)),
                             ))
-                            .on_event_stop(LayoutChangedListener, move |_, e| {
-                                let rect = e.new_box;
-                                size.set(rect.size());
-                            })
+                            .on_event_stop(
+                                floem::event::listener::LayoutChanged,
+                                move |_, e| {
+                                    let rect = e.new_box;
+                                    size.set(rect.size());
+                                },
+                            )
                             .debug_name("Next/Previoius Tab Buttons")
                             .style(move |s| s.items_center()),
                     )
@@ -1359,13 +1363,16 @@ fn editor_tab_header(
                 .children(
                     Scroll::new({
                         keyed_stack(items, key, view_fn)
-                            .on_event_stop(LayoutChangedListener, move |_, e| {
-                                let rect = e.new_box;
-                                let size = rect.size();
-                                if content_size.get_untracked() != size {
-                                    content_size.set(size);
-                                }
-                            })
+                            .on_event_stop(
+                                floem::event::listener::LayoutChanged,
+                                move |_, e| {
+                                    let rect = e.new_box;
+                                    let size = rect.size();
+                                    if content_size.get_untracked() != size {
+                                        content_size.set(size);
+                                    }
+                                },
+                            )
                             .debug_name("Horizontal Tab Stack")
                             .accessible_role(Role::TabList)
                             .style(|s| s.height_full().items_center())
@@ -1468,10 +1475,13 @@ fn editor_tab_header(
                                 )
                                 .style(|s| s.margin_horiz(6.0)),
                             ))
-                            .on_event_stop(LayoutChangedListener, move |_, e| {
-                                let rect = e.new_box;
-                                size.set(rect.size());
-                            })
+                            .on_event_stop(
+                                floem::event::listener::LayoutChanged,
+                                move |_, e| {
+                                    let rect = e.new_box;
+                                    size.set(rect.size());
+                                },
+                            )
                             .style(|s| s.items_center().height_full()),
                     )
                 })
@@ -1914,10 +1924,13 @@ fn editor_tab(
                                 EventPropagation::Continue
                             }
                         })
-                        .on_event_stop(LayoutChangedListener, move |_, e| {
-                            let rect = e.new_box;
-                            tab_size.set(rect.size());
-                        })
+                        .on_event_stop(
+                            floem::event::listener::LayoutChanged,
+                            move |_, e| {
+                                let rect = e.new_box;
+                                tab_size.set(rect.size());
+                            },
+                        )
                         .style(move |s| {
                             s.absolute()
                                 .size_full()
@@ -2278,7 +2291,7 @@ fn split_list(
             let local_main_split = main_split.clone();
             let local_local_main_split = main_split.clone();
             child
-                .on_event_stop(LayoutChangedListener, move |_, e| {
+                .on_event_stop(floem::event::listener::LayoutChanged, move |_, e| {
                     let rect = e.new_box;
                     match &content {
                         SplitContent::EditorTab(editor_tab_id) => {
@@ -2299,7 +2312,7 @@ fn split_list(
                         }
                     }
                 })
-                .on_event_stop(VisualChangedListener, move |_, e| {
+                .on_event_stop(floem::event::listener::VisualChanged, move |_, e| {
                     let point = e.visual_window_origin();
                     match &content {
                         SplitContent::EditorTab(editor_tab_id) => {
@@ -2570,13 +2583,16 @@ fn workbench(window_tab_data: Rc<WindowTabData>) -> impl View {
                             PanelContainerPosition::Bottom,
                         ),
                     ))
-                    .on_event_stop(LayoutChangedListener, move |_, e| {
-                        let rect = e.new_box;
-                        let width = rect.size().width;
-                        if main_split_width.get_untracked() != width {
-                            main_split_width.set(width);
-                        }
-                    })
+                    .on_event_stop(
+                        floem::event::listener::LayoutChanged,
+                        move |_, e| {
+                            let rect = e.new_box;
+                            let width = rect.size().width;
+                            if main_split_width.get_untracked() != width {
+                                main_split_width.set(width);
+                            }
+                        },
+                    )
                     .style(|s| s.flex_col().flex_grow(1.0f32))
             },
             panel_container_view(
@@ -2588,7 +2604,7 @@ fn workbench(window_tab_data: Rc<WindowTabData>) -> impl View {
                 window_tab_data.common.config,
             ),
         ))
-        .on_event_stop(LayoutChangedListener, move |_, e| {
+        .on_event_stop(floem::event::listener::LayoutChanged, move |_, e| {
             let rect = e.new_box;
             let size = rect.size();
             if size != workbench_size.get_untracked() {
@@ -3543,7 +3559,7 @@ fn hover(window_tab_data: Rc<WindowTabData>) -> impl View {
         )
         .style(|s| s.flex_col().padding_horiz(10.0).padding_vert(5.0)),
     )
-    .on_event_stop(LayoutChangedListener, move |_, e| {
+    .on_event_stop(floem::event::listener::LayoutChanged, move |_, e| {
         let rect = e.new_box;
         layout_rect.set(rect);
     })
@@ -3679,7 +3695,7 @@ fn completion(window_tab_data: Rc<WindowTabData>) -> impl View {
                 active as f64 * config.editor.line_height() as f64,
             ))
     })
-    .on_event_stop(LayoutChangedListener, move |_, e| {
+    .on_event_stop(floem::event::listener::LayoutChanged, move |_, e| {
         let rect = e.new_box;
         completion_data.update(|c| {
             c.layout_rect = rect;
@@ -3777,7 +3793,7 @@ fn code_action(window_tab_data: Rc<WindowTabData>) -> impl View {
                 active as f64 * config.editor.line_height() as f64,
             ))
     })
-    .on_event_stop(LayoutChangedListener, move |_, e| {
+    .on_event_stop(floem::event::listener::LayoutChanged, move |_, e| {
         let rect = e.new_box;
         code_action.update(|c| {
             c.layout_rect = rect;
@@ -3828,7 +3844,7 @@ fn rename(window_tab_data: Rc<WindowTabData>) -> impl View {
                         .background(config.color(LapceColor::EDITOR_BACKGROUND))
                 }),
         )
-        .on_event_stop(LayoutChangedListener, move |_, e| {
+        .on_event_stop(floem::event::listener::LayoutChanged, move |_, e| {
             let rect = e.new_box;
             layout_rect.set(rect);
         })
@@ -3871,11 +3887,11 @@ fn window_tab(window_tab_data: Rc<WindowTabData>) -> impl View {
                         config,
                     ),
                 ))
-                .on_event_stop(LayoutChangedListener, move |_, e| {
+                .on_event_stop(floem::event::listener::LayoutChanged, move |_, e| {
                     let rect = e.new_box;
                     layout_rect.set(rect);
                 })
-                .on_event_stop(VisualChangedListener, move |_, e| {
+                .on_event_stop(floem::event::listener::VisualChanged, move |_, e| {
                     let point = e.visual_window_origin();
                     window_origin.set(point);
                 })
@@ -4225,7 +4241,7 @@ fn workspace_tab_header(window_data: WindowData) -> impl View {
                     || "New Workspace Tab",
                     config.read_only(),
                 ))
-                .on_event_stop(LayoutChangedListener, move |_, e| {
+                .on_event_stop(floem::event::listener::LayoutChanged, move |_, e| {
                     let rect = e.new_box;
                     let current = add_icon_width.get_untracked();
                     if rect.width() != current {
@@ -4248,15 +4264,18 @@ fn workspace_tab_header(window_data: WindowData) -> impl View {
                 window_maximized,
                 config.read_only(),
             )
-            .on_event_stop(LayoutChangedListener, move |_, e| {
-                let rect = e.new_box;
-                let width = rect.width();
-                if window_control_width.get_untracked() != width {
-                    window_control_width.set(width);
-                }
-            }),
+            .on_event_stop(
+                floem::event::listener::LayoutChanged,
+                move |_, e| {
+                    let rect = e.new_box;
+                    let width = rect.width();
+                    if window_control_width.get_untracked() != width {
+                        window_control_width.set(width);
+                    }
+                },
+            ),
         ))
-        .on_event_stop(LayoutChangedListener, move |_, e| {
+        .on_event_stop(floem::event::listener::LayoutChanged, move |_, e| {
             let rect = e.new_box;
             let current = available_width.get_untracked();
             if rect.width() != current {

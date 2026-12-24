@@ -3,7 +3,7 @@ use std::{cell::Cell, rc::Rc, sync::Arc};
 use floem::{
     Renderer, View, ViewId,
     action::{set_ime_allowed, set_ime_cursor_area},
-    context::{EventCx, VisualChangedListener},
+    context::EventCx,
     event::{Event, EventPropagation, ImeEvent, listener},
     kurbo::Stroke,
     peniko::{
@@ -314,7 +314,7 @@ fn text_input_full<T: KeyPressFocus + 'static>(
             .padding_horiz(10.0)
             .padding_vert(6.0)
     })
-    .on_event_stop(VisualChangedListener, move |_, e| {
+    .on_event_stop(floem::event::listener::VisualChanged, move |_, e| {
         let pos = e.visual_window_origin();
         window_origin.set(pos);
     });
@@ -792,8 +792,8 @@ impl View for TextInput {
             Event::Pointer(PointerEvent::Up(_) | PointerEvent::Cancel(_)) => {
                 self.dragging = false;
             }
-            Event::Pointer(PointerEvent::Scroll(pointer_event)) => {
-                let delta = crate::pointer::wheel_delta(pointer_event);
+            Event::PointerWheel(event) => {
+                let delta = event.scroll_delta(None, None);
                 let delta = if delta.x == 0.0 && delta.y != 0.0 {
                     Vec2::new(delta.y, delta.x)
                 } else {
