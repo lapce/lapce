@@ -45,6 +45,10 @@ pub const ALL: &[Test] = &[
         a_ui_scale_change_with_no_resize_moves_the_panel_space_to_the_window,
     ),
     Test::both(
+        "close_all_closes_a_group_whose_last_tab_is_active",
+        close_all_closes_a_group_whose_last_tab_is_active,
+    ),
+    Test::both(
         "closing_the_last_window_by_request_and_starting_again_reopens_the_file",
         closing_the_last_window_by_request_and_starting_again_reopens_the_file,
     ),
@@ -639,6 +643,10 @@ pub const ALL: &[Test] = &[
         every_editor_on_a_file_keeps_its_caret_within_the_text,
     ),
     Test::headless_only(
+        "a_caret_where_another_split_types_goes_behind_the_text",
+        a_caret_where_another_split_types_goes_behind_the_text,
+    ),
+    Test::headless_only(
         "a_caret_in_unsaved_text_is_there_again_after_a_restart",
         a_caret_in_unsaved_text_is_there_again_after_a_restart,
     ),
@@ -901,6 +909,64 @@ pub const ALL: &[Test] = &[
     Test::headless_only(
         "files_close_and_are_renamed_with_the_theme_color_settings_closed_before",
         files_close_and_are_renamed_with_the_theme_color_settings_closed_before,
+    ),
+    Test::headless_only(
+        "a_panic_of_a_normally_started_lapce_leaves_its_backtrace",
+        a_panic_of_a_normally_started_lapce_leaves_its_backtrace,
+    ),
+    Test::headless_only(
+        "a_crash_file_has_the_message_whatever_its_type",
+        a_crash_file_has_the_message_whatever_its_type,
+    ),
+    Test::headless_only(
+        "a_later_run_names_the_function_at_an_address_in_a_crash_file",
+        a_later_run_names_the_function_at_an_address_in_a_crash_file,
+    ),
+    Test::headless_only(
+        "an_abort_leaves_the_first_message_in_the_crash_file",
+        an_abort_leaves_the_first_message_in_the_crash_file,
+    ),
+    Test::headless_only(
+        "two_panics_share_a_crash_file_which_takes_twenty",
+        two_panics_share_a_crash_file_which_takes_twenty,
+    ),
+    Test::headless_only(
+        "a_panic_on_the_main_thread_waits_for_the_notice_of_an_earlier_one",
+        a_panic_on_the_main_thread_waits_for_the_notice_of_an_earlier_one,
+    ),
+    Test::headless_only(
+        "a_later_start_leaves_a_crash_file_as_it_was",
+        a_later_start_leaves_a_crash_file_as_it_was,
+    ),
+    Test::headless_only(
+        "the_newest_ten_crash_files_stay_and_no_other_file_goes",
+        the_newest_ten_crash_files_stay_and_no_other_file_goes,
+    ),
+    Test::headless_only(
+        "with_no_crash_file_the_message_and_backtrace_go_to_stderr",
+        with_no_crash_file_the_message_and_backtrace_go_to_stderr,
+    ),
+    Test::headless_only(
+        "save_all_over_a_closed_editor_saves_the_others_and_does_not_panic",
+        save_all_over_a_closed_editor_saves_the_others_and_does_not_panic,
+    ),
+    Test::headless_only(
+        "lapce_starts_with_no_file_for_its_output",
+        lapce_starts_with_no_file_for_its_output,
+    ),
+    Test::headless_only(
+        "a_plugin_that_does_not_fit_is_an_error_and_no_panic",
+        a_plugin_that_does_not_fit_is_an_error_and_no_panic,
+    ),
+    #[cfg(feature = "automation")]
+    Test::headless_only(
+        "under_automation_a_crash_shows_no_notice",
+        under_automation_a_crash_shows_no_notice,
+    ),
+    #[cfg(all(unix, not(target_os = "macos")))]
+    Test::headless_only(
+        "a_crash_notice_goes_to_notify_send",
+        a_crash_notice_goes_to_notify_send,
     ),
     #[cfg(unix)]
     Test::headless_only(
@@ -5713,6 +5779,19 @@ fn each_state_reaches_the_semantics_stream_without_a_frame() {
     );
 }
 
+fn close_all_closes_a_group_whose_last_tab_is_active() {
+    let mut lapce = Lapce::start(
+        Fixture::new()
+            .file("a.txt", "alpha\n")
+            .file("b.txt", "beta\n"),
+    );
+    for file in ["a.txt", "b.txt"] {
+        open_confirmed(&mut lapce, file);
+    }
+    lapce.click_node("Button \"Close All\"");
+    lapce.wait_for("no tab is left", |o| !has_node(o, "Tab "));
+}
+
 /// Closes the last window by the platform's close request, with no Lapce command and so no
 /// command's own session save, then starts Lapce again on the same profile.
 fn closing_the_last_window_by_request_and_starting_again_reopens_the_file() {
@@ -5983,6 +6062,14 @@ fn snippet_placeholders_move_with_the_text() {
     lapce.type_text("x");
     lapce.settle();
     assert_eq!(placeholders(&lapce), Some(vec![(1, (0, 4)), (2, (6, 9))]));
+    select_in_a_txt(&mut lapce, 0, &[(4, 4)]);
+    lapce.type_text("y");
+    lapce.settle();
+    assert_eq!(
+        placeholders(&lapce),
+        Some(vec![(1, (0, 5)), (2, (7, 10))]),
+        "after typing at the first one's end"
+    );
 }
 
 fn every_editor_on_a_file_keeps_its_caret_within_the_text() {
@@ -6017,6 +6104,20 @@ fn every_editor_on_a_file_keeps_its_caret_within_the_text() {
         a_txt_carets(&lapce),
         [(text.clone(), vec![(1, 1)]), (text, vec![(2, 2)])],
         "after an edit of a part of the text"
+    );
+}
+
+fn a_caret_where_another_split_types_goes_behind_the_text() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\nbeta\n"));
+    split_a_file(&mut lapce);
+    select_in_a_txt(&mut lapce, 0, &[(2, 2)]);
+    select_in_a_txt(&mut lapce, 1, &[(2, 2)]);
+    lapce.type_text("xy");
+    lapce.settle();
+    let text = "alxypha\nbeta\n".to_string();
+    assert_eq!(
+        a_txt_carets(&lapce),
+        [(text.clone(), vec![(4, 4)]), (text, vec![(4, 4)])]
     );
 }
 
@@ -8673,4 +8774,444 @@ fn an_autosave_that_fails_again_after_a_save_says_so_again() {
     }
     // The first message is still shown.
     assert_eq!(told, [1, 2]);
+}
+
+/// A Lapce that panics as it starts, before it opens a window or takes a lock file.
+struct Crashing {
+    profile: tempfile::TempDir,
+}
+
+impl Crashing {
+    fn new() -> Crashing {
+        Crashing {
+            profile: tempfile::tempdir().unwrap(),
+        }
+    }
+
+    fn logs(&self) -> std::path::PathBuf {
+        self.profile.path().join("data").join("logs")
+    }
+
+    fn notice(&self) -> std::path::PathBuf {
+        self.profile.path().join("notice")
+    }
+
+    /// `lapce` with `args`, told to panic as `how` says.
+    fn command(&self, how: &str, args: &[&str]) -> std::process::Command {
+        use lapce_app::app::crash::testing::{NOTICE_VAR, PANIC_VAR};
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_lapce"));
+        command
+            .args(args)
+            .arg("--profile-dir")
+            .arg(self.profile.path())
+            .env(PANIC_VAR, how)
+            .env(NOTICE_VAR, self.notice())
+            // Lapce takes its environment from a login shell when this names one.
+            .env_remove("SHELL")
+            .env_remove("RUST_BACKTRACE")
+            .stdin(std::process::Stdio::null());
+        command
+    }
+
+    /// Runs Lapce in the foreground to its end.
+    fn run(&self, how: &str) -> std::process::Output {
+        self.command(how, &["--wait"]).output().unwrap()
+    }
+
+    /// Every file in the logs directory with a crash file's prefix, oldest first.
+    fn files(&self) -> Vec<std::path::PathBuf> {
+        let mut files: Vec<_> = std::fs::read_dir(self.logs())
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| {
+                let name = path.file_name().unwrap().to_string_lossy();
+                name.starts_with("crash-")
+            })
+            .collect();
+        files.sort();
+        files
+    }
+
+    /// The text of the only crash file.
+    #[track_caller]
+    fn report(&self) -> String {
+        let files = self.files();
+        assert_eq!(files.len(), 1, "{files:?}");
+        std::fs::read_to_string(&files[0]).unwrap()
+    }
+
+    fn notices(&self) -> String {
+        std::fs::read_to_string(self.notice()).unwrap_or_default()
+    }
+}
+
+#[track_caller]
+fn wait_for_file(path: &std::path::Path) -> String {
+    let started = std::time::Instant::now();
+    loop {
+        match std::fs::read_to_string(path) {
+            Ok(text) if text.ends_with('\n') => return text,
+            _ if started.elapsed() > Duration::from_secs(60) => {
+                panic!("nothing in {}", path.display())
+            }
+            _ => std::thread::sleep(Duration::from_millis(20)),
+        }
+    }
+}
+
+fn a_panic_of_a_normally_started_lapce_leaves_its_backtrace() {
+    let lapce = Crashing::new();
+    let started = lapce.command("str", &[]).output().unwrap();
+    assert!(started.status.success(), "{started:?}");
+    // The notice comes last.
+    let notice = wait_for_file(&lapce.notice());
+    let report = lapce.report();
+    assert!(report.contains("panics_with_a_str"), "{report}");
+    assert!(report.contains("Thread: main\n"), "{report}");
+    assert!(report.contains("crash.rs:"), "{report}");
+    let mut head = report.lines();
+    assert!(
+        head.next().unwrap().starts_with("The message can quote"),
+        "{report}"
+    );
+    let build = head.next().unwrap();
+    let (version, target) = (lapce_core::meta::VERSION, lapce_core::meta::TARGET);
+    assert_eq!(build, format!("Lapce {version} for {target}"));
+    let file = lapce.files()[0].display().to_string();
+    assert!(notice.contains("a test's panic"), "{notice}");
+    assert!(notice.contains(&file), "{notice}");
+    assert!(!notice.contains("closed"), "{notice}");
+    let stderr = std::fs::read_to_string(lapce.logs().join("stderr.log")).unwrap();
+    assert!(stderr.contains("a test's panic"), "{stderr}");
+    // A thread of its own writes the day's log.
+    let started = std::time::Instant::now();
+    loop {
+        let logged = std::fs::read_dir(lapce.logs())
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("lapce."))
+            .map(|e| std::fs::read_to_string(e.path()).unwrap())
+            .collect::<String>();
+        let lines = logged
+            .lines()
+            .filter(|l| l.contains("ERROR"))
+            .filter(|l| l.contains("a test's panic") && l.contains(&file))
+            .count();
+        if lines == 1 {
+            break;
+        }
+        assert!(started.elapsed() < Duration::from_secs(10), "{logged}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn a_crash_file_has_the_message_whatever_its_type() {
+    for (how, message) in [
+        ("str", "Message: a test's panic\n"),
+        ("string", "Message: a test's panic, number 7.\n"),
+        ("value", "Message: <the panic's payload is not text>\n"),
+    ] {
+        let lapce = Crashing::new();
+        let ended = lapce.run(how);
+        assert_eq!(ended.status.code(), Some(101), "{ended:?}");
+        let report = lapce.report();
+        assert!(report.contains(message), "{how}: {report}");
+    }
+}
+
+fn a_later_run_names_the_function_at_an_address_in_a_crash_file() {
+    let lapce = Crashing::new();
+    lapce.run("str");
+    let report = lapce.report();
+    let lines: Vec<_> = report.lines().collect();
+    let at = lines
+        .iter()
+        .position(|line| {
+            let name = line.rsplit_once("+0x").map_or(*line, |(name, _)| name);
+            name.ends_with("::panics_with_a_str")
+        })
+        .unwrap_or_else(|| panic!("{report}"));
+    // Only Windows says where a symbol starts, and a name with a line needs none.
+    let has_line = lines[at + 1].trim_start().starts_with("at ");
+    assert_eq!(
+        lines[at].contains("+0x"),
+        cfg!(windows) && !has_line,
+        "{report}"
+    );
+    let (module, address) = lines[at - 1].rsplit_once('+').expect(&report);
+    assert!(module.contains(": lapce"), "{report}");
+    let named = lapce
+        .command("no panic", &["--wait"])
+        .env(lapce_app::app::crash::testing::NAME_VAR, address)
+        .output()
+        .unwrap();
+    let names = String::from_utf8_lossy(&named.stdout);
+    // Lapce logs to its standard output too.
+    assert_eq!(names.lines().last(), Some(lines[at].trim()), "{named:?}");
+}
+
+fn an_abort_leaves_the_first_message_in_the_crash_file() {
+    let lapce = Crashing::new();
+    let ended = lapce.run("cannot unwind");
+    assert!(!ended.status.success(), "{ended:?}");
+    assert_ne!(ended.status.code(), Some(101), "it unwound: {ended:?}");
+    let report = lapce.report();
+    let messages: Vec<_> = report
+        .lines()
+        .filter_map(|line| line.strip_prefix("Message: "))
+        .collect();
+    assert_eq!(
+        messages,
+        ["a test's panic", "panic in a function that cannot unwind"]
+    );
+}
+
+fn two_panics_share_a_crash_file_which_takes_twenty() {
+    for (how, reports) in [("two threads", 1..=2), ("21 times", 1..=20)] {
+        let lapce = Crashing::new();
+        let ended = lapce.run(how);
+        assert!(ended.status.success(), "{ended:?}");
+        let report = lapce.report();
+        let mut messages: Vec<_> = report
+            .lines()
+            .filter_map(|line| line.strip_prefix("Message: "))
+            .collect();
+        if how == "two threads" {
+            messages.sort();
+        }
+        let expected: Vec<_> = reports
+            .map(|n| format!("a test's panic, number {n}."))
+            .collect();
+        assert_eq!(messages, expected, "{how}");
+        assert_eq!(report.matches("\nBacktrace:\n").count(), expected.len());
+        let notices = lapce.notices();
+        assert_eq!(
+            notices.matches("Lapce hit an error").count(),
+            1,
+            "{notices}"
+        );
+        let stderr = String::from_utf8_lossy(&ended.stderr);
+        let last = if how == "21 times" { 21 } else { 2 };
+        assert!(stderr.contains(&format!("number {last}.")), "{stderr}");
+    }
+}
+
+fn a_panic_on_the_main_thread_waits_for_the_notice_of_an_earlier_one() {
+    for how in ["1 thread, then main", "20 threads, then main"] {
+        let lapce = Crashing::new();
+        let ended = lapce.run(how);
+        assert_eq!(ended.status.code(), Some(101), "{how}: {ended:?}");
+        let notices = lapce.notices();
+        assert!(notices.contains("number 1."), "{how}: {notices:?}");
+    }
+}
+
+fn a_later_start_leaves_a_crash_file_as_it_was() {
+    let lapce = Crashing::new();
+    lapce.run("str");
+    let report = lapce.report();
+    let ended = lapce.run("no panic");
+    assert!(ended.status.success(), "{ended:?}");
+    assert_eq!(lapce.report(), report);
+}
+
+fn the_newest_ten_crash_files_stay_and_no_other_file_goes() {
+    let lapce = Crashing::new();
+    std::fs::create_dir_all(lapce.logs()).unwrap();
+    // A higher process id on an older file: the time decides, not the name's end.
+    let old: Vec<_> = (0..10)
+        .map(|n| format!("crash-20200101-00000{n}-{}.log", 900 - n))
+        .collect();
+    let others = [
+        "crash-notes.log",
+        "crash-20190101-000000-1.log.bak",
+        "a.txt",
+    ];
+    for name in old.iter().map(String::as_str).chain(others) {
+        std::fs::write(lapce.logs().join(name), name).unwrap();
+    }
+    lapce.run("str");
+    let there = |name: &str| lapce.logs().join(name).exists();
+    assert!(!there(&old[0]), "the oldest stayed");
+    for name in old[1..].iter().map(String::as_str).chain(others) {
+        assert!(there(name), "{name} went");
+    }
+    assert_eq!(lapce.files().len(), 10 + 2, "{:?}", lapce.files());
+}
+
+fn with_no_crash_file_the_message_and_backtrace_go_to_stderr() {
+    let lapce = Crashing::new();
+    std::fs::create_dir_all(lapce.profile.path().join("data")).unwrap();
+    std::fs::write(lapce.logs(), "a file where the directory goes").unwrap();
+    let ended = lapce.run("string");
+    assert_eq!(ended.status.code(), Some(101), "{ended:?}");
+    let stderr = String::from_utf8_lossy(&ended.stderr);
+    assert!(
+        stderr.contains("Message: a test's panic, number 7."),
+        "{stderr}"
+    );
+    assert!(stderr.contains("panics_with_a_string"), "{stderr}");
+}
+
+/// Has every panic of this process write a crash file to the folder returned.
+fn catch_crashes() -> tempfile::TempDir {
+    let left = tempfile::tempdir().unwrap();
+    lapce_app::app::crash::install(Some(left.path().to_path_buf()), false);
+    left
+}
+
+/// How many panics `left` has. Checks too that one now does leave its file there.
+fn crashes_in(left: &tempfile::TempDir) -> usize {
+    let count = || {
+        std::fs::read_dir(left.path())
+            .unwrap()
+            .map(|entry| std::fs::read_to_string(entry.unwrap().path()).unwrap())
+            .map(|text| text.matches("Message: ").count())
+            .sum::<usize>()
+    };
+    let before = count();
+    let _ = std::panic::catch_unwind(|| panic!("a panic to be written"));
+    let _ = std::panic::take_hook();
+    assert_eq!(count(), before + 1, "a panic was not written");
+    before
+}
+
+fn save_all_over_a_closed_editor_saves_the_others_and_does_not_panic() {
+    let left = catch_crashes();
+    let mut lapce = Lapce::start(
+        Fixture::new()
+            .file("a.txt", "alpha\n")
+            .file("b.txt", "beta\n"),
+    );
+    for file in ["a.txt", "b.txt"] {
+        open_confirmed(&mut lapce, file);
+        lapce.focus_editor();
+        lapce.type_text("x");
+        lapce.settle();
+    }
+    lapce.with_headless(|lapce| {
+        use lapce_app::command::LapceWorkbenchCommand;
+        let tab = first_tab(lapce);
+        let editors = tab.main_split.editors;
+        // Editors are visited in the order of their hash: some of these come first.
+        for _ in 0..20 {
+            let editor = editors.make_local(tab.scope, tab.common.clone());
+            editor.scope.dispose();
+        }
+        tab.run_workbench_command(LapceWorkbenchCommand::SaveAll, None);
+    });
+    let workspace = lapce.fixture.workspace().to_path_buf();
+    lapce.wait_until("both files are saved", move || {
+        [("a.txt", "alpha\nx"), ("b.txt", "beta\nx")]
+            .iter()
+            .all(|(file, text)| {
+                std::fs::read_to_string(workspace.join(file)).unwrap() == *text
+            })
+    });
+    assert_eq!(crashes_in(&left), 0);
+}
+
+fn lapce_starts_with_no_file_for_its_output() {
+    let lapce = Crashing::new();
+    std::fs::create_dir_all(lapce.profile.path().join("data")).unwrap();
+    std::fs::write(lapce.logs(), "a file where the directory goes").unwrap();
+    let started = lapce.command("str", &[]).output().unwrap();
+    assert!(started.status.success(), "{started:?}");
+    let notice = wait_for_file(&lapce.notice());
+    assert!(notice.contains("a test's panic"), "{notice}");
+    assert!(!notice.contains("Details"), "{notice}");
+}
+
+fn a_plugin_that_does_not_fit_is_an_error_and_no_panic() {
+    let volt = |name: &str| {
+        format!(
+            "name = \"{name}\"\nversion = \"0.1.0\"\ndisplay-name = \"{name}\"\n\
+             author = \"test\"\ndescription = \"test\"\nwasm = \"lapce.wasm\"\n\
+             [activation]\nworkspace-contains = [\"**/*.txt\"]\n"
+        )
+    };
+    let mut fixture = Fixture::new()
+        .file("a.txt", "alpha\n")
+        .language_server(crate::language_server::Script::new());
+    let bad = [
+        ("no-function", "(module (memory (export \"memory\") 1))"),
+        (
+            "another-type",
+            "(module (func (export \"handle_rpc\") (param i32)))",
+        ),
+    ];
+    for (name, wasm) in bad {
+        fixture = fixture.plugin(
+            &format!("test.{name}"),
+            &[
+                ("volt.toml", volt(name).as_bytes()),
+                ("lapce.wasm", wasm.as_bytes()),
+            ],
+        );
+    }
+    let left = catch_crashes();
+    let mut lapce = Lapce::start(fixture);
+    let profile = lapce.fixture.profile().to_path_buf();
+    lapce.wait_until("an error for each plugin that does not fit", move || {
+        let logged = logged(&profile);
+        bad.iter().all(|(name, _)| {
+            logged.lines().any(|line| {
+                line.contains("ERROR")
+                    && line.contains(&format!("plugin test.{name} does not"))
+            })
+        })
+    });
+    open_confirmed(&mut lapce, "a.txt");
+    let fixture = lapce.fixture.clone();
+    lapce.wait_until("the other plugin's server runs", move || {
+        !fixture.server_received().is_empty()
+    });
+    assert_eq!(crashes_in(&left), 0);
+}
+
+#[cfg(feature = "automation")]
+fn under_automation_a_crash_shows_no_notice() {
+    let lapce = Crashing::new();
+    let ended = lapce.command("str", &["--automation"]).output().unwrap();
+    assert_eq!(ended.status.code(), Some(101), "{ended:?}");
+    assert!(lapce.report().contains("a test's panic"));
+    assert_eq!(lapce.notices(), "");
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn a_crash_notice_goes_to_notify_send() {
+    use std::os::unix::fs::PermissionsExt;
+    let lapce = Crashing::new();
+    let programs = lapce.profile.path().join("programs");
+    std::fs::create_dir(&programs).unwrap();
+    let program = programs.join("notify-send");
+    let shown = lapce.profile.path().join("shown");
+    // Versions of notify-send before 0.8 end at an option they do not know.
+    let script = format!(
+        "#!/bin/sh\nwhile [ \"$1\" != -- ]; do\ncase \"$1\" in\n\
+         -a|-i|-c|-u) shift 2;;\n*) exit 1;;\nesac\ndone\nshift\n\
+         printf '%s\\n' \"$@\" > '{}'\n",
+        shown.display()
+    );
+    std::fs::write(&program, script).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
+        .unwrap();
+    for path in [programs.as_path(), std::path::Path::new("/nonexistent")] {
+        let ended = lapce
+            .command("value", &["--wait"])
+            .env_remove(lapce_app::app::crash::testing::NOTICE_VAR)
+            .env("PATH", path)
+            .output()
+            .unwrap();
+        assert_eq!(ended.status.code(), Some(101), "{ended:?}");
+        if path == programs {
+            let shown = wait_for_file(&shown);
+            assert!(shown.starts_with("Lapce hit an error\n"), "{shown}");
+            assert!(shown.contains("&lt;the panic's payload"), "{shown}");
+            let file = lapce.files()[0].display().to_string();
+            assert!(shown.contains(&file), "{shown}");
+        }
+    }
 }

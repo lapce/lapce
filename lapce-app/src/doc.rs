@@ -2595,10 +2595,12 @@ mod tests {
 
     use lapce_core::{
         cursor::{Cursor, CursorAffinity, CursorMode},
+        mode::VisualMode,
         selection::Selection,
     };
+    use lapce_xi_rope::Rope;
 
-    use super::{extra_styles_for_range, move_cursor};
+    use super::{KeptEnds, extra_styles_for_range, move_cursor};
 
     // DejaVu Sans Mono: 2048 units per em, ascent 1901 and descent 483. At 20 px the
     // glyphs reach 18.56 above the baseline and 4.72 below it; a 30 px line adds 3.36
@@ -2635,6 +2637,67 @@ mod tests {
                 && (bottom - (baseline + DESCENT)).abs() <= 0.5,
             "the style spans {top} to {bottom} about the baseline {baseline}"
         );
+    }
+
+    /// Where offsets of `before` are in `after`, another program's version of it.
+    fn moved(before: &str, after: &str, offsets: &[usize]) -> Vec<usize> {
+        let kept = KeptEnds::new(&Rope::from(before), Rope::from(after));
+        offsets
+            .iter()
+            .map(|&offset| kept.new_offset(offset))
+            .collect()
+    }
+
+    #[test]
+    fn texts_that_part_within_a_character_are_cut_beside_it() {
+        // Both characters start with the same byte.
+        assert_eq!(moved("a\u{e9}b", "a\u{e8}b", &[0, 1, 3, 4]), [0, 1, 3, 4]);
+        // And these two end with the same byte.
+        assert_eq!(moved("axx\u{e9}b", "a\u{129}b", &[3, 5]), [3, 3]);
+    }
+
+    #[test]
+    fn an_offset_right_behind_changed_text_stays_right_behind_it() {
+        assert_eq!(moved("abc def", "wxyz def", &[3, 7]), [4, 8]);
+    }
+
+    #[test]
+    fn an_offset_in_changed_text_goes_to_its_new_end_at_most() {
+        assert_eq!(moved("one three two", "one x two", &[8, 13]), [5, 9]);
+    }
+
+    #[test]
+    fn a_repeated_text_made_shorter_keeps_offsets_in_order() {
+        assert_eq!(moved("aaaa", "aa", &[0, 1, 2, 3, 4]), [0, 1, 2, 2, 2]);
+    }
+
+    #[test]
+    fn the_cursors_of_modal_editing_move_too() {
+        let mut cursor = Cursor::new(
+            CursorMode::Normal {
+                offset: 9,
+                affinity: CursorAffinity::Backward,
+            },
+            None,
+            None,
+        );
+        move_cursor(&mut cursor, |offset| offset - 5);
+        assert_eq!(cursor.offset(), 4);
+        cursor.mode = CursorMode::Visual {
+            start: 9,
+            end: 7,
+            mode: VisualMode::Normal,
+            affinity: CursorAffinity::Backward,
+        };
+        move_cursor(&mut cursor, |offset| offset - 5);
+        assert!(matches!(
+            cursor.mode,
+            CursorMode::Visual {
+                start: 4,
+                end: 2,
+                ..
+            }
+        ));
     }
 
     #[test]

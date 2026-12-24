@@ -11,11 +11,13 @@
 - The file explorer can now be focused with the mouse, and has keybinds for renaming/deleting files
 - Moving a file to the trash closes its tabs, except where they have unsaved text
 - A scroll bar's handle lights up in the theme's text colour under the pointer and while dragged
+- When Lapce hits an internal error (a panic), it writes a `crash-*.log` file with a backtrace to its logs folder and shows a notice with the file's path
 
 ### Bug Fixes
 
 - Fix a crash on Windows when a workspace is closed while a plugin still waits for its language server to start
 - End the plugins, language servers and terminals of a window when it is closed and others stay open
+- Fix a crash on closing all tabs of a group, or when another program deletes an open file, with a tab other than the first active
 - Fix incorrect syntax property lookup for Fish, Fluent, Forth, Fortran and F#
 - Fix an open file read half written when another program empties it before writing it
 - Fix an open file that never takes another program's changes when it was opened through a linked folder or a link
@@ -25,6 +27,7 @@
 - Fix crash on Save All after closing settings (<https://github.com/lapce/lapce/issues/3867>)
 - Fix a crash on opening the theme colour settings, and on closing, renaming or deleting a file after they were open
 - Fix a crash on typing after another program made an open file shorter, and keep the caret, selections and snippet placeholders of every editor on a file in place as its text changes
+- Start without `stderr.log` and `stdout.log` when they cannot be opened, and name a plugin that does not fit in the log instead of panicking
 - Fix typed letters showing late in the find field, the palette and other inputs
 - Fix a diff that stops before its end after its hidden lines are shown, or does not scroll at all
 

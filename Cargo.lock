@@ -3285,6 +3285,7 @@ dependencies = [
  "chrono",
  "clap",
  "config",
+ "core-foundation-sys",
  "criterion",
  "crossbeam-channel",
  "dmg",
