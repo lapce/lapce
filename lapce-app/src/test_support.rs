@@ -93,9 +93,22 @@ impl HeadlessLapce {
     }
 
     /// Closes Lapce's windows as a real close does and waits until what that saves is on disk.
-    /// The profile and workspace folders can be deleted afterwards.
+    /// The profile and workspace folders can be deleted afterwards. The proxies end here, as they
+    /// would with the process: a later notification from one would stay pending for the next
+    /// Lapce on this thread.
     pub fn stop(self) {
+        let proxies: Vec<_> = self
+            .app_data
+            .windows
+            .get_untracked()
+            .values()
+            .flat_map(|window| window.window_tabs.get_untracked())
+            .map(|(_, tab)| tab.proxy.clone())
+            .collect();
         drop(self.app);
+        for proxy in proxies {
+            proxy.shutdown();
+        }
         LapceDb::global().wait_until_written();
     }
 }

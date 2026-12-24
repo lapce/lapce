@@ -48,6 +48,10 @@ pub const ALL: &[Test] = &[
         closing_the_last_window_by_request_and_starting_again_reopens_the_file,
     ),
     Test::headless_only(
+        "a_terminal_that_ends_after_lapce_stopped_does_not_hold_up_the_next_lapce",
+        a_terminal_that_ends_after_lapce_stopped_does_not_hold_up_the_next_lapce,
+    ),
+    Test::headless_only(
         "an_ime_preedit_shows_in_the_find_and_replace_inputs",
         an_ime_preedit_shows_in_the_find_and_replace_inputs,
     ),
@@ -5460,6 +5464,16 @@ fn closing_the_last_window_by_request_and_starting_again_reopens_the_file() {
     lapce.close_the_last_window_by_request();
     drop(lapce);
     a_txt_is_open_again(fixture, open);
+}
+
+fn a_terminal_that_ends_after_lapce_stopped_does_not_hold_up_the_next_lapce() {
+    let fixture = Fixture::new().file("a.txt", "alpha\n");
+    let mut lapce = Lapce::start(fixture.clone());
+    lapce.settle();
+    lapce.close_the_last_window_by_request();
+    lapce.stop_with_a_late_notice();
+    let mut lapce = Lapce::start(fixture);
+    lapce.settle();
 }
 
 fn a_middle_click_on_a_tab_closes_it_and_keeps_the_selected_tab() {
