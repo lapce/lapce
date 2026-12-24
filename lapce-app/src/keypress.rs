@@ -330,7 +330,7 @@ impl KeyPressData {
 
         let handle = self.key_press_down(keypress, focus);
         if handle.clears_dead_key() {
-            floem::action::reset_dead_keys();
+            floem::window::Window::current().reset_dead_keys();
         }
         handle
     }

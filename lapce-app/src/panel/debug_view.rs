@@ -1,4 +1,3 @@
-use floem::context::LayoutChangedListener;
 use std::{rc::Rc, sync::Arc};
 
 use floem::{
@@ -816,7 +815,7 @@ fn breakpoints_view(window_tab_data: Rc<WindowTabData>) -> impl View {
                 .style(|s| s.flex_col().line_height(1.6).width_pct(100.0)),
             )
             .style(|s| s.overflow_x(floem::taffy::Overflow::Hidden))
-            .on_event_stop(LayoutChangedListener, move |_, e| {
+            .on_event_stop(floem::event::listener::LayoutChanged, move |_, e| {
                 let rect = e.new_box;
                 let width = rect.width();
                 if available_width.get_untracked() != width {

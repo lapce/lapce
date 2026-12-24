@@ -12,19 +12,19 @@ use std::{
 
 use alacritty_terminal::vte::ansi::Handler;
 use floem::{
-    ViewId,
-    action::{TimerToken, open_file, remove_overlay},
+    Timer, ViewId,
+    action::{open_file, remove_overlay},
     event::ImeEvent,
     ext_event::create_ext_action,
     file::FileDialogOptions,
     kurbo::Size,
     peniko::kurbo::{Point, Rect, Vec2},
     prelude::SignalTrack,
+    reactive::ChannelSignal,
     reactive::{
         Effect, Memo, ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate,
         SignalWith, WriteSignal,
     },
-    receiver_signal::ChannelSignal,
     text::{Attrs, AttrsList, FamilyOwned, LineHeightValue, TextLayout},
     ui_events::keyboard::Modifiers,
     views::editor::core::buffer::rope_text::RopeText,
@@ -156,7 +156,7 @@ pub struct CommonData {
     pub dragging: RwSignal<Option<DragContent>>,
     pub config: ReadSignal<Arc<LapceConfig>>,
     pub proxy_status: RwSignal<Option<ProxyStatus>>,
-    pub mouse_hover_timer: RwSignal<TimerToken>,
+    pub mouse_hover_timer: RwSignal<Option<Timer>>,
     pub breakpoints: RwSignal<BTreeMap<PathBuf, BTreeMap<usize, LapceBreakpoint>>>,
     // the current focused view which will receive keyboard events
     pub keyboard_focus: RwSignal<Option<ViewId>>,
@@ -436,7 +436,7 @@ impl WindowTabData {
             workbench_size: cx.create_rw_signal(Size::ZERO),
             config,
             proxy_status,
-            mouse_hover_timer: cx.create_rw_signal(TimerToken::INVALID),
+            mouse_hover_timer: cx.create_rw_signal(None),
             window_origin: cx.create_rw_signal(Point::ZERO),
             breakpoints: cx.create_rw_signal(BTreeMap::new()),
             keyboard_focus: cx.create_rw_signal(None),

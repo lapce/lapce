@@ -569,7 +569,7 @@ fn keyboard_picker_view(
                     .try_update(|keys| record(keys, &keypress, by_position))
                     .unwrap_or(false);
                 if clears {
-                    floem::action::reset_dead_keys();
+                    floem::window::Window::current().reset_dead_keys();
                 }
             }
         })

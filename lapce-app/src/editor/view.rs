@@ -1,5 +1,4 @@
 use crate::viewport::OnViewport;
-use floem::context::{LayoutChangedListener, VisualChangedListener};
 use floem::style::CustomStylable;
 use std::{
     cmp, collections::BTreeMap, ops::DerefMut, path::PathBuf, rc::Rc, sync::Arc,
@@ -1940,7 +1939,6 @@ fn editor_gutter(
     let (ed, doc, config) = e_data
         .with_untracked(|e| (e.editor.clone(), e.doc_signal(), e.common.config));
     let viewport = ed.viewport;
-    let scroll_delta = ed.scroll_delta;
     let screen_lines = ed.screen_lines;
 
     let gutter_rect = RwSignal::new(Rect::ZERO);
@@ -1983,17 +1981,11 @@ fn editor_gutter(
                                 e_data.get_untracked(),
                                 gutter_padding_right,
                             )
-                            .on_event_stop(LayoutChangedListener, move |_, e| {
-                                let rect = e.new_box;
-                                gutter_rect.set(rect);
-                            })
                             .on_event_stop(
-                                listener::PointerWheel,
-                                move |_, event| {
-                                    let pointer_event = event;
-                                    scroll_delta.set(crate::pointer::wheel_delta(
-                                        pointer_event,
-                                    ));
+                                floem::event::listener::LayoutChanged,
+                                move |_, e| {
+                                    let rect = e.new_box;
+                                    gutter_rect.set(rect);
                                 },
                             )
                             .style(|s| s.size_pct(100.0, 100.0)),
@@ -2007,6 +1999,9 @@ fn editor_gutter(
                 )
                 .style(move |s| s.absolute().size_pct(100.0, 100.0)),
         ))
+        .on_event(listener::PointerWheel, move |cx, _| {
+            crate::pointer::wheel_to_text(cx, &ed)
+        })
         .style(|s| s.height_pct(100.0))
         .debug_name("Editor Gutter")
 }
@@ -2200,14 +2195,14 @@ fn editor_content(
                 e_data.get_untracked().pointer_leave();
             })
     })
-    .on_event_stop(VisualChangedListener, move |_, e| {
+    .on_event_stop(floem::event::listener::VisualChanged, move |_, e| {
         let point = e.visual_window_origin();
         window_origin.set(point);
     })
     .on_viewport(move |rect| {
         let editor_viewport = e_data
             .with_untracked(|e| e.editor.editor_view_id.get_untracked())
-            .and_then(|id| id.get_layout())
+            .and_then(|id| id.layout())
             .map(|layout| {
                 rect - floem::kurbo::Vec2::new(
                     layout.location.x as f64,
