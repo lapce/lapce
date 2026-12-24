@@ -269,6 +269,7 @@ impl View for FocusText {
                 }
             }
             self.set_text_layout();
+            self.id.request_mark_view_layout_dirty();
             self.id.request_layout();
             self.id.request_paint();
         }
@@ -277,6 +278,7 @@ impl View for FocusText {
     fn style_pass(&mut self, cx: &mut floem::context::StyleCx<'_>) {
         if self.style.read(cx) {
             self.set_text_layout();
+            self.id.request_mark_view_layout_dirty();
             self.id.request_layout();
             self.id.request_paint();
         }
@@ -367,5 +369,30 @@ mod tests {
                 ("colour", true),
             ]
         );
+    }
+
+    #[test]
+    fn a_text_that_changed_is_as_large_as_one_that_was_so_from_the_start() {
+        let root = TestRoot::new();
+        let text = RwSignal::new("a".to_string());
+        let size = RwSignal::new(10.0);
+        let changed = focus_text(move || text.get(), Vec::new, || Color::BLACK)
+            .style(move |s| s.font_size(size.get()));
+        let fresh =
+            focus_text(|| "a longer text".to_string(), Vec::new, || Color::BLACK)
+                .style(|s| s.font_size(20.0));
+        let ids = [changed.id(), fresh.id()];
+        let mut harness = HeadlessHarness::new(
+            root,
+            Stack::vertical()
+                .children([changed.into_any(), fresh.into_any()])
+                .style(|s| s.items_start()),
+        );
+        harness.settle().unwrap();
+        let sizes = || ids.map(|id| id.get_layout().unwrap().size);
+        text.set("a longer text".to_string());
+        size.set(20.0);
+        harness.settle().unwrap();
+        assert_eq!(sizes()[0], sizes()[1]);
     }
 }
