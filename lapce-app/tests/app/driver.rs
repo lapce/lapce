@@ -978,8 +978,11 @@ impl Lapce {
         assert!(self.backend == Backend::Headless);
         let core_rpc = on_main(|state| {
             let app_data = &state.lapce.as_ref().expect("Lapce runs").lapce.app_data;
-            let tab = app_data.active_window_tab().expect("a window tab");
-            tab.proxy.core_rpc.clone()
+            // Not the active window: where no window has had the focus there is none.
+            let windows = app_data.windows.get_untracked();
+            let window = windows.values().next().expect("a window");
+            let tabs = window.window_tabs.get_untracked();
+            tabs[0].1.proxy.core_rpc.clone()
         });
         drop(self);
         core_rpc.terminal_process_stopped(TermId::next(), None);

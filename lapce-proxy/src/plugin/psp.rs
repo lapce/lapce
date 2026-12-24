@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread,
 };
@@ -176,6 +176,8 @@ pub struct PluginServerRpcHandler {
     pub volt_id: VoltID,
     rpc_tx: Sender<PluginServerRpc>,
     rpc_rx: Receiver<PluginServerRpc>,
+    /// Set once the main loop has ended.
+    ended: Arc<AtomicBool>,
     io_tx: Sender<JsonRpc>,
     id: Arc<AtomicU64>,
     server_pending: Arc<Mutex<HashMap<Id, ResponseHandler<Value, RpcError>>>>,
@@ -284,6 +286,7 @@ impl PluginServerRpcHandler {
             plugin_id: plugin_id.unwrap_or_else(PluginId::next),
             rpc_tx,
             rpc_rx,
+            ended: Arc::new(AtomicBool::new(false)),
             io_tx,
             id: Arc::new(AtomicU64::new(0)),
             server_pending: Arc::new(Mutex::new(HashMap::new())),
@@ -329,6 +332,14 @@ impl PluginServerRpcHandler {
         if let Err(err) = self.rpc_tx.send(rpc) {
             tracing::error!("{:?}", err);
         }
+        if self.ended.load(Ordering::SeqCst) {
+            self.drop_queued();
+        }
+    }
+
+    /// Drops what no main loop will take any more. What waits for an answer to it then ends.
+    fn drop_queued(&self) {
+        while self.rpc_rx.try_recv().is_ok() {}
     }
 
     /// Send a notification.  
@@ -345,14 +356,12 @@ impl PluginServerRpcHandler {
         let method = method.into();
 
         if check {
-            if let Err(err) = self.rpc_tx.send(PluginServerRpc::ServerNotification {
+            self.handle_rpc(PluginServerRpc::ServerNotification {
                 method,
                 params,
                 language_id,
                 path,
-            }) {
-                tracing::error!("{:?}", err);
-            }
+            });
         } else {
             self.send_server_notification(&method, params);
         }
@@ -420,16 +429,14 @@ impl PluginServerRpcHandler {
         let id = self.id.fetch_add(1, Ordering::Relaxed);
         let params = Params::from(serde_json::to_value(params).unwrap());
         if check {
-            if let Err(err) = self.rpc_tx.send(PluginServerRpc::ServerRequest {
+            self.handle_rpc(PluginServerRpc::ServerRequest {
                 id: Id::Num(id as i64),
                 method,
                 params,
                 language_id,
                 path,
                 rh,
-            }) {
-                tracing::error!("{:?}", err);
-            }
+            });
         } else {
             self.send_server_request(Id::Num(id as i64), &method, params, rh);
         }
@@ -541,6 +548,8 @@ impl PluginServerRpcHandler {
                     handler.handle_handler_notification(notification)
                 }
                 PluginServerRpc::Shutdown => {
+                    self.ended.store(true, Ordering::SeqCst);
+                    self.drop_queued();
                     return;
                 }
             }
@@ -564,7 +573,8 @@ pub fn handle_plugin_server_message(
                 resp: ResponseSender::new(tx),
             };
             server_rpc.handle_rpc(rpc);
-            let result = rx.recv().unwrap();
+            // A host that shuts down drops the requests it has not answered.
+            let result = rx.recv().ok()?;
             let resp = match result {
                 Ok(v) => JsonRpc::success(id, &v),
                 Err(e) => JsonRpc::error(
@@ -1440,5 +1450,157 @@ fn semantic_tokens_legend(
         SemanticTokensServerCapabilities::SemanticTokensRegistrationOptions(
             options,
         ) => &options.semantic_tokens_options.legend,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{path::Path, sync::Arc, thread, time::Duration};
+
+    use jsonrpc_lite::{Id, JsonRpc, Params};
+    use lapce_rpc::{plugin::VoltID, style::LineStyle};
+    use lapce_xi_rope::{Rope, RopeDelta};
+    use lsp_types::{
+        SemanticTokens, TextDocumentContentChangeEvent, TextDocumentIdentifier,
+        VersionedTextDocumentIdentifier,
+    };
+    use parking_lot::Mutex;
+
+    use super::{
+        PathBuf, PluginHandlerNotification, PluginServerHandler,
+        PluginServerRpcHandler, ResponseSender, RpcCallback, RpcError,
+        handle_plugin_server_message,
+    };
+
+    /// Keeps each request's answer to itself, as a plugin host does while a language server
+    /// starts, and tells `asked` of it.
+    struct NeverAnswers {
+        kept: Vec<ResponseSender>,
+        asked: crossbeam_channel::Sender<()>,
+    }
+
+    impl PluginServerHandler for NeverAnswers {
+        fn document_supported(&mut self, _: Option<&str>, _: Option<&Path>) -> bool {
+            true
+        }
+
+        fn method_registered(&mut self, _: &str) -> bool {
+            true
+        }
+
+        fn handle_host_notification(&mut self, _: String, _: Params, _: String) {}
+
+        fn handle_host_request(
+            &mut self,
+            _: Id,
+            _: String,
+            _: Params,
+            answer: ResponseSender,
+        ) {
+            self.kept.push(answer);
+            self.asked.send(()).unwrap();
+        }
+
+        fn handle_handler_notification(&mut self, _: PluginHandlerNotification) {}
+
+        fn handle_did_save_text_document(
+            &self,
+            _: String,
+            _: PathBuf,
+            _: TextDocumentIdentifier,
+            _: Rope,
+        ) {
+        }
+
+        fn handle_did_change_text_document(
+            &mut self,
+            _: String,
+            _: VersionedTextDocumentIdentifier,
+            _: RopeDelta,
+            _: Rope,
+            _: Rope,
+            _: Arc<
+                Mutex<(
+                    Option<TextDocumentContentChangeEvent>,
+                    Option<TextDocumentContentChangeEvent>,
+                )>,
+            >,
+        ) {
+        }
+
+        fn format_semantic_tokens(
+            &self,
+            _: SemanticTokens,
+            _: Rope,
+            _: Box<dyn RpcCallback<Vec<LineStyle>, RpcError>>,
+        ) {
+        }
+    }
+
+    /// A plugin host that keeps every answer, its main loop's thread, and what tells of a
+    /// request that reached it.
+    fn host() -> (
+        PluginServerRpcHandler,
+        thread::JoinHandle<()>,
+        crossbeam_channel::Receiver<()>,
+    ) {
+        let volt = VoltID {
+            author: "author".to_string(),
+            name: "name".to_string(),
+        };
+        let (io_tx, _) = crossbeam_channel::unbounded();
+        let host = PluginServerRpcHandler::new(volt, None, None, io_tx);
+        let (asked, was_asked) = crossbeam_channel::unbounded();
+        let main_loop = {
+            let host = host.clone();
+            thread::spawn(move || {
+                host.mainloop(&mut NeverAnswers {
+                    kept: Vec::new(),
+                    asked,
+                });
+            })
+        };
+        (host, main_loop, was_asked)
+    }
+
+    /// Sends a server's request to `host` on a thread, and returns what brings its answer.
+    fn request(
+        host: &PluginServerRpcHandler,
+    ) -> crossbeam_channel::Receiver<thread::Result<Option<JsonRpc>>> {
+        let host = host.clone();
+        let (answered, answer) = crossbeam_channel::bounded(1);
+        thread::spawn(move || {
+            let message = r#"{"jsonrpc":"2.0","id":1,"method":"start"}"#;
+            let reply =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    handle_plugin_server_message(&host, message, "test")
+                }));
+            answered.send(reply).unwrap();
+        });
+        answer
+    }
+
+    const BOUND: Duration = Duration::from_secs(10);
+
+    #[test]
+    fn a_request_whose_host_shuts_down_before_the_answer_gets_none() {
+        let (host, main_loop, was_asked) = host();
+        let answer = request(&host);
+        was_asked.recv_timeout(BOUND).expect("the host is asked");
+        host.shutdown();
+        main_loop.join().unwrap();
+        let answer = answer.recv_timeout(BOUND).expect("the request ends");
+        assert!(matches!(answer, Ok(None)), "{answer:?}");
+    }
+
+    #[test]
+    fn a_request_to_a_host_that_has_shut_down_gets_no_answer() {
+        let (host, main_loop, _) = host();
+        host.shutdown();
+        main_loop.join().unwrap();
+        let answer = request(&host)
+            .recv_timeout(BOUND)
+            .expect("the request ends");
+        assert!(matches!(answer, Ok(None)), "{answer:?}");
     }
 }
