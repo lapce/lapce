@@ -14,11 +14,24 @@
 - The mouse wheel glides, and a notch goes as far as in a browser: 120 pixels on Linux, 100 on Windows, where the system's setting counts. With Shift it goes sideways
 - A swipe stays in the list or editor it began over, and near an axis on that axis. On Wayland the text goes on after a swipe on a touchpad
 - The wheel over the line numbers and over the hidden lines of a diff scrolls as over the text
+- When Lapce hits an internal error (a panic), it writes a `crash-*.log` file with a backtrace to its logs folder and shows a notice with the file's path
 
 ### Bug Fixes
 
+- Fix a crash on Windows when a workspace is closed while a plugin still waits for its language server to start
+- End the plugins, language servers and terminals of a window when it is closed and others stay open
+- Fix a crash on closing all tabs of a group, or when another program deletes an open file, with a tab other than the first active
 - Fix incorrect syntax property lookup for Fish, Fluent, Forth, Fortran and F#
+- Fix Run and Debug opening `run.toml` in place of its list, and a restarted run using its old configuration, while `run.toml` is still loading
+- Fix a preview going to the place of the file shown before it
+- Fix a rename that missed files that were not open, or froze Lapce, with `show-tab` off
+- Fix an open file read half written when another program empties it before writing it
+- Fix an open file that never takes another program's changes when it was opened through a linked folder or a link
+- Fix a file open in two splits losing the caret of one of them on a restart
 - Fix crash on Save All after closing settings (<https://github.com/lapce/lapce/issues/3867>)
+- Fix a crash on opening the theme colour settings, and on closing, renaming or deleting a file after they were open
+- Fix a crash on typing after another program made an open file shorter, and keep the caret, selections and snippet placeholders of every editor on a file in place as its text changes
+- Start without `stderr.log` and `stdout.log` when they cannot be opened, and name a plugin that does not fit in the log instead of panicking
 - Fix typed letters showing late in the find field, the palette and other inputs
 - Fix a diff that stops before its end after its hidden lines are shown, or does not scroll at all
 - Fix the global search building every file it found, not only those in view (<https://github.com/lapce/lapce/issues/4044>)

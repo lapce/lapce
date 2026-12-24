@@ -1113,28 +1113,17 @@ impl PaletteData {
         if let Some(workspace) = self.common.workspace.path.as_deref() {
             let run_toml = workspace.join(".lapce").join("run.toml");
             let (doc, new_doc) = self.main_split.get_doc(run_toml.clone(), None);
-            if !new_doc {
+            let palette = self.clone();
+            let run_id = self.run_id.get_untracked();
+            doc.clone().when_loaded(self.common.scope, move || {
                 let content = doc.buffer.with_untracked(|b| b.to_string());
-                self.set_run_configs(content);
-            } else {
-                let loaded = doc.loaded;
-                let palette = self.clone();
-                self.common.scope.create_effect(move |prev_loaded| {
-                    if prev_loaded == Some(true) {
-                        return true;
-                    }
-
-                    let loaded = loaded.get();
-                    if loaded {
-                        let content = doc.buffer.with_untracked(|b| b.to_string());
-                        if content.is_empty() {
-                            doc.reload(Rope::from(DEFAULT_RUN_TOML), false);
-                        }
-                        palette.set_run_configs(content);
-                    }
-                    loaded
-                });
-            }
+                if new_doc && content.is_empty() {
+                    doc.reload(Rope::from(DEFAULT_RUN_TOML), false);
+                }
+                if palette.run_id.get_untracked() == run_id {
+                    palette.set_run_configs(content);
+                }
+            });
         }
     }
 
@@ -1587,7 +1576,6 @@ impl PaletteData {
                             ignore_unconfirmed: false,
                             same_editor_tab: false,
                         },
-                        false,
                         None,
                     );
                 }
@@ -1601,14 +1589,10 @@ impl PaletteData {
                 PaletteItemContent::LineEnding { .. } => {}
                 PaletteItemContent::Reference { location, .. } => {
                     self.has_preview.set(true);
-                    let (doc, new_doc) =
+                    let (doc, _) =
                         self.main_split.get_doc(location.path.clone(), None);
                     self.preview_editor.update_doc(doc);
-                    self.preview_editor.go_to_location(
-                        location.clone(),
-                        new_doc,
-                        None,
-                    );
+                    self.preview_editor.go_to_location(location.clone(), None);
                 }
                 PaletteItemContent::DocumentSymbol { range, .. } => {
                     self.has_preview.set(true);
@@ -1635,20 +1619,15 @@ impl PaletteData {
                             ignore_unconfirmed: false,
                             same_editor_tab: false,
                         },
-                        false,
                         None,
                     );
                 }
                 PaletteItemContent::WorkspaceSymbol { location, .. } => {
                     self.has_preview.set(true);
-                    let (doc, new_doc) =
+                    let (doc, _) =
                         self.main_split.get_doc(location.path.clone(), None);
                     self.preview_editor.update_doc(doc);
-                    self.preview_editor.go_to_location(
-                        location.clone(),
-                        new_doc,
-                        None,
-                    );
+                    self.preview_editor.go_to_location(location.clone(), None);
                 }
                 PaletteItemContent::ColorTheme { name } => self
                     .common

@@ -86,6 +86,13 @@ pub struct WindowData {
 }
 
 impl WindowData {
+    /// Ends the proxies of the window's tabs, with their plugins, terminals and file watchers.
+    pub fn shutdown_proxies(&self) {
+        for (_, tab) in self.window_tabs.get_untracked() {
+            tab.proxy.shutdown();
+        }
+    }
+
     pub fn new(
         window_id: WindowId,
         app_view_id: RwSignal<ViewId>,

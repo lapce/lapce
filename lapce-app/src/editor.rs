@@ -68,7 +68,7 @@ use crate::{
     completion::CompletionStatus,
     config::LapceConfig,
     db::LapceDb,
-    doc::{Doc, DocContent, DocumentHighlight},
+    doc::{Doc, DocContent, DocumentHighlight, hold_within},
     editor_tab::EditorTabChild,
     id::{DiffEditorId, EditorTabId},
     inline_completion::{InlineCompletionItem, InlineCompletionStatus},
@@ -118,8 +118,7 @@ impl EditorInfo {
         let common = data.common.clone();
         match &self.content {
             DocContent::File { path, .. } => {
-                let (doc, new_doc) =
-                    data.get_doc(path.clone(), self.unsaved.clone());
+                let (doc, _) = data.get_doc(path.clone(), self.unsaved.clone());
                 let editor = editors.make_from_doc(
                     data.scope,
                     doc,
@@ -142,7 +141,6 @@ impl EditorInfo {
                         ignore_unconfirmed: false,
                         same_editor_tab: false,
                     },
-                    new_doc,
                     None,
                 );
 
@@ -411,6 +409,13 @@ impl EditorData {
         doc
     }
 
+    /// The editor's document, or `None` once the editor's scope has ended. [`Editors`] can still
+    /// hold such an editor.
+    pub fn try_doc_untracked(&self) -> Option<Rc<Doc>> {
+        let doc: Rc<dyn ::std::any::Any> = self.editor.try_doc_untracked()?;
+        doc.downcast().ok()
+    }
+
     /// The signal for the editor's document.
     pub fn doc_signal(&self) -> DocSignal {
         DocSignal {
@@ -666,7 +671,11 @@ impl EditorData {
                     cursor.set_insert(selection);
                 }
             }
-            _ => movement::do_multi_selection(&self.editor, &mut cursor, cmd),
+            _ => {
+                movement::do_multi_selection(&self.editor, &mut cursor, cmd);
+                // An undone selection can be one from before an edit made the text shorter.
+                hold_within(&mut cursor, rope_text.text());
+            }
         };
 
         self.editor.cursor.set(cursor);
@@ -2157,36 +2166,7 @@ impl EditorData {
         if !deltas.is_empty() && !self.confirmed.get_untracked() {
             self.confirmed.set(true);
         }
-        for (_, delta, _) in deltas {
-            // self.inactive_apply_delta(delta);
-            self.update_snippet_offset(delta);
-            // self.update_breakpoints(delta);
-        }
         // self.update_signature();
-    }
-
-    fn update_snippet_offset(&self, delta: &RopeDelta) {
-        if self.snippet.with_untracked(|s| s.is_some()) {
-            self.snippet.update(|snippet| {
-                let mut transformer = Transformer::new(delta);
-                *snippet = Some(
-                    snippet
-                        .as_ref()
-                        .unwrap()
-                        .iter()
-                        .map(|(tab, (start, end))| {
-                            (
-                                *tab,
-                                (
-                                    transformer.transform(*start, false),
-                                    transformer.transform(*end, true),
-                                ),
-                            )
-                        })
-                        .collect(),
-                );
-            });
-        }
     }
 
     fn do_go_to_location(
@@ -2214,26 +2194,16 @@ impl EditorData {
     pub fn go_to_location(
         &self,
         location: EditorLocation,
-        new_doc: bool,
         edits: Option<Vec<TextEdit>>,
     ) {
-        if !new_doc {
-            self.do_go_to_location(location, edits);
-        } else {
-            let loaded = self.doc().loaded;
-            let editor = self.clone();
-            self.scope.create_effect(move |prev_loaded| {
-                if prev_loaded == Some(true) {
-                    return true;
-                }
-
-                let loaded = loaded.get();
-                if loaded {
-                    editor.do_go_to_location(location.clone(), edits.clone());
-                }
-                loaded
-            });
-        }
+        let doc = self.doc();
+        let editor = self.clone();
+        let buffer_id = doc.buffer_id;
+        doc.when_loaded(self.scope, move || {
+            if editor.doc().buffer_id == buffer_id {
+                editor.do_go_to_location(location, edits);
+            }
+        });
     }
 
     pub fn go_to_position(

@@ -346,7 +346,10 @@ impl Editors {
     pub fn get_editor_id_by_path(&self, path: &Path) -> Option<EditorId> {
         self.0.with_untracked(|x| {
             for (id, data) in x {
-                if data.doc().content.with_untracked(|x| {
+                let Some(doc) = data.try_doc_untracked() else {
+                    continue;
+                };
+                if doc.content.with_untracked(|x| {
                     if let Some(doc_path) = x.path() {
                         doc_path == path
                     } else {
@@ -827,7 +830,7 @@ impl MainSplitData {
             self.common.focus.set(Focus::Workbench);
         }
         let path = location.path.clone();
-        let (doc, new_doc) = self.get_doc(path.clone(), None);
+        let (doc, _) = self.get_doc(path.clone(), None);
 
         let child = self.get_editor_tab_child(
             EditorTabChildSource::Editor { path, doc },
@@ -836,7 +839,7 @@ impl MainSplitData {
         );
         if let EditorTabChild::Editor(editor_id) = child {
             if let Some(editor) = self.editors.editor_untracked(editor_id) {
-                editor.go_to_location(location, new_doc, edits);
+                editor.go_to_location(location, edits);
             }
         }
     }
@@ -995,8 +998,8 @@ impl MainSplitData {
                                         false
                                     };
 
-                                same_path
-                                    || doc.buffer.with_untracked(|b| b.is_pristine())
+                                // An edit can wait for the text of one that has none yet.
+                                same_path || (doc.loaded() && doc.is_pristine())
                             } else {
                                 false
                             }
@@ -1494,7 +1497,9 @@ impl MainSplitData {
             if let DocContent::Scratch { name, .. } = content {
                 let doc_exists = self.editors.with_editors_untracked(|editors| {
                     editors.iter().any(|(_, editor_data)| {
-                        let doc = editor_data.doc();
+                        let Some(doc) = editor_data.try_doc_untracked() else {
+                            return false;
+                        };
 
                         if let DocContent::Scratch {
                             name: current_name, ..
@@ -2058,7 +2063,9 @@ impl MainSplitData {
                 if is_dirty {
                     let exists = self.editors.with_editors_untracked(|editors| {
                         editors.iter().any(|(id, editor)| {
-                            let doc = editor.doc();
+                            let Some(doc) = editor.try_doc_untracked() else {
+                                return false;
+                            };
                             id != editor_id
                                 && doc.content.with_untracked(|content| {
                                     content == &doc_content

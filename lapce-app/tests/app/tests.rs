@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use lapce_rpc::terminal::TermId;
 use serde_json::json;
 
 use crate::{
@@ -44,8 +45,20 @@ pub const ALL: &[Test] = &[
         a_ui_scale_change_with_no_resize_moves_the_panel_space_to_the_window,
     ),
     Test::both(
+        "close_all_closes_a_group_whose_last_tab_is_active",
+        close_all_closes_a_group_whose_last_tab_is_active,
+    ),
+    Test::both(
         "closing_the_last_window_by_request_and_starting_again_reopens_the_file",
         closing_the_last_window_by_request_and_starting_again_reopens_the_file,
+    ),
+    Test::headless_only(
+        "a_terminal_that_ends_after_lapce_stopped_does_not_hold_up_the_next_lapce",
+        a_terminal_that_ends_after_lapce_stopped_does_not_hold_up_the_next_lapce,
+    ),
+    Test::headless_only(
+        "a_terminal_that_ends_after_its_window_closed_does_not_hold_up_lapce",
+        a_terminal_that_ends_after_its_window_closed_does_not_hold_up_lapce,
     ),
     Test::headless_only(
         "an_ime_preedit_shows_in_the_find_and_replace_inputs",
@@ -343,6 +356,10 @@ pub const ALL: &[Test] = &[
         the_explorer_lists_the_fixtures_files,
     ),
     Test::headless_only(
+        "a_file_emptied_and_then_written_by_another_program_is_one_change",
+        a_file_emptied_and_then_written_by_another_program_is_one_change,
+    ),
+    Test::headless_only(
         "a_file_opened_from_the_explorer_shows_after_one_settle",
         a_file_opened_from_the_explorer_shows_after_one_settle,
     ),
@@ -606,6 +623,58 @@ pub const ALL: &[Test] = &[
         a_file_changed_and_saved_shows_as_changed_in_the_explorer_status_bar_and_source_control,
     ),
     Test::headless_only(
+        "a_letter_after_another_program_made_the_file_shorter_goes_to_its_end",
+        a_letter_after_another_program_made_the_file_shorter_goes_to_its_end,
+    ),
+    Test::headless_only(
+        "enter_after_another_program_made_the_file_shorter_adds_a_line_at_its_end",
+        enter_after_another_program_made_the_file_shorter_adds_a_line_at_its_end,
+    ),
+    Test::headless_only(
+        "selections_move_with_the_text_another_program_changed",
+        selections_move_with_the_text_another_program_changed,
+    ),
+    Test::headless_only(
+        "a_caret_in_what_another_program_changed_stays_between_two_characters",
+        a_caret_in_what_another_program_changed_stays_between_two_characters,
+    ),
+    Test::headless_only(
+        "every_editor_on_a_file_keeps_its_caret_within_the_text",
+        every_editor_on_a_file_keeps_its_caret_within_the_text,
+    ),
+    Test::headless_only(
+        "a_caret_where_another_split_types_goes_behind_the_text",
+        a_caret_where_another_split_types_goes_behind_the_text,
+    ),
+    Test::headless_only(
+        "a_caret_in_unsaved_text_is_there_again_after_a_restart",
+        a_caret_in_unsaved_text_is_there_again_after_a_restart,
+    ),
+    Test::headless_only(
+        "a_file_made_shorter_while_lapce_was_closed_opens_with_its_caret_at_the_end",
+        a_file_made_shorter_while_lapce_was_closed_opens_with_its_caret_at_the_end,
+    ),
+    Test::headless_only(
+        "snippet_placeholders_move_with_the_text",
+        snippet_placeholders_move_with_the_text,
+    ),
+    Test::headless_only(
+        "undo_and_redo_of_another_programs_change_keep_the_caret_within_the_text",
+        undo_and_redo_of_another_programs_change_keep_the_caret_within_the_text,
+    ),
+    Test::headless_only(
+        "ctrl_u_after_typing_over_the_text_keeps_the_caret_within_it",
+        ctrl_u_after_typing_over_the_text_keeps_the_caret_within_it,
+    ),
+    Test::headless_only(
+        "ctrl_u_after_another_program_made_the_file_shorter_keeps_the_caret_within_it",
+        ctrl_u_after_another_program_made_the_file_shorter_keeps_the_caret_within_it,
+    ),
+    Test::headless_only(
+        "an_undo_keeps_which_caret_was_made_last",
+        an_undo_keeps_which_caret_was_made_last,
+    ),
+    Test::headless_only(
         "a_letter_typed_in_the_find_field_is_painted_with_its_matches",
         a_letter_typed_in_the_find_field_is_painted_with_its_matches,
     ),
@@ -616,6 +685,34 @@ pub const ALL: &[Test] = &[
     Test::both(
         "go_to_location_from_the_palette_confirms_a_preview_tab",
         go_to_location_from_the_palette_confirms_a_preview_tab,
+    ),
+    Test::headless_only(
+        "an_editor_given_another_file_ignores_the_place_in_the_one_before",
+        an_editor_given_another_file_ignores_the_place_in_the_one_before,
+    ),
+    Test::headless_only(
+        "a_rename_edits_every_file_it_opens",
+        a_rename_edits_every_file_it_opens,
+    ),
+    Test::headless_only(
+        "a_rename_edits_every_file_it_opens_with_tabs_off",
+        a_rename_edits_every_file_it_opens_with_tabs_off,
+    ),
+    Test::headless_only(
+        "run_and_debug_waits_for_the_text_of_run_toml",
+        run_and_debug_waits_for_the_text_of_run_toml,
+    ),
+    Test::headless_only(
+        "a_late_run_toml_leaves_another_palettes_items",
+        a_late_run_toml_leaves_another_palettes_items,
+    ),
+    Test::headless_only(
+        "a_restarted_run_asks_for_run_toml_and_waits",
+        a_restarted_run_asks_for_run_toml_and_waits,
+    ),
+    Test::headless_only(
+        "a_restarted_run_waits_for_a_run_toml_that_is_loading",
+        a_restarted_run_waits_for_a_run_toml_that_is_loading,
     ),
     Test::both(
         "a_german_dead_circumflex_in_normal_mode_moves_to_the_first_non_blank",
@@ -769,6 +866,94 @@ pub const ALL: &[Test] = &[
         "a_scroll_bar_handle_changes_colour_under_the_pointer_in_a_light_theme",
         a_scroll_bar_handle_changes_colour_under_the_pointer_in_a_light_theme,
     ),
+    Test::headless_only(
+        "typing_goes_on_after_the_theme_color_settings_are_closed",
+        typing_goes_on_after_the_theme_color_settings_are_closed,
+    ),
+    Test::headless_only(
+        "a_file_deleted_outside_closes_with_the_theme_color_settings_closed_before",
+        a_file_deleted_outside_closes_with_the_theme_color_settings_closed_before,
+    ),
+    Test::headless_only(
+        "files_close_and_are_renamed_with_the_theme_color_settings_closed_before",
+        files_close_and_are_renamed_with_the_theme_color_settings_closed_before,
+    ),
+    Test::headless_only(
+        "a_panic_of_a_normally_started_lapce_leaves_its_backtrace",
+        a_panic_of_a_normally_started_lapce_leaves_its_backtrace,
+    ),
+    Test::headless_only(
+        "a_crash_file_has_the_message_whatever_its_type",
+        a_crash_file_has_the_message_whatever_its_type,
+    ),
+    Test::headless_only(
+        "a_later_run_names_the_function_at_an_address_in_a_crash_file",
+        a_later_run_names_the_function_at_an_address_in_a_crash_file,
+    ),
+    Test::headless_only(
+        "an_abort_leaves_the_first_message_in_the_crash_file",
+        an_abort_leaves_the_first_message_in_the_crash_file,
+    ),
+    Test::headless_only(
+        "two_panics_share_a_crash_file_which_takes_twenty",
+        two_panics_share_a_crash_file_which_takes_twenty,
+    ),
+    Test::headless_only(
+        "a_panic_on_the_main_thread_waits_for_the_notice_of_an_earlier_one",
+        a_panic_on_the_main_thread_waits_for_the_notice_of_an_earlier_one,
+    ),
+    Test::headless_only(
+        "a_later_start_leaves_a_crash_file_as_it_was",
+        a_later_start_leaves_a_crash_file_as_it_was,
+    ),
+    Test::headless_only(
+        "the_newest_ten_crash_files_stay_and_no_other_file_goes",
+        the_newest_ten_crash_files_stay_and_no_other_file_goes,
+    ),
+    Test::headless_only(
+        "with_no_crash_file_the_message_and_backtrace_go_to_stderr",
+        with_no_crash_file_the_message_and_backtrace_go_to_stderr,
+    ),
+    Test::headless_only(
+        "save_all_over_a_closed_editor_saves_the_others_and_does_not_panic",
+        save_all_over_a_closed_editor_saves_the_others_and_does_not_panic,
+    ),
+    Test::headless_only(
+        "lapce_starts_with_no_file_for_its_output",
+        lapce_starts_with_no_file_for_its_output,
+    ),
+    Test::headless_only(
+        "a_plugin_that_does_not_fit_is_an_error_and_no_panic",
+        a_plugin_that_does_not_fit_is_an_error_and_no_panic,
+    ),
+    #[cfg(feature = "automation")]
+    Test::headless_only(
+        "under_automation_a_crash_shows_no_notice",
+        under_automation_a_crash_shows_no_notice,
+    ),
+    #[cfg(all(unix, not(target_os = "macos")))]
+    Test::headless_only(
+        "a_crash_notice_goes_to_notify_send",
+        a_crash_notice_goes_to_notify_send,
+    ),
+    #[cfg(unix)]
+    Test::headless_only(
+        "a_file_in_a_linked_workspace_takes_another_programs_text",
+        a_file_in_a_linked_workspace_takes_another_programs_text,
+    ),
+    #[cfg(unix)]
+    Test::headless_only(
+        "a_linked_file_takes_the_text_written_to_its_target",
+        a_linked_file_takes_the_text_written_to_its_target,
+    ),
+    Test::headless_only(
+        "each_split_of_a_file_keeps_its_caret_over_a_restart",
+        each_split_of_a_file_keeps_its_caret_over_a_restart,
+    ),
+    Test::headless_only(
+        "each_split_of_unsaved_text_keeps_its_caret_over_a_restart",
+        each_split_of_unsaved_text_keeps_its_caret_over_a_restart,
+    ),
 ];
 
 fn the_explorer_lists_the_fixtures_files() {
@@ -792,6 +977,118 @@ fn new_window_opens_a_second_window() {
     assert_eq!(lapce.windows().len(), 1, "windows at start");
     lapce.run_command("New Window");
     assert_eq!(lapce.windows().len(), 2, "windows after New Window");
+}
+
+/// Another program's write in two steps, 10 ms apart: the file is emptied and then written.
+fn a_file_emptied_and_then_written_by_another_program_is_one_change() {
+    use std::{io::Write, time::Instant};
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\nbeta\n"));
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.focus_editor();
+    let path = lapce.fixture.workspace().join("a.txt");
+    let editor = |lapce: &Lapce| {
+        lapce.with_app(|app| {
+            use floem::reactive::{SignalGet, SignalWith};
+            let tab = app.active_window_tab().unwrap();
+            let editor = tab.main_split.active_editor.get_untracked().unwrap();
+            (
+                editor.doc().buffer.with_untracked(|b| b.to_string()),
+                editor.cursor().with_untracked(|c| c.offset()),
+            )
+        })
+    };
+    // A machine that stalls between the steps makes them two changes, and the try is void.
+    let (start, held): (_, &[&str]) = match cfg!(target_os = "macos") {
+        true => ("ArrowUp", &["meta"]),
+        false => ("Home", &["ctrl"]),
+    };
+    for n in 0.. {
+        lapce.press_key(start, held);
+        lapce.press_key("ArrowRight", &[]);
+        lapce.press_key("ArrowRight", &[]);
+        lapce.settle();
+        let (before, caret) = editor(&lapce);
+        assert_eq!(caret, 2);
+        let after = format!("alpha\nnumber {n}\n");
+        let start = Instant::now();
+        let mut file = std::fs::File::create(&path).unwrap();
+        std::thread::sleep(Duration::from_millis(10));
+        file.write_all(after.as_bytes()).unwrap();
+        drop(file);
+        let stalled = start.elapsed() > Duration::from_millis(30);
+        lapce.wait_for("the new text", |o| {
+            has_node(o, &format!("MultilineTextInput value={after:?}"))
+        });
+        if stalled {
+            continue;
+        }
+        assert_eq!(editor(&lapce), (after, 2), "the caret stays");
+        lapce.press_command_key("z", &[]);
+        lapce.settle();
+        assert_eq!(editor(&lapce).0, before, "after one undo");
+        break;
+    }
+}
+
+/// Waits until each of `files`, by the path it was opened under, shows `text`.
+#[cfg(unix)]
+fn wait_for_text(lapce: &mut Lapce, files: &[std::path::PathBuf], text: &str) {
+    let shown = |lapce: &Lapce| {
+        let files = files.to_vec();
+        lapce.with_app(move |app| {
+            use floem::reactive::SignalWith;
+            let docs = app.active_window_tab().unwrap().main_split.docs;
+            let text = |file| {
+                docs.with_untracked(|docs| {
+                    let doc = docs.get(file)?;
+                    Some(doc.buffer.with_untracked(|b| b.to_string()))
+                })
+            };
+            files.iter().map(text).collect::<Vec<_>>()
+        })
+    };
+    let started = std::time::Instant::now();
+    loop {
+        lapce.settle();
+        let shown = shown(lapce);
+        if shown.iter().all(|shown| shown.as_deref() == Some(text)) {
+            return;
+        }
+        assert!(started.elapsed() < Duration::from_secs(20), "{shown:?}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[cfg(unix)]
+fn a_file_in_a_linked_workspace_takes_another_programs_text() {
+    let fixture = Fixture::new().file("a.txt", "alpha\n");
+    let linked = fixture.workspace().to_path_buf();
+    let real = fixture.profile().join("workspace");
+    std::fs::rename(&linked, &real).unwrap();
+    std::os::unix::fs::symlink(&real, &linked).unwrap();
+    let mut lapce = Lapce::start(fixture);
+    open_confirmed(&mut lapce, "a.txt");
+    for text in ["beta\n", "gamma\n"] {
+        std::fs::write(real.join("a.txt"), text).unwrap();
+        wait_for_text(&mut lapce, &[linked.join("a.txt")], text);
+    }
+}
+
+#[cfg(unix)]
+fn a_linked_file_takes_the_text_written_to_its_target() {
+    let fixture = Fixture::new().file("a.txt", "alpha\n");
+    let real = fixture.workspace().join("a.txt");
+    let linked = fixture.workspace().join("linked.txt");
+    std::os::unix::fs::symlink(&real, &linked).unwrap();
+    let mut lapce = Lapce::start(fixture);
+    open_confirmed(&mut lapce, "linked.txt");
+    std::fs::write(&real, "beta\n").unwrap();
+    wait_for_text(&mut lapce, std::slice::from_ref(&linked), "beta\n");
+    open_confirmed(&mut lapce, "a.txt");
+    let both = [linked, real.clone()];
+    wait_for_text(&mut lapce, &both, "beta\n");
+    std::fs::write(&real, "gamma\n").unwrap();
+    wait_for_text(&mut lapce, &both, "gamma\n");
 }
 
 fn a_file_opened_from_the_explorer_shows_after_one_settle() {
@@ -5442,6 +5739,19 @@ fn each_state_reaches_the_semantics_stream_without_a_frame() {
     );
 }
 
+fn close_all_closes_a_group_whose_last_tab_is_active() {
+    let mut lapce = Lapce::start(
+        Fixture::new()
+            .file("a.txt", "alpha\n")
+            .file("b.txt", "beta\n"),
+    );
+    for file in ["a.txt", "b.txt"] {
+        open_confirmed(&mut lapce, file);
+    }
+    lapce.click_node("Button \"Close All\"");
+    lapce.wait_for("no tab is left", |o| !has_node(o, "Tab "));
+}
+
 /// Closes the last window by the platform's close request, with no Lapce command and so no
 /// command's own session save, then starts Lapce again on the same profile.
 fn closing_the_last_window_by_request_and_starting_again_reopens_the_file() {
@@ -5452,6 +5762,38 @@ fn closing_the_last_window_by_request_and_starting_again_reopens_the_file() {
     lapce.close_the_last_window_by_request();
     drop(lapce);
     a_txt_is_open_again(fixture, open);
+}
+
+fn a_terminal_that_ends_after_lapce_stopped_does_not_hold_up_the_next_lapce() {
+    let fixture = Fixture::new().file("a.txt", "alpha\n");
+    let mut lapce = Lapce::start(fixture.clone());
+    lapce.settle();
+    let (_, proxy) = lapce.proxies().remove(0);
+    lapce.close_the_last_window_by_request();
+    drop(lapce);
+    proxy.terminal_process_stopped(TermId::next(), None);
+    let mut lapce = Lapce::start(fixture);
+    lapce.settle();
+}
+
+/// The first of two windows runs on after the second has closed.
+fn a_terminal_that_ends_after_its_window_closed_does_not_hold_up_lapce() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    lapce.settle();
+    let (first, _) = lapce.proxies().remove(0);
+    lapce.run_command("New Window");
+    let (second, proxy) = lapce
+        .proxies()
+        .into_iter()
+        .find(|(window, _)| *window != first)
+        .expect("a second window");
+    lapce.close_by_request(second);
+    lapce.settle();
+    assert_eq!(lapce.windows().len(), 1, "windows after the close");
+    proxy.terminal_process_stopped(TermId::next(), None);
+    // The proxy's thread marks a notification it still takes as pending.
+    std::thread::sleep(Duration::from_millis(100));
+    lapce.settle();
 }
 
 fn a_middle_click_on_a_tab_closes_it_and_keeps_the_selected_tab() {
@@ -5476,6 +5818,339 @@ fn a_middle_click_on_a_tab_closes_it_and_keeps_the_selected_tab() {
          selected: {selected:?}; outline:\n{outline}"
     );
     assert_eq!(lapce.windows().len(), 1, "Lapce runs on with its window");
+}
+
+/// The editors on a.txt, each with its text and its selections, oldest first.
+fn a_txt_carets(lapce: &Lapce) -> Vec<(String, Vec<(usize, usize)>)> {
+    use floem::reactive::SignalWith;
+    lapce.with_app(|app| {
+        a_txt_editors(app)
+            .iter()
+            .map(|editor| {
+                let text = editor.doc().buffer.with_untracked(|b| b.to_string());
+                let regions = editor.cursor().with_untracked(|cursor| {
+                    cursor
+                        .regions_iter()
+                        .map(|(start, end, _)| (start, end))
+                        .collect()
+                });
+                (text, regions)
+            })
+            .collect()
+    })
+}
+
+fn a_txt_editors(
+    app: &lapce_app::app::AppData,
+) -> Vec<lapce_app::editor::EditorData> {
+    use floem::reactive::SignalWith;
+    let tab = app.active_window_tab().unwrap();
+    let mut editors: Vec<_> = tab.main_split.editors.with_editors_untracked(|e| {
+        e.values()
+            .filter(|editor| {
+                editor.doc().content.with_untracked(|content| {
+                    content.path().is_some_and(|path| path.ends_with("a.txt"))
+                })
+            })
+            .cloned()
+            .collect()
+    });
+    editors.sort_by_key(|editor| editor.id().to_raw());
+    editors
+}
+
+/// Selects `regions` in the `nth` editor on a.txt.
+fn select_in_a_txt(lapce: &mut Lapce, nth: usize, regions: &[(usize, usize)]) {
+    use floem::reactive::SignalUpdate;
+    let regions = regions.to_vec();
+    lapce.with_app(move |app| {
+        let mut selection = lapce_core::selection::Selection::new();
+        for (start, end) in regions {
+            selection.add_region(lapce_core::selection::SelRegion::new(
+                start,
+                end,
+                lapce_core::cursor::CursorAffinity::Backward,
+                None,
+            ));
+        }
+        a_txt_editors(app)[nth]
+            .cursor()
+            .update(|cursor| cursor.set_insert(selection));
+    });
+    lapce.settle();
+}
+
+/// Reports `text` as what another program wrote to a.txt, as the proxy does. A write to the
+/// file itself can be read half done.
+fn a_txt_written_outside(lapce: &mut Lapce, text: &'static str) {
+    use floem::reactive::SignalGet;
+    lapce.with_app(move |app| {
+        let editor = a_txt_editors(app).remove(0);
+        let path = editor
+            .doc()
+            .content
+            .get_untracked()
+            .path()
+            .cloned()
+            .unwrap();
+        app.active_window_tab()
+            .unwrap()
+            .main_split
+            .open_file_changed(
+                &path,
+                &lapce_rpc::core::FileChanged::Change(text.to_string()),
+            );
+    });
+    lapce.settle();
+    assert_eq!(a_txt_carets(lapce)[0].0, text, "the new text");
+}
+
+fn a_letter_after_another_program_made_the_file_shorter_goes_to_its_end() {
+    a_key_after_a_shorter_file("x", "o\nx");
+}
+
+fn enter_after_another_program_made_the_file_shorter_adds_a_line_at_its_end() {
+    a_key_after_a_shorter_file("Enter", "o\n\n");
+}
+
+/// Presses `key` with the caret at the end of a file that another program then made shorter.
+fn a_key_after_a_shorter_file(key: &str, text: &str) {
+    let mut lapce =
+        Lapce::start(Fixture::new().file("a.txt", "alpha\nbeta\ngamma\n"));
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.focus_editor();
+    lapce.press_command_key("End", &[]);
+    lapce.settle();
+    a_txt_written_outside(&mut lapce, "o\n");
+    lapce.press_key(key, &[]);
+    lapce.settle();
+    assert_eq!(
+        a_txt_carets(&lapce),
+        [(text.to_string(), vec![(text.len(), text.len())])],
+        "after {key}"
+    );
+}
+
+/// The selections in a.txt after another program wrote `after` over `before`.
+fn selections_after_a_write(
+    before: &str,
+    regions: &[(usize, usize)],
+    after: &'static str,
+) -> Vec<(usize, usize)> {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", before));
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.focus_editor();
+    select_in_a_txt(&mut lapce, 0, regions);
+    a_txt_written_outside(&mut lapce, after);
+    let (_, selections) = a_txt_carets(&lapce).remove(0);
+    selections
+}
+
+fn selections_move_with_the_text_another_program_changed() {
+    // Above the change, from inside it to below it, and below it.
+    assert_eq!(
+        selections_after_a_write(
+            "one two\nthree\nfour five\n",
+            &[(4, 7), (9, 16), (19, 23)],
+            "one two\n3\nfour five\n",
+        ),
+        [(4, 7), (9, 12), (15, 19)]
+    );
+}
+
+fn a_caret_in_what_another_program_changed_stays_between_two_characters() {
+    assert_eq!(
+        selections_after_a_write("a12345b\n", &[(2, 2)], "a\u{e9}\u{e9}b\n"),
+        [(1, 1)]
+    );
+}
+
+fn a_caret_in_unsaved_text_is_there_again_after_a_restart() {
+    let fixture = Fixture::new().file("a.txt", "alpha\nbeta\n");
+    let mut lapce = Lapce::start(fixture.clone());
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.focus_editor();
+    select_in_a_txt(&mut lapce, 0, &[(0, 0)]);
+    lapce.type_text("one two ");
+    select_in_a_txt(&mut lapce, 0, &[(4, 4)]);
+    let before = a_txt_carets(&lapce);
+    assert_eq!(before[0].1, [(4, 4)]);
+    lapce.close_the_last_window_by_request();
+    drop(lapce);
+    let mut lapce = Lapce::start(fixture);
+    lapce.settle();
+    assert_eq!(a_txt_carets(&lapce), before);
+}
+
+fn a_file_made_shorter_while_lapce_was_closed_opens_with_its_caret_at_the_end() {
+    let fixture = Fixture::new().file("a.txt", "alpha\nbeta\n");
+    let mut lapce = Lapce::start(fixture.clone());
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.focus_editor();
+    lapce.press_command_key("End", &[]);
+    lapce.settle();
+    lapce.close_the_last_window_by_request();
+    drop(lapce);
+    std::fs::write(fixture.workspace().join("a.txt"), "o\n").unwrap();
+    let mut lapce = Lapce::start(fixture);
+    lapce.wait_for("a.txt open again", |o| {
+        has_node(o, "MultilineTextInput value=\"o\\n\"")
+    });
+    lapce.type_text("x");
+    lapce.settle();
+    assert_eq!(a_txt_carets(&lapce), [("o\nx".to_string(), vec![(3, 3)])]);
+}
+
+fn snippet_placeholders_move_with_the_text() {
+    use floem::reactive::{SignalGet, SignalUpdate};
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "one\ntwo\n"));
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.with_app(|app| {
+        a_txt_editors(app)[0]
+            .snippet
+            .set(Some(vec![(1, (0, 3)), (2, (4, 7))]));
+    });
+    let placeholders = |lapce: &Lapce| {
+        lapce.with_app(|app| a_txt_editors(app)[0].snippet.get_untracked())
+    };
+    a_txt_written_outside(&mut lapce, "ones\ntwo\n");
+    assert_eq!(placeholders(&lapce), Some(vec![(1, (0, 3)), (2, (5, 8))]));
+
+    // One that is typed into takes in what is typed.
+    lapce.focus_editor();
+    select_in_a_txt(&mut lapce, 0, &[(0, 0)]);
+    lapce.type_text("x");
+    lapce.settle();
+    assert_eq!(placeholders(&lapce), Some(vec![(1, (0, 4)), (2, (6, 9))]));
+    select_in_a_txt(&mut lapce, 0, &[(4, 4)]);
+    lapce.type_text("y");
+    lapce.settle();
+    assert_eq!(
+        placeholders(&lapce),
+        Some(vec![(1, (0, 5)), (2, (7, 10))]),
+        "after typing at the first one's end"
+    );
+}
+
+fn every_editor_on_a_file_keeps_its_caret_within_the_text() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\nbeta\n"));
+    split_a_file(&mut lapce);
+    select_in_a_txt(&mut lapce, 0, &[(11, 11)]);
+    select_in_a_txt(&mut lapce, 1, &[(2, 2)]);
+    a_txt_written_outside(&mut lapce, "al\n");
+    let text = "al\n".to_string();
+    assert_eq!(
+        a_txt_carets(&lapce),
+        [(text.clone(), vec![(3, 3)]), (text, vec![(2, 2)])],
+        "after another program's change"
+    );
+
+    // An edit in one of the two editors.
+    select_in_a_txt(&mut lapce, 0, &[(0, 3)]);
+    select_in_a_txt(&mut lapce, 1, &[(3, 3)]);
+    lapce.type_text("x");
+    lapce.settle();
+    let text = "x".to_string();
+    assert_eq!(
+        a_txt_carets(&lapce),
+        [(text.clone(), vec![(1, 1)]), (text, vec![(1, 1)])],
+        "after an edit of the whole text in one of the two"
+    );
+    select_in_a_txt(&mut lapce, 0, &[(0, 0)]);
+    lapce.type_text("y");
+    lapce.settle();
+    let text = "yx".to_string();
+    assert_eq!(
+        a_txt_carets(&lapce),
+        [(text.clone(), vec![(1, 1)]), (text, vec![(2, 2)])],
+        "after an edit of a part of the text"
+    );
+}
+
+fn a_caret_where_another_split_types_goes_behind_the_text() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\nbeta\n"));
+    split_a_file(&mut lapce);
+    select_in_a_txt(&mut lapce, 0, &[(2, 2)]);
+    select_in_a_txt(&mut lapce, 1, &[(2, 2)]);
+    lapce.type_text("xy");
+    lapce.settle();
+    let text = "alxypha\nbeta\n".to_string();
+    assert_eq!(
+        a_txt_carets(&lapce),
+        [(text.clone(), vec![(4, 4)]), (text, vec![(4, 4)])]
+    );
+}
+
+fn ctrl_u_after_typing_over_the_text_keeps_the_caret_within_it() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\nbeta\n"));
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.focus_editor();
+    select_in_a_txt(&mut lapce, 0, &[(11, 11)]);
+    lapce.press_command_key("a", &[]);
+    lapce.press_key("x", &[]);
+    lapce.press_command_key("u", &[]);
+    lapce.settle();
+    assert_eq!(a_txt_carets(&lapce), [("x".to_string(), vec![(1, 1)])]);
+    lapce.press_key("y", &[]);
+    lapce.settle();
+    assert_eq!(a_txt_carets(&lapce), [("xy".to_string(), vec![(2, 2)])]);
+}
+
+/// The caret was below the change and is above it, so only the earlier one moves.
+fn ctrl_u_after_another_program_made_the_file_shorter_keeps_the_caret_within_it() {
+    let mut lapce =
+        Lapce::start(Fixture::new().file("a.txt", "alpha\nbeta\ngamma\n"));
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.focus_editor();
+    select_in_a_txt(&mut lapce, 0, &[(14, 14)]);
+    select_in_a_txt(&mut lapce, 0, &[(0, 0)]);
+    a_txt_written_outside(&mut lapce, "alpha\ngamma\n");
+    lapce.press_command_key("u", &[]);
+    lapce.settle();
+    assert_eq!(a_txt_carets(&lapce)[0].1, [(9, 9)], "in gamma, as before");
+}
+
+fn an_undo_keeps_which_caret_was_made_last() {
+    use floem::reactive::SignalWith;
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "foo foo foo\n"));
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.focus_editor();
+    select_in_a_txt(&mut lapce, 0, &[(8, 11), (0, 3)]);
+    let last = |lapce: &Lapce| {
+        lapce.with_app(|app| {
+            a_txt_editors(app)[0]
+                .cursor()
+                .with_untracked(|c| c.offset())
+        })
+    };
+    assert_eq!(last(&lapce), 3, "the first foo was selected last");
+    lapce.press_key("x", &[]);
+    lapce.press_command_key("z", &[]);
+    lapce.settle();
+    assert_eq!(a_txt_carets(&lapce)[0].1, [(0, 3), (8, 11)]);
+    assert_eq!(last(&lapce), 3, "after the undo");
+}
+
+fn undo_and_redo_of_another_programs_change_keep_the_caret_within_the_text() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\nbeta\n"));
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.focus_editor();
+    // One write is often reported twice.
+    a_txt_written_outside(&mut lapce, "o\n");
+    a_txt_written_outside(&mut lapce, "o\n");
+    let end = |lapce: &mut Lapce| {
+        lapce.press_command_key("End", &[]);
+        lapce.settle();
+    };
+    end(&mut lapce);
+    lapce.press_command_key("z", &[]);
+    lapce.settle();
+    assert_eq!(a_txt_carets(&lapce)[0].0, "alpha\nbeta\n", "one undo");
+    end(&mut lapce);
+    lapce.run_command("Redo");
+    lapce.type_text("x");
+    lapce.settle();
+    assert_eq!(a_txt_carets(&lapce), [("o\nx".to_string(), vec![(3, 3)])]);
 }
 
 /// Lapce on a.rs, holding `fn main() {}`, with `key` bound to toggle_line_comment in the user
@@ -5675,6 +6350,186 @@ fn go_to_location_from_the_palette_confirms_a_preview_tab() {
     lapce.run_command("Go to Location");
     let a = node_line(&lapce.snapshot(), "Tab \"a.txt\"");
     assert_eq!(description_of(&a), None, "a.txt is confirmed: {a}");
+}
+
+/// b.txt's text is there when the editor is given it, and a.txt's comes later.
+fn an_editor_given_another_file_ignores_the_place_in_the_one_before() {
+    use floem::reactive::SignalGet;
+    let mut lapce = Lapce::start(
+        Fixture::new()
+            .file("a.txt", "one\ntwo\nthree\n")
+            .file("b.txt", "alpha\nbeta\ngamma\n"),
+    );
+    open_confirmed(&mut lapce, "b.txt");
+    let workspace = lapce.fixture.workspace().to_path_buf();
+    lapce.with_app(move |app| {
+        let tab = app.active_window_tab().unwrap();
+        let editor = tab.palette.preview_editor.clone();
+        for (name, line, loaded) in [("a.txt", 2, false), ("b.txt", 1, true)] {
+            let path = workspace.join(name);
+            let (doc, _) = tab.main_split.get_doc(path.clone(), None);
+            assert_eq!(doc.loaded(), loaded, "{name}");
+            editor.update_doc(doc);
+            editor.go_to_location(
+                lapce_app::editor::location::EditorLocation {
+                    path,
+                    position: Some(
+                        lapce_app::editor::location::EditorPosition::Line(line),
+                    ),
+                    scroll_offset: None,
+                    ignore_unconfirmed: false,
+                    same_editor_tab: false,
+                },
+                None,
+            );
+        }
+    });
+    lapce.settle();
+    let offset = lapce.with_app(|app| {
+        let tab = app.active_window_tab().unwrap();
+        tab.palette.preview_editor.cursor().get_untracked().offset()
+    });
+    assert_eq!(offset, "alpha\n".len(), "the start of b.txt's second line");
+}
+
+fn a_rename_edits_every_file_it_opens() {
+    rename_in_three_files(Fixture::new());
+}
+
+fn a_rename_edits_every_file_it_opens_with_tabs_off() {
+    rename_in_three_files(Fixture::new().settings("[editor]\nshow-tab = false\n"));
+}
+
+/// None of the files is open when the language server's edit comes.
+fn rename_in_three_files(fixture: Fixture) {
+    use floem::reactive::{SignalGet, SignalWith};
+    let mut lapce = Lapce::start(
+        fixture
+            .file("a.txt", "old a\n")
+            .file("b.txt", "old b\n")
+            .file("c.txt", "old c\n"),
+    );
+    lapce.settle();
+    let workspace = lapce.fixture.workspace().to_path_buf();
+    lapce.with_app(move |app| {
+        let start = lsp_types::Position::new(0, 0);
+        let end = lsp_types::Position::new(0, 3);
+        let edit = lsp_types::TextEdit {
+            range: lsp_types::Range::new(start, end),
+            new_text: "new".to_string(),
+        };
+        let url =
+            |name| lsp_types::Url::from_file_path(workspace.join(name)).unwrap();
+        let changes = ["a.txt", "b.txt", "c.txt"]
+            .map(|name| (url(name), vec![edit.clone()]))
+            .into();
+        let edit = lsp_types::WorkspaceEdit {
+            changes: Some(changes),
+            ..Default::default()
+        };
+        let main_split = &app.active_window_tab().unwrap().main_split;
+        floem::reactive::Effect::batch(|| main_split.apply_workspace_edit(&edit));
+    });
+    lapce.settle();
+    let mut texts = lapce.with_app(|app| {
+        let docs = app.active_window_tab().unwrap().main_split.docs;
+        docs.get_untracked()
+            .values()
+            .map(|doc| doc.buffer.with_untracked(|b| b.to_string()))
+            .collect::<Vec<_>>()
+    });
+    texts.sort();
+    assert_eq!(texts, ["new a\n", "new b\n", "new c\n"]);
+}
+
+const RUN_TOML: &str = "[[configs]]\nname = \"git\"\nprogram = \"git\"\n\
+                        args = [\"--version\"]\n";
+
+fn run_and_debug_waits_for_the_text_of_run_toml() {
+    let mut lapce = Lapce::start(Fixture::new().file(".lapce/run.toml", RUN_TOML));
+    lapce.settle();
+    let path = lapce.fixture.workspace().join(".lapce").join("run.toml");
+    lapce.with_app(move |app| {
+        let tab = app.active_window_tab().unwrap();
+        let (doc, _) = tab.main_split.get_doc(path, None);
+        assert!(!doc.loaded());
+        tab.palette
+            .run(lapce_app::palette::kind::PaletteKind::RunAndDebug);
+    });
+    lapce.settle();
+    let outline = lapce.snapshot();
+    assert!(has_node(&outline, "ListBoxOption \"Run git\""), "{outline}");
+    assert!(!has_node(&outline, "Tab \"run.toml\""), "{outline}");
+}
+
+fn a_late_run_toml_leaves_another_palettes_items() {
+    use lapce_app::palette::kind::PaletteKind;
+    let mut lapce = Lapce::start(Fixture::new().file(".lapce/run.toml", RUN_TOML));
+    lapce.settle();
+    lapce.with_app(|app| {
+        let palette = &app.active_window_tab().unwrap().palette;
+        // Each in a batch, as a command runs.
+        for kind in [PaletteKind::RunAndDebug, PaletteKind::LineEnding] {
+            floem::reactive::Effect::batch(|| palette.run(kind));
+        }
+    });
+    lapce.settle();
+    let outline = lapce.snapshot();
+    assert!(has_node(&outline, "ListBoxOption \"CRLF\""), "{outline}");
+    assert!(
+        !has_node(&outline, "ListBoxOption \"Run git\""),
+        "{outline}"
+    );
+}
+
+fn a_restarted_run_asks_for_run_toml_and_waits() {
+    restart_with_a_changed_run_toml(false);
+}
+
+fn a_restarted_run_waits_for_a_run_toml_that_is_loading() {
+    restart_with_a_changed_run_toml(true);
+}
+
+fn restart_with_a_changed_run_toml(loading: bool) {
+    use floem::reactive::SignalGet;
+    use lapce_app::debug::RunDebugConfigs;
+    let args = |lapce: &Lapce| {
+        lapce.with_app(|app| {
+            let tab = app.active_window_tab().unwrap();
+            let runs = tab.terminal.run_debug_process(false);
+            runs.into_iter()
+                .map(|(_, run)| run.config.args.unwrap())
+                .collect::<Vec<_>>()
+        })
+    };
+    let mut lapce = Lapce::start(Fixture::new().file(".lapce/run.toml", RUN_TOML));
+    lapce.settle();
+    let path = lapce.fixture.workspace().join(".lapce").join("run.toml");
+    lapce.with_app(|app| {
+        let configs: RunDebugConfigs =
+            toml::from_str(&RUN_TOML.replace("--version", "--help")).unwrap();
+        let config = configs.configs[0].clone();
+        let tab = app.active_window_tab().unwrap();
+        tab.common.internal_command.send(
+            lapce_app::command::InternalCommand::RunAndDebug {
+                mode: lapce_app::debug::RunDebugMode::Run,
+                config,
+            },
+        );
+    });
+    lapce.settle();
+    assert_eq!(args(&lapce), [["--help"]]);
+    lapce.with_app(move |app| {
+        let tab = app.active_window_tab().unwrap();
+        if loading {
+            let (doc, _) = tab.main_split.get_doc(path, None);
+            assert!(!doc.loaded());
+        }
+        let term_id = tab.terminal.debug.active_term.get_untracked().unwrap();
+        assert_eq!(tab.terminal.restart_run_debug(term_id), Some(false));
+    });
+    lapce.settle();
+    assert_eq!(args(&lapce), [["--version"]]);
 }
 
 fn a_german_dead_circumflex_in_normal_mode_moves_to_the_first_non_blank() {
@@ -7387,4 +8242,557 @@ fn a_file_dropped_over_an_editor_opens() {
     });
     let text = lapce.document_text(path.to_str().unwrap());
     assert_eq!(text.as_deref(), Some("from outside\n"));
+}
+
+fn each_split_of_a_file_keeps_its_caret_over_a_restart() {
+    two_carets_over_a_restart(false);
+}
+
+/// The file's own text is there first, and the unsaved text then takes its place.
+fn each_split_of_unsaved_text_keeps_its_caret_over_a_restart() {
+    two_carets_over_a_restart(true);
+}
+
+fn two_carets_over_a_restart(unsaved: bool) {
+    let fixture = Fixture::new().file("a.txt", "alpha\nbeta\n");
+    let mut lapce = Lapce::start(fixture.clone());
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.run_command("Split Vertical");
+    if unsaved {
+        select_in_a_txt(&mut lapce, 0, &[(0, 0)]);
+        select_in_a_txt(&mut lapce, 1, &[(0, 0)]);
+        lapce.focus_editor();
+        lapce.type_text("one two ");
+        lapce.settle();
+    }
+    select_in_a_txt(&mut lapce, 0, &[(2, 2)]);
+    select_in_a_txt(&mut lapce, 1, &[(7, 7)]);
+    // The order of the restored editors is not that of the first ones.
+    let carets = |lapce: &Lapce| {
+        let mut carets = a_txt_carets(lapce);
+        carets.sort();
+        carets
+    };
+    let before = carets(&lapce);
+    assert_eq!((&before[0].1, &before[1].1), (&vec![(2, 2)], &vec![(7, 7)]));
+    lapce.close_the_last_window_by_request();
+    drop(lapce);
+    let mut lapce = Lapce::start(fixture);
+    lapce.settle();
+    assert_eq!(carets(&lapce), before);
+}
+
+/// Opens the theme's colours, whose view leaves editors behind that have ended, and closes them.
+fn open_and_close_theme_colors(lapce: &mut Lapce) {
+    lapce.run_command("Open Theme Color Settings");
+    with_first_tab(lapce, |tab| {
+        tab.main_split.editor_tab_child_close_active();
+    });
+    lapce.settle();
+}
+
+fn typing_goes_on_after_the_theme_color_settings_are_closed() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    open_confirmed(&mut lapce, "a.txt");
+    open_and_close_theme_colors(&mut lapce);
+    lapce.focus_editor();
+    lapce.type_text("x");
+    lapce.settle();
+    assert_eq!(lapce.document_text("a.txt").as_deref(), Some("alpha\nx"));
+}
+
+fn a_file_deleted_outside_closes_with_the_theme_color_settings_closed_before() {
+    let mut lapce = Lapce::start(
+        Fixture::new()
+            .file("a.txt", "alpha\n")
+            .file("b.txt", "beta\n"),
+    );
+    open_confirmed(&mut lapce, "a.txt");
+    open_and_close_theme_colors(&mut lapce);
+    let path = lapce.fixture.workspace().join("a.txt");
+    with_first_tab(&mut lapce, move |tab| {
+        let deleted = lapce_rpc::core::FileChanged::Delete;
+        tab.main_split.open_file_changed(&path, &deleted);
+    });
+    lapce.settle();
+    assert_eq!(lapce.document_text("a.txt"), None);
+}
+
+fn files_close_and_are_renamed_with_the_theme_color_settings_closed_before() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    open_confirmed(&mut lapce, "a.txt");
+    open_and_close_theme_colors(&mut lapce);
+    let close = |lapce: &mut Lapce| {
+        with_first_tab(lapce, |tab| {
+            tab.main_split.editor_tab_child_close_active();
+        });
+        lapce.settle();
+    };
+    open_an_untitled_file(&mut lapce);
+    close(&mut lapce);
+
+    let (from, to) = (
+        lapce.fixture.workspace().join("a.txt"),
+        lapce.fixture.workspace().join("b.txt"),
+    );
+    with_first_tab(&mut lapce, move |tab| {
+        tab.common.internal_command.send(
+            lapce_app::command::InternalCommand::FinishRenamePath {
+                current_path: from,
+                new_path: to,
+            },
+        );
+    });
+    lapce.wait_for("the tab has the file's new name", |o| {
+        count_nodes(o, "Label value=\"b.txt\"") > 1
+            && !has_node(o, "Label value=\"a.txt\"")
+    });
+
+    lapce.focus_editor();
+    lapce.type_text("x");
+    lapce.settle();
+    close(&mut lapce);
+    lapce.wait_for("the question about the unsaved text", |o| {
+        has_node(o, "Label value=\"Save\"")
+    });
+}
+
+/// A Lapce that panics as it starts, before it opens a window or takes a lock file.
+struct Crashing {
+    profile: tempfile::TempDir,
+}
+
+impl Crashing {
+    fn new() -> Crashing {
+        Crashing {
+            profile: tempfile::tempdir().unwrap(),
+        }
+    }
+
+    fn logs(&self) -> std::path::PathBuf {
+        self.profile.path().join("data").join("logs")
+    }
+
+    fn notice(&self) -> std::path::PathBuf {
+        self.profile.path().join("notice")
+    }
+
+    /// `lapce` with `args`, told to panic as `how` says.
+    fn command(&self, how: &str, args: &[&str]) -> std::process::Command {
+        use lapce_app::app::crash::testing::{NOTICE_VAR, PANIC_VAR};
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_lapce"));
+        command
+            .args(args)
+            .arg("--profile-dir")
+            .arg(self.profile.path())
+            .env(PANIC_VAR, how)
+            .env(NOTICE_VAR, self.notice())
+            // Lapce takes its environment from a login shell when this names one.
+            .env_remove("SHELL")
+            .env_remove("RUST_BACKTRACE")
+            .stdin(std::process::Stdio::null());
+        command
+    }
+
+    /// Runs Lapce in the foreground to its end.
+    fn run(&self, how: &str) -> std::process::Output {
+        self.command(how, &["--wait"]).output().unwrap()
+    }
+
+    /// Every file in the logs directory with a crash file's prefix, oldest first.
+    fn files(&self) -> Vec<std::path::PathBuf> {
+        let mut files: Vec<_> = std::fs::read_dir(self.logs())
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| {
+                let name = path.file_name().unwrap().to_string_lossy();
+                name.starts_with("crash-")
+            })
+            .collect();
+        files.sort();
+        files
+    }
+
+    /// The text of the only crash file.
+    #[track_caller]
+    fn report(&self) -> String {
+        let files = self.files();
+        assert_eq!(files.len(), 1, "{files:?}");
+        std::fs::read_to_string(&files[0]).unwrap()
+    }
+
+    fn notices(&self) -> String {
+        std::fs::read_to_string(self.notice()).unwrap_or_default()
+    }
+}
+
+#[track_caller]
+fn wait_for_file(path: &std::path::Path) -> String {
+    let started = std::time::Instant::now();
+    loop {
+        match std::fs::read_to_string(path) {
+            Ok(text) if text.ends_with('\n') => return text,
+            _ if started.elapsed() > Duration::from_secs(60) => {
+                panic!("nothing in {}", path.display())
+            }
+            _ => std::thread::sleep(Duration::from_millis(20)),
+        }
+    }
+}
+
+fn a_panic_of_a_normally_started_lapce_leaves_its_backtrace() {
+    let lapce = Crashing::new();
+    let started = lapce.command("str", &[]).output().unwrap();
+    assert!(started.status.success(), "{started:?}");
+    // The notice comes last.
+    let notice = wait_for_file(&lapce.notice());
+    let report = lapce.report();
+    assert!(report.contains("panics_with_a_str"), "{report}");
+    assert!(report.contains("Thread: main\n"), "{report}");
+    assert!(report.contains("crash.rs:"), "{report}");
+    let mut head = report.lines();
+    assert!(
+        head.next().unwrap().starts_with("The message can quote"),
+        "{report}"
+    );
+    let build = head.next().unwrap();
+    let (version, target) = (lapce_core::meta::VERSION, lapce_core::meta::TARGET);
+    assert_eq!(build, format!("Lapce {version} for {target}"));
+    let file = lapce.files()[0].display().to_string();
+    assert!(notice.contains("a test's panic"), "{notice}");
+    assert!(notice.contains(&file), "{notice}");
+    assert!(!notice.contains("closed"), "{notice}");
+    let stderr = std::fs::read_to_string(lapce.logs().join("stderr.log")).unwrap();
+    assert!(stderr.contains("a test's panic"), "{stderr}");
+    // A thread of its own writes the day's log.
+    let started = std::time::Instant::now();
+    loop {
+        let logged = std::fs::read_dir(lapce.logs())
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("lapce."))
+            .map(|e| std::fs::read_to_string(e.path()).unwrap())
+            .collect::<String>();
+        let lines = logged
+            .lines()
+            .filter(|l| l.contains("ERROR"))
+            .filter(|l| l.contains("a test's panic") && l.contains(&file))
+            .count();
+        if lines == 1 {
+            break;
+        }
+        assert!(started.elapsed() < Duration::from_secs(10), "{logged}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn a_crash_file_has_the_message_whatever_its_type() {
+    for (how, message) in [
+        ("str", "Message: a test's panic\n"),
+        ("string", "Message: a test's panic, number 7.\n"),
+        ("value", "Message: <the panic's payload is not text>\n"),
+    ] {
+        let lapce = Crashing::new();
+        let ended = lapce.run(how);
+        assert_eq!(ended.status.code(), Some(101), "{ended:?}");
+        let report = lapce.report();
+        assert!(report.contains(message), "{how}: {report}");
+    }
+}
+
+fn a_later_run_names_the_function_at_an_address_in_a_crash_file() {
+    let lapce = Crashing::new();
+    lapce.run("str");
+    let report = lapce.report();
+    let lines: Vec<_> = report.lines().collect();
+    let at = lines
+        .iter()
+        .position(|line| {
+            let name = line.rsplit_once("+0x").map_or(*line, |(name, _)| name);
+            name.ends_with("::panics_with_a_str")
+        })
+        .unwrap_or_else(|| panic!("{report}"));
+    // Only Windows says where a symbol starts, and a name with a line needs none.
+    let has_line = lines[at + 1].trim_start().starts_with("at ");
+    assert_eq!(
+        lines[at].contains("+0x"),
+        cfg!(windows) && !has_line,
+        "{report}"
+    );
+    let (module, address) = lines[at - 1].rsplit_once('+').expect(&report);
+    assert!(module.contains(": lapce"), "{report}");
+    let named = lapce
+        .command("no panic", &["--wait"])
+        .env(lapce_app::app::crash::testing::NAME_VAR, address)
+        .output()
+        .unwrap();
+    let names = String::from_utf8_lossy(&named.stdout);
+    // Lapce logs to its standard output too.
+    assert_eq!(names.lines().last(), Some(lines[at].trim()), "{named:?}");
+}
+
+fn an_abort_leaves_the_first_message_in_the_crash_file() {
+    let lapce = Crashing::new();
+    let ended = lapce.run("cannot unwind");
+    assert!(!ended.status.success(), "{ended:?}");
+    assert_ne!(ended.status.code(), Some(101), "it unwound: {ended:?}");
+    let report = lapce.report();
+    let messages: Vec<_> = report
+        .lines()
+        .filter_map(|line| line.strip_prefix("Message: "))
+        .collect();
+    assert_eq!(
+        messages,
+        ["a test's panic", "panic in a function that cannot unwind"]
+    );
+}
+
+fn two_panics_share_a_crash_file_which_takes_twenty() {
+    for (how, reports) in [("two threads", 1..=2), ("21 times", 1..=20)] {
+        let lapce = Crashing::new();
+        let ended = lapce.run(how);
+        assert!(ended.status.success(), "{ended:?}");
+        let report = lapce.report();
+        let mut messages: Vec<_> = report
+            .lines()
+            .filter_map(|line| line.strip_prefix("Message: "))
+            .collect();
+        if how == "two threads" {
+            messages.sort();
+        }
+        let expected: Vec<_> = reports
+            .map(|n| format!("a test's panic, number {n}."))
+            .collect();
+        assert_eq!(messages, expected, "{how}");
+        assert_eq!(report.matches("\nBacktrace:\n").count(), expected.len());
+        let notices = lapce.notices();
+        assert_eq!(
+            notices.matches("Lapce hit an error").count(),
+            1,
+            "{notices}"
+        );
+        let stderr = String::from_utf8_lossy(&ended.stderr);
+        let last = if how == "21 times" { 21 } else { 2 };
+        assert!(stderr.contains(&format!("number {last}.")), "{stderr}");
+    }
+}
+
+fn a_panic_on_the_main_thread_waits_for_the_notice_of_an_earlier_one() {
+    for how in ["1 thread, then main", "20 threads, then main"] {
+        let lapce = Crashing::new();
+        let ended = lapce.run(how);
+        assert_eq!(ended.status.code(), Some(101), "{how}: {ended:?}");
+        let notices = lapce.notices();
+        assert!(notices.contains("number 1."), "{how}: {notices:?}");
+    }
+}
+
+fn a_later_start_leaves_a_crash_file_as_it_was() {
+    let lapce = Crashing::new();
+    lapce.run("str");
+    let report = lapce.report();
+    let ended = lapce.run("no panic");
+    assert!(ended.status.success(), "{ended:?}");
+    assert_eq!(lapce.report(), report);
+}
+
+fn the_newest_ten_crash_files_stay_and_no_other_file_goes() {
+    let lapce = Crashing::new();
+    std::fs::create_dir_all(lapce.logs()).unwrap();
+    // A higher process id on an older file: the time decides, not the name's end.
+    let old: Vec<_> = (0..10)
+        .map(|n| format!("crash-20200101-00000{n}-{}.log", 900 - n))
+        .collect();
+    let others = [
+        "crash-notes.log",
+        "crash-20190101-000000-1.log.bak",
+        "a.txt",
+    ];
+    for name in old.iter().map(String::as_str).chain(others) {
+        std::fs::write(lapce.logs().join(name), name).unwrap();
+    }
+    lapce.run("str");
+    let there = |name: &str| lapce.logs().join(name).exists();
+    assert!(!there(&old[0]), "the oldest stayed");
+    for name in old[1..].iter().map(String::as_str).chain(others) {
+        assert!(there(name), "{name} went");
+    }
+    assert_eq!(lapce.files().len(), 10 + 2, "{:?}", lapce.files());
+}
+
+fn with_no_crash_file_the_message_and_backtrace_go_to_stderr() {
+    let lapce = Crashing::new();
+    std::fs::create_dir_all(lapce.profile.path().join("data")).unwrap();
+    std::fs::write(lapce.logs(), "a file where the directory goes").unwrap();
+    let ended = lapce.run("string");
+    assert_eq!(ended.status.code(), Some(101), "{ended:?}");
+    let stderr = String::from_utf8_lossy(&ended.stderr);
+    assert!(
+        stderr.contains("Message: a test's panic, number 7."),
+        "{stderr}"
+    );
+    assert!(stderr.contains("panics_with_a_string"), "{stderr}");
+}
+
+/// Has every panic of this process write a crash file to the folder returned.
+fn catch_crashes() -> tempfile::TempDir {
+    let left = tempfile::tempdir().unwrap();
+    lapce_app::app::crash::install(Some(left.path().to_path_buf()), false);
+    left
+}
+
+/// How many panics `left` has. Checks too that one now does leave its file there.
+fn crashes_in(left: &tempfile::TempDir) -> usize {
+    let count = || {
+        std::fs::read_dir(left.path())
+            .unwrap()
+            .map(|entry| std::fs::read_to_string(entry.unwrap().path()).unwrap())
+            .map(|text| text.matches("Message: ").count())
+            .sum::<usize>()
+    };
+    let before = count();
+    let _ = std::panic::catch_unwind(|| panic!("a panic to be written"));
+    let _ = std::panic::take_hook();
+    assert_eq!(count(), before + 1, "a panic was not written");
+    before
+}
+
+fn save_all_over_a_closed_editor_saves_the_others_and_does_not_panic() {
+    let left = catch_crashes();
+    let mut lapce = Lapce::start(
+        Fixture::new()
+            .file("a.txt", "alpha\n")
+            .file("b.txt", "beta\n"),
+    );
+    for file in ["a.txt", "b.txt"] {
+        open_confirmed(&mut lapce, file);
+        lapce.focus_editor();
+        lapce.type_text("x");
+        lapce.settle();
+    }
+    lapce.with_headless(|lapce| {
+        use lapce_app::command::LapceWorkbenchCommand;
+        let tab = first_tab(lapce);
+        let editors = tab.main_split.editors;
+        // Editors are visited in the order of their hash: some of these come first.
+        for _ in 0..20 {
+            let editor = editors.make_local(tab.scope, tab.common.clone());
+            editor.scope.dispose();
+        }
+        tab.run_workbench_command(LapceWorkbenchCommand::SaveAll, None);
+    });
+    let workspace = lapce.fixture.workspace().to_path_buf();
+    lapce.wait_until("both files are saved", move || {
+        [("a.txt", "alpha\nx"), ("b.txt", "beta\nx")]
+            .iter()
+            .all(|(file, text)| {
+                std::fs::read_to_string(workspace.join(file)).unwrap() == *text
+            })
+    });
+    assert_eq!(crashes_in(&left), 0);
+}
+
+fn lapce_starts_with_no_file_for_its_output() {
+    let lapce = Crashing::new();
+    std::fs::create_dir_all(lapce.profile.path().join("data")).unwrap();
+    std::fs::write(lapce.logs(), "a file where the directory goes").unwrap();
+    let started = lapce.command("str", &[]).output().unwrap();
+    assert!(started.status.success(), "{started:?}");
+    let notice = wait_for_file(&lapce.notice());
+    assert!(notice.contains("a test's panic"), "{notice}");
+    assert!(!notice.contains("Details"), "{notice}");
+}
+
+fn a_plugin_that_does_not_fit_is_an_error_and_no_panic() {
+    let volt = |name: &str| {
+        format!(
+            "name = \"{name}\"\nversion = \"0.1.0\"\ndisplay-name = \"{name}\"\n\
+             author = \"test\"\ndescription = \"test\"\nwasm = \"lapce.wasm\"\n\
+             [activation]\nworkspace-contains = [\"**/*.txt\"]\n"
+        )
+    };
+    let mut fixture = Fixture::new()
+        .file("a.txt", "alpha\n")
+        .language_server(crate::language_server::Script::new());
+    let bad = [
+        ("no-function", "(module (memory (export \"memory\") 1))"),
+        (
+            "another-type",
+            "(module (func (export \"handle_rpc\") (param i32)))",
+        ),
+    ];
+    for (name, wasm) in bad {
+        fixture = fixture.plugin(
+            &format!("test.{name}"),
+            &[
+                ("volt.toml", volt(name).as_bytes()),
+                ("lapce.wasm", wasm.as_bytes()),
+            ],
+        );
+    }
+    let left = catch_crashes();
+    let mut lapce = Lapce::start(fixture);
+    let profile = lapce.fixture.profile().to_path_buf();
+    lapce.wait_until("an error for each plugin that does not fit", move || {
+        let logged = logged(&profile);
+        bad.iter().all(|(name, _)| {
+            logged.lines().any(|line| {
+                line.contains("ERROR")
+                    && line.contains(&format!("plugin test.{name} does not"))
+            })
+        })
+    });
+    open_confirmed(&mut lapce, "a.txt");
+    let fixture = lapce.fixture.clone();
+    lapce.wait_until("the other plugin's server runs", move || {
+        !fixture.server_received().is_empty()
+    });
+    assert_eq!(crashes_in(&left), 0);
+}
+
+#[cfg(feature = "automation")]
+fn under_automation_a_crash_shows_no_notice() {
+    let lapce = Crashing::new();
+    let ended = lapce.command("str", &["--automation"]).output().unwrap();
+    assert_eq!(ended.status.code(), Some(101), "{ended:?}");
+    assert!(lapce.report().contains("a test's panic"));
+    assert_eq!(lapce.notices(), "");
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn a_crash_notice_goes_to_notify_send() {
+    use std::os::unix::fs::PermissionsExt;
+    let lapce = Crashing::new();
+    let programs = lapce.profile.path().join("programs");
+    std::fs::create_dir(&programs).unwrap();
+    let program = programs.join("notify-send");
+    let shown = lapce.profile.path().join("shown");
+    // Versions of notify-send before 0.8 end at an option they do not know.
+    let script = format!(
+        "#!/bin/sh\nwhile [ \"$1\" != -- ]; do\ncase \"$1\" in\n\
+         -a|-i|-c|-u) shift 2;;\n*) exit 1;;\nesac\ndone\nshift\n\
+         printf '%s\\n' \"$@\" > '{}'\n",
+        shown.display()
+    );
+    std::fs::write(&program, script).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
+        .unwrap();
+    for path in [programs.as_path(), std::path::Path::new("/nonexistent")] {
+        let ended = lapce
+            .command("value", &["--wait"])
+            .env_remove(lapce_app::app::crash::testing::NOTICE_VAR)
+            .env("PATH", path)
+            .output()
+            .unwrap();
+        assert_eq!(ended.status.code(), Some(101), "{ended:?}");
+        if path == programs {
+            let shown = wait_for_file(&shown);
+            assert!(shown.starts_with("Lapce hit an error\n"), "{shown}");
+            assert!(shown.contains("&lt;the panic's payload"), "{shown}");
+            let file = lapce.files()[0].display().to_string();
+            assert!(shown.contains(&file), "{shown}");
+        }
+    }
 }

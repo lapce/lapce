@@ -63,48 +63,6 @@ pub(crate) fn logging() -> (Handle<Targets>, Option<WorkerGuard>) {
     (reload_handle, guard)
 }
 
-pub(super) fn panic_hook() {
-    std::panic::set_hook(Box::new(move |info| {
-        let thread = std::thread::current();
-        let thread = thread.name().unwrap_or("main");
-        let backtrace = backtrace::Backtrace::new();
-
-        let payload = if let Some(s) = info.payload().downcast_ref::<&str>() {
-            s
-        } else {
-            "<unknown>"
-        };
-
-        match info.location() {
-            Some(loc) => {
-                trace!(
-                    target: "lapce_app::panic_hook",
-                    TraceLevel::ERROR,
-                    "thread {thread} panicked at {} | file://./{}:{}:{}\n{:?}",
-                    payload,
-                    loc.file(), loc.line(), loc.column(),
-                    backtrace,
-                );
-            }
-            None => {
-                trace!(
-                    target: "lapce_app::panic_hook",
-                    TraceLevel::ERROR,
-                    "thread {thread} panicked at {}\n{:?}",
-                    payload,
-                    backtrace,
-                );
-            }
-        }
-
-        #[cfg(windows)]
-        error_modal("Error", &info.to_string());
-
-        #[cfg(unix)]
-        error_notification("Error", &info.to_string());
-    }))
-}
-
 #[cfg(windows)]
 pub(super) fn error_modal(title: &str, msg: &str) -> i32 {
     use std::{ffi::OsStr, iter::once, mem, os::windows::prelude::OsStrExt};
@@ -135,19 +93,31 @@ pub(super) fn error_modal(title: &str, msg: &str) -> i32 {
     result
 }
 
-#[cfg(unix)]
-pub fn error_notification(title: &str, msg: &str) {
+#[cfg(all(unix, not(target_os = "macos")))]
+pub(super) fn error_notification(title: &str, msg: &str) {
+    use std::process::Stdio;
+
+    // A notification's body is markup.
+    let msg = msg
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
     let _ = std::process::Command::new("notify-send")
         .args([
             "-a",
             "dev.lapce.lapce",
-            "-w",
-            "-n",
+            "-i",
             "dev.lapce.lapce",
             "-c",
             "error",
+            "-u",
+            "critical",
+            "--",
             title,
-            msg,
+            &msg,
         ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
         .spawn();
 }
