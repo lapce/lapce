@@ -9597,8 +9597,9 @@ fn a_question_wraps_its_text_and_a_long_name() {
     let labels = labels_in(&outline, "AlertDialog");
     let button = labels.iter().find(|(text, _)| text == "Cancel").unwrap();
     let line = button.1.3;
-    for (text, place) in &labels[..2] {
-        assert!(place.3 > 1.5 * line, "one line of {place:?}: {text}");
+    // The title would have two lines if it were broken at its spaces alone.
+    for ((text, place), lines) in labels.iter().zip([3.5, 1.5]) {
+        assert!(place.3 > lines * line, "too few lines in {place:?}: {text}");
     }
     for (text, place) in &labels {
         let is_in = place.0 >= x
@@ -9627,7 +9628,8 @@ fn a_message_wraps_a_long_path() {
     let text = find_node(&outline, &format!("Label value=\"{message}\""));
     let ((_, _, _, line), (x, _, width, height)) =
         (title.unwrap(), text.and_then(bounds).unwrap());
-    assert!(height > 1.5 * line, "one line of {height}");
+    // It would have two lines if it were broken at its spaces alone.
+    assert!(height > 2.5 * line, "too few lines in {height}");
     assert!(x + width <= 800.0, "{x} and {width} in a window of 800");
 }
 
