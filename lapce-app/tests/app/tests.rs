@@ -10465,27 +10465,22 @@ fn a_folder_moved_away_and_back_marks_and_unmarks_its_file() {
     lapce.wait_for("no mark", |o| !has_node(o, &gone("c.txt")));
 }
 
-#[cfg(unix)]
 fn an_autosave_that_fails_again_after_a_save_says_so_again() {
-    use std::os::unix::fs::PermissionsExt;
-    let mut lapce = Lapce::start(autosaving(two_files().file("d/c.txt", "c\n")));
-    let folder = lapce.fixture.workspace().join("d");
-    open_path(&mut lapce, folder.join("c.txt"));
-    let writable = |yes: bool| {
-        let mode = if yes { 0o755 } else { 0o555 };
-        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode))
-            .unwrap();
-    };
+    let mut lapce = Lapce::start(autosaving(two_files()));
+    open_confirmed(&mut lapce, "a.txt");
+    // A save keeps a copy there while it writes, and none can be made in a folder's place, not by
+    // root either.
+    let in_the_way = lapce.fixture.workspace().join("a.txt.bak");
     let mut told = Vec::new();
     for text in ["1", "2"] {
-        writable(false);
+        std::fs::create_dir(&in_the_way).unwrap();
         type_unsaved(&mut lapce, text);
         pass_autosaves(&mut lapce);
         told.push(messages(&lapce).len());
-        writable(true);
+        std::fs::remove_dir(&in_the_way).unwrap();
         type_unsaved(&mut lapce, "x");
         pass_autosaves(&mut lapce);
-        assert!(!editors_on(&lapce, "c.txt")[0].changed, "saved");
+        assert!(!editors_on(&lapce, "a.txt")[0].changed, "saved");
     }
     // The first message is still shown.
     assert_eq!(told, [1, 2]);
@@ -10521,20 +10516,14 @@ fn changes_just_before_a_folder_is_renamed_are_taken() {
 
 #[cfg(unix)]
 fn a_rename_that_fails_on_the_disk_keeps_the_file_watched() {
-    use std::os::unix::fs::PermissionsExt;
-    let mut lapce = Lapce::start(two_files().file("full/c.txt", "c\n"));
+    let mut lapce = Lapce::start(two_files());
     open_confirmed(&mut lapce, "a.txt");
-    let folder = lapce.fixture.workspace().join("full");
-    let allow = |mode| {
-        let mode = std::fs::Permissions::from_mode(mode);
-        std::fs::set_permissions(&folder, mode).unwrap();
-    };
-    allow(0o555);
-    ask_for_rename(&mut lapce, "a.txt", "full/z.txt");
+    // Too long for any disk, whoever asks.
+    let name = format!("{}.txt", "z".repeat(300));
+    ask_for_rename(&mut lapce, "a.txt", &name);
     lapce.settle();
-    allow(0o755);
     assert_eq!(on_disk(&lapce, "a.txt").as_deref(), Some("alpha\n"));
-    assert_eq!(on_disk(&lapce, "full/z.txt"), None);
+    assert_eq!(on_disk(&lapce, &name), None);
     for text in ["theirs\n", "theirs again\n"] {
         write_from_outside(&mut lapce, "a.txt", text);
     }
