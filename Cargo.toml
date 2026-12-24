@@ -70,26 +70,13 @@ psp-types = { git = "https://github.com/lapce/psp-types", rev = "f7fea28f59e7b2d
 
 lapce-xi-rope = { version = "0.4", features = ["serde"] }
 
+floem             = { version = "0.3.0", features = ["editor", "serde", "default-image-formats"] }
+floem-editor-core = { version = "0.3.0", features = ["serde"] }
+floem_mcp         = "0.3.0"
+
 lapce-core  = { path = "./lapce-core" }
 lapce-rpc   = { path = "./lapce-rpc" }
 lapce-proxy = { path = "./lapce-proxy" }
-
-[workspace.dependencies.floem]
-# path = "../floem"
-git      = "https://github.com/lapce/floem"
-rev      = "8bb95e2989bffca92eb631b2d7b9c0d06eba61bf"
-features = ["editor", "serde", "default-image-formats"]
-
-[workspace.dependencies.floem_mcp]
-# path = "../floem/crates/mcp/"
-git = "https://github.com/lapce/floem"
-rev = "8bb95e2989bffca92eb631b2d7b9c0d06eba61bf"
-
-[workspace.dependencies.floem-editor-core]
-# path = "../floem/crates/editor_core/"
-git      = "https://github.com/lapce/floem"
-rev      = "8bb95e2989bffca92eb631b2d7b9c0d06eba61bf"
-features = ["serde"]
 
 [patch.crates-io]
 # Temporarily patch lsp-types with a version that adds message-type debug
