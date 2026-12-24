@@ -2319,12 +2319,14 @@ impl EditorData {
             // what code actions are available (such as fixes for the diagnostics).
             let diagnostics = doc
                 .diagnostics()
-                .diagnostics_span
+                .diagnostics
                 .get_untracked()
-                .iter_chunks(offset..offset)
-                .filter(|(iv, _diag)| iv.start <= offset && iv.end >= offset)
-                .map(|(_iv, diag)| diag)
-                .cloned()
+                .into_iter()
+                .filter(|d| {
+                    d.range
+                        .is_some_and(|(start, end)| start <= offset && offset <= end)
+                })
+                .map(|d| d.diagnostic)
                 .collect();
 
             (position, rev, diagnostics)

@@ -28,7 +28,7 @@ use lapce_rpc::{
     plugin::{PluginId, VoltID},
     proxy::ProxyResponse,
 };
-use lapce_xi_rope::{Rope, spans::SpansBuilder};
+use lapce_xi_rope::Rope;
 use lsp_types::{
     CodeAction, CodeActionOrCommand, DiagnosticSeverity, DocumentChangeOperation,
     DocumentChanges, OneOf, Position, TextEdit, Url, WorkspaceEdit,
@@ -2474,44 +2474,8 @@ impl MainSplitData {
         let diagnostics = self.diagnostics.get_untracked();
         diagnostics
             .into_iter()
-            .filter_map(|(path, diagnostic)| {
-                let span = diagnostic.diagnostics_span.get_untracked();
-                if !span.is_empty() {
-                    let diags = span
-                        .iter()
-                        .filter_map(|(iv, diag)| {
-                            if diag.severity == Some(severity) {
-                                Some(EditorDiagnostic {
-                                    range: Some((iv.start, iv.end)),
-                                    diagnostic: diag.to_owned(),
-                                })
-                            } else {
-                                None
-                            }
-                        })
-                        .collect::<Vec<EditorDiagnostic>>();
-                    if !diags.is_empty() {
-                        Some((path, diags))
-                    } else {
-                        None
-                    }
-                } else {
-                    let diagnostics = diagnostic.diagnostics.get_untracked();
-                    let diagnostics: Vec<EditorDiagnostic> = diagnostics
-                        .into_iter()
-                        .filter(|d| d.severity == Some(severity))
-                        .map(|d| EditorDiagnostic {
-                            range: None,
-                            diagnostic: d,
-                        })
-                        .collect();
-                    if !diagnostics.is_empty() {
-                        Some((path, diagnostics))
-                    } else {
-                        None
-                    }
-                }
-            })
+            .map(|(path, data)| (path, data.of_severity(severity)))
+            .filter(|(_, diagnostics)| !diagnostics.is_empty())
             .sorted_by_key(|(path, _)| path.clone())
             .collect()
     }
@@ -2523,9 +2487,6 @@ impl MainSplitData {
             let diagnostic_data = DiagnosticData {
                 expanded: self.scope.create_rw_signal(true),
                 diagnostics: self.scope.create_rw_signal(im::Vector::new()),
-                diagnostics_span: self
-                    .scope
-                    .create_rw_signal(SpansBuilder::new(0).build()),
             };
             self.diagnostics.update(|d| {
                 d.insert(path.to_path_buf(), diagnostic_data.clone());

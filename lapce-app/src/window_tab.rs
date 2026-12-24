@@ -21,8 +21,8 @@ use floem::{
     peniko::kurbo::{Point, Rect, Vec2},
     prelude::SignalTrack,
     reactive::{
-        Memo, ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith,
-        WriteSignal,
+        Effect, Memo, ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate,
+        SignalWith, WriteSignal,
     },
     receiver_signal::ChannelSignal,
     text::{Attrs, AttrsList, FamilyOwned, LineHeightValue, TextLayout},
@@ -48,8 +48,7 @@ use lapce_rpc::{
     terminal::TermId,
 };
 use lsp_types::{
-    CodeActionOrCommand, CodeLens, Diagnostic, ProgressParams, ProgressToken,
-    ShowMessageParams,
+    CodeActionOrCommand, CodeLens, ProgressParams, ProgressToken, ShowMessageParams,
 };
 use serde_json::Value;
 use tracing::{Level, debug, error, event};
@@ -66,7 +65,7 @@ use crate::{
     config::LapceConfig,
     db::LapceDb,
     debug::{DapData, LapceBreakpoint, RunDebugMode, RunDebugProcess},
-    doc::{DocContent, LeftOut, SaveBy},
+    doc::{DocContent, EditorDiagnostic, LeftOut, SaveBy},
     editor::{
         InlineFindDirection,
         location::{EditorLocation, EditorPosition},
@@ -2183,26 +2182,29 @@ impl WindowTabData {
             }
             CoreNotification::PublishDiagnostics { diagnostics } => {
                 let path = path_from_url(&diagnostics.uri);
-                let diagnostics: im::Vector<Diagnostic> = diagnostics
+                let diagnostics: im::Vector<EditorDiagnostic> = diagnostics
                     .diagnostics
                     .clone()
                     .into_iter()
                     .sorted_by_key(|d| d.range.start)
+                    .map(EditorDiagnostic::from)
                     .collect();
 
-                self.main_split
-                    .get_diagnostic_data(&path)
-                    .diagnostics
-                    .set(diagnostics);
+                Effect::batch(|| {
+                    self.main_split
+                        .get_diagnostic_data(&path)
+                        .diagnostics
+                        .set(diagnostics);
 
-                // inform the document about the diagnostics
-                if let Some(doc) = self
-                    .main_split
-                    .docs
-                    .with_untracked(|docs| docs.get(&path).cloned())
-                {
-                    doc.init_diagnostics();
-                }
+                    // inform the document about the diagnostics
+                    if let Some(doc) = self
+                        .main_split
+                        .docs
+                        .with_untracked(|docs| docs.get(&path).cloned())
+                    {
+                        doc.init_diagnostics();
+                    }
+                });
             }
             CoreNotification::ServerStatus { params } => {
                 if params.is_ok() {

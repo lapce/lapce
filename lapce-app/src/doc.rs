@@ -96,14 +96,74 @@ use crate::{
 #[derive(Clone, Debug)]
 pub struct DiagnosticData {
     pub expanded: RwSignal<bool>,
-    pub diagnostics: RwSignal<im::Vector<Diagnostic>>,
-    pub diagnostics_span: RwSignal<Spans<Diagnostic>>,
+    /// All that the servers have told of the file, in the order of their places.
+    pub diagnostics: RwSignal<im::Vector<EditorDiagnostic>>,
+}
+
+impl DiagnosticData {
+    pub fn of_severity(
+        &self,
+        severity: DiagnosticSeverity,
+    ) -> Vec<EditorDiagnostic> {
+        self.diagnostics.with(|all| {
+            let of_it =
+                |d: &&EditorDiagnostic| d.diagnostic.severity == Some(severity);
+            all.iter().filter(of_it).cloned().collect()
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EditorDiagnostic {
+    /// Where it is in the text of an open file, after the edits since. Start and end can be the same
+    /// place.
     pub range: Option<(usize, usize)>,
     pub diagnostic: Diagnostic,
+}
+
+impl From<Diagnostic> for EditorDiagnostic {
+    fn from(diagnostic: Diagnostic) -> Self {
+        EditorDiagnostic {
+            range: None,
+            diagnostic,
+        }
+    }
+}
+
+impl EditorDiagnostic {
+    /// Its place, if any of it is on `line`.
+    fn on_line(&self, buffer: &Buffer, line: usize) -> Option<(usize, usize)> {
+        let (start, end) = self.range?;
+        let first = buffer.line_of_offset(start);
+        let is_on = first <= line && line <= last_line(buffer, start, end);
+        is_on.then_some((start, end))
+    }
+}
+
+/// The line of the last character. A range up to a line's start is not on that line.
+fn last_line(buffer: &Buffer, start: usize, end: usize) -> usize {
+    let last = if end > start { end - 1 } else { end };
+    buffer.line_of_offset(last)
+}
+
+/// What is underlined for a place between two characters: the one after it, or the one before it at
+/// the end of a line.
+fn underlined(
+    buffer: &Buffer,
+    line: usize,
+    start: usize,
+    end: usize,
+) -> (usize, usize) {
+    if start < end {
+        return (start, end);
+    }
+    let line_end = buffer.line_end_offset(line, true);
+    if start < line_end {
+        (start, buffer.next_grapheme_offset(start, 1, line_end))
+    } else {
+        let line_start = buffer.offset_of_line(line);
+        (buffer.prev_grapheme_offset(start, 1, line_start), start)
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
@@ -414,7 +474,6 @@ impl Doc {
             diagnostics: DiagnosticData {
                 expanded: cx.create_rw_signal(true),
                 diagnostics: cx.create_rw_signal(im::Vector::new()),
-                diagnostics_span: cx.create_rw_signal(SpansBuilder::new(0).build()),
             },
             completion_lens: cx.create_rw_signal(None),
             completion_pos: cx.create_rw_signal((0, 0)),
@@ -473,7 +532,6 @@ impl Doc {
             diagnostics: DiagnosticData {
                 expanded: cx.create_rw_signal(true),
                 diagnostics: cx.create_rw_signal(im::Vector::new()),
-                diagnostics_span: cx.create_rw_signal(SpansBuilder::new(0).build()),
             },
             completion_lens: cx.create_rw_signal(None),
             completion_pos: cx.create_rw_signal((0, 0)),
@@ -1367,34 +1425,37 @@ impl Doc {
 
     /// Update the diagnostics' positions after an edit so that they appear in the correct place.
     fn update_diagnostics(&self, delta: &RopeDelta) {
-        if self
-            .diagnostics
-            .diagnostics
-            .with_untracked(|d| d.is_empty())
-        {
-            return;
+        let mut diagnostics = self.diagnostics.diagnostics.get_untracked();
+        let mut transformer = Transformer::new(delta);
+        let mut moved = false;
+        for n in 0..diagnostics.len() {
+            let range = diagnostics[n].range.map(|(start, end)| {
+                let start = transformer.transform(start, true);
+                (start, transformer.transform(end, false).max(start))
+            });
+            if diagnostics[n].range != range {
+                diagnostics[n].range = range;
+                moved = true;
+            }
         }
-
-        self.diagnostics.diagnostics_span.update(|diagnostics| {
-            diagnostics.apply_shape(delta);
-        });
+        if moved {
+            self.diagnostics.diagnostics.set(diagnostics);
+        }
     }
 
     /// init diagnostics offset ranges from lsp positions
     pub fn init_diagnostics(&self) {
-        let len = self.buffer.with_untracked(|b| b.len());
-        let diagnostics = self.diagnostics.diagnostics.get_untracked();
-
-        let span = self.buffer.with_untracked(|buffer| {
-            let mut span = SpansBuilder::new(len);
-            for diag in diagnostics.iter() {
-                let start = buffer.offset_of_position(&diag.range.start);
-                let end = buffer.offset_of_position(&diag.range.end);
-                span.add_span(Interval::new(start, end), diag.to_owned());
+        let mut diagnostics = self.diagnostics.diagnostics.get_untracked();
+        self.buffer.with_untracked(|buffer| {
+            for diagnostic in diagnostics.iter_mut() {
+                let range = diagnostic.diagnostic.range;
+                let start = buffer.offset_of_position(&range.start);
+                let end = buffer.offset_of_position(&range.end);
+                // A server can name them the wrong way round.
+                diagnostic.range = Some((start.min(end), start.max(end)));
             }
-            span.build()
         });
-        self.diagnostics.diagnostics_span.set(span);
+        self.diagnostics.diagnostics.set(diagnostics);
 
         self.clear_text_cache();
         self.clear_code_actions();
@@ -2276,14 +2337,14 @@ impl DocumentPhantom for Doc {
                     .editor
                     .enable_error_lens
                     .then_some(())
-                    .map(|_| self.diagnostics.diagnostics_span.get_untracked())
+                    .map(|_| self.diagnostics.diagnostics.get_untracked())
                     .map(|diags| {
                         diags
-                            .iter_chunks(start_offset..end_offset)
-                            .filter_map(|(iv, diag)| {
-                                let end = iv.end();
-                                let end_line = buffer.line_of_offset(end);
-                                if end_line == line
+                            .iter()
+                            .filter_map(|diagnostic| {
+                                let (start, end) = diagnostic.range?;
+                                let diag = &diagnostic.diagnostic;
+                                if last_line(buffer, start, end) == line
                                     && diag.severity < Some(DiagnosticSeverity::HINT)
                                 {
                                     let fg = {
@@ -2608,58 +2669,53 @@ impl Styling for DocStyling {
             });
         layout_line.extra_style.extend(phantom_styles);
 
-        let (start_offset, end_offset) = doc.buffer.with_untracked(|buffer| {
-            (buffer.offset_of_line(line), buffer.offset_of_line(line + 1))
+        let on_line: Vec<_> = doc.buffer.with_untracked(|buffer| {
+            let line_start = buffer.offset_of_line(line);
+            let of_line = |diagnostic: &EditorDiagnostic| {
+                let (start, end) = diagnostic.on_line(buffer, line)?;
+                let (start, end) = underlined(buffer, line, start, end);
+                let col = |offset: usize| offset.saturating_sub(line_start);
+                Some((col(start), col(end), diagnostic.diagnostic.severity))
+            };
+            doc.diagnostics
+                .diagnostics
+                .with_untracked(|all| all.iter().filter_map(of_line).collect())
         });
 
         let mut max_severity: Option<DiagnosticSeverity> = None;
-        doc.diagnostics.diagnostics_span.with_untracked(|diags| {
-            diags
-                .iter_chunks(start_offset..end_offset)
-                .for_each(|(iv, diag)| {
-                    let start = iv.start();
-                    let end = iv.end();
+        for (start, end, severity) in on_line {
+            if severity < Some(DiagnosticSeverity::HINT) {
+                let start = phantom_text.col_after(start, true);
+                let end = phantom_text.col_after(end, false);
 
-                    if start <= end_offset
-                        && end >= start_offset
-                        && diag.severity < Some(DiagnosticSeverity::HINT)
-                    {
-                        let start = start.saturating_sub(start_offset);
-                        let end = end - start_offset;
-                        let start = phantom_text.col_after(start, true);
-                        let end = phantom_text.col_after(end, false);
-
-                        match (diag.severity, max_severity) {
-                            (Some(severity), Some(max)) => {
-                                if severity < max {
-                                    max_severity = Some(severity);
-                                }
-                            }
-                            (Some(severity), None) => {
-                                max_severity = Some(severity);
-                            }
-                            _ => {}
+                match (severity, max_severity) {
+                    (Some(severity), Some(max)) => {
+                        if severity < max {
+                            max_severity = Some(severity);
                         }
-
-                        let color_name = match diag.severity {
-                            Some(DiagnosticSeverity::ERROR) => {
-                                LapceColor::LAPCE_ERROR
-                            }
-                            _ => LapceColor::LAPCE_WARN,
-                        };
-                        let color = config.color(color_name);
-                        let styles = extra_styles_for_range(
-                            layout,
-                            start,
-                            end,
-                            None,
-                            None,
-                            Some(color),
-                        );
-                        layout_line.extra_style.extend(styles);
                     }
-                });
-        });
+                    (Some(severity), None) => {
+                        max_severity = Some(severity);
+                    }
+                    _ => {}
+                }
+
+                let color_name = match severity {
+                    Some(DiagnosticSeverity::ERROR) => LapceColor::LAPCE_ERROR,
+                    _ => LapceColor::LAPCE_WARN,
+                };
+                let color = config.color(color_name);
+                let styles = extra_styles_for_range(
+                    layout,
+                    start,
+                    end,
+                    None,
+                    None,
+                    Some(color),
+                );
+                layout_line.extra_style.extend(styles);
+            }
+        }
 
         // Add the styling for the diagnostic severity, if applicable
         if let Some(max_severity) = max_severity {
