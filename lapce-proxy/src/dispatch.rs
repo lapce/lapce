@@ -2226,6 +2226,49 @@ mod tests {
         }
     }
 
+    /// A request can be on its way while the file is renamed.
+    #[test]
+    fn requests_by_the_old_name_of_a_renamed_file_reach_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let (old, new) = (folder.path().join("a.txt"), folder.path().join("z.txt"));
+        std::fs::write(&old, "alpha\n").unwrap();
+        let proxy = proxy();
+        let ask = |request| answer(&proxy, request).expect("an answer").unwrap();
+        ask(ProxyRequest::NewBuffer {
+            buffer_id: BufferId::next(),
+            path: old.clone(),
+        });
+        ask(ProxyRequest::RenamePath {
+            from: old.clone(),
+            to: new.clone(),
+        });
+        std::fs::write(&new, "theirs\n").unwrap();
+        let save = || ProxyRequest::Save {
+            rev: 1,
+            path: old.clone(),
+            create_parents: true,
+            autosave: false,
+            over: Overwrite::Nothing,
+        };
+        assert!(matches!(ask(save()), ProxyResponse::SaveRefused { .. }));
+        let check = ProxyRequest::CheckSave {
+            path: old.clone(),
+            over: Overwrite::Nothing,
+        };
+        assert!(matches!(ask(check), ProxyResponse::SaveRefused { .. }));
+        let read = ask(ProxyRequest::ReadDiskText { path: old.clone() });
+        let ProxyResponse::DiskText { content, on_disk } = read else {
+            panic!("{read:?}");
+        };
+        assert_eq!(content, "theirs\n");
+        proxy.notification(ProxyNotification::TextComesFrom {
+            path: old.clone(),
+            on_disk,
+        });
+        assert!(matches!(ask(save()), ProxyResponse::SaveResponse { .. }));
+        assert_eq!(std::fs::read_to_string(&new).unwrap(), "alpha\n");
+    }
+
     #[test]
     fn a_file_that_is_gone_is_awaited_in_no_folder_right_under_the_root() {
         let folder = tempfile::tempdir().unwrap();

@@ -960,6 +960,18 @@ pub const ALL: &[Test] = &[
         a_file_that_stayed_the_same_over_a_restart_is_not_asked_about,
     ),
     Test::headless_only(
+        "an_untitled_file_saved_once_is_asked_about_after_a_restart",
+        an_untitled_file_saved_once_is_asked_about_after_a_restart,
+    ),
+    Test::headless_only(
+        "text_typed_after_a_save_is_restored_unmarked",
+        text_typed_after_a_save_is_restored_unmarked,
+    ),
+    Test::headless_only(
+        "an_older_proxy_is_not_asked_before_a_save_formats",
+        an_older_proxy_is_not_asked_before_a_save_formats,
+    ),
+    Test::headless_only(
         "a_session_of_an_older_lapce_has_no_mark",
         a_session_of_an_older_lapce_has_no_mark,
     ),
@@ -8838,6 +8850,8 @@ fn a_change_under_the_old_time_is_asked_about() {
     type_unsaved(&mut lapce, "MINE ");
     save_and_answer(&mut lapce, "a.txt", "Cancel");
     assert_eq!(on_disk(&lapce, "a.txt").as_deref(), Some("omega\n"));
+    // No report comes of it, so the refusal has set the mark.
+    assert!(has_node(&lapce.snapshot(), &changed("a.txt")), "marked");
 }
 
 /// Only a check at the save itself can find it: macOS says nothing until the writer closes the file.
@@ -8998,6 +9012,62 @@ fn a_file_that_stayed_the_same_over_a_restart_is_not_asked_about() {
         std::fs::write(fixture.workspace().join("a.txt"), "alpha\n").unwrap();
     });
     save_unasked(&mut lapce, "a.txt");
+}
+
+fn an_untitled_file_saved_once_is_asked_about_after_a_restart() {
+    let mut lapce = Lapce::start(two_files());
+    open_an_untitled_file(&mut lapce);
+    type_unsaved(&mut lapce, "NEW");
+    save_untitled_as(&mut lapce, "z.txt");
+    wait_saved(&mut lapce, "z.txt", "NEW");
+    type_unsaved(&mut lapce, "MORE ");
+    let fixture = lapce.fixture.clone();
+    drop(lapce);
+    std::fs::write(fixture.workspace().join("z.txt"), "theirs\n").unwrap();
+    let mut lapce = Lapce::start(fixture);
+    lapce.settle();
+    assert!(has_node(&lapce.snapshot(), &changed("z.txt")), "marked");
+    save_and_answer(&mut lapce, "z.txt", "Cancel");
+    assert_eq!(on_disk(&lapce, "z.txt").as_deref(), Some("theirs\n"));
+}
+
+fn text_typed_after_a_save_is_restored_unmarked() {
+    let mut lapce = Lapce::start(two_files());
+    open_confirmed(&mut lapce, "a.txt");
+    type_unsaved(&mut lapce, "ONE ");
+    save_unasked(&mut lapce, "a.txt");
+    type_unsaved(&mut lapce, "TWO ");
+    let mut lapce = restart(lapce);
+    assert_eq!(editors_on(&lapce, "a.txt")[0].text, "TWO ONE alpha\n");
+    assert!(!has_node(&lapce.snapshot(), &changed("a.txt")), "marked");
+    save_unasked(&mut lapce, "a.txt");
+}
+
+/// It gives no answer to a request it does not know, so the save would never go on.
+fn an_older_proxy_is_not_asked_before_a_save_formats() {
+    let mut lapce = Lapce::start(two_files());
+    open_confirmed(&mut lapce, "a.txt");
+    let goes_on = read_first_tab(&lapce, |tab| {
+        use floem::reactive::SignalGet;
+        use lapce_app::doc::SaveBy;
+        use lapce_rpc::disk::Overwrite;
+        let doc = tab.main_split.active_editor.get_untracked().unwrap().doc();
+        // An older proxy does not say it.
+        *doc.text_from.borrow_mut() = None;
+        let went_on = std::rc::Rc::new(std::cell::Cell::new(false));
+        let format = {
+            let went_on = went_on.clone();
+            move |_, _, _| went_on.set(true)
+        };
+        doc.check_before_format(
+            SaveBy::Autosave,
+            Overwrite::Nothing,
+            Box::new(|| {}),
+            format,
+        );
+        went_on.get()
+    });
+    assert!(goes_on, "waits for an answer");
 }
 
 fn a_session_of_an_older_lapce_has_no_mark() {
