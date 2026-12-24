@@ -382,6 +382,7 @@ impl WindowTabData {
         }
 
         let proxy = new_proxy(
+            cx,
             workspace.clone(),
             all_disabled_volts,
             window_common.extra_plugin_paths.as_ref().clone(),
