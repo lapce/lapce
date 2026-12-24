@@ -9973,13 +9973,15 @@ fn an_autosave_that_keeps_failing_says_so_once() {
     let mut lapce = Lapce::start(autosaving(fixture));
     open_path(&mut lapce, new.clone());
     std::fs::create_dir(&new).unwrap();
+    // Without a click, which could close the message.
     for _ in 0..4 {
-        type_unsaved(&mut lapce, "x");
+        lapce.type_text("x");
+        lapce.settle();
         pass_autosaves(&mut lapce);
     }
     assert_eq!(messages(&lapce).len(), 1, "{:?}", messages(&lapce));
     std::fs::remove_dir(&new).unwrap();
-    save(&mut lapce);
+    lapce.press_command_key("s", &[]);
     wait_saved(&mut lapce, "new.txt", "xxxx");
 }
 
