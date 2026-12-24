@@ -6,7 +6,6 @@ use std::{
 
 use floem::{
     ParentView, Renderer, View, ViewId,
-    action::{set_ime_allowed, set_ime_cursor_area},
     context::{PaintCx, StyleCx},
     event::listener,
     kurbo::Stroke,
@@ -38,6 +37,7 @@ use floem::{
         },
         scroll::{PropagatePointerWheel, Scroll},
     },
+    window::Window,
 };
 use itertools::Itertools;
 use lapce_core::{
@@ -252,12 +252,12 @@ pub fn editor_view(
             if !cursor.with(|c| c.is_insert()) {
                 if ime_allowed.get_untracked() {
                     ime_allowed.set(false);
-                    set_ime_allowed(false);
+                    Window::current().set_ime_allowed(false);
                 }
             } else {
                 if !ime_allowed.get_untracked() {
                     ime_allowed.set(true);
-                    set_ime_allowed(true);
+                    Window::current().set_ime_allowed(true);
                 }
                 let (offset, affinity) = cursor.with(|c| (c.offset(), c.affinity()));
                 // The point follows the wrap, which building its layout does not track.
@@ -267,7 +267,7 @@ pub fn editor_view(
                 let viewport = editor_viewport.get();
                 let pos = window_origin
                     + (point_below.x - viewport.x0, point_below.y - viewport.y0);
-                set_ime_cursor_area(pos, Size::new(800.0, 600.0));
+                Window::current().set_ime_cursor_area(pos, Size::new(800.0, 600.0));
             }
         }
     });

@@ -8,7 +8,6 @@ use std::{path::PathBuf, rc::Rc};
 use floem::{
     ParentView, View,
     accesskit::Role,
-    action::show_context_menu,
     event::listener,
     menu::Menu,
     peniko::kurbo::Rect,
@@ -19,6 +18,7 @@ use floem::{
         Decorators, Label, Stack, Svg,
         editor::view::{LineRegion, cursor_caret},
     },
+    window::Window,
 };
 use lapce_core::buffer::rope_text::RopeText;
 use lapce_rpc::source_control::FileDiff;
@@ -398,7 +398,7 @@ fn file_diffs_view(source_control: SourceControlData) -> impl View {
                     if pointer_event.button == Some(PointerButton::Secondary) {
                         let menu = Menu::new()
                             .item("Discard Changes", |i| i.action(discard));
-                        show_context_menu(menu, None);
+                        Window::current().show_context_menu(menu, None);
                     }
                 }
             })

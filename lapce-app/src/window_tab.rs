@@ -12,8 +12,8 @@ use std::{
 
 use alacritty_terminal::vte::ansi::Handler;
 use floem::{
-    Timer, ViewId,
-    action::{open_file, remove_overlay},
+    Application, Timer, ViewId,
+    action::open_file,
     event::ImeEvent,
     file::FileDialogOptions,
     kurbo::Size,
@@ -27,6 +27,7 @@ use floem::{
     text::{Attrs, AttrsList, FamilyOwned, LineHeightValue, TextLayout},
     ui_events::keyboard::Modifiers,
     views::editor::core::buffer::rope_text::RopeText,
+    window::Window,
 };
 use im::HashMap;
 use indexmap::IndexMap;
@@ -1503,7 +1504,7 @@ impl WindowTabData {
             }
             PreviousError => {}
             Quit => {
-                floem::quit_app();
+                Application::quit();
             }
             RevealInPanel => {
                 if let Some(editor_data) =
@@ -3124,7 +3125,7 @@ impl WindowTabData {
             }
             old
         }) {
-            remove_overlay(old_id);
+            Window::current().remove_overlay(old_id);
         }
     }
 

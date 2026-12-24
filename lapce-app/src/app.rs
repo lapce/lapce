@@ -23,7 +23,6 @@ use clap::Parser;
 use floem::{
     IntoView, ParentView, View,
     accesskit::Role,
-    action::show_context_menu,
     event::{EventPropagation, listener},
     menu::Menu,
     peniko::{
@@ -52,7 +51,7 @@ use floem::{
         editor::{core::register::Clipboard, text::SystemClipboard},
         scroll::{PropagatePointerWheel, Scroll, VerticalScrollAsHorizontal},
     },
-    window::{ResizeDirection, WindowConfig, WindowId},
+    window::{ResizeDirection, Window, WindowConfig, WindowId},
 };
 use lapce_core::{
     command::{EditCommand, FocusCommand},
@@ -327,10 +326,10 @@ impl AppData {
             ..Default::default()
         };
         let app_data = self.clone();
-        floem::new_window(
-            move |window_id| {
+        Window::open(
+            move |window| {
                 app_data.app_view(
-                    window_id,
+                    window,
                     WindowInfo {
                         size: Size::ZERO,
                         pos: Point::ZERO,
@@ -378,7 +377,7 @@ impl AppData {
                 }
             }
             AppCommand::CloseWindow(window_id) => {
-                floem::close_window(window_id);
+                Window::from(window_id).close();
             }
             AppCommand::NewWindow { folder } => {
                 self.new_window(folder);
@@ -459,8 +458,8 @@ impl AppData {
                 };
                 let app_data = self.clone();
                 let files = files.take().unwrap_or_default();
-                app = app.window(
-                    move |window_id| app_data.app_view(window_id, info, files),
+                app = app.open_window(
+                    move |window| app_data.app_view(window, info, files),
                     Some(config),
                 );
                 initial_windows += 1;
@@ -482,10 +481,8 @@ impl AppData {
                             config
                         };
                         let app_data = self.clone();
-                        app = app.window(
-                            move |window_id| {
-                                app_data.app_view(window_id, info, vec![])
-                            },
+                        app = app.open_window(
+                            move |window| app_data.app_view(window, info, vec![]),
                             Some(config),
                         );
                         initial_windows += 1;
@@ -523,13 +520,9 @@ impl AppData {
                 config
             };
             let app_data = self.clone();
-            app = app.window(
-                move |window_id| {
-                    app_data.app_view(
-                        window_id,
-                        info,
-                        files.take().unwrap_or_default(),
-                    )
+            app = app.open_window(
+                move |window| {
+                    app_data.app_view(window, info, files.take().unwrap_or_default())
                 },
                 Some(config),
             );
@@ -540,10 +533,11 @@ impl AppData {
 
     fn app_view(
         &self,
-        window_id: WindowId,
+        app_window: Window,
         info: WindowInfo,
         files: Vec<PathObject>,
     ) -> impl View + use<> {
+        let window_id = app_window.id().expect("a window that opens has an id");
         let app_view_id = RwSignal::new(floem::ViewId::new());
         let window_data = WindowData::new(
             window_id,
@@ -4686,7 +4680,7 @@ pub fn launch() {
                 if let Some(window_tab) = app_data.active_window_tab() {
                     window_tab.open_paths(&paths);
                     // focus window after open doc
-                    floem::action::focus_window();
+                    Window::current().focus();
                 }
             }
         });
@@ -5028,5 +5022,5 @@ fn tab_secondary_click(
                 });
             })
         });
-    show_context_menu(menu, None);
+    Window::current().show_context_menu(menu, None);
 }

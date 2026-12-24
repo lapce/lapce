@@ -4,7 +4,6 @@ use std::{collections::BTreeMap, rc::Rc, sync::Arc, time::Duration};
 use floem::{
     IntoView, ParentView, Timer, View,
     accesskit::{Role, Toggled},
-    action::remove_overlay,
     event::listener,
     peniko::kurbo::{Point, Rect, Size},
     reactive::{
@@ -18,6 +17,7 @@ use floem::{
         Decorators, Empty, Label, Stack, Svg, VirtualStack, VirtualVector,
         scroll::{PropagatePointerWheel, Scroll},
     },
+    window::Window,
 };
 use indexmap::IndexMap;
 use inflector::Inflector;
@@ -1280,7 +1280,7 @@ fn dropdown_view(
             if expanded.get() {
                 let item = item.clone();
                 let dropdown = dropdown.clone();
-                let id = floem::window::Window::current().add_overlay(move || {
+                let id = Window::current().add_overlay(move || {
                     dropdown_scroll(
                         &item.clone(),
                         current_value,
@@ -1296,7 +1296,7 @@ fn dropdown_view(
                 });
                 overlay_id.set(id);
             } else if let Some(id) = overlay_id.get_untracked() {
-                remove_overlay(id);
+                Window::current().remove_overlay(id);
                 overlay_id.set(None);
             }
         });
@@ -1366,7 +1366,7 @@ fn dropdown_view(
         })
         .on_cleanup(move || {
             if let Some(id) = overlay_id.get_untracked() {
-                remove_overlay(id);
+                Window::current().remove_overlay(id);
             }
         })
 }

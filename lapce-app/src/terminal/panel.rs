@@ -1,6 +1,9 @@
 use std::{collections::HashMap, path::PathBuf, rc::Rc, sync::Arc};
 
-use floem::reactive::{Memo, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith};
+use floem::{
+    reactive::{Memo, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
+    window::Window,
+};
 use lapce_core::mode::Mode;
 use lapce_rpc::{
     dap_types::{
@@ -676,7 +679,7 @@ impl TerminalPanelData {
         if let Some(dap) = dap {
             dap.stopped(self.cx, stopped, stack_frames, variables);
         }
-        floem::action::focus_window();
+        Window::current().focus();
     }
 
     pub fn dap_continue(&self, term_id: TermId) -> Option<()> {

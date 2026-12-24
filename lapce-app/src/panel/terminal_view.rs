@@ -2,7 +2,6 @@ use std::rc::Rc;
 
 use floem::{
     ParentView, View, ViewId,
-    action::show_context_menu,
     event::{EventPropagation, listener},
     kurbo::Size,
     menu::Menu,
@@ -12,6 +11,7 @@ use floem::{
         Decorators, Empty, Label, Stack, Svg, Tab,
         scroll::{Scroll, VerticalScrollAsHorizontal},
     },
+    window::Window,
 };
 use lapce_rpc::terminal::TermId;
 
@@ -420,5 +420,5 @@ fn tab_secondary_click(
                 });
             })
         });
-    show_context_menu(menu, None);
+    Window::current().show_context_menu(menu, None);
 }

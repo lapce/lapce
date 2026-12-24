@@ -10,7 +10,6 @@ use std::{
 use crossbeam_channel::RecvTimeoutError;
 use floem::{
     Timer, ViewId,
-    action::show_context_menu,
     kurbo::{Point, Rect, Vec2},
     menu::Menu,
     prelude::SignalTrack,
@@ -32,6 +31,7 @@ use floem::{
         },
         visual_line::{ConfigId, Lines, TextLayoutProvider, VLine, VLineInfo},
     },
+    window::Window,
 };
 use itertools::Itertools;
 use lapce_core::{
@@ -3145,7 +3145,7 @@ impl EditorData {
                 menu = menu.separator();
             }
         }
-        show_context_menu(menu, None);
+        Window::current().show_context_menu(menu, None);
     }
 
     #[instrument]

@@ -6041,14 +6041,16 @@ fn each_state_reaches_the_semantics_stream_without_a_frame() {
             accessibility::TreeUpdates,
             accesskit::{Role, Toggled},
             reactive::{SignalGet, SignalUpdate},
-            window::WindowIdExt,
+            window::Window,
         };
         use lapce_app::panel::{kind::PanelKind, position::PanelContainerPosition};
         use lapce_rpc::{
             file::{FileNodeViewKind, Naming, NamingState, NewNode},
             source_control::FileDiff,
         };
-        let root = lapce.app.windows()[0].root_view().expect("a root view");
+        let root = Window::from(lapce.app.windows()[0])
+            .root_view()
+            .expect("a root view");
         let mut updates = TreeUpdates::new(root);
         let _ = updates.next_update();
         let tab = first_tab(lapce);

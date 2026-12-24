@@ -3,7 +3,6 @@ use std::{collections::HashSet, rc::Rc, sync::atomic::AtomicU64};
 use anyhow::Result;
 use floem::{
     IntoView, ParentView, View,
-    action::show_context_menu,
     event::listener,
     kurbo::Rect,
     menu::Menu,
@@ -11,6 +10,7 @@ use floem::{
     style::CursorStyle,
     ui_events::keyboard::Modifiers,
     views::{Decorators, Empty, Img, Label, RichText, Scroll, Stack, Svg},
+    window::Window,
 };
 use indexmap::IndexMap;
 use lapce_core::{command::EditCommand, directory::Directory, mode::Mode};
@@ -817,7 +817,7 @@ pub fn plugin_info_view(plugin: PluginData, volt: VoltID) -> impl View {
                                 meta.to_owned(),
                                 latest.clone().unwrap_or_else(|| info.to_owned()),
                             );
-                            show_context_menu(menu, None);
+                            Window::current().show_context_menu(menu, None);
                         } else {
                             local_plugin.install_volt(info.to_owned());
                         }

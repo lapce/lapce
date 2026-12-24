@@ -8,6 +8,7 @@ use floem::{
     reactive::{Memo, ReadSignal, RwSignal, SignalGet, SignalUpdate, SignalWith},
     style::{AlignItems, CursorStyle, JustifyContent},
     views::{Decorators, DragWindowArea, Empty, Label, Stack, Svg},
+    window::Window,
 };
 use lapce_core::meta;
 use lapce_rpc::proxy::ProxyStatus;
@@ -539,7 +540,7 @@ pub fn window_controls_view(
             clickable_icon(
                 || LapceIcons::WINDOW_MINIMIZE,
                 || {
-                    floem::action::minimize_window();
+                    Window::current().set_minimized(true);
                 },
                 || false,
                 || false,
@@ -556,9 +557,8 @@ pub fn window_controls_view(
                     }
                 },
                 move || {
-                    floem::action::set_window_maximized(
-                        !window_maximized.get_untracked(),
-                    );
+                    Window::current()
+                        .set_maximized(!window_maximized.get_untracked());
                 },
                 || false,
                 || false,

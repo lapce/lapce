@@ -2,7 +2,6 @@ use std::{cell::Cell, rc::Rc, sync::Arc};
 
 use floem::{
     Renderer, View, ViewId,
-    action::{set_ime_allowed, set_ime_cursor_area},
     context::EventCx,
     event::{Event, EventPropagation, ImeEvent, listener},
     kurbo::Stroke,
@@ -24,6 +23,7 @@ use floem::{
     ui_events::keyboard::{Key, KeyboardEvent, Modifiers, NamedKey},
     ui_events::pointer::{PointerButton, PointerEvent},
     views::Decorators,
+    window::Window,
 };
 use lapce_core::{
     buffer::rope_text::RopeText,
@@ -247,7 +247,7 @@ fn text_input_full<T: KeyPressFocus + 'static>(
             if focus {
                 if !ime_allowed.get_untracked() {
                     ime_allowed.set(true);
-                    set_ime_allowed(true);
+                    Window::current().set_ime_allowed(true);
                 }
                 let cursor_line = cursor_line.get();
 
@@ -258,7 +258,8 @@ fn text_input_full<T: KeyPressFocus + 'static>(
                         cursor_line.p1.x - viewport.x0,
                         cursor_line.p1.y - viewport.y0,
                     );
-                set_ime_cursor_area(origin, Size::new(800.0, 600.0));
+                Window::current()
+                    .set_ime_cursor_area(origin, Size::new(800.0, 600.0));
             }
         });
     }

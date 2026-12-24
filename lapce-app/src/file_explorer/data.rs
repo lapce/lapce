@@ -8,12 +8,12 @@ use std::{
 };
 
 use floem::{
-    action::show_context_menu,
     event::EventPropagation,
     menu::Menu,
     reactive::{ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
     ui_events::keyboard::Modifiers,
     views::editor::text::SystemClipboard,
+    window::Window,
 };
 use globset::Glob;
 use lapce_core::{
@@ -717,7 +717,7 @@ impl FileExplorerData {
             })
         });
 
-        show_context_menu(menu, None);
+        Window::current().show_context_menu(menu, None);
     }
 
     pub fn middle_click(&self, path: &Path) -> EventPropagation {
