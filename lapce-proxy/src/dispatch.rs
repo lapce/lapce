@@ -24,6 +24,7 @@ use lapce_rpc::{
     RequestId, RpcError,
     buffer::BufferId,
     core::{CoreNotification, CoreRpcHandler, FileChanged},
+    disk::{DiskStamp, Overwrite},
     file::{FileNodeItem, path_after_rename},
     file_line::FileLine,
     proxy::{
@@ -43,7 +44,8 @@ use lsp_types::{
 use parking_lot::Mutex;
 
 use crate::{
-    buffer::{Buffer, get_mod_time, load_file},
+    buffer::{Buffer, Saved, get_mod_time},
+    disk,
     plugin::{PluginCatalogRpcHandler, catalog::PluginCatalog},
     quiet_paths::when_quiet,
     terminal::{Terminal, TerminalSender},
@@ -156,6 +158,12 @@ impl ProxyHandler for Dispatcher {
                     sender.send(Msg::Shutdown);
                 }
                 self.proxy_rpc.shutdown();
+            }
+            TextComesFrom { path, on_disk } => {
+                let path = self.current_path(path);
+                if let Some(buffer) = self.buffers.get_mut(&path) {
+                    buffer.text_from = on_disk;
+                }
             }
             Update { path, delta, rev } => {
                 let path = self.current_path(path);
@@ -405,6 +413,7 @@ impl ProxyHandler for Dispatcher {
                 let buffer = Buffer::new(buffer_id, path.clone());
                 let content = buffer.rope.to_string();
                 let read_only = buffer.read_only;
+                let text_from = buffer.text_from.clone();
                 self.tell_opened(&buffer);
                 let on_disk = path.exists();
                 self.watch_open_file(&path);
@@ -415,6 +424,7 @@ impl ProxyHandler for Dispatcher {
                         content,
                         read_only,
                         on_disk,
+                        text_from: Some(text_from),
                     }),
                 );
             }
@@ -880,6 +890,7 @@ impl ProxyHandler for Dispatcher {
                 path,
                 create_parents,
                 autosave,
+                over,
             } => {
                 let path = self.current_path(path);
                 let Some(buffer) = self.buffers.get_mut(&path) else {
@@ -895,20 +906,65 @@ impl ProxyHandler for Dispatcher {
                     self.open_file_reported(path);
                     return self.respond_rpc(id, Err(error));
                 }
-                let result = buffer
-                    .save(rev, create_parents)
-                    .map(|_r| {
-                        self.catalog_rpc
-                            .did_save_text_document(&path, buffer.rope.clone());
-                        ProxyResponse::SaveResponse {}
-                    })
-                    .map_err(|e| RpcError {
+                let result = buffer.save(rev, create_parents, &over);
+                let on_disk = Some(buffer.text_from.clone());
+                let written = matches!(result, Ok(Saved::Written));
+                if written {
+                    self.catalog_rpc
+                        .did_save_text_document(&path, buffer.rope.clone());
+                }
+                let result = match result {
+                    Ok(Saved::Written) => {
+                        Ok(ProxyResponse::SaveResponse { on_disk })
+                    }
+                    Ok(Saved::Refused(on_disk)) => {
+                        Ok(ProxyResponse::SaveRefused { on_disk })
+                    }
+                    // Only an app that names what it writes over knows the answers of its own.
+                    Ok(Saved::Broken(message)) if over != Overwrite::Anything => {
+                        Ok(ProxyResponse::SaveBroken { message, on_disk })
+                    }
+                    Ok(Saved::Broken(message)) => Err(RpcError { code: 0, message }),
+                    Err(err) => Err(RpcError {
                         code: 0,
-                        message: e.to_string(),
-                    });
-                if is_new && result.is_ok() {
+                        message: err.to_string(),
+                    }),
+                };
+                if is_new && written {
                     self.watch_open_file(&path);
                 }
+                self.respond_rpc(id, result);
+            }
+            CheckSave { path, over } => {
+                let path = self.current_path(path);
+                let result = match self.buffers.get_mut(&path) {
+                    Some(buffer) => match buffer.check_save(&over) {
+                        Ok(None) => Ok(ProxyResponse::Success {}),
+                        Ok(Some(on_disk)) => {
+                            Ok(ProxyResponse::SaveRefused { on_disk })
+                        }
+                        Err(err) => Err(RpcError {
+                            code: 0,
+                            message: err.to_string(),
+                        }),
+                    },
+                    None => Err(not_open(&path)),
+                };
+                self.respond_rpc(id, result);
+            }
+            ReadDiskText { path } => {
+                let path = self.current_path(path);
+                let result = disk::read(&path)
+                    .map_err(|err| err.to_string())
+                    .and_then(|read| {
+                        let content = String::from_utf8(read.bytes)
+                            .map_err(|_| "it is not UTF-8 text".to_string())?;
+                        Ok(ProxyResponse::DiskText {
+                            content,
+                            on_disk: read.stamp,
+                        })
+                    })
+                    .map_err(|message| RpcError { code: 0, message });
                 self.respond_rpc(id, result);
             }
             SaveBufferAs {
@@ -921,16 +977,19 @@ impl ProxyHandler for Dispatcher {
                 let mut buffer = Buffer::new(buffer_id, path.clone());
                 buffer.rope = Rope::from(content);
                 buffer.rev = rev;
-                let result = buffer
-                    .save(rev, create_parents)
-                    .map(|_| {
+                // The person has chosen the file, and the dialog has asked about one that is there.
+                let result = buffer.save(rev, create_parents, &Overwrite::Anything);
+                let result = match result {
+                    Ok(Saved::Written) => {
+                        let on_disk = Some(buffer.text_from.clone());
                         self.open_buffer(buffer);
-                        ProxyResponse::Success {}
-                    })
-                    .map_err(|e| RpcError {
-                        code: 0,
-                        message: e.to_string(),
-                    });
+                        Ok(ProxyResponse::SaveResponse { on_disk })
+                    }
+                    Ok(Saved::Refused(_)) => Err("the file has changed".to_string()),
+                    Ok(Saved::Broken(message)) => Err(message),
+                    Err(err) => Err(err.to_string()),
+                }
+                .map_err(|message| RpcError { code: 0, message });
                 self.respond_rpc(id, result);
             }
             CreateFile { path } => {
@@ -1278,12 +1337,15 @@ impl Dispatcher {
             if !deleted && mod_time == buffer.mod_time {
                 return;
             }
-            match load_file(&path) {
-                Ok(content) => {
-                    buffer.mod_time = mod_time;
+            match disk::read(&path) {
+                Ok(read) => {
+                    buffer.mod_time = read.mod_time;
                     buffer.deleted = false;
-                    self.core_rpc
-                        .open_file_changed(path, FileChanged::Change(content));
+                    let content = match String::from_utf8(read.bytes) {
+                        Ok(content) => FileChanged::Change(content),
+                        Err(_) => FileChanged::Unreadable,
+                    };
+                    self.core_rpc.open_file_changed(path, content, read.stamp);
                 }
                 Err(err) => {
                     tracing::error!(
@@ -1293,7 +1355,11 @@ impl Dispatcher {
             }
         } else if buffer.mod_time.is_some() && !deleted {
             buffer.deleted = true;
-            self.core_rpc.open_file_changed(path, FileChanged::Delete);
+            self.core_rpc.open_file_changed(
+                path,
+                FileChanged::Delete,
+                DiskStamp::NoFile,
+            );
         }
     }
 
@@ -1988,6 +2054,7 @@ mod tests {
         RpcError,
         buffer::BufferId,
         core::CoreRpcHandler,
+        disk::Overwrite,
         file::PathObject,
         proxy::{
             PathRequest, ProxyNotification, ProxyRequest, ProxyResponse,
@@ -2110,12 +2177,14 @@ mod tests {
                 path: p(),
                 create_parents: true,
                 autosave: false,
+                over: Overwrite::Nothing,
             },
             Save {
                 rev: 1,
                 path: p(),
                 create_parents: true,
                 autosave: true,
+                over: Overwrite::Nothing,
             },
             CreateFile {
                 path: Path::new("").to_path_buf(),
@@ -2157,6 +2226,49 @@ mod tests {
         }
     }
 
+    /// A request can be on its way while the file is renamed.
+    #[test]
+    fn requests_by_the_old_name_of_a_renamed_file_reach_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let (old, new) = (folder.path().join("a.txt"), folder.path().join("z.txt"));
+        std::fs::write(&old, "alpha\n").unwrap();
+        let proxy = proxy();
+        let ask = |request| answer(&proxy, request).expect("an answer").unwrap();
+        ask(ProxyRequest::NewBuffer {
+            buffer_id: BufferId::next(),
+            path: old.clone(),
+        });
+        ask(ProxyRequest::RenamePath {
+            from: old.clone(),
+            to: new.clone(),
+        });
+        std::fs::write(&new, "theirs\n").unwrap();
+        let save = || ProxyRequest::Save {
+            rev: 1,
+            path: old.clone(),
+            create_parents: true,
+            autosave: false,
+            over: Overwrite::Nothing,
+        };
+        assert!(matches!(ask(save()), ProxyResponse::SaveRefused { .. }));
+        let check = ProxyRequest::CheckSave {
+            path: old.clone(),
+            over: Overwrite::Nothing,
+        };
+        assert!(matches!(ask(check), ProxyResponse::SaveRefused { .. }));
+        let read = ask(ProxyRequest::ReadDiskText { path: old.clone() });
+        let ProxyResponse::DiskText { content, on_disk } = read else {
+            panic!("{read:?}");
+        };
+        assert_eq!(content, "theirs\n");
+        proxy.notification(ProxyNotification::TextComesFrom {
+            path: old.clone(),
+            on_disk,
+        });
+        assert!(matches!(ask(save()), ProxyResponse::SaveResponse { .. }));
+        assert_eq!(std::fs::read_to_string(&new).unwrap(), "alpha\n");
+    }
+
     #[test]
     fn a_file_that_is_gone_is_awaited_in_no_folder_right_under_the_root() {
         let folder = tempfile::tempdir().unwrap();
@@ -2186,6 +2298,7 @@ mod tests {
                 path: path.clone(),
                 create_parents: true,
                 autosave: false,
+                over: Overwrite::Nothing,
             },
             ProxyRequest::GetInlayHints { path: path.clone() },
             ProxyRequest::GetSemanticTokens { path: path.clone() },

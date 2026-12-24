@@ -260,6 +260,7 @@ pub fn serve(script: &Path) -> ! {
                     "capabilities": {
                         "textDocumentSync": 1,
                         "completionProvider": {},
+                        "documentFormattingProvider": true,
                     },
                 });
                 send(json!({ "id": message["id"], "result": capabilities }));
@@ -279,6 +280,15 @@ pub fn serve(script: &Path) -> ! {
             }
             "textDocument/completion" => {
                 send(json!({ "id": message["id"], "result": script["completion"] }))
+            }
+            // Each time a letter more at the start, as a formatter that changes the text does.
+            "textDocument/formatting" => {
+                let start = json!({ "line": 0, "character": 0 });
+                let edit = json!({
+                    "range": { "start": start, "end": start },
+                    "newText": "f",
+                });
+                send(json!({ "id": message["id"], "result": [edit] }))
             }
             "exit" => std::process::exit(0),
             _ if message.get("id").is_some() => {

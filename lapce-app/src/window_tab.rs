@@ -40,6 +40,7 @@ use lapce_rpc::{
     RpcError,
     core::CoreNotification,
     dap_types::{ConfigSource, RunDebugConfig},
+    disk::Overwrite,
     file::{Naming, PathObject},
     plugin::PluginId,
     proxy::{ProxyResponse, ProxyRpcHandler, ProxyStatus},
@@ -65,7 +66,7 @@ use crate::{
     config::LapceConfig,
     db::LapceDb,
     debug::{DapData, LapceBreakpoint, RunDebugMode, RunDebugProcess},
-    doc::DocContent,
+    doc::{DocContent, LeftOut, SaveBy},
     editor::{
         InlineFindDirection,
         location::{EditorLocation, EditorPosition},
@@ -165,6 +166,13 @@ pub struct CommonData {
 }
 
 impl CommonData {
+    pub fn show_error(&self, title: &str, message: String) {
+        self.internal_command.send(InternalCommand::ShowError {
+            title: title.to_string(),
+            message,
+        });
+    }
+
     /// Moves a file or a folder to the trash, and closes the tabs that have no unsaved text of it.
     pub fn trash(&self, path: PathBuf) {
         let internal_command = self.internal_command;
@@ -863,6 +871,7 @@ impl WindowTabData {
             }
 
             SaveAll => {
+                let left_out = Rc::new(LeftOut::new(self.common.clone()));
                 self.main_split.editors.with_editors_untracked(|editors| {
                     let mut paths = HashSet::new();
                     for (editor_id, editor_data) in editors.iter() {
@@ -888,7 +897,12 @@ impl WindowTabData {
                         };
 
                         if should_save {
-                            editor_data.save(true, || {});
+                            editor_data.save_by(
+                                SaveBy::SaveAll(left_out.clone()),
+                                true,
+                                Overwrite::Nothing,
+                                Box::new(|| {}),
+                            );
                         }
                     }
                 });
@@ -2290,8 +2304,13 @@ impl WindowTabData {
                     }
                 });
             }
-            CoreNotification::OpenFileChanged { path, content } => {
-                self.main_split.open_file_changed(path, content);
+            CoreNotification::OpenFileChanged {
+                path,
+                content,
+                on_disk,
+            } => {
+                self.main_split
+                    .open_file_changed(path, content, on_disk.clone());
             }
             CoreNotification::VoltInstalled { volt, icon } => {
                 self.plugin.volt_installed(volt, icon);

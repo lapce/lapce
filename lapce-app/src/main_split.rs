@@ -23,6 +23,7 @@ use lapce_rpc::{
     RpcError,
     buffer::BufferId,
     core::FileChanged,
+    disk::DiskStamp,
     file::path_after_rename,
     plugin::{PluginId, VoltID},
     proxy::ProxyResponse,
@@ -372,6 +373,14 @@ impl Editors {
     ) -> O {
         self.0.with_untracked(f)
     }
+}
+
+/// The text of a document that a session kept, since it was not saved.
+pub struct UnsavedText {
+    pub text: String,
+    pub was_on_disk: bool,
+    /// What was on disk when the text was read from it or last saved, if the session says so.
+    pub text_from: Option<DiskStamp>,
 }
 
 #[derive(Clone)]
@@ -744,12 +753,11 @@ impl MainSplitData {
         self.go_to_location(location, edits);
     }
 
-    /// The document of `path`, and whether it is new. `unsaved` is the text a session kept, and
-    /// whether its file had been on disk.
+    /// The document of `path`, and whether it is new. `unsaved` is what a session kept of it.
     pub fn get_doc(
         &self,
         path: PathBuf,
-        unsaved: Option<(String, bool)>,
+        unsaved: Option<UnsavedText>,
     ) -> (Rc<Doc>, bool) {
         let cx = self.scope;
         let doc = self.docs.with_untracked(|docs| docs.get(&path).cloned());
@@ -778,9 +786,11 @@ impl MainSplitData {
                         content,
                         read_only,
                         on_disk,
+                        text_from,
                     }) = result
                     {
                         local_doc.was_on_disk.set(on_disk);
+                        *local_doc.text_from.borrow_mut() = text_from.clone();
                         local_doc.init_content(Rope::from(content));
                         if read_only {
                             local_doc.content.update(|content| {
@@ -788,12 +798,21 @@ impl MainSplitData {
                                     *read_only = true;
                                 }
                             });
-                        } else if let Some((unsaved, was_on_disk)) = unsaved {
-                            if was_on_disk && !on_disk {
+                        } else if let Some(unsaved) = unsaved {
+                            if unsaved.was_on_disk && !on_disk {
                                 local_doc.was_on_disk.set(true);
                                 local_doc.deleted.set(true);
                             }
-                            local_doc.reload(Rope::from(unsaved), false);
+                            if let (Some(unsaved_from), Some(text_from)) =
+                                (unsaved.text_from, text_from)
+                            {
+                                // The proxy has read the file as it is now.
+                                if unsaved_from != text_from {
+                                    local_doc.changed_on_disk.set(on_disk);
+                                    local_doc.comes_from(unsaved_from);
+                                }
+                            }
+                            local_doc.reload(Rope::from(unsaved.text), false);
                         }
                     }
                 });
@@ -988,8 +1007,8 @@ impl MainSplitData {
                                         false
                                     };
 
-                                same_path
-                                    || doc.buffer.with_untracked(|b| b.is_pristine())
+                                // An edit can wait for the text of one that has none yet.
+                                same_path || (doc.loaded() && doc.is_pristine())
                             } else {
                                 false
                             }
@@ -2515,16 +2534,25 @@ impl MainSplitData {
         }
     }
 
-    pub fn open_file_changed(&self, path: &Path, content: &FileChanged) {
+    pub fn open_file_changed(
+        &self,
+        path: &Path,
+        content: &FileChanged,
+        on_disk: Option<DiskStamp>,
+    ) {
         tracing::debug!("open_file_changed {:?}", path);
         match content {
             FileChanged::Change(content) => {
                 let doc = self.docs.with_untracked(|docs| docs.get(path).cloned());
-                let doc = match doc {
-                    Some(doc) => doc,
-                    None => return,
-                };
-                doc.handle_file_changed(Rope::from(content));
+                if let Some(doc) = doc {
+                    doc.handle_file_changed(Some(Rope::from(content)), on_disk);
+                }
+            }
+            FileChanged::Unreadable => {
+                let doc = self.docs.with_untracked(|docs| docs.get(path).cloned());
+                if let Some(doc) = doc {
+                    doc.handle_file_changed(None, on_disk);
+                }
             }
             FileChanged::Delete => {
                 let doc = self.docs.with_untracked(|docs| docs.get(path).cloned());
@@ -2618,6 +2646,9 @@ impl MainSplitData {
             let path = path.clone();
             let main_split = self.clone();
             create_ext_action(self.scope, move |result| {
+                if let Ok(ProxyResponse::SaveResponse { on_disk }) = &result {
+                    doc.text_from.borrow_mut().clone_from(on_disk);
+                }
                 if let Err(RpcError { message, .. }) = result {
                     let message =
                         format!("Can't save {}: {}", path.display(), message);
