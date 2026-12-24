@@ -22,6 +22,7 @@
 - Fix a crash that lost unsaved text after another program deleted an open file: its tabs now stay with their text, marked as deleted, and a save writes the file again
 - Show a message when a file can't be saved
 - Fix crash on Save All after closing settings (<https://github.com/lapce/lapce/issues/3867>)
+- Fix a crash on opening the theme colour settings, and on closing, renaming or deleting a file after they were open
 - Fix a crash on typing after another program made an open file shorter, and keep the caret, selections and snippet placeholders of every editor on a file in place as its text changes
 - Fix typed letters showing late in the find field, the palette and other inputs
 - Fix a diff that stops before its end after its hidden lines are shown, or does not scroll at all
