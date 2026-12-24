@@ -548,16 +548,26 @@ pub fn start_volt(
     })?;
     linker.module(&mut store, "", &module)?;
     let local_rpc = rpc.clone();
+    let (fits_tx, fits_rx) = std::sync::mpsc::channel();
     thread::spawn(move || {
         let mut exist_id = None;
         {
-            let instance = linker.instantiate(&mut store, &module).unwrap();
-            let handle_rpc = instance
-                .get_func(&mut store, "handle_rpc")
-                .ok_or_else(|| anyhow!("can't convert to function"))
-                .unwrap()
-                .typed::<(), ()>(&mut store)
-                .unwrap();
+            let handle_rpc =
+                linker
+                    .instantiate(&mut store, &module)
+                    .and_then(|instance| {
+                        instance.get_typed_func::<(), ()>(&mut store, "handle_rpc")
+                    });
+            let handle_rpc = match handle_rpc {
+                Ok(handle_rpc) => {
+                    let _ = fits_tx.send(Ok(()));
+                    handle_rpc
+                }
+                Err(err) => {
+                    let _ = fits_tx.send(Err(err));
+                    return;
+                }
+            };
             for msg in io_rx {
                 if msg
                     .get_method()
@@ -621,6 +631,12 @@ pub fn start_volt(
     thread::spawn(move || {
         local_rpc.mainloop(&mut plugin);
     });
+
+    // Asked only now, since the wasm's start can wait for the main loop's answer.
+    if let Err(err) = fits_rx.recv().unwrap_or_else(|err| Err(err.into())) {
+        rpc.shutdown();
+        return Err(err.context(format!("the plugin {} does not start", meta.id())));
+    }
 
     if plugin_rpc.plugin_server_loaded(rpc.clone()).is_err() {
         rpc.shutdown();
