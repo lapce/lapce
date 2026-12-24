@@ -730,6 +730,7 @@ impl View for TextInput {
                 }
             }
             self.id.request_layout();
+            self.id.request_paint();
         }
     }
 
@@ -737,6 +738,7 @@ impl View for TextInput {
         if self.style.read(cx) {
             self.set_text_layout();
             self.id.request_layout();
+            self.id.request_paint();
         }
     }
 
