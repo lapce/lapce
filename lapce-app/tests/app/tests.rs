@@ -897,6 +897,10 @@ pub const ALL: &[Test] = &[
         "a_file_outside_the_workspace_that_is_replaced_twice_is_read_twice",
         a_file_outside_the_workspace_that_is_replaced_twice_is_read_twice,
     ),
+    Test::headless_only(
+        "autosave_writes_a_renamed_file_under_its_new_name",
+        autosave_writes_a_renamed_file_under_its_new_name,
+    ),
 ];
 
 fn the_explorer_lists_the_fixtures_files() {
@@ -8395,4 +8399,39 @@ fn a_diff_scrolls_as_far_as_the_lines_it_shows() {
     lapce.settle();
     let expanded = length(&mut lapce, x, text_y);
     assert!(expanded > folded + 20.0, "{folded} then {expanded}");
+}
+
+/// Renames `from` to `to`, both relative to the workspace, as the explorer does.
+fn rename(lapce: &mut Lapce, from: &str, to: &str) {
+    ask_for_rename(lapce, from, to);
+    let workspace = lapce.fixture.workspace().to_path_buf();
+    let (from, to) = (workspace.join(from), workspace.join(to));
+    lapce.wait_until("the file is renamed", || !from.exists() && to.exists());
+}
+
+fn ask_for_rename(lapce: &mut Lapce, from: &str, to: &str) {
+    let workspace = lapce.fixture.workspace();
+    let (current_path, new_path) = (workspace.join(from), workspace.join(to));
+    with_first_tab(lapce, move |tab| {
+        use lapce_app::command::InternalCommand;
+        tab.common
+            .internal_command
+            .send(InternalCommand::FinishRenamePath {
+                current_path,
+                new_path,
+            });
+    });
+}
+
+fn autosave_writes_a_renamed_file_under_its_new_name() {
+    let mut lapce = Lapce::start(autosaving(two_files()));
+    open_confirmed(&mut lapce, "a.txt");
+    rename(&mut lapce, "a.txt", "z.txt");
+    for text in ["NEW alpha\n", "NEW NEW alpha\n"] {
+        type_unsaved(&mut lapce, "NEW ");
+        pass_autosaves(&mut lapce);
+        wait_saved(&mut lapce, "z.txt", text);
+    }
+    assert_eq!(on_disk(&lapce, "a.txt"), None);
+    assert!(!has_node(&lapce.snapshot(), &gone("z.txt")));
 }
