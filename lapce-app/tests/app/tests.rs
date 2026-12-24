@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use lapce_rpc::terminal::TermId;
 use serde_json::json;
 
 use crate::{
@@ -46,6 +47,14 @@ pub const ALL: &[Test] = &[
     Test::both(
         "closing_the_last_window_by_request_and_starting_again_reopens_the_file",
         closing_the_last_window_by_request_and_starting_again_reopens_the_file,
+    ),
+    Test::headless_only(
+        "a_terminal_that_ends_after_lapce_stopped_does_not_hold_up_the_next_lapce",
+        a_terminal_that_ends_after_lapce_stopped_does_not_hold_up_the_next_lapce,
+    ),
+    Test::headless_only(
+        "a_terminal_that_ends_after_its_window_closed_does_not_hold_up_lapce",
+        a_terminal_that_ends_after_its_window_closed_does_not_hold_up_lapce,
     ),
     Test::headless_only(
         "an_ime_preedit_shows_in_the_find_and_replace_inputs",
@@ -5428,6 +5437,38 @@ fn closing_the_last_window_by_request_and_starting_again_reopens_the_file() {
     lapce.close_the_last_window_by_request();
     drop(lapce);
     a_txt_is_open_again(fixture, open);
+}
+
+fn a_terminal_that_ends_after_lapce_stopped_does_not_hold_up_the_next_lapce() {
+    let fixture = Fixture::new().file("a.txt", "alpha\n");
+    let mut lapce = Lapce::start(fixture.clone());
+    lapce.settle();
+    let (_, proxy) = lapce.proxies().remove(0);
+    lapce.close_the_last_window_by_request();
+    drop(lapce);
+    proxy.terminal_process_stopped(TermId::next(), None);
+    let mut lapce = Lapce::start(fixture);
+    lapce.settle();
+}
+
+/// The first of two windows runs on after the second has closed.
+fn a_terminal_that_ends_after_its_window_closed_does_not_hold_up_lapce() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    lapce.settle();
+    let (first, _) = lapce.proxies().remove(0);
+    lapce.run_command("New Window");
+    let (second, proxy) = lapce
+        .proxies()
+        .into_iter()
+        .find(|(window, _)| *window != first)
+        .expect("a second window");
+    lapce.close_by_request(second);
+    lapce.settle();
+    assert_eq!(lapce.windows().len(), 1, "windows after the close");
+    proxy.terminal_process_stopped(TermId::next(), None);
+    // The proxy's thread marks a notification it still takes as pending.
+    std::thread::sleep(Duration::from_millis(100));
+    lapce.settle();
 }
 
 fn a_middle_click_on_a_tab_closes_it_and_keeps_the_selected_tab() {
