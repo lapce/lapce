@@ -6,9 +6,10 @@ use std::{
     panic::PanicHookInfo,
     path::{Path, PathBuf},
     sync::{
-        OnceLock,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Arc, OnceLock,
+        atomic::{AtomicU8, AtomicUsize, Ordering},
     },
+    thread::Thread,
     time::SystemTime,
 };
 
@@ -26,19 +27,18 @@ const MAX_FILES: usize = 10;
 const NOTICE_CHARS: usize = 300;
 
 /// Has every later panic of this process write a crash file in `logs`, and the first one show a
-/// notice if `notice` is set.
+/// notice if `notice` is set. Call it on the main thread.
 pub fn install(logs: Option<PathBuf>, notice: bool) {
     let default = std::panic::take_hook();
     let crashes = Crashes {
         logs,
         file: OnceLock::new(),
         reports: AtomicUsize::new(0),
-        notice: AtomicBool::new(notice),
-        #[cfg(windows)]
-        main_thread: std::thread::current().id(),
+        notice: Arc::new(Notice::new(notice)),
     };
     std::panic::set_hook(Box::new(move |info| {
         crashes.panicked(info, &default);
+        crashes.notice.wait_on_main_thread();
     }));
 }
 
@@ -47,10 +47,59 @@ struct Crashes {
     /// This run's crash file, named at its first panic.
     file: OnceLock<PathBuf>,
     reports: AtomicUsize,
-    /// Whether the next panic shows a notice.
-    notice: AtomicBool,
-    #[cfg(windows)]
-    main_thread: std::thread::ThreadId,
+    notice: Arc<Notice>,
+}
+
+/// The one notice of a run.
+struct Notice {
+    state: AtomicU8,
+    main_thread: Thread,
+}
+
+impl Notice {
+    const WANTED: u8 = 0;
+    const UP: u8 = 1;
+    const OVER: u8 = 2;
+
+    fn new(wanted: bool) -> Self {
+        Self {
+            state: AtomicU8::new(if wanted { Self::WANTED } else { Self::OVER }),
+            main_thread: std::thread::current(),
+        }
+    }
+
+    /// The notice to show, for the first who asks.
+    fn take(self: &Arc<Self>) -> Option<NoticeUp> {
+        self.state
+            .compare_exchange(
+                Self::WANTED,
+                Self::UP,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .ok()
+            .map(|_| NoticeUp(self.clone()))
+    }
+
+    /// The process can end after a panic on the main thread, and a notice that is up goes with
+    /// it, whichever thread's panic it is about.
+    fn wait_on_main_thread(&self) {
+        if std::thread::current().id() == self.main_thread.id() {
+            while self.state.load(Ordering::Acquire) == Self::UP {
+                std::thread::park();
+            }
+        }
+    }
+}
+
+/// The notice is over when this is dropped.
+struct NoticeUp(Arc<Notice>);
+
+impl Drop for NoticeUp {
+    fn drop(&mut self) {
+        self.0.state.store(Notice::OVER, Ordering::Release);
+        self.0.main_thread.unpark();
+    }
 }
 
 impl Crashes {
@@ -87,8 +136,8 @@ impl Crashes {
                 );
             }
         }
-        if self.notice.swap(false, Ordering::Relaxed) {
-            self.show(&notice(message, written.ok()));
+        if let Some(up) = self.notice.take() {
+            show(&notice(message, written.ok()), up);
         }
     }
 
@@ -111,36 +160,42 @@ impl Crashes {
         remove_old(logs, path);
         Ok(path)
     }
+}
 
-    fn show(&self, text: &str) {
-        #[cfg(any(feature = "test-support", feature = "automation"))]
-        if let Some(file) = std::env::var_os(testing::NOTICE_VAR) {
-            let _ = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(file)
-                .and_then(|mut file| writeln!(file, "{NOTICE_TITLE}\n{text}"));
-            return;
+fn show(text: &str, up: NoticeUp) {
+    #[cfg(any(feature = "test-support", feature = "automation"))]
+    if let Some(file) = std::env::var_os(testing::NOTICE_VAR) {
+        let text = format!("{NOTICE_TITLE}\n{text}\n");
+        if testing::notice_takes_time() {
+            std::thread::spawn(move || {
+                let _up = up;
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                testing::write_notice(&file, &text);
+            });
+        } else {
+            testing::write_notice(&file, &text);
         }
-        #[cfg(windows)]
-        {
-            let text = text.to_string();
-            // A message box runs its thread's window procedures, which on the main thread are
-            // Lapce's own.
-            let shown = std::thread::Builder::new()
-                .name("CrashNotice".to_owned())
-                .spawn(move || super::logging::error_modal(NOTICE_TITLE, &text));
-            // The box goes when the process ends, which a panic on the main thread may lead to.
-            if let Ok(shown) = shown
-                && std::thread::current().id() == self.main_thread
-            {
-                let _ = shown.join();
-            }
-        }
+        return;
+    }
+    #[cfg(windows)]
+    {
+        let text = text.to_string();
+        // A message box runs its thread's window procedures, which on the main thread are
+        // Lapce's own.
+        let _ = std::thread::Builder::new()
+            .name("CrashNotice".to_owned())
+            .spawn(move || {
+                let _up = up;
+                super::logging::error_modal(NOTICE_TITLE, &text)
+            });
+    }
+    #[cfg(unix)]
+    {
         #[cfg(target_os = "macos")]
         display_notice(NOTICE_TITLE, text);
-        #[cfg(all(unix, not(target_os = "macos")))]
+        #[cfg(not(target_os = "macos"))]
         super::logging::error_notification(NOTICE_TITLE, text);
+        drop(up);
     }
 }
 
@@ -367,6 +422,21 @@ pub mod testing {
     /// Names a file that takes the notice in place of the screen.
     pub const NOTICE_VAR: &str = "LAPCE_TEST_NOTICE";
 
+    /// Whether the notice is up for a while, as a box is until it is answered.
+    pub(super) fn notice_takes_time() -> bool {
+        std::env::var(PANIC_VAR).is_ok_and(|how| how.ends_with("then main"))
+    }
+
+    pub(super) fn write_notice(file: &std::ffi::OsStr, text: &str) {
+        use std::io::Write as _;
+
+        let _ = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(file)
+            .and_then(|mut file| file.write_all(text.as_bytes()));
+    }
+
     /// Panics as [`PANIC_VAR`] says. Returns whether Lapce is to end here.
     pub fn panic_on_request() -> bool {
         if let Ok(offset) = std::env::var(NAME_VAR) {
@@ -395,15 +465,25 @@ pub mod testing {
                     let _ = thread.join();
                 }
             }
-            "21 times" => {
-                for n in 1..=21 {
-                    let _ =
-                        std::thread::spawn(move || panics_with_a_string(n)).join();
-                }
+            "21 times" => panic_on_threads(21),
+            "1 thread, then main" => {
+                panic_on_threads(1);
+                panics_with_a_str();
+            }
+            "20 threads, then main" => {
+                panic_on_threads(20);
+                panics_with_a_str();
             }
             how => unreachable!("{PANIC_VAR}={how}"),
         }
         true
+    }
+
+    /// One after the other.
+    fn panic_on_threads(count: usize) {
+        for n in 1..=count {
+            let _ = std::thread::spawn(move || panics_with_a_string(n)).join();
+        }
     }
 
     fn print_name(offset: &str) {

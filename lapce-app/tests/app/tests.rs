@@ -839,6 +839,10 @@ pub const ALL: &[Test] = &[
         two_panics_share_a_crash_file_which_takes_twenty,
     ),
     Test::headless_only(
+        "a_panic_on_the_main_thread_waits_for_the_notice_of_an_earlier_one",
+        a_panic_on_the_main_thread_waits_for_the_notice_of_an_earlier_one,
+    ),
+    Test::headless_only(
         "a_later_start_leaves_a_crash_file_as_it_was",
         a_later_start_leaves_a_crash_file_as_it_was,
     ),
@@ -8049,6 +8053,16 @@ fn two_panics_share_a_crash_file_which_takes_twenty() {
         let stderr = String::from_utf8_lossy(&ended.stderr);
         let last = if how == "21 times" { 21 } else { 2 };
         assert!(stderr.contains(&format!("number {last}.")), "{stderr}");
+    }
+}
+
+fn a_panic_on_the_main_thread_waits_for_the_notice_of_an_earlier_one() {
+    for how in ["1 thread, then main", "20 threads, then main"] {
+        let lapce = Crashing::new();
+        let ended = lapce.run(how);
+        assert_eq!(ended.status.code(), Some(101), "{how}: {ended:?}");
+        let notices = lapce.notices();
+        assert!(notices.contains("number 1."), "{how}: {notices:?}");
     }
 }
 
