@@ -827,6 +827,10 @@ pub const ALL: &[Test] = &[
         a_crash_file_has_the_message_whatever_its_type,
     ),
     Test::headless_only(
+        "a_later_run_names_the_function_at_an_address_in_a_crash_file",
+        a_later_run_names_the_function_at_an_address_in_a_crash_file,
+    ),
+    Test::headless_only(
         "an_abort_leaves_the_first_message_in_the_crash_file",
         an_abort_leaves_the_first_message_in_the_crash_file,
     ),
@@ -7931,7 +7935,14 @@ fn a_panic_of_a_normally_started_lapce_leaves_its_backtrace() {
     assert!(report.contains("panics_with_a_str"), "{report}");
     assert!(report.contains("Thread: main\n"), "{report}");
     assert!(report.contains("crash.rs:"), "{report}");
-    assert!(report.starts_with("The message can quote text"), "{report}");
+    let mut head = report.lines();
+    assert!(
+        head.next().unwrap().starts_with("The message can quote"),
+        "{report}"
+    );
+    let build = head.next().unwrap();
+    let (version, target) = (lapce_core::meta::VERSION, lapce_core::meta::TARGET);
+    assert_eq!(build, format!("Lapce {version} for {target}"));
     let file = lapce.files()[0].display().to_string();
     assert!(notice.contains("a test's panic"), "{notice}");
     assert!(notice.contains(&file), "{notice}");
@@ -7972,6 +7983,27 @@ fn a_crash_file_has_the_message_whatever_its_type() {
         let report = lapce.report();
         assert!(report.contains(message), "{how}: {report}");
     }
+}
+
+fn a_later_run_names_the_function_at_an_address_in_a_crash_file() {
+    let lapce = Crashing::new();
+    lapce.run("str");
+    let report = lapce.report();
+    let lines: Vec<_> = report.lines().collect();
+    let at = lines
+        .iter()
+        .position(|line| line.ends_with("panics_with_a_str"))
+        .unwrap_or_else(|| panic!("{report}"));
+    let (module, address) = lines[at - 1].rsplit_once('+').expect(&report);
+    assert!(module.contains(": lapce"), "{report}");
+    let named = lapce
+        .command("no panic", &["--wait"])
+        .env(lapce_app::app::crash::testing::NAME_VAR, address)
+        .output()
+        .unwrap();
+    let names = String::from_utf8_lossy(&named.stdout);
+    // Lapce logs to its standard output too.
+    assert_eq!(names.lines().last(), Some(lines[at].trim()), "{named:?}");
 }
 
 fn an_abort_leaves_the_first_message_in_the_crash_file() {

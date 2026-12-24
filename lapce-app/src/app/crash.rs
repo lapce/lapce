@@ -174,18 +174,99 @@ fn report(info: &PanicHookInfo<'_>, message: &str, now: DateTime<Utc>) -> String
     let _ = writeln!(
         report,
         "The message can quote text from an open file: read it before you post it.\n\
-         Lapce {} on {} {}\nTime: {}\nThread: {}\nMessage: {message}",
+         Lapce {} for {}\nTime: {}\nThread: {}\nMessage: {message}",
         meta::VERSION,
-        std::env::consts::OS,
-        std::env::consts::ARCH,
+        meta::TARGET,
         now.format("%Y-%m-%d %H:%M:%S%.3f UTC"),
         thread.name().unwrap_or("<unnamed>"),
     );
     if let Some(at) = info.location() {
         let _ = writeln!(report, "At: {}:{}:{}", at.file(), at.line(), at.column());
     }
-    let _ = writeln!(report, "Backtrace:\n{:?}\n", Backtrace::new());
+    report.push_str("Backtrace:\n");
+    write_frames(&mut report, &Backtrace::new());
+    report.push('\n');
     report
+}
+
+/// Each frame's address from the start of the program or library it is in, which a build's debug
+/// information turns into names and lines where the program itself cannot, then what the program
+/// can name.
+fn write_frames(report: &mut String, backtrace: &Backtrace) {
+    for (i, frame) in backtrace.frames().iter().enumerate() {
+        // A frame holds where its call returns to, which can be in the next line or function.
+        let address = (frame.ip() as usize).saturating_sub(1);
+        let _ = match module_of(address) {
+            Some((module, start)) => {
+                writeln!(report, "{i:4}: {module}+{:#x}", address - start)
+            }
+            None => writeln!(report, "{i:4}: {address:#x}"),
+        };
+        for symbol in frame.symbols() {
+            if let Some(name) = symbol.name() {
+                let _ = writeln!(report, "      {name:#}");
+            }
+            if let (Some(file), Some(line)) = (symbol.filename(), symbol.lineno()) {
+                let _ = writeln!(report, "          at {}:{line}", file.display());
+            }
+        }
+    }
+}
+
+/// The file name of the program or library that has `address`, and where it starts.
+#[cfg(unix)]
+fn module_of(address: usize) -> Option<(String, usize)> {
+    let mut info = std::mem::MaybeUninit::<libc::Dl_info>::uninit();
+    // SAFETY: dladdr takes any address, and fills `info` in when it returns other than 0.
+    let info = unsafe {
+        if libc::dladdr(address as *const _, info.as_mut_ptr()) == 0 {
+            return None;
+        }
+        info.assume_init()
+    };
+    if info.dli_fname.is_null() {
+        return None;
+    }
+    // SAFETY: a name that is not null is a C string that lives as long as its module, whose code
+    // is on this thread's stack.
+    let name = unsafe { std::ffi::CStr::from_ptr(info.dli_fname) };
+    Some((
+        file_name_of(&name.to_string_lossy()),
+        info.dli_fbase as usize,
+    ))
+}
+
+/// The file name of the program or library that has `address`, and where it starts.
+#[cfg(windows)]
+fn module_of(address: usize) -> Option<(String, usize)> {
+    use windows::Win32::System::LibraryLoader::{
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+        GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleFileNameW,
+        GetModuleHandleExW,
+    };
+    let mut module = std::ptr::null_mut();
+    let mut name = [0u16; 1024];
+    // SAFETY: with FROM_ADDRESS any address is taken, and `module` is written on success. The
+    // name's length is that of the buffer.
+    let len = unsafe {
+        let found = GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
+                | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            address as *const u16,
+            &mut module,
+        );
+        if found == 0 {
+            return None;
+        }
+        GetModuleFileNameW(module, name.as_mut_ptr(), name.len() as u32)
+    };
+    let name = String::from_utf16_lossy(name.get(..len as usize)?);
+    Some((file_name_of(&name), module as usize))
+}
+
+fn file_name_of(path: &str) -> String {
+    let name = Path::new(path).file_name().unwrap_or_default();
+    name.to_string_lossy().into_owned()
 }
 
 /// In UTC, so that the names sort by age whatever the time zone does.
@@ -281,11 +362,17 @@ fn display_notice(title: &str, text: &str) {
 pub mod testing {
     /// Names how Lapce panics as it starts.
     pub const PANIC_VAR: &str = "LAPCE_TEST_PANIC";
+    /// An address from a crash file, whose function's name Lapce prints as it starts.
+    pub const NAME_VAR: &str = "LAPCE_TEST_NAME_ADDRESS";
     /// Names a file that takes the notice in place of the screen.
     pub const NOTICE_VAR: &str = "LAPCE_TEST_NOTICE";
 
     /// Panics as [`PANIC_VAR`] says. Returns whether Lapce is to end here.
     pub fn panic_on_request() -> bool {
+        if let Ok(offset) = std::env::var(NAME_VAR) {
+            print_name(&offset);
+            return true;
+        }
         let Ok(how) = std::env::var(PANIC_VAR) else {
             return false;
         };
@@ -317,6 +404,16 @@ pub mod testing {
             how => unreachable!("{PANIC_VAR}={how}"),
         }
         true
+    }
+
+    fn print_name(offset: &str) {
+        let offset = usize::from_str_radix(offset.trim_start_matches("0x"), 16)
+            .expect("an address");
+        let (_, start) = super::module_of(panic_on_request as fn() -> bool as usize)
+            .expect("Lapce's own start");
+        backtrace::resolve((start + offset) as *mut _, |symbol| {
+            println!("{:#}", symbol.name().expect("a name"));
+        });
     }
 
     #[inline(never)]

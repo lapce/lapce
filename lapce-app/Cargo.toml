@@ -69,9 +69,12 @@ core-foundation-sys = "0.8.6"
 dmg                 = "0.1.1"
 fs_extra            = "1.2.0"
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [target.'cfg(windows)'.dependencies.windows-sys]
 workspace = true
-features  = ["Win32_Foundation", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"]
+features  = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"]
 
 [features]
 default        = ["updater", "vendored-fonts"]
@@ -90,9 +93,6 @@ floem_mcp = { workspace = true }
 png = "0.17"
 # The tests send an input method's preedit as a window event; floem pins this version.
 winit = "=0.31.0-beta.5"
-
-[target.'cfg(unix)'.dev-dependencies]
-libc = "0.2"
 
 [[test]]
 name              = "app"
