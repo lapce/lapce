@@ -1,4 +1,5 @@
 use std::{
+    cmp::Ordering,
     collections::HashMap,
     path::{Path, PathBuf},
     rc::Rc,
@@ -3199,63 +3200,34 @@ fn workspace_edits(edit: &WorkspaceEdit) -> Option<HashMap<Url, Vec<TextEdit>>> 
     Some(edits)
 }
 
+/// The next error after the caret, or else the first of the next file, or of the first one.
 fn next_in_file_errors_offset(
     active_path: Option<(PathBuf, usize, Position)>,
     file_diagnostics: &[(PathBuf, Vec<EditorDiagnostic>)],
 ) -> (PathBuf, EditorPosition) {
+    let place = |diagnostic: &EditorDiagnostic| match diagnostic.range {
+        Some((start, _)) => EditorPosition::Offset(start),
+        None => EditorPosition::Position(diagnostic.diagnostic.range.start),
+    };
     if let Some((active_path, offset, position)) = active_path {
-        for (current_path, diagnostics) in file_diagnostics {
-            if &active_path == current_path {
-                for diagnostic in diagnostics {
-                    if let Some((start, _)) = diagnostic.range {
-                        if start > offset {
-                            return (
-                                (*current_path).clone(),
-                                EditorPosition::Offset(start),
-                            );
-                        }
-                    }
-
-                    if diagnostic.diagnostic.range.start.line > position.line
-                        || (diagnostic.diagnostic.range.start.line == position.line
-                            && diagnostic.diagnostic.range.start.character
-                                > position.character)
-                    {
-                        return (
-                            (*current_path).clone(),
-                            EditorPosition::Position(
-                                diagnostic.diagnostic.range.start,
-                            ),
-                        );
-                    }
-                }
-            }
-            if current_path > &active_path {
-                if let Some((start, _)) = diagnostics[0].range {
-                    return ((*current_path).clone(), EditorPosition::Offset(start));
-                }
-                return (
-                    (*current_path).clone(),
-                    if let Some((start, _)) = diagnostics[0].range {
-                        EditorPosition::Offset(start)
-                    } else {
-                        EditorPosition::Position(
-                            diagnostics[0].diagnostic.range.start,
-                        )
-                    },
-                );
+        for (path, diagnostics) in file_diagnostics {
+            let next = match path.cmp(&active_path) {
+                Ordering::Less => None,
+                Ordering::Equal => diagnostics.iter().find(|d| match d.range {
+                    // The server's own position is that of before the edits since.
+                    Some((start, _)) => start > offset,
+                    None => d.diagnostic.range.start > position,
+                }),
+                Ordering::Greater => diagnostics.first(),
+            };
+            if let Some(next) = next {
+                return (path.clone(), place(next));
             }
         }
     }
 
-    (
-        file_diagnostics[0].0.clone(),
-        if let Some((start, _)) = file_diagnostics[0].1[0].range {
-            EditorPosition::Offset(start)
-        } else {
-            EditorPosition::Position(file_diagnostics[0].1[0].diagnostic.range.start)
-        },
-    )
+    let (path, diagnostics) = &file_diagnostics[0];
+    (path.clone(), place(&diagnostics[0]))
 }
 
 #[derive(Clone, Copy, Debug)]

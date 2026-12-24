@@ -1249,6 +1249,14 @@ pub const ALL: &[Test] = &[
         an_error_of_no_width_has_a_mark_and_is_listed,
     ),
     Test::headless_only(
+        "next_error_goes_from_each_to_the_next",
+        next_error_goes_from_each_to_the_next,
+    ),
+    Test::headless_only(
+        "next_error_goes_by_the_place_after_an_edit",
+        next_error_goes_by_the_place_after_an_edit,
+    ),
+    Test::headless_only(
         "every_counted_error_of_a_file_is_listed",
         every_counted_error_of_a_file_is_listed,
     ),
@@ -10518,13 +10526,112 @@ fn counted_and_listed(lapce: &mut Lapce) -> (Option<String>, Vec<String>) {
     (counted, rows.into_iter().map(|row| row.2).collect())
 }
 
+fn error_over(from: (u32, u32), to: (u32, u32), message: &str) -> serde_json::Value {
+    json!({
+        "range": {
+            "start": { "line": from.0, "character": from.1 },
+            "end": { "line": to.0, "character": to.1 },
+        },
+        "severity": 1,
+        "message": message,
+    })
+}
+
+fn open_with_errors(
+    text: &str,
+    errors: Vec<serde_json::Value>,
+    count: &str,
+) -> Lapce {
+    let script = crate::language_server::Script::new().on_open(errors);
+    let fixture = Fixture::new()
+        .file("a.txt", text)
+        .settings("[editor]\nonly-render-error-styling = false\n");
+    let mut lapce = Lapce::start(fixture.language_server(script));
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.wait_for("the errors", |o| status_counts(o).0 == Some(count));
+    lapce
+}
+
+fn next_error_goes_from_each_to_the_next() {
+    let errors = vec![
+        error_over((0, 4), (0, 4), "between"),
+        error_over((0, 90), (0, 95), "past the line's end"),
+        error_over((1, 0), (1, 0), "empty line"),
+        error_over((70, 3), (80, 1), "past the text's end"),
+    ];
+    let mut lapce = open_with_errors("one two\n\nend\n", errors, "4");
+    with_first_tab(&mut lapce, |tab| {
+        use floem::reactive::{SignalGet, SignalUpdate};
+        let editor = tab.main_split.active_editor.get_untracked().unwrap();
+        editor.cursor().update(|c| {
+            c.set_offset(
+                0,
+                lapce_core::cursor::CursorAffinity::Backward,
+                false,
+                false,
+            )
+        });
+    });
+    lapce.settle();
+    let mut carets = Vec::new();
+    for _ in 0..6 {
+        lapce.run_command("Next Error");
+        lapce.settle();
+        carets.push(editors_on(&lapce, "a.txt")[0].caret);
+    }
+    assert_eq!(carets, [4, 7, 8, 13, 4, 7]);
+}
+
+fn next_error_goes_by_the_place_after_an_edit() {
+    let errors = vec![
+        error_over((3, 0), (3, 1), "first"),
+        error_over((4, 0), (4, 1), "second"),
+    ];
+    let mut lapce = open_with_errors("a\nb\nc\nd\ne\nf\n", errors, "2");
+    // The first three lines go, and the server has said nothing yet.
+    with_first_tab(&mut lapce, |tab| {
+        use floem::reactive::SignalGet;
+        use lapce_core::{editor::EditType, selection::Selection};
+        let editor = tab.main_split.active_editor.get_untracked().unwrap();
+        editor.doc().do_raw_edit(
+            &[(
+                Selection::region(
+                    0,
+                    6,
+                    lapce_core::cursor::CursorAffinity::Backward,
+                ),
+                "",
+            )],
+            EditType::Delete,
+        );
+    });
+    lapce.settle();
+    assert_eq!(active_editor_text(&lapce), "d\ne\nf\n");
+    with_first_tab(&mut lapce, |tab| {
+        use floem::reactive::{SignalGet, SignalUpdate};
+        let editor = tab.main_split.active_editor.get_untracked().unwrap();
+        editor.cursor().update(|c| {
+            c.set_offset(
+                0,
+                lapce_core::cursor::CursorAffinity::Backward,
+                false,
+                false,
+            )
+        });
+    });
+    lapce.settle();
+    let mut carets = Vec::new();
+    for _ in 0..4 {
+        lapce.run_command("Next Error");
+        lapce.settle();
+        carets.push(editors_on(&lapce, "a.txt")[0].caret);
+    }
+    assert_eq!(carets, [2, 0, 2, 0]);
+}
+
 fn every_counted_error_is_listed(text: &str) {
-    use crate::language_server::{Script, error_at};
-    let error = |from: (u32, u32), to: (u32, u32), message: &str| {
-        let mut error = error_at(from.0, from.1, message);
-        error["range"]["end"] = json!({ "line": to.0, "character": to.1 });
-        error
-    };
+    use crate::language_server::Script;
+    let error = error_over;
     let errors = vec![
         error((0, 1), (0, 1), "same"),
         error((0, 1), (0, 1), "same"),

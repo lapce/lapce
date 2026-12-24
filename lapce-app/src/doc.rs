@@ -131,19 +131,28 @@ impl From<Diagnostic> for EditorDiagnostic {
 }
 
 impl EditorDiagnostic {
-    /// Its place, if any of it is on `line`.
-    fn on_line(&self, buffer: &Buffer, line: usize) -> Option<(usize, usize)> {
+    /// Its place, if any of it is on the line of these offsets.
+    fn on_line(&self, line: &Range<usize>) -> Option<(usize, usize)> {
         let (start, end) = self.range?;
-        let first = buffer.line_of_offset(start);
-        let is_on = first <= line && line <= last_line(buffer, start, end);
+        let is_on = start < line.end && line.start <= last_offset(start, end);
         is_on.then_some((start, end))
     }
 }
 
-/// The line of the last character. A range up to a line's start is not on that line.
-fn last_line(buffer: &Buffer, start: usize, end: usize) -> usize {
-    let last = if end > start { end - 1 } else { end };
-    buffer.line_of_offset(last)
+/// That of the last character. A range up to a line's start is not on that line.
+fn last_offset(start: usize, end: usize) -> usize {
+    if end > start { end - 1 } else { end }
+}
+
+/// The offsets on `line`, to compare the many places of a file with. The end of the text is on the
+/// last one.
+fn offsets_of_line(buffer: &Buffer, line: usize) -> Range<usize> {
+    let end = if line < buffer.last_line() {
+        buffer.offset_of_line(line + 1)
+    } else {
+        usize::MAX
+    };
+    buffer.offset_of_line(line)..end
 }
 
 /// What is underlined for a place between two characters: the one after it, or the one before it at
@@ -1445,9 +1454,10 @@ impl Doc {
 
     /// init diagnostics offset ranges from lsp positions
     pub fn init_diagnostics(&self) {
-        let mut diagnostics = self.diagnostics.diagnostics.get_untracked();
+        let diagnostics = self.diagnostics.diagnostics.get_untracked();
+        let mut diagnostics: Vec<_> = diagnostics.into_iter().collect();
         self.buffer.with_untracked(|buffer| {
-            for diagnostic in diagnostics.iter_mut() {
+            for diagnostic in &mut diagnostics {
                 let range = diagnostic.diagnostic.range;
                 let start = buffer.offset_of_position(&range.start);
                 let end = buffer.offset_of_position(&range.end);
@@ -1455,7 +1465,8 @@ impl Doc {
                 diagnostic.range = Some((start.min(end), start.max(end)));
             }
         });
-        self.diagnostics.diagnostics.set(diagnostics);
+        diagnostics.sort_by_key(|diagnostic| diagnostic.range);
+        self.diagnostics.diagnostics.set(diagnostics.into());
 
         self.clear_text_cache();
         self.clear_code_actions();
@@ -2339,12 +2350,13 @@ impl DocumentPhantom for Doc {
                     .then_some(())
                     .map(|_| self.diagnostics.diagnostics.get_untracked())
                     .map(|diags| {
+                        let offsets = offsets_of_line(buffer, line);
                         diags
                             .iter()
                             .filter_map(|diagnostic| {
                                 let (start, end) = diagnostic.range?;
                                 let diag = &diagnostic.diagnostic;
-                                if last_line(buffer, start, end) == line
+                                if offsets.contains(&last_offset(start, end))
                                     && diag.severity < Some(DiagnosticSeverity::HINT)
                                 {
                                     let fg = {
@@ -2670,11 +2682,11 @@ impl Styling for DocStyling {
         layout_line.extra_style.extend(phantom_styles);
 
         let on_line: Vec<_> = doc.buffer.with_untracked(|buffer| {
-            let line_start = buffer.offset_of_line(line);
+            let offsets = offsets_of_line(buffer, line);
             let of_line = |diagnostic: &EditorDiagnostic| {
-                let (start, end) = diagnostic.on_line(buffer, line)?;
+                let (start, end) = diagnostic.on_line(&offsets)?;
                 let (start, end) = underlined(buffer, line, start, end);
-                let col = |offset: usize| offset.saturating_sub(line_start);
+                let col = |offset: usize| offset.saturating_sub(offsets.start);
                 Some((col(start), col(end), diagnostic.diagnostic.severity))
             };
             doc.diagnostics
