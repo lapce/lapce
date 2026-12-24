@@ -1039,6 +1039,10 @@ pub const ALL: &[Test] = &[
         "each_split_of_unsaved_text_keeps_its_caret_over_a_restart",
         each_split_of_unsaved_text_keeps_its_caret_over_a_restart,
     ),
+    Test::headless_only(
+        "an_edit_on_its_way_as_an_untitled_file_is_saved_is_saved_too",
+        an_edit_on_its_way_as_an_untitled_file_is_saved_is_saved_too,
+    ),
 ];
 
 fn the_explorer_lists_the_fixtures_files() {
@@ -8849,6 +8853,27 @@ fn a_language_server_is_told_of_a_rename_as_a_close_and_an_open() {
         lapce.fixture.server_received()[opened]["params"]["textDocument"]["text"]
             .clone();
     assert_eq!(text, "NEW alpha\n", "with its unsaved text");
+    type_unsaved(&mut lapce, "x");
+    let fixture = lapce.fixture.clone();
+    let after = move || fixture.server_received().split_off(opened);
+    lapce.wait_until("the change is sent", || after().len() > 1);
+    let after: Vec<_> = after()
+        .into_iter()
+        .map(|mut m| {
+            let params = m["params"].take();
+            assert_eq!(params["textDocument"]["uri"], new);
+            let version = params["textDocument"]["version"].as_i64().unwrap();
+            let text = params["contentChanges"][0]["text"].clone();
+            (m["method"].take(), version, text)
+        })
+        .collect();
+    let version = after[0].1;
+    let change = (
+        json!("textDocument/didChange"),
+        version + 1,
+        json!("xNEW alpha\n"),
+    );
+    assert_eq!(after[1..], [change], "after the open");
 }
 
 fn a_closed_file_that_changed_shows_its_new_text_when_opened_again() {
@@ -9312,4 +9337,26 @@ fn deleted_and_saved_again(lapce: &mut Lapce, text: &str) {
     assert_eq!(editors_on(lapce, "z.txt")[0].text, text);
     save(lapce);
     wait_saved(lapce, "z.txt", text);
+}
+
+fn an_edit_on_its_way_as_an_untitled_file_is_saved_is_saved_too() {
+    let mut lapce = Lapce::start(two_files());
+    open_an_untitled_file(&mut lapce);
+    type_unsaved(&mut lapce, "NEW");
+    let z = lapce.fixture.workspace().join("z.txt");
+    with_first_tab(&mut lapce, move |tab| {
+        use floem::reactive::SignalGet;
+        use lapce_core::{
+            cursor::CursorAffinity, editor::EditType, selection::Selection,
+        };
+        let editor = tab.main_split.active_editor.get_untracked().unwrap();
+        tab.main_split.save_as(editor.doc(), z, || {});
+        let start = Selection::caret(0, CursorAffinity::Backward);
+        editor
+            .doc()
+            .do_raw_edit(&[(start, "typed ")], EditType::InsertChars);
+    });
+    wait_saved(&mut lapce, "z.txt", "typed NEW");
+    assert!(!editors_on(&lapce, "z.txt")[0].changed);
+    type_and_save(&mut lapce, "z.txt", "x");
 }

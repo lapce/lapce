@@ -6,7 +6,6 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-/// UTF8 line and column-offset
 /// The path of the file at `path` once `from`, which is the file or a folder it is in, has become
 /// `to`. `None` if it is not in `from`.
 pub fn path_after_rename(path: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
@@ -34,6 +33,7 @@ pub fn plain_path(path: &Path) -> PathBuf {
     plain
 }
 
+/// UTF8 line and column-offset
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize,
 )]
