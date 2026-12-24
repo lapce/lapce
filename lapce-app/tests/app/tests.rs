@@ -1023,6 +1023,14 @@ pub const ALL: &[Test] = &[
         "a_file_renamed_in_a_linked_workspace_keeps_its_unsaved_text",
         a_file_renamed_in_a_linked_workspace_keeps_its_unsaved_text,
     ),
+    Test::headless_only(
+        "a_renamed_file_that_is_deleted_is_marked",
+        a_renamed_file_that_is_deleted_is_marked,
+    ),
+    Test::headless_only(
+        "an_untitled_file_deleted_after_its_first_save_is_marked",
+        an_untitled_file_deleted_after_its_first_save_is_marked,
+    ),
 ];
 
 fn the_explorer_lists_the_fixtures_files() {
@@ -9234,4 +9242,28 @@ fn files_close_and_are_renamed_with_the_theme_color_settings_closed_before() {
     lapce.wait_for("the question about the unsaved text", |o| {
         has_node(o, "Label value=\"Save\"")
     });
+}
+
+fn a_renamed_file_that_is_deleted_is_marked() {
+    let mut lapce = Lapce::start(two_files());
+    open_confirmed(&mut lapce, "a.txt");
+    rename(&mut lapce, "a.txt", "z.txt");
+    deleted_and_saved_again(&mut lapce, "alpha\n");
+}
+
+fn an_untitled_file_deleted_after_its_first_save_is_marked() {
+    let mut lapce = Lapce::start(two_files());
+    open_an_untitled_file(&mut lapce);
+    type_unsaved(&mut lapce, "NEW");
+    save_untitled_as(&mut lapce, "z.txt");
+    wait_saved(&mut lapce, "z.txt", "NEW");
+    deleted_and_saved_again(&mut lapce, "NEW");
+}
+
+fn deleted_and_saved_again(lapce: &mut Lapce, text: &str) {
+    std::fs::remove_file(lapce.fixture.workspace().join("z.txt")).unwrap();
+    lapce.wait_for("z.txt's mark", |o| has_node(o, &gone("z.txt")));
+    assert_eq!(editors_on(lapce, "z.txt")[0].text, text);
+    save(lapce);
+    wait_saved(lapce, "z.txt", text);
 }
