@@ -364,6 +364,22 @@ pub const ALL: &[Test] = &[
         a_file_opened_from_the_explorer_shows_after_one_settle,
     ),
     Test::headless_only(
+        "a_letter_typed_before_the_text_is_there_is_dropped",
+        a_letter_typed_before_the_text_is_there_is_dropped,
+    ),
+    Test::headless_only(
+        "edit_commands_before_the_text_is_there_do_nothing",
+        edit_commands_before_the_text_is_there_do_nothing,
+    ),
+    Test::headless_only(
+        "other_edits_before_the_text_is_there_do_nothing",
+        other_edits_before_the_text_is_there_do_nothing,
+    ),
+    Test::headless_only(
+        "an_edit_lapce_makes_itself_waits_for_the_text",
+        an_edit_lapce_makes_itself_waits_for_the_text,
+    ),
+    Test::headless_only(
         "a_proxy_request_is_pending_until_its_response_handler_has_run",
         a_proxy_request_is_pending_until_its_response_handler_has_run,
     ),
@@ -902,22 +918,6 @@ pub const ALL: &[Test] = &[
         "each_split_of_unsaved_text_keeps_its_caret_over_a_restart",
         each_split_of_unsaved_text_keeps_its_caret_over_a_restart,
     ),
-    Test::headless_only(
-        "a_letter_typed_before_the_text_is_there_is_dropped",
-        a_letter_typed_before_the_text_is_there_is_dropped,
-    ),
-    Test::headless_only(
-        "edit_commands_before_the_text_is_there_do_nothing",
-        edit_commands_before_the_text_is_there_do_nothing,
-    ),
-    Test::headless_only(
-        "other_edits_before_the_text_is_there_do_nothing",
-        other_edits_before_the_text_is_there_do_nothing,
-    ),
-    Test::headless_only(
-        "an_edit_lapce_makes_itself_waits_for_the_text",
-        an_edit_lapce_makes_itself_waits_for_the_text,
-    ),
 ];
 
 fn the_explorer_lists_the_fixtures_files() {
@@ -1077,6 +1077,107 @@ fn a_file_opened_from_the_explorer_shows_after_one_settle() {
         Some("alpha\n"),
         "a.txt's document"
     );
+}
+
+/// Opens a.txt at `line` and runs `then` on its editor before the file's text is there.
+fn before_the_text(
+    lapce: &mut Lapce,
+    line: Option<usize>,
+    then: impl FnOnce(&lapce_app::editor::EditorData) + Send + 'static,
+) {
+    use lapce_app::editor::location::{EditorLocation, EditorPosition};
+    lapce.settle();
+    let path = lapce.fixture.workspace().join("a.txt");
+    with_first_tab(lapce, move |tab| {
+        use floem::reactive::SignalGet;
+        let location = EditorLocation {
+            path,
+            position: line.map(EditorPosition::Line),
+            scroll_offset: None,
+            ignore_unconfirmed: false,
+            same_editor_tab: false,
+        };
+        tab.main_split.jump_to_location(location, None);
+        let editor = tab.main_split.active_editor.get_untracked().unwrap();
+        assert!(!editor.doc().loaded(), "the text is not there yet");
+        floem::reactive::Effect::batch(|| then(&editor));
+    });
+}
+
+/// The file opens as if nothing had been done before its text was there, and takes edits then.
+fn takes_no_edit_before_the_text(
+    edit: impl FnOnce(&lapce_app::editor::EditorData) + Send + 'static,
+) {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\nbeta\n"));
+    before_the_text(&mut lapce, Some(1), edit);
+    assert_eq!(
+        a_txt_carets(&lapce),
+        [("alpha\nbeta\n".into(), vec![(6, 6)])]
+    );
+    lapce.type_text("x");
+    lapce.settle();
+    assert_eq!(active_editor_text(&lapce), "alpha\nxbeta\n");
+    lapce.press_command_key("z", &[]);
+    lapce.settle();
+    assert_eq!(active_editor_text(&lapce), "alpha\nbeta\n", "one undo");
+}
+
+fn a_letter_typed_before_the_text_is_there_is_dropped() {
+    use lapce_app::keypress::KeyPressFocus;
+    takes_no_edit_before_the_text(|editor| {
+        editor.receive_char("x");
+        editor.receive_char("y");
+    });
+}
+
+fn edit_commands_before_the_text_is_there_do_nothing() {
+    use lapce_app::{
+        command::{CommandKind, LapceCommand},
+        keypress::KeyPressFocus,
+    };
+    use lapce_core::command::{EditCommand, MoveCommand};
+    takes_no_edit_before_the_text(|editor| {
+        for command in [
+            CommandKind::Edit(EditCommand::InsertNewLine),
+            CommandKind::Edit(EditCommand::InsertTab),
+            CommandKind::Edit(EditCommand::DeleteBackward),
+            CommandKind::Edit(EditCommand::Undo),
+            CommandKind::Edit(EditCommand::Redo),
+            CommandKind::Move(MoveCommand::Right),
+            CommandKind::Move(MoveCommand::Down),
+        ] {
+            let command = LapceCommand {
+                kind: command,
+                data: None,
+            };
+            let modifiers = floem::ui_events::keyboard::Modifiers::empty();
+            editor.run_command(&command, None, modifiers);
+        }
+    });
+}
+
+fn other_edits_before_the_text_is_there_do_nothing() {
+    use floem::views::editor::text::Document;
+    use lapce_core::{
+        cursor::CursorAffinity, editor::EditType, selection::Selection,
+    };
+    takes_no_edit_before_the_text(|editor| {
+        let start = || Selection::caret(0, CursorAffinity::Backward);
+        let doc = editor.doc();
+        doc.do_raw_edit(&[(start(), "raw")], EditType::Completion);
+        doc.edit(&mut [(start(), "edit")].into_iter(), EditType::Completion);
+        doc.reload("reload".into(), true);
+    });
+}
+
+fn an_edit_lapce_makes_itself_waits_for_the_text() {
+    use lsp_types::{Position, Range, TextEdit};
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\nbeta\n"));
+    before_the_text(&mut lapce, None, |editor| {
+        let range = Range::new(Position::new(1, 0), Position::new(1, 4));
+        editor.do_text_edit(&[TextEdit::new(range, "gamma".to_string())]);
+    });
+    assert_eq!(active_editor_text(&lapce), "alpha\ngamma\n");
 }
 
 fn a_proxy_request_is_pending_until_its_response_handler_has_run() {
@@ -8387,105 +8488,4 @@ fn a_crash_notice_goes_to_notify_send() {
             assert!(shown.contains(&file), "{shown}");
         }
     }
-}
-
-/// Opens a.txt at `line` and runs `then` on its editor before the file's text is there.
-fn before_the_text(
-    lapce: &mut Lapce,
-    line: Option<usize>,
-    then: impl FnOnce(&lapce_app::editor::EditorData) + Send + 'static,
-) {
-    use lapce_app::editor::location::{EditorLocation, EditorPosition};
-    lapce.settle();
-    let path = lapce.fixture.workspace().join("a.txt");
-    with_first_tab(lapce, move |tab| {
-        use floem::reactive::SignalGet;
-        let location = EditorLocation {
-            path,
-            position: line.map(EditorPosition::Line),
-            scroll_offset: None,
-            ignore_unconfirmed: false,
-            same_editor_tab: false,
-        };
-        tab.main_split.jump_to_location(location, None);
-        let editor = tab.main_split.active_editor.get_untracked().unwrap();
-        assert!(!editor.doc().loaded(), "the text is not there yet");
-        floem::reactive::Effect::batch(|| then(&editor));
-    });
-}
-
-/// The file opens as if nothing had been done before its text was there, and takes edits then.
-fn takes_no_edit_before_the_text(
-    edit: impl FnOnce(&lapce_app::editor::EditorData) + Send + 'static,
-) {
-    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\nbeta\n"));
-    before_the_text(&mut lapce, Some(1), edit);
-    assert_eq!(
-        a_txt_carets(&lapce),
-        [("alpha\nbeta\n".into(), vec![(6, 6)])]
-    );
-    lapce.type_text("x");
-    lapce.settle();
-    assert_eq!(active_editor_text(&lapce), "alpha\nxbeta\n");
-    lapce.press_command_key("z", &[]);
-    lapce.settle();
-    assert_eq!(active_editor_text(&lapce), "alpha\nbeta\n", "one undo");
-}
-
-fn a_letter_typed_before_the_text_is_there_is_dropped() {
-    use lapce_app::keypress::KeyPressFocus;
-    takes_no_edit_before_the_text(|editor| {
-        editor.receive_char("x");
-        editor.receive_char("y");
-    });
-}
-
-fn edit_commands_before_the_text_is_there_do_nothing() {
-    use lapce_app::{
-        command::{CommandKind, LapceCommand},
-        keypress::KeyPressFocus,
-    };
-    use lapce_core::command::{EditCommand, MoveCommand};
-    takes_no_edit_before_the_text(|editor| {
-        for command in [
-            CommandKind::Edit(EditCommand::InsertNewLine),
-            CommandKind::Edit(EditCommand::InsertTab),
-            CommandKind::Edit(EditCommand::DeleteBackward),
-            CommandKind::Edit(EditCommand::Undo),
-            CommandKind::Edit(EditCommand::Redo),
-            CommandKind::Move(MoveCommand::Right),
-            CommandKind::Move(MoveCommand::Down),
-        ] {
-            let command = LapceCommand {
-                kind: command,
-                data: None,
-            };
-            let modifiers = floem::ui_events::keyboard::Modifiers::empty();
-            editor.run_command(&command, None, modifiers);
-        }
-    });
-}
-
-fn other_edits_before_the_text_is_there_do_nothing() {
-    use floem::views::editor::text::Document;
-    use lapce_core::{
-        cursor::CursorAffinity, editor::EditType, selection::Selection,
-    };
-    takes_no_edit_before_the_text(|editor| {
-        let start = || Selection::caret(0, CursorAffinity::Backward);
-        let doc = editor.doc();
-        doc.do_raw_edit(&[(start(), "raw")], EditType::Completion);
-        doc.edit(&mut [(start(), "edit")].into_iter(), EditType::Completion);
-        doc.reload("reload".into(), true);
-    });
-}
-
-fn an_edit_lapce_makes_itself_waits_for_the_text() {
-    use lsp_types::{Position, Range, TextEdit};
-    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\nbeta\n"));
-    before_the_text(&mut lapce, None, |editor| {
-        let range = Range::new(Position::new(1, 0), Position::new(1, 4));
-        editor.do_text_edit(&[TextEdit::new(range, "gamma".to_string())]);
-    });
-    assert_eq!(active_editor_text(&lapce), "alpha\ngamma\n");
 }
