@@ -2142,7 +2142,22 @@ impl EditorData {
         self.apply_deltas(&[(text, delta, inval_lines)]);
     }
 
+    /// Makes edits that no person typed. Before the file's text is there they wait for it.
     pub fn do_text_edit(&self, edits: &[TextEdit]) {
+        let doc = self.doc();
+        if !doc.loaded() {
+            if let Some(path) = doc.content.with_untracked(|c| c.path().cloned()) {
+                let location = EditorLocation {
+                    path,
+                    position: None,
+                    scroll_offset: None,
+                    ignore_unconfirmed: false,
+                    same_editor_tab: false,
+                };
+                self.go_to_location(location, Some(edits.to_vec()));
+            }
+            return;
+        }
         let (selection, edits) = self.doc().buffer.with_untracked(|buffer| {
             let selection = self.cursor().get_untracked().edit_selection(buffer);
             let edits = edits

@@ -541,11 +541,10 @@ impl Doc {
         // self.code_actions.clear();
         // self.inlay_hints = None;
         Effect::batch(|| {
-            let delta = self
-                .buffer
-                .try_update(|buffer| buffer.reload(content, set_pristine))
-                .unwrap();
-            self.apply_deltas(&[delta]);
+            let reload = |buffer: &mut Buffer| buffer.reload(content, set_pristine);
+            if let Some(delta) = self.edit_buffer(reload) {
+                self.apply_deltas(&[delta]);
+            }
         });
     }
 
@@ -557,6 +556,16 @@ impl Doc {
         if changed && self.is_pristine() {
             self.reload(content, true);
         }
+    }
+
+    /// Every edit goes through here. None is made before the file's text is there: the text would
+    /// then be put into an edited one, which freezes the app, and the proxy has no such text.
+    fn edit_buffer<T>(&self, edit: impl FnOnce(&mut Buffer) -> T) -> Option<T> {
+        if !self.loaded() {
+            tracing::warn!("An edit before the text is there is dropped");
+            return None;
+        }
+        self.buffer.try_update(edit)
     }
 
     pub fn do_insert(
@@ -571,21 +580,22 @@ impl Doc {
 
         let old_cursor = cursor.mode.clone();
         let deltas = self.syntax.with_untracked(|syntax| {
-            self.buffer
-                .try_update(|buffer| {
-                    Action::insert(
-                        cursor,
-                        buffer,
-                        s,
-                        &|buffer, c, offset| {
-                            syntax_prev_unmatched(buffer, syntax, c, offset)
-                        },
-                        config.editor.auto_closing_matching_pairs,
-                        config.editor.auto_surround,
-                    )
-                })
-                .unwrap()
+            self.edit_buffer(|buffer| {
+                Action::insert(
+                    cursor,
+                    buffer,
+                    s,
+                    &|buffer, c, offset| {
+                        syntax_prev_unmatched(buffer, syntax, c, offset)
+                    },
+                    config.editor.auto_closing_matching_pairs,
+                    config.editor.auto_surround,
+                )
+            })
         });
+        let Some(deltas) = deltas else {
+            return Vec::new();
+        };
         // Keep track of the change in the cursor mode for undo/redo
         self.buffer.update(|buffer| {
             buffer.set_cursor_before(old_cursor);
@@ -604,10 +614,8 @@ impl Doc {
             return None;
         }
 
-        let (text, delta, inval_lines) = self
-            .buffer
-            .try_update(|buffer| buffer.edit(edits, edit_type))
-            .unwrap();
+        let (text, delta, inval_lines) =
+            self.edit_buffer(|buffer| buffer.edit(edits, edit_type))?;
         self.apply_deltas(&[(text.clone(), delta.clone(), inval_lines.clone())]);
         Some((text, delta, inval_lines))
     }
@@ -629,24 +637,28 @@ impl Doc {
         let mut clipboard = SystemClipboard::new();
         let old_cursor = cursor.mode.clone();
         let deltas = self.syntax.with_untracked(|syntax| {
-            self.buffer
-                .try_update(|buffer| {
-                    Action::do_edit(
-                        cursor,
-                        buffer,
-                        cmd,
-                        &mut clipboard,
-                        register,
-                        EditConf {
-                            comment_token: syntax.language.comment_token(),
-                            modal,
-                            smart_tab,
-                            keep_indent: true,
-                            auto_indent: true,
-                        },
-                    )
-                })
-                .unwrap()
+            let edit = |buffer: &mut Buffer| {
+                Action::do_edit(
+                    cursor,
+                    buffer,
+                    cmd,
+                    &mut clipboard,
+                    register,
+                    EditConf {
+                        comment_token: syntax.language.comment_token(),
+                        modal,
+                        smart_tab,
+                        keep_indent: true,
+                        auto_indent: true,
+                    },
+                )
+            };
+            if cmd.not_changing_buffer() {
+                self.buffer.try_update(edit)
+            } else {
+                self.edit_buffer(edit)
+            }
+            .unwrap_or_default()
         });
 
         if !deltas.is_empty() {
@@ -1816,11 +1828,10 @@ impl Document for Doc {
         iter: &mut dyn Iterator<Item = (Selection, &str)>,
         edit_type: EditType,
     ) {
-        let delta = self
-            .buffer
-            .try_update(|buffer| buffer.edit(iter, edit_type))
-            .unwrap();
-        self.apply_deltas(&[delta]);
+        if let Some(delta) = self.edit_buffer(|buffer| buffer.edit(iter, edit_type))
+        {
+            self.apply_deltas(&[delta]);
+        }
     }
 }
 
