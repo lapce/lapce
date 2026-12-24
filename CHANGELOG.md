@@ -20,6 +20,7 @@
 - Fix incorrect syntax property lookup for Fish, Fluent, Forth, Fortran and F#
 - Fix crash on Save All after closing settings (<https://github.com/lapce/lapce/issues/3867>)
 - Fix a diff that stops before its end after its hidden lines are shown, or does not scroll at all
+- Fix the global search building every file it found, not only those in view
 
 ## 0.4.6
 

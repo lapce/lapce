@@ -718,6 +718,10 @@ pub const ALL: &[Test] = &[
         the_wheel_over_the_folded_lines_of_a_diff_scrolls_as_over_the_text,
     ),
     Test::headless_only(
+        "a_search_builds_the_files_that_show",
+        a_search_builds_the_files_that_show,
+    ),
+    Test::headless_only(
         "a_diff_scrolls_as_far_as_the_lines_it_shows",
         a_diff_scrolls_as_far_as_the_lines_it_shows,
     ),
@@ -7187,4 +7191,51 @@ fn a_finished_server_message_that_is_not_json_fails_the_test() {
         fixture.server_received()
     }));
     assert!(read.is_err(), "{read:?}");
+}
+
+fn a_search_builds_the_files_that_show() {
+    const FILES: usize = 120;
+    let mut fixture = Fixture::new();
+    for file in 0..FILES {
+        fixture = fixture.file(&format!("dir/f{file}.txt"), "needle\nneedle\n");
+    }
+    let mut lapce = Lapce::start(fixture);
+    lapce.settle();
+    lapce.run_command("Toggle Search Focus");
+    lapce.type_keys("needle");
+    let found = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| {
+            use floem::reactive::SignalWith;
+            tab.global_search.search_result.with_untracked(|r| r.len())
+        })
+    };
+    lapce.wait_for("a file is listed", |o| has_node(o, "Label value=\"f"));
+    lapce.settle();
+    assert_eq!(found(&lapce), FILES);
+    let last = read_first_tab(&lapce, |tab| {
+        use floem::reactive::SignalWith;
+        let result = tab.global_search.search_result;
+        let last = result.with_untracked(|r| r.keys().last().cloned());
+        last.unwrap().file_name().unwrap().to_owned()
+    });
+    let last = format!("Label value={last:?}");
+    let built = |outline: &str| {
+        let files = nodes(outline).filter(|n| n.starts_with("Label value=\"f"));
+        files.count()
+    };
+    let outline = lapce.snapshot();
+    let count = built(&outline);
+    assert!((2..FILES / 2).contains(&count), "{count} of {FILES} files");
+    assert!(!has_node(&outline, &last), "{last} is not in view");
+    let first = nodes(&outline).find(|n| n.starts_with("Label value=\"f"));
+    let (x, y, w, h) = first.and_then(bounds).unwrap();
+    turn_wheel(&lapce, x + w / 2.0, y + h / 2.0, 0.0, -1000.0);
+    lapce.settle();
+    let outline = lapce.snapshot();
+    let count = built(&outline);
+    assert!(
+        (2..FILES / 2).contains(&count),
+        "{count} of {FILES} at the end"
+    );
+    assert!(has_node(&outline, &last), "{last} at the end");
 }

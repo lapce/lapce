@@ -90,25 +90,20 @@ impl KeyPressFocus for GlobalSearchData {
 
 impl VirtualVector<(PathBuf, SearchMatchData)> for GlobalSearchData {
     fn total_len(&self) -> usize {
-        self.search_result.with(|result| {
-            result
-                .iter()
-                .map(|(_, data)| {
-                    if data.expanded.get() {
-                        data.matches.with(|m| m.len()) + 1
-                    } else {
-                        1
-                    }
-                })
-                .sum()
-        })
+        self.search_result.with(|result| result.len())
     }
 
     fn slice(
         &self,
-        _range: Range<usize>,
+        range: Range<usize>,
     ) -> impl Iterator<Item = (PathBuf, SearchMatchData)> {
-        self.search_result.get().into_iter()
+        let files: Vec<_> = self.search_result.with(|result| {
+            let files = result.iter().skip(range.start).take(range.len());
+            files
+                .map(|(path, data)| (path.clone(), data.clone()))
+                .collect()
+        });
+        files.into_iter()
     }
 }
 
