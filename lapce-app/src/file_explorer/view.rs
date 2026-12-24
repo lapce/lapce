@@ -1,4 +1,3 @@
-use floem::context::LayoutChangedListener;
 use floem::ui_events::pointer::PointerButton;
 use std::{path::Path, rc::Rc, sync::Arc};
 
@@ -557,7 +556,7 @@ fn file_explorer_view(
             }
         }
     })
-    .on_event_stop(LayoutChangedListener, move |_, e| {
+    .on_event_stop(floem::event::listener::LayoutChanged, move |_, e| {
         let rect = e.new_box;
         scroll_rect.set(rect);
     })

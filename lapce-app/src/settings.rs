@@ -1,11 +1,10 @@
 use crate::viewport::OnViewport;
-use floem::context::{LayoutChangedListener, VisualChangedListener};
 use std::{collections::BTreeMap, rc::Rc, sync::Arc, time::Duration};
 
 use floem::{
     IntoView, ParentView, View,
     accesskit::{Role, Toggled},
-    action::{TimerToken, add_overlay, exec_after, remove_overlay},
+    action::{exec_after, remove_overlay},
     event::listener,
     peniko::kurbo::{Point, Rect, Size},
     reactive::{
@@ -556,10 +555,13 @@ pub fn settings_view(
                                 scroll_pos.set(rect.origin());
                             })
                             .ensure_visible(move || ensure_visible.get())
-                            .on_event_stop(LayoutChangedListener, move |_, e| {
-                                let rect = e.new_box;
-                                settings_content_size.set(rect.size());
-                            })
+                            .on_event_stop(
+                                floem::event::listener::LayoutChanged,
+                                move |_, e| {
+                                    let rect = e.new_box;
+                                    settings_content_size.set(rect.size());
+                                },
+                            )
                             .style(|s| s.absolute().size_pct(100.0, 100.0))
                         })
                         .style(|s| s.size_pct(100.0, 100.0)),
@@ -586,7 +588,7 @@ fn settings_item_view(
         None
     };
 
-    let timer = RwSignal::new(TimerToken::INVALID);
+    let timer = RwSignal::new(None);
 
     let editor_value = match &item.value {
         SettingsValue::Float(n) => Some(n.to_string()),
@@ -629,7 +631,7 @@ fn settings_item_view(
                             let Some(timer) = timer.try_get_untracked() else {
                                 return;
                             };
-                            if timer != token {
+                            if timer != Some(token) {
                                 return;
                             }
 
@@ -666,7 +668,7 @@ fn settings_item_view(
                                 LapceConfig::update_file(&kind, &field, value);
                             }
                         });
-                    timer.set(token);
+                    timer.set(Some(token));
 
                     rev
                 });
@@ -785,7 +787,7 @@ fn settings_item_view(
             )),
             view().style(move |s| s.apply_if(!item.header, |s| s.margin_top(6.0))),
         ))
-        .on_event_stop(LayoutChangedListener, move |_, e| {
+        .on_event_stop(floem::event::listener::LayoutChanged, move |_, e| {
             let rect = e.new_box;
             if item.header {
                 item.pos.set(rect.origin());
@@ -918,7 +920,7 @@ fn color_section_list(
                 }
 
                 {
-                    let timer = RwSignal::new(TimerToken::INVALID);
+                    let timer = RwSignal::new(None);
                     let kind = kind.clone();
                     let field = key.clone();
                     Effect::new(move |last| {
@@ -937,7 +939,7 @@ fn color_section_list(
                         let token =
                             exec_after(Duration::from_millis(500), move |token| {
                                 if let Some(timer) = timer.try_get_untracked() {
-                                    if timer == token {
+                                    if timer == Some(token) {
                                         let value =
                                             buffer.with_untracked(|b| b.to_string());
 
@@ -982,7 +984,7 @@ fn color_section_list(
                                     }
                                 }
                             });
-                        timer.set(token);
+                        timer.set(Some(token));
 
                         rev
                     });
@@ -1257,7 +1259,7 @@ fn dropdown_view(
             if expanded.get() {
                 let item = item.clone();
                 let dropdown = dropdown.clone();
-                let id = add_overlay({
+                let id = floem::window::Window::current().add_overlay(move || {
                     dropdown_scroll(
                         &item.clone(),
                         current_value,
@@ -1271,7 +1273,7 @@ fn dropdown_view(
                         config,
                     )
                 });
-                overlay_id.set(Some(id));
+                overlay_id.set(id);
             } else if let Some(id) = overlay_id.get_untracked() {
                 remove_overlay(id);
                 overlay_id.set(None);
@@ -1310,14 +1312,14 @@ fn dropdown_view(
                 *expanded = !*expanded;
             });
         })
-        .on_event_stop(VisualChangedListener, move |_, e| {
+        .on_event_stop(floem::event::listener::VisualChanged, move |_, e| {
             let point = e.visual_window_origin();
             window_origin.set(point);
             if expanded.get_untracked() {
                 expanded.set(false);
             }
         })
-        .on_event_stop(LayoutChangedListener, move |_, e| {
+        .on_event_stop(floem::event::listener::LayoutChanged, move |_, e| {
             let rect = e.new_box;
             size.set(rect.size());
         })
@@ -1417,7 +1419,7 @@ fn dropdown_scroll(
     })
     .on_event_stop(listener::PointerMove, move |_, _| {})
     .on_event_stop(listener::PointerDown, move |_, _| {})
-    .on_event_stop(LayoutChangedListener, move |_, e| {
+    .on_event_stop(floem::event::listener::LayoutChanged, move |_, e| {
         let rect = e.new_box;
         scroll_size.set(rect.size());
     })

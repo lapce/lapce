@@ -1,4 +1,3 @@
-use floem::context::LayoutChangedListener;
 use std::{rc::Rc, sync::Arc};
 
 use floem::{
@@ -509,7 +508,7 @@ pub fn title(window_tab_data: Rc<WindowTabData>) -> impl View {
                 config,
             ),
         ))
-        .on_event_stop(LayoutChangedListener, move |_, e| {
+        .on_event_stop(floem::event::listener::LayoutChanged, move |_, e| {
             let rect = e.new_box;
             let height = rect.height();
             if height != title_height.get_untracked() {

@@ -1,4 +1,3 @@
-use floem::context::LayoutChangedListener;
 use std::{rc::Rc, sync::Arc};
 
 use floem::{
@@ -414,7 +413,7 @@ pub fn panel_container_view(
                         .apply_if(!is_dragging_panel, |s| s.pointer_events_none())
                 }),
         ))
-        .on_event_stop(LayoutChangedListener, move |_, e| {
+        .on_event_stop(floem::event::listener::LayoutChanged, move |_, e| {
             let rect = e.new_box;
             let size = rect.size();
             if size != current_size.get_untracked() {
