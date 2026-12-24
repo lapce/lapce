@@ -651,6 +651,18 @@ pub const ALL: &[Test] = &[
         undo_and_redo_of_another_programs_change_keep_the_caret_within_the_text,
     ),
     Test::headless_only(
+        "ctrl_u_after_typing_over_the_text_keeps_the_caret_within_it",
+        ctrl_u_after_typing_over_the_text_keeps_the_caret_within_it,
+    ),
+    Test::headless_only(
+        "ctrl_u_after_another_program_made_the_file_shorter_keeps_the_caret_within_it",
+        ctrl_u_after_another_program_made_the_file_shorter_keeps_the_caret_within_it,
+    ),
+    Test::headless_only(
+        "an_undo_keeps_which_caret_was_made_last",
+        an_undo_keeps_which_caret_was_made_last,
+    ),
+    Test::headless_only(
         "a_letter_typed_in_the_find_field_is_painted_with_its_matches",
         a_letter_typed_in_the_find_field_is_painted_with_its_matches,
     ),
@@ -5768,6 +5780,56 @@ fn every_editor_on_a_file_keeps_its_caret_within_the_text() {
         [(text.clone(), vec![(1, 1)]), (text, vec![(2, 2)])],
         "after an edit of a part of the text"
     );
+}
+
+fn ctrl_u_after_typing_over_the_text_keeps_the_caret_within_it() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\nbeta\n"));
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.focus_editor();
+    select_in_a_txt(&mut lapce, 0, &[(11, 11)]);
+    lapce.press_command_key("a", &[]);
+    lapce.press_key("x", &[]);
+    lapce.press_command_key("u", &[]);
+    lapce.settle();
+    assert_eq!(a_txt_carets(&lapce), [("x".to_string(), vec![(1, 1)])]);
+    lapce.press_key("y", &[]);
+    lapce.settle();
+    assert_eq!(a_txt_carets(&lapce), [("xy".to_string(), vec![(2, 2)])]);
+}
+
+/// The caret was below the change and is above it, so only the earlier one moves.
+fn ctrl_u_after_another_program_made_the_file_shorter_keeps_the_caret_within_it() {
+    let mut lapce =
+        Lapce::start(Fixture::new().file("a.txt", "alpha\nbeta\ngamma\n"));
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.focus_editor();
+    select_in_a_txt(&mut lapce, 0, &[(14, 14)]);
+    select_in_a_txt(&mut lapce, 0, &[(0, 0)]);
+    a_txt_written_outside(&mut lapce, "alpha\ngamma\n");
+    lapce.press_command_key("u", &[]);
+    lapce.settle();
+    assert_eq!(a_txt_carets(&lapce)[0].1, [(9, 9)], "in gamma, as before");
+}
+
+fn an_undo_keeps_which_caret_was_made_last() {
+    use floem::reactive::SignalWith;
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "foo foo foo\n"));
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.focus_editor();
+    select_in_a_txt(&mut lapce, 0, &[(8, 11), (0, 3)]);
+    let last = |lapce: &Lapce| {
+        lapce.with_app(|app| {
+            a_txt_editors(app)[0]
+                .cursor()
+                .with_untracked(|c| c.offset())
+        })
+    };
+    assert_eq!(last(&lapce), 3, "the first foo was selected last");
+    lapce.press_key("x", &[]);
+    lapce.press_command_key("z", &[]);
+    lapce.settle();
+    assert_eq!(a_txt_carets(&lapce)[0].1, [(0, 3), (8, 11)]);
+    assert_eq!(last(&lapce), 3, "after the undo");
 }
 
 fn undo_and_redo_of_another_programs_change_keep_the_caret_within_the_text() {

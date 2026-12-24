@@ -652,7 +652,7 @@ impl Doc {
         if !deltas.is_empty() {
             // An undo or redo that swaps the whole text leaves the cursor as it was.
             self.buffer.with_untracked(|buffer| {
-                move_cursor(cursor, |offset| offset_within(buffer.text(), offset));
+                hold_within(cursor, buffer.text());
             });
             self.buffer.update(|buffer| {
                 buffer.set_cursor_before(old_cursor);
@@ -723,8 +723,10 @@ impl Doc {
             let old = editor.cursor().get_untracked();
             let mut cursor = old.clone();
             move_cursor(&mut cursor, |offset| new_offset(offset, true));
-            if cursor.mode != old.mode {
-                cursor.horiz = None;
+            if cursor != old {
+                if cursor.mode != old.mode {
+                    cursor.horiz = None;
+                }
                 editor.cursor().set(cursor);
             }
             if editor.snippet.with_untracked(|snippet| snippet.is_some()) {
@@ -2429,8 +2431,13 @@ fn extra_styles_for_range(
 
 fn move_cursor(cursor: &mut Cursor, new_offset: impl Fn(usize) -> usize) {
     let move_selection = |selection: &mut Selection| {
+        let Some(last) = selection.last_inserted().cloned() else {
+            return;
+        };
+        let others = selection.regions().iter().filter(|region| **region != last);
         let mut moved = Selection::new();
-        for region in selection.regions() {
+        // The region added last is the main one.
+        for region in others.chain([&last]) {
             moved.add_region(SelRegion::new(
                 new_offset(region.start),
                 new_offset(region.end),
@@ -2452,6 +2459,11 @@ fn move_cursor(cursor: &mut Cursor, new_offset: impl Fn(usize) -> usize) {
         .history_selections
         .iter_mut()
         .for_each(move_selection);
+}
+
+/// Holds the cursor's offsets, those of its earlier selections too, within `text`.
+pub fn hold_within(cursor: &mut Cursor, text: &Rope) {
+    move_cursor(cursor, |offset| offset_within(text, offset));
 }
 
 /// `offset`, or the end of `text` past it, at the start of a character.

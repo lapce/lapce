@@ -68,7 +68,7 @@ use crate::{
     completion::CompletionStatus,
     config::LapceConfig,
     db::LapceDb,
-    doc::{Doc, DocContent, DocumentHighlight},
+    doc::{Doc, DocContent, DocumentHighlight, hold_within},
     editor_tab::EditorTabChild,
     id::{DiffEditorId, EditorTabId},
     inline_completion::{InlineCompletionItem, InlineCompletionStatus},
@@ -666,7 +666,11 @@ impl EditorData {
                     cursor.set_insert(selection);
                 }
             }
-            _ => movement::do_multi_selection(&self.editor, &mut cursor, cmd),
+            _ => {
+                movement::do_multi_selection(&self.editor, &mut cursor, cmd);
+                // An undone selection can be one from before an edit made the text shorter.
+                hold_within(&mut cursor, rope_text.text());
+            }
         };
 
         self.editor.cursor.set(cursor);
