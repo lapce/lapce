@@ -998,8 +998,8 @@ impl MainSplitData {
                                         false
                                     };
 
-                                same_path
-                                    || doc.buffer.with_untracked(|b| b.is_pristine())
+                                // An edit can wait for the text of one that has none yet.
+                                same_path || (doc.loaded() && doc.is_pristine())
                             } else {
                                 false
                             }

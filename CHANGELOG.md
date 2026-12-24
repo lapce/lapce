@@ -19,6 +19,7 @@
 - Fix incorrect syntax property lookup for Fish, Fluent, Forth, Fortran and F#
 - Fix Run and Debug opening `run.toml` in place of its list, and a restarted run using its old configuration, while `run.toml` is still loading
 - Fix a preview going to the place of the file shown before it
+- Fix a rename that missed files that were not open, or crashed the proxy, with `show-tab` off
 - Fix an open file read half written when another program empties it before writing it
 - Fix an open file that never takes another program's changes when it was opened through a linked folder or a link
 - Fix a file open in two splits losing the caret of one of them on a restart
