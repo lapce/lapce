@@ -722,6 +722,18 @@ pub const ALL: &[Test] = &[
         a_search_builds_the_files_that_show,
     ),
     Test::headless_only(
+        "an_editor_tab_dropped_on_another_goes_beside_it",
+        an_editor_tab_dropped_on_another_goes_beside_it,
+    ),
+    Test::headless_only(
+        "a_window_tab_dropped_on_another_goes_beside_it",
+        a_window_tab_dropped_on_another_goes_beside_it,
+    ),
+    Test::headless_only(
+        "a_file_dropped_over_an_editor_opens",
+        a_file_dropped_over_an_editor_opens,
+    ),
+    Test::headless_only(
         "a_diff_scrolls_as_far_as_the_lines_it_shows",
         a_diff_scrolls_as_far_as_the_lines_it_shows,
     ),
@@ -7238,4 +7250,95 @@ fn a_search_builds_the_files_that_show() {
         "{count} of {FILES} at the end"
     );
     assert!(has_node(&outline, &last), "{last} at the end");
+}
+
+/// Drags from the middle of one box to `part` of the width of another.
+fn drag(
+    lapce: &mut Lapce,
+    from: (f64, f64, f64, f64),
+    to: (f64, f64, f64, f64),
+    part: f64,
+) {
+    let (x, y) = (from.0 + from.2 / 2.0, from.1 + from.3 / 2.0);
+    let (to_x, to_y) = (to.0 + to.2 * part, to.1 + to.3 / 2.0);
+    move_pointer(lapce, x, y);
+    lapce.pointer_down("primary", x, y);
+    for step in 1..=10 {
+        let along = f64::from(step) / 10.0;
+        move_pointer(lapce, x + (to_x - x) * along, y + (to_y - y) * along);
+    }
+    lapce.pointer_up("primary", to_x, to_y);
+    lapce.settle();
+}
+
+fn an_editor_tab_dropped_on_another_goes_beside_it() {
+    let fixture = ["a.txt", "b.txt", "c.txt"]
+        .iter()
+        .fold(Fixture::new(), |fixture, name| fixture.file(name, "text\n"));
+    let mut lapce = Lapce::start(fixture);
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        open_confirmed(&mut lapce, name);
+        lapce.settle();
+    }
+    let tabs = |lapce: &mut Lapce| -> Vec<String> {
+        let outline = lapce.snapshot();
+        let tabs = nodes(&outline).filter(|node| node.starts_with("Tab "));
+        tabs.map(|tab| tab.split('"').nth(1).unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(tabs(&mut lapce), ["a.txt", "b.txt", "c.txt"]);
+    for (dragged, onto, part, order) in [
+        ("a.txt", "c.txt", 0.75, ["b.txt", "c.txt", "a.txt"]),
+        ("a.txt", "b.txt", 0.25, ["a.txt", "b.txt", "c.txt"]),
+    ] {
+        let from = lapce.node_bounds(&format!("Tab {dragged:?}"));
+        let to = lapce.node_bounds(&format!("Tab {onto:?}"));
+        drag(&mut lapce, from, to, part);
+        assert_eq!(tabs(&mut lapce), order, "{dragged} onto {onto}");
+    }
+}
+
+fn a_window_tab_dropped_on_another_goes_beside_it() {
+    let mut lapce = Lapce::start(two_files());
+    lapce.settle();
+    let folder = lapce.fixture.workspace().file_name().unwrap().to_owned();
+    lapce.run_command("Create New Window Tab");
+    lapce.settle();
+    let have_a_folder = |lapce: &Lapce| -> Vec<bool> {
+        lapce.with_headless(|lapce| {
+            use floem::reactive::SignalGet;
+            let windows = lapce.app_data.windows.get_untracked();
+            let tabs = windows.values().next().unwrap().window_tabs.get_untracked();
+            tabs.iter()
+                .map(|(_, tab)| tab.workspace.path.is_some())
+                .collect()
+        })
+    };
+    assert_eq!(have_a_folder(&lapce), [true, false]);
+    let from = lapce.node_bounds(&format!("Label value={folder:?}"));
+    let to = lapce.node_bounds("Label value=\"New Tab\"");
+    drag(&mut lapce, from, to, 0.9);
+    assert_eq!(have_a_folder(&lapce), [false, true]);
+}
+
+fn a_file_dropped_over_an_editor_opens() {
+    let mut lapce = Lapce::start(two_files());
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.settle();
+    let outside = tempfile::tempdir().unwrap();
+    let path = outside.path().join("dropped.txt");
+    std::fs::write(&path, "from outside\n").unwrap();
+    assert_eq!(count_nodes(&lapce.snapshot(), "Tab \"dropped.txt\""), 0);
+    let dropped = path.clone();
+    lapce.with_headless(move |lapce| {
+        let window = lapce.app.windows()[0];
+        // Over the text of a.txt.
+        let position = floem::kurbo::Point::new(500.0, 200.0);
+        lapce.app.drop_files(window, position, [dropped]);
+    });
+    lapce.wait_for("the dropped file is open", |o| {
+        has_node(o, "Tab \"dropped.txt\"")
+    });
+    let text = lapce.document_text(path.to_str().unwrap());
+    assert_eq!(text.as_deref(), Some("from outside\n"));
 }
