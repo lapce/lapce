@@ -122,7 +122,7 @@ impl EditorInfo {
         match &self.content {
             DocContent::File { path, .. } => {
                 let unsaved = self.unsaved.clone().map(|u| (u, self.was_on_disk));
-                let (doc, new_doc) = data.get_doc(path.clone(), unsaved);
+                let (doc, _) = data.get_doc(path.clone(), unsaved);
                 let editor = editors.make_from_doc(
                     data.scope,
                     doc,
@@ -145,7 +145,6 @@ impl EditorInfo {
                         ignore_unconfirmed: false,
                         same_editor_tab: false,
                     },
-                    new_doc,
                     None,
                 );
 
@@ -2200,10 +2199,9 @@ impl EditorData {
     pub fn go_to_location(
         &self,
         location: EditorLocation,
-        new_doc: bool,
         edits: Option<Vec<TextEdit>>,
     ) {
-        if !new_doc {
+        if self.doc().loaded() {
             self.do_go_to_location(location, edits);
         } else {
             let loaded = self.doc().loaded;
