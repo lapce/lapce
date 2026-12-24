@@ -634,6 +634,10 @@ pub const ALL: &[Test] = &[
         a_caret_in_unsaved_text_is_there_again_after_a_restart,
     ),
     Test::headless_only(
+        "a_file_made_shorter_while_lapce_was_closed_opens_with_its_caret_at_the_end",
+        a_file_made_shorter_while_lapce_was_closed_opens_with_its_caret_at_the_end,
+    ),
+    Test::headless_only(
         "snippet_placeholders_move_with_the_text",
         snippet_placeholders_move_with_the_text,
     ),
@@ -5660,6 +5664,25 @@ fn a_caret_in_unsaved_text_is_there_again_after_a_restart() {
     let mut lapce = Lapce::start(fixture);
     lapce.settle();
     assert_eq!(a_txt_carets(&lapce), before);
+}
+
+fn a_file_made_shorter_while_lapce_was_closed_opens_with_its_caret_at_the_end() {
+    let fixture = Fixture::new().file("a.txt", "alpha\nbeta\n");
+    let mut lapce = Lapce::start(fixture.clone());
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.focus_editor();
+    lapce.press_command_key("End", &[]);
+    lapce.settle();
+    lapce.close_the_last_window_by_request();
+    drop(lapce);
+    std::fs::write(fixture.workspace().join("a.txt"), "o\n").unwrap();
+    let mut lapce = Lapce::start(fixture);
+    lapce.wait_for("a.txt open again", |o| {
+        has_node(o, "MultilineTextInput value=\"o\\n\"")
+    });
+    lapce.type_text("x");
+    lapce.settle();
+    assert_eq!(a_txt_carets(&lapce), [("o\nx".to_string(), vec![(3, 3)])]);
 }
 
 fn snippet_placeholders_move_with_the_text() {
