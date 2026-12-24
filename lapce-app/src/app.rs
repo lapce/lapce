@@ -120,6 +120,7 @@ use crate::{
     workspace::{LapceWorkspace, LapceWorkspaceType},
 };
 
+pub mod crash;
 mod grammars;
 pub(crate) mod logging;
 
@@ -4409,6 +4410,11 @@ pub fn launch() {
     if let Some(dir) = &cli.profile_dir {
         Directory::set_profile_dir(dir.clone());
     }
+    #[cfg(feature = "automation")]
+    let notice = !cli.automation;
+    #[cfg(not(feature = "automation"))]
+    let notice = true;
+    crash::install(Directory::logs_directory(), notice);
     set_start_flags(cli.offline, cli.disable_plugins);
     // The detached relaunch writes standard output to a log file, and the token must not land
     // in a file.
@@ -4416,10 +4422,6 @@ pub fn launch() {
     let (wait, new) = (cli.wait || cli.automation, cli.new || cli.automation);
     #[cfg(not(feature = "automation"))]
     let (wait, new) = (cli.wait, cli.new);
-
-    if !wait {
-        logging::panic_hook();
-    }
 
     let (reload_handle, _guard) = logging::logging();
     trace!(TraceLevel::INFO, "Starting up Lapce..");
@@ -4447,38 +4449,41 @@ pub fn launch() {
         #[cfg(target_os = "windows")]
         cmd.creation_flags(windows::Win32::System::Threading::CREATE_NO_WINDOW);
 
-        let stderr_file_path =
-            Directory::logs_directory().unwrap().join("stderr.log");
-        let stderr_file = std::fs::OpenOptions::new()
-            .write(true)
-            .truncate(true)
-            .create(true)
-            .read(true)
-            .open(stderr_file_path)
-            .unwrap();
-        let stderr = Stdio::from(stderr_file);
-
-        let stdout_file_path =
-            Directory::logs_directory().unwrap().join("stdout.log");
-        let stdout_file = std::fs::OpenOptions::new()
-            .write(true)
-            .truncate(true)
-            .create(true)
-            .read(true)
-            .open(stdout_file_path)
-            .unwrap();
-        let stdout = Stdio::from(stdout_file);
+        let logs = Directory::logs_directory();
+        let output = |name: &str| {
+            let opened = logs.as_deref().map(|logs| {
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .truncate(true)
+                    .create(true)
+                    .read(true)
+                    .open(logs.join(name))
+            });
+            match opened {
+                Some(Ok(file)) => Stdio::from(file),
+                Some(Err(err)) => {
+                    trace!(TraceLevel::ERROR, "no {name}: {err}");
+                    Stdio::null()
+                }
+                None => Stdio::null(),
+            }
+        };
 
         if let Err(why) = cmd
             .args(&args[1..])
-            .stderr(stderr)
-            .stdout(stdout)
+            .stderr(output("stderr.log"))
+            .stdout(output("stdout.log"))
             .env("LAPCE_LOG", "lapce_app::app=error,off")
             .spawn()
         {
             eprintln!("Failed to launch lapce: {why}");
             std::process::exit(1);
         };
+        return;
+    }
+
+    #[cfg(any(feature = "test-support", feature = "automation"))]
+    if crash::testing::panic_on_request() {
         return;
     }
 

@@ -1544,6 +1544,19 @@ mod tests {
         thread::JoinHandle<()>,
         crossbeam_channel::Receiver<()>,
     ) {
+        let (host, mut handler, was_asked) = host_not_running();
+        let main_loop = {
+            let host = host.clone();
+            thread::spawn(move || host.mainloop(&mut handler))
+        };
+        (host, main_loop, was_asked)
+    }
+
+    fn host_not_running() -> (
+        PluginServerRpcHandler,
+        NeverAnswers,
+        crossbeam_channel::Receiver<()>,
+    ) {
         let volt = VoltID {
             author: "author".to_string(),
             name: "name".to_string(),
@@ -1551,16 +1564,11 @@ mod tests {
         let (io_tx, _) = crossbeam_channel::unbounded();
         let host = PluginServerRpcHandler::new(volt, None, None, io_tx);
         let (asked, was_asked) = crossbeam_channel::unbounded();
-        let main_loop = {
-            let host = host.clone();
-            thread::spawn(move || {
-                host.mainloop(&mut NeverAnswers {
-                    kept: Vec::new(),
-                    asked,
-                });
-            })
+        let handler = NeverAnswers {
+            kept: Vec::new(),
+            asked,
         };
-        (host, main_loop, was_asked)
+        (host, handler, was_asked)
     }
 
     /// Sends a server's request to `host` on a thread, and returns what brings its answer.
@@ -1601,6 +1609,24 @@ mod tests {
         let answer = request(&host)
             .recv_timeout(BOUND)
             .expect("the request ends");
+        assert!(matches!(answer, Ok(None)), "{answer:?}");
+    }
+
+    #[test]
+    fn a_request_queued_behind_the_shutdown_gets_no_answer() {
+        let (host, mut handler, _was_asked) = host_not_running();
+        host.shutdown();
+        let queued = host.rpc_rx.len();
+        let answer = request(&host);
+        let started = std::time::Instant::now();
+        while host.rpc_rx.len() == queued {
+            assert!(started.elapsed() < BOUND, "the request is not queued");
+            thread::sleep(Duration::from_millis(1));
+        }
+        // The sender looks once whether the host has ended, and finds it has not.
+        thread::sleep(Duration::from_millis(100));
+        host.mainloop(&mut handler);
+        let answer = answer.recv_timeout(BOUND).expect("the request ends");
         assert!(matches!(answer, Ok(None)), "{answer:?}");
     }
 }
