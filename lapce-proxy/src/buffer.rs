@@ -23,7 +23,11 @@ pub struct Buffer {
     pub rope: Rope,
     pub path: PathBuf,
     pub rev: u64,
+    /// When the file was last written, as of the last time it was read or saved here. `None` if
+    /// there was no file.
     pub mod_time: Option<SystemTime>,
+    /// Whether another program has deleted the file. The text stays.
+    pub deleted: bool,
 }
 
 impl Buffer {
@@ -59,6 +63,7 @@ impl Buffer {
             language_id,
             rev,
             mod_time,
+            deleted: false,
         }
     }
 
@@ -106,6 +111,7 @@ impl Buffer {
         }
 
         self.mod_time = get_mod_time(&path);
+        self.deleted = false;
         if !new_file {
             fs::remove_file(bak_file_path)?;
         }

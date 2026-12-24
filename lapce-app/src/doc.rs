@@ -1,6 +1,6 @@
 use std::{
     borrow::Cow,
-    cell::RefCell,
+    cell::{Cell, RefCell},
     cmp::Ordering,
     collections::HashMap,
     ops::Range,
@@ -57,6 +57,7 @@ use lapce_core::{
     word::{CharClassification, WordCursor, get_char_property},
 };
 use lapce_rpc::{
+    RpcError,
     buffer::BufferId,
     plugin::PluginId,
     proxy::ProxyResponse,
@@ -74,7 +75,7 @@ use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 
 use crate::{
-    command::{CommandKind, LapceCommand},
+    command::{CommandKind, InternalCommand, LapceCommand},
     config::{LapceConfig, color::LapceColor},
     editor::{EditorData, compute_screen_lines, gutter::FoldingRanges},
     find::{Find, FindProgress, FindResult},
@@ -215,6 +216,13 @@ pub struct Doc {
     pub cache_rev: RwSignal<u64>,
     /// Whether the buffer's content has been loaded/initialized into the buffer.
     pub loaded: RwSignal<bool>,
+    /// Whether the document's file was on disk and is not now. Its text stays, and only a save the
+    /// user asks for writes the file again.
+    pub deleted: RwSignal<bool>,
+    /// Whether the document's file has been on disk.
+    pub was_on_disk: Rc<Cell<bool>>,
+    /// Whether the last autosave failed, which the user has been told.
+    autosave_failed: Rc<Cell<bool>>,
     pub buffer: RwSignal<Buffer>,
     pub syntax: RwSignal<Syntax>,
     semantic_styles: RwSignal<Option<Spans<Style>>>,
@@ -299,6 +307,9 @@ impl Doc {
                 read_only: false,
             }),
             loaded: cx.create_rw_signal(false),
+            deleted: cx.create_rw_signal(false),
+            was_on_disk: Default::default(),
+            autosave_failed: Default::default(),
             histories: cx.create_rw_signal(im::HashMap::new()),
             head_changes: cx.create_rw_signal(im::Vector::new()),
             sticky_headers: Rc::new(RefCell::new(HashMap::new())),
@@ -356,6 +367,9 @@ impl Doc {
             head_changes: cx.create_rw_signal(im::Vector::new()),
             sticky_headers: Rc::new(RefCell::new(HashMap::new())),
             loaded: cx.create_rw_signal(true),
+            deleted: cx.create_rw_signal(false),
+            was_on_disk: Default::default(),
+            autosave_failed: Default::default(),
             find_result: FindResult::new(cx),
             code_actions: cx.create_rw_signal(im::HashMap::new()),
             preedit: PreeditData::new(cx),
@@ -408,6 +422,9 @@ impl Doc {
             content: cx.create_rw_signal(content),
             sticky_headers: Rc::new(RefCell::new(HashMap::new())),
             loaded: cx.create_rw_signal(true),
+            deleted: cx.create_rw_signal(false),
+            was_on_disk: Default::default(),
+            autosave_failed: Default::default(),
             histories: cx.create_rw_signal(im::HashMap::new()),
             head_changes: cx.create_rw_signal(im::Vector::new()),
             code_actions: cx.create_rw_signal(im::HashMap::new()),
@@ -547,8 +564,14 @@ impl Doc {
         self.apply_deltas(&[delta]);
     }
 
+    /// Another program has written the file, or put it back.
     pub fn handle_file_changed(&self, content: Rope) {
-        if self.is_pristine() {
+        self.deleted.set(false);
+        self.was_on_disk.set(true);
+        let is_new = self.buffer.with_untracked(|b| {
+            b.text().slice_to_cow(..) != content.slice_to_cow(..)
+        });
+        if is_new && self.is_pristine() {
             self.reload(content, true);
         }
     }
@@ -779,14 +802,17 @@ impl Doc {
                         None => return,
                     };
 
-                    if current_rev != rev || doc.is_pristine() {
+                    if current_rev != rev
+                        || doc.is_pristine()
+                        || doc.deleted.get_untracked()
+                    {
                         return;
                     }
 
                     if format {
                         let send = create_ext_action(scope, move |result| {
                             let current_rev = doc.rev();
-                            if current_rev != rev {
+                            if current_rev != rev || doc.deleted.get_untracked() {
                                 return;
                             }
                             if let Ok(ProxyResponse::GetDocumentFormatting {
@@ -795,13 +821,13 @@ impl Doc {
                             {
                                 doc.do_text_edit(&edits);
                             }
-                            doc.save(|| {});
+                            doc.autosave();
                         });
                         proxy.get_document_formatting(path, move |result| {
                             send(result);
                         });
                     } else {
-                        doc.save(|| {});
+                        doc.autosave();
                     }
                 },
             );
@@ -1459,12 +1485,25 @@ impl Doc {
     }
 
     pub fn save(&self, after_action: impl FnOnce() + 'static) {
+        self.write(false, after_action);
+    }
+
+    fn autosave(&self) {
+        self.write(true, || {});
+    }
+
+    fn write(&self, autosave: bool, after_action: impl FnOnce() + 'static) {
         let content = self.content.get_untracked();
         if let DocContent::File { path, .. } = content {
             let rev = self.rev();
-            let buffer = self.buffer;
-            let send = create_ext_action(self.scope, move |result| {
-                if let Ok(ProxyResponse::SaveResponse {}) = result {
+            let doc = self.clone();
+            let file = path.clone();
+            let send = create_ext_action(self.scope, move |result| match result {
+                Ok(_) => {
+                    doc.deleted.set(false);
+                    doc.was_on_disk.set(true);
+                    doc.autosave_failed.set(false);
+                    let buffer = doc.buffer;
                     let current_rev = buffer.with_untracked(|buffer| buffer.rev());
                     if current_rev == rev {
                         buffer.update(|buffer| {
@@ -1473,11 +1512,32 @@ impl Doc {
                         after_action();
                     }
                 }
+                // The proxy tells of the deletion itself.
+                Err(RpcError {
+                    code: RpcError::FILE_DELETED,
+                    ..
+                }) => {}
+                Err(err) => {
+                    if !(autosave && doc.autosave_failed.replace(true)) {
+                        doc.common.internal_command.send(
+                            InternalCommand::ShowError {
+                                title: "Save".to_string(),
+                                message: format!(
+                                    "Can't save {}: {}",
+                                    file.display(),
+                                    err.message
+                                ),
+                            },
+                        );
+                    }
+                }
             });
 
-            self.common.proxy.save(rev, path, true, move |result| {
-                send(result);
-            })
+            self.common
+                .proxy
+                .save(rev, path, true, autosave, move |result| {
+                    send(result);
+                })
         }
     }
 

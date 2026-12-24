@@ -103,6 +103,9 @@ pub enum InlineFindDirection {
 pub struct EditorInfo {
     pub content: DocContent,
     pub unsaved: Option<String>,
+    /// Whether the file had been on disk when the session was stored.
+    #[serde(default)]
+    pub was_on_disk: bool,
     pub offset: usize,
     pub scroll_offset: (f64, f64),
     pub confirmed: Option<bool>,
@@ -118,8 +121,8 @@ impl EditorInfo {
         let common = data.common.clone();
         match &self.content {
             DocContent::File { path, .. } => {
-                let (doc, new_doc) =
-                    data.get_doc(path.clone(), self.unsaved.clone());
+                let unsaved = self.unsaved.clone().map(|u| (u, self.was_on_disk));
+                let (doc, new_doc) = data.get_doc(path.clone(), unsaved);
                 let editor = editors.make_from_doc(
                     data.scope,
                     doc,
@@ -367,6 +370,7 @@ impl EditorData {
         EditorInfo {
             content: self.doc().content.get_untracked(),
             unsaved,
+            was_on_disk: doc.was_on_disk.get(),
             offset,
             scroll_offset: (scroll_offset.x, scroll_offset.y),
             confirmed: Some(self.confirmed.get_untracked()),
@@ -2385,7 +2389,7 @@ impl EditorData {
             return;
         }
 
-        if content.path().is_some() && is_pristine {
+        if content.path().is_some() && is_pristine && !doc.deleted.get_untracked() {
             return;
         }
 

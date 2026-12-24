@@ -737,6 +737,82 @@ pub const ALL: &[Test] = &[
         "a_scroll_bar_handle_changes_colour_under_the_pointer_in_a_light_theme",
         a_scroll_bar_handle_changes_colour_under_the_pointer_in_a_light_theme,
     ),
+    Test::headless_only(
+        "a_deleted_file_with_no_unsaved_text_keeps_its_tabs_and_their_neighbours",
+        a_deleted_file_with_no_unsaved_text_keeps_its_tabs_and_their_neighbours,
+    ),
+    Test::headless_only(
+        "a_deleted_file_with_unsaved_text_keeps_its_tabs_and_their_undo",
+        a_deleted_file_with_unsaved_text_keeps_its_tabs_and_their_undo,
+    ),
+    Test::headless_only(
+        "saving_a_deleted_file_writes_it_again",
+        saving_a_deleted_file_writes_it_again,
+    ),
+    Test::headless_only(
+        "saving_a_file_whose_folder_was_deleted_writes_both_again",
+        saving_a_file_whose_folder_was_deleted_writes_both_again,
+    ),
+    Test::headless_only(
+        "a_deleted_file_outside_the_workspace_is_watched_again_once_saved",
+        a_deleted_file_outside_the_workspace_is_watched_again_once_saved,
+    ),
+    Test::headless_only(
+        "closing_a_deleted_file_and_saving_it_writes_and_closes_it",
+        closing_a_deleted_file_and_saving_it_writes_and_closes_it,
+    ),
+    Test::headless_only(
+        "closing_a_deleted_file_without_saving_closes_it",
+        closing_a_deleted_file_without_saving_closes_it,
+    ),
+    Test::headless_only(
+        "cancelling_the_close_of_a_deleted_file_keeps_it_over_a_restart",
+        cancelling_the_close_of_a_deleted_file_keeps_it_over_a_restart,
+    ),
+    Test::headless_only(
+        "autosave_does_not_write_a_deleted_file_again",
+        autosave_does_not_write_a_deleted_file_again,
+    ),
+    Test::headless_only(
+        "autosave_races_no_deletion_it_has_not_seen",
+        autosave_races_no_deletion_it_has_not_seen,
+    ),
+    Test::headless_only(
+        "a_deleted_file_that_comes_back_loses_its_mark",
+        a_deleted_file_that_comes_back_loses_its_mark,
+    ),
+    Test::headless_only(
+        "a_file_never_on_disk_is_not_marked_and_autosave_writes_it",
+        a_file_never_on_disk_is_not_marked_and_autosave_writes_it,
+    ),
+    Test::headless_only(
+        "a_file_lapce_deleted_keeps_only_the_tabs_with_unsaved_text",
+        a_file_lapce_deleted_keeps_only_the_tabs_with_unsaved_text,
+    ),
+    Test::headless_only(
+        "a_file_that_cannot_go_to_the_trash_keeps_its_tab_and_says_so",
+        a_file_that_cannot_go_to_the_trash_keeps_its_tab_and_says_so,
+    ),
+    Test::headless_only(
+        "a_diff_tab_of_a_deleted_file_stays",
+        a_diff_tab_of_a_deleted_file_stays,
+    ),
+    Test::headless_only(
+        "the_palettes_preview_of_a_deleted_file_goes_on",
+        the_palettes_preview_of_a_deleted_file_goes_on,
+    ),
+    Test::headless_only(
+        "a_git_stash_and_its_pop_keep_the_tabs_and_their_text",
+        a_git_stash_and_its_pop_keep_the_tabs_and_their_text,
+    ),
+    Test::headless_only(
+        "a_save_that_fails_says_so_and_the_file_stays_changed",
+        a_save_that_fails_says_so_and_the_file_stays_changed,
+    ),
+    Test::headless_only(
+        "an_autosave_that_keeps_failing_says_so_once",
+        an_autosave_that_keeps_failing_says_so_once,
+    ),
 ];
 
 fn the_explorer_lists_the_fixtures_files() {
@@ -7131,4 +7207,575 @@ fn a_finished_server_message_that_is_not_json_fails_the_test() {
         fixture.server_received()
     }));
     assert!(read.is_err(), "{read:?}");
+}
+
+/// The label of `name` on its tab once its file is gone.
+fn gone(name: &str) -> String {
+    format!("Label value=\"{name} (deleted)\"")
+}
+
+/// An editor's state, as far as a deletion must leave it alone.
+#[derive(Clone, Debug, PartialEq)]
+struct OpenEditor {
+    text: String,
+    caret: usize,
+    changed: bool,
+}
+
+/// The editors on `name` that are tabs, in no order.
+fn editors_on(lapce: &Lapce, name: &str) -> Vec<OpenEditor> {
+    let name = name.to_string();
+    read_first_tab(lapce, move |tab| {
+        use floem::reactive::{SignalGet, SignalWith};
+        use lapce_app::editor_tab::EditorTabChild;
+        let main_split = &tab.main_split;
+        let mut found = Vec::new();
+        for editor_tab in main_split.editor_tabs.get_untracked().values() {
+            for (_, _, child) in editor_tab.get_untracked().children {
+                let EditorTabChild::Editor(id) = child else {
+                    continue;
+                };
+                let Some(editor) = main_split.editors.editor_untracked(id) else {
+                    continue;
+                };
+                let doc = editor.doc();
+                let is_it = doc.content.with_untracked(|content| {
+                    content.path().is_some_and(|path| path.ends_with(&name))
+                });
+                if is_it {
+                    found.push(OpenEditor {
+                        text: doc.buffer.with_untracked(|b| b.to_string()),
+                        caret: editor.cursor().with_untracked(|c| c.offset()),
+                        changed: !doc.is_pristine(),
+                    });
+                }
+            }
+        }
+        found
+    })
+}
+
+/// Waits until Lapce has acted on the deletion of `name`, in whatever way.
+fn wait_deleted(lapce: &mut Lapce, name: &str) {
+    let (gone, label) = (gone(name), format!("Label value=\"{name}\""));
+    lapce.wait_for(&format!("{name} seen as deleted"), |o| {
+        has_node(o, &gone) || has_node(o, "AlertDialog") || !has_node(o, &label)
+    });
+}
+
+/// Types at the start of the focused editor, and leaves the caret after it.
+fn type_unsaved(lapce: &mut Lapce, text: &str) {
+    lapce.focus_editor();
+    lapce.type_text(text);
+    lapce.settle();
+}
+
+fn save(lapce: &mut Lapce) {
+    lapce.focus_editor();
+    lapce.press_command_key("s", &[]);
+    lapce.settle();
+}
+
+fn on_disk(lapce: &Lapce, name: &str) -> Option<String> {
+    std::fs::read_to_string(lapce.fixture.workspace().join(name)).ok()
+}
+
+/// Waits until `name` is on disk with `text` and its tab has no mark.
+fn wait_saved(lapce: &mut Lapce, name: &str, text: &str) {
+    let path = lapce.fixture.workspace().join(name);
+    lapce.wait_until(&format!("{name} on disk with {text:?}"), || {
+        std::fs::read_to_string(&path).is_ok_and(|found| found == text)
+    });
+    let gone = gone(name);
+    lapce.wait_for(&format!("{name} without its mark"), |o| !has_node(o, &gone));
+}
+
+fn assert_nothing_asked(lapce: &mut Lapce) {
+    let outline = lapce.snapshot();
+    assert!(
+        !has_node(&outline, "AlertDialog"),
+        "nothing is asked; outline:\n{outline}"
+    );
+}
+
+/// a.txt and b.txt, each in two splits, with a.txt active.
+fn a_and_b_in_two_splits() -> Lapce {
+    let mut lapce = Lapce::start(two_files());
+    open_confirmed(&mut lapce, "b.txt");
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.run_command("Split Vertical");
+    open_confirmed(&mut lapce, "b.txt");
+    open_confirmed(&mut lapce, "a.txt");
+    lapce
+}
+
+fn a_deleted_file_with_no_unsaved_text_keeps_its_tabs_and_their_neighbours() {
+    let mut lapce = a_and_b_in_two_splits();
+    let before = (editors_on(&lapce, "a.txt"), editors_on(&lapce, "b.txt"));
+    assert_eq!((before.0.len(), before.1.len()), (2, 2), "two of each");
+    std::fs::remove_file(lapce.fixture.workspace().join("a.txt")).unwrap();
+    wait_deleted(&mut lapce, "a.txt");
+    assert_nothing_asked(&mut lapce);
+    assert_eq!(
+        (editors_on(&lapce, "a.txt"), editors_on(&lapce, "b.txt")),
+        before,
+        "the tabs of a.txt and b.txt"
+    );
+    assert_eq!(count_nodes(&lapce.snapshot(), &gone("a.txt")), 2);
+    // With nothing unsaved the tab closes without a question.
+    close_focused_editor(&mut lapce);
+    assert_nothing_asked(&mut lapce);
+    assert_eq!(editors_on(&lapce, "a.txt").len(), 1);
+}
+
+fn a_deleted_file_with_unsaved_text_keeps_its_tabs_and_their_undo() {
+    let mut lapce = a_and_b_in_two_splits();
+    type_unsaved(&mut lapce, "NEW ");
+    let before = (editors_on(&lapce, "a.txt"), editors_on(&lapce, "b.txt"));
+    std::fs::remove_file(lapce.fixture.workspace().join("a.txt")).unwrap();
+    wait_deleted(&mut lapce, "a.txt");
+    assert_nothing_asked(&mut lapce);
+    let after = (editors_on(&lapce, "a.txt"), editors_on(&lapce, "b.txt"));
+    assert_eq!(after, before, "the tabs of a.txt and b.txt");
+    assert!(
+        after
+            .0
+            .iter()
+            .all(|e| e.changed && e.text.starts_with("NEW "))
+    );
+    assert_eq!(count_nodes(&lapce.snapshot(), &gone("a.txt")), 2);
+    lapce.focus_editor();
+    lapce.press_command_key("z", &[]);
+    lapce.settle();
+    let undone = editors_on(&lapce, "a.txt");
+    assert!(
+        undone.iter().all(|e| e.text == "alpha\n" && !e.changed),
+        "after one undo: {undone:?}"
+    );
+}
+
+fn saving_a_deleted_file_writes_it_again() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    open_confirmed(&mut lapce, "a.txt");
+    type_unsaved(&mut lapce, "NEW ");
+    let path = lapce.fixture.workspace().join("a.txt");
+    std::fs::remove_file(&path).unwrap();
+    wait_deleted(&mut lapce, "a.txt");
+    save(&mut lapce);
+    wait_saved(&mut lapce, "a.txt", "NEW alpha\n");
+    assert!(!editors_on(&lapce, "a.txt")[0].changed);
+    // With no unsaved text too.
+    std::fs::remove_file(&path).unwrap();
+    wait_deleted(&mut lapce, "a.txt");
+    save(&mut lapce);
+    wait_saved(&mut lapce, "a.txt", "NEW alpha\n");
+    // Lapce watches the new file.
+    std::fs::write(&path, "theirs\n").unwrap();
+    lapce.wait_for("the other program's text", |o| {
+        has_node(o, "MultilineTextInput value=\"theirs\\n\"")
+    });
+}
+
+fn saving_a_file_whose_folder_was_deleted_writes_both_again() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    let folder = lapce.fixture.workspace().join("one/two");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("deep.txt"), "deep\n").unwrap();
+    open_path(&mut lapce, folder.join("deep.txt"));
+    std::fs::remove_dir_all(folder.parent().unwrap()).unwrap();
+    wait_deleted(&mut lapce, "deep.txt");
+    save(&mut lapce);
+    wait_saved(&mut lapce, "one/two/deep.txt", "deep\n");
+    assert!(!has_node(&lapce.snapshot(), &gone("deep.txt")));
+}
+
+fn a_deleted_file_outside_the_workspace_is_watched_again_once_saved() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    let outside = tempfile::tempdir().unwrap();
+    let path = outside.path().join("folder/out.txt");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "out\n").unwrap();
+    open_path(&mut lapce, path.clone());
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    wait_deleted(&mut lapce, "out.txt");
+    save(&mut lapce);
+    let written = path.clone();
+    lapce.wait_until("out.txt on disk", || written.exists());
+    lapce.wait_for("no mark", |o| !has_node(o, &gone("out.txt")));
+    std::fs::write(&path, "theirs\n").unwrap();
+    lapce.wait_for("the other program's text", |o| {
+        has_node(o, "MultilineTextInput value=\"theirs\\n\"")
+    });
+    // Deleted and put back by another program, folder and all.
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    wait_deleted(&mut lapce, "out.txt");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "back\n").unwrap();
+    lapce.wait_for("the text that came back", |o| {
+        has_node(o, "MultilineTextInput value=\"back\\n\"")
+            && !has_node(o, &gone("out.txt"))
+    });
+}
+
+/// Opens `path` in the active editor tab, on disk or not.
+fn open_path(lapce: &mut Lapce, path: std::path::PathBuf) {
+    lapce.settle();
+    with_first_tab(lapce, move |tab| {
+        use lapce_app::command::InternalCommand;
+        tab.common
+            .internal_command
+            .send(InternalCommand::OpenFile { path });
+    });
+    lapce.focus_editor();
+    lapce.run_command("Go to Location");
+}
+
+/// Deletes a.txt with unsaved text, closes its tab, answers `button`, then saves b.txt, which has
+/// unsaved text too, and starts Lapce again.
+fn close_a_deleted_file_and_answer(button: &str) -> (Lapce, usize) {
+    let mut lapce = Lapce::start(two_files());
+    open_confirmed(&mut lapce, "b.txt");
+    type_unsaved(&mut lapce, "OTHER ");
+    open_confirmed(&mut lapce, "a.txt");
+    type_unsaved(&mut lapce, "NEW ");
+    std::fs::remove_file(lapce.fixture.workspace().join("a.txt")).unwrap();
+    wait_deleted(&mut lapce, "a.txt");
+    if !has_node(&lapce.snapshot(), "AlertDialog") {
+        close_focused_editor(&mut lapce);
+    }
+    lapce.wait_for("the question", |o| has_node(o, "AlertDialog"));
+    lapce.click_node(&format!("Label value=\"{button}\""));
+    lapce.settle();
+    if button == "Save" {
+        wait_saved(&mut lapce, "a.txt", "NEW alpha\n");
+    }
+    assert_nothing_asked(&mut lapce);
+    let left = editors_on(&lapce, "a.txt").len();
+    with_first_tab(&mut lapce, |tab| {
+        use floem::reactive::SignalWith;
+        let docs = &tab.main_split.docs;
+        let doc = docs.with_untracked(|docs| {
+            let found = docs.iter().find(|(path, _)| path.ends_with("b.txt"));
+            found.expect("b.txt's document").1.clone()
+        });
+        doc.save(|| {});
+    });
+    wait_saved(&mut lapce, "b.txt", "OTHER beta\n");
+    let fixture = lapce.fixture.clone();
+    drop(lapce);
+    let mut lapce = Lapce::start(fixture);
+    lapce.settle();
+    (lapce, left)
+}
+
+fn closing_a_deleted_file_and_saving_it_writes_and_closes_it() {
+    let (lapce, left) = close_a_deleted_file_and_answer("Save");
+    assert_eq!(left, 0, "the tab is closed");
+    assert_eq!(on_disk(&lapce, "a.txt").as_deref(), Some("NEW alpha\n"));
+}
+
+fn closing_a_deleted_file_without_saving_closes_it() {
+    let (lapce, left) = close_a_deleted_file_and_answer("Don't Save");
+    assert_eq!(left, 0, "the tab is closed");
+    assert_eq!(on_disk(&lapce, "a.txt"), None);
+}
+
+fn cancelling_the_close_of_a_deleted_file_keeps_it_over_a_restart() {
+    let (mut lapce, left) = close_a_deleted_file_and_answer("Cancel");
+    assert_eq!(left, 1, "the tab stays");
+    assert_eq!(on_disk(&lapce, "a.txt"), None);
+    lapce.wait_for("a.txt's mark after the restart", |o| {
+        has_node(o, &gone("a.txt"))
+    });
+    let restored = editors_on(&lapce, "a.txt");
+    let expected = OpenEditor {
+        text: "NEW alpha\n".to_string(),
+        caret: 4,
+        changed: true,
+    };
+    assert_eq!(restored, [expected]);
+}
+
+/// Long enough for several autosaves at the tests' interval.
+const AUTOSAVES: Duration = Duration::from_millis(1500);
+
+fn autosaving(fixture: Fixture) -> Fixture {
+    fixture.settings("[editor]\nautosave-interval = 100\n")
+}
+
+fn autosave_does_not_write_a_deleted_file_again() {
+    // The first run has no autosave, so the text is still unsaved when the file goes.
+    let fixture = Fixture::new().file("a.txt", "alpha\n");
+    let mut lapce = Lapce::start(fixture.clone());
+    open_confirmed(&mut lapce, "a.txt");
+    type_unsaved(&mut lapce, "NEW ");
+    let path = fixture.workspace().join("a.txt");
+    std::fs::remove_file(&path).unwrap();
+    wait_deleted(&mut lapce, "a.txt");
+    drop(lapce);
+
+    let mut lapce = Lapce::start(autosaving(fixture));
+    lapce.wait_for("a.txt's mark", |o| has_node(o, &gone("a.txt")));
+    let restored = editors_on(&lapce, "a.txt");
+    assert_eq!(restored[0].text, "NEW alpha\n");
+    assert_eq!(restored[0].caret, 4, "the caret after the restart");
+    let gone_file = path.clone();
+    lapce.never(AUTOSAVES, "a.txt written after a restart", || {
+        gone_file.exists()
+    });
+    // Nor after another letter.
+    type_unsaved(&mut lapce, "x");
+    let gone_file = path.clone();
+    lapce.never(AUTOSAVES, "a.txt written after a letter", || {
+        gone_file.exists()
+    });
+    // A save ends it.
+    save(&mut lapce);
+    wait_saved(&mut lapce, "a.txt", "NEW xalpha\n");
+    type_unsaved(&mut lapce, "y");
+    wait_saved(&mut lapce, "a.txt", "NEW xyalpha\n");
+}
+
+fn autosave_races_no_deletion_it_has_not_seen() {
+    let mut lapce =
+        Lapce::start(autosaving(Fixture::new().file("a.txt", "alpha\n")));
+    open_confirmed(&mut lapce, "a.txt");
+    let path = lapce.fixture.workspace().join("a.txt");
+    // The autosave is due before the deletion can have been reported.
+    lapce.type_text("NEW ");
+    std::fs::remove_file(&path).unwrap();
+    let gone_file = path.clone();
+    lapce.never(AUTOSAVES, "a.txt written again", || gone_file.exists());
+    assert!(has_node(&lapce.snapshot(), &gone("a.txt")));
+    let messages = messages(&lapce);
+    assert!(messages.is_empty(), "no message: {messages:?}");
+}
+
+fn messages(lapce: &Lapce) -> Vec<String> {
+    read_first_tab(lapce, |tab| {
+        use floem::reactive::SignalGet;
+        let messages = tab.messages.get_untracked();
+        messages.into_iter().map(|(_, m)| m.message).collect()
+    })
+}
+
+fn a_deleted_file_that_comes_back_loses_its_mark() {
+    let mut lapce = Lapce::start(two_files());
+    open_confirmed(&mut lapce, "b.txt");
+    open_confirmed(&mut lapce, "a.txt");
+    let workspace = lapce.fixture.workspace().to_path_buf();
+    let (a, away) = (workspace.join("a.txt"), workspace.join("away"));
+    let back = |lapce: &mut Lapce, what: &str| {
+        lapce.wait_for(what, |o| !has_node(o, &gone("a.txt")));
+        lapce.settle();
+        let editors = editors_on(lapce, "a.txt");
+        (editors[0].text.clone(), editors[0].changed)
+    };
+
+    std::fs::remove_file(&a).unwrap();
+    wait_deleted(&mut lapce, "a.txt");
+    std::fs::write(&a, "theirs\n").unwrap();
+    let written = back(&mut lapce, "written anew");
+    assert_eq!(written, ("theirs\n".to_string(), false));
+
+    // With the time it had, which is all the proxy compares for a file that never went.
+    std::fs::rename(&a, &away).unwrap();
+    wait_deleted(&mut lapce, "a.txt");
+    std::fs::rename(&away, &a).unwrap();
+    let moved = back(&mut lapce, "moved back");
+    assert_eq!(moved, ("theirs\n".to_string(), false));
+
+    type_unsaved(&mut lapce, "MINE ");
+    std::fs::rename(&a, &away).unwrap();
+    wait_deleted(&mut lapce, "a.txt");
+    std::fs::rename(&away, &a).unwrap();
+    let moved = back(&mut lapce, "moved back with unsaved text");
+    assert!(moved.1 && moved.0.contains("MINE "), "{moved:?}");
+
+    std::fs::remove_file(&a).unwrap();
+    wait_deleted(&mut lapce, "a.txt");
+    std::fs::write(&a, "again\n").unwrap();
+    let written = back(&mut lapce, "written anew with unsaved text");
+    assert!(written.1 && written.0.contains("MINE "), "{written:?}");
+}
+
+fn a_file_never_on_disk_is_not_marked_and_autosave_writes_it() {
+    let fixture = two_files();
+    let new = fixture.workspace().join("new.txt");
+    let mut lapce = Lapce::start(fixture.clone());
+    open_path(&mut lapce, new.clone());
+    type_unsaved(&mut lapce, "NEW");
+    open_confirmed(&mut lapce, "a.txt");
+    type_unsaved(&mut lapce, "MINE ");
+    assert!(!new.exists());
+    drop(lapce);
+    std::fs::remove_file(fixture.workspace().join("a.txt")).unwrap();
+
+    let mut lapce = Lapce::start(autosaving(fixture));
+    lapce.wait_for("a.txt, deleted between the runs, is marked", |o| {
+        has_node(o, &gone("a.txt"))
+    });
+    lapce.wait_until("new.txt is written", || {
+        std::fs::read_to_string(&new).is_ok_and(|text| text == "NEW")
+    });
+    let outline = lapce.snapshot();
+    assert!(!has_node(&outline, &gone("new.txt")), "{outline}");
+    assert_eq!(on_disk(&lapce, "a.txt"), None, "a.txt is not written");
+}
+
+fn a_file_lapce_deleted_keeps_only_the_tabs_with_unsaved_text() {
+    let fixture = two_files()
+        .file("dir/c.txt", "c\n")
+        .file("dir/d.txt", "d\n");
+    let mut lapce = Lapce::start(fixture);
+    let workspace = lapce.fixture.workspace().to_path_buf();
+    open_confirmed(&mut lapce, "a.txt");
+    open_confirmed(&mut lapce, "b.txt");
+    type_unsaved(&mut lapce, "NEW ");
+    open_path(&mut lapce, workspace.join("dir/c.txt"));
+    open_path(&mut lapce, workspace.join("dir/d.txt"));
+    type_unsaved(&mut lapce, "NEW ");
+    // What the trash's answer sends, without a file in the user's own trash.
+    let deleted = [workspace.join("a.txt"), workspace.join("b.txt")];
+    for path in &deleted {
+        std::fs::remove_file(path).unwrap();
+    }
+    std::fs::remove_dir_all(workspace.join("dir")).unwrap();
+    with_first_tab(&mut lapce, move |tab| {
+        use lapce_app::command::InternalCommand;
+        for path in deleted.into_iter().chain([workspace.join("dir")]) {
+            tab.common
+                .internal_command
+                .send(InternalCommand::PathDeleted { path });
+        }
+    });
+    lapce.wait_for("the marks of what stays", |o| {
+        has_node(o, &gone("b.txt")) && has_node(o, &gone("d.txt"))
+    });
+    assert_nothing_asked(&mut lapce);
+    let open = ["a.txt", "b.txt", "c.txt", "d.txt"]
+        .map(|name| editors_on(&lapce, name).len());
+    assert_eq!(open, [0, 1, 0, 1]);
+}
+
+fn a_file_that_cannot_go_to_the_trash_keeps_its_tab_and_says_so() {
+    let mut lapce = Lapce::start(two_files());
+    open_confirmed(&mut lapce, "a.txt");
+    let missing = lapce.fixture.workspace().join("missing.txt");
+    with_first_tab(&mut lapce, move |tab| tab.common.trash(missing));
+    lapce.wait_for("a message", |o| o.contains("missing.txt"));
+    assert_eq!(editors_on(&lapce, "a.txt").len(), 1);
+}
+
+fn a_diff_tab_of_a_deleted_file_stays() {
+    let mut lapce = Lapce::start(repository(true));
+    open_a_diff_editor(&mut lapce);
+    let path = lapce.fixture.workspace().join("changed.txt");
+    std::fs::remove_file(&path).unwrap();
+    let marked = "changed.txt (deleted)";
+    let outline = lapce.wait_for("the diff tab's mark", |o| o.contains(marked));
+    assert!(outline.contains("(Diff)"), "{outline}");
+    let fixture = lapce.fixture.clone();
+    drop(lapce);
+    let mut lapce = Lapce::start(fixture);
+    lapce.settle();
+    let outline = lapce.snapshot();
+    assert!(outline.contains("(Diff)"), "the diff tab again; {outline}");
+}
+
+fn the_palettes_preview_of_a_deleted_file_goes_on() {
+    let mut lapce = Lapce::start(two_files());
+    open_confirmed(&mut lapce, "b.txt");
+    lapce.press_command_key("p", &[]);
+    lapce.settle();
+    lapce.type_keys("a.txt");
+    lapce.settle();
+    std::fs::remove_file(lapce.fixture.workspace().join("a.txt")).unwrap();
+    lapce.never(AUTOSAVES, "", || false);
+    lapce.press_key("Escape", &[]);
+    lapce.settle();
+    assert_eq!(editors_on(&lapce, "b.txt").len(), 1);
+    let fixture = lapce.fixture.clone();
+    drop(lapce);
+    let lapce = Lapce::start(fixture);
+    assert_eq!(editors_on(&lapce, "b.txt").len(), 1);
+}
+
+fn a_git_stash_and_its_pop_keep_the_tabs_and_their_text() {
+    let fixture = repository(false).file("staged.txt", "staged\n");
+    let folder = fixture.workspace().to_path_buf();
+    let git = move |args: &[&str]| {
+        let status = std::process::Command::new("git")
+            .args(["-c", "user.name=Fixture"])
+            .args(["-c", "user.email=fixture@example.invalid"])
+            .args(args)
+            .current_dir(&folder)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?} failed");
+    };
+    git(&["add", "staged.txt"]);
+    let mut lapce = Lapce::start(fixture.file("changed.txt", "after\n"));
+    open_confirmed(&mut lapce, "changed.txt");
+    open_confirmed(&mut lapce, "staged.txt");
+    type_unsaved(&mut lapce, "NEW ");
+    git(&["stash", "--quiet"]);
+    lapce.wait_for("the stashed files", |o| has_node(o, &gone("staged.txt")));
+    lapce.wait_until_app("changed.txt as committed", |lapce| {
+        editors_on(lapce, "changed.txt")[0].text == "before\n"
+    });
+    git(&["stash", "pop", "--quiet"]);
+    lapce.wait_for("staged.txt is back", |o| !has_node(o, &gone("staged.txt")));
+    lapce.wait_until_app("changed.txt as it was", |lapce| {
+        editors_on(lapce, "changed.txt")[0].text == "after\n"
+    });
+    assert_nothing_asked(&mut lapce);
+    let staged = editors_on(&lapce, "staged.txt");
+    assert_eq!(staged.len(), 1);
+    assert!(staged[0].changed);
+    assert_eq!(staged[0].text, "NEW staged\n");
+    assert_eq!(on_disk(&lapce, "staged.txt").as_deref(), Some("staged\n"));
+}
+
+/// Puts a folder in the file's place, so that no save of it can be written.
+fn replace_with_a_folder(lapce: &mut Lapce, name: &str) {
+    let path = lapce.fixture.workspace().join(name);
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+}
+
+fn a_save_that_fails_says_so_and_the_file_stays_changed() {
+    let mut lapce = Lapce::start(two_files());
+    open_confirmed(&mut lapce, "a.txt");
+    type_unsaved(&mut lapce, "NEW ");
+    replace_with_a_folder(&mut lapce, "a.txt");
+    save(&mut lapce);
+    lapce.wait_for("a message about a.txt", |o| o.contains("Can't save"));
+    let messages = messages(&lapce);
+    assert!(messages[0].contains("a.txt"), "{messages:?}");
+    let editors = editors_on(&lapce, "a.txt");
+    assert_eq!(editors.len(), 1);
+    assert!(editors[0].changed && editors[0].text == "NEW alpha\n");
+}
+
+fn an_autosave_that_keeps_failing_says_so_once() {
+    // A file that never was on disk, which autosave writes, with its path taken by a folder.
+    let fixture = Fixture::new().file("a.txt", "alpha\n");
+    let new = fixture.workspace().join("new.txt");
+    let mut lapce = Lapce::start(autosaving(fixture));
+    open_path(&mut lapce, new.clone());
+    std::fs::create_dir(&new).unwrap();
+    type_unsaved(&mut lapce, "x");
+    lapce.wait_until_app("a message", |lapce| !messages(lapce).is_empty());
+    for _ in 0..3 {
+        type_unsaved(&mut lapce, "x");
+        lapce.never(Duration::from_millis(500), "", || false);
+    }
+    assert_eq!(messages(&lapce).len(), 1, "{:?}", messages(&lapce));
+    // A save that succeeds makes the next failure news again.
+    std::fs::remove_dir(&new).unwrap();
+    save(&mut lapce);
+    wait_saved(&mut lapce, "new.txt", "xxxx");
 }

@@ -31,3 +31,8 @@ pub struct RpcError {
     pub code: i64,
     pub message: String,
 }
+
+impl RpcError {
+    /// The code of an autosave that would write a file another program has deleted.
+    pub const FILE_DELETED: i64 = 1;
+}

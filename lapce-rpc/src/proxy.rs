@@ -187,6 +187,10 @@ pub enum ProxyRequest {
         path: PathBuf,
         /// Whether to create the parent directories if they do not exist.
         create_parents: bool,
+        /// Whether no user asked for it. It writes no file that another program has deleted, and
+        /// fails with [`RpcError::FILE_DELETED`] then.
+        #[serde(default)]
+        autosave: bool,
     },
     SaveBufferAs {
         buffer_id: BufferId,
@@ -364,6 +368,11 @@ pub enum ProxyNotification {
     },
 }
 
+/// What a proxy that says nothing of it means.
+fn on_disk() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[serde(tag = "method", content = "params")]
@@ -374,6 +383,9 @@ pub enum ProxyResponse {
     NewBufferResponse {
         content: String,
         read_only: bool,
+        /// Whether there is a file at the path.
+        #[serde(default = "on_disk")]
+        on_disk: bool,
     },
     BufferHeadResponse {
         version: String,
@@ -847,6 +859,7 @@ impl ProxyRpcHandler {
         rev: u64,
         path: PathBuf,
         create_parents: bool,
+        autosave: bool,
         f: impl ProxyCallback + 'static,
     ) {
         self.request_async(
@@ -854,6 +867,7 @@ impl ProxyRpcHandler {
                 rev,
                 path,
                 create_parents,
+                autosave,
             },
             f,
         );
