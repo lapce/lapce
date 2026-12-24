@@ -682,6 +682,26 @@ pub const ALL: &[Test] = &[
         "go_to_location_from_the_palette_confirms_a_preview_tab",
         go_to_location_from_the_palette_confirms_a_preview_tab,
     ),
+    Test::headless_only(
+        "an_editor_given_another_file_ignores_the_place_in_the_one_before",
+        an_editor_given_another_file_ignores_the_place_in_the_one_before,
+    ),
+    Test::headless_only(
+        "run_and_debug_waits_for_the_text_of_run_toml",
+        run_and_debug_waits_for_the_text_of_run_toml,
+    ),
+    Test::headless_only(
+        "a_late_run_toml_leaves_another_palettes_items",
+        a_late_run_toml_leaves_another_palettes_items,
+    ),
+    Test::headless_only(
+        "a_restarted_run_asks_for_run_toml_and_waits",
+        a_restarted_run_asks_for_run_toml_and_waits,
+    ),
+    Test::headless_only(
+        "a_restarted_run_waits_for_a_run_toml_that_is_loading",
+        a_restarted_run_waits_for_a_run_toml_that_is_loading,
+    ),
     Test::both(
         "a_german_dead_circumflex_in_normal_mode_moves_to_the_first_non_blank",
         a_german_dead_circumflex_in_normal_mode_moves_to_the_first_non_blank,
@@ -6214,6 +6234,136 @@ fn go_to_location_from_the_palette_confirms_a_preview_tab() {
     lapce.run_command("Go to Location");
     let a = node_line(&lapce.snapshot(), "Tab \"a.txt\"");
     assert_eq!(description_of(&a), None, "a.txt is confirmed: {a}");
+}
+
+/// b.txt's text is there when the editor is given it, and a.txt's comes later.
+fn an_editor_given_another_file_ignores_the_place_in_the_one_before() {
+    use floem::reactive::SignalGet;
+    let mut lapce = Lapce::start(
+        Fixture::new()
+            .file("a.txt", "one\ntwo\nthree\n")
+            .file("b.txt", "alpha\nbeta\ngamma\n"),
+    );
+    open_confirmed(&mut lapce, "b.txt");
+    let workspace = lapce.fixture.workspace().to_path_buf();
+    lapce.with_app(move |app| {
+        let tab = app.active_window_tab().unwrap();
+        let editor = tab.palette.preview_editor.clone();
+        for (name, line, loaded) in [("a.txt", 2, false), ("b.txt", 1, true)] {
+            let path = workspace.join(name);
+            let (doc, _) = tab.main_split.get_doc(path.clone(), None);
+            assert_eq!(doc.loaded(), loaded, "{name}");
+            editor.update_doc(doc);
+            editor.go_to_location(
+                lapce_app::editor::location::EditorLocation {
+                    path,
+                    position: Some(
+                        lapce_app::editor::location::EditorPosition::Line(line),
+                    ),
+                    scroll_offset: None,
+                    ignore_unconfirmed: false,
+                    same_editor_tab: false,
+                },
+                None,
+            );
+        }
+    });
+    lapce.settle();
+    let offset = lapce.with_app(|app| {
+        let tab = app.active_window_tab().unwrap();
+        tab.palette.preview_editor.cursor().get_untracked().offset()
+    });
+    assert_eq!(offset, "alpha\n".len(), "the start of b.txt's second line");
+}
+
+const RUN_TOML: &str = "[[configs]]\nname = \"git\"\nprogram = \"git\"\n\
+                        args = [\"--version\"]\n";
+
+fn run_and_debug_waits_for_the_text_of_run_toml() {
+    let mut lapce = Lapce::start(Fixture::new().file(".lapce/run.toml", RUN_TOML));
+    lapce.settle();
+    let path = lapce.fixture.workspace().join(".lapce").join("run.toml");
+    lapce.with_app(move |app| {
+        let tab = app.active_window_tab().unwrap();
+        let (doc, _) = tab.main_split.get_doc(path, None);
+        assert!(!doc.loaded());
+        tab.palette
+            .run(lapce_app::palette::kind::PaletteKind::RunAndDebug);
+    });
+    lapce.settle();
+    let outline = lapce.snapshot();
+    assert!(has_node(&outline, "ListBoxOption \"Run git\""), "{outline}");
+    assert!(!has_node(&outline, "Tab \"run.toml\""), "{outline}");
+}
+
+fn a_late_run_toml_leaves_another_palettes_items() {
+    use lapce_app::palette::kind::PaletteKind;
+    let mut lapce = Lapce::start(Fixture::new().file(".lapce/run.toml", RUN_TOML));
+    lapce.settle();
+    lapce.with_app(|app| {
+        let palette = &app.active_window_tab().unwrap().palette;
+        // Each in a batch, as a command runs.
+        for kind in [PaletteKind::RunAndDebug, PaletteKind::LineEnding] {
+            floem::reactive::Effect::batch(|| palette.run(kind));
+        }
+    });
+    lapce.settle();
+    let outline = lapce.snapshot();
+    assert!(has_node(&outline, "ListBoxOption \"CRLF\""), "{outline}");
+    assert!(
+        !has_node(&outline, "ListBoxOption \"Run git\""),
+        "{outline}"
+    );
+}
+
+fn a_restarted_run_asks_for_run_toml_and_waits() {
+    restart_with_a_changed_run_toml(false);
+}
+
+fn a_restarted_run_waits_for_a_run_toml_that_is_loading() {
+    restart_with_a_changed_run_toml(true);
+}
+
+fn restart_with_a_changed_run_toml(loading: bool) {
+    use floem::reactive::SignalGet;
+    use lapce_app::debug::RunDebugConfigs;
+    let args = |lapce: &Lapce| {
+        lapce.with_app(|app| {
+            let tab = app.active_window_tab().unwrap();
+            let runs = tab.terminal.run_debug_process(false);
+            runs.into_iter()
+                .map(|(_, run)| run.config.args.unwrap())
+                .collect::<Vec<_>>()
+        })
+    };
+    let mut lapce = Lapce::start(Fixture::new().file(".lapce/run.toml", RUN_TOML));
+    lapce.settle();
+    let path = lapce.fixture.workspace().join(".lapce").join("run.toml");
+    lapce.with_app(|app| {
+        let configs: RunDebugConfigs =
+            toml::from_str(&RUN_TOML.replace("--version", "--help")).unwrap();
+        let config = configs.configs[0].clone();
+        let tab = app.active_window_tab().unwrap();
+        tab.common.internal_command.send(
+            lapce_app::command::InternalCommand::RunAndDebug {
+                mode: lapce_app::debug::RunDebugMode::Run,
+                config,
+            },
+        );
+    });
+    lapce.settle();
+    assert_eq!(args(&lapce), [["--help"]]);
+    lapce.with_app(move |app| {
+        let tab = app.active_window_tab().unwrap();
+        if loading {
+            let (doc, _) = tab.main_split.get_doc(path, None);
+            assert!(!doc.loaded());
+        }
+        let term_id = tab.terminal.debug.active_term.get_untracked().unwrap();
+        assert_eq!(tab.terminal.restart_run_debug(term_id), Some(false));
+    });
+    lapce.settle();
+    assert_eq!(args(&lapce), [["--version"]]);
 }
 
 fn a_german_dead_circumflex_in_normal_mode_moves_to_the_first_non_blank() {
