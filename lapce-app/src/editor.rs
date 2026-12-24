@@ -7,6 +7,7 @@ use std::{
     time::Duration,
 };
 
+use crossbeam_channel::RecvTimeoutError;
 use floem::{
     ViewId,
     action::{TimerToken, exec_after, show_context_menu},
@@ -18,6 +19,7 @@ use floem::{
         Effect, Memo, ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate,
         SignalWith,
     },
+    settle::PendingWork,
     ui_events::keyboard::Modifiers,
     ui_events::pointer::{PointerButton, PointerButtonEvent, PointerUpdate},
     views::editor::{
@@ -50,6 +52,7 @@ use lapce_core::{
     selection::{InsertDrift, SelRegion, Selection},
 };
 use lapce_rpc::{
+    RpcError,
     buffer::BufferId,
     disk::{DiskStamp, Overwrite},
     plugin::PluginId,
@@ -2465,6 +2468,19 @@ impl EditorData {
             editor.doc().write(by, over, after);
         });
 
+        self.request_formatting(path, send);
+    }
+
+    /// Gives `send` the edits, or an error after a second without an answer.
+    fn request_formatting(
+        &self,
+        path: PathBuf,
+        send: impl FnOnce(Result<Result<ProxyResponse, RpcError>, RecvTimeoutError>)
+        + Send
+        + 'static,
+    ) {
+        // The request is over before its answer has passed through the thread.
+        let work = PendingWork::current().guard("formatting");
         let (tx, rx) = crossbeam_channel::bounded(1);
         let proxy = self.common.proxy.clone();
         std::thread::spawn(move || {
@@ -2473,8 +2489,9 @@ impl EditorData {
                     tracing::error!("{:?}", err);
                 }
             });
-            let result = rx.recv_timeout(std::time::Duration::from_secs(1));
+            let result = rx.recv_timeout(Duration::from_secs(1));
             send(result);
+            drop(work);
         });
     }
 
@@ -2496,17 +2513,7 @@ impl EditorData {
                 }
             });
 
-            let (tx, rx) = crossbeam_channel::bounded(1);
-            let proxy = self.common.proxy.clone();
-            std::thread::spawn(move || {
-                proxy.get_document_formatting(path, move |result| {
-                    if let Err(err) = tx.send(result) {
-                        tracing::error!("{:?}", err);
-                    }
-                });
-                let result = rx.recv_timeout(std::time::Duration::from_secs(1));
-                send(result);
-            });
+            self.request_formatting(path, send);
         }
     }
 
