@@ -102,6 +102,7 @@ use crate::{
 };
 
 pub mod diff;
+pub mod diff_counts;
 pub mod diff_lines;
 pub mod diff_rows;
 pub mod diff_scroll;
@@ -3332,24 +3333,36 @@ impl EditorData {
         (offset, false, CursorAffinity::Backward)
     }
 
-    /// Lays out the lines a step can lead to, which can be hidden. floem would do so and take each
-    /// for a line that is drawn, and with one above the view it would shift the view.
+    /// Lays out the lines a step can lead to, which can be hidden.
     fn lay_out_around_carets(&self, cursor: &Cursor) {
+        self.lay_out_carets(cursor, 1);
+    }
+
+    /// Lays out the lines of a diff's carets and selections with `around` more to each side. floem
+    /// would do so when it needs them, take each for a line that is drawn, and with one above the
+    /// view it would shift the view.
+    pub fn lay_out_carets(&self, cursor: &Cursor, around: usize) {
         let last_line = self.editor.last_line();
-        let around = |offset: usize| {
+        let lay_out = |offset: usize| {
+            // After an edit the carets can still be those of the text before.
+            let offset = offset.min(self.editor.rope_text().len());
             let line = self.editor.line_of_offset(offset);
-            for line in line.saturating_sub(1)..=(line + 1).min(last_line) {
+            for line in line.saturating_sub(around)..=(line + around).min(last_line)
+            {
                 self.editor.text_layout_trigger(line, false);
             }
         };
         match &cursor.mode {
             CursorMode::Insert(selection) => {
                 for region in selection.regions() {
-                    around(region.start);
-                    around(region.end);
+                    lay_out(region.start);
+                    lay_out(region.end);
                 }
             }
-            _ => around(cursor.offset()),
+            _ => {
+                lay_out(cursor.start_offset());
+                lay_out(cursor.offset());
+            }
         }
     }
 
@@ -3425,13 +3438,8 @@ impl EditorData {
             let went_on = (to > line) == forward;
             match movement {
                 Movement::Down | Movement::Up if went_on => {
-                    let index = match forward {
-                        true => 0,
-                        false => {
-                            let layout = editor.text_layout_trigger(to, false);
-                            layout.line_count() - 1
-                        }
-                    };
+                    let rows = editor.text_layout_trigger(to, false).line_count();
+                    let index = if forward { 0 } else { rows - 1 };
                     let rvline = RVLine::new(to, index);
                     let start = ColPosition::Start;
                     let horiz = horiz.unwrap_or(&start);
@@ -3980,17 +3988,23 @@ pub(crate) fn compute_screen_lines(
                     }
                 };
                 let first = row - index;
-                let line_rows = lines
-                    .iter_rvlines_init(
+                // Not as the iterator below does, which takes the line for one above the view.
+                let layout = lines.get_init_text_layout(
+                    cache_rev, config_id, &text_prov, line, false,
+                );
+                // None are left in the empty space under the line.
+                let in_view = layout.line_count().saturating_sub(index);
+                let in_view = in_view.min(shown.end - row);
+                let line_rows = (in_view > 0).then(|| {
+                    lines.iter_rvlines_init(
                         &text_prov,
                         cache_rev,
                         config_id,
-                        RVLine::new(line, 0),
+                        RVLine::new(line, index),
                         false,
                     )
-                    .take_while(|info| info.rvline.line == line)
-                    .skip(index);
-                for vline_info in line_rows {
+                });
+                for vline_info in line_rows.into_iter().flatten().take(in_view) {
                     let rvline = vline_info.rvline;
                     let vline_y = ((first + rvline.line_index) * line_height) as f64;
                     rvlines.push(rvline);
@@ -4005,7 +4019,8 @@ pub(crate) fn compute_screen_lines(
                 }
                 // The next line, past the space there may be under this one.
                 row += 1;
-                while matches!(rows.at(side, row), Place::Line { line: l, .. } if l == line)
+                while row < shown.end
+                    && matches!(rows.at(side, row), Place::Line { line: l, .. } if l == line)
                 {
                     row += 1;
                 }

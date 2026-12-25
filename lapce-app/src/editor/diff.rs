@@ -35,6 +35,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     EditorData, EditorViewKind,
+    diff_counts::Counts,
     diff_lines::{
         Moved, diff_lines, hide_far_lines, hide_what_was_hidden, show_line,
     },
@@ -480,6 +481,7 @@ fn rows(
     sides: [&EditorData; 2],
 ) -> Memo<Rc<DiffRows>> {
     let sides = sides.map(|side| {
+        let side = side.clone();
         let editor = side.editor.clone();
         let doc = side.doc_signal();
         let config = side.common.config;
@@ -488,6 +490,7 @@ fn rows(
             let editor = editor.clone();
             cx.create_memo(move |_| Wrap(resolved_wrap(&editor)))
         };
+        let counts = Rc::new(RefCell::new(Counts::default()));
         move || {
             doc.get().cache_rev().track();
             config.track();
@@ -495,6 +498,9 @@ fn rows(
             // floem's own effect may come after this.
             editor.lines().set_wrap(wrap.get().0);
             let editor = editor.clone();
+            let counts = counts.clone();
+            counts.borrow_mut().begin(&editor, wrap.get().0);
+            side.lay_out_carets(&side.cursor().get_untracked(), 0);
             let last_line = editor.last_line();
             move |line: usize| {
                 // Until the changes of an edit are there, those before it can name lines that
@@ -502,8 +508,7 @@ fn rows(
                 if line > last_line {
                     return 1;
                 }
-                // Without telling of the layout: what is made of it here is all there is to do.
-                editor.text_layout_trigger(line, false).line_count()
+                counts.borrow_mut().rows(&editor, line)
             }
         }
     });
