@@ -358,13 +358,13 @@ impl ProxyHandler for Dispatcher {
             }
             GitDiscardFilesChanges { files } => {
                 if let Some(workspace) = self.workspace.as_ref() {
-                    match git_discard_files_changes(
+                    if let Err(e) = git_discard_files_changes(
                         workspace,
                         files.iter().map(AsRef::as_ref),
                     ) {
-                        Ok(()) => self.report_git_changes(),
-                        Err(e) => self.show_git_error("Git Discard failure", &e),
+                        self.show_git_error("Git Discard failure", &e);
                     }
+                    self.report_git_changes();
                 }
             }
             GitDiscardRename { old, new } => {
@@ -3238,6 +3238,33 @@ mod tests {
             assert_told(&told, "Git Discard failure: a.txt: ", "staged");
             assert_eq!(fs::read_to_string(&path).ok().as_deref(), on_disk);
         }
+    }
+
+    #[test]
+    fn a_discard_that_fails_still_reports_the_changes() {
+        let (folder, repo) = repository(&["a.txt"]);
+        let path = folder.path().join("a.txt");
+        fs::write(&path, "staged").unwrap();
+        let mut index = repo.index().unwrap();
+        index.add_path(Path::new("a.txt")).unwrap();
+        index.write().unwrap();
+        fs::write(&path, "changed again").unwrap();
+        let core_rpc = CoreRpcHandler::new();
+        let mut dispatcher =
+            Dispatcher::new(core_rpc.clone(), ProxyRpcHandler::new());
+        dispatcher.workspace = Some(folder.path().to_path_buf());
+        let files = vec![path];
+        dispatcher.handle_notification(ProxyNotification::GitDiscardFilesChanges {
+            files,
+        });
+        let reported = std::iter::from_fn(|| {
+            core_rpc.rx().recv_timeout(Duration::from_secs(10)).ok()
+        })
+        .any(|rpc| {
+            matches!(rpc, CoreRpc::Notification(rpc)
+                if matches!(*rpc, CoreNotification::DiffInfo { .. }))
+        });
+        assert!(reported);
     }
 
     #[test]

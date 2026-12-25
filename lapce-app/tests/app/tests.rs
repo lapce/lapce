@@ -404,6 +404,10 @@ pub const ALL: &[Test] = &[
         closing_one_of_two_splits_of_a_file_raises_no_diagnostic,
     ),
     Test::both(
+        "open_editors_follows_after_a_nested_split_has_closed",
+        open_editors_follows_after_a_nested_split_has_closed,
+    ),
+    Test::both(
         "closing_an_untitled_file_raises_no_diagnostic",
         closing_an_untitled_file_raises_no_diagnostic,
     ),
@@ -1987,6 +1991,28 @@ fn closing_a_confirmed_editor_tab_raises_no_diagnostic() {
         closed,
         "a.txt's labels after the close, as before it opened"
     );
+}
+
+fn open_editors_follows_after_a_nested_split_has_closed() {
+    let mut lapce = Lapce::start(two_files());
+    split_a_file(&mut lapce);
+    lapce.run_command("Split Horizontal");
+    let group = |n: u32| format!("Label value=\"Group {n}\"");
+    lapce.wait_for("three groups", |o| has_node(o, &group(3)));
+    close_focused_editor(&mut lapce);
+    close_focused_editor(&mut lapce);
+    let outline = lapce.snapshot();
+    assert!(
+        has_node(&outline, &group(1)) && !has_node(&outline, &group(2)),
+        "one group is left; outline:\n{outline}"
+    );
+    let rows =
+        |lapce: &mut Lapce| count_nodes(&lapce.snapshot(), "Label value=\"b.txt\"");
+    let before = rows(&mut lapce);
+    open_confirmed(&mut lapce, "b.txt");
+    lapce.settle();
+    // Its tab and its row in Open Editors.
+    assert!(rows(&mut lapce) >= before + 2, "Open Editors lists b.txt");
 }
 
 fn closing_one_of_two_splits_of_a_file_raises_no_diagnostic() {
