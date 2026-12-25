@@ -271,6 +271,8 @@ impl Fixture {
             assert!(status.success(), "git {args:?} failed");
         };
         git(&["init", "--quiet", "--initial-branch", branch]);
+        // Git for Windows turns it on for all, and Lapce would write "\r\n".
+        git(&["config", "core.autocrlf", "false"]);
         git(&["add", "--all"]);
         git(&["commit", "--quiet", "--allow-empty", "--message", "fixture"]);
         uncommitted.iter().fold(self, |fixture, (path, contents)| {
