@@ -43,6 +43,7 @@
 - Fix a crash on typing after another program made an open file shorter, and keep the caret, selections and snippet placeholders of every editor on a file in place as its text changes
 - Start without `stderr.log` and `stdout.log` when they cannot be opened, and name a plugin that does not fit in the log instead of panicking
 - Fix typed letters showing late in the find field, the palette and other inputs
+- Fix the text of a question or a message running out of its box: it wraps, and a long name or path is broken
 - Fix a diff that stops before its end after its hidden lines are shown, or does not scroll at all
 - Fix errors that the status line counted but that had no mark and were not in the Problems panel, such as Rust's syntax errors
 - Fix the global search building every file it found, not only those in view (<https://github.com/lapce/lapce/issues/4044>)
