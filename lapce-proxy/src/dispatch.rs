@@ -1811,6 +1811,9 @@ impl WorkspaceRepository {
             .as_ref()
             .and_then(|inside| path.strip_prefix(inside).ok())
             .map_or_else(|| self.root.join(path), |path| self.workspace.join(path))
+            // git's own separator is a slash on Windows too.
+            .components()
+            .collect()
     }
 
     /// The file at `path` for a message: as git knows it, if it does.
@@ -1838,21 +1841,26 @@ fn git_commit(
     let files = WorkspaceRepository::of(workspace_path)?;
     let repo = &files.repo;
     let mut index = repo.index()?;
-    for diff in diffs {
-        let taken = match &diff {
-            FileDiff::Modified(p) | FileDiff::Added(p) => {
-                files.path_in_git(p).and_then(|p| Ok(index.add_path(&p)?))
-            }
-            FileDiff::Renamed { old, new } => files
+    // Removals first: another file can be at the old path of a renamed one, and where git ignores
+    // case the two names of one can be the same to it.
+    for diff in &diffs {
+        if let FileDiff::Deleted(old) | FileDiff::Renamed { old, .. } = diff {
+            files
+                .path_in_git(old)
+                .and_then(|old| Ok(index.remove_path(&old)?))
+                .with_context(|| files.name_of(old))?;
+        }
+    }
+    for diff in &diffs {
+        match diff {
+            FileDiff::Modified(new)
+            | FileDiff::Added(new)
+            | FileDiff::Renamed { new, .. } => files
                 .path_in_git(new)
                 .and_then(|new| Ok(index.add_path(&new)?))
-                .and_then(|()| files.path_in_git(old))
-                .and_then(|old| Ok(index.remove_path(&old)?)),
-            FileDiff::Deleted(p) => files
-                .path_in_git(p)
-                .and_then(|p| Ok(index.remove_path(&p)?)),
-        };
-        taken.with_context(|| files.name_of(diff.path()))?;
+                .with_context(|| files.name_of(new))?,
+            FileDiff::Deleted(_) => {}
+        }
     }
     index.write()?;
     let tree = index.write_tree()?;
@@ -1943,6 +1951,11 @@ fn git_discard_rename(workspace_path: &Path, old: &Path, new: &Path) -> Result<(
     let (old_in_git, new_in_git) =
         (files.path_in_git(old)?, files.path_in_git(new)?);
     let mut index = files.repo.index()?;
+    // Before the look for `old`, which is the same entry where the case alone has changed and git
+    // ignores it.
+    if index.get_path(&new_in_git, 0).is_some() {
+        index.remove_path(&new_in_git)?;
+    }
     if index.get_path(&old_in_git, 0).is_none() {
         let head = files.repo.head()?.peel_to_tree()?;
         let entry = head.get_path(&old_in_git)?;
@@ -1966,12 +1979,12 @@ fn git_discard_rename(workspace_path: &Path, old: &Path, new: &Path) -> Result<(
             path: names.join(&b'/'),
         })?;
     }
-    if index.get_path(&new_in_git, 0).is_some() {
-        index.remove_path(&new_in_git)?;
-    }
     index.write()?;
-    if old.symlink_metadata().is_ok() {
-        return Ok(());
+    match old.symlink_metadata() {
+        // The folder `new` was in, if it was renamed into one of its own old name.
+        Ok(found) if found.is_dir() => fs::remove_dir(old)?,
+        Ok(_) => return Ok(()),
+        Err(_) => {}
     }
     let mut checkout = CheckoutBuilder::new();
     checkout
@@ -2885,10 +2898,11 @@ mod tests {
         let root = repo.workdir().unwrap();
         fs::rename(root.join(old), root.join(new)).unwrap();
         let mut index = repo.index().unwrap();
-        index.add_path(Path::new(new)).unwrap();
+        // Where git ignores case, a removal after it would take `new` for `old`.
         if both {
             index.remove_path(Path::new(old)).unwrap();
         }
+        index.add_path(Path::new(new)).unwrap();
         index.write().unwrap();
     }
 
@@ -2967,6 +2981,98 @@ mod tests {
         git_discard_rename(root, &old, &root.join("new.sh")).unwrap();
         assert_eq!(old.metadata().unwrap().permissions().mode() & 0o111, 0o111);
         assert_eq!(git_diff_new(root).unwrap().diffs, []);
+    }
+
+    fn name_a_committer(repo: &git2::Repository) {
+        let mut config = repo.config().unwrap();
+        config.set_str("user.name", "Test").unwrap();
+        config
+            .set_str("user.email", "test@example.invalid")
+            .unwrap();
+    }
+
+    /// The files of the last commit.
+    fn committed(repo: &git2::Repository) -> Vec<String> {
+        let mut index = git2::Index::new().unwrap();
+        let tree = repo.head().unwrap().peel_to_tree().unwrap();
+        index.read_tree(&tree).unwrap();
+        index
+            .iter()
+            .map(|entry| String::from_utf8(entry.path).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn a_commit_of_a_rename_and_of_a_new_file_at_the_old_path_has_both() {
+        for (old, new) in [("a.txt", "b.txt"), ("b.txt", "a.txt")] {
+            let (folder, repo) = repository(&[old]);
+            let root = folder.path();
+            name_a_committer(&repo);
+            rename(&repo, old, new, true);
+            fs::write(root.join(old), "another").unwrap();
+            let diffs = git_diff_new(root).unwrap().diffs;
+            git_commit(root, "Both", diffs).unwrap();
+            assert_eq!(committed(&repo), ["a.txt", "b.txt"], "{old} to {new}");
+            assert_eq!(git_diff_new(root).unwrap().diffs, []);
+        }
+    }
+
+    /// A repository where git ignores case, as on macOS and Windows, with Old.txt now old.txt.
+    fn renamed_in_case_only() -> (tempfile::TempDir, git2::Repository) {
+        let (folder, repo) = repository(&["Old.txt", "kept.txt"]);
+        let mut config = repo.config().unwrap();
+        config.set_bool("core.ignorecase", true).unwrap();
+        let repo = git2::Repository::open(folder.path()).unwrap();
+        name_a_committer(&repo);
+        rename(&repo, "Old.txt", "old.txt", true);
+        (folder, repo)
+    }
+
+    #[test]
+    fn a_commit_of_a_rename_in_case_only_keeps_the_file() {
+        let (folder, repo) = renamed_in_case_only();
+        let diffs = git_diff_new(folder.path()).unwrap().diffs;
+        git_commit(folder.path(), "Case", diffs).unwrap();
+        let mut committed = committed(&repo);
+        committed.sort();
+        assert_eq!(committed, ["kept.txt", "old.txt"]);
+        assert_eq!(git_diff_new(folder.path()).unwrap().diffs, []);
+    }
+
+    #[test]
+    fn a_discarded_rename_in_case_only_brings_the_file_back() {
+        let (folder, _repo) = renamed_in_case_only();
+        let root = folder.path();
+        let (old, new) = (root.join("Old.txt"), root.join("old.txt"));
+        fs::remove_file(&new).unwrap();
+        git_discard_rename(root, &old, &new).unwrap();
+        assert_eq!(fs::read_to_string(&old).unwrap(), "Old.txt");
+        assert_eq!(git_diff_new(root).unwrap().diffs, []);
+    }
+
+    #[test]
+    fn a_discarded_rename_into_a_folder_of_the_old_name_brings_the_file_back() {
+        for other in [false, true] {
+            let (folder, repo) = repository(&["a"]);
+            let root = folder.path();
+            fs::rename(root.join("a"), root.join("b")).unwrap();
+            fs::create_dir(root.join("a")).unwrap();
+            fs::rename(root.join("b"), root.join("a/b")).unwrap();
+            let mut index = repo.index().unwrap();
+            index.remove_path(Path::new("a")).unwrap();
+            index.add_path(Path::new("a/b")).unwrap();
+            index.write().unwrap();
+            fs::remove_file(root.join("a/b")).unwrap();
+            if other {
+                fs::write(root.join("a/other"), "other").unwrap();
+            }
+            let discarded =
+                git_discard_rename(root, &root.join("a"), &root.join("a/b"));
+            // A folder with another file in it stays, and that is told.
+            assert_eq!(discarded.is_err(), other, "{discarded:?}");
+            assert_eq!(root.join("a").is_file(), !other);
+            assert_eq!(root.join("a/other").is_file(), other);
+        }
     }
 
     /// What Lapce is told of `notification`, sent to the proxy with `folder` open.
