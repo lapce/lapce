@@ -2,9 +2,8 @@ use crate::viewport::OnViewport;
 use std::{collections::BTreeMap, rc::Rc, sync::Arc, time::Duration};
 
 use floem::{
-    IntoView, ParentView, View,
+    IntoView, ParentView, Timer, View,
     accesskit::{Role, Toggled},
-    action::{exec_after, remove_overlay},
     event::listener,
     peniko::kurbo::{Point, Rect, Size},
     reactive::{
@@ -18,6 +17,7 @@ use floem::{
         Decorators, Empty, Label, Stack, Svg, VirtualStack, VirtualVector,
         scroll::{PropagatePointerWheel, Scroll},
     },
+    window::Window,
 };
 use indexmap::IndexMap;
 use inflector::Inflector;
@@ -419,7 +419,7 @@ pub fn settings_view(
             .style(move |s| {
                 let config = config.get();
                 s.padding_horiz(20.0)
-                    .width_pct(100.0)
+                    .width_full()
                     .apply_if(kind == current_kind.get(), |s| {
                         s.background(
                             config.color(LapceColor::PANEL_CURRENT_BACKGROUND),
@@ -449,7 +449,7 @@ pub fn settings_view(
                         switcher_item(k, Box::new(move || Some(pos)), 0.0)
                     },
                 )
-                .style(|s| s.flex_col().width_pct(100.0)),
+                .style(|s| s.flex_col().width_full()),
                 Stack::new()
                     .children((
                         switcher_item(
@@ -468,10 +468,10 @@ pub fn settings_view(
                                 switcher_item(k, Box::new(move || Some(pos)), 10.0)
                             },
                         )
-                        .style(|s| s.flex_col().width_pct(100.0)),
+                        .style(|s| s.flex_col().width_full()),
                     ))
                     .style(move |s| {
-                        s.width_pct(100.0)
+                        s.width_full()
                             .flex_col()
                             .apply_if(plugin_kinds.with(|k| k.is_empty()), |s| {
                                 s.hide()
@@ -479,7 +479,7 @@ pub fn settings_view(
                     }),
             ))
             .style(move |s| {
-                s.width_pct(100.0)
+                s.width_full()
                     .flex_col()
                     .line_height(1.8)
                     .font_size(config.get().ui.font_size() as f32 + 1.0)
@@ -493,13 +493,13 @@ pub fn settings_view(
                     Scroll::new({
                         Stack::new()
                             .children(switcher())
-                            .style(|s| s.padding_vert(20.0).width_pct(100.0))
+                            .style(|s| s.padding_vert(20.0).width_full())
                     })
                     .style(|s| s.overflow_x(floem::taffy::Overflow::Hidden))
-                    .style(|s| s.absolute().size_pct(100.0, 100.0))
+                    .style(|s| s.absolute().size_full())
                 })
                 .style(move |s| {
-                    s.height_pct(100.0)
+                    s.height_full()
                         .width(200.0)
                         .border_right(1.0)
                         .border_color(config.get().color(LapceColor::LAPCE_BORDER))
@@ -512,7 +512,7 @@ pub fn settings_view(
                                 .build_editor(search_editor)
                                 .placeholder(|| "Search Settings".to_string())
                                 .style(move |s| {
-                                    s.width_pct(100.0)
+                                    s.width_full()
                                         .border_radius(6.0)
                                         .border(1.0)
                                         .border_color(
@@ -547,7 +547,7 @@ pub fn settings_view(
                                 .style(|s| {
                                     s.flex_col()
                                         .padding_horiz(50.0)
-                                        .min_width_pct(100.0)
+                                        .min_width_full()
                                         .max_width(400.0)
                                 })
                             })
@@ -562,13 +562,13 @@ pub fn settings_view(
                                     settings_content_size.set(rect.size());
                                 },
                             )
-                            .style(|s| s.absolute().size_pct(100.0, 100.0))
+                            .style(|s| s.absolute().size_full())
                         })
-                        .style(|s| s.size_pct(100.0, 100.0)),
+                        .style(|s| s.size_full()),
                 ))
-                .style(|s| s.flex_col().size_pct(100.0, 100.0)),
+                .style(|s| s.flex_col().size_full()),
         ))
-        .style(|s| s.absolute().size_pct(100.0, 100.0))
+        .style(|s| s.absolute().size_full())
         .debug_name("Settings")
         .on_cleanup(move || {
             editors.remove(search_editor_id);
@@ -588,7 +588,7 @@ fn settings_item_view(
         None
     };
 
-    let timer = RwSignal::new(None);
+    let timer = RwSignal::new(None::<Timer>);
 
     let editor_value = match &item.value {
         SettingsValue::Float(n) => Some(n.to_string()),
@@ -626,12 +626,12 @@ fn settings_item_view(
                     let field = field.clone();
                     let buffer = doc.buffer;
                     let item_value = item_value.clone();
-                    let token =
-                        exec_after(Duration::from_millis(500), move |token| {
-                            let Some(timer) = timer.try_get_untracked() else {
-                                return;
-                            };
-                            if timer != Some(token) {
+                    if let Some(earlier) = timer.get_untracked() {
+                        earlier.cancel();
+                    }
+                    let latest =
+                        Timer::after(Duration::from_millis(500), move || {
+                            if timer.try_get_untracked().is_none() {
                                 return;
                             }
 
@@ -668,14 +668,14 @@ fn settings_item_view(
                                 LapceConfig::update_file(&kind, &field, value);
                             }
                         });
-                    timer.set(Some(token));
+                    timer.set(Some(latest));
 
                     rev
                 });
 
                 text_input_view
                     .style(move |s| {
-                        s.width_pct(100.0)
+                        s.width_full()
                             .max_width(300.0)
                             .border(1.0)
                             .border_radius(6.0)
@@ -709,7 +709,7 @@ fn settings_item_view(
                         let config = config.get();
                         s.line_height(2.0)
                             .font_bold()
-                            .width_pct(100.0)
+                            .width_full()
                             .padding_horiz(10.0)
                             .font_size(config.ui.font_size() as f32 + 2.0)
                             .background(config.color(LapceColor::PANEL_BACKGROUND))
@@ -727,14 +727,14 @@ fn settings_item_view(
                 s.font_bold()
                     .text_ellipsis()
                     .min_width(0.0)
-                    .max_width_pct(100.0)
+                    .max_width_full()
                     .line_height(1.8)
                     .font_size(config.get().ui.font_size() as f32 + 1.0)
             }),
             Stack::new().children((
                 Label::new(move || item.description.clone()).style(move |s| {
                     s.min_width(0.0)
-                        .max_width_pct(100.0)
+                        .max_width_full()
                         .line_height(1.8)
                         .apply_if(is_ticked.is_some(), |s| {
                             s.margin_left(config.get().ui.font_size() as f32 + 8.0)
@@ -778,7 +778,7 @@ fn settings_item_view(
                         .style(|s| {
                             s.absolute()
                                 .cursor(CursorStyle::Pointer)
-                                .size_pct(100.0, 100.0)
+                                .size_full()
                                 .items_start()
                         })
                 } else {
@@ -801,7 +801,7 @@ fn settings_item_view(
         .style(|s| {
             s.flex_col()
                 .padding_vert(10.0)
-                .min_width_pct(100.0)
+                .min_width_full()
                 .max_width(300.0)
         })
 }
@@ -878,68 +878,73 @@ fn color_section_list(
     let config = common.config;
 
     let kind = kind.to_string();
-    Stack::new().children((
-        Label::new(header).style(|s| {
-            s.margin_top(10)
-                .margin_horiz(20)
-                .font_bold()
-                .line_height(2.0)
-        }),
-        VirtualStack::full(
-            move || BTreeMapVirtualList(list()),
-            move |(key, _)| key.to_owned(),
-            move |(key, value)| {
-                let cx = Scope::current();
-                let text_input_view = TextInputBuilder::new()
-                    .value(value.clone())
-                    .build(cx, editors, common.clone());
-                let doc = text_input_view.doc_signal();
-
-                {
-                    let kind = kind.clone();
-                    let key = key.clone();
+    Stack::new()
+        .children((
+            Label::new(header).style(|s| {
+                s.margin_top(10)
+                    .margin_horiz(20)
+                    .font_bold()
+                    .line_height(2.0)
+            }),
+            VirtualStack::full(
+                move || BTreeMapVirtualList(list()),
+                move |(key, _)| key.to_owned(),
+                move |(key, value)| {
+                    let cx = Scope::current();
+                    let text_input_view = TextInputBuilder::new()
+                        .value(value.clone())
+                        .build(cx, editors, common.clone());
                     let doc = text_input_view.doc_signal();
-                    Effect::new(move |_| {
-                        let doc = doc.get_untracked();
-                        let config = config.get();
-                        let current = doc.buffer.with_untracked(|b| b.to_string());
 
-                        let value = match kind.as_str() {
-                            "base" => config.color_theme.base.get(&key),
-                            "ui" => config.color_theme.ui.get(&key),
-                            "syntax" => config.color_theme.syntax.get(&key),
-                            _ => None,
-                        };
-
-                        if let Some(value) = value {
-                            if value != &current {
-                                doc.reload(Rope::from(value.to_string()), true);
-                            }
-                        }
-                    });
-                }
-
-                {
-                    let timer = RwSignal::new(None);
-                    let kind = kind.clone();
-                    let field = key.clone();
-                    Effect::new(move |last| {
-                        let doc = doc.get_untracked();
-
-                        let rev = doc.buffer.with(|b| b.rev());
-                        if last.is_none() {
-                            return rev;
-                        }
-                        if last == Some(rev) {
-                            return rev;
-                        }
+                    {
                         let kind = kind.clone();
-                        let field = field.clone();
-                        let buffer = doc.buffer;
-                        let token =
-                            exec_after(Duration::from_millis(500), move |token| {
-                                if let Some(timer) = timer.try_get_untracked() {
-                                    if timer == Some(token) {
+                        let key = key.clone();
+                        let doc = text_input_view.doc_signal();
+                        Effect::new(move |_| {
+                            let doc = doc.get_untracked();
+                            let config = config.get();
+                            let current =
+                                doc.buffer.with_untracked(|b| b.to_string());
+
+                            let value = match kind.as_str() {
+                                "base" => config.color_theme.base.get(&key),
+                                "ui" => config.color_theme.ui.get(&key),
+                                "syntax" => config.color_theme.syntax.get(&key),
+                                _ => None,
+                            };
+
+                            if let Some(value) = value {
+                                if value != &current {
+                                    doc.reload(Rope::from(value.to_string()), true);
+                                }
+                            }
+                        });
+                    }
+
+                    {
+                        let timer = RwSignal::new(None::<Timer>);
+                        let kind = kind.clone();
+                        let field = key.clone();
+                        Effect::new(move |last| {
+                            let doc = doc.get_untracked();
+
+                            let rev = doc.buffer.with(|b| b.rev());
+                            if last.is_none() {
+                                return rev;
+                            }
+                            if last == Some(rev) {
+                                return rev;
+                            }
+                            let kind = kind.clone();
+                            let field = field.clone();
+                            let buffer = doc.buffer;
+                            if let Some(earlier) = timer.get_untracked() {
+                                earlier.cancel();
+                            }
+                            let latest = Timer::after(
+                                Duration::from_millis(500),
+                                move || {
+                                    if timer.try_get_untracked().is_some() {
                                         let value =
                                             buffer.with_untracked(|b| b.to_string());
 
@@ -982,106 +987,122 @@ fn color_section_list(
                                             );
                                         }
                                     }
-                                }
-                            });
-                        timer.set(Some(token));
+                                },
+                            );
+                            timer.set(Some(latest));
 
-                        rev
-                    });
-                }
+                            rev
+                        });
+                    }
 
-                let local_kind = kind.clone();
-                let local_key = key.clone();
-                Stack::new().children((
-                    Label::new(&key).style(move |s| {
-                        s.width(max_width.get()).margin_left(20).margin_right(10)
-                    }),
-                    text_input_view.style(move |s| {
-                        s.width(150.0)
-                            .margin_vert(6)
-                            .border(1)
-                            .border_radius(6)
-                            .border_color(
-                                config.get().color(LapceColor::LAPCE_BORDER),
-                            )
-                    }),
-                    Empty::new().style(move |s| {
-                        let size = text_height.get() + 12.0;
-                        let config = config.get();
-                        let color = match local_kind.as_str() {
-                            "base" => config.color.base.get(&local_key),
-                            "ui" => config.color.ui.get(&local_key).copied(),
-                            "syntax" => config.color.syntax.get(&local_key).copied(),
-                            _ => None,
-                        };
-                        s.border(1)
-                            .border_radius(6)
-                            .size(size, size)
-                            .margin_left(10)
-                            .border_color(config.color(LapceColor::LAPCE_BORDER))
-                            .background(color.unwrap_or_else(|| {
-                                config.color(LapceColor::EDITOR_FOREGROUND)
-                            }))
-                    }),
-                    {
-                        let kind = kind.clone();
-                        let key = key.clone();
-                        let local_key = key.clone();
-                        let local_kind = kind.clone();
-                        Label::new("Reset")
-                            .on_event_stop(listener::Click, move |_, _| {
-                                LapceConfig::reset_setting(
-                                    &format!("color-theme.{local_kind}"),
-                                    &local_key,
-                                );
-                            })
-                            .style(move |s| {
-                                let doc = doc.get_untracked();
-                                let config = config.get();
-                                let buffer = doc.buffer;
-                                let content = buffer.with(|b| b.to_string());
-
-                                let same = match kind.as_str() {
-                                    "base" => {
-                                        config.default_color_theme().base.get(&key)
-                                            == Some(&content)
-                                    }
-                                    "ui" => {
-                                        config.default_color_theme().ui.get(&key)
-                                            == Some(&content)
-                                    }
-                                    "syntax" => {
-                                        config.default_color_theme().syntax.get(&key)
-                                            == Some(&content)
-                                    }
-                                    _ => false,
-                                };
-
-                                s.margin_left(10)
-                                    .padding(6)
-                                    .cursor(CursorStyle::Pointer)
+                    let local_kind = kind.clone();
+                    let local_key = key.clone();
+                    Stack::new()
+                        .children((
+                            Label::new(&key).style(move |s| {
+                                s.width(max_width.get())
+                                    .margin_left(20)
+                                    .margin_right(10)
+                            }),
+                            text_input_view.style(move |s| {
+                                s.width(150.0)
+                                    .margin_vert(6)
                                     .border(1)
                                     .border_radius(6)
                                     .border_color(
+                                        config.get().color(LapceColor::LAPCE_BORDER),
+                                    )
+                            }),
+                            Empty::new().style(move |s| {
+                                let size = text_height.get() + 12.0;
+                                let config = config.get();
+                                let color = match local_kind.as_str() {
+                                    "base" => config.color.base.get(&local_key),
+                                    "ui" => config.color.ui.get(&local_key).copied(),
+                                    "syntax" => {
+                                        config.color.syntax.get(&local_key).copied()
+                                    }
+                                    _ => None,
+                                };
+                                s.border(1)
+                                    .border_radius(6)
+                                    .size(size, size)
+                                    .margin_left(10)
+                                    .border_color(
                                         config.color(LapceColor::LAPCE_BORDER),
                                     )
-                                    .apply_if(same, |s| s.hide())
-                                    .active(|s| {
-                                        s.background(
-                                            config
-                                                .color(LapceColor::PANEL_BACKGROUND),
-                                        )
+                                    .background(color.unwrap_or_else(|| {
+                                        config.color(LapceColor::EDITOR_FOREGROUND)
+                                    }))
+                            }),
+                            {
+                                let kind = kind.clone();
+                                let key = key.clone();
+                                let local_key = key.clone();
+                                let local_kind = kind.clone();
+                                Label::new("Reset")
+                                    .on_event_stop(listener::Click, move |_, _| {
+                                        LapceConfig::reset_setting(
+                                            &format!("color-theme.{local_kind}"),
+                                            &local_key,
+                                        );
                                     })
-                            })
-                    },
-                ))
-                .style(|s| s.items_center())
-            },
-        )
-        .item_size_fixed(move || text_height.get() + 24.0)
-        .style(|s| s.flex_col().padding_right(20)),
-    ))
-    .style(|s| s.flex_col())
+                                    .style(move |s| {
+                                        let doc = doc.get_untracked();
+                                        let config = config.get();
+                                        let buffer = doc.buffer;
+                                        let content = buffer.with(|b| b.to_string());
+
+                                        let same = match kind.as_str() {
+                                            "base" => {
+                                                config
+                                                    .default_color_theme()
+                                                    .base
+                                                    .get(&key)
+                                                    == Some(&content)
+                                            }
+                                            "ui" => {
+                                                config
+                                                    .default_color_theme()
+                                                    .ui
+                                                    .get(&key)
+                                                    == Some(&content)
+                                            }
+                                            "syntax" => {
+                                                config
+                                                    .default_color_theme()
+                                                    .syntax
+                                                    .get(&key)
+                                                    == Some(&content)
+                                            }
+                                            _ => false,
+                                        };
+
+                                        s.margin_left(10)
+                                            .padding(6)
+                                            .cursor(CursorStyle::Pointer)
+                                            .border(1)
+                                            .border_radius(6)
+                                            .border_color(
+                                                config
+                                                    .color(LapceColor::LAPCE_BORDER),
+                                            )
+                                            .apply_if(same, |s| s.hide())
+                                            .active(|s| {
+                                                s.background(config.color(
+                                                    LapceColor::PANEL_BACKGROUND,
+                                                ))
+                                            })
+                                    })
+                            },
+                        ))
+                        .style(|s| s.items_center())
+                },
+            )
+            .item_size_fixed(move || text_height.get() + 24.0)
+            .style(|s| s.flex_col().padding_right(20)),
+        ))
+        .style(|s| s.flex_col())
 }
 
 pub fn theme_color_settings_view(
@@ -1145,7 +1166,7 @@ pub fn theme_color_settings_view(
                             .build_editor(search_editor)
                             .placeholder(|| "Search Settings".to_string())
                             .style(move |s| {
-                                s.width_pct(100.0)
+                                s.width_full()
                                     .border_radius(6.0)
                                     .border(1.0)
                                     .border_color(
@@ -1259,7 +1280,7 @@ fn dropdown_view(
             if expanded.get() {
                 let item = item.clone();
                 let dropdown = dropdown.clone();
-                let id = floem::window::Window::current().add_overlay(move || {
+                let id = Window::current().add_overlay(move || {
                     dropdown_scroll(
                         &item.clone(),
                         current_value,
@@ -1275,7 +1296,7 @@ fn dropdown_view(
                 });
                 overlay_id.set(id);
             } else if let Some(id) = overlay_id.get_untracked() {
-                remove_overlay(id);
+                Window::current().remove_overlay(id);
                 overlay_id.set(None);
             }
         });
@@ -1285,7 +1306,7 @@ fn dropdown_view(
         .children((
             Label::new(move || current_value.get()).style(move |s| {
                 s.text_ellipsis()
-                    .width_pct(100.0)
+                    .width_full()
                     .padding_horiz(10.0)
                     .selectable(false)
             }),
@@ -1329,7 +1350,7 @@ fn dropdown_view(
                 .border_color(config.get().color(LapceColor::LAPCE_BORDER))
                 .border(1.0)
                 .border_radius(6.0)
-                .width_pct(100.0)
+                .width_full()
                 .max_width(250.0)
                 .line_height(1.8)
         })
@@ -1345,7 +1366,7 @@ fn dropdown_view(
         })
         .on_cleanup(move || {
             if let Some(id) = overlay_id.get_untracked() {
-                remove_overlay(id);
+                Window::current().remove_overlay(id);
             }
         })
 }
@@ -1397,11 +1418,11 @@ fn dropdown_scroll(
 
     Scroll::new({
         keyed_stack(move || items.clone(), |item| item.to_string(), view_fn)
-            .style(|s| s.flex_col().width_pct(100.0).cursor(CursorStyle::Pointer))
+            .style(|s| s.flex_col().width_full().cursor(CursorStyle::Pointer))
     })
     .style(|s| s.overflow_x(floem::taffy::Overflow::Hidden))
     .style(move |s| {
-        s.width_pct(100.0)
+        s.width_full()
             .max_height(200.0)
             .set(PropagatePointerWheel, false)
             .text_center_edge(TextBoxEdge::Cap)
@@ -1450,7 +1471,7 @@ fn dropdown_scroll(
             .font_family(config.ui.font_family.clone())
             .color(config.color(LapceColor::EDITOR_FOREGROUND))
             .background(config.color(LapceColor::EDITOR_BACKGROUND))
-            .class(floem::views::scroll::Handle, |s| {
+            .class(floem::views::scroll::ScrollHandleClass, |s| {
                 scroll_handle_style(s, &config)
             })
             .border(1)

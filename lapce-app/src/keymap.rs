@@ -125,10 +125,10 @@ pub fn keymap_view(editors: Editors, common: Rc<CommonData>) -> impl View {
                                 .items_center()
                                 .min_width(0.0)
                                 .padding_horiz(10.0)
-                                .size_pct(100.0, 100.0)
+                                .size_full()
                         }))
                         .style(move |s| {
-                            s.height_pct(100.0)
+                            s.height_full()
                                 .min_width(0.0)
                                 .flex_basis(0.0)
                                 .flex_grow(1.0f32)
@@ -179,7 +179,7 @@ pub fn keymap_view(editors: Editors, common: Rc<CommonData>) -> impl View {
                             s.items_center()
                                 .padding_horiz(10.0)
                                 .min_width(200.0)
-                                .height_pct(100.0)
+                                .height_full()
                                 .border_right(1.0)
                                 .border_color(
                                     config.get().color(LapceColor::LAPCE_BORDER),
@@ -230,7 +230,7 @@ pub fn keymap_view(editors: Editors, common: Rc<CommonData>) -> impl View {
                             s.items_center()
                                 .padding_horiz(10.0)
                                 .min_width(200.0)
-                                .height_pct(100.0)
+                                .height_full()
                                 .border_right(1.0)
                                 .border_color(
                                     config.get().color(LapceColor::LAPCE_BORDER),
@@ -252,11 +252,11 @@ pub fn keymap_view(editors: Editors, common: Rc<CommonData>) -> impl View {
                                     .items_center()
                                     .min_width(0.0)
                                     .padding_horiz(10.0)
-                                    .size_pct(100.0, 100.0)
+                                    .size_full()
                             }),
                         )
                         .style(move |s| {
-                            s.height_pct(100.0)
+                            s.height_full()
                                 .min_width(0.0)
                                 .flex_basis(0.0)
                                 .flex_grow(1.0f32)
@@ -287,7 +287,7 @@ pub fn keymap_view(editors: Editors, common: Rc<CommonData>) -> impl View {
                     let config = config.get();
                     s.items_center()
                         .height(ui_line_height() as f32)
-                        .width_pct(100.0)
+                        .width_full()
                         .apply_if(i % 2 > 0, |s| {
                             s.background(
                                 config.color(LapceColor::EDITOR_CURRENT_LINE),
@@ -306,7 +306,7 @@ pub fn keymap_view(editors: Editors, common: Rc<CommonData>) -> impl View {
                         .placeholder(|| "Search Key Bindings".to_string())
                         .request_focus(|| {})
                         .style(move |s| {
-                            s.width_pct(100.0)
+                            s.width_full()
                                 .border_radius(6.0)
                                 .border(1.0)
                                 .border_color(
@@ -314,7 +314,7 @@ pub fn keymap_view(editors: Editors, common: Rc<CommonData>) -> impl View {
                                 )
                         }),
                 )
-                .style(|s| s.padding_bottom(10.0).width_pct(100.0)),
+                .style(|s| s.padding_bottom(10.0).width_full()),
             Stack::new()
                 .children((
                     Stack::new()
@@ -323,7 +323,7 @@ pub fn keymap_view(editors: Editors, common: Rc<CommonData>) -> impl View {
                         }))
                         .style(move |s| {
                             s.items_center()
-                                .height_pct(100.0)
+                                .height_full()
                                 .min_width(0.0)
                                 .flex_basis(0.0)
                                 .flex_grow(1.0f32)
@@ -336,7 +336,7 @@ pub fn keymap_view(editors: Editors, common: Rc<CommonData>) -> impl View {
                         s.width(200.0)
                             .items_center()
                             .padding_horiz(10.0)
-                            .height_pct(100.0)
+                            .height_full()
                             .border_right(1.0)
                             .border_color(
                                 config.get().color(LapceColor::LAPCE_BORDER),
@@ -346,7 +346,7 @@ pub fn keymap_view(editors: Editors, common: Rc<CommonData>) -> impl View {
                         s.width(200.0)
                             .items_center()
                             .padding_horiz(10.0)
-                            .height_pct(100.0)
+                            .height_full()
                             .border_right(1.0)
                             .border_color(
                                 config.get().color(LapceColor::LAPCE_BORDER),
@@ -359,7 +359,7 @@ pub fn keymap_view(editors: Editors, common: Rc<CommonData>) -> impl View {
                         }))
                         .style(move |s| {
                             s.items_center()
-                                .height_pct(100.0)
+                                .height_full()
                                 .min_width(0.0)
                                 .flex_basis(0.0)
                                 .flex_grow(1.0f32)
@@ -369,7 +369,7 @@ pub fn keymap_view(editors: Editors, common: Rc<CommonData>) -> impl View {
                     let config = config.get();
                     s.font_bold()
                         .height(ui_line_height() as f32)
-                        .width_pct(100.0)
+                        .width_full()
                         .border_top(1.0)
                         .border_bottom(1.0)
                         .border_color(config.color(LapceColor::LAPCE_BORDER))
@@ -390,17 +390,17 @@ pub fn keymap_view(editors: Editors, common: Rc<CommonData>) -> impl View {
                         )
                         .item_size_fixed(ui_line_height)
                         .accessible_role(Role::List)
-                        .style(|s| s.flex_col().width_pct(100.0)),
+                        .style(|s| s.flex_col().width_full()),
                     )
                     .style(|s| s.overflow_x(floem::taffy::Overflow::Hidden))
-                    .style(|s| s.absolute().size_pct(100.0, 100.0)),
+                    .style(|s| s.absolute().size_full()),
                 )
-                .style(|s| s.width_pct(100.0).flex_basis(0.0).flex_grow(1.0f32)),
+                .style(|s| s.width_full().flex_basis(0.0).flex_grow(1.0f32)),
             keyboard_picker_view(picker, common.ui_line_height, config),
         ))
         .style(|s| {
             s.absolute()
-                .size_pct(100.0, 100.0)
+                .size_full()
                 .flex_col()
                 .padding_top(20.0)
                 .padding_left(20.0)
@@ -462,7 +462,7 @@ fn keyboard_picker_view(
                         let config = config.get();
                         s.items_center()
                             .justify_center()
-                            .width_pct(100.0)
+                            .width_full()
                             .margin_top(20.0)
                             .height((ui_line_height.get() as f32) * 1.2)
                             .border(1.0)
@@ -538,7 +538,7 @@ fn keyboard_picker_view(
                             let config = config.get();
                             s.items_center()
                                 .justify_center()
-                                .width_pct(100.0)
+                                .width_full()
                                 .margin_top(20.0)
                                 .border_color(config.color(LapceColor::LAPCE_BORDER))
                         }),
@@ -583,7 +583,7 @@ fn keyboard_picker_view(
         })
         .style(move |s| {
             s.absolute()
-                .size_pct(100.0, 100.0)
+                .size_full()
                 .items_center()
                 .justify_center()
                 .apply_if(picker.keymap.with(|keymap| keymap.is_none()), |s| {

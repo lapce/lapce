@@ -1,7 +1,6 @@
 use std::{ops::Range, path::PathBuf, rc::Rc};
 
 use floem::{
-    ext_event::create_ext_action,
     reactive::{Memo, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
     ui_events::keyboard::Modifiers,
     views::VirtualVector,
@@ -134,7 +133,7 @@ impl GlobalSearchData {
                 let is_regex = global_search.common.find.is_regex.get();
                 let send = {
                     let global_search = global_search.clone();
-                    create_ext_action(cx, move |result| {
+                    cx.create_sender(move |result| {
                         if let Ok(ProxyResponse::GlobalSearchResponse { matches }) =
                             result
                         {

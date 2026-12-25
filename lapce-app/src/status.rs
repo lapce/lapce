@@ -121,7 +121,7 @@ pub fn status(
                             .padding_horiz(10.0)
                             .color(fg)
                             .background(bg)
-                            .height_pct(100.0)
+                            .height_full()
                             .align_items(AlignItems::CENTER)
                             .selectable(false)
                     }),
@@ -151,7 +151,7 @@ pub fn status(
                             } else {
                                 Display::Flex
                             })
-                            .height_pct(100.0)
+                            .height_full()
                             .padding_horiz(10.0)
                             .align_items(AlignItems::CENTER)
                             .hover(|s| {
@@ -240,7 +240,7 @@ pub fn status(
                                 panel.show_panel(&PanelKind::Problem);
                             })
                             .style(move |s| {
-                                s.height_pct(100.0)
+                                s.height_full()
                                     .padding_horiz(10.0)
                                     .items_center()
                                     .hover(|s| {
@@ -255,7 +255,7 @@ pub fn status(
                     progress_view(config, progresses),
                 ))
                 .style(|s| {
-                    s.height_pct(100.0)
+                    s.height_full()
                         .min_width(0.0)
                         .flex_basis(0.0)
                         .flex_grow(1.0f32)
@@ -388,7 +388,7 @@ pub fn status(
                     },
                 ))
                 .style(move |s| {
-                    s.height_pct(100.0)
+                    s.height_full()
                         .items_center()
                         .color(config.get().color(LapceColor::STATUS_FOREGROUND))
                 }),
@@ -470,7 +470,7 @@ pub fn status(
                     (cursor_info, line_ending_info, language_info)
                 })
                 .style(|s| {
-                    s.height_pct(100.0)
+                    s.height_full()
                         .flex_basis(0.0)
                         .flex_grow(1.0f32)
                         .justify_end()
@@ -512,7 +512,7 @@ fn progress_view(
                 _ => p.title,
             };
             Label::new(move || progress.clone()).style(move |s| {
-                s.height_pct(100.0)
+                s.height_full()
                     .min_width(0.0)
                     .margin_left(10.0)
                     .text_ellipsis()
@@ -522,7 +522,7 @@ fn progress_view(
             })
         },
     )
-    .style(move |s| s.flex_row().height_pct(100.0).min_width(0.0))
+    .style(move |s| s.flex_row().height_full().min_width(0.0))
 }
 
 fn status_text<S: std::fmt::Display + 'static>(

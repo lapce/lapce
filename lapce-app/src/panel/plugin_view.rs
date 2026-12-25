@@ -147,7 +147,7 @@ fn installed_view(plugin: PluginData) -> impl View {
                                         Label::new(move || meta.author.clone())
                                             .style(|s| {
                                                 s.text_ellipsis()
-                                                    .max_width_pct(100.0)
+                                                    .max_width_full()
                                                     .selectable(false)
                                             }),
                                         Label::new(move || {
@@ -197,7 +197,7 @@ fn installed_view(plugin: PluginData) -> impl View {
                                     },
                                 ),
                             ))
-                            .style(|s| s.width_pct(100.0).items_center()),
+                            .style(|s| s.width_full().items_center()),
                     ))
                     .style(|s| {
                         s.flex_col()
@@ -212,7 +212,7 @@ fn installed_view(plugin: PluginData) -> impl View {
                 });
             })
             .style(move |s| {
-                s.width_pct(100.0)
+                s.width_full()
                     .padding_horiz(10.0)
                     .padding_vert(5.0)
                     .cursor(CursorStyle::Pointer)
@@ -233,13 +233,13 @@ fn installed_view(plugin: PluginData) -> impl View {
                     move |(_, _, volt)| view_fn(volt, plugin.clone()),
                 )
                 .item_size_fixed(move || ui_line_height.get() * 3.0 + 10.0)
-                .style(|s| s.flex_col().width_pct(100.0)),
+                .style(|s| s.flex_col().width_full()),
             )
             .style(|s| s.overflow_x(floem::taffy::Overflow::Hidden))
-            .style(|s| s.absolute().size_pct(100.0, 100.0)),
+            .style(|s| s.absolute().size_full()),
         )
         .style(|s| {
-            s.width_pct(100.0)
+            s.width_full()
                 .line_height(1.6)
                 .flex_grow(1.0f32)
                 .flex_basis(0.0)
@@ -354,7 +354,7 @@ fn available_view(plugin: PluginData, core_rpc: CoreRpcHandler) -> impl View {
                                 }),
                                 install_button(id, volt.info, volt.installing),
                             ))
-                            .style(|s| s.width_pct(100.0).items_center()),
+                            .style(|s| s.width_full().items_center()),
                     ))
                     .style(|s| {
                         s.flex_col()
@@ -369,7 +369,7 @@ fn available_view(plugin: PluginData, core_rpc: CoreRpcHandler) -> impl View {
                 });
             })
             .style(move |s| {
-                s.width_pct(100.0)
+                s.width_full()
                     .padding_horiz(10.0)
                     .padding_vert(5.0)
                     .cursor(CursorStyle::Pointer)
@@ -405,7 +405,7 @@ fn available_view(plugin: PluginData, core_rpc: CoreRpcHandler) -> impl View {
                             .style(|s| {
                                 s.padding_vert(4.0)
                                     .padding_horiz(10.0)
-                                    .min_width_pct(100.0)
+                                    .min_width_full()
                             }),
                     )
                     .ensure_visible(move || {
@@ -419,7 +419,7 @@ fn available_view(plugin: PluginData, core_rpc: CoreRpcHandler) -> impl View {
                     .custom_style(|s| s.hide_bars(true))
                     .style(move |s| {
                         let config = config.get();
-                        s.width_pct(100.0)
+                        s.width_full()
                             .scrollbar_width(0.0)
                             .cursor(CursorStyle::Text)
                             .items_center()
@@ -429,7 +429,7 @@ fn available_view(plugin: PluginData, core_rpc: CoreRpcHandler) -> impl View {
                             .border_color(config.color(LapceColor::LAPCE_BORDER))
                     })
                 })
-                .style(|s| s.padding(10.0).width_pct(100.0)),
+                .style(|s| s.padding(10.0).width_full()),
             Stack::new()
                 .children({
                     Scroll::new({
@@ -446,7 +446,7 @@ fn available_view(plugin: PluginData, core_rpc: CoreRpcHandler) -> impl View {
                                 content_rect.set(rect);
                             },
                         )
-                        .style(|s| s.flex_col().width_pct(100.0))
+                        .style(|s| s.flex_col().width_full())
                     })
                     .style(|s| s.overflow_x(floem::taffy::Overflow::Hidden))
                     .on_viewport(move |rect| {
@@ -454,12 +454,12 @@ fn available_view(plugin: PluginData, core_rpc: CoreRpcHandler) -> impl View {
                             plugin.load_more_available(core_rpc.clone());
                         }
                     })
-                    .style(|s| s.absolute().size_pct(100.0, 100.0))
+                    .style(|s| s.absolute().size_full())
                 })
-                .style(|s| s.size_pct(100.0, 100.0)),
+                .style(|s| s.size_full()),
         ))
         .style(|s| {
-            s.width_pct(100.0)
+            s.width_full()
                 .line_height(1.6)
                 .flex_grow(1.0f32)
                 .flex_basis(0.0)

@@ -272,6 +272,7 @@ pub fn serve(script: &Path) -> ! {
                         "textDocumentSync": 1,
                         "completionProvider": {},
                         "documentFormattingProvider": true,
+                        "hoverProvider": true,
                     },
                 });
                 send(json!({ "id": message["id"], "result": capabilities }));

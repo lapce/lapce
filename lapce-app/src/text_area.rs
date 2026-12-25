@@ -104,7 +104,7 @@ pub fn text_area(
                                     text_area_rect.set(rect);
                                 },
                             )
-                            .style(|s| s.width_pct(100.0)),
+                            .style(|s| s.width_full()),
                         Label::new(|| " ".to_string()).style(move |s| {
                             let cursor_pos = cursor_pos();
                             s.absolute()
@@ -118,10 +118,10 @@ pub fn text_area(
                                 .apply_if(!is_active(), |s| s.hide())
                         }),
                     ))
-                    .style(|s| s.width_pct(100.0).padding(6.0)),
+                    .style(|s| s.width_full().padding(6.0)),
             )
             .style(|s| s.overflow_x(floem::taffy::Overflow::Hidden))
-            .style(|s| s.absolute().size_pct(100.0, 100.0)),
+            .style(|s| s.absolute().size_full()),
         )
         .style(move |s| {
             let config = config.get();

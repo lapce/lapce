@@ -220,7 +220,7 @@ fn exclusive_popup<V: View + 'static>(
                 Display::None
             })
             .position(Position::Absolute)
-            .size_pct(100.0, 100.0)
+            .size_full()
             .flex_col()
             .items_center()
             .background(

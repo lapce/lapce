@@ -7,9 +7,8 @@ use std::{
 };
 
 use floem::{
-    action::{exec_after, save_as},
-    ext_event::create_ext_action,
-    file::{FileDialogOptions, FileInfo},
+    Timer,
+    file::{FileDialog, FileInfo},
     peniko::kurbo::{Point, Rect, Vec2},
     reactive::{Effect, Memo, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
     ui_events::keyboard::Modifiers,
@@ -782,7 +781,7 @@ impl MainSplitData {
             {
                 let doc = doc.clone();
                 let local_doc = doc.clone();
-                let send = create_ext_action(cx, move |result| {
+                let send = cx.create_sender(move |result| {
                     if let Ok(ProxyResponse::NewBufferResponse {
                         content,
                         read_only,
@@ -869,7 +868,7 @@ impl MainSplitData {
 
         let send = {
             let left = left.clone();
-            create_ext_action(self.scope, move |result| {
+            self.scope.create_sender(move |result| {
                 if let Ok(ProxyResponse::BufferHeadResponse { content, .. }) = result
                 {
                     left.init_content(Rope::from(content));
@@ -2214,16 +2213,17 @@ impl MainSplitData {
                             let main_split = main_split.clone();
                             let doc = doc.clone();
                             internal_command.send(InternalCommand::HideAlert);
-                            save_as(
-                                FileDialogOptions::new().title("Save File"),
+                            FileDialog::new().title("Save File").save(
                                 move |file: Option<FileInfo>| {
                                     let main_split = main_split.clone();
                                     let child = child.clone();
                                     let local_main_split = main_split.clone();
-                                    if let Some(mut file) = file {
+                                    if let Some(file) = file {
                                         main_split.save_as(
                                             doc.clone(),
-                                            if let Some(path) = file.path.pop() {
+                                            if let Some(path) =
+                                                file.paths().last().cloned()
+                                            {
                                                 path
                                             } else {
                                                 tracing::error!("No path");
@@ -2387,7 +2387,7 @@ impl MainSplitData {
     /// Resolve a code action and apply its held workspace edit
     fn resolve_code_action(&self, plugin_id: PluginId, action: CodeAction) {
         let main_split = self.clone();
-        let send = create_ext_action(self.scope, move |edit| {
+        let send = self.scope.create_sender(move |edit| {
             main_split.apply_workspace_edit(&edit);
         });
         self.common
@@ -2607,7 +2607,7 @@ impl MainSplitData {
         let send = {
             let path = path.clone();
             let main_split = self.clone();
-            create_ext_action(self.scope, move |result| {
+            self.scope.create_sender(move |result| {
                 if let Ok(ProxyResponse::SaveResponse { on_disk }) = &result {
                     doc.text_from.borrow_mut().clone_from(on_disk);
                 }
@@ -2772,13 +2772,13 @@ impl MainSplitData {
 
     pub fn save_scratch_doc(&self, doc: Rc<Doc>) {
         let main_split = self.clone();
-        save_as(
-            FileDialogOptions::new().title("Save File"),
-            move |file: Option<FileInfo>| {
-                if let Some(mut file) = file {
+        FileDialog::new()
+            .title("Save File")
+            .save(move |file: Option<FileInfo>| {
+                if let Some(file) = file {
                     main_split.save_as(
                         doc.clone(),
-                        if let Some(path) = file.path.pop() {
+                        if let Some(path) = file.paths().last().cloned() {
                             path
                         } else {
                             tracing::error!("No path");
@@ -2787,8 +2787,7 @@ impl MainSplitData {
                         move || {},
                     );
                 }
-            },
-        );
+            });
     }
 
     pub fn move_editor_tab_child(
@@ -3254,7 +3253,7 @@ pub fn dispose_after_update(scope: Scope) {
         ending.len() == 1
     });
     if first {
-        exec_after(Duration::ZERO, |_| {
+        Timer::after(Duration::ZERO, || {
             for scope in ENDING.take() {
                 scope.dispose();
             }

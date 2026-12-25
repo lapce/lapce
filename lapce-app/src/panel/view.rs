@@ -64,7 +64,7 @@ pub fn foldable_panel_section(
             .style(move |s| {
                 s.padding_horiz(10.0)
                     .padding_vert(6.0)
-                    .width_pct(100.0)
+                    .width_full()
                     .cursor(CursorStyle::Pointer)
                     .background(config.get().color(LapceColor::EDITOR_BACKGROUND))
             })
@@ -254,7 +254,7 @@ pub fn panel_container_view(
                     }
                 })
                 .style(move |s| {
-                    s.size_pct(100.0, 100.0).apply_if(dragging_over.get(), |s| {
+                    s.size_full().apply_if(dragging_over.get(), |s| {
                         s.background(
                             config
                                 .get()
@@ -354,15 +354,15 @@ pub fn panel_container_view(
                 let config = config.get();
                 s.absolute()
                     .apply_if(position == PanelContainerPosition::Bottom, |s| {
-                        s.width_pct(100.0).height(4.0).margin_top(-2.0)
+                        s.width_full().height(4.0).margin_top(-2.0)
                     })
                     .apply_if(position == PanelContainerPosition::Left, |s| {
                         s.width(4.0)
                             .margin_left(current_size.width as f32 - 2.0)
-                            .height_pct(100.0)
+                            .height_full()
                     })
                     .apply_if(position == PanelContainerPosition::Right, |s| {
-                        s.width(4.0).margin_left(-2.0).height_pct(100.0)
+                        s.width(4.0).margin_left(-2.0).height_full()
                     })
                     .apply_if(is_dragging, |s| {
                         s.background(config.color(LapceColor::EDITOR_CARET))
@@ -408,7 +408,7 @@ pub fn panel_container_view(
                 .style(move |s| {
                     let is_dragging_panel = is_dragging_panel();
                     s.absolute()
-                        .size_pct(100.0, 100.0)
+                        .size_full()
                         .apply_if(!is_bottom, |s| s.flex_col())
                         .apply_if(!is_dragging_panel, |s| s.pointer_events_none())
                 }),
@@ -430,7 +430,7 @@ pub fn panel_container_view(
             let config = config.get();
             s.apply_if(!panel.is_container_shown(&position, true), |s| s.hide())
                 .apply_if(position == PanelContainerPosition::Bottom, |s| {
-                    s.width_pct(100.0)
+                    s.width_full()
                         .apply_if(!is_maximized, |s| {
                             s.border_top(1.0).height(size as f32)
                         })
@@ -439,13 +439,13 @@ pub fn panel_container_view(
                 .apply_if(position == PanelContainerPosition::Left, |s| {
                     s.border_right(1.0)
                         .width(size as f32)
-                        .height_pct(100.0)
+                        .height_full()
                         .background(config.color(LapceColor::PANEL_BACKGROUND))
                 })
                 .apply_if(position == PanelContainerPosition::Right, |s| {
                     s.border_left(1.0)
                         .width(size as f32)
-                        .height_pct(100.0)
+                        .height_full()
                         .background(config.color(LapceColor::PANEL_BACKGROUND))
                 })
                 .apply_if(!is_bottom, |s| s.flex_col())
@@ -520,11 +520,11 @@ fn panel_view(
                 Role::Group,
                 move || kind.title().to_string(),
             )
-            .style(|s| s.size_pct(100.0, 100.0))
+            .style(|s| s.size_full())
         },
     )
     .style(move |s| {
-        s.size_pct(100.0, 100.0).apply_if(
+        s.size_full().apply_if(
             !panel.is_position_shown(&position, true)
                 || panel.is_position_empty(&position, true),
             |s| s.hide(),
@@ -541,7 +541,7 @@ pub fn panel_header(
         .style(move |s| {
             s.padding_horiz(10.0)
                 .padding_vert(6.0)
-                .width_pct(100.0)
+                .width_full()
                 .background(config.get().color(LapceColor::EDITOR_BACKGROUND))
         })
 }
@@ -621,7 +621,7 @@ fn panel_picker(
                         Empty::new().style(move |s| {
                             s.pointer_events_none()
                                 .absolute()
-                                .size_pct(100.0, 100.0)
+                                .size_full()
                                 .apply_if(!is_bottom && is_first, |s| {
                                     s.margin_top(2.0)
                                 })

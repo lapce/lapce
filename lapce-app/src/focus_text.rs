@@ -389,7 +389,7 @@ mod tests {
                 .style(|s| s.items_start()),
         );
         harness.settle().unwrap();
-        let sizes = || ids.map(|id| id.get_layout().unwrap().size);
+        let sizes = || ids.map(|id| id.layout().unwrap().size);
         text.set("a longer text".to_string());
         size.set(20.0);
         harness.settle().unwrap();

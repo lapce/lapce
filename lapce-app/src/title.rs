@@ -8,6 +8,7 @@ use floem::{
     reactive::{Memo, ReadSignal, RwSignal, SignalGet, SignalUpdate, SignalWith},
     style::{AlignItems, CursorStyle, JustifyContent},
     views::{Decorators, DragWindowArea, Empty, Label, Stack, Svg},
+    window::Window,
 };
 use lapce_core::meta;
 use lapce_rpc::proxy::ProxyStatus;
@@ -141,7 +142,7 @@ fn left(
                         None => Color::TRANSPARENT,
                     }
                 };
-                s.height_pct(100.0)
+                s.height_full()
                     .padding_horiz(10.0)
                     .items_center()
                     .background(color)
@@ -159,10 +160,10 @@ fn left(
             }),
             DragWindowArea::new()
                 .children(Empty::new())
-                .style(|s| s.height_pct(100.0).flex_basis(0.0).flex_grow(1.0f32)),
+                .style(|s| s.height_full().flex_basis(0.0).flex_grow(1.0f32)),
         ))
         .style(move |s| {
-            s.height_pct(100.0)
+            s.height_full()
                 .flex_basis(0.0)
                 .flex_grow(1.0f32)
                 .items_center()
@@ -240,7 +241,7 @@ fn middle(
             Stack::new()
                 .children((
                     DragWindowArea::new().children(Empty::new()).style(|s| {
-                        s.height_pct(100.0).flex_basis(0.0).flex_grow(1.0f32)
+                        s.height_full().flex_basis(0.0).flex_grow(1.0f32)
                     }),
                     jump_backward(),
                     jump_forward(),
@@ -317,7 +318,7 @@ fn middle(
                     )
                     .style(move |s| s.margin_horiz(6.0)),
                     DragWindowArea::new().children(Empty::new()).style(|s| {
-                        s.height_pct(100.0).flex_basis(0.0).flex_grow(1.0f32)
+                        s.height_full().flex_basis(0.0).flex_grow(1.0f32)
                     }),
                 ))
                 .style(move |s| {
@@ -363,7 +364,7 @@ fn right(
         .children((
             DragWindowArea::new()
                 .children(Empty::new())
-                .style(|s| s.height_pct(100.0).flex_basis(0.0).flex_grow(1.0f32)),
+                .style(|s| s.height_full().flex_basis(0.0).flex_grow(1.0f32)),
             Stack::new()
                 .children((
                     not_clickable_icon(
@@ -446,7 +447,7 @@ fn right(
                         .style(move |s| {
                             let has_update = has_update();
                             s.absolute()
-                                .size_pct(100.0, 100.0)
+                                .size_full()
                                 .justify_end()
                                 .items_end()
                                 .pointer_events_none()
@@ -517,7 +518,7 @@ pub fn title(window_tab_data: Rc<WindowTabData>) -> impl View {
         })
         .style(move |s| {
             let config = config.get();
-            s.width_pct(100.0)
+            s.width_full()
                 .height(37.0)
                 .items_center()
                 .background(config.color(LapceColor::PANEL_BACKGROUND))
@@ -539,7 +540,7 @@ pub fn window_controls_view(
             clickable_icon(
                 || LapceIcons::WINDOW_MINIMIZE,
                 || {
-                    floem::action::minimize_window();
+                    Window::current().set_minimized(true);
                 },
                 || false,
                 || false,
@@ -556,9 +557,8 @@ pub fn window_controls_view(
                     }
                 },
                 move || {
-                    floem::action::set_window_maximized(
-                        !window_maximized.get_untracked(),
-                    );
+                    Window::current()
+                        .set_maximized(!window_maximized.get_untracked());
                 },
                 || false,
                 || false,

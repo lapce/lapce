@@ -8,13 +8,12 @@ use std::{
 };
 
 use floem::{
-    action::show_context_menu,
     event::EventPropagation,
-    ext_event::create_ext_action,
     menu::Menu,
     reactive::{ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
     ui_events::keyboard::Modifiers,
     views::editor::text::SystemClipboard,
+    window::Window,
 };
 use globset::Glob;
 use lapce_core::{
@@ -231,7 +230,7 @@ impl FileExplorerData {
         let config = self.common.config;
         let send = {
             let path = path.to_path_buf();
-            create_ext_action(self.common.scope, move |result| {
+            self.common.scope.create_sender(move |result| {
                 let Ok(ProxyResponse::ReadDirResponse { mut items, .. }) = result
                 else {
                     done(false);
@@ -718,7 +717,7 @@ impl FileExplorerData {
             })
         });
 
-        show_context_menu(menu, None);
+        Window::current().show_context_menu(menu, None);
     }
 
     pub fn middle_click(&self, path: &Path) -> EventPropagation {

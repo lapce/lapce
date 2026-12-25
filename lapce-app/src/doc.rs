@@ -14,9 +14,7 @@ use std::{
 };
 
 use floem::{
-    ViewId,
-    action::exec_after,
-    ext_event::create_ext_action,
+    Timer, ViewId,
     peniko::Color,
     reactive::{
         Effect, ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith,
@@ -1071,9 +1069,9 @@ impl Doc {
             let doc = self.clone();
             let scope = self.scope;
             let format = config.editor.format_on_save;
-            exec_after(
+            Timer::after(
                 Duration::from_millis(config.editor.autosave_interval),
-                move |_| {
+                move || {
                     let current_rev = match doc
                         .buffer
                         .try_with_untracked(|b| b.as_ref().map(|b| b.rev()))
@@ -1094,7 +1092,7 @@ impl Doc {
                         let formatted = doc.clone();
                         let format = move |by, over, after| {
                             let proxy = formatted.common.proxy.clone();
-                            let send = create_ext_action(scope, move |result| {
+                            let send = scope.create_sender(move |result| {
                                 let doc = formatted;
                                 let current_rev = doc.rev();
                                 if current_rev != rev
@@ -1159,7 +1157,7 @@ impl Doc {
             self.buffer.with_untracked(|b| (b.rev(), b.text().clone()));
 
         let doc = self.clone();
-        let send = create_ext_action(self.scope, move |syntax| {
+        let send = self.scope.create_sender(move |syntax| {
             if doc.buffer.with_untracked(|b| b.rev()) == rev {
                 doc.syntax.set(syntax);
                 doc.do_bracket_colorization();
@@ -1254,7 +1252,7 @@ impl Doc {
             .with_untracked(|b| (b.atomic_rev(), b.rev(), b.len()));
 
         let doc = self.clone();
-        let send = create_ext_action(self.scope, move |styles| {
+        let send = self.scope.create_sender(move |styles| {
             if let Some(styles) = styles {
                 if doc.buffer.with_untracked(|b| b.rev()) == rev {
                     doc.semantic_styles.set(Some(styles));
@@ -1303,7 +1301,7 @@ impl Doc {
         });
         let rev = self.rev();
         if let DocContent::File { path, .. } = doc.content.get_untracked() {
-            let send = create_ext_action(cx, move |result| {
+            let send = cx.create_sender(move |result| {
                 if rev != doc.rev() {
                     return;
                 }
@@ -1347,7 +1345,7 @@ impl Doc {
         let doc = self.clone();
         let rev = self.rev();
         if let DocContent::File { path, .. } = doc.content.get_untracked() {
-            let send = create_ext_action(cx, {
+            let send = cx.create_sender({
                 let path = path.clone();
                 move |result| {
                     if rev != doc.rev() {
@@ -1400,7 +1398,7 @@ impl Doc {
             .with_untracked(|b| (b.clone(), b.rev(), b.len()));
 
         let doc = self.clone();
-        let send = create_ext_action(self.scope, move |hints| {
+        let send = self.scope.create_sender(move |hints| {
             if doc.buffer.with_untracked(|b| b.rev()) == rev {
                 doc.inlay_hints.set(Some(hints));
                 doc.clear_text_cache();
@@ -1477,7 +1475,7 @@ impl Doc {
         // let doc = self.clone();
         // let rev = self.rev();
         // if let DocContent::File { path, .. } = doc.content.get_untracked() {
-        //     let send = create_ext_action(cx, {
+        //     let send = cx.create_sender({
         //         move |result| {
         //             if rev != doc.rev() {
         //                 return;
@@ -1649,7 +1647,7 @@ impl Doc {
             .set(FindProgress::InProgress(Selection::new()));
 
         let find_result = self.find_result.clone();
-        let send = create_ext_action(self.scope, move |occurrences: Selection| {
+        let send = self.scope.create_sender(move |occurrences: Selection| {
             find_result.occurrences.set(occurrences);
             find_result.progress.set(FindProgress::Ready);
         });
@@ -1712,7 +1710,7 @@ impl Doc {
             let send = {
                 let path = path.clone();
                 let doc = self.clone();
-                create_ext_action(self.scope, move |result| {
+                self.scope.create_sender(move |result| {
                     if let Ok(ProxyResponse::BufferHeadResponse {
                         content, ..
                     }) = result
@@ -1762,7 +1760,7 @@ impl Doc {
         let send = {
             let atomic_rev = atomic_rev.clone();
             let head_changes = self.head_changes;
-            create_ext_action(self.scope, move |changes| {
+            self.scope.create_sender(move |changes| {
                 let changes = if let Some(changes) = changes {
                     changes
                 } else {
@@ -1796,7 +1794,7 @@ impl Doc {
             let doc = self.clone();
             let file = path.clone();
             let autosave = matches!(by, SaveBy::Autosave);
-            let send = create_ext_action(self.scope, move |result| {
+            let send = self.scope.create_sender(move |result| {
                 let failed = |message: String| {
                     if !(autosave && doc.autosave_failed.replace(true)) {
                         let message =
@@ -1865,7 +1863,7 @@ impl Doc {
         let file = path.clone();
         let send = {
             let over = over.clone();
-            create_ext_action(self.scope, move |result| match result {
+            self.scope.create_sender(move |result| match result {
                 Ok(ProxyResponse::SaveRefused { on_disk }) => {
                     doc.refused(&file, on_disk, by, after)
                 }
@@ -1947,7 +1945,7 @@ impl Doc {
         };
         let doc = self.clone();
         let file = path.clone();
-        let send = create_ext_action(self.scope, move |result| match result {
+        let send = self.scope.create_sender(move |result| match result {
             Ok(ProxyResponse::DiskText { content, on_disk }) => {
                 doc.take_disk_text(Rope::from(content), Some(on_disk));
                 after();
@@ -2092,7 +2090,7 @@ impl Doc {
 
         let doc = self.clone();
 
-        let handle_response = create_ext_action(self.scope, move |response| {
+        let handle_response = self.scope.create_sender(move |response| {
             let mut new_highlights: Option<Vec<DocumentHighlight>> = None;
 
             if doc.buffer.with_untracked(|b| b.rev()) == rev {

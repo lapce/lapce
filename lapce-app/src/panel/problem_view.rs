@@ -9,6 +9,7 @@ use floem::{
         Effect, Memo, ReadSignal, RwSignal, SignalGet, SignalUpdate, SignalWith,
     },
     style::{CursorStyle, Style},
+    unit::UnitExt,
     views::{Decorators, Label, Scroll, Stack, Svg},
 };
 use lsp_types::{DiagnosticRelatedInformation, DiagnosticSeverity};
@@ -92,16 +93,16 @@ fn problem_section(
                         )
                     },
                 )
-                .style(|s| s.flex_col().width_pct(100.0).line_height(1.8)),
+                .style(|s| s.flex_col().width_full().line_height(1.8)),
             )
             .semantics(move |node| {
                 node.set_role(Role::ListBox);
                 node.set_label(section_name);
             })
             .style(|s| s.overflow_x(floem::taffy::Overflow::Hidden))
-            .style(|s| s.absolute().size_pct(100.0, 100.0))
+            .style(|s| s.absolute().size_full())
         })
-        .style(|s| s.size_pct(100.0, 100.0))
+        .style(|s| s.size_full())
 }
 
 fn file_view(
@@ -177,7 +178,7 @@ fn file_view(
                                     Label::new(move || file_name.clone()).style(
                                         |s| {
                                             s.margin_right(6.0)
-                                                .max_width_pct(100.0)
+                                                .max_width_full()
                                                 .text_ellipsis()
                                                 .selectable(false)
                                         },
@@ -195,7 +196,7 @@ fn file_view(
                                         },
                                     ),
                                 ))
-                                .style(move |s| s.width_pct(100.0).min_width(0.0)),
+                                .style(move |s| s.width_full().min_width(0.0)),
                         )
                         .on_event_stop(listener::Click, move |_, _| {
                             problem_collapsed.update(|c| {
@@ -206,7 +207,7 @@ fn file_view(
                         })
                         .style(move |s| {
                             let config = config.get();
-                            s.width_pct(100.0)
+                            s.width_full()
                                 .min_width(0.0)
                                 .padding_left(
                                     10.0 + (config.ui.icon_size() as f32 + 6.0)
@@ -252,7 +253,7 @@ fn file_view(
                         ))
                         .style(|s| s.absolute().items_center().margin_left(10.0)),
                 ))
-                .style(move |s| s.width_pct(100.0).min_width(0.0)),
+                .style(move |s| s.width_full().min_width(0.0)),
             keyed_stack(
                 move || {
                     if collapsed.get() {
@@ -281,14 +282,14 @@ fn file_view(
                     )
                 },
             )
-            .style(|s| s.flex_col().width_pct(100.0).min_width_pct(0.0)),
+            .style(|s| s.flex_col().width_full().min_width(0.pct())),
         ))
         .semantics(move |node| {
             node.set_role(Role::Group);
             node.set_label(group_name.clone());
         })
         .style(move |s| {
-            s.width_pct(100.0)
+            s.width_full()
                 .items_start()
                 .flex_col()
                 .apply_if(diagnostics.with(|d| d.is_empty()), |s| s.hide())
@@ -329,7 +330,7 @@ fn item_view(
                         .children((
                             Label::new(move || d.diagnostic.message.clone()).style(
                                 move |s| {
-                                    s.width_pct(100.0)
+                                    s.width_full()
                                         .min_width(0.0)
                                         .padding_left(
                                             10.0 + (config.get().ui.icon_size()
@@ -360,7 +361,7 @@ fn item_view(
                                 }),
                         ))
                         .style(move |s| {
-                            s.width_pct(100.0).min_width(0.0).hover(|s| {
+                            s.width_full().min_width(0.0).hover(|s| {
                                 s.cursor(CursorStyle::Pointer).background(
                                     config
                                         .get()
@@ -379,10 +380,10 @@ fn item_view(
                     node.set_label(message.clone());
                     node.set_description(severity_name);
                 })
-                .style(|s| s.width_pct(100.0).min_width_pct(0.0)),
+                .style(|s| s.width_full().min_width(0.pct())),
             related_view(related, internal_command, config),
         ))
-        .style(|s| s.width_pct(100.0).min_width_pct(0.0).flex_col())
+        .style(|s| s.width_full().min_width(0.pct()).flex_col())
 }
 
 fn related_view(
@@ -422,7 +423,7 @@ fn related_view(
                     Stack::new()
                         .children(
                             Label::new(move || message.clone())
-                                .style(move |s| s.width_pct(100.0).min_width(0.0)),
+                                .style(move |s| s.width_full().min_width(0.0)),
                         )
                         .on_event_stop(listener::Click, move |_, _| {
                             internal_command.send(InternalCommand::JumpToLocation {
@@ -435,7 +436,7 @@ fn related_view(
                                 10.0 + (config.ui.icon_size() as f32 + 6.0) * 4.0,
                             )
                             .padding_right(10.0)
-                            .width_pct(100.0)
+                            .width_full()
                             .min_width(0.0)
                             .hover(|s| {
                                 s.cursor(CursorStyle::Pointer).background(
@@ -446,7 +447,7 @@ fn related_view(
                         })
                 },
             )
-            .style(|s| s.width_pct(100.0).min_width(0.0).flex_col()),
+            .style(|s| s.width_full().min_width(0.0).flex_col()),
             Stack::new()
                 .children((
                     Svg::new(move || config.get().ui_svg(LapceIcons::LINK)).style(
@@ -467,7 +468,7 @@ fn related_view(
                 }),
         ))
         .style(move |s| {
-            s.width_pct(100.0)
+            s.width_full()
                 .min_width(0.0)
                 .items_start()
                 .color(config.get().color(LapceColor::EDITOR_DIM))

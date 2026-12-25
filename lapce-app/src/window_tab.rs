@@ -12,11 +12,9 @@ use std::{
 
 use alacritty_terminal::vte::ansi::Handler;
 use floem::{
-    Timer, ViewId,
-    action::{open_file, remove_overlay},
+    Application, Timer, ViewId,
     event::ImeEvent,
-    ext_event::create_ext_action,
-    file::FileDialogOptions,
+    file::FileDialog,
     kurbo::Size,
     peniko::kurbo::{Point, Rect, Vec2},
     prelude::SignalTrack,
@@ -28,6 +26,7 @@ use floem::{
     text::{Attrs, AttrsList, FamilyOwned, LineHeightValue, TextLayout},
     ui_events::keyboard::Modifiers,
     views::editor::core::buffer::rope_text::RopeText,
+    window::Window,
 };
 use im::HashMap;
 use indexmap::IndexMap;
@@ -176,7 +175,7 @@ impl CommonData {
     pub fn trash(&self, path: PathBuf) {
         let internal_command = self.internal_command;
         let trashed = path.clone();
-        let send = create_ext_action(self.scope, move |result| match result {
+        let send = self.scope.create_sender(move |result| match result {
             Ok(_) => {
                 internal_command.send(InternalCommand::PathDeleted { path: trashed })
             }
@@ -790,17 +789,17 @@ impl WindowTabData {
             OpenFolder => {
                 if !self.workspace.kind.is_remote() {
                     let window_command = self.common.window_common.window_command;
-                    let mut options = FileDialogOptions::new().title("Choose a folder").select_directories();
+                    let mut options = FileDialog::new().title("Choose a folder").select_directories();
                     options = if let Some(parent) = self.workspace.path.as_ref().and_then(|x| x.parent()) {
                         options.force_starting_directory(parent)
                     } else {
                         options
                     };
-                    open_file(options, move |file| {
-                        if let Some(mut file) = file {
+                    options.open(move |file| {
+                        if let Some(file) = file {
                             let workspace = LapceWorkspace {
                                 kind: LapceWorkspaceType::Local,
-                                path: Some(if let Some(path) = file.path.pop() {
+                                path: Some(if let Some(path) = file.paths().last().cloned() {
                                     path
                                 } else {
                                     tracing::error!("No path");
@@ -833,11 +832,11 @@ impl WindowTabData {
             OpenFile => {
                 if !self.workspace.kind.is_remote() {
                     let internal_command = self.common.internal_command;
-                    let options = FileDialogOptions::new().title("Choose a file");
-                    open_file(options, move |file| {
-                        if let Some(mut file) = file {
+                    let options = FileDialog::new().title("Choose a file");
+                    options.open(move |file| {
+                        if let Some(file) = file {
                             internal_command.send(InternalCommand::OpenFile {
-                                path: if let Some(path) = file.path.pop() {
+                                path: if let Some(path) = file.paths().last().cloned() {
                                     path
                                 } else {
                                     tracing::error!("No path");
@@ -1439,9 +1438,7 @@ impl WindowTabData {
                     if release.version != *meta::VERSION {
                         if let Ok(process_path) = env::current_exe() {
                             update_in_progress.set(true);
-                            let send = create_ext_action(
-                                self.common.scope,
-                                move |_started| {
+                            let send = self.common.scope.create_sender(move |_started| {
                                     update_in_progress.set(false);
                                 },
                             );
@@ -1505,7 +1502,7 @@ impl WindowTabData {
             }
             PreviousError => {}
             Quit => {
-                floem::quit_app();
+                Application::quit();
             }
             RevealInPanel => {
                 if let Some(editor_data) =
@@ -1532,7 +1529,7 @@ impl WindowTabData {
                             .with_untracked(|buffer| buffer.line_of_offset(offset));
                         self.common.proxy.git_get_remote_file_url(
                             path,
-                            create_ext_action(self.scope, move |result| {
+                            self.scope.create_sender(move |result| {
                                 if let Ok(ProxyResponse::GitGetRemoteFileUrl {
                                               file_url
                                           }) = result
@@ -1734,8 +1731,7 @@ impl WindowTabData {
             InternalCommand::TestPathCreation { new_path } => {
                 let naming = self.file_explorer.naming;
 
-                let send = create_ext_action(
-                    self.scope,
+                let send = self.scope.create_sender(
                     move |response: Result<ProxyResponse, RpcError>| match response {
                         Ok(_) => {
                             naming.update(Naming::set_ok);
@@ -1761,8 +1757,7 @@ impl WindowTabData {
                 let file_explorer = self.file_explorer.clone();
                 let main_split = self.main_split.clone();
 
-                let send = create_ext_action(
-                    self.scope,
+                let send = self.scope.create_sender(
                     move |response: Result<ProxyResponse, RpcError>| match response {
                         Ok(ProxyResponse::CreatePathResponse { path }) => {
                             main_split.path_renamed(&from, &path);
@@ -1785,8 +1780,7 @@ impl WindowTabData {
                 let file_explorer = self.file_explorer.clone();
                 let internal_command = self.common.internal_command;
 
-                let send = create_ext_action(
-                    self.scope,
+                let send = self.scope.create_sender(
                     move |response: Result<ProxyResponse, RpcError>| {
                         match response {
                             Ok(response) => {
@@ -1823,8 +1817,7 @@ impl WindowTabData {
             InternalCommand::FinishDuplicate { source, path } => {
                 let file_explorer = self.file_explorer.clone();
 
-                let send = create_ext_action(
-                    self.scope,
+                let send = self.scope.create_sender(
                     move |response: Result<_, RpcError>| {
                         if let Err(err) = response {
                             file_explorer
@@ -3133,7 +3126,7 @@ impl WindowTabData {
             }
             old
         }) {
-            remove_overlay(old_id);
+            Window::current().remove_overlay(old_id);
         }
     }
 
@@ -3169,42 +3162,40 @@ impl WindowTabData {
         let root_item = item;
         let path: PathBuf = item.get_untracked().item.uri.to_file_path().unwrap();
         let scope = self.scope;
-        let send =
-            create_ext_action(scope, move |_rs: Result<ProxyResponse, RpcError>| {
-                match _rs {
-                    Ok(ProxyResponse::CallHierarchyIncomingResponse { items }) => {
-                        if let Some(items) = items {
-                            let mut item_children = Vec::new();
-                            for x in items {
-                                let item = Rc::new(x.from);
-                                for range in x.from_ranges {
-                                    item_children.push(scope.create_rw_signal(
-                                        CallHierarchyItemData {
-                                            view_id: floem::ViewId::new(),
-                                            item: item.clone(),
-                                            from_range: range,
-                                            init: false,
-                                            open: scope.create_rw_signal(false),
-                                            children:
-                                                scope.create_rw_signal(Vec::new()),
-                                        },
-                                    ))
-                                }
+        let send = scope.create_sender(
+            move |_rs: Result<ProxyResponse, RpcError>| match _rs {
+                Ok(ProxyResponse::CallHierarchyIncomingResponse { items }) => {
+                    if let Some(items) = items {
+                        let mut item_children = Vec::new();
+                        for x in items {
+                            let item = Rc::new(x.from);
+                            for range in x.from_ranges {
+                                item_children.push(scope.create_rw_signal(
+                                    CallHierarchyItemData {
+                                        view_id: floem::ViewId::new(),
+                                        item: item.clone(),
+                                        from_range: range,
+                                        init: false,
+                                        open: scope.create_rw_signal(false),
+                                        children: scope.create_rw_signal(Vec::new()),
+                                    },
+                                ))
                             }
-                            root_item.update(|x| {
-                                x.init = true;
-                                x.children.update(|children| {
-                                    *children = item_children;
-                                })
-                            });
                         }
+                        root_item.update(|x| {
+                            x.init = true;
+                            x.children.update(|children| {
+                                *children = item_children;
+                            })
+                        });
                     }
-                    Err(err) => {
-                        tracing::error!("{:?}", err);
-                    }
-                    Ok(_) => {}
                 }
-            });
+                Err(err) => {
+                    tracing::error!("{:?}", err);
+                }
+                Ok(_) => {}
+            },
+        );
         self.common.proxy.call_hierarchy_incoming(
             path,
             item.get_untracked().item.as_ref().clone(),
