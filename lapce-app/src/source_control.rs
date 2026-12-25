@@ -1,12 +1,14 @@
 use std::{path::PathBuf, rc::Rc};
 
 use floem::{
-    reactive::{RwSignal, Scope, SignalWith},
+    reactive::{RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
     ui_events::keyboard::Modifiers,
 };
 use indexmap::IndexMap;
-use lapce_core::mode::Mode;
-use lapce_rpc::source_control::FileDiff;
+use lapce_core::{
+    cursor::CursorAffinity, editor::EditType, mode::Mode, selection::Selection,
+};
+use lapce_rpc::{RpcError, proxy::ProxyResponse, source_control::FileDiff};
 
 use crate::{
     command::{CommandExecuted, CommandKind},
@@ -24,6 +26,8 @@ pub struct SourceControlData {
     pub branches: RwSignal<im::Vector<String>>,
     pub tags: RwSignal<im::Vector<String>>,
     pub editor: EditorData,
+    /// Whether a commit is on its way that git has not answered.
+    committing: RwSignal<bool>,
     pub common: Rc<CommonData>,
 }
 
@@ -76,11 +80,16 @@ impl SourceControlData {
             branches: cx.create_rw_signal(im::Vector::new()),
             tags: cx.create_rw_signal(im::Vector::new()),
             editor: editors.make_local(cx, common.clone()),
+            committing: cx.create_rw_signal(false),
             common,
         }
     }
 
+    /// Commits the ticked files. The message stays in its field until git has made the commit.
     pub fn commit(&self) {
+        if self.committing.get_untracked() {
+            return;
+        }
         let diffs: Vec<FileDiff> = self.file_diffs.with_untracked(|file_diffs| {
             file_diffs
                 .iter()
@@ -96,17 +105,33 @@ impl SourceControlData {
             return;
         }
 
-        let message = self
-            .editor
-            .doc()
-            .buffer
-            .with_untracked(|buffer| buffer.to_string());
-        let message = message.trim();
+        let doc = self.editor.doc();
+        let text = doc.buffer.with_untracked(|buffer| buffer.to_string());
+        let message = text.trim().to_string();
         if message.is_empty() {
             return;
         }
 
-        self.editor.reset();
-        self.common.proxy.git_commit(message.to_string(), diffs);
+        let committing = self.committing;
+        committing.set(true);
+        let send = self.common.scope.create_sender(
+            move |result: Result<ProxyResponse, RpcError>| {
+                committing.set(false);
+                if result.is_err() {
+                    return;
+                }
+                // What was typed since stays, and where the text itself was changed, all of it.
+                let now = doc.buffer.with_untracked(|buffer| buffer.to_string());
+                if let Some(start) = now.find(&text) {
+                    let sent = Selection::region(
+                        start,
+                        start + text.len(),
+                        CursorAffinity::Backward,
+                    );
+                    doc.do_raw_edit(&[(sent, "")], EditType::Delete);
+                }
+            },
+        );
+        self.common.proxy.git_commit(message, diffs, send);
     }
 }
