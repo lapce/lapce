@@ -4,7 +4,7 @@ use lapce_rpc::terminal::TermId;
 use serde_json::json;
 
 use crate::{
-    Test,
+    Test, diff,
     driver::{
         CountingListener, Fixture, Lapce, bounds, count_nodes, find_node, has_node,
         logged, node_id, nodes, subtree,
@@ -890,6 +890,28 @@ pub const ALL: &[Test] = &[
         "a_diff_scrolls_as_far_as_the_lines_it_shows",
         a_diff_scrolls_as_far_as_the_lines_it_shows,
     ),
+    Test::headless_only("a_diffs_sides_stand_level_where_lines_wrap", diff::a_diffs_sides_stand_level_where_lines_wrap),
+    Test::headless_only("a_wrapped_diff_scrolls_to_its_last_row", diff::a_wrapped_diff_scrolls_to_its_last_row),
+    Test::headless_only("a_click_on_a_diffs_hatched_area_goes_to_the_line_above_it", diff::a_click_on_a_diffs_hatched_area_goes_to_the_line_above_it),
+    Test::headless_only("a_letter_typed_into_a_wrapped_diff_leaves_its_sides_level", diff::a_letter_typed_into_a_wrapped_diff_leaves_its_sides_level),
+    Test::headless_only("a_drag_over_a_bar_selects_what_the_pointer_has_passed", diff::a_drag_over_a_bar_selects_what_the_pointer_has_passed),
+    Test::headless_only("a_diff_has_a_row_for_the_empty_line_at_its_end", diff::a_diff_has_a_row_for_the_empty_line_at_its_end),
+    Test::headless_only("a_find_in_hidden_lines_shows_them", diff::a_find_in_hidden_lines_shows_them),
+    Test::headless_only("a_selection_over_a_wrapped_diff_is_what_the_pointer_has_passed", diff::a_selection_over_a_wrapped_diff_is_what_the_pointer_has_passed),
+    Test::headless_only("a_click_on_a_row_of_a_wrapped_diff_goes_to_that_row", diff::a_click_on_a_row_of_a_wrapped_diff_goes_to_that_row),
+    Test::headless_only("up_and_down_go_through_every_row_of_a_wrapped_diff", diff::up_and_down_go_through_every_row_of_a_wrapped_diff),
+    Test::headless_only("the_colour_of_a_changed_line_covers_all_its_rows", diff::the_colour_of_a_changed_line_covers_all_its_rows),
+    Test::headless_only("a_bar_stands_under_the_last_row_of_a_wrapped_line", diff::a_bar_stands_under_the_last_row_of_a_wrapped_line),
+    Test::headless_only("a_diff_without_wrapped_lines_has_a_row_for_each", diff::a_diff_without_wrapped_lines_has_a_row_for_each),
+    Test::headless_only("a_jump_into_hidden_lines_out_of_view_goes_there", diff::a_jump_into_hidden_lines_out_of_view_goes_there),
+    Test::headless_only("a_diff_stays_level_over_other_changes", diff::a_diff_stays_level_over_other_changes),
+    Test::headless_only("a_diff_stays_level_over_any_change", diff::a_diff_stays_level_over_any_change),
+    Test::headless_only("a_diff_has_a_row_for_an_empty_last_line_on_the_right", diff::a_diff_has_a_row_for_an_empty_last_line_on_the_right),
+    Test::headless_only("a_diff_has_a_row_for_an_empty_last_line_on_the_left", diff::a_diff_has_a_row_for_an_empty_last_line_on_the_left),
+    Test::headless_only("what_a_diff_shows_stays_shown_over_an_edit", diff::what_a_diff_shows_stays_shown_over_an_edit),
+    Test::headless_only("a_jump_into_hidden_lines_shows_them", diff::a_jump_into_hidden_lines_shows_them),
+    Test::headless_only("a_step_of_the_caret_goes_over_hidden_lines", diff::a_step_of_the_caret_goes_over_hidden_lines),
+    Test::headless_only("a_diff_opens_with_the_caret_on_its_first_difference", diff::a_diff_opens_with_the_caret_on_its_first_difference),
     Test::headless_only(
         "a_narrow_settings_list_does_not_scroll_sideways",
         a_narrow_settings_list_does_not_scroll_sideways,
@@ -1869,7 +1891,7 @@ fn open_an_untitled_file(lapce: &mut Lapce) {
     lapce.run_command("New File");
 }
 
-fn open_a_diff_editor(lapce: &mut Lapce) {
+pub fn open_a_diff_editor(lapce: &mut Lapce) {
     lapce.wait_for("the explorer lists changed.txt", |o| {
         has_node(o, "Label value=\"changed.txt\"")
     });
@@ -3597,7 +3619,7 @@ fn picking_a_settings_dropdown_item_hands_focus_to_the_settings_tab() {
 
 /// Runs `read` on the first window tab, on the main thread, and returns what it gives. Headless
 /// only.
-fn read_first_tab<T: Send + 'static>(
+pub fn read_first_tab<T: Send + 'static>(
     lapce: &Lapce,
     read: impl FnOnce(&lapce_app::window_tab::WindowTabData) -> T + Send + 'static,
 ) -> T {
@@ -7897,7 +7919,7 @@ fn a_scrolled_problem_section_keeps_its_offset_when_the_panel_is_hidden_and_show
 
 /// The window's size in layout units, the resize drag areas in window coordinates with their
 /// directions, and the panel available size less the room the title and status bars take.
-struct WindowLayout {
+pub struct WindowLayout {
     window: floem::kurbo::Size,
     drag_areas_hidden: bool,
     drag_areas: Vec<floem::kurbo::Rect>,
@@ -7905,7 +7927,7 @@ struct WindowLayout {
 }
 
 /// Resizes Lapce's window to `width` by `height` physical pixels and reads its layout.
-fn resized_window_layout(
+pub fn resized_window_layout(
     lapce: &mut Lapce,
     width: u32,
     height: u32,
@@ -8352,7 +8374,7 @@ fn settings_controls_fit_a_narrow_settings_list() {
     );
 }
 
-fn move_pointer(lapce: &Lapce, x: f64, y: f64) {
+pub fn move_pointer(lapce: &Lapce, x: f64, y: f64) {
     lapce.with_headless(move |lapce| {
         let window = lapce.app.windows()[0];
         lapce.app.send_window_event(
@@ -8368,7 +8390,7 @@ fn move_pointer(lapce: &Lapce, x: f64, y: f64) {
 }
 
 /// Turns the wheel by these lines with the pointer at `x`, `y`.
-fn turn_wheel(lapce: &Lapce, x: f64, y: f64, across: f32, down: f32) {
+pub fn turn_wheel(lapce: &Lapce, x: f64, y: f64, across: f32, down: f32) {
     move_pointer(lapce, x, y);
     lapce.with_headless(move |lapce| {
         let window = lapce.app.windows()[0];
