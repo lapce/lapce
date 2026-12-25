@@ -2365,9 +2365,9 @@ fn split_list(
             if splits.with_untracked(|splits| splits.contains_key(&split_id)) {
                 return;
             }
-            split
-                .with_untracked(|split_data| split_data.scope)
-                .dispose();
+            dispose_after_update(
+                split.with_untracked(|split_data| split_data.scope),
+            );
         })
         .debug_name("Split List")
 }

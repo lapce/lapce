@@ -183,6 +183,7 @@ pub struct Fixture {
     settings: String,
     flags: lapce_app::test_support::Flags,
     env: Vec<(String, String)>,
+    opens: std::path::PathBuf,
 }
 
 impl Fixture {
@@ -193,6 +194,7 @@ impl Fixture {
             settings: SHELL_SETTINGS.to_string(),
             flags: lapce_app::test_support::Flags::default(),
             env: Vec::new(),
+            opens: std::path::PathBuf::new(),
         };
         fixture.write_settings();
         fixture
@@ -211,6 +213,12 @@ impl Fixture {
     /// Sets an environment variable for Lapce.
     pub fn env(mut self, key: &str, value: &str) -> Fixture {
         self.env.push((key.to_string(), value.to_string()));
+        self
+    }
+
+    /// Lapce opens the workspace's `folder` and not the workspace.
+    pub fn opens(mut self, folder: &str) -> Fixture {
+        self.opens = folder.into();
         self
     }
 
@@ -263,6 +271,8 @@ impl Fixture {
             assert!(status.success(), "git {args:?} failed");
         };
         git(&["init", "--quiet", "--initial-branch", branch]);
+        // Git for Windows turns it on for all, and Lapce would write "\r\n".
+        git(&["config", "core.autocrlf", "false"]);
         git(&["add", "--all"]);
         git(&["commit", "--quiet", "--allow-empty", "--message", "fixture"]);
         uncommitted.iter().fold(self, |fixture, (path, contents)| {
@@ -326,7 +336,7 @@ impl Lapce {
             Backend::Headless => {
                 let (profile, workspace, flags, env) = (
                     fixture.profile().to_path_buf(),
-                    fixture.workspace().to_path_buf(),
+                    fixture.workspace().join(&fixture.opens),
                     fixture.flags,
                     fixture.env.clone(),
                 );
@@ -1165,7 +1175,7 @@ mod window {
                 command.arg("--disable-plugins");
             }
             command
-                .arg(fixture.workspace())
+                .arg(fixture.workspace().join(&fixture.opens))
                 .envs(fixture.env.iter().map(|(k, v)| (k, v)))
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped());

@@ -1,14 +1,12 @@
 use std::hash::Hash;
 
-use floem::{IntoView, views::DynStack};
+use floem::{IntoView, ParentView, views::Stack};
 
-// floem's `keyed_children` builds inside its effect and disposes scopes before views; switch here once it matches `dyn_stack`.
-#[allow(deprecated)]
 pub fn keyed_stack<IF, I, T, KF, K, VF, V>(
     each_fn: IF,
     key_fn: KF,
     view_fn: VF,
-) -> DynStack<T>
+) -> Stack
 where
     IF: Fn() -> I + 'static,
     I: IntoIterator<Item = T>,
@@ -18,5 +16,5 @@ where
     V: IntoView + 'static,
     T: 'static,
 {
-    floem::views::dyn_stack(each_fn, key_fn, view_fn)
+    Stack::new().keyed_children(each_fn, key_fn, view_fn)
 }
