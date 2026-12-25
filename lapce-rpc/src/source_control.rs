@@ -15,7 +15,7 @@ pub enum FileDiff {
     Modified(PathBuf),
     Added(PathBuf),
     Deleted(PathBuf),
-    Renamed(PathBuf, PathBuf),
+    Renamed { old: PathBuf, new: PathBuf },
 }
 
 impl FileDiff {
@@ -24,7 +24,7 @@ impl FileDiff {
             FileDiff::Modified(p)
             | FileDiff::Added(p)
             | FileDiff::Deleted(p)
-            | FileDiff::Renamed(_, p) => p,
+            | FileDiff::Renamed { new: p, .. } => p,
         }
     }
 
@@ -33,7 +33,7 @@ impl FileDiff {
             FileDiff::Modified(_) => FileDiffKind::Modified,
             FileDiff::Added(_) => FileDiffKind::Added,
             FileDiff::Deleted(_) => FileDiffKind::Deleted,
-            FileDiff::Renamed(_, _) => FileDiffKind::Renamed,
+            FileDiff::Renamed { .. } => FileDiffKind::Renamed,
         }
     }
 }

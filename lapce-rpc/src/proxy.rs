@@ -325,6 +325,11 @@ pub enum ProxyNotification {
     GitDiscardFilesChanges {
         files: Vec<PathBuf>,
     },
+    /// Takes the file back to its old name, once its new file is gone.
+    GitDiscardRename {
+        old: PathBuf,
+        new: PathBuf,
+    },
     GitDiscardWorkspaceChanges {},
     GitInit {},
     LspCancel {
@@ -1240,6 +1245,10 @@ impl ProxyRpcHandler {
 
     pub fn git_discard_files_changes(&self, files: Vec<PathBuf>) {
         self.notification(ProxyNotification::GitDiscardFilesChanges { files });
+    }
+
+    pub fn git_discard_rename(&self, old: PathBuf, new: PathBuf) {
+        self.notification(ProxyNotification::GitDiscardRename { old, new });
     }
 
     pub fn git_discard_workspace_changes(&self) {
