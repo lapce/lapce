@@ -55,6 +55,7 @@ use crate::{
 
 const OPEN_FILE_EVENT_TOKEN: WatchToken = WatchToken(1);
 const WORKSPACE_EVENT_TOKEN: WatchToken = WatchToken(2);
+const GIT_EVENT_TOKEN: WatchToken = WatchToken(3);
 
 pub struct Dispatcher {
     workspace: Option<PathBuf>,
@@ -98,8 +99,7 @@ impl ProxyHandler for Dispatcher {
                 ));
                 self.report_git_changes();
                 if let Some(workspace) = self.workspace.as_ref() {
-                    self.file_watcher
-                        .watch(workspace, true, WORKSPACE_EVENT_TOKEN);
+                    watch_workspace(&mut self.file_watcher, workspace);
                 }
 
                 let plugin_rpc = self.catalog_rpc.clone();
@@ -1588,10 +1588,14 @@ fn not_open(path: &Path) -> RpcError {
     }
 }
 
-/// What can make the explorer read its folders again.
-enum ExplorerChange {
-    Any,
-    /// The copy that a save makes and removes, and whether it has just been made.
+/// What the app is told of once it has been quiet for a while.
+enum Change {
+    /// What git says can be another.
+    Git,
+    /// The explorer has to read its folders again.
+    Explorer,
+    /// The copy that a save makes and removes, and whether it has just been made. The explorer
+    /// hears of one that stays.
     Copy(PathBuf, bool),
 }
 
@@ -1599,7 +1603,11 @@ struct FileWatchNotifier {
     core_rpc: CoreRpcHandler,
     changed_files: Sender<PathBuf>,
     workspace: Option<PathBuf>,
-    workspace_fs_change_handler: Arc<Mutex<Option<Sender<ExplorerChange>>>>,
+    /// The folder of the workspace's repository, with no link in it.
+    repository: Option<PathBuf>,
+    /// The folders that git keeps for the workspace: its own, and the one with its branches.
+    git_folders: Vec<PathBuf>,
+    workspace_fs_change_handler: Arc<Mutex<Option<Sender<Change>>>>,
     /// The copies of saves that have outlived them, so the explorer can show them.
     copies_that_stay: Arc<Mutex<HashSet<PathBuf>>>,
     last_diff: Arc<Mutex<DiffInfo>>,
@@ -1618,8 +1626,18 @@ impl FileWatchNotifier {
         proxy_rpc: ProxyRpcHandler,
         last_diff: Arc<Mutex<DiffInfo>>,
     ) -> Self {
+        let found = workspace
+            .as_deref()
+            .and_then(|workspace| WorkspaceRepository::of(workspace).ok());
+        let repository = found.as_ref().map(|found| without_links(&found.root));
+        let git_folders = found.map_or_else(Vec::new, |found| {
+            let (own, common) = git_folders(&found.repo);
+            vec![own, common]
+        });
         Self {
             workspace,
+            repository,
+            git_folders,
             core_rpc,
             changed_files: when_quiet(move |path| {
                 proxy_rpc.notification(ProxyNotification::OpenFileChanged { path });
@@ -1635,6 +1653,11 @@ impl FileWatchNotifier {
             match token {
                 OPEN_FILE_EVENT_TOKEN => self.handle_open_file_fs_event(event),
                 WORKSPACE_EVENT_TOKEN => self.handle_workspace_fs_event(event),
+                GIT_EVENT_TOKEN => {
+                    if self.is_news_of_git(&event) {
+                        self.tell_soon(vec![Change::Git]);
+                    }
+                }
                 _ => {}
             }
         }
@@ -1644,6 +1667,14 @@ impl FileWatchNotifier {
         let kind = event.kind;
         if kind.is_create() || kind.is_modify() || kind.is_remove() {
             for path in event.paths {
+                let is_in = |folder: &Option<PathBuf>, path: &Path| {
+                    folder.as_ref().is_some_and(|f| path.starts_with(f))
+                };
+                if !is_in(&self.workspace, &path)
+                    && is_in(&self.repository, &without_links(&path))
+                {
+                    self.tell_soon(vec![Change::Git]);
+                }
                 self.open_file_reported(path);
             }
         }
@@ -1673,16 +1704,52 @@ impl FileWatchNotifier {
 
         let is_copies =
             !event.paths.is_empty() && event.paths.iter().all(|p| disk::is_copy(p));
-        let changes: Vec<_> = if !explorer_change {
-            Vec::new()
-        } else if is_copies {
+        let mut changes = Vec::new();
+        if self.is_news_of_git(&event) {
+            changes.push(Change::Git);
+        }
+        if explorer_change && is_copies {
             let is_made = event.kind.is_create();
-            let of = |path| ExplorerChange::Copy(path, is_made);
-            event.paths.into_iter().map(of).collect()
-        } else {
-            vec![ExplorerChange::Any]
+            let of = |path| Change::Copy(path, is_made);
+            changes.extend(event.paths.into_iter().map(of));
+        } else if explorer_change {
+            changes.push(Change::Explorer);
+        }
+        if !changes.is_empty() {
+            self.tell_soon(changes);
+        }
+    }
+
+    /// Whether git can say something else after `event`, in its folder or out of it.
+    fn is_news_of_git(&self, event: &notify::Event) -> bool {
+        use notify::{EventKind, event::ModifyKind};
+        let is_written = matches!(event.kind, EventKind::Modify(ref kind)
+            if !matches!(kind, ModifyKind::Name(_)));
+        event.paths.is_empty()
+            || event.paths.iter().any(|path| {
+                let known = self
+                    .git_folders
+                    .iter()
+                    .find_map(|folder| path.strip_prefix(folder).ok());
+                let Some(inside) = known.or_else(|| {
+                    let mut parts = path.components();
+                    parts
+                        .any(|part| part.as_os_str() == ".git")
+                        .then(|| parts.as_path())
+                }) else {
+                    return true;
+                };
+                // Windows tells of a folder too when something in it is new, and that can be late.
+                is_news_in_git_folder(inside) && !(is_written && path.is_dir())
+            })
+    }
+
+    /// Tells the app of `changes` once no more has come for a while.
+    fn tell_soon(&self, changes: Vec<Change>) {
+        let Some(workspace) = self.workspace.clone() else {
+            return;
         };
-        let send = |sender: &Sender<ExplorerChange>| {
+        let send = |sender: &Sender<Change>| {
             for change in changes {
                 if let Err(err) = sender.send(change) {
                     tracing::error!("{:?}", err);
@@ -1700,7 +1767,6 @@ impl FileWatchNotifier {
 
         let local_handler = self.workspace_fs_change_handler.clone();
         let core_rpc = self.core_rpc.clone();
-        let workspace = self.workspace.clone().unwrap();
         let last_diff = self.last_diff.clone();
         let copies_that_stay = self.copies_that_stay.clone();
         thread::spawn(move || {
@@ -1710,12 +1776,14 @@ impl FileWatchNotifier {
                 local_handler.lock().take();
             }
 
+            let mut git_change = false;
             let mut explorer_change = false;
             let mut copies = HashMap::new();
             for change in receiver {
                 match change {
-                    ExplorerChange::Any => explorer_change = true,
-                    ExplorerChange::Copy(path, is_made) => {
+                    Change::Git => git_change = true,
+                    Change::Explorer => explorer_change = true,
+                    Change::Copy(path, is_made) => {
                         copies.entry(path).or_insert(is_made);
                     }
                 }
@@ -1735,7 +1803,9 @@ impl FileWatchNotifier {
             if explorer_change {
                 core_rpc.workspace_file_change();
             }
-            report_git_changes(&workspace, &core_rpc, &last_diff);
+            if git_change {
+                report_git_changes(&workspace, &core_rpc, &last_diff);
+            }
         });
         *handler = Some(sender);
     }
@@ -1748,6 +1818,76 @@ pub struct DiffHunk {
     pub new_start: u32,
     pub new_lines: u32,
     pub header: String,
+}
+
+/// Where the links in `path` lead, as far as it is there.
+fn without_links(path: &Path) -> PathBuf {
+    path.ancestors()
+        .find_map(|above| {
+            let rest = path.strip_prefix(above).ok()?;
+            let above = above.canonicalize().ok()?;
+            // Joined with nothing, the path of a file would end in a slash.
+            Some(above.join(rest).components().collect())
+        })
+        .unwrap_or_else(|| path.to_path_buf())
+}
+
+/// Whether git can say something else once `path` in its folder is another: not for its objects,
+/// logs and lock files.
+fn is_news_in_git_folder(path: &Path) -> bool {
+    if path
+        .extension()
+        .is_some_and(|extension| extension == "lock")
+    {
+        return false;
+    }
+    let mut above = None;
+    for part in path.iter().filter_map(|part| part.to_str()) {
+        // The folders in these two have names from outside git.
+        let is_gits = !matches!(above, Some("modules" | "worktrees"));
+        match part {
+            "refs" | "info" | "rebase-merge" | "rebase-apply" if is_gits => {
+                return true;
+            }
+            "objects" | "logs" if is_gits => return false,
+            _ => above = Some(part),
+        }
+    }
+    above.is_none_or(|name| {
+        name.ends_with("HEAD") || matches!(name, "index" | "packed-refs" | "config")
+    })
+}
+
+/// The folder of `repo` itself and the one with its branches, which a worktree has elsewhere.
+fn git_folders(repo: &Repository) -> (PathBuf, PathBuf) {
+    let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.into());
+    (real(repo.path()), real(repo.commondir()))
+}
+
+/// The folders where git writes down a commit, a branch and what is staged, each with whether what
+/// is below it counts too, but for those the workspace's own watch covers.
+fn git_folders_outside(workspace: &Path) -> Vec<(PathBuf, bool)> {
+    let Ok(WorkspaceRepository { repo, .. }) = WorkspaceRepository::of(workspace)
+    else {
+        return Vec::new();
+    };
+    let workspace = workspace
+        .canonicalize()
+        .unwrap_or_else(|_| workspace.into());
+    let (own, common) = git_folders(&repo);
+    let mut folders = vec![(common.join("refs"), true), (own.clone(), false)];
+    if common != own {
+        folders.push((common, false));
+    }
+    folders.retain(|(folder, _)| !folder.starts_with(&workspace));
+    folders
+}
+
+fn watch_workspace(watcher: &mut FileWatcher, workspace: &Path) {
+    watcher.watch(workspace, true, WORKSPACE_EVENT_TOKEN);
+    for (path, recursive) in git_folders_outside(workspace) {
+        watcher.watch(&path, recursive, GIT_EVENT_TOKEN);
+    }
 }
 
 /// Tells the app of git's state if it is another than the app was told last.
@@ -2341,7 +2481,7 @@ mod tests {
     use std::{
         fs,
         path::{Path, PathBuf},
-        sync::mpsc,
+        sync::{Arc, mpsc},
         thread,
         time::Duration,
     };
@@ -2356,15 +2496,18 @@ mod tests {
             PathRequest, ProxyHandler, ProxyNotification, ProxyRequest,
             ProxyResponse, ProxyRpcHandler,
         },
-        source_control::{FileDiff, FileDiffKind},
+        source_control::{DiffInfo, FileDiff, FileDiffKind},
     };
     use lapce_xi_rope::{Rope, RopeDelta};
     use lsp_types::{InlineCompletionTriggerKind, Location, Position, Range, Url};
+    use parking_lot::Mutex;
 
     use super::{
-        Dispatcher, FileWatchNotifier, file_get_head, folder_to_await_in,
-        git_commit, git_diff_new, git_discard_files_changes, git_discard_rename,
-        git_get_remote_file_url,
+        Dispatcher, FileWatchNotifier, FileWatcher, GIT_EVENT_TOKEN, Notify,
+        OPEN_FILE_EVENT_TOKEN, WORKSPACE_EVENT_TOKEN, WatchToken, file_get_head,
+        folder_to_await_in, git_commit, git_diff_new, git_discard_files_changes,
+        git_discard_rename, git_folders_outside, git_get_remote_file_url,
+        watch_workspace,
     };
 
     /// Runs a proxy that has no plugin and no workspace.
@@ -3457,5 +3600,238 @@ mod tests {
         let told =
             messages(folder.path(), ProxyNotification::GitCheckout { reference });
         assert_told(&told, "Git Checkout failure: ", "repository");
+    }
+
+    #[test]
+    fn an_open_file_outside_the_repository_brings_no_look_at_git() {
+        let elsewhere = tempfile::tempdir().unwrap();
+        for (what, folder, root, _held) in opened() {
+            let looks = |paths: &[PathBuf]| {
+                let notifier = FileWatchNotifier::new(
+                    Some(folder.clone()),
+                    CoreRpcHandler::new(),
+                    ProxyRpcHandler::new(),
+                    Default::default(),
+                );
+                let kind = notify::EventKind::Modify(notify::event::ModifyKind::Any);
+                let mut event = notify::Event::new(kind);
+                event.paths = paths.to_vec();
+                notifier.notify(vec![(OPEN_FILE_EVENT_TOKEN, event)]);
+                notifier.workspace_fs_change_handler.lock().is_some()
+            };
+            fs::write(elsewhere.path().join("log"), "").unwrap();
+            for name in ["log", "gone"] {
+                assert!(!looks(&[elsewhere.path().join(name)]), "{what}: {name}");
+            }
+            if what == "the root" {
+                continue;
+            }
+            fs::write(root.join("above.txt"), "").unwrap();
+            for name in ["above.txt", "gone.txt", "gone/gone.txt"] {
+                let path = root.join(name);
+                assert!(looks(&[path.canonicalize().unwrap_or(path)]), "{what}");
+                assert!(looks(&[root.join(name)]), "{what}: {name}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_folders_of_git_are_watched_where_the_workspaces_watch_ends() {
+        for (what, folder, root, _held) in opened() {
+            let real = |path: PathBuf| path.canonicalize().unwrap();
+            let repo = git2::Repository::open(&root).unwrap();
+            let watched = git_folders_outside(&folder);
+            let is_inside = what == "the root";
+            for (path, below) in [
+                (repo.path().to_path_buf(), false),
+                (repo.commondir().to_path_buf(), false),
+                (repo.commondir().join("refs"), true),
+            ] {
+                let is_watched = watched.contains(&(real(path), below));
+                assert_eq!(is_watched, !is_inside, "{what}: {watched:?}");
+            }
+            let root = real(root);
+            assert!(watched.iter().all(|(path, _)| *path != root), "{what}");
+        }
+    }
+
+    /// Whether the looks at git end after a change of HEAD, with Lapce's own watches of `folder`.
+    fn at_rest(folder: &Path, seconds: u64) -> bool {
+        let core_rpc = CoreRpcHandler::new();
+        let last_diff = Arc::new(Mutex::new(DiffInfo::default()));
+        let mut watcher = FileWatcher::new();
+        watcher.notify(FileWatchNotifier::new(
+            Some(folder.to_path_buf()),
+            core_rpc.clone(),
+            ProxyRpcHandler::new(),
+            last_diff.clone(),
+        ));
+        watch_workspace(&mut watcher, folder);
+        let looked_within = |time| {
+            let end = std::time::Instant::now() + time;
+            while let Ok(rpc) = core_rpc.rx().recv_deadline(end) {
+                if let CoreRpc::Notification(rpc) = rpc
+                    && matches!(*rpc, CoreNotification::DiffInfo { .. })
+                {
+                    // It tells only of what is new, so all is made new for the next look.
+                    *last_diff.lock() = DiffInfo::default();
+                    return true;
+                }
+            }
+            false
+        };
+        let repo = git2::Repository::discover(folder).unwrap();
+        thread::sleep(Duration::from_millis(300));
+        fs::write(repo.path().join("HEAD"), "ref: refs/heads/other\n").unwrap();
+        assert!(looked_within(Duration::from_secs(20)), "HEAD changed");
+        let end = std::time::Instant::now() + Duration::from_secs(seconds);
+        while std::time::Instant::now() < end {
+            if !looked_within(Duration::from_secs(2)) {
+                return true;
+            }
+        }
+        false
+    }
+
+    #[test]
+    fn a_look_at_git_brings_no_other() {
+        for (what, folder, _, _held) in opened() {
+            assert!(at_rest(&folder, 20), "{what}: it looks again and again");
+        }
+    }
+
+    #[test]
+    fn only_what_says_something_new_of_git_brings_a_look() {
+        use notify::{Event, EventKind, event::*};
+        let data = EventKind::Modify(ModifyKind::Any);
+        let made = EventKind::Create(CreateKind::Any);
+        let renamed = EventKind::Modify(ModifyKind::Name(RenameMode::To));
+        for (what, folder, root, _held) in opened() {
+            let repo = git2::Repository::open(&root).unwrap();
+            let is_inside = what == "the root";
+            let token = if is_inside {
+                WORKSPACE_EVENT_TOKEN
+            } else {
+                GIT_EVENT_TOKEN
+            };
+            let looks = |path: &Path, kind| {
+                let notifier = FileWatchNotifier::new(
+                    Some(folder.clone()),
+                    CoreRpcHandler::new(),
+                    ProxyRpcHandler::new(),
+                    Default::default(),
+                );
+                let event = Event::new(kind).add_path(path.to_path_buf());
+                notifier.notify(vec![(token, event)]);
+                notifier.workspace_fs_change_handler.lock().is_some()
+            };
+            // The events of the workspace's own watch name the path it was opened by.
+            let named = |path: &Path| {
+                let path = path.canonicalize().unwrap();
+                match path.strip_prefix(root.canonicalize().unwrap()) {
+                    Ok(rest) if is_inside => root.join(rest),
+                    _ => path,
+                }
+            };
+            let (own, common) = (named(repo.path()), named(repo.commondir()));
+            for (git, name) in [
+                (&own, "HEAD"),
+                (&own, "index"),
+                (&own, "MERGE_HEAD"),
+                (&own, "rebase-merge/done"),
+                (&common, "packed-refs"),
+                (&common, "config"),
+                (&common, "info/exclude"),
+                (&common, "refs/heads/objects/new"),
+                (&common, "modules/logs/HEAD"),
+            ] {
+                assert!(looks(&git.join(name), data), "{what}: {name}");
+            }
+            assert!(looks(&common.join("refs/heads"), renamed), "{what}");
+            for (git, name) in [
+                (&common, "objects"),
+                (&common, "objects/ab"),
+                (&common, "objects/pack/index"),
+                (&common, "refs"),
+                (&common, "refs/heads"),
+                (&common, "logs/refs/heads/main"),
+                (&common, "refs/heads/main.lock"),
+                (&own, ""),
+                (&own, "logs/HEAD"),
+                (&own, "index.lock"),
+                (&own, "COMMIT_EDITMSG"),
+            ] {
+                assert!(!looks(&git.join(name), data), "{what}: {name}");
+                if !is_inside && !name.starts_with("refs/heads") && !name.is_empty()
+                {
+                    let is_told = looks(&git.join(name), made);
+                    assert_eq!(is_told, name == "refs", "{what}: {name}");
+                }
+            }
+        }
+    }
+
+    /// The explorer can show the folder of git.
+    #[test]
+    fn the_explorer_hears_of_a_new_file_of_git_that_brings_no_look() {
+        let (folder, _repo) = repository(&["a.txt"]);
+        let core_rpc = CoreRpcHandler::new();
+        let notifier = FileWatchNotifier::new(
+            Some(folder.path().to_path_buf()),
+            core_rpc.clone(),
+            ProxyRpcHandler::new(),
+            Default::default(),
+        );
+        let kind = notify::EventKind::Create(notify::event::CreateKind::Any);
+        let path = folder.path().join(".git/objects/ab");
+        let event = notify::Event::new(kind).add_path(path);
+        notifier.notify(vec![(WORKSPACE_EVENT_TOKEN, event)]);
+        let mut told = Vec::new();
+        while let Ok(CoreRpc::Notification(rpc)) =
+            core_rpc.rx().recv_timeout(Duration::from_secs(2))
+        {
+            told.push(*rpc);
+        }
+        let is_file_change =
+            |rpc: &_| matches!(rpc, CoreNotification::WorkspaceFileChange);
+        assert!(
+            matches!(&told[..], [rpc] if is_file_change(rpc)),
+            "{told:?}"
+        );
+    }
+
+    #[test]
+    fn a_look_at_git_writes_nothing_in_its_folder() {
+        struct Heard(mpsc::Sender<notify::Event>);
+        impl Notify for Heard {
+            fn notify(&self, events: Vec<(WatchToken, notify::Event)>) {
+                for (_, event) in events {
+                    let _ = self.0.send(event);
+                }
+            }
+        }
+        let (folder, repo) = repository(&["a.txt", "b.txt"]);
+        // The index holds a time for b.txt that no longer fits, which `git status` writes anew.
+        fs::write(folder.path().join("b.txt"), "b.txt").unwrap();
+        fs::write(folder.path().join("a.txt"), "changed").unwrap();
+        thread::sleep(Duration::from_millis(300));
+        let (sender, heard) = mpsc::channel();
+        let mut watcher = FileWatcher::new();
+        watcher.notify(Heard(sender));
+        watcher.watch(repo.path(), true, WatchToken(1));
+        // What was written before can be told of late, so not the first look has to be silent.
+        let mut told = Vec::new();
+        let is_silent = (0..5).any(|look| {
+            git_diff_new(folder.path()).unwrap();
+            file_get_head(folder.path(), &folder.path().join("a.txt")).unwrap();
+            let before = told.len();
+            while let Ok(event) = heard.recv_timeout(Duration::from_secs(1)) {
+                told.push((look, event));
+            }
+            told.len() == before
+        });
+        assert!(is_silent, "each look is told of: {told:#?}");
+        fs::write(repo.path().join("written"), "").unwrap();
+        assert!(heard.recv_timeout(Duration::from_secs(10)).is_ok());
     }
 }
