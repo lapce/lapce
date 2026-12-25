@@ -1481,6 +1481,14 @@ pub const ALL: &[Test] = &[
         a_hover_is_asked_for_where_the_pointer_rests,
     ),
     Test::headless_only(
+        "a_hover_box_goes_when_its_file_is_no_longer_in_front",
+        a_hover_box_goes_when_its_file_is_no_longer_in_front,
+    ),
+    Test::headless_only(
+        "a_hover_box_shows_over_a_diff",
+        a_hover_box_shows_over_a_diff,
+    ),
+    Test::headless_only(
         "a_setting_is_written_half_a_second_after_the_last_key",
         a_setting_is_written_half_a_second_after_the_last_key,
     ),
@@ -12943,6 +12951,66 @@ fn a_hover_is_asked_for_where_the_pointer_rests() {
         hovered().contains(&4)
     });
     assert_eq!(hovered(), [3, 4], "the lines a hover was asked for");
+}
+
+fn a_hover_box_goes_when_its_file_is_no_longer_in_front() {
+    use crate::language_server::Script;
+    let line = "alpha alpha alpha alpha\n";
+    let fixture = Fixture::new()
+        .file("a.txt", &line.repeat(6))
+        .file("b.txt", "beta\n");
+    let script = Script::new().hover("told of alpha");
+    let mut lapce = Lapce::start(fixture.language_server(script));
+    let is_shown = |o: &str| o.contains("told of alpha");
+    open_confirmed(&mut lapce, "b.txt");
+    editor_on_a_txt(&mut lapce);
+    let fixture = lapce.fixture.clone();
+    lapce.wait_until("the server has the file", || {
+        let all = fixture.server_received();
+        all.iter().any(|m| m["method"] == "textDocument/didOpen")
+    });
+    let ways: [(&str, fn(&mut Lapce)); 3] = [
+        ("another tab", |lapce| lapce.run_command("Next Editor Tab")),
+        ("the settings", |lapce| lapce.run_command("Open Settings")),
+        ("closed", |lapce| lapce.run_command("Split Close")),
+    ];
+    for (what, leave) in ways {
+        open_confirmed(&mut lapce, "a.txt");
+        // Of the text, which can be scrolled.
+        let (x, y, ..) = lapce.node_bounds("MultilineTextInput");
+        move_pointer(&lapce, x + 60.0, y + 13.0 * 1.5 * 5.5);
+        pass_time(&mut lapce, 1000);
+        lapce.wait_for(&format!("the hover box before {what}"), is_shown);
+        leave(&mut lapce);
+        lapce.settle();
+        let outline = lapce.snapshot();
+        assert!(!is_shown(&outline), "{what}: {outline}");
+        open_confirmed(&mut lapce, "a.txt");
+        assert!(!is_shown(&lapce.snapshot()), "{what}, and back");
+    }
+}
+
+fn a_hover_box_shows_over_a_diff() {
+    use crate::language_server::Script;
+    let (old, new) = ("alpha\n".repeat(7), "alpha alpha alpha\n".repeat(7));
+    let fixture = Fixture::new()
+        .file("changed.txt", &old)
+        .git("main", &[("changed.txt", new.as_str())]);
+    let script = Script::new().hover("told of alpha");
+    let mut lapce = Lapce::start(fixture.language_server(script));
+    open_a_diff_editor(&mut lapce);
+    let fixture = lapce.fixture.clone();
+    lapce.wait_until("the server has the file", || {
+        let all = fixture.server_received();
+        all.iter().any(|m| m["method"] == "textDocument/didOpen")
+    });
+    let now = format!("MultilineTextInput value={new:?}");
+    let outline = lapce.wait_for("the diff", |o| has_node(o, &now));
+    let (x, y, ..) = find_node(&outline, &now).and_then(bounds).unwrap();
+    // Below the notice in the window's corner.
+    move_pointer(&lapce, x + 60.0, y + 13.0 * 1.5 * 5.5);
+    pass_time(&mut lapce, 1000);
+    lapce.wait_for("the hover box", |o| o.contains("told of alpha"));
 }
 
 fn a_setting_is_written_half_a_second_after_the_last_key() {
