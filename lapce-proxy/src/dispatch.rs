@@ -430,21 +430,26 @@ impl ProxyHandler for Dispatcher {
                                 content,
                             })
                         }
-                        Err(err) => Err(RpcError {
-                            code: 0,
-                            message: format!("can't get file head: {err}"),
-                        }),
+                        Err(err) => {
+                            // No one who asks tells of it.
+                            if has_no_head(&err) {
+                                tracing::debug!("{}: {err}", path.display());
+                            } else {
+                                tracing::error!("{}: {err}", path.display());
+                            }
+                            Err(RpcError {
+                                code: 0,
+                                message: format!("can't get file head: {err}"),
+                            })
+                        }
                     }
                 } else {
+                    tracing::error!("{}: no workspace set", path.display());
                     Err(RpcError {
                         code: 0,
                         message: "no workspace set".to_string(),
                     })
                 };
-                // No one who asks tells of it.
-                if let Err(err) = &result {
-                    tracing::warn!("{}: {}", path.display(), err.message);
-                }
                 self.respond_rpc(id, result);
             }
             GlobalSearch {
@@ -2326,6 +2331,22 @@ fn file_get_head(workspace_path: &Path, path: &Path) -> Result<(String, String)>
     Ok((id, content))
 }
 
+/// Whether `err` of [`file_get_head`] says only that no commit has the file: git does not know it,
+/// nothing is committed yet, or there is no repository.
+fn has_no_head(err: &anyhow::Error) -> bool {
+    if err.is::<std::path::StripPrefixError>() {
+        return true;
+    }
+    err.downcast_ref::<git2::Error>().is_some_and(|err| {
+        match (err.code(), err.class()) {
+            // A file of the commit whose content is lost.
+            (NotFound, git2::ErrorClass::Odb) => false,
+            (NotFound | git2::ErrorCode::UnbornBranch, _) => true,
+            _ => false,
+        }
+    })
+}
+
 fn git_get_remote_file_url(workspace_path: &Path, file: &Path) -> Result<String> {
     let files = WorkspaceRepository::of(workspace_path)?;
     let repo = &files.repo;
@@ -2493,7 +2514,7 @@ mod tests {
         OPEN_FILE_EVENT_TOKEN, WORKSPACE_EVENT_TOKEN, WatchToken, file_get_head,
         folder_to_await_in, git_commit, git_diff_new, git_discard_files_changes,
         git_discard_rename, git_folders_outside, git_get_remote_file_url,
-        watch_workspace,
+        has_no_head, watch_workspace,
     };
 
     /// Runs a proxy that has no plugin and no workspace.
@@ -3784,6 +3805,33 @@ mod tests {
             matches!(&told[..], [rpc] if is_file_change(rpc)),
             "{told:?}"
         );
+    }
+
+    #[test]
+    fn a_file_without_a_commit_is_told_from_one_whose_commit_cannot_be_read() {
+        let (folder, repo) = repository(&["a.txt"]);
+        let has_none = |folder: &Path, file: &Path| {
+            has_no_head(&file_get_head(folder, file).unwrap_err())
+        };
+        let new = folder.path().join("new.txt");
+        fs::write(&new, "").unwrap();
+        assert!(has_none(folder.path(), &new), "git does not know it");
+
+        let other = tempfile::tempdir().unwrap();
+        let outside = other.path().join("b.txt");
+        assert!(has_none(folder.path(), &outside), "outside the repository");
+        assert!(has_none(other.path(), &outside), "no repository");
+        git2::Repository::init(other.path()).unwrap();
+        assert!(has_none(other.path(), &outside), "nothing is committed");
+
+        let file = folder.path().join("a.txt");
+        let tree = repo.head().unwrap().peel_to_tree().unwrap();
+        let id = tree.get_name("a.txt").unwrap().id().to_string();
+        fs::remove_file(repo.path().join("objects").join(&id[..2]).join(&id[2..]))
+            .unwrap();
+        assert!(!has_none(folder.path(), &file), "its content is lost");
+        fs::write(repo.path().join("HEAD"), "?").unwrap();
+        assert!(!has_none(folder.path(), &file), "HEAD cannot be read");
     }
 
     #[test]
