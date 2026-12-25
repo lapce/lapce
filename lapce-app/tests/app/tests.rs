@@ -1151,6 +1151,16 @@ pub const ALL: &[Test] = &[
     ),
     #[cfg(target_os = "linux")]
     Test::headless_only(
+        "a_discard_of_a_new_file_above_the_opened_folder_trashes_that_file",
+        a_discard_of_a_new_file_above_the_opened_folder_trashes_that_file,
+    ),
+    #[cfg(target_os = "linux")]
+    Test::inner(
+        "inner_discards_a_new_file_above_the_opened_folder",
+        inner_discards_a_new_file_above_the_opened_folder,
+    ),
+    #[cfg(target_os = "linux")]
+    Test::headless_only(
         "a_file_that_cannot_go_to_the_trash_keeps_its_tab_and_says_so",
         a_file_that_cannot_go_to_the_trash_keeps_its_tab_and_says_so,
     ),
@@ -10388,20 +10398,29 @@ fn a_commit_of_a_folder_of_a_repository_clears_the_list() {
 }
 
 fn a_discard_outside_the_folder_of_a_repository_takes_its_row() {
-    use lapce_app::command::{CommandKind, LapceCommand, LapceWorkbenchCommand};
     let mut lapce = Lapce::start(a_folder_of_a_repository());
     lapce.open_source_control();
     lapce.wait_for("both changes", |o| {
         has_node(o, "ListBoxOption \"a.txt\"")
             && has_node(o, "ListBoxOption \"b.txt\"")
     });
-    with_first_tab(&mut lapce, |tab| {
-        use floem::reactive::SignalGet;
+    discard_changes(&mut lapce, "a.txt");
+    lapce.wait_for("b.txt alone", |o| {
+        !has_node(o, "ListBoxOption \"a.txt\"")
+            && has_node(o, "ListBoxOption \"b.txt\"")
+    });
+    assert_eq!(on_disk(&lapce, "a.txt").as_deref(), Some("a\n"));
+    assert_eq!(on_disk(&lapce, "sub/b.txt").as_deref(), Some("changed\n"));
+}
+
+/// Does what Discard Changes does on the row of the changed file whose path ends in `name`.
+fn discard_changes(lapce: &mut Lapce, name: &'static str) {
+    use floem::reactive::SignalGet;
+    use lapce_app::command::{CommandKind, LapceCommand, LapceWorkbenchCommand};
+    with_first_tab(lapce, move |tab| {
         let diffs = tab.source_control.file_diffs.get_untracked();
-        let (_, (diff, _)) = diffs
-            .iter()
-            .find(|(path, _)| path.ends_with("a.txt"))
-            .unwrap();
+        let (_, (diff, _)) =
+            diffs.iter().find(|(path, _)| path.ends_with(name)).unwrap();
         tab.common.lapce_command.send(LapceCommand {
             kind: CommandKind::Workbench(
                 LapceWorkbenchCommand::SourceControlDiscardTargetFileChanges,
@@ -10409,12 +10428,50 @@ fn a_discard_outside_the_folder_of_a_repository_takes_its_row() {
             data: Some(serde_json::json!(diff)),
         });
     });
-    lapce.wait_for("b.txt alone", |o| {
-        !has_node(o, "ListBoxOption \"a.txt\"")
-            && has_node(o, "ListBoxOption \"b.txt\"")
-    });
-    assert_eq!(on_disk(&lapce, "a.txt").as_deref(), Some("a\n"));
-    assert_eq!(on_disk(&lapce, "sub/b.txt").as_deref(), Some("changed\n"));
+}
+
+/// Runs the test `inner` with a trash of its own, and answers with the texts of the files in it.
+/// On macOS the trash is the Finder's, which a test must not ask.
+#[cfg(target_os = "linux")]
+fn trashed_by(inner: &str) -> Vec<String> {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().to_str().unwrap();
+    let outcome =
+        crate::run_in_child_with(inner, &[("HOME", path), ("XDG_DATA_HOME", path)]);
+    assert!(outcome.is_ok(), "{}", outcome.unwrap_err());
+    walkdir(&home.path().join("Trash/files"))
+        .iter()
+        .map(|file| std::fs::read_to_string(file).unwrap())
+        .collect()
+}
+
+#[cfg(target_os = "linux")]
+fn a_discard_of_a_new_file_above_the_opened_folder_trashes_that_file() {
+    let trashed = trashed_by("inner_discards_a_new_file_above_the_opened_folder");
+    assert_eq!(trashed, ["above\n"]);
+}
+
+#[cfg(target_os = "linux")]
+fn inner_discards_a_new_file_above_the_opened_folder() {
+    let mut lapce = Lapce::start(
+        Fixture::new()
+            .file("sub/a.txt", "a\n")
+            .git(
+                "main",
+                &[("new.txt", "above\n"), ("sub/new.txt", "in it\n")],
+            )
+            .opens("sub"),
+    );
+    lapce.open_source_control();
+    let rows = |o: &str| count_nodes(o, "ListBoxOption \"new.txt\"");
+    lapce.wait_for("both new files", |o| rows(o) == 2);
+    let above = lapce.fixture.workspace().file_name().unwrap();
+    let above = std::path::Path::new(above).join("new.txt");
+    let above = above.to_str().unwrap().to_string();
+    discard_changes(&mut lapce, above.leak());
+    lapce.wait_for("one new file", |o| rows(o) == 1);
+    assert_eq!(on_disk(&lapce, "new.txt"), None);
+    assert_eq!(on_disk(&lapce, "sub/new.txt").as_deref(), Some("in it\n"));
 }
 
 /// Runs git in `folder` and answers with what it prints.

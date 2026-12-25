@@ -69,6 +69,8 @@ pub struct Dispatcher {
     renamed: HashMap<PathBuf, PathBuf>,
     terminals: HashMap<TermId, TerminalSender>,
     file_watcher: FileWatcher,
+    /// The state of git that the app was told last.
+    last_diff: Arc<Mutex<DiffInfo>>,
     window_id: usize,
     tab_id: usize,
 }
@@ -92,7 +94,9 @@ impl ProxyHandler for Dispatcher {
                     self.workspace.clone(),
                     self.core_rpc.clone(),
                     self.proxy_rpc.clone(),
+                    self.last_diff.clone(),
                 ));
+                self.report_git_changes();
                 if let Some(workspace) = self.workspace.as_ref() {
                     self.file_watcher
                         .watch(workspace, true, WORKSPACE_EVENT_TOKEN);
@@ -343,7 +347,7 @@ impl ProxyHandler for Dispatcher {
             GitCommit { message, diffs } => {
                 if let Some(workspace) = self.workspace.as_ref() {
                     match git_commit(workspace, &message, diffs) {
-                        Ok(()) => (),
+                        Ok(()) => self.report_git_changes(),
                         Err(e) => {
                             self.core_rpc.show_message(
                                 "Git Commit failure".to_owned(),
@@ -359,7 +363,7 @@ impl ProxyHandler for Dispatcher {
             GitCheckout { reference } => {
                 if let Some(workspace) = self.workspace.as_ref() {
                     match git_checkout(workspace, &reference) {
-                        Ok(()) => (),
+                        Ok(()) => self.report_git_changes(),
                         Err(e) => eprintln!("{e:?}"),
                     }
                 }
@@ -370,7 +374,7 @@ impl ProxyHandler for Dispatcher {
                         workspace,
                         files.iter().map(AsRef::as_ref),
                     ) {
-                        Ok(()) => (),
+                        Ok(()) => self.report_git_changes(),
                         Err(e) => eprintln!("{e:?}"),
                     }
                 }
@@ -378,7 +382,7 @@ impl ProxyHandler for Dispatcher {
             GitDiscardWorkspaceChanges {} => {
                 if let Some(workspace) = self.workspace.as_ref() {
                     match git_discard_workspace_changes(workspace) {
-                        Ok(()) => (),
+                        Ok(()) => self.report_git_changes(),
                         Err(e) => eprintln!("{e:?}"),
                     }
                 }
@@ -1021,7 +1025,10 @@ impl ProxyHandler for Dispatcher {
             }
             TrashPath { path } => {
                 let result = trash::delete(path)
-                    .map(|_| ProxyResponse::Success {})
+                    .map(|_| {
+                        self.report_git_changes();
+                        ProxyResponse::Success {}
+                    })
                     .map_err(|e| RpcError {
                         code: 0,
                         message: e.to_string(),
@@ -1312,9 +1319,22 @@ impl Dispatcher {
             renamed: HashMap::new(),
             terminals: HashMap::new(),
             file_watcher,
+            last_diff: Default::default(),
             window_id: 1,
             tab_id: 1,
         }
+    }
+
+    /// Tells the app of git's state, which no watch does for what is outside the workspace.
+    fn report_git_changes(&self) {
+        let Some(workspace) = self.workspace.clone() else {
+            return;
+        };
+        let core_rpc = self.core_rpc.clone();
+        let last_diff = self.last_diff.clone();
+        thread::spawn(move || {
+            report_git_changes(&workspace, &core_rpc, &last_diff);
+        });
     }
 
     /// Tells the app what has become of an open file, once a report of it, or of a folder it is in,
@@ -1547,8 +1567,9 @@ impl FileWatchNotifier {
         workspace: Option<PathBuf>,
         core_rpc: CoreRpcHandler,
         proxy_rpc: ProxyRpcHandler,
+        last_diff: Arc<Mutex<DiffInfo>>,
     ) -> Self {
-        let notifier = Self {
+        Self {
             workspace,
             core_rpc,
             changed_files: when_quiet(move |path| {
@@ -1556,21 +1577,8 @@ impl FileWatchNotifier {
             }),
             workspace_fs_change_handler: Arc::new(Mutex::new(None)),
             copies_that_stay: Default::default(),
-            last_diff: Arc::new(Mutex::new(DiffInfo::default())),
-        };
-
-        if let Some(workspace) = notifier.workspace.clone() {
-            let core_rpc = notifier.core_rpc.clone();
-            let last_diff = notifier.last_diff.clone();
-            thread::spawn(move || {
-                if let Some(diff) = git_diff_new(&workspace) {
-                    core_rpc.diff_info(diff.clone());
-                    *last_diff.lock() = diff;
-                }
-            });
+            last_diff,
         }
-
-        notifier
     }
 
     fn handle_fs_events(&self, events: Vec<(WatchToken, notify::Event)>) {
@@ -1678,13 +1686,7 @@ impl FileWatchNotifier {
             if explorer_change {
                 core_rpc.workspace_file_change();
             }
-            if let Some(diff) = git_diff_new(&workspace) {
-                let mut last_diff = last_diff.lock();
-                if diff != *last_diff {
-                    core_rpc.diff_info(diff.clone());
-                    *last_diff = diff;
-                }
-            }
+            report_git_changes(&workspace, &core_rpc, &last_diff);
         });
         *handler = Some(sender);
     }
@@ -1697,6 +1699,22 @@ pub struct DiffHunk {
     pub new_start: u32,
     pub new_lines: u32,
     pub header: String,
+}
+
+/// Tells the app of git's state if it is another than the app was told last.
+fn report_git_changes(
+    workspace: &Path,
+    core_rpc: &CoreRpcHandler,
+    last_diff: &Mutex<DiffInfo>,
+) {
+    // Taken before the look at git, so that the last to look is the last to tell.
+    let mut last_diff = last_diff.lock();
+    if let Some(diff) = git_diff_new(workspace)
+        && diff != *last_diff
+    {
+        core_rpc.diff_info(diff.clone());
+        *last_diff = diff;
+    }
 }
 
 fn git_init(workspace_path: &Path) -> Result<()> {
@@ -2403,6 +2421,7 @@ mod tests {
                 Some(folder.path().to_path_buf()),
                 core_rpc.clone(),
                 ProxyRpcHandler::new(),
+                Default::default(),
             );
             for event in events {
                 notifier.handle_workspace_fs_event(event.add_path(copy.clone()));
