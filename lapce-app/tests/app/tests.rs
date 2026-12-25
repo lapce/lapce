@@ -10829,10 +10829,11 @@ fn a_renamed_file_goes_by_its_new_name_and_tells_the_old() {
     lapce.open_source_control();
     let row = "ListBoxOption \"new.txt\"";
     let old = std::path::Path::new("dir").join("old.txt");
-    let from = format!("renamed from {}", old.display());
+    // The outline escapes the backslash of a path on Windows.
+    let from = format!("{:?}", format!("renamed from {}", old.display()));
     let outline = lapce.wait_for("Source Control's new.txt", |o| has_node(o, row));
     let node = node_line(&outline, row);
-    assert_eq!(description_of(&node), Some(from.as_str()));
+    assert!(node.contains(&format!(" description={from}")), "{node}");
     assert!(
         !has_node(&outline, "ListBoxOption \"old.txt\""),
         "{outline}"

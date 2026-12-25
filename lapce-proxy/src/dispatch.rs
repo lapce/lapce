@@ -1981,9 +1981,10 @@ fn git_checkout(workspace_path: &Path, reference: &str) -> Result<()> {
     checkout().with_context(|| reference.to_string())
 }
 
-/// Takes an empty folder from the place of the file at `path`, and fails for anything else there or
-/// in the place of a folder it was in. A forced checkout deletes all of that.
-fn make_way_for(repo: &Repository, path: &Path) -> Result<()> {
+/// Takes an empty folder from the place of the file at `path`, and fails for anything there but a
+/// file, or a link if it was one, and for what is in the place of a folder it was in. A forced
+/// checkout deletes all of that, or writes to it.
+fn make_way_for(repo: &Repository, path: &Path, is_link: bool) -> Result<()> {
     let root = repo.workdir().context("The repository has no files")?;
     let found = |path: &Path| root.join(path).symlink_metadata();
     let folders = path.ancestors().skip(1);
@@ -1992,10 +1993,16 @@ fn make_way_for(repo: &Repository, path: &Path) -> Result<()> {
             bail!("{} is in the way", folder.display());
         }
     }
-    if found(path).is_ok_and(|found| found.is_dir()) {
-        fs::remove_dir(root.join(path)).context("A folder is in the way")?;
+    match found(path) {
+        Ok(found) if found.is_dir() => {
+            fs::remove_dir(root.join(path)).context("A folder is in the way")
+        }
+        // The checkout would write through a link, to the file that it names.
+        Ok(found) if !found.is_file() && !(is_link && found.is_symlink()) => {
+            Err(anyhow!("A link or a special file is in the way"))
+        }
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 fn git_discard_files_changes<'a>(
@@ -2016,7 +2023,8 @@ fn git_discard_files_changes<'a>(
                 bail!("Not in git's index, so there is nothing to restore it from");
             };
             if entry.mode != u32::from(FileMode::Commit) {
-                make_way_for(repo, &path)?;
+                let is_link = entry.mode == u32::from(FileMode::Link);
+                make_way_for(repo, &path, is_link)?;
             }
             // A checkout with no path takes every file.
             let mut checkout = CheckoutBuilder::new();
@@ -3356,6 +3364,48 @@ mod tests {
             assert_eq!(fs::read_to_string(&other).ok().as_deref(), Some("new"));
             assert_told(&told, "Git Discard failure: ", named);
             assert_told(&told, "Git Discard failure: ", "in the way");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_discard_writes_nothing_through_a_link_and_brings_a_changed_link_back() {
+        use std::os::unix::fs::symlink;
+        let elsewhere = tempfile::tempdir().unwrap();
+        let other = elsewhere.path().join("other.txt");
+        fs::write(&other, "other").unwrap();
+        let (folder, repo) = repository(&["a.txt", "b.txt"]);
+        let discard = |name: &str| {
+            let files = vec![folder.path().join(name)];
+            messages(
+                folder.path(),
+                ProxyNotification::GitDiscardFilesChanges { files },
+            )
+        };
+
+        let a = folder.path().join("a.txt");
+        fs::remove_file(&a).unwrap();
+        symlink(&other, &a).unwrap();
+        let told = discard("a.txt");
+        assert_eq!(fs::read_to_string(&other).unwrap(), "other");
+        assert_eq!(fs::read_link(&a).unwrap(), other);
+        assert_told(&told, "Git Discard failure: a.txt: ", "in the way");
+
+        let link = folder.path().join("link");
+        symlink("b.txt", &link).unwrap();
+        let mut index = repo.index().unwrap();
+        index.add_path(Path::new("link")).unwrap();
+        index.write().unwrap();
+        for with_a_file in [false, true] {
+            fs::remove_file(&link).unwrap();
+            if with_a_file {
+                fs::write(&link, "a file").unwrap();
+            } else {
+                symlink(&other, &link).unwrap();
+            }
+            discard("link");
+            assert_eq!(fs::read_link(&link).unwrap(), Path::new("b.txt"));
+            assert_eq!(fs::read_to_string(&other).unwrap(), "other");
         }
     }
 
