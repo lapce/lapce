@@ -14,8 +14,8 @@ use alacritty_terminal::{event::WindowSize, event_loop::Msg};
 use anyhow::{Context, Result, anyhow, bail};
 use crossbeam_channel::Sender;
 use git2::{
-    DiffOptions, ErrorCode::NotFound, IndexEntry, IndexTime, Oid, Repository,
-    RepositoryOpenFlags, Status, build::CheckoutBuilder,
+    DiffOptions, ErrorCode::NotFound, FileMode, IndexEntry, IndexTime, Oid,
+    Repository, RepositoryOpenFlags, Status, build::CheckoutBuilder,
 };
 use grep_matcher::Matcher;
 use grep_regex::RegexMatcherBuilder;
@@ -1923,6 +1923,30 @@ fn git_checkout(workspace_path: &Path, reference: &str) -> Result<()> {
     checkout().with_context(|| reference.to_string())
 }
 
+/// Takes an empty folder from the place of the file at `path`, and fails for anything there but a
+/// file, or a link if it was one, and for what is in the place of a folder it was in. A forced
+/// checkout deletes all of that, or writes to it.
+fn make_way_for(repo: &Repository, path: &Path, is_link: bool) -> Result<()> {
+    let root = repo.workdir().context("The repository has no files")?;
+    let found = |path: &Path| root.join(path).symlink_metadata();
+    let folders = path.ancestors().skip(1);
+    for folder in folders.filter(|folder| !folder.as_os_str().is_empty()) {
+        if found(folder).is_ok_and(|found| !found.is_dir()) {
+            bail!("{} is in the way", folder.display());
+        }
+    }
+    match found(path) {
+        Ok(found) if found.is_dir() => {
+            fs::remove_dir(root.join(path)).context("A folder is in the way")
+        }
+        // The checkout would write through a link, to the file that it names.
+        Ok(found) if !found.is_file() && !(is_link && found.is_symlink()) => {
+            Err(anyhow!("A link or a special file is in the way"))
+        }
+        _ => Ok(()),
+    }
+}
+
 fn git_discard_files_changes<'a>(
     workspace_path: &Path,
     files: impl Iterator<Item = &'a Path>,
@@ -1933,17 +1957,16 @@ fn git_discard_files_changes<'a>(
     for path in files {
         let discard = || {
             let path = repository.path_in_git(path)?;
-            let staged = Status::INDEX_NEW
-                | Status::INDEX_MODIFIED
-                | Status::INDEX_DELETED
-                | Status::INDEX_TYPECHANGE;
-            let is_staged = repo.status_file(&path)?.intersects(staged);
             let staged_stays = "The change is staged, and a discard leaves that";
-            if index.get_path(&path, 0).is_none() {
-                if is_staged {
+            let Some(entry) = index.get_path(&path, 0) else {
+                if repo.status_file(&path).is_ok_and(|s| s.is_index_deleted()) {
                     bail!(staged_stays);
                 }
                 bail!("Not in git's index, so there is nothing to restore it from");
+            };
+            if entry.mode != u32::from(FileMode::Commit) {
+                let is_link = entry.mode == u32::from(FileMode::Link);
+                make_way_for(repo, &path, is_link)?;
             }
             // A checkout with no path takes every file.
             let mut checkout = CheckoutBuilder::new();
@@ -1956,10 +1979,14 @@ fn git_discard_files_changes<'a>(
             // libgit2 passes over a name it can't read, without an error.
             let changed =
                 Status::WT_MODIFIED | Status::WT_DELETED | Status::WT_TYPECHANGE;
-            if repo.status_file(&path)?.intersects(changed) {
+            let staged = Status::INDEX_NEW
+                | Status::INDEX_MODIFIED
+                | Status::INDEX_TYPECHANGE;
+            let status = repo.status_file(&path)?;
+            if status.intersects(changed) {
                 bail!("The file is still changed");
             }
-            if is_staged {
+            if status.intersects(staged) {
                 bail!(staged_stays);
             }
             Ok(())
@@ -3252,6 +3279,114 @@ mod tests {
         fs::remove_file(&new).unwrap();
         let told = messages(root, ProxyNotification::GitDiscardRename { old, new });
         assert_told(&told, "Git Discard failure: Can't bring ", "b.txt back");
+    }
+
+    #[test]
+    fn a_discard_leaves_what_is_in_the_place_of_a_deleted_file() {
+        for (file, other, named) in
+            [("a", "a/in/new.txt", "a: "), ("a/b/c.txt", "a", "a is")]
+        {
+            let (folder, _repo) = repository(&[file]);
+            let path = folder.path().join(file);
+            let top = folder.path().join("a");
+            if top.is_dir() {
+                fs::remove_dir_all(&top).unwrap();
+            } else {
+                fs::remove_file(&top).unwrap();
+            }
+            let other = folder.path().join(other);
+            fs::create_dir_all(other.parent().unwrap()).unwrap();
+            fs::write(&other, "new").unwrap();
+            let files = vec![path];
+            let told = messages(
+                folder.path(),
+                ProxyNotification::GitDiscardFilesChanges { files },
+            );
+            assert_eq!(fs::read_to_string(&other).ok().as_deref(), Some("new"));
+            assert_told(&told, "Git Discard failure: ", named);
+            assert_told(&told, "Git Discard failure: ", "in the way");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_discard_writes_nothing_through_a_link_and_brings_a_changed_link_back() {
+        use std::os::unix::fs::symlink;
+        let elsewhere = tempfile::tempdir().unwrap();
+        let other = elsewhere.path().join("other.txt");
+        fs::write(&other, "other").unwrap();
+        let (folder, repo) = repository(&["a.txt", "b.txt"]);
+        let discard = |name: &str| {
+            let files = vec![folder.path().join(name)];
+            messages(
+                folder.path(),
+                ProxyNotification::GitDiscardFilesChanges { files },
+            )
+        };
+
+        let a = folder.path().join("a.txt");
+        fs::remove_file(&a).unwrap();
+        symlink(&other, &a).unwrap();
+        let told = discard("a.txt");
+        assert_eq!(fs::read_to_string(&other).unwrap(), "other");
+        assert_eq!(fs::read_link(&a).unwrap(), other);
+        assert_told(&told, "Git Discard failure: a.txt: ", "in the way");
+
+        let link = folder.path().join("link");
+        symlink("b.txt", &link).unwrap();
+        let mut index = repo.index().unwrap();
+        index.add_path(Path::new("link")).unwrap();
+        index.write().unwrap();
+        for with_a_file in [false, true] {
+            fs::remove_file(&link).unwrap();
+            if with_a_file {
+                fs::write(&link, "a file").unwrap();
+            } else {
+                symlink(&other, &link).unwrap();
+            }
+            discard("link");
+            assert_eq!(fs::read_link(&link).unwrap(), Path::new("b.txt"));
+            assert_eq!(fs::read_to_string(&other).unwrap(), "other");
+        }
+    }
+
+    #[test]
+    fn a_discard_takes_an_empty_folder_from_the_place_of_a_deleted_file() {
+        let (folder, _repo) = repository(&["a"]);
+        let path = folder.path().join("a");
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        git_discard_files_changes(folder.path(), [path.as_path()].into_iter())
+            .unwrap();
+        assert!(path.is_file());
+    }
+
+    #[test]
+    fn a_discard_of_a_submodule_says_that_it_is_still_changed() {
+        let (folder, repo) = repository(&["a.txt"]);
+        let path = folder.path().join("sub");
+        let sub = git2::Repository::init(&path).unwrap();
+        let signature =
+            git2::Signature::now("Test", "test@example.invalid").unwrap();
+        let commit = || {
+            let tree = sub.index().unwrap().write_tree().unwrap();
+            let tree = sub.find_tree(tree).unwrap();
+            let head = sub.head().ok().map(|head| head.peel_to_commit().unwrap());
+            let parents: Vec<_> = head.iter().collect();
+            sub.commit(Some("HEAD"), &signature, &signature, "Sub", &tree, &parents)
+                .unwrap();
+        };
+        commit();
+        let mut index = repo.index().unwrap();
+        index.add_path(Path::new("sub")).unwrap();
+        index.write().unwrap();
+        commit();
+        let files = vec![path];
+        let told = messages(
+            folder.path(),
+            ProxyNotification::GitDiscardFilesChanges { files },
+        );
+        assert_told(&told, "Git Discard failure: sub: ", "still changed");
     }
 
     #[test]
