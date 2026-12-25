@@ -1603,6 +1603,8 @@ struct FileWatchNotifier {
     core_rpc: CoreRpcHandler,
     changed_files: Sender<PathBuf>,
     workspace: Option<PathBuf>,
+    /// The folder of the workspace's repository, with no link in it.
+    repository: Option<PathBuf>,
     workspace_fs_change_handler: Arc<Mutex<Option<Sender<ExplorerChange>>>>,
     /// The copies of saves that have outlived them, so the explorer can show them.
     copies_that_stay: Arc<Mutex<HashSet<PathBuf>>>,
@@ -1622,8 +1624,13 @@ impl FileWatchNotifier {
         proxy_rpc: ProxyRpcHandler,
         last_diff: Arc<Mutex<DiffInfo>>,
     ) -> Self {
+        let repository = workspace
+            .as_deref()
+            .and_then(|workspace| WorkspaceRepository::of(workspace).ok())
+            .map(|repository| without_links(&repository.root));
         Self {
             workspace,
+            repository,
             core_rpc,
             changed_files: when_quiet(move |path| {
                 proxy_rpc.notification(ProxyNotification::OpenFileChanged { path });
@@ -1649,8 +1656,12 @@ impl FileWatchNotifier {
         let kind = event.kind;
         if kind.is_create() || kind.is_modify() || kind.is_remove() {
             for path in event.paths {
-                let workspace = self.workspace.as_ref();
-                if workspace.is_some_and(|workspace| !path.starts_with(workspace)) {
+                let is_in = |folder: &Option<PathBuf>, path: &Path| {
+                    folder.as_ref().is_some_and(|f| path.starts_with(f))
+                };
+                if !is_in(&self.workspace, &path)
+                    && is_in(&self.repository, &without_links(&path))
+                {
                     self.look_soon(Vec::new());
                 }
                 self.open_file_reported(path);
@@ -1764,6 +1775,18 @@ pub struct DiffHunk {
     pub new_start: u32,
     pub new_lines: u32,
     pub header: String,
+}
+
+/// Where the links in `path` lead, as far as it is there.
+fn without_links(path: &Path) -> PathBuf {
+    path.ancestors()
+        .find_map(|above| {
+            let rest = path.strip_prefix(above).ok()?;
+            let above = above.canonicalize().ok()?;
+            // Joined with nothing, the path of a file would end in a slash.
+            Some(above.join(rest).components().collect())
+        })
+        .unwrap_or_else(|| path.to_path_buf())
 }
 
 /// The folders where git writes down a commit, a branch and what is staged, each with whether what
@@ -2389,8 +2412,8 @@ mod tests {
     use lsp_types::{InlineCompletionTriggerKind, Location, Position, Range, Url};
 
     use super::{
-        Dispatcher, FileWatchNotifier, FileWatcher, Notify, WatchToken,
-        file_get_head, folder_to_await_in, git_commit, git_diff_new,
+        Dispatcher, FileWatchNotifier, FileWatcher, Notify, OPEN_FILE_EVENT_TOKEN,
+        WatchToken, file_get_head, folder_to_await_in, git_commit, git_diff_new,
         git_discard_files_changes, git_discard_rename, git_folders_outside,
         git_get_remote_file_url,
     };
@@ -3443,6 +3466,39 @@ mod tests {
         let told =
             messages(folder.path(), ProxyNotification::GitCheckout { reference });
         assert_told(&told, "Git Checkout failure: ", "repository");
+    }
+
+    #[test]
+    fn an_open_file_outside_the_repository_brings_no_look_at_git() {
+        let elsewhere = tempfile::tempdir().unwrap();
+        for (what, folder, root, _held) in opened() {
+            let looks = |paths: &[PathBuf]| {
+                let notifier = FileWatchNotifier::new(
+                    Some(folder.clone()),
+                    CoreRpcHandler::new(),
+                    ProxyRpcHandler::new(),
+                    Default::default(),
+                );
+                let kind = notify::EventKind::Modify(notify::event::ModifyKind::Any);
+                let mut event = notify::Event::new(kind);
+                event.paths = paths.to_vec();
+                notifier.notify(vec![(OPEN_FILE_EVENT_TOKEN, event)]);
+                notifier.workspace_fs_change_handler.lock().is_some()
+            };
+            fs::write(elsewhere.path().join("log"), "").unwrap();
+            for name in ["log", "gone"] {
+                assert!(!looks(&[elsewhere.path().join(name)]), "{what}: {name}");
+            }
+            if what == "the root" {
+                continue;
+            }
+            fs::write(root.join("above.txt"), "").unwrap();
+            for name in ["above.txt", "gone.txt", "gone/gone.txt"] {
+                let path = root.join(name);
+                assert!(looks(&[path.canonicalize().unwrap_or(path)]), "{what}");
+                assert!(looks(&[root.join(name)]), "{what}: {name}");
+            }
+        }
     }
 
     #[test]
