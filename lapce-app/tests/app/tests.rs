@@ -1456,6 +1456,25 @@ pub const ALL: &[Test] = &[
         discard_file_changes_asks_for_unsaved_text_first,
     ),
     Test::headless_only(
+        "the_old_text_of_a_diff_is_of_the_active_file_too",
+        the_old_text_of_a_diff_is_of_the_active_file_too,
+    ),
+    #[cfg(target_os = "linux")]
+    Test::headless_only(
+        "discard_file_changes_of_a_new_name_keeps_its_unsaved_text_in_the_tab",
+        discard_file_changes_of_a_new_name_keeps_its_unsaved_text_in_the_tab,
+    ),
+    #[cfg(target_os = "linux")]
+    Test::inner(
+        "inner_discards_an_active_new_file",
+        inner_discards_an_active_new_file,
+    ),
+    #[cfg(target_os = "linux")]
+    Test::inner(
+        "inner_discards_an_active_renamed_file",
+        inner_discards_an_active_renamed_file,
+    ),
+    Test::headless_only(
         "discard_file_changes_tells_of_a_file_without_a_change",
         discard_file_changes_tells_of_a_file_without_a_change,
     ),
@@ -12007,12 +12026,7 @@ fn toggle_inlay_hints_writes_the_setting() {
     }
 }
 
-fn the_remote_url_of_the_active_file_is_copied() {
-    let fixture = Fixture::new()
-        .file("dir/a.txt", "one\ntwo\nthree\nfour\n")
-        .git("main", &[])
-        .file("dir/b.txt", "not in git yet\n");
-    let folder = fixture.workspace().to_path_buf();
+fn add_a_remote(folder: &std::path::Path) {
     let remote = "https://example.invalid/someone/project.git";
     for (key, value) in [
         ("remote.origin.url", remote),
@@ -12020,8 +12034,17 @@ fn the_remote_url_of_the_active_file_is_copied() {
         ("branch.main.remote", "origin"),
         ("branch.main.merge", "refs/heads/main"),
     ] {
-        git_in(&folder, &["config", key, value]);
+        git_in(folder, &["config", key, value]);
     }
+}
+
+fn the_remote_url_of_the_active_file_is_copied() {
+    let fixture = Fixture::new()
+        .file("dir/a.txt", "one\ntwo\nthree\nfour\n")
+        .git("main", &[])
+        .file("dir/b.txt", "not in git yet\n");
+    let folder = fixture.workspace().to_path_buf();
+    add_a_remote(&folder);
     let commit = git_in(&folder, &["rev-parse", "HEAD"]);
     let mut lapce = Lapce::start(fixture);
     lapce.settle();
@@ -12107,6 +12130,115 @@ fn discard_file_changes_asks_for_unsaved_text_first() {
     lapce.press_command_key("z", &[]);
     lapce.settle();
     assert_eq!(active_editor_text(&lapce), "NEW changed\n");
+}
+
+fn the_old_text_of_a_diff_is_of_the_active_file_too() {
+    let fixture = Fixture::new()
+        .file("dir/old.txt", "one\ntwo\nthree\n")
+        .git("main", &[]);
+    let folder = fixture.workspace().to_path_buf();
+    add_a_remote(&folder);
+    git_in(&folder, &["mv", "dir/old.txt", "changed.txt"]);
+    let commit = git_in(&folder, &["rev-parse", "HEAD"]);
+    let mut lapce = Lapce::start(fixture);
+    open_a_diff_editor(&mut lapce);
+    with_first_tab(&mut lapce, |tab| {
+        use floem::reactive::{SignalGet, SignalUpdate, SignalWith};
+        use lapce_core::cursor::CursorAffinity;
+        let diffs = tab.main_split.diff_editors.get_untracked();
+        let diff = diffs.values().next().expect("a diff editor");
+        diff.focus_right.set(false);
+        diff.left.cursor().update(|cursor| {
+            let second = "one\n".len();
+            cursor.set_offset(second, CursorAffinity::Backward, false, false)
+        });
+        assert!(
+            diff.left
+                .doc()
+                .content
+                .with_untracked(|c| c.path().is_none())
+        );
+    });
+    // The last commit has the file by its old name alone.
+    lapce.run_command("Copy Remote File Url");
+    let url = format!(
+        "https://example.invalid/someone/project/blob/{}/dir/old.txt#L2",
+        commit.trim()
+    );
+    lapce.wait_until_app("the url in the clipboard", move |lapce| {
+        let copied = read_first_tab(lapce, |_| floem::Clipboard::get_contents());
+        copied.is_ok_and(|copied| copied == url)
+    });
+
+    std::fs::write(folder.join("changed.txt"), "one\ntwo\nfour\n").unwrap();
+    git_in(&folder, &["add", "."]);
+    git_in(
+        &folder,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "-qm",
+            "Rename",
+        ],
+    );
+    std::fs::write(folder.join("changed.txt"), "one\ntwo\nfive\n").unwrap();
+    lapce.wait_until_app("a change of the file by its new name", |lapce| {
+        read_first_tab(lapce, |tab| {
+            use floem::reactive::SignalWith;
+            use lapce_rpc::source_control::FileDiffKind::Modified;
+            tab.source_control
+                .file_diffs
+                .with_untracked(|d| d.values().any(|(d, _)| d.kind() == Modified))
+        })
+    });
+    lapce.run_command("Discard File Changes");
+    let file = folder.join("changed.txt");
+    lapce.wait_until_app("the file as committed", move |_| {
+        std::fs::read_to_string(&file).is_ok_and(|text| text == "one\ntwo\nfour\n")
+    });
+}
+
+#[cfg(target_os = "linux")]
+fn discard_file_changes_of_a_new_name_keeps_its_unsaved_text_in_the_tab() {
+    let trashed = trashed_by("inner_discards_an_active_new_file");
+    assert_eq!(trashed, ["new\n"]);
+    let trashed = trashed_by("inner_discards_an_active_renamed_file");
+    assert_eq!(trashed, ["text\n"]);
+}
+
+#[cfg(target_os = "linux")]
+fn inner_discards_an_active_new_file() {
+    let fixture = Fixture::new()
+        .file("kept.txt", "kept\n")
+        .git("main", &[("new.txt", "new\n")]);
+    discard_the_active_new_txt(fixture, "NEW new\n");
+}
+
+#[cfg(target_os = "linux")]
+fn inner_discards_an_active_renamed_file() {
+    let lapce = discard_the_active_new_txt(renamed_file(), "NEW text\n");
+    assert_eq!(on_disk(&lapce, "dir/old.txt").as_deref(), Some("text\n"));
+}
+
+#[cfg(target_os = "linux")]
+fn discard_the_active_new_txt(fixture: Fixture, unsaved: &str) -> Lapce {
+    let mut lapce = Lapce::start(fixture);
+    lapce.wait_for("the change mark", |o| {
+        has_node(o, "Button \"Source Control\" value=\"main*\"")
+    });
+    open_confirmed(&mut lapce, "new.txt");
+    type_unsaved(&mut lapce, "NEW ");
+    lapce.run_command("Discard File Changes");
+    lapce.wait_for("no change mark", |o| {
+        assert!(!has_node(o, DISCARD), "nothing to ask");
+        has_node(o, "Button \"Source Control\" value=\"main\"")
+    });
+    assert_eq!(on_disk(&lapce, "new.txt"), None);
+    assert_eq!(active_editor_text(&lapce), unsaved);
+    lapce
 }
 
 fn discard_file_changes_tells_of_a_file_without_a_change() {

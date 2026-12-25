@@ -68,7 +68,7 @@ use crate::{
     config::LapceConfig,
     db::LapceDb,
     debug::{DapData, LapceBreakpoint, RunDebugMode, RunDebugProcess},
-    doc::{DocContent, EditorDiagnostic, LeftOut, SaveBy},
+    doc::{DocContent, DocHistory, EditorDiagnostic, LeftOut, SaveBy},
     editor::{
         InlineFindDirection,
         location::{EditorLocation, EditorPosition},
@@ -3140,8 +3140,11 @@ impl WindowTabData {
             return;
         };
         let doc = editor.doc();
-        let Some(path) = doc.file_path() else {
-            return;
+        // The old text of a diff is the last commit's, as the link is, by the name it has there.
+        let path = match doc.content.get_untracked() {
+            DocContent::File { path, .. }
+            | DocContent::History(DocHistory { path, .. }) => path,
+            DocContent::Local | DocContent::Scratch { .. } => return,
         };
         let (start, end, ends_before) = editor.cursor().with_untracked(|cursor| {
             let caret = cursor.offset();
@@ -3173,8 +3176,7 @@ impl WindowTabData {
     }
 
     fn discard_active_file_changes(&self) {
-        let editor = self.main_split.active_editor.get_untracked();
-        let Some(doc) = editor.map(|editor| editor.doc()) else {
+        let Some(doc) = self.main_split.active_doc() else {
             return;
         };
         let Some(path) = doc.file_path() else {

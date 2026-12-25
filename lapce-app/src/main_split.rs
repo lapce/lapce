@@ -2439,6 +2439,21 @@ impl MainSplitData {
         }
     }
 
+    /// The document of the active editor, and with the old text of a diff active, that of the file.
+    pub fn active_doc(&self) -> Option<Rc<Doc>> {
+        let editor = self.active_editor.get_untracked()?;
+        let doc = editor.doc();
+        if !matches!(doc.content.get_untracked(), DocContent::History(_)) {
+            return Some(doc);
+        }
+        self.diff_editors.with_untracked(|diffs| {
+            diffs
+                .values()
+                .find(|diff| diff.left.id() == editor.id())
+                .map(|diff| diff.right.doc())
+        })
+    }
+
     pub fn next_error(&self) {
         self.go_to_error(next_in_file_errors_offset);
     }
@@ -3302,5 +3317,67 @@ pub fn dispose_after_update(scope: Scope) {
                 scope.dispose();
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use lsp_types::{Diagnostic, Position, Range};
+
+    use super::{
+        EditorDiagnostic, EditorPosition, next_in_file_errors_offset,
+        previous_in_file_errors_offset,
+    };
+
+    #[test]
+    fn next_and_previous_error_go_from_file_to_file() {
+        // b.rs is open, so its errors have places in its text.
+        let error = |line: u32, offset: Option<usize>| EditorDiagnostic {
+            range: offset.map(|offset| (offset, offset + 1)),
+            diagnostic: Diagnostic {
+                range: Range::new(Position::new(line, 0), Position::new(line, 1)),
+                ..Default::default()
+            },
+        };
+        let errors = [
+            (PathBuf::from("a.rs"), vec![error(1, None), error(2, None)]),
+            (
+                PathBuf::from("b.rs"),
+                vec![error(1, Some(10)), error(2, Some(20))],
+            ),
+            (PathBuf::from("c.rs"), vec![error(1, None), error(2, None)]),
+        ];
+        let line = |line| EditorPosition::Position(Position::new(line, 0));
+        let offset = EditorPosition::Offset;
+        // The caret, by the start of its line, then the previous and the next error.
+        for (from, previous, next) in [
+            (Some(("a.rs", 1)), ("c.rs", line(2)), ("a.rs", line(2))),
+            (Some(("a.rs", 2)), ("a.rs", line(1)), ("b.rs", offset(10))),
+            (Some(("aa.rs", 1)), ("a.rs", line(2)), ("b.rs", offset(10))),
+            (Some(("b.rs", 1)), ("a.rs", line(2)), ("b.rs", offset(20))),
+            (Some(("b.rs", 2)), ("b.rs", offset(10)), ("c.rs", line(1))),
+            (Some(("bb.rs", 1)), ("b.rs", offset(20)), ("c.rs", line(1))),
+            (Some(("c.rs", 1)), ("b.rs", offset(20)), ("c.rs", line(2))),
+            (Some(("c.rs", 2)), ("c.rs", line(1)), ("a.rs", line(1))),
+            (None, ("c.rs", line(2)), ("a.rs", line(1))),
+        ] {
+            let caret = from.map(|(path, line)| {
+                let position = Position::new(line, 0);
+                (PathBuf::from(path), line as usize * 10, position)
+            });
+            for (what, found, expected) in [
+                (
+                    "previous",
+                    previous_in_file_errors_offset(caret.clone(), &errors),
+                    previous,
+                ),
+                ("next", next_in_file_errors_offset(caret, &errors), next),
+            ] {
+                let expected = (PathBuf::from(expected.0), expected.1);
+                assert_eq!(found, expected, "{what} from {from:?}");
+            }
+        }
     }
 }
