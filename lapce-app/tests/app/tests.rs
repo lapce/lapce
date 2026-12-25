@@ -1332,6 +1332,14 @@ pub const ALL: &[Test] = &[
     Test::headless_only("an_untitled_file_saved_once_and_deleted_is_marked_after_a_restart", an_untitled_file_saved_once_and_deleted_is_marked_after_a_restart),
     Test::headless_only("a_server_is_told_the_language_of_the_new_name", a_server_is_told_the_language_of_the_new_name),
     Test::headless_only(
+        "a_hover_is_asked_for_where_the_pointer_rests",
+        a_hover_is_asked_for_where_the_pointer_rests,
+    ),
+    Test::headless_only(
+        "a_setting_is_written_half_a_second_after_the_last_key",
+        a_setting_is_written_half_a_second_after_the_last_key,
+    ),
+    Test::headless_only(
         "changes_just_before_a_folder_is_renamed_are_taken",
         changes_just_before_a_folder_is_renamed_are_taken,
     ),
@@ -11613,4 +11621,78 @@ fn a_server_is_told_the_language_of_the_new_name() {
     };
     lapce.wait_until("x.txt opened", || told("x.txt").is_some());
     assert_eq!(told("x.txt"), told("a.txt"));
+}
+
+/// Moves the headless clock on by `millis`.
+fn pass_time(lapce: &mut Lapce, millis: u64) {
+    lapce.with_headless(move |lapce| {
+        lapce.app.advance_clock(Duration::from_millis(millis))
+    });
+    lapce.settle();
+}
+
+fn a_hover_is_asked_for_where_the_pointer_rests() {
+    use crate::language_server::Script;
+    let line = "alpha alpha alpha alpha\n";
+    let fixture = Fixture::new().file("a.txt", &line.repeat(6));
+    let mut lapce = Lapce::start(fixture.language_server(Script::new()));
+    editor_on_a_txt(&mut lapce);
+    let fixture = lapce.fixture.clone();
+    let received = move |method: &str| -> Vec<serde_json::Value> {
+        let all = fixture.server_received().into_iter();
+        all.filter(|m| m["method"] == method).collect()
+    };
+    lapce.wait_until("the server has the file", || {
+        !received("textDocument/didOpen").is_empty()
+    });
+    let hovered = || -> Vec<u64> {
+        let asked = received("textDocument/hover");
+        asked
+            .iter()
+            .map(|m| m["params"]["position"]["line"].as_u64().unwrap())
+            .collect()
+    };
+
+    let (x, y, ..) = lapce.node_bounds("MultilineTextInput");
+    // The default font size and line height.
+    let over = |line: f64| (x + 60.0, y + 13.0 * 1.5 * (line + 0.5));
+    let rest = |lapce: &mut Lapce, (x, y): (f64, f64), millis: u64| {
+        move_pointer(lapce, x, y);
+        pass_time(lapce, millis);
+    };
+    rest(&mut lapce, over(1.0), 100);
+    rest(&mut lapce, over(3.0), 1000);
+    // Out of the editor in time.
+    rest(&mut lapce, over(2.0), 100);
+    rest(&mut lapce, (x + 60.0, 5.0), 1000);
+    // Off the text in time.
+    rest(&mut lapce, over(2.0), 100);
+    rest(&mut lapce, (x + 60.0, y + 400.0), 1000);
+    rest(&mut lapce, over(4.0), 1000);
+    lapce.wait_until("a hover on the line rested on last", || {
+        hovered().contains(&4)
+    });
+    assert_eq!(hovered(), [3, 4], "the lines a hover was asked for");
+}
+
+fn a_setting_is_written_half_a_second_after_the_last_key() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    editor_on_a_txt(&mut lapce);
+    lapce.run_command("Open Settings");
+    let input = a_settings_input(&mut lapce);
+    lapce.focus(input);
+    lapce.settle();
+    let path = lapce.fixture.profile().join("config").join("settings.toml");
+    let written = || std::fs::read_to_string(&path).unwrap_or_default();
+    let before = written();
+    lapce.press_key("End", &[]);
+    lapce.press_key("Backspace", &[]);
+    pass_time(&mut lapce, 400);
+    lapce.type_keys("7");
+    pass_time(&mut lapce, 200);
+    assert_eq!(written(), before, "200 ms after the last key");
+    pass_time(&mut lapce, 400);
+    lapce.wait_until("font-size = 17 in settings.toml", || {
+        written().contains("font-size = 17")
+    });
 }
