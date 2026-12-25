@@ -195,7 +195,7 @@ impl Fixture {
 
 /// A plugin, in WebAssembly text form, that writes `message` to the host once, on the first
 /// message the host sends it.
-fn plugin_text(message: &str) -> String {
+pub fn plugin_text(message: &str) -> String {
     let data: String = message
         .bytes()
         .map(|b| {

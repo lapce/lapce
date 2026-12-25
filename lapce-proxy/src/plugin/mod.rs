@@ -49,11 +49,11 @@ use lsp_types::{
     InlayHintClientCapabilities, InlayHintParams,
     InlineCompletionClientCapabilities, InlineCompletionParams,
     InlineCompletionResponse, InlineCompletionTriggerKind, Location, MarkupKind,
-    MessageActionItemCapabilities, MessageType, ParameterInformationSettings,
+    MessageActionItemCapabilities, ParameterInformationSettings,
     PartialResultParams, Position, PrepareRenameResponse,
     PublishDiagnosticsClientCapabilities, Range, ReferenceContext, ReferenceParams,
     RenameParams, SelectionRange, SelectionRangeParams, SemanticTokens,
-    SemanticTokensClientCapabilities, SemanticTokensParams, ShowMessageParams,
+    SemanticTokensClientCapabilities, SemanticTokensParams,
     ShowMessageRequestClientCapabilities, SignatureHelp,
     SignatureHelpClientCapabilities, SignatureHelpParams,
     SignatureInformationSettings, SymbolInformation, TextDocumentClientCapabilities,
@@ -83,7 +83,7 @@ use self::{
     catalog::PluginCatalog,
     dap::DapRpcHandler,
     psp::{CloneableCallback, PluginServerRpcHandler, RpcCallback},
-    wasi::{load_volt, start_volt},
+    wasi::{load_volt, reason, start_or_tell},
 };
 use crate::buffer::language_id_from_path;
 
@@ -1570,10 +1570,25 @@ pub fn volt_icon(volt: &VoltMetadata) -> Option<Vec<u8>> {
     std::fs::read(icon).ok()
 }
 
+/// The environment variable that names a test's own registry.
+#[cfg(test)]
+const TEST_REGISTRY: &str = "LAPCE_TEST_REGISTRY";
+
+fn registry() -> String {
+    #[cfg(test)]
+    if let Ok(registry) = std::env::var(TEST_REGISTRY) {
+        return registry;
+    }
+    "https://plugins.lapce.dev".to_string()
+}
+
 pub fn download_volt(volt: &VoltInfo) -> Result<VoltMetadata> {
     let url = format!(
-        "https://plugins.lapce.dev/api/v1/plugins/{}/{}/{}/download",
-        volt.author, volt.name, volt.version
+        "{}/api/v1/plugins/{}/{}/{}/download",
+        registry(),
+        volt.author,
+        volt.name,
+        volt.version
     );
 
     let resp = crate::get_url(url, None)?;
@@ -1621,21 +1636,17 @@ pub fn install_volt(
     configurations: Option<HashMap<String, serde_json::Value>>,
     volt: VoltInfo,
 ) -> Result<()> {
-    let download_volt_result = download_volt(&volt);
-    if download_volt_result.is_err() {
-        catalog_rpc
-            .core_rpc
-            .volt_installing(volt, "Could not download Plugin".to_string());
-    }
-    let meta = download_volt_result?;
+    let meta = match download_volt(&volt) {
+        Ok(meta) => meta,
+        Err(err) => {
+            catalog_rpc.core_rpc.volt_installing(volt, reason(&err));
+            return Err(err);
+        }
+    };
     let local_catalog_rpc = catalog_rpc.clone();
     let local_meta = meta.clone();
 
-    if let Err(err) =
-        start_volt(workspace, configurations, local_catalog_rpc, local_meta)
-    {
-        tracing::error!("{:?}", err);
-    }
+    start_or_tell(workspace, configurations, local_catalog_rpc, local_meta);
     let icon = volt_icon(&meta);
     catalog_rpc.core_rpc.volt_installed(meta, icon);
     Ok(())
@@ -1658,12 +1669,9 @@ fn tell_not_uninstalled(
     volt: &VoltMetadata,
     err: &anyhow::Error,
 ) {
-    core_rpc.show_message(
-        "Uninstall Plugin".to_string(),
-        ShowMessageParams {
-            typ: MessageType::ERROR,
-            message: format!("Could not uninstall {}: {err}", volt.display_name),
-        },
+    core_rpc.show_error(
+        "Uninstall Plugin",
+        format!("Could not uninstall {}: {err}", volt.display_name),
     );
 }
 

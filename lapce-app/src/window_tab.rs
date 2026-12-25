@@ -2342,6 +2342,9 @@ impl WindowTabData {
             CoreNotification::VoltInstalled { volt, icon } => {
                 self.plugin.volt_installed(volt, icon);
             }
+            CoreNotification::VoltInstalling { volt, error } => {
+                self.plugin.volt_not_installed(volt, error);
+            }
             CoreNotification::VoltRemoved { volt, .. } => {
                 self.plugin.volt_removed(volt);
             }

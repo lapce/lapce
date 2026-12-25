@@ -9,7 +9,7 @@ use std::{
 
 use crossbeam_channel::{Receiver, Sender};
 use lsp_types::{
-    CancelParams, CompletionResponse, LogMessageParams, ProgressParams,
+    CancelParams, CompletionResponse, LogMessageParams, MessageType, ProgressParams,
     PublishDiagnosticsParams, ShowMessageParams, SignatureHelp,
 };
 use parking_lot::Mutex;
@@ -342,6 +342,11 @@ impl CoreRpcHandler {
 
     pub fn show_message(&self, title: String, message: ShowMessageParams) {
         self.notification(CoreNotification::ShowMessage { title, message });
+    }
+
+    pub fn show_error(&self, title: &str, message: String) {
+        let typ = MessageType::ERROR;
+        self.show_message(title.to_string(), ShowMessageParams { typ, message });
     }
 
     pub fn log_message(&self, message: LogMessageParams, target: String) {
