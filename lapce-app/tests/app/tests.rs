@@ -1088,6 +1088,14 @@ pub const ALL: &[Test] = &[
         two_quick_clicks_on_the_last_terminal_tabs_x_leave_the_panels_size,
     ),
     Test::headless_only(
+        "a_double_click_on_a_terminals_title_maximizes_after_a_click_on_the_plus",
+        a_double_click_on_a_terminals_title_maximizes_after_a_click_on_the_plus,
+    ),
+    Test::headless_only(
+        "a_second_quick_click_on_a_terminal_tabs_x_leaves_the_panels_size",
+        a_second_quick_click_on_a_terminal_tabs_x_leaves_the_panels_size,
+    ),
+    Test::headless_only(
         "a_double_click_on_the_terminals_header_maximizes_the_panel",
         a_double_click_on_the_terminals_header_maximizes_the_panel,
     ),
@@ -10167,6 +10175,35 @@ fn two_quick_clicks_on_a_terminal_tabs_x_leave_the_panels_size() {
 /// The second click is beside the tabs.
 fn two_quick_clicks_on_the_last_terminal_tabs_x_leave_the_panels_size() {
     assert_eq!(click_twice_on_the_x_of_a_terminal(1), 1);
+}
+
+fn a_double_click_on_a_terminals_title_maximizes_after_a_click_on_the_plus() {
+    let mut lapce = Lapce::start(two_files());
+    let (x, y) = terminal_buttons(&mut lapce, "New Terminal")[0];
+    lapce.click_at(x, y);
+    lapce.settle();
+    pass_time(&mut lapce, 1000);
+    let (x, y) = terminal_buttons(&mut lapce, "Close")[0];
+    lapce.click_at(x - 60.0, y);
+    lapce.click_at(x - 60.0, y);
+    lapce.settle();
+    assert!(is_terminal_maximized(&lapce));
+}
+
+/// The first press is on the title, right beside the X.
+fn a_second_quick_click_on_a_terminal_tabs_x_leaves_the_panels_size() {
+    let mut lapce = Lapce::start(two_files());
+    let (x, y) = terminal_buttons(&mut lapce, "New Terminal")[0];
+    lapce.click_at(x, y);
+    lapce.settle();
+    pass_time(&mut lapce, 1000);
+    let (x, y) = terminal_buttons(&mut lapce, "Close")[1];
+    lapce.click_at(x - 12.0, y);
+    assert_eq!(terminals(&lapce).0.len(), 2);
+    lapce.click_at(x, y);
+    lapce.settle();
+    assert_eq!(terminals(&lapce).0.len(), 1);
+    assert!(!is_terminal_maximized(&lapce));
 }
 
 fn a_double_click_on_the_terminals_header_maximizes_the_panel() {
