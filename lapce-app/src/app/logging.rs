@@ -67,6 +67,8 @@ fn log_file_targets() -> Targets {
         // One line for each call of a plugin, at INFO.
         .with_target("wasmtime", LevelFilter::WARN)
         .with_target("wiggle", LevelFilter::WARN)
+        // Where the ones without a value are.
+        .with_target("tracing::span", LevelFilter::WARN)
         .with_default(LevelFilter::from_level(TraceLevel::INFO))
 }
 
@@ -138,6 +140,7 @@ mod tests {
     fn the_log_file_has_no_line_for_each_call_of_a_plugin() {
         let targets = log_file_targets();
         for target in [
+            "tracing::span",
             "wasmtime_wasi::p1",
             "wasmtime_wasi::p0",
             "wiggle",

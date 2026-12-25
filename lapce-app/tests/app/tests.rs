@@ -11841,9 +11841,7 @@ fn a_file_renamed_in_a_linked_workspace_stays_in_it() {
 
 fn a_language_server_is_told_of_a_rename_as_a_close_and_an_open() {
     use crate::language_server::Script;
-    let mut lapce = Lapce::start(
-        two_files().language_server(crate::language_server::Script::new()),
-    );
+    let mut lapce = Lapce::start(two_files().language_server(Script::new()));
     open_confirmed(&mut lapce, "a.txt");
     let uri = |name: &str| {
         let path = lapce.fixture.workspace().join(name);
@@ -12485,8 +12483,7 @@ fn a_breakpoint_moves_with_its_file() {
 fn a_new_extension_gives_a_file_another_language() {
     use crate::language_server::Script;
     let fixture = Fixture::new().file("x.txt", "fn main() {}\n");
-    let mut lapce =
-        Lapce::start(fixture.language_server(crate::language_server::Script::new()));
+    let mut lapce = Lapce::start(fixture.language_server(Script::new()));
     open_confirmed(&mut lapce, "x.txt");
     let uri = |name: &str| {
         let path = lapce.fixture.workspace().join(name);
@@ -13406,8 +13403,7 @@ fn an_untitled_file_saved_once_and_deleted_is_marked_after_a_restart() {
 fn a_server_is_told_the_language_of_the_new_name() {
     use crate::language_server::Script;
     let fixture = two_files().file("x.rs", "fn main() {}\n");
-    let mut lapce =
-        Lapce::start(fixture.language_server(crate::language_server::Script::new()));
+    let mut lapce = Lapce::start(fixture.language_server(Script::new()));
     open_confirmed(&mut lapce, "a.txt");
     open_confirmed(&mut lapce, "x.rs");
     rename(&mut lapce, "x.rs", "x.txt");
@@ -13436,8 +13432,7 @@ fn a_hover_is_asked_for_where_the_pointer_rests() {
     use crate::language_server::Script;
     let line = "alpha alpha alpha alpha\n";
     let fixture = Fixture::new().file("a.txt", &line.repeat(6));
-    let mut lapce =
-        Lapce::start(fixture.language_server(crate::language_server::Script::new()));
+    let mut lapce = Lapce::start(fixture.language_server(Script::new()));
     editor_on_a_txt(&mut lapce);
     let fixture = lapce.fixture.clone();
     let received = move |method: &str| -> Vec<serde_json::Value> {
