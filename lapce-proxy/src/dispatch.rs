@@ -55,6 +55,7 @@ use crate::{
 
 const OPEN_FILE_EVENT_TOKEN: WatchToken = WatchToken(1);
 const WORKSPACE_EVENT_TOKEN: WatchToken = WatchToken(2);
+const GIT_EVENT_TOKEN: WatchToken = WatchToken(3);
 
 pub struct Dispatcher {
     workspace: Option<PathBuf>,
@@ -100,6 +101,9 @@ impl ProxyHandler for Dispatcher {
                 if let Some(workspace) = self.workspace.as_ref() {
                     self.file_watcher
                         .watch(workspace, true, WORKSPACE_EVENT_TOKEN);
+                    for (path, recursive) in git_folders_outside(workspace) {
+                        self.file_watcher.watch(&path, recursive, GIT_EVENT_TOKEN);
+                    }
                 }
 
                 let plugin_rpc = self.catalog_rpc.clone();
@@ -1635,6 +1639,7 @@ impl FileWatchNotifier {
             match token {
                 OPEN_FILE_EVENT_TOKEN => self.handle_open_file_fs_event(event),
                 WORKSPACE_EVENT_TOKEN => self.handle_workspace_fs_event(event),
+                GIT_EVENT_TOKEN => self.look_soon(Vec::new()),
                 _ => {}
             }
         }
@@ -1644,6 +1649,10 @@ impl FileWatchNotifier {
         let kind = event.kind;
         if kind.is_create() || kind.is_modify() || kind.is_remove() {
             for path in event.paths {
+                let workspace = self.workspace.as_ref();
+                if workspace.is_some_and(|workspace| !path.starts_with(workspace)) {
+                    self.look_soon(Vec::new());
+                }
                 self.open_file_reported(path);
             }
         }
@@ -1682,6 +1691,14 @@ impl FileWatchNotifier {
         } else {
             vec![ExplorerChange::Any]
         };
+        self.look_soon(changes);
+    }
+
+    /// Tells the app of `changes`, and of git's state, once no more has come for a while.
+    fn look_soon(&self, changes: Vec<ExplorerChange>) {
+        let Some(workspace) = self.workspace.clone() else {
+            return;
+        };
         let send = |sender: &Sender<ExplorerChange>| {
             for change in changes {
                 if let Err(err) = sender.send(change) {
@@ -1700,7 +1717,6 @@ impl FileWatchNotifier {
 
         let local_handler = self.workspace_fs_change_handler.clone();
         let core_rpc = self.core_rpc.clone();
-        let workspace = self.workspace.clone().unwrap();
         let last_diff = self.last_diff.clone();
         let copies_that_stay = self.copies_that_stay.clone();
         thread::spawn(move || {
@@ -1748,6 +1764,25 @@ pub struct DiffHunk {
     pub new_start: u32,
     pub new_lines: u32,
     pub header: String,
+}
+
+/// The folders where git writes down a commit, a branch and what is staged, each with whether what
+/// is below it counts too, but for those the workspace's own watch covers.
+fn git_folders_outside(workspace: &Path) -> Vec<(PathBuf, bool)> {
+    let Ok(WorkspaceRepository { repo, .. }) = WorkspaceRepository::of(workspace)
+    else {
+        return Vec::new();
+    };
+    let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.into());
+    let workspace = real(workspace);
+    // A worktree has its own HEAD and index, and its branches in the common folder.
+    let (own, common) = (real(repo.path()), real(repo.commondir()));
+    let mut folders = vec![(common.join("refs"), true), (own.clone(), false)];
+    if common != own {
+        folders.push((common, false));
+    }
+    folders.retain(|(folder, _)| !folder.starts_with(&workspace));
+    folders
 }
 
 /// Tells the app of git's state if it is another than the app was told last.
@@ -2323,8 +2358,9 @@ mod tests {
     use lsp_types::{InlineCompletionTriggerKind, Location, Position, Range, Url};
 
     use super::{
-        Dispatcher, FileWatchNotifier, file_get_head, folder_to_await_in,
-        git_commit, git_diff_new, git_discard_files_changes, git_discard_rename,
+        Dispatcher, FileWatchNotifier, FileWatcher, Notify, WatchToken,
+        file_get_head, folder_to_await_in, git_commit, git_diff_new,
+        git_discard_files_changes, git_discard_rename, git_folders_outside,
         git_get_remote_file_url,
     };
 
@@ -3241,5 +3277,55 @@ mod tests {
         let told =
             messages(folder.path(), ProxyNotification::GitCheckout { reference });
         assert_told(&told, "Git Checkout failure: ", "repository");
+    }
+
+    #[test]
+    fn the_folders_of_git_are_watched_where_the_workspaces_watch_ends() {
+        for (what, folder, root, _held) in opened() {
+            let real = |path: PathBuf| path.canonicalize().unwrap();
+            let repo = git2::Repository::open(&root).unwrap();
+            let watched = git_folders_outside(&folder);
+            let is_inside = what == "the root";
+            for (path, below) in [
+                (repo.path().to_path_buf(), false),
+                (repo.commondir().to_path_buf(), false),
+                (repo.commondir().join("refs"), true),
+            ] {
+                let is_watched = watched.contains(&(real(path), below));
+                assert_eq!(is_watched, !is_inside, "{what}: {watched:?}");
+            }
+            let root = real(root);
+            assert!(watched.iter().all(|(path, _)| *path != root), "{what}");
+        }
+    }
+
+    /// Else each look at git would bring on the next.
+    #[test]
+    fn a_look_at_git_changes_nothing_in_its_folder() {
+        struct Heard(mpsc::Sender<notify::Event>);
+        impl Notify for Heard {
+            fn notify(&self, events: Vec<(WatchToken, notify::Event)>) {
+                for (_, event) in events {
+                    let _ = self.0.send(event);
+                }
+            }
+        }
+        let (folder, repo) = repository(&["a.txt", "b.txt"]);
+        // The index holds a time for b.txt that no longer fits, which `git status` writes anew.
+        fs::write(folder.path().join("b.txt"), "b.txt").unwrap();
+        fs::write(folder.path().join("a.txt"), "changed").unwrap();
+        thread::sleep(Duration::from_millis(300));
+        let (sender, heard) = mpsc::channel();
+        let mut watcher = FileWatcher::new();
+        watcher.notify(Heard(sender));
+        watcher.watch(repo.path(), true, WatchToken(1));
+        // macOS can tell of what was there before.
+        thread::sleep(Duration::from_millis(300));
+        while heard.try_recv().is_ok() {}
+        git_diff_new(folder.path()).unwrap();
+        file_get_head(folder.path(), &folder.path().join("a.txt")).unwrap();
+        assert_eq!(heard.recv_timeout(Duration::from_millis(500)).ok(), None);
+        fs::write(repo.path().join("written"), "").unwrap();
+        assert!(heard.recv_timeout(Duration::from_secs(10)).is_ok());
     }
 }
