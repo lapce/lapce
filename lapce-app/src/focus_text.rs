@@ -82,7 +82,6 @@ pub fn focus_text(
         focus_indices: Vec::new(),
         text_size,
         content,
-        available_text: None,
         available_width: None,
         available_text_layout: None,
         style: Default::default(),
@@ -99,42 +98,36 @@ pub struct FocusText {
     text_size: Rc<Cell<taffy::Size<f32>>>,
     /// The content box from the last layout.
     content: Rc<Cell<Rect>>,
-    available_text: Option<String>,
+    /// The width the text is cut to in `available_text_layout`.
     available_width: Option<f32>,
     available_text_layout: Option<TextLayout>,
     style: Extractor,
 }
 
 impl FocusText {
-    fn set_text_layout(&mut self) {
+    /// Lays out `text`, which starts as the whole text does for `alike` bytes.
+    fn layout(&self, text: &str, alike: usize) -> TextLayout {
+        let font_family: Option<Vec<FamilyOwned>> = self
+            .style
+            .font_family()
+            .as_ref()
+            .map(|font_family| FamilyOwned::parse_list(font_family).collect());
         let mut attrs = Attrs::new()
             .color(self.style.color().unwrap_or(Color::BLACK))
             .font_size(self.style.font_size() as f32)
             .line_height(self.style.line_height());
-        let font_family = self.style.font_family().as_ref().map(|font_family| {
-            let family: Vec<FamilyOwned> =
-                FamilyOwned::parse_list(font_family).collect();
-            family
-        });
         if let Some(font_family) = font_family.as_ref() {
             attrs = attrs.family(font_family);
         }
 
         let mut attrs_list = AttrsList::new(attrs.clone());
-
-        for &i_start in &self.focus_indices {
-            let i_end = self
-                .text
-                .char_indices()
-                .find(|(i, _)| *i == i_start)
-                .map(|(_, c)| c.len_utf8() + i_start);
-            let i_end = if let Some(i_end) = i_end {
-                i_end
-            } else {
+        for &start in self.focus_indices.iter().filter(|start| **start < alike) {
+            let Some(c) = text.get(start..).and_then(|rest| rest.chars().next())
+            else {
                 continue;
             };
             attrs_list.add_span(
-                i_start..i_end,
+                start..start + c.len_utf8(),
                 attrs
                     .clone()
                     .color(self.focus_color)
@@ -143,105 +136,43 @@ impl FocusText {
         }
         let mut text_layout = TextLayout::new();
         text_layout.set_text_center_edge(self.style.text_center_edge());
-        text_layout.set_text(&self.text, attrs_list, None);
+        text_layout.set_text(text, attrs_list, None);
+        text_layout
+    }
+
+    fn set_text_layout(&mut self) {
+        let text_layout = self.layout(&self.text, self.text.len());
         let size = text_layout.size();
         self.text_size.set(taffy::Size {
             width: size.width.ceil() as f32,
             height: size.height as f32,
         });
         self.text_layout = Some(text_layout);
-
-        if let Some(new_text) = self.available_text.as_ref() {
-            let new_text_len = new_text.len();
-
-            let mut attrs = Attrs::new()
-                .color(self.style.color().unwrap_or(Color::BLACK))
-                .font_size(self.style.font_size() as f32);
-            let font_family = self.style.font_family().as_ref().map(|font_family| {
-                let family: Vec<FamilyOwned> =
-                    FamilyOwned::parse_list(font_family).collect();
-                family
-            });
-            if let Some(font_family) = font_family.as_ref() {
-                attrs = attrs.family(font_family);
-            }
-
-            let mut attrs_list = AttrsList::new(attrs.clone());
-
-            for &i_start in &self.focus_indices {
-                if i_start + 3 > new_text_len {
-                    break;
-                }
-                let i_end = self
-                    .text
-                    .char_indices()
-                    .find(|(i, _)| *i == i_start)
-                    .map(|(_, c)| c.len_utf8() + i_start);
-                let i_end = if let Some(i_end) = i_end {
-                    i_end
-                } else {
-                    continue;
-                };
-                attrs_list.add_span(
-                    i_start..i_end,
-                    attrs
-                        .clone()
-                        .color(self.focus_color)
-                        .weight(FontWeight::BOLD),
-                );
-            }
-            let mut text_layout = TextLayout::new();
-            text_layout.set_text_center_edge(self.style.text_center_edge());
-            text_layout.set_text(new_text, attrs_list, None);
-            self.available_text_layout = Some(text_layout);
-        }
+        self.available_width = None;
+        self.available_text_layout = None;
     }
+
     /// Shortens the text with "..." when it is wider than `width`.
     fn fit_text(&mut self, width: f32) {
         let Some(text_layout) = self.text_layout.as_ref() else {
             return;
         };
-        if text_layout.size().width as f32 > width {
-            if self.available_width != Some(width) {
-                let mut dots_text = TextLayout::new();
-                let mut attrs = Attrs::new()
-                    .color(
-                        self.style
-                            .color()
-                            .unwrap_or_else(|| Color::from_rgb8(0xf0, 0xf0, 0xea)),
-                    )
-                    .font_size(self.style.font_size() as f32);
-                let font_family =
-                    self.style.font_family().as_ref().map(|font_family| {
-                        let family: Vec<FamilyOwned> =
-                            FamilyOwned::parse_list(font_family).collect();
-                        family
-                    });
-                if let Some(font_family) = font_family.as_ref() {
-                    attrs = attrs.family(font_family);
-                }
-                dots_text.set_text("...", AttrsList::new(attrs), None);
-
-                let dots_width = dots_text.size().width;
-                let width_left = width as f64 - dots_width;
-                let index = text_layout
-                    .hit_test(Point::new(width_left, 0.0))
-                    .map(|cursor| text_layout.cursor_to_byte_index(&cursor))
-                    .unwrap_or(0);
-
-                let new_text = if index > 0 {
-                    format!("{}...", &self.text[..index])
-                } else {
-                    "".to_string()
-                };
-                self.available_text = Some(new_text);
-                self.available_width = Some(width);
-                self.set_text_layout();
-            }
-        } else {
-            self.available_text = None;
+        if text_layout.size().width as f32 <= width {
             self.available_width = None;
             self.available_text_layout = None;
+        } else if self.available_width != Some(width) {
+            let dots_width = self.layout("...", 0).size().width;
+            let index = text_layout
+                .hit_test(Point::new(width as f64 - dots_width, 0.0))
+                .map(|cursor| text_layout.cursor_to_byte_index(&cursor))
+                .unwrap_or(0);
+            let text = if index > 0 {
+                format!("{}...", &self.text[..index])
+            } else {
+                String::new()
+            };
+            self.available_text_layout = Some(self.layout(&text, index));
+            self.available_width = Some(width);
         }
     }
 }
@@ -303,6 +234,8 @@ impl View for FocusText {
 mod tests {
     use floem::{
         headless::{HeadlessHarness, TestRoot},
+        kurbo::Point,
+        paint::PaintEntry,
         peniko::Color,
         prelude::*,
     };
@@ -394,5 +327,92 @@ mod tests {
         size.set(20.0);
         harness.settle().unwrap();
         assert_eq!(sizes()[0], sizes()[1]);
+    }
+
+    /// The id and place of each glyph a frame draws of `text`, in a box of `width` with lines
+    /// twice as high as the text.
+    fn glyphs(harness: &mut HeadlessHarness) -> Vec<(u32, Point)> {
+        harness.settle().unwrap();
+        let record = harness.paint_record();
+        let glyphs = record.entries().iter().flat_map(|entry| match entry {
+            PaintEntry::Glyphs { glyphs, .. } => glyphs.clone(),
+            _ => Vec::new(),
+        });
+        glyphs.map(|glyph| (glyph.id, glyph.baseline)).collect()
+    }
+
+    fn in_a_box(text: RwSignal<String>, width: f64) -> HeadlessHarness {
+        marked_in_a_box(text, vec![1], RwSignal::new(width))
+    }
+
+    const MARK: Color = Color::from_rgb8(1, 2, 3);
+
+    fn marked_in_a_box(
+        text: RwSignal<String>,
+        marks: Vec<usize>,
+        width: RwSignal<f64>,
+    ) -> HeadlessHarness {
+        let root = TestRoot::new();
+        let view = focus_text(move || text.get(), move || marks.clone(), || MARK)
+            .style(move |s| s.width(width.get()).font_size(10.0).line_height(2.0));
+        HeadlessHarness::new(root, Stack::horizontal().children(view))
+    }
+
+    /// The ids of the glyphs a frame draws in the colour of the marks.
+    fn marked(harness: &mut HeadlessHarness) -> Vec<u32> {
+        harness.settle().unwrap();
+        let record = harness.paint_record();
+        let glyphs = record.entries().iter().flat_map(|entry| match entry {
+            PaintEntry::Glyphs { glyphs, brush, .. } if *brush == MARK.into() => {
+                glyphs.clone()
+            }
+            _ => Vec::new(),
+        });
+        glyphs.map(|glyph| glyph.id).collect()
+    }
+
+    #[test]
+    fn a_cut_text_stands_where_the_whole_one_does() {
+        let text = RwSignal::new("a text too long for its box".to_string());
+        let whole = glyphs(&mut in_a_box(text, 500.0));
+        let cut = glyphs(&mut in_a_box(text, 80.0));
+        assert!(cut.len() < whole.len(), "{} glyphs are cut", cut.len());
+        assert_eq!(cut[0], whole[0]);
+    }
+
+    #[test]
+    fn a_cut_text_that_changes_is_drawn_anew() {
+        let text = RwSignal::new("a text too long for its box".to_string());
+        let mut harness = in_a_box(text, 80.0);
+        glyphs(&mut harness);
+        let other = "other words, as long as those before";
+        text.set(other.to_string());
+        let fresh = RwSignal::new(other.to_string());
+        assert_eq!(glyphs(&mut harness), glyphs(&mut in_a_box(fresh, 80.0)));
+    }
+
+    #[test]
+    fn a_cut_text_marks_what_is_left_of_it_and_not_the_dots() {
+        let text = RwSignal::new("a text too long for its box".to_string());
+        let width = RwSignal::new(80.0);
+        // The marked letters are one glyph each, like all of this text.
+        let whole =
+            glyphs(&mut marked_in_a_box(text, vec![2], RwSignal::new(500.0)));
+        let cut_at = glyphs(&mut marked_in_a_box(text, vec![2], width)).len() - 3;
+        let mut harness = marked_in_a_box(text, vec![2, cut_at, cut_at + 1], width);
+        assert_eq!(glyphs(&mut harness).len() - 3, cut_at);
+        assert_eq!(marked(&mut harness), [whole[2].0]);
+    }
+
+    #[test]
+    fn a_cut_text_follows_the_width_of_its_box() {
+        let text = RwSignal::new("a text too long for its box".to_string());
+        let width = RwSignal::new(60.0);
+        let mut harness = marked_in_a_box(text, vec![1], width);
+        for to in [60.0, 90.0, 70.0, 500.0, 80.0] {
+            width.set(to);
+            let fresh = glyphs(&mut in_a_box(text, to));
+            assert_eq!(glyphs(&mut harness), fresh, "{to} wide");
+        }
     }
 }
