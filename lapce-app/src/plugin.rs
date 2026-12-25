@@ -828,7 +828,7 @@ pub fn plugin_info_view(plugin: PluginData, volt: VoltID) -> impl View {
 
     Scroll::new(
         Stack::new()
-            .stateful_children(
+            .children_from(
                 move || plugin_info.get(),
                 move |plugin_info| {
                     Stack::new()
