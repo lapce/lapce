@@ -14,7 +14,8 @@ use alacritty_terminal::{event::WindowSize, event_loop::Msg};
 use anyhow::{Context, Result, anyhow};
 use crossbeam_channel::Sender;
 use git2::{
-    DiffOptions, ErrorCode::NotFound, Oid, Repository, build::CheckoutBuilder,
+    DiffOptions, ErrorCode::NotFound, Oid, Repository, RepositoryOpenFlags,
+    build::CheckoutBuilder,
 };
 use grep_matcher::Matcher;
 use grep_regex::RegexMatcherBuilder;
@@ -1705,24 +1706,88 @@ fn git_init(workspace_path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The repository a workspace is in, with the paths its files have for Lapce.
+struct WorkspaceRepository {
+    repo: Repository,
+    workspace: PathBuf,
+    /// The workspace's own path in the repository, where it is in the repository's folder.
+    inside: Option<PathBuf>,
+    /// The repository's folder, by the workspace's own path to it where that has it.
+    root: PathBuf,
+}
+
+impl WorkspaceRepository {
+    fn of(workspace: &Path) -> Result<Self> {
+        // `Repository::discover` forgets the folder of a `.git` file that names another.
+        let repo = Repository::open_ext(
+            workspace,
+            RepositoryOpenFlags::CROSS_FS,
+            &[] as &[&Path],
+        )?;
+        let root = repo
+            .workdir()
+            .ok_or_else(|| anyhow!("The repository has no working folder"))?;
+        // git follows links on its way to the folder.
+        let real = root.canonicalize()?;
+        let inside = workspace
+            .canonicalize()?
+            .strip_prefix(&real)
+            .ok()
+            .map(Path::to_path_buf);
+        let root = inside
+            .as_ref()
+            .filter(|inside| workspace.ends_with(inside))
+            .and_then(|inside| {
+                workspace.ancestors().nth(inside.components().count())
+            })
+            .filter(|above| above.canonicalize().is_ok_and(|above| above == real))
+            .map_or_else(|| root.components().collect(), Path::to_path_buf);
+        Ok(Self {
+            workspace: workspace.to_path_buf(),
+            inside,
+            root,
+            repo,
+        })
+    }
+
+    /// The path of the file that git knows as `path`.
+    fn path_of(&self, path: &Path) -> PathBuf {
+        self.inside
+            .as_ref()
+            .and_then(|inside| path.strip_prefix(inside).ok())
+            .map_or_else(|| self.root.join(path), |path| self.workspace.join(path))
+    }
+
+    /// What git knows the file at `path` as.
+    fn path_in_git(&self, path: &Path) -> Result<PathBuf> {
+        if let Some(inside) = &self.inside
+            && let Ok(path) = path.strip_prefix(&self.workspace)
+        {
+            return Ok(inside.join(path));
+        }
+        Ok(path.strip_prefix(&self.root)?.to_path_buf())
+    }
+}
+
 fn git_commit(
     workspace_path: &Path,
     message: &str,
     diffs: Vec<FileDiff>,
 ) -> Result<()> {
-    let repo = Repository::discover(workspace_path)?;
+    let files = WorkspaceRepository::of(workspace_path)?;
+    let repo = &files.repo;
     let mut index = repo.index()?;
     for diff in diffs {
         match diff {
             FileDiff::Modified(p) | FileDiff::Added(p) => {
-                index.add_path(p.strip_prefix(workspace_path)?)?;
+                index.add_path(&files.path_in_git(&p)?)?;
             }
             FileDiff::Renamed(a, d) => {
-                index.add_path(a.strip_prefix(workspace_path)?)?;
-                index.remove_path(d.strip_prefix(workspace_path)?)?;
+                index.add_path(&files.path_in_git(&a)?)?;
+                index.remove_path(&files.path_in_git(&d)?)?;
             }
             FileDiff::Deleted(p) => {
-                index.remove_path(p.strip_prefix(workspace_path)?)?;
+                index.remove_path(&files.path_in_git(&p)?)?;
             }
         }
     }
@@ -1761,7 +1826,7 @@ fn git_commit(
 }
 
 fn git_checkout(workspace_path: &Path, reference: &str) -> Result<()> {
-    let repo = Repository::discover(workspace_path)?;
+    let WorkspaceRepository { repo, .. } = WorkspaceRepository::of(workspace_path)?;
     let (object, reference) = repo.revparse_ext(reference)?;
     repo.checkout_tree(&object, None)?;
     repo.set_head(reference.unwrap().name().unwrap())?;
@@ -1772,7 +1837,7 @@ fn git_discard_files_changes<'a>(
     workspace_path: &Path,
     files: impl Iterator<Item = &'a Path>,
 ) -> Result<()> {
-    let repo = Repository::discover(workspace_path)?;
+    let repository = WorkspaceRepository::of(workspace_path)?;
 
     let mut checkout_b = CheckoutBuilder::new();
     checkout_b
@@ -1782,8 +1847,7 @@ fn git_discard_files_changes<'a>(
 
     let mut had_path = false;
     for path in files {
-        // Remove the workspace path so it is relative to the folder
-        if let Ok(path) = path.strip_prefix(workspace_path) {
+        if let Ok(path) = repository.path_in_git(path) {
             had_path = true;
             checkout_b.path(path);
         }
@@ -1796,13 +1860,15 @@ fn git_discard_files_changes<'a>(
         return Ok(());
     }
 
-    repo.checkout_index(None, Some(&mut checkout_b))?;
+    repository
+        .repo
+        .checkout_index(None, Some(&mut checkout_b))?;
 
     Ok(())
 }
 
 fn git_discard_workspace_changes(workspace_path: &Path) -> Result<()> {
-    let repo = Repository::discover(workspace_path)?;
+    let WorkspaceRepository { repo, .. } = WorkspaceRepository::of(workspace_path)?;
     let mut checkout_b = CheckoutBuilder::new();
     checkout_b.force();
 
@@ -1812,31 +1878,32 @@ fn git_discard_workspace_changes(workspace_path: &Path) -> Result<()> {
 }
 
 fn git_delta_format(
-    workspace_path: &Path,
+    files: &WorkspaceRepository,
     delta: &git2::DiffDelta,
 ) -> Option<(git2::Delta, git2::Oid, PathBuf)> {
     match delta.status() {
         git2::Delta::Added | git2::Delta::Untracked => Some((
             git2::Delta::Added,
             delta.new_file().id(),
-            delta.new_file().path().map(|p| workspace_path.join(p))?,
+            delta.new_file().path().map(|p| files.path_of(p))?,
         )),
         git2::Delta::Deleted => Some((
             git2::Delta::Deleted,
             delta.old_file().id(),
-            delta.old_file().path().map(|p| workspace_path.join(p))?,
+            delta.old_file().path().map(|p| files.path_of(p))?,
         )),
         git2::Delta::Modified => Some((
             git2::Delta::Modified,
             delta.new_file().id(),
-            delta.new_file().path().map(|p| workspace_path.join(p))?,
+            delta.new_file().path().map(|p| files.path_of(p))?,
         )),
         _ => None,
     }
 }
 
 fn git_diff_new(workspace_path: &Path) -> Option<DiffInfo> {
-    let repo = Repository::discover(workspace_path).ok()?;
+    let files = WorkspaceRepository::of(workspace_path).ok()?;
+    let repo = &files.repo;
     let name = match repo.head() {
         Ok(head) => head.shorthand().ok()?.to_string(),
         _ => "(No branch)".to_owned(),
@@ -1870,7 +1937,7 @@ fn git_diff_new(workspace_path: &Path) -> Option<DiffInfo> {
         )
         .ok()?;
     for delta in diff.deltas() {
-        if let Some(delta) = git_delta_format(workspace_path, &delta) {
+        if let Some(delta) = git_delta_format(&files, &delta) {
             deltas.push(delta);
         }
     }
@@ -1886,7 +1953,7 @@ fn git_diff_new(workspace_path: &Path) -> Option<DiffInfo> {
 
     if let Some(cached_diff) = cached_diff {
         for delta in cached_diff.deltas() {
-            if let Some(delta) = git_delta_format(workspace_path, &delta) {
+            if let Some(delta) = git_delta_format(&files, &delta) {
                 deltas.push(delta);
             }
         }
@@ -1941,10 +2008,11 @@ fn git_diff_new(workspace_path: &Path) -> Option<DiffInfo> {
 }
 
 fn file_get_head(workspace_path: &Path, path: &Path) -> Result<(String, String)> {
-    let repo = Repository::discover(workspace_path)?;
+    let files = WorkspaceRepository::of(workspace_path)?;
+    let repo = &files.repo;
     let head = repo.head()?;
     let tree = head.peel_to_tree()?;
-    let tree_entry = tree.get_path(path.strip_prefix(workspace_path)?)?;
+    let tree_entry = tree.get_path(&files.path_in_git(path)?)?;
     let blob = repo.find_blob(tree_entry.id())?;
     let id = blob.id().to_string();
     let content = std::str::from_utf8(blob.content())
@@ -1954,7 +2022,8 @@ fn file_get_head(workspace_path: &Path, path: &Path) -> Result<(String, String)>
 }
 
 fn git_get_remote_file_url(workspace_path: &Path, file: &Path) -> Result<String> {
-    let repo = Repository::discover(workspace_path)?;
+    let files = WorkspaceRepository::of(workspace_path)?;
+    let repo = &files.repo;
     let head = repo.head()?;
     let target_remote = repo.find_remote(
         repo.branch_upstream_remote(head.name().unwrap())?
@@ -1988,8 +2057,8 @@ fn git_get_remote_file_url(workspace_path: &Path, file: &Path) -> Result<String>
 
     let commit = head.peel_to_commit()?.id();
 
-    let file_path = file
-        .strip_prefix(workspace_path)?
+    let file_path = files.path_in_git(file)?;
+    let file_path = file_path
         .to_str()
         .ok_or(anyhow!("Couldn't convert file path to str"))?;
 
