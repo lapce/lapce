@@ -102,6 +102,10 @@ pub enum ProxyRequest {
         path: PathBuf,
         positions: Vec<Position>,
     },
+    GitCommit {
+        message: String,
+        diffs: Vec<FileDiff>,
+    },
     GitGetRemoteFileUrl {
         file: PathBuf,
     },
@@ -314,10 +318,6 @@ pub enum ProxyNotification {
     },
     EnableVolt {
         volt: VoltInfo,
-    },
-    GitCommit {
-        message: String,
-        diffs: Vec<FileDiff>,
     },
     GitCheckout {
         reference: String,
@@ -710,8 +710,13 @@ impl ProxyRpcHandler {
         self.notification(ProxyNotification::GitInit {});
     }
 
-    pub fn git_commit(&self, message: String, diffs: Vec<FileDiff>) {
-        self.notification(ProxyNotification::GitCommit { message, diffs });
+    pub fn git_commit(
+        &self,
+        message: String,
+        diffs: Vec<FileDiff>,
+        f: impl ProxyCallback + 'static,
+    ) {
+        self.request_async(ProxyRequest::GitCommit { message, diffs }, f);
     }
 
     pub fn git_checkout(&self, reference: String) {

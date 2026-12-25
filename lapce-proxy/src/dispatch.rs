@@ -11,11 +11,11 @@ use std::{
 };
 
 use alacritty_terminal::{event::WindowSize, event_loop::Msg};
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
 use crossbeam_channel::Sender;
 use git2::{
     DiffOptions, ErrorCode::NotFound, IndexEntry, IndexTime, Oid, Repository,
-    RepositoryOpenFlags, build::CheckoutBuilder,
+    RepositoryOpenFlags, Status, build::CheckoutBuilder,
 };
 use grep_matcher::Matcher;
 use grep_regex::RegexMatcherBuilder;
@@ -344,54 +344,33 @@ impl ProxyHandler for Dispatcher {
                     tracing::error!("{:?}", err);
                 }
             }
-            GitCommit { message, diffs } => {
-                if let Some(workspace) = self.workspace.as_ref() {
-                    match git_commit(workspace, &message, diffs) {
-                        Ok(()) => self.report_git_changes(),
-                        Err(e) => {
-                            self.core_rpc.show_message(
-                                "Git Commit failure".to_owned(),
-                                ShowMessageParams {
-                                    typ: MessageType::ERROR,
-                                    message: e.to_string(),
-                                },
-                            );
-                        }
-                    }
-                }
-            }
             GitCheckout { reference } => {
                 if let Some(workspace) = self.workspace.as_ref() {
                     match git_checkout(workspace, &reference) {
                         Ok(()) => self.report_git_changes(),
-                        Err(e) => eprintln!("{e:?}"),
+                        Err(e) => self.show_git_error("Git Checkout failure", &e),
                     }
                 }
             }
             GitDiscardFilesChanges { files } => {
                 if let Some(workspace) = self.workspace.as_ref() {
-                    match git_discard_files_changes(
+                    if let Err(e) = git_discard_files_changes(
                         workspace,
                         files.iter().map(AsRef::as_ref),
                     ) {
-                        Ok(()) => self.report_git_changes(),
-                        Err(e) => eprintln!("{e:?}"),
+                        self.show_git_error("Git Discard failure", &e);
                     }
+                    self.report_git_changes();
                 }
             }
             GitDiscardRename { old, new } => {
                 if let Some(workspace) = self.workspace.as_ref() {
-                    if let Err(e) = git_discard_rename(workspace, &old, &new) {
-                        self.core_rpc.show_message(
-                            "Discard Changes".to_owned(),
-                            ShowMessageParams {
-                                typ: MessageType::ERROR,
-                                message: format!(
-                                    "Can't bring {} back: {e}",
-                                    old.display()
-                                ),
-                            },
-                        );
+                    let discarded = git_discard_rename(workspace, &old, &new)
+                        .with_context(|| {
+                            format!("Can't bring {} back", old.display())
+                        });
+                    if let Err(e) = discarded {
+                        self.show_git_error("Git Discard failure", &e);
                     }
                     self.report_git_changes();
                 }
@@ -400,7 +379,7 @@ impl ProxyHandler for Dispatcher {
                 if let Some(workspace) = self.workspace.as_ref() {
                     match git_discard_workspace_changes(workspace) {
                         Ok(()) => self.report_git_changes(),
-                        Err(e) => eprintln!("{e:?}"),
+                        Err(e) => self.show_git_error("Git Discard failure", &e),
                     }
                 }
             }
@@ -408,7 +387,7 @@ impl ProxyHandler for Dispatcher {
                 if let Some(workspace) = self.workspace.as_ref() {
                     match git_init(workspace) {
                         Ok(()) => (),
-                        Err(e) => eprintln!("{e:?}"),
+                        Err(e) => self.show_git_error("Git Init failure", &e),
                     }
                 }
             }
@@ -560,6 +539,27 @@ impl ProxyHandler for Dispatcher {
                     },
                 );
             }
+            GitCommit { message, diffs } => {
+                let commit = self
+                    .workspace
+                    .as_ref()
+                    .ok_or_else(|| anyhow!("No folder is open"))
+                    .and_then(|workspace| git_commit(workspace, &message, diffs));
+                let result = match commit {
+                    Ok(()) => {
+                        self.report_git_changes();
+                        Ok(ProxyResponse::Success {})
+                    }
+                    Err(e) => {
+                        self.show_git_error("Git Commit failure", &e);
+                        Err(RpcError {
+                            code: 0,
+                            message: e.to_string(),
+                        })
+                    }
+                };
+                self.respond_rpc(id, result);
+            }
             GitGetRemoteFileUrl { file } => {
                 if let Some(workspace) = self.workspace.as_ref() {
                     match git_get_remote_file_url(workspace, &file) {
@@ -567,7 +567,16 @@ impl ProxyHandler for Dispatcher {
                             id,
                             Ok(ProxyResponse::GitGetRemoteFileUrl { file_url: s }),
                         ),
-                        Err(e) => eprintln!("{e:?}"),
+                        Err(e) => {
+                            self.show_git_error("Git Remote failure", &e);
+                            self.respond_rpc(
+                                id,
+                                Err(RpcError {
+                                    code: 0,
+                                    message: e.to_string(),
+                                }),
+                            );
+                        }
                     }
                 }
             }
@@ -1346,6 +1355,25 @@ impl Dispatcher {
         }
     }
 
+    /// Shows in the app what git refused, in git's words.
+    fn show_git_error(&self, title: &str, error: &anyhow::Error) {
+        let words: Vec<_> = error
+            .chain()
+            .map(|cause| match cause.downcast_ref::<git2::Error>() {
+                // It would add its class and code, which say nothing to a reader.
+                Some(error) => error.message().to_string(),
+                None => cause.to_string(),
+            })
+            .collect();
+        self.core_rpc.show_message(
+            title.to_owned(),
+            ShowMessageParams {
+                typ: MessageType::ERROR,
+                message: words.join(": "),
+            },
+        );
+    }
+
     /// Tells the app of git's state, which no watch does for what is outside the workspace.
     fn report_git_changes(&self) {
         let Some(workspace) = self.workspace.clone() else {
@@ -1801,6 +1829,12 @@ impl WorkspaceRepository {
             .collect()
     }
 
+    /// The file at `path` for a message: as git knows it, if it does.
+    fn name_of(&self, path: &Path) -> String {
+        let in_git = self.path_in_git(path);
+        in_git.as_deref().unwrap_or(path).display().to_string()
+    }
+
     /// What git knows the file at `path` as.
     fn path_in_git(&self, path: &Path) -> Result<PathBuf> {
         if let Some(inside) = &self.inside
@@ -1824,16 +1858,20 @@ fn git_commit(
     // case the two names of one can be the same to it.
     for diff in &diffs {
         if let FileDiff::Deleted(old) | FileDiff::Renamed { old, .. } = diff {
-            index.remove_path(&files.path_in_git(old)?)?;
+            files
+                .path_in_git(old)
+                .and_then(|old| Ok(index.remove_path(&old)?))
+                .with_context(|| files.name_of(old))?;
         }
     }
     for diff in &diffs {
         match diff {
             FileDiff::Modified(new)
             | FileDiff::Added(new)
-            | FileDiff::Renamed { new, .. } => {
-                index.add_path(&files.path_in_git(new)?)?;
-            }
+            | FileDiff::Renamed { new, .. } => files
+                .path_in_git(new)
+                .and_then(|new| Ok(index.add_path(&new)?))
+                .with_context(|| files.name_of(new))?,
             FileDiff::Deleted(_) => {}
         }
     }
@@ -1873,10 +1911,16 @@ fn git_commit(
 
 fn git_checkout(workspace_path: &Path, reference: &str) -> Result<()> {
     let WorkspaceRepository { repo, .. } = WorkspaceRepository::of(workspace_path)?;
-    let (object, reference) = repo.revparse_ext(reference)?;
-    repo.checkout_tree(&object, None)?;
-    repo.set_head(reference.unwrap().name().unwrap())?;
-    Ok(())
+    let checkout = || {
+        let (object, found) = repo.revparse_ext(reference)?;
+        repo.checkout_tree(&object, None)?;
+        match found.as_ref().map(|found| found.name()).transpose()? {
+            Some(name) => repo.set_head(name)?,
+            None => repo.set_head_detached(object.id())?,
+        }
+        Ok::<_, anyhow::Error>(())
+    };
+    checkout().with_context(|| reference.to_string())
 }
 
 fn git_discard_files_changes<'a>(
@@ -1884,32 +1928,44 @@ fn git_discard_files_changes<'a>(
     files: impl Iterator<Item = &'a Path>,
 ) -> Result<()> {
     let repository = WorkspaceRepository::of(workspace_path)?;
-
-    let mut checkout_b = CheckoutBuilder::new();
-    checkout_b
-        .update_only(false)
-        .force()
-        .disable_pathspec_match(true);
-
-    let mut had_path = false;
+    let repo = &repository.repo;
+    let index = repo.index()?;
     for path in files {
-        if let Ok(path) = repository.path_in_git(path) {
-            had_path = true;
-            checkout_b.path(path);
-        }
+        let discard = || {
+            let path = repository.path_in_git(path)?;
+            let staged = Status::INDEX_NEW
+                | Status::INDEX_MODIFIED
+                | Status::INDEX_DELETED
+                | Status::INDEX_TYPECHANGE;
+            let is_staged = repo.status_file(&path)?.intersects(staged);
+            let staged_stays = "The change is staged, and a discard leaves that";
+            if index.get_path(&path, 0).is_none() {
+                if is_staged {
+                    bail!(staged_stays);
+                }
+                bail!("Not in git's index, so there is nothing to restore it from");
+            }
+            // A checkout with no path takes every file.
+            let mut checkout = CheckoutBuilder::new();
+            checkout
+                .update_only(false)
+                .force()
+                .disable_pathspec_match(true)
+                .path(&path);
+            repo.checkout_index(None, Some(&mut checkout))?;
+            // libgit2 passes over a name it can't read, without an error.
+            let changed =
+                Status::WT_MODIFIED | Status::WT_DELETED | Status::WT_TYPECHANGE;
+            if repo.status_file(&path)?.intersects(changed) {
+                bail!("The file is still changed");
+            }
+            if is_staged {
+                bail!(staged_stays);
+            }
+            Ok(())
+        };
+        discard().with_context(|| repository.name_of(path))?;
     }
-
-    if !had_path {
-        // If there we no paths then we do nothing
-        // because the default behavior of checkout builder is to select all files
-        // if it is not given a path
-        return Ok(());
-    }
-
-    repository
-        .repo
-        .checkout_index(None, Some(&mut checkout_b))?;
-
     Ok(())
 }
 
@@ -2270,8 +2326,8 @@ mod tests {
         disk::Overwrite,
         file::PathObject,
         proxy::{
-            PathRequest, ProxyNotification, ProxyRequest, ProxyResponse,
-            ProxyRpcHandler,
+            PathRequest, ProxyHandler, ProxyNotification, ProxyRequest,
+            ProxyResponse, ProxyRpcHandler,
         },
         source_control::{FileDiff, FileDiffKind},
     };
@@ -2337,6 +2393,10 @@ mod tests {
             GetSelectionRange {
                 path: p(),
                 positions: vec![position],
+            },
+            GitCommit {
+                message: String::new(),
+                diffs: vec![FileDiff::Added(p())],
             },
             GitGetRemoteFileUrl { file: p() },
             GetReferences {
@@ -2596,10 +2656,6 @@ mod tests {
                 ),
                 rev: 1,
             },
-            GitCommit {
-                message: String::new(),
-                diffs: vec![FileDiff::Added(path.clone())],
-            },
             GitDiscardFilesChanges {
                 files: vec![path.clone()],
             },
@@ -2664,11 +2720,15 @@ mod tests {
                 fs::write(folder.path().join(file), "changed").unwrap();
             }
             let path = folder.path().join(name);
-            git_discard_files_changes(folder.path(), [path.as_path()].into_iter())
-                .unwrap();
-            let text = |file| fs::read_to_string(folder.path().join(file)).unwrap();
+            let discarded = git_discard_files_changes(
+                folder.path(),
+                [path.as_path()].into_iter(),
+            );
             // libgit2 does not find a path with a backslash in it.
-            if !name.contains('\\') && text(name) != name {
+            let is_found = !name.contains('\\');
+            assert_eq!(discarded.is_ok(), is_found, "{name}: {discarded:?}");
+            let text = |file| fs::read_to_string(folder.path().join(file)).unwrap();
+            if is_found && text(name) != name {
                 wrong.push(format!("{name} keeps its changes"));
             }
             if text(other) != "changed" {
@@ -2879,7 +2939,7 @@ mod tests {
         }
         for old in names {
             for both in [true, false] {
-                let (folder, repo) = repository(&[old, "i.txt"]);
+                let (folder, repo) = repository(&[old, "i.txt", "d.txt"]);
                 let root = folder.path();
                 rename(&repo, old, "new.txt", both);
                 let _ = fs::remove_dir(root.join("sub"));
@@ -2892,13 +2952,17 @@ mod tests {
                     }],
                     "{old}, {both}"
                 );
-                fs::write(root.join("i.txt"), "changed").unwrap();
+                fs::write(root.join("d.txt"), "changed").unwrap();
+                fs::remove_file(root.join("i.txt")).unwrap();
                 fs::remove_file(&new_path).unwrap();
                 git_discard_rename(root, &old_path, &new_path).unwrap();
                 assert_eq!(fs::read_to_string(&old_path).unwrap(), old);
                 assert_eq!(
                     git_diff_new(root).unwrap().diffs,
-                    [FileDiff::Modified(root.join("i.txt"))],
+                    [
+                        FileDiff::Modified(root.join("d.txt")),
+                        FileDiff::Deleted(root.join("i.txt")),
+                    ],
                     "{old}, {both}"
                 );
             }
@@ -3038,5 +3102,225 @@ mod tests {
             assert_eq!(root.join("a").is_file(), !other);
             assert_eq!(root.join("a/other").is_file(), other);
         }
+    }
+
+    /// What Lapce is told of `notification`, sent to the proxy with `folder` open.
+    fn messages(folder: &Path, notification: ProxyNotification) -> Vec<String> {
+        messages_after(folder, |proxy| proxy.handle_notification(notification))
+    }
+
+    fn messages_after(
+        folder: &Path,
+        f: impl FnOnce(&mut Dispatcher),
+    ) -> Vec<String> {
+        let core_rpc = CoreRpcHandler::new();
+        let mut dispatcher =
+            Dispatcher::new(core_rpc.clone(), ProxyRpcHandler::new());
+        dispatcher.workspace = Some(folder.to_path_buf());
+        f(&mut dispatcher);
+        core_rpc
+            .rx()
+            .try_iter()
+            .filter_map(|rpc| match rpc {
+                CoreRpc::Notification(rpc) => match *rpc {
+                    CoreNotification::ShowMessage { title, message } => {
+                        Some(format!("{title}: {}", message.message))
+                    }
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Keeps git from writing the index, as another git at work does.
+    fn lock_the_index(repo: &git2::Repository) {
+        fs::write(repo.path().join("index.lock"), "").unwrap();
+    }
+
+    fn assert_told(told: &[String], start: &str, words: &str) {
+        assert!(!told.iter().any(|t| t.contains("class=")), "{told:?}");
+        assert!(
+            matches!(told, [one] if one.starts_with(start) && one.contains(words)),
+            "{start:?} .. {words:?} in {told:?}"
+        );
+    }
+
+    #[test]
+    fn a_discard_that_git_refuses_is_told() {
+        let (folder, repo) = repository(&["sub/a.txt"]);
+        let path = folder.path().join("sub/a.txt");
+        fs::write(&path, "changed").unwrap();
+        lock_the_index(&repo);
+        let files = vec![path];
+        let told = messages(
+            folder.path(),
+            ProxyNotification::GitDiscardFilesChanges { files },
+        );
+        assert_told(&told, "Git Discard failure: sub", "lock");
+    }
+
+    #[test]
+    fn a_discard_that_leaves_a_staged_change_is_told() {
+        for (then, on_disk) in [
+            (None, Some("staged")),
+            (Some("changed again"), Some("staged")),
+        ] {
+            let (folder, repo) = repository(&["a.txt"]);
+            let path = folder.path().join("a.txt");
+            fs::write(&path, "staged").unwrap();
+            let mut index = repo.index().unwrap();
+            index.add_path(Path::new("a.txt")).unwrap();
+            index.write().unwrap();
+            if let Some(then) = then {
+                fs::write(&path, then).unwrap();
+            }
+            let files = vec![path.clone()];
+            let told = messages(
+                folder.path(),
+                ProxyNotification::GitDiscardFilesChanges { files },
+            );
+            assert_told(&told, "Git Discard failure: a.txt: ", "staged");
+            assert_eq!(fs::read_to_string(&path).ok().as_deref(), on_disk);
+        }
+    }
+
+    #[test]
+    fn a_discard_that_fails_still_reports_the_changes() {
+        let (folder, repo) = repository(&["a.txt"]);
+        let path = folder.path().join("a.txt");
+        fs::write(&path, "staged").unwrap();
+        let mut index = repo.index().unwrap();
+        index.add_path(Path::new("a.txt")).unwrap();
+        index.write().unwrap();
+        fs::write(&path, "changed again").unwrap();
+        let core_rpc = CoreRpcHandler::new();
+        let mut dispatcher =
+            Dispatcher::new(core_rpc.clone(), ProxyRpcHandler::new());
+        dispatcher.workspace = Some(folder.path().to_path_buf());
+        let files = vec![path];
+        dispatcher.handle_notification(ProxyNotification::GitDiscardFilesChanges {
+            files,
+        });
+        let reported = std::iter::from_fn(|| {
+            core_rpc.rx().recv_timeout(Duration::from_secs(10)).ok()
+        })
+        .any(|rpc| {
+            matches!(rpc, CoreRpc::Notification(rpc)
+                if matches!(*rpc, CoreNotification::DiffInfo { .. }))
+        });
+        assert!(reported);
+    }
+
+    #[test]
+    fn a_discard_of_a_staged_deletion_is_told_to_do_nothing() {
+        let (folder, repo) = repository(&["a.txt"]);
+        let path = folder.path().join("a.txt");
+        fs::remove_file(&path).unwrap();
+        let mut index = repo.index().unwrap();
+        index.remove_path(Path::new("a.txt")).unwrap();
+        index.write().unwrap();
+        let files = vec![path];
+        let told = messages(
+            folder.path(),
+            ProxyNotification::GitDiscardFilesChanges { files },
+        );
+        assert_told(&told, "Git Discard failure: a.txt: ", "staged");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_discard_that_leaves_the_change_is_told() {
+        let (folder, _repo) = repository(&["a\\b.txt"]);
+        let path = folder.path().join("a\\b.txt");
+        fs::write(&path, "changed").unwrap();
+        let files = vec![path];
+        let told = messages(
+            folder.path(),
+            ProxyNotification::GitDiscardFilesChanges { files },
+        );
+        assert_told(&told, "Git Discard failure: a\\b.txt: ", "still changed");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_discarded_rename_that_does_not_bring_the_file_back_is_told() {
+        let (folder, repo) = repository(&["a\\b.txt"]);
+        let root = folder.path();
+        rename(&repo, "a\\b.txt", "new.txt", true);
+        let (old, new) = (root.join("a\\b.txt"), root.join("new.txt"));
+        fs::remove_file(&new).unwrap();
+        let told = messages(root, ProxyNotification::GitDiscardRename { old, new });
+        assert_told(&told, "Git Discard failure: Can't bring ", "b.txt back");
+    }
+
+    #[test]
+    fn a_discard_that_works_is_not_told() {
+        let (folder, _repo) = repository(&["a.txt", "b.txt", "c.txt"]);
+        let files = ["a.txt", "b.txt"].map(|f| folder.path().join(f)).to_vec();
+        fs::write(&files[0], "changed").unwrap();
+        fs::write(folder.path().join("c.txt"), "changed").unwrap();
+        fs::remove_file(&files[1]).unwrap();
+        let told = messages(
+            folder.path(),
+            ProxyNotification::GitDiscardFilesChanges { files },
+        );
+        assert_eq!(told, [""; 0]);
+    }
+
+    #[test]
+    fn a_checkout_that_git_refuses_is_told() {
+        let (folder, repo) = repository(&["a.txt"]);
+        let base = repo.head().unwrap().peel_to_commit().unwrap();
+        let first = repo.head().unwrap().shorthand().unwrap().to_string();
+        repo.branch("other", &base, false).unwrap();
+        fs::write(folder.path().join("a.txt"), "committed").unwrap();
+        let mut config = repo.config().unwrap();
+        config.set_str("user.name", "Test").unwrap();
+        config
+            .set_str("user.email", "test@example.invalid")
+            .unwrap();
+        let diffs = git_diff_new(folder.path()).unwrap().diffs;
+        git_commit(folder.path(), "Change", diffs).unwrap();
+        fs::write(folder.path().join("a.txt"), "mine").unwrap();
+        let checkout = |reference: &str| {
+            let reference = reference.to_string();
+            messages(folder.path(), ProxyNotification::GitCheckout { reference })
+        };
+        assert_told(
+            &checkout("other"),
+            "Git Checkout failure: other: ",
+            "conflict",
+        );
+        assert_told(&checkout("none"), "Git Checkout failure: none: ", "none");
+        assert_eq!(repo.head().unwrap().shorthand().unwrap(), first);
+        let text = fs::read_to_string(folder.path().join("a.txt")).unwrap();
+        assert_eq!(text, "mine");
+
+        // One that is no branch, and has no name of its own.
+        let commit = repo.head().unwrap().peel_to_commit().unwrap().id();
+        assert_eq!(checkout(&commit.to_string()), [""; 0]);
+        assert!(repo.head_detached().unwrap());
+    }
+
+    #[test]
+    fn a_commit_of_a_file_that_git_refuses_names_it() {
+        let (folder, _repo) = repository(&["a.txt"]);
+        let commit = ProxyRequest::GitCommit {
+            message: "Gone".to_string(),
+            diffs: vec![FileDiff::Modified(folder.path().join("gone.txt"))],
+        };
+        let told =
+            messages_after(folder.path(), |proxy| proxy.handle_request(1, commit));
+        assert_told(&told, "Git Commit failure: gone.txt: ", "gone.txt");
+    }
+
+    #[test]
+    fn git_is_told_to_be_missing() {
+        let folder = tempfile::tempdir().unwrap();
+        let reference = "main".to_string();
+        let told =
+            messages(folder.path(), ProxyNotification::GitCheckout { reference });
+        assert_told(&told, "Git Checkout failure: ", "repository");
     }
 }
