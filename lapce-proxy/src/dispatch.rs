@@ -344,14 +344,6 @@ impl ProxyHandler for Dispatcher {
                     tracing::error!("{:?}", err);
                 }
             }
-            GitCommit { message, diffs } => {
-                if let Some(workspace) = self.workspace.as_ref() {
-                    match git_commit(workspace, &message, diffs) {
-                        Ok(()) => self.report_git_changes(),
-                        Err(e) => self.show_git_error("Git Commit failure", &e),
-                    }
-                }
-            }
             GitCheckout { reference } => {
                 if let Some(workspace) = self.workspace.as_ref() {
                     match git_checkout(workspace, &reference) {
@@ -546,6 +538,27 @@ impl ProxyHandler for Dispatcher {
                         proxy_rpc.handle_response(id, result);
                     },
                 );
+            }
+            GitCommit { message, diffs } => {
+                let commit = self
+                    .workspace
+                    .as_ref()
+                    .ok_or_else(|| anyhow!("No folder is open"))
+                    .and_then(|workspace| git_commit(workspace, &message, diffs));
+                let result = match commit {
+                    Ok(()) => {
+                        self.report_git_changes();
+                        Ok(ProxyResponse::Success {})
+                    }
+                    Err(e) => {
+                        self.show_git_error("Git Commit failure", &e);
+                        Err(RpcError {
+                            code: 0,
+                            message: e.to_string(),
+                        })
+                    }
+                };
+                self.respond_rpc(id, result);
             }
             GitGetRemoteFileUrl { file } => {
                 if let Some(workspace) = self.workspace.as_ref() {
@@ -2369,6 +2382,10 @@ mod tests {
                 path: p(),
                 positions: vec![position],
             },
+            GitCommit {
+                message: String::new(),
+                diffs: vec![FileDiff::Added(p())],
+            },
             GitGetRemoteFileUrl { file: p() },
             GetReferences {
                 path: p(),
@@ -2626,10 +2643,6 @@ mod tests {
                     0,
                 ),
                 rev: 1,
-            },
-            GitCommit {
-                message: String::new(),
-                diffs: vec![FileDiff::Added(path.clone())],
             },
             GitDiscardFilesChanges {
                 files: vec![path.clone()],
@@ -3077,11 +3090,18 @@ mod tests {
 
     /// What Lapce is told of `notification`, sent to the proxy with `folder` open.
     fn messages(folder: &Path, notification: ProxyNotification) -> Vec<String> {
+        messages_after(folder, |proxy| proxy.handle_notification(notification))
+    }
+
+    fn messages_after(
+        folder: &Path,
+        f: impl FnOnce(&mut Dispatcher),
+    ) -> Vec<String> {
         let core_rpc = CoreRpcHandler::new();
         let mut dispatcher =
             Dispatcher::new(core_rpc.clone(), ProxyRpcHandler::new());
         dispatcher.workspace = Some(folder.to_path_buf());
-        dispatcher.handle_notification(notification);
+        f(&mut dispatcher);
         core_rpc
             .rx()
             .try_iter()
@@ -3205,13 +3225,12 @@ mod tests {
     #[test]
     fn a_commit_of_a_file_that_git_refuses_names_it() {
         let (folder, _repo) = repository(&["a.txt"]);
-        let told = messages(
-            folder.path(),
-            ProxyNotification::GitCommit {
-                message: "Gone".to_string(),
-                diffs: vec![FileDiff::Modified(folder.path().join("gone.txt"))],
-            },
-        );
+        let commit = ProxyRequest::GitCommit {
+            message: "Gone".to_string(),
+            diffs: vec![FileDiff::Modified(folder.path().join("gone.txt"))],
+        };
+        let told =
+            messages_after(folder.path(), |proxy| proxy.handle_request(1, commit));
         assert_told(&told, "Git Commit failure: gone.txt: ", "gone.txt");
     }
 

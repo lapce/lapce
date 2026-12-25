@@ -1176,6 +1176,18 @@ pub const ALL: &[Test] = &[
         a_renamed_files_tooltip_tells_the_old_name,
     ),
     Test::headless_only(
+        "a_refused_commit_keeps_its_message_and_a_made_one_gives_it_back_by_undo",
+        a_refused_commit_keeps_its_message_and_a_made_one_gives_it_back_by_undo,
+    ),
+    Test::headless_only(
+        "a_second_commit_before_the_first_is_made_is_not_sent",
+        a_second_commit_before_the_first_is_made_is_not_sent,
+    ),
+    Test::headless_only(
+        "what_is_typed_while_a_commit_is_made_stays",
+        what_is_typed_while_a_commit_is_made_stays,
+    ),
+    Test::headless_only(
         "a_commit_of_a_renamed_file_has_both_its_names",
         a_commit_of_a_renamed_file_has_both_its_names,
     ),
@@ -10506,6 +10518,99 @@ fn a_discard_outside_the_folder_of_a_repository_takes_its_row() {
     assert_eq!(on_disk(&lapce, "sub/b.txt").as_deref(), Some("changed\n"));
 }
 
+/// A repository that knows who commits, with changed.txt changed.
+fn repository_to_commit_in() -> Fixture {
+    let fixture = repository(true);
+    let folder = fixture.workspace();
+    git_in(folder, &["config", "user.name", "Fixture"]);
+    git_in(folder, &["config", "user.email", "fixture@example.invalid"]);
+    fixture
+}
+
+/// The text in the field for the commit's message.
+fn commit_message(lapce: &Lapce) -> String {
+    read_first_tab(lapce, |tab| {
+        use floem::reactive::SignalWith;
+        let doc = tab.source_control.editor.doc();
+        doc.buffer.with_untracked(|buffer| buffer.to_string())
+    })
+}
+
+/// Runs `then` right after a commit with the message `Mine`, before the proxy can answer.
+fn commit_and(
+    lapce: &mut Lapce,
+    then: impl FnOnce(&lapce_app::source_control::SourceControlData) + Send + 'static,
+) {
+    lapce.wait_for("the change mark", |o| {
+        has_node(o, "Button \"Source Control\" value=\"main*\"")
+    });
+    with_first_tab(lapce, move |tab| {
+        let doc = tab.source_control.editor.doc();
+        doc.reload(lapce_xi_rope::Rope::from("Mine\n"), false);
+        tab.source_control.commit();
+        then(&tab.source_control);
+    });
+}
+
+fn commits(lapce: &Lapce) -> String {
+    git_in(lapce.fixture.workspace(), &["log", "--format=%s"])
+}
+
+fn a_refused_commit_keeps_its_message_and_a_made_one_gives_it_back_by_undo() {
+    let mut lapce = Lapce::start(repository_to_commit_in());
+    let lock = lapce.fixture.workspace().join(".git/index.lock");
+    std::fs::write(&lock, "").unwrap();
+    commit_and(&mut lapce, |_| {});
+    lapce.wait_for("the refusal", |o| o.contains("Git Commit failure"));
+    assert_eq!(commit_message(&lapce), "Mine\n");
+    assert_eq!(commits(&lapce), "fixture\n");
+
+    std::fs::remove_file(&lock).unwrap();
+    commit_and(&mut lapce, |_| {});
+    lapce.wait_for("no change mark", |o| {
+        has_node(o, "Button \"Source Control\" value=\"main\"")
+    });
+    assert_eq!(commit_message(&lapce), "");
+    assert_eq!(commits(&lapce), "Mine\nfixture\n");
+
+    lapce.open_source_control();
+    with_first_tab(&mut lapce, |tab| {
+        use floem::reactive::SignalUpdate;
+        use lapce_app::{panel::kind::PanelKind, window_tab::Focus};
+        tab.common.focus.set(Focus::Panel(PanelKind::SourceControl));
+    });
+    lapce.press_command_key("z", &[]);
+    lapce.settle();
+    assert_eq!(commit_message(&lapce), "Mine\n");
+}
+
+fn a_second_commit_before_the_first_is_made_is_not_sent() {
+    let mut lapce = Lapce::start(repository_to_commit_in());
+    commit_and(&mut lapce, |source_control| source_control.commit());
+    lapce.wait_for("no change mark", |o| {
+        has_node(o, "Button \"Source Control\" value=\"main\"")
+    });
+    pass_time(&mut lapce, 1000);
+    assert_eq!(commits(&lapce), "Mine\nfixture\n");
+}
+
+fn what_is_typed_while_a_commit_is_made_stays() {
+    let mut lapce = Lapce::start(repository_to_commit_in());
+    commit_and(&mut lapce, |source_control| {
+        use lapce_core::{
+            cursor::CursorAffinity, editor::EditType, selection::Selection,
+        };
+        let doc = source_control.editor.doc();
+        let end = Selection::region(5, 5, CursorAffinity::Backward);
+        doc.do_raw_edit(&[(end, "Next")], EditType::InsertChars);
+    });
+    lapce.wait_for("no change mark", |o| {
+        has_node(o, "Button \"Source Control\" value=\"main\"")
+    });
+    assert_eq!(commit_message(&lapce), "Next");
+    assert_eq!(commits(&lapce), "Mine\nfixture\n");
+}
+
 /// Does what Discard Changes does on the row of the changed file whose path ends in `name`.
 fn discard_changes(lapce: &mut Lapce, name: &'static str) {
     discard_the(lapce, move |diff| diff.path().ends_with(name));
@@ -11674,7 +11779,9 @@ fn next_error_goes_by_the_place_after_an_edit() {
     // The first three lines go, and the server has said nothing yet.
     with_first_tab(&mut lapce, |tab| {
         use floem::reactive::SignalGet;
-        use lapce_core::{editor::EditType, selection::Selection};
+        use lapce_core::{
+            cursor::CursorAffinity, editor::EditType, selection::Selection,
+        };
         let editor = tab.main_split.active_editor.get_untracked().unwrap();
         editor.doc().do_raw_edit(
             &[(
