@@ -2792,14 +2792,16 @@ impl MainSplitData {
 
     pub fn move_editor_tab_child(
         &self,
+        child: &EditorTabChild,
         from_tab: EditorTabId,
         to_tab: EditorTabId,
-        from_index: usize,
         to_index: usize,
     ) -> Option<()> {
         let from_editor_tab = self
             .editor_tabs
             .with_untracked(|editor_tabs| editor_tabs.get(&from_tab).cloned())?;
+        let from_index = from_editor_tab
+            .with_untracked(|editor_tab| editor_tab.child_index(child))?;
 
         if from_tab == to_tab {
             if from_index == to_index {
@@ -2914,14 +2916,16 @@ impl MainSplitData {
 
     pub fn move_editor_tab_child_to_new_split(
         &self,
+        child: &EditorTabChild,
         from_tab: EditorTabId,
-        from_index: usize,
         to_tab: EditorTabId,
         split: SplitMoveDirection,
     ) -> Option<()> {
         let from_editor_tab = self
             .editor_tabs
             .with_untracked(|editor_tabs| editor_tabs.get(&from_tab).cloned())?;
+        let from_index = from_editor_tab
+            .with_untracked(|editor_tab| editor_tab.child_index(child))?;
         let to_editor_tab = self
             .editor_tabs
             .with_untracked(|editor_tabs| editor_tabs.get(&to_tab).cloned())?;

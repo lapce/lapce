@@ -90,7 +90,7 @@ use crate::{
     editor_tab::{EditorTabChild, EditorTabData},
     focus_target::{FocusTarget, focus_target_view, popup_focus_scope},
     focus_text::focus_text,
-    id::{EditorTabId, SplitId},
+    id::{EditorTabId, SplitId, WindowTabId},
     keyed_stack::keyed_stack,
     keymap::keymap_view,
     keypress::keymap::KeyMap,
@@ -889,7 +889,7 @@ fn editor_tab_header(
     window_tab_data: Rc<WindowTabData>,
     active_editor_tab: ReadSignal<Option<EditorTabId>>,
     editor_tab: RwSignal<EditorTabData>,
-    dragging: RwSignal<Option<(RwSignal<usize>, EditorTabId)>>,
+    dragging: RwSignal<Option<(EditorTabChild, EditorTabId)>>,
 ) -> impl View {
     let main_split = window_tab_data.main_split.clone();
     let plugin = window_tab_data.plugin.clone();
@@ -935,6 +935,7 @@ fn editor_tab_header(
         let child_for_mouse_close = child.clone();
         let child_for_mouse_close_2 = child.clone();
         let child_for_click = child.clone();
+        let child_for_drag = child.clone();
         let main_split = main_split.clone();
         let plugin = plugin.clone();
         let info = child.view_info(editors, diff_editors, plugin, config);
@@ -1126,8 +1127,22 @@ fn editor_tab_header(
                             child_for_mouse_close_2.clone(),
                         );
                     })
-                    .on_event_stop(listener::DragStart, move |_, _| {
-                        dragging.set(Some((i, editor_tab_id)));
+                    .on_event_stop(listener::DragStart, {
+                        let child = child_for_drag.clone();
+                        move |_, _| {
+                            dragging.set(Some((child.clone(), editor_tab_id)))
+                        }
+                    })
+                    .on_cleanup(move || {
+                        // A view that goes while dragged gets no DragEnd.
+                        let dragged = dragging.with_untracked(|dragging| {
+                            dragging
+                                .as_ref()
+                                .is_some_and(|(child, _)| *child == child_for_drag)
+                        });
+                        if dragged {
+                            dragging.set(None);
+                        }
                     })
                     .on_event_stop(listener::DragEnd, move |_, _| {
                         dragging.set(None);
@@ -1257,9 +1272,7 @@ fn editor_tab_header(
                 }
             })
             .on_event(listener::DragTargetDrop, move |cx, drag_event| {
-                if let Some((from_index, from_editor_tab_id)) =
-                    dragging.get_untracked()
-                {
+                if let Some((child, from_editor_tab_id)) = dragging.get_untracked() {
                     cx.prevent_default();
                     drag_over_left.set(None);
                     let left = drag_event.current_state.logical_point().x
@@ -1267,9 +1280,9 @@ fn editor_tab_header(
                     let index = i.get_untracked();
                     let new_index = if left { index } else { index + 1 };
                     main_split.move_editor_tab_child(
+                        &child,
                         from_editor_tab_id,
                         editor_tab_id,
-                        from_index.get_untracked(),
                         new_index,
                     );
                     EventPropagation::Stop
@@ -1743,7 +1756,7 @@ fn editor_tab(
     plugin: PluginData,
     active_editor_tab: ReadSignal<Option<EditorTabId>>,
     editor_tab: RwSignal<EditorTabData>,
-    dragging: RwSignal<Option<(RwSignal<usize>, EditorTabId)>>,
+    dragging: RwSignal<Option<(EditorTabChild, EditorTabId)>>,
 ) -> impl View {
     let main_split = window_tab_data.main_split.clone();
     let common = main_split.common.clone();
@@ -1859,7 +1872,7 @@ fn editor_tab(
                             drag_over.set(None);
                         })
                         .on_event(listener::DragTargetDrop, move |_, _| {
-                            if let Some((from_index, from_editor_tab_id)) =
+                            if let Some((child, from_editor_tab_id)) =
                                 dragging.get_untracked()
                             {
                                 if let Some(pos) = drag_over.get_untracked() {
@@ -1867,8 +1880,8 @@ fn editor_tab(
                                         DragOverPosition::Top => {
                                             main_split
                                                 .move_editor_tab_child_to_new_split(
+                                                    &child,
                                                     from_editor_tab_id,
-                                                    from_index.get_untracked(),
                                                     editor_tab_id,
                                                     SplitMoveDirection::Up,
                                                 );
@@ -1876,8 +1889,8 @@ fn editor_tab(
                                         DragOverPosition::Bottom => {
                                             main_split
                                                 .move_editor_tab_child_to_new_split(
+                                                    &child,
                                                     from_editor_tab_id,
-                                                    from_index.get_untracked(),
                                                     editor_tab_id,
                                                     SplitMoveDirection::Down,
                                                 );
@@ -1885,8 +1898,8 @@ fn editor_tab(
                                         DragOverPosition::Left => {
                                             main_split
                                                 .move_editor_tab_child_to_new_split(
+                                                    &child,
                                                     from_editor_tab_id,
-                                                    from_index.get_untracked(),
                                                     editor_tab_id,
                                                     SplitMoveDirection::Left,
                                                 );
@@ -1894,17 +1907,17 @@ fn editor_tab(
                                         DragOverPosition::Right => {
                                             main_split
                                                 .move_editor_tab_child_to_new_split(
+                                                    &child,
                                                     from_editor_tab_id,
-                                                    from_index.get_untracked(),
                                                     editor_tab_id,
                                                     SplitMoveDirection::Right,
                                                 );
                                         }
                                         DragOverPosition::Middle => {
                                             main_split.move_editor_tab_child(
+                                                &child,
                                                 from_editor_tab_id,
                                                 editor_tab_id,
-                                                from_index.get_untracked(),
                                                 editor_tab.with_untracked(
                                                     |editor_tab| {
                                                         editor_tab.active + 1
@@ -2229,7 +2242,7 @@ fn split_list(
     split: ReadSignal<SplitData>,
     window_tab_data: Rc<WindowTabData>,
     plugin: PluginData,
-    dragging: RwSignal<Option<(RwSignal<usize>, EditorTabId)>>,
+    dragging: RwSignal<Option<(EditorTabChild, EditorTabId)>>,
 ) -> impl View {
     let main_split = window_tab_data.main_split.clone();
     let editor_tabs = main_split.editor_tabs.read_only();
@@ -2371,7 +2384,7 @@ fn main_split(window_tab_data: Rc<WindowTabData>) -> impl View {
     let config = window_tab_data.main_split.common.config;
     let panel = window_tab_data.panel.clone();
     let plugin = window_tab_data.plugin.clone();
-    let dragging: RwSignal<Option<(RwSignal<usize>, EditorTabId)>> =
+    let dragging: RwSignal<Option<(EditorTabChild, EditorTabId)>> =
         RwSignal::new(None);
     split_list(
         root_split,
@@ -3979,8 +3992,9 @@ fn workspace_tab_header(window_data: WindowData) -> impl View {
     });
 
     let local_window_data = window_data.clone();
-    let dragging_index: RwSignal<Option<RwSignal<usize>>> = RwSignal::new(None);
+    let dragging: RwSignal<Option<WindowTabId>> = RwSignal::new(None);
     let view_fn = move |(index, tab): (RwSignal<usize>, Rc<WindowTabData>)| {
+        let window_tab_id = tab.window_tab_id;
         let drag_over_left = RwSignal::new(None);
         let window_data = local_window_data.clone();
         Stack::new()
@@ -4028,10 +4042,7 @@ fn workspace_tab_header(window_data: WindowData) -> impl View {
                                     .on_event_stop(
                                         listener::DragTargetMove,
                                         move |_, event| {
-                                            if dragging_index
-                                                .get_untracked()
-                                                .is_some()
-                                            {
+                                            if dragging.get_untracked().is_some() {
                                                 {
                                                     let pointer_event = event;
                                                     let left = pointer_event
@@ -4053,9 +4064,8 @@ fn workspace_tab_header(window_data: WindowData) -> impl View {
                                     .on_event(
                                         listener::DragTargetDrop,
                                         move |_, event| {
-                                            if dragging_index
-                                                .get_untracked()
-                                                .is_some()
+                                            if let Some(tab) =
+                                                dragging.get_untracked()
                                             {
                                                 drag_over_left.set(None);
                                                 {
@@ -4073,17 +4083,9 @@ fn workspace_tab_header(window_data: WindowData) -> impl View {
                                                     } else {
                                                         index + 1
                                                     };
-                                                    if let Some(from_index) =
-                                                        dragging_index
-                                                            .get_untracked()
-                                                    {
-                                                        window_data.move_tab(
-                                                            from_index
-                                                                .get_untracked(),
-                                                            new_index,
-                                                        );
-                                                    }
-                                                    dragging_index.set(None);
+                                                    window_data
+                                                        .move_tab(tab, new_index);
+                                                    dragging.set(None);
                                                 }
                                                 EventPropagation::Stop
                                             } else {
@@ -4136,13 +4138,19 @@ fn workspace_tab_header(window_data: WindowData) -> impl View {
                     })
                     .draggable()
                     .on_event_stop(listener::DragStart, move |_, _| {
-                        dragging_index.set(Some(index));
+                        dragging.set(Some(window_tab_id));
+                    })
+                    .on_cleanup(move || {
+                        // A view that goes while dragged gets no DragEnd.
+                        if dragging.get_untracked() == Some(window_tab_id) {
+                            dragging.set(None);
+                        }
                     })
                     .on_event_stop(listener::DragEnd, move |_, _| {
-                        dragging_index.set(None);
+                        dragging.set(None);
                     })
                     .on_event_stop(listener::DragCancel, move |_, _| {
-                        dragging_index.set(None);
+                        dragging.set(None);
                     })
                     .dragging_style(move |s| {
                         let config = config.get();
@@ -4173,6 +4181,7 @@ fn workspace_tab_header(window_data: WindowData) -> impl View {
                                 + if index == 0 { 1.0 } else { 3.0 },
                         )
                         .height_full()
+                        .pointer_events_none()
                         .border_color(
                             config
                                 .get()
