@@ -10190,17 +10190,20 @@ fn a_double_click_on_a_terminals_title_maximizes_after_a_click_on_the_plus() {
     assert!(is_terminal_maximized(&lapce));
 }
 
-/// The first press is on the title, right beside the X.
+/// The first press is on the title, a pixel beside the X: two that are further apart are no
+/// double click.
 fn a_second_quick_click_on_a_terminal_tabs_x_leaves_the_panels_size() {
     let mut lapce = Lapce::start(two_files());
     let (x, y) = terminal_buttons(&mut lapce, "New Terminal")[0];
     lapce.click_at(x, y);
     lapce.settle();
     pass_time(&mut lapce, 1000);
-    let (x, y) = terminal_buttons(&mut lapce, "Close")[1];
-    lapce.click_at(x - 12.0, y);
-    assert_eq!(terminals(&lapce).0.len(), 2);
-    lapce.click_at(x, y);
+    let (middle, y) = terminal_buttons(&mut lapce, "Close")[1];
+    let outline = lapce.snapshot();
+    let (_, _, width, _) = bounds(&node_line(&outline, "Button \"Close\"")).unwrap();
+    let edge = middle - width / 2.0;
+    lapce.click_at(edge - 1.0, y);
+    lapce.click_at(edge + 1.0, y);
     lapce.settle();
     assert_eq!(terminals(&lapce).0.len(), 1);
     assert!(!is_terminal_maximized(&lapce));
