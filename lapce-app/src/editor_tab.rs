@@ -423,6 +423,10 @@ pub struct EditorTabData {
 }
 
 impl EditorTabData {
+    pub fn child_index(&self, child: &EditorTabChild) -> Option<usize> {
+        self.children.iter().position(|(_, _, c)| c == child)
+    }
+
     pub fn get_editor(
         &self,
         editors: Editors,

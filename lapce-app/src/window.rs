@@ -16,6 +16,7 @@ use crate::{
     config::LapceConfig,
     db::LapceDb,
     focus_target::FocusTarget,
+    id::WindowTabId,
     keypress::EventRef,
     listener::Listener,
     update::ReleaseInfo,
@@ -418,7 +419,13 @@ impl WindowData {
         window_tabs.get(active).map(|(_, tab)| tab.clone())
     }
 
-    pub fn move_tab(&self, from_index: usize, to_index: usize) {
+    pub fn move_tab(&self, tab: WindowTabId, to_index: usize) {
+        let from_index = self.window_tabs.with_untracked(|tabs| {
+            tabs.iter().position(|(_, t)| t.window_tab_id == tab)
+        });
+        let Some(from_index) = from_index else {
+            return;
+        };
         if from_index == to_index {
             return;
         }

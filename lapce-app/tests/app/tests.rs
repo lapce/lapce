@@ -859,6 +859,26 @@ pub const ALL: &[Test] = &[
         a_window_tab_dropped_on_another_goes_beside_it,
     ),
     Test::headless_only(
+        "an_editor_tab_closed_while_dragged_onto_a_tab_moves_nothing",
+        an_editor_tab_closed_while_dragged_onto_a_tab_moves_nothing,
+    ),
+    Test::headless_only(
+        "an_editor_tab_closed_while_dragged_onto_an_editor_moves_nothing",
+        an_editor_tab_closed_while_dragged_onto_an_editor_moves_nothing,
+    ),
+    Test::headless_only(
+        "an_editor_tab_closed_while_dragged_onto_an_editors_edge_moves_nothing",
+        an_editor_tab_closed_while_dragged_onto_an_editors_edge_moves_nothing,
+    ),
+    Test::headless_only(
+        "an_editor_tab_closed_while_dragged_moves_no_other",
+        an_editor_tab_closed_while_dragged_moves_no_other,
+    ),
+    Test::headless_only(
+        "a_window_tab_closed_while_dragged_moves_nothing",
+        a_window_tab_closed_while_dragged_moves_nothing,
+    ),
+    Test::headless_only(
         "a_file_dropped_over_an_editor_opens",
         a_file_dropped_over_an_editor_opens,
     ),
@@ -10336,6 +10356,17 @@ fn drag(
     to: (f64, f64, f64, f64),
     part: f64,
 ) {
+    drag_and(lapce, from, to, part, |_| {});
+}
+
+/// [`drag`], with `before_drop` run when the pointer has arrived and is still down.
+fn drag_and(
+    lapce: &mut Lapce,
+    from: (f64, f64, f64, f64),
+    to: (f64, f64, f64, f64),
+    part: f64,
+    before_drop: impl FnOnce(&mut Lapce),
+) {
     let (x, y) = (from.0 + from.2 / 2.0, from.1 + from.3 / 2.0);
     let (to_x, to_y) = (to.0 + to.2 * part, to.1 + to.3 / 2.0);
     move_pointer(lapce, x, y);
@@ -10344,7 +10375,9 @@ fn drag(
         let along = f64::from(step) / 10.0;
         move_pointer(lapce, x + (to_x - x) * along, y + (to_y - y) * along);
     }
-    lapce.pointer_up("primary", to_x, to_y);
+    before_drop(lapce);
+    move_pointer(lapce, to_x + 1.0, to_y);
+    lapce.pointer_up("primary", to_x + 1.0, to_y);
     lapce.settle();
 }
 
@@ -10396,6 +10429,124 @@ fn a_window_tab_dropped_on_another_goes_beside_it() {
     let to = lapce.node_bounds("Label value=\"New Tab\"");
     drag(&mut lapce, from, to, 0.9);
     assert_eq!(have_a_folder(&lapce), [false, true]);
+}
+
+/// Drags the tab of `dragged` onto `onto`, closes it there with the keyboard, and lets go.
+fn close_an_editor_tab_while_dragged(dragged: &str, onto: &str) {
+    let names = ["a.txt", "b.txt", "c.txt"];
+    let fixture = names
+        .iter()
+        .fold(Fixture::new(), |fixture, name| fixture.file(name, "text\n"));
+    let mut lapce = Lapce::start(fixture);
+    for name in names {
+        open_confirmed(&mut lapce, name);
+        lapce.settle();
+    }
+    let from = lapce.node_bounds(&format!("Tab {dragged:?}"));
+    let to = match onto {
+        "a tab" => lapce.node_bounds("Tab \"a.txt\""),
+        "the editor's middle" => (550.0, 180.0, 0.0, 0.0),
+        _ => (780.0, 180.0, 0.0, 0.0),
+    };
+    drag_and(&mut lapce, from, to, 0.25, |lapce| {
+        lapce.press_command_key("w", &[]);
+        lapce.settle();
+    });
+    let outline = lapce.snapshot();
+    let tabs: Vec<_> = nodes(&outline)
+        .filter(|node| node.starts_with("Tab "))
+        .map(|tab| tab.split('"').nth(1).unwrap())
+        .collect();
+    let rest: Vec<_> = names.into_iter().filter(|n| *n != dragged).collect();
+    assert_eq!(tabs, rest);
+    let groups = read_first_tab(&lapce, |tab| {
+        use floem::reactive::SignalWith;
+        tab.main_split.editor_tabs.with_untracked(|tabs| tabs.len())
+    });
+    assert_eq!(groups, 1);
+
+    // The editor takes the pointer again: the caret goes to the end of the text.
+    lapce.click_node("Tab \"a.txt\"");
+    lapce.settle();
+    with_first_tab(&mut lapce, |tab| {
+        use floem::reactive::{SignalGet, SignalUpdate};
+        use lapce_core::cursor::CursorAffinity;
+        let editor = tab.main_split.active_editor.get_untracked().unwrap();
+        editor.cursor().update(|cursor| {
+            cursor.set_offset(0, CursorAffinity::Backward, false, false)
+        });
+    });
+    lapce.click_at(700.0, 250.0);
+    lapce.settle();
+    lapce.type_text("end");
+    lapce.settle();
+    let text = lapce.document_text("a.txt");
+    assert_eq!(text.as_deref(), Some("text\nend"));
+}
+
+fn an_editor_tab_closed_while_dragged_onto_a_tab_moves_nothing() {
+    close_an_editor_tab_while_dragged("c.txt", "a tab");
+}
+
+fn an_editor_tab_closed_while_dragged_onto_an_editor_moves_nothing() {
+    close_an_editor_tab_while_dragged("c.txt", "the editor's middle");
+}
+
+fn an_editor_tab_closed_while_dragged_onto_an_editors_edge_moves_nothing() {
+    close_an_editor_tab_while_dragged("c.txt", "the editor's right");
+}
+
+fn an_editor_tab_closed_while_dragged_moves_no_other() {
+    close_an_editor_tab_while_dragged("b.txt", "the editor's right");
+}
+
+fn a_window_tab_closed_while_dragged_moves_nothing() {
+    const DRAGGED: usize = 1;
+    let mut lapce = Lapce::start(two_files());
+    lapce.settle();
+    for _ in 0..2 {
+        lapce.run_command("Create New Window Tab");
+        lapce.settle();
+    }
+    let ids = |lapce: &Lapce| {
+        lapce.with_headless(|lapce| {
+            use floem::reactive::SignalGet;
+            let windows = lapce.app_data.windows.get_untracked();
+            let window = windows.values().next().unwrap();
+            let tabs = window.window_tabs.get_untracked();
+            let ids: Vec<_> =
+                tabs.iter().map(|(_, tab)| tab.window_tab_id).collect();
+            (ids, window.active.get_untracked())
+        })
+    };
+    let (mut before, _) = ids(&lapce);
+    let folder = lapce.fixture.workspace().file_name().unwrap().to_owned();
+    let to = lapce.node_bounds(&format!("Label value={folder:?}"));
+    let outline = lapce.snapshot();
+    let from = nodes(&outline)
+        .filter(|node| node.starts_with("Label value=\"New Tab\""))
+        .nth(DRAGGED - 1)
+        .and_then(bounds)
+        .unwrap();
+    let mut active = 0;
+    drag_and(&mut lapce, from, to, 0.1, |lapce| {
+        lapce.with_app(move |app| {
+            use floem::reactive::SignalGet;
+            use lapce_app::command::WindowCommand;
+            let windows = app.windows.get_untracked();
+            let window = windows.values().next().unwrap();
+            window
+                .common
+                .window_command
+                .send(WindowCommand::CloseWorkspaceTab {
+                    index: Some(DRAGGED),
+                });
+        });
+        lapce.settle();
+        active = ids(lapce).1;
+    });
+    before.remove(DRAGGED);
+    assert_eq!(ids(&lapce), (before, active));
 }
 
 fn a_file_dropped_over_an_editor_opens() {
