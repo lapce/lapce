@@ -1020,9 +1020,143 @@ pub fn the_changes_of_another_open_file_do_not_have_the_caret_of_the_first() {
     lapce.wait_until_app("a.txt's changes come", |lapce| {
         !hidden_lines(lapce).is_empty()
     });
+    put_caret_on(&mut lapce, false, 30, 3);
     put_caret(&mut lapce, 50, 3);
     open_changes(&mut lapce, "b.txt");
     assert_b_has_just_opened(&mut lapce);
+    assert_eq!(caret_row(&lapce, false), (25, 0), "the head's caret");
+}
+
+/// a.txt with changes, and added.txt, which the head does not have, top.txt, whose first lines are
+/// gone, and gone.txt, which is.
+fn changed_added_and_gone() -> Fixture {
+    let lines = |from: usize| -> String {
+        let line = |n: usize| match n % 3 {
+            0 => long(&format!("line {n}")),
+            _ => format!("line {n}\n"),
+        };
+        (from..150).map(line).collect()
+    };
+    Fixture::new()
+        .file("a.txt", &lines_with("was", &[10, 30, 50], 60))
+        .file("top.txt", &lines(0))
+        .file("gone.txt", &lines(0))
+        .git(
+            "main",
+            &[
+                ("a.txt", &lines_with("now", &[10, 30, 50], 60)),
+                ("top.txt", &lines(60)),
+                ("added.txt", &lines(0)),
+            ],
+        )
+}
+
+/// Opens the changes of `file`, by themselves or in the tab of those of a.txt.
+fn open_after_a(file: &str, after_a: bool) -> Lapce {
+    let mut lapce = Lapce::start(changed_added_and_gone());
+    resized_window_layout(&mut lapce, 1100, 1100);
+    std::fs::remove_file(lapce.fixture.workspace().join("gone.txt")).unwrap();
+    let label = "Label value=\"a.txt\"";
+    lapce.wait_for("the explorer lists a.txt", |o| has_node(o, label));
+    let files = if after_a {
+        vec!["a.txt", file]
+    } else {
+        vec![file]
+    };
+    for file in files {
+        open_changes(&mut lapce, file);
+        let name = file.to_string();
+        lapce.wait_until_app("its changes come", move |lapce| {
+            let name = name.clone();
+            diff_editor(lapce, move |diff| {
+                let path = diff.right.doc().content.get_untracked();
+                let is_it = path.path().is_some_and(|path| path.ends_with(&name));
+                is_it && !diff.right.kind.get_untracked().is_normal()
+            })
+        });
+        lapce.settle();
+    }
+    lapce
+}
+
+#[track_caller]
+fn assert_keeps_its_first_line(after_a: bool) {
+    let mut lapce = open_after_a("added.txt", after_a);
+    let origin = sides(&lapce).origin[1];
+    turn_wheel(&lapce, origin.x + 50.0, origin.y + 60.0, 0.0, -20.0);
+    lapce.settle();
+    let first = first_lines_in_view(&lapce)[0].clone();
+    assert!(first.is_some() && sides(&lapce).view[1].y0 > 0.0);
+    for width in [1000, 900, 1100] {
+        resized_window_layout(&mut lapce, width, 1100);
+        assert_eq!(first_lines_in_view(&lapce)[0], first, "{width} wide");
+    }
+    edit_lines(&mut lapce, true, 2..2, "put in\n".repeat(8));
+    assert_eq!(first_lines_in_view(&lapce)[0], first, "after an edit above");
+    assert_scrolled_as_told(&mut lapce, "after an edit above");
+}
+
+pub fn a_file_that_the_head_does_not_have_keeps_its_first_line() {
+    assert_keeps_its_first_line(false);
+}
+
+pub fn a_file_that_the_head_does_not_have_keeps_it_after_another_file() {
+    assert_keeps_its_first_line(true);
+}
+
+pub fn a_file_whose_first_lines_are_gone_opens_at_the_top() {
+    let mut lapce = open_after_a("top.txt", false);
+    assert_scrolled_as_told(&mut lapce, "by itself");
+    assert_eq!(sides(&lapce).view[1].y0, 0.0);
+}
+
+pub fn a_file_whose_first_lines_are_gone_opens_at_the_top_after_another() {
+    let mut lapce = open_after_a("top.txt", true);
+    assert_scrolled_as_told(&mut lapce, "after a.txt");
+    assert_eq!(sides(&lapce).view[1].y0, 0.0);
+}
+
+pub fn a_deleted_file_opens_at_the_top_after_another() {
+    let mut lapce = open_after_a("gone.txt", true);
+    assert_scrolled_as_told(&mut lapce, "after a.txt");
+    assert_eq!(sides(&lapce).view[1].y0, 0.0);
+}
+
+pub fn the_last_rows_are_reached_after_a_change_of_the_windows_height() {
+    let text: String = (0..100).map(|n| format!("line {n}\n")).collect();
+    let mut lapce = Lapce::start(Fixture::new().file("b.txt", &text));
+    resized_window_layout(&mut lapce, 1100, 1100);
+    let label = "Label value=\"b.txt\"";
+    lapce.wait_for("the explorer lists b.txt", |o| has_node(o, label));
+    lapce.click_node(label);
+    lapce.wait_until_app("b.txt has its text", |lapce| {
+        lapce.document_text("b.txt").is_some_and(|t| !t.is_empty())
+    });
+    lapce.settle();
+    for height in [700, 1500, 1100, 600] {
+        resized_window_layout(&mut lapce, 1100, height);
+        let read = |lapce: &Lapce| {
+            read_first_tab(lapce, |tab| {
+                let editor = tab.main_split.active_editor.get_untracked().unwrap();
+                let origin = editor.window_origin().get_untracked();
+                let rows = editor.editor.last_vline().get() as f64;
+                let line_height = editor.editor.line_height(0) as f64;
+                let top = editor.viewport().get_untracked().y0;
+                (origin, top, rows * line_height)
+            })
+        };
+        let (origin, ..) = read(&lapce);
+        let (x, y) = (origin.x + 30.0, origin.y + 40.0);
+        turn_wheel(&lapce, x, y, 0.0, -1000.0);
+        lapce.settle();
+        let (_, top, last_row) = read(&lapce);
+        assert!(
+            (top - last_row).abs() < 1.0,
+            "{height} high: the last row, at {last_row}, is at the top, {top}"
+        );
+        turn_wheel(&lapce, x, y, 0.0, 1000.0);
+        lapce.settle();
+    }
 }
 
 /// The head's text comes after the changes against none have been made.
@@ -1178,9 +1312,13 @@ pub fn up_at_a_bar_with_wrapped_lines_above_scrolls_nothing() {
         CommandKind::Move(MoveCommand::WordBackward),
         CommandKind::Scroll(ScrollCommand::PageUp),
     ] {
-        run(&mut lapce, command.clone());
-        assert_eq!(caret(&lapce), (27, 0), "{command:?}");
-        assert_scrolled_as_told(&mut lapce, &format!("{command:?}"));
+        for at in [At::Insert((27, 0), (27, 0)), At::Normal((27, 0))] {
+            put_cursor(&mut lapce, at);
+            run(&mut lapce, command.clone());
+            assert_eq!(caret(&lapce), (27, 0), "{command:?}");
+            let when = format!("{command:?} from {at:?}");
+            assert_scrolled_as_told(&mut lapce, &when);
+        }
     }
 }
 
