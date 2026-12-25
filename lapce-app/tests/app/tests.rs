@@ -1137,6 +1137,18 @@ pub const ALL: &[Test] = &[
         "a_file_lapce_deleted_keeps_only_the_tabs_with_unsaved_text",
         a_file_lapce_deleted_keeps_only_the_tabs_with_unsaved_text,
     ),
+    Test::both(
+        "a_folder_of_a_repository_lists_all_changes_where_they_are",
+        a_folder_of_a_repository_lists_all_changes_where_they_are,
+    ),
+    Test::headless_only(
+        "a_commit_of_a_folder_of_a_repository_clears_the_list",
+        a_commit_of_a_folder_of_a_repository_clears_the_list,
+    ),
+    Test::headless_only(
+        "a_discard_outside_the_folder_of_a_repository_takes_its_row",
+        a_discard_outside_the_folder_of_a_repository_takes_its_row,
+    ),
     #[cfg(target_os = "linux")]
     Test::headless_only(
         "a_file_that_cannot_go_to_the_trash_keeps_its_tab_and_says_so",
@@ -10318,21 +10330,112 @@ fn the_palettes_preview_of_a_deleted_file_goes_on() {
     assert_eq!(editors_on(&lapce, "b.txt").len(), 1);
 }
 
+/// A repository with a.txt and sub/b.txt changed, of which Lapce opens sub.
+fn a_folder_of_a_repository() -> Fixture {
+    Fixture::new()
+        .file("a.txt", "a\n")
+        .file("sub/b.txt", "b\n")
+        .git(
+            "main",
+            &[("a.txt", "changed\n"), ("sub/b.txt", "changed\n")],
+        )
+        .opens("sub")
+}
+
+fn a_folder_of_a_repository_lists_all_changes_where_they_are() {
+    let mut lapce = Lapce::start(a_folder_of_a_repository());
+    lapce.wait_for("the explorer's b.txt, modified", |o| {
+        find_node(o, "TreeItem \"b.txt\"")
+            .is_some_and(|row| description_of(row) == Some("modified"))
+    });
+    lapce.open_source_control();
+    let above = lapce.fixture.workspace().display().to_string();
+    lapce.wait_for("both changes, and the folder of a.txt", |o| {
+        has_node(o, "ListBoxOption \"b.txt\"")
+            && subtree(o, "ListBoxOption \"a.txt\"").is_some_and(|row| {
+                row.iter()
+                    .any(|n| n.starts_with(&format!("Label value={above:?}")))
+            })
+    });
+}
+
+fn a_commit_of_a_folder_of_a_repository_clears_the_list() {
+    let mut lapce = Lapce::start(a_folder_of_a_repository());
+    lapce.open_source_control();
+    lapce.wait_for("both changes", |o| {
+        has_node(o, "ListBoxOption \"a.txt\"")
+            && has_node(o, "ListBoxOption \"b.txt\"")
+    });
+    let folder = lapce.fixture.workspace().to_path_buf();
+    git_in(&folder, &["config", "user.name", "Fixture"]);
+    git_in(
+        &folder,
+        &["config", "user.email", "fixture@example.invalid"],
+    );
+    with_first_tab(&mut lapce, |tab| {
+        let editor = &tab.source_control.editor;
+        editor
+            .doc()
+            .reload(lapce_xi_rope::Rope::from("Changes"), false);
+        tab.source_control.commit();
+    });
+    lapce.wait_for("no changes", |o| {
+        !has_node(o, "ListBoxOption \"a.txt\"")
+            && !has_node(o, "ListBoxOption \"b.txt\"")
+            && has_node(o, "Button \"Source Control\" value=\"main\"")
+    });
+    assert_eq!(git_in(&folder, &["status", "--porcelain"]), "");
+}
+
+fn a_discard_outside_the_folder_of_a_repository_takes_its_row() {
+    use lapce_app::command::{CommandKind, LapceCommand, LapceWorkbenchCommand};
+    let mut lapce = Lapce::start(a_folder_of_a_repository());
+    lapce.open_source_control();
+    lapce.wait_for("both changes", |o| {
+        has_node(o, "ListBoxOption \"a.txt\"")
+            && has_node(o, "ListBoxOption \"b.txt\"")
+    });
+    with_first_tab(&mut lapce, |tab| {
+        use floem::reactive::SignalGet;
+        let diffs = tab.source_control.file_diffs.get_untracked();
+        let (_, (diff, _)) = diffs
+            .iter()
+            .find(|(path, _)| path.ends_with("a.txt"))
+            .unwrap();
+        tab.common.lapce_command.send(LapceCommand {
+            kind: CommandKind::Workbench(
+                LapceWorkbenchCommand::SourceControlDiscardTargetFileChanges,
+            ),
+            data: Some(serde_json::json!(diff)),
+        });
+    });
+    lapce.wait_for("b.txt alone", |o| {
+        !has_node(o, "ListBoxOption \"a.txt\"")
+            && has_node(o, "ListBoxOption \"b.txt\"")
+    });
+    assert_eq!(on_disk(&lapce, "a.txt").as_deref(), Some("a\n"));
+    assert_eq!(on_disk(&lapce, "sub/b.txt").as_deref(), Some("changed\n"));
+}
+
+/// Runs git in `folder` and answers with what it prints.
+fn git_in(folder: &std::path::Path, args: &[&str]) -> String {
+    let output = std::process::Command::new("git")
+        .args(["-c", "user.name=Fixture"])
+        .args(["-c", "user.email=fixture@example.invalid"])
+        .args(args)
+        .current_dir(folder)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "git {args:?} failed: {output:?}");
+    String::from_utf8(output.stdout).unwrap()
+}
+
 fn a_git_stash_and_its_pop_keep_the_tabs_and_their_text() {
     let fixture = repository(false).file("staged.txt", "staged\n");
     let folder = fixture.workspace().to_path_buf();
-    let git = move |args: &[&str]| {
-        let status = std::process::Command::new("git")
-            .args(["-c", "user.name=Fixture"])
-            .args(["-c", "user.email=fixture@example.invalid"])
-            .args(args)
-            .current_dir(&folder)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .status()
-            .unwrap();
-        assert!(status.success(), "git {args:?} failed");
-    };
+    let git = move |args: &[&str]| git_in(&folder, args);
     git(&["add", "staged.txt"]);
     let mut lapce = Lapce::start(fixture.file("changed.txt", "after\n"));
     open_confirmed(&mut lapce, "changed.txt");
