@@ -14,7 +14,8 @@ use alacritty_terminal::{event::WindowSize, event_loop::Msg};
 use anyhow::{Context, Result, anyhow};
 use crossbeam_channel::Sender;
 use git2::{
-    DiffOptions, ErrorCode::NotFound, Oid, Repository, build::CheckoutBuilder,
+    DiffOptions, ErrorCode::NotFound, Oid, Repository, RepositoryOpenFlags,
+    build::CheckoutBuilder,
 };
 use grep_matcher::Matcher;
 use grep_regex::RegexMatcherBuilder;
@@ -68,6 +69,8 @@ pub struct Dispatcher {
     renamed: HashMap<PathBuf, PathBuf>,
     terminals: HashMap<TermId, TerminalSender>,
     file_watcher: FileWatcher,
+    /// The state of git that the app was told last.
+    last_diff: Arc<Mutex<DiffInfo>>,
     window_id: usize,
     tab_id: usize,
 }
@@ -91,7 +94,9 @@ impl ProxyHandler for Dispatcher {
                     self.workspace.clone(),
                     self.core_rpc.clone(),
                     self.proxy_rpc.clone(),
+                    self.last_diff.clone(),
                 ));
+                self.report_git_changes();
                 if let Some(workspace) = self.workspace.as_ref() {
                     self.file_watcher
                         .watch(workspace, true, WORKSPACE_EVENT_TOKEN);
@@ -342,7 +347,7 @@ impl ProxyHandler for Dispatcher {
             GitCommit { message, diffs } => {
                 if let Some(workspace) = self.workspace.as_ref() {
                     match git_commit(workspace, &message, diffs) {
-                        Ok(()) => (),
+                        Ok(()) => self.report_git_changes(),
                         Err(e) => {
                             self.core_rpc.show_message(
                                 "Git Commit failure".to_owned(),
@@ -358,7 +363,7 @@ impl ProxyHandler for Dispatcher {
             GitCheckout { reference } => {
                 if let Some(workspace) = self.workspace.as_ref() {
                     match git_checkout(workspace, &reference) {
-                        Ok(()) => (),
+                        Ok(()) => self.report_git_changes(),
                         Err(e) => eprintln!("{e:?}"),
                     }
                 }
@@ -369,7 +374,7 @@ impl ProxyHandler for Dispatcher {
                         workspace,
                         files.iter().map(AsRef::as_ref),
                     ) {
-                        Ok(()) => (),
+                        Ok(()) => self.report_git_changes(),
                         Err(e) => eprintln!("{e:?}"),
                     }
                 }
@@ -377,7 +382,7 @@ impl ProxyHandler for Dispatcher {
             GitDiscardWorkspaceChanges {} => {
                 if let Some(workspace) = self.workspace.as_ref() {
                     match git_discard_workspace_changes(workspace) {
-                        Ok(()) => (),
+                        Ok(()) => self.report_git_changes(),
                         Err(e) => eprintln!("{e:?}"),
                     }
                 }
@@ -933,6 +938,9 @@ impl ProxyHandler for Dispatcher {
                 if is_new && written {
                     self.watch_open_file(&path);
                 }
+                if written && !self.in_workspace(&path) {
+                    self.report_git_changes();
+                }
                 self.respond_rpc(id, result);
             }
             CheckSave { path, over } => {
@@ -983,6 +991,7 @@ impl ProxyHandler for Dispatcher {
                     Ok(Saved::Written) => {
                         let on_disk = Some(buffer.text_from.clone());
                         self.open_buffer(buffer);
+                        self.report_git_changes();
                         Ok(ProxyResponse::SaveResponse { on_disk })
                     }
                     Ok(Saved::Refused(_)) => Err("the file has changed".to_string()),
@@ -1020,7 +1029,10 @@ impl ProxyHandler for Dispatcher {
             }
             TrashPath { path } => {
                 let result = trash::delete(path)
-                    .map(|_| ProxyResponse::Success {})
+                    .map(|_| {
+                        self.report_git_changes();
+                        ProxyResponse::Success {}
+                    })
                     .map_err(|e| RpcError {
                         code: 0,
                         message: e.to_string(),
@@ -1311,9 +1323,22 @@ impl Dispatcher {
             renamed: HashMap::new(),
             terminals: HashMap::new(),
             file_watcher,
+            last_diff: Default::default(),
             window_id: 1,
             tab_id: 1,
         }
+    }
+
+    /// Tells the app of git's state, which no watch does for what is outside the workspace.
+    fn report_git_changes(&self) {
+        let Some(workspace) = self.workspace.clone() else {
+            return;
+        };
+        let core_rpc = self.core_rpc.clone();
+        let last_diff = self.last_diff.clone();
+        thread::spawn(move || {
+            report_git_changes(&workspace, &core_rpc, &last_diff);
+        });
     }
 
     /// Tells the app what has become of an open file, once a report of it, or of a folder it is in,
@@ -1546,8 +1571,9 @@ impl FileWatchNotifier {
         workspace: Option<PathBuf>,
         core_rpc: CoreRpcHandler,
         proxy_rpc: ProxyRpcHandler,
+        last_diff: Arc<Mutex<DiffInfo>>,
     ) -> Self {
-        let notifier = Self {
+        Self {
             workspace,
             core_rpc,
             changed_files: when_quiet(move |path| {
@@ -1555,21 +1581,8 @@ impl FileWatchNotifier {
             }),
             workspace_fs_change_handler: Arc::new(Mutex::new(None)),
             copies_that_stay: Default::default(),
-            last_diff: Arc::new(Mutex::new(DiffInfo::default())),
-        };
-
-        if let Some(workspace) = notifier.workspace.clone() {
-            let core_rpc = notifier.core_rpc.clone();
-            let last_diff = notifier.last_diff.clone();
-            thread::spawn(move || {
-                if let Some(diff) = git_diff_new(&workspace) {
-                    core_rpc.diff_info(diff.clone());
-                    *last_diff.lock() = diff;
-                }
-            });
+            last_diff,
         }
-
-        notifier
     }
 
     fn handle_fs_events(&self, events: Vec<(WatchToken, notify::Event)>) {
@@ -1677,13 +1690,7 @@ impl FileWatchNotifier {
             if explorer_change {
                 core_rpc.workspace_file_change();
             }
-            if let Some(diff) = git_diff_new(&workspace) {
-                let mut last_diff = last_diff.lock();
-                if diff != *last_diff {
-                    core_rpc.diff_info(diff.clone());
-                    *last_diff = diff;
-                }
-            }
+            report_git_changes(&workspace, &core_rpc, &last_diff);
         });
         *handler = Some(sender);
     }
@@ -1698,6 +1705,22 @@ pub struct DiffHunk {
     pub header: String,
 }
 
+/// Tells the app of git's state if it is another than the app was told last.
+fn report_git_changes(
+    workspace: &Path,
+    core_rpc: &CoreRpcHandler,
+    last_diff: &Mutex<DiffInfo>,
+) {
+    // Taken before the look at git, so that the last to look is the last to tell.
+    let mut last_diff = last_diff.lock();
+    if let Some(diff) = git_diff_new(workspace)
+        && diff != *last_diff
+    {
+        core_rpc.diff_info(diff.clone());
+        *last_diff = diff;
+    }
+}
+
 fn git_init(workspace_path: &Path) -> Result<()> {
     if Repository::discover(workspace_path).is_err() {
         Repository::init(workspace_path)?;
@@ -1705,24 +1728,89 @@ fn git_init(workspace_path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The repository a workspace is in, with the paths its files have for Lapce.
+struct WorkspaceRepository {
+    repo: Repository,
+    workspace: PathBuf,
+    /// The workspace's own path in the repository, where it is in the repository's folder.
+    inside: Option<PathBuf>,
+    /// The repository's folder, by the workspace's own path to it where that has it.
+    root: PathBuf,
+}
+
+impl WorkspaceRepository {
+    fn of(workspace: &Path) -> Result<Self> {
+        // `Repository::discover` forgets the folder of a `.git` file that names another.
+        let repo = Repository::open_ext(
+            workspace,
+            RepositoryOpenFlags::CROSS_FS,
+            &[] as &[&Path],
+        )?;
+        let root = repo
+            .workdir()
+            .ok_or_else(|| anyhow!("The repository has no working folder"))?;
+        // git follows links on its way to the folder. Some volumes on Windows, as RAM disks, know
+        // no canonical path.
+        let real =
+            |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let real_root = real(root);
+        let inside = real(workspace)
+            .strip_prefix(&real_root)
+            .ok()
+            .map(Path::to_path_buf);
+        let root = inside
+            .as_ref()
+            .and_then(|inside| {
+                workspace.ancestors().nth(inside.components().count())
+            })
+            .filter(|above| real(above) == real_root)
+            .map_or_else(|| root.components().collect(), Path::to_path_buf);
+        Ok(Self {
+            workspace: workspace.to_path_buf(),
+            inside,
+            root,
+            repo,
+        })
+    }
+
+    /// The path of the file that git knows as `path`.
+    fn path_of(&self, path: &Path) -> PathBuf {
+        self.inside
+            .as_ref()
+            .and_then(|inside| path.strip_prefix(inside).ok())
+            .map_or_else(|| self.root.join(path), |path| self.workspace.join(path))
+    }
+
+    /// What git knows the file at `path` as.
+    fn path_in_git(&self, path: &Path) -> Result<PathBuf> {
+        if let Some(inside) = &self.inside
+            && let Ok(path) = path.strip_prefix(&self.workspace)
+        {
+            return Ok(inside.join(path));
+        }
+        Ok(path.strip_prefix(&self.root)?.to_path_buf())
+    }
+}
+
 fn git_commit(
     workspace_path: &Path,
     message: &str,
     diffs: Vec<FileDiff>,
 ) -> Result<()> {
-    let repo = Repository::discover(workspace_path)?;
+    let files = WorkspaceRepository::of(workspace_path)?;
+    let repo = &files.repo;
     let mut index = repo.index()?;
     for diff in diffs {
         match diff {
             FileDiff::Modified(p) | FileDiff::Added(p) => {
-                index.add_path(p.strip_prefix(workspace_path)?)?;
+                index.add_path(&files.path_in_git(&p)?)?;
             }
             FileDiff::Renamed(a, d) => {
-                index.add_path(a.strip_prefix(workspace_path)?)?;
-                index.remove_path(d.strip_prefix(workspace_path)?)?;
+                index.add_path(&files.path_in_git(&a)?)?;
+                index.remove_path(&files.path_in_git(&d)?)?;
             }
             FileDiff::Deleted(p) => {
-                index.remove_path(p.strip_prefix(workspace_path)?)?;
+                index.remove_path(&files.path_in_git(&p)?)?;
             }
         }
     }
@@ -1761,7 +1849,7 @@ fn git_commit(
 }
 
 fn git_checkout(workspace_path: &Path, reference: &str) -> Result<()> {
-    let repo = Repository::discover(workspace_path)?;
+    let WorkspaceRepository { repo, .. } = WorkspaceRepository::of(workspace_path)?;
     let (object, reference) = repo.revparse_ext(reference)?;
     repo.checkout_tree(&object, None)?;
     repo.set_head(reference.unwrap().name().unwrap())?;
@@ -1772,7 +1860,7 @@ fn git_discard_files_changes<'a>(
     workspace_path: &Path,
     files: impl Iterator<Item = &'a Path>,
 ) -> Result<()> {
-    let repo = Repository::discover(workspace_path)?;
+    let repository = WorkspaceRepository::of(workspace_path)?;
 
     let mut checkout_b = CheckoutBuilder::new();
     checkout_b
@@ -1782,8 +1870,7 @@ fn git_discard_files_changes<'a>(
 
     let mut had_path = false;
     for path in files {
-        // Remove the workspace path so it is relative to the folder
-        if let Ok(path) = path.strip_prefix(workspace_path) {
+        if let Ok(path) = repository.path_in_git(path) {
             had_path = true;
             checkout_b.path(path);
         }
@@ -1796,13 +1883,15 @@ fn git_discard_files_changes<'a>(
         return Ok(());
     }
 
-    repo.checkout_index(None, Some(&mut checkout_b))?;
+    repository
+        .repo
+        .checkout_index(None, Some(&mut checkout_b))?;
 
     Ok(())
 }
 
 fn git_discard_workspace_changes(workspace_path: &Path) -> Result<()> {
-    let repo = Repository::discover(workspace_path)?;
+    let WorkspaceRepository { repo, .. } = WorkspaceRepository::of(workspace_path)?;
     let mut checkout_b = CheckoutBuilder::new();
     checkout_b.force();
 
@@ -1812,31 +1901,32 @@ fn git_discard_workspace_changes(workspace_path: &Path) -> Result<()> {
 }
 
 fn git_delta_format(
-    workspace_path: &Path,
+    files: &WorkspaceRepository,
     delta: &git2::DiffDelta,
 ) -> Option<(git2::Delta, git2::Oid, PathBuf)> {
     match delta.status() {
         git2::Delta::Added | git2::Delta::Untracked => Some((
             git2::Delta::Added,
             delta.new_file().id(),
-            delta.new_file().path().map(|p| workspace_path.join(p))?,
+            delta.new_file().path().map(|p| files.path_of(p))?,
         )),
         git2::Delta::Deleted => Some((
             git2::Delta::Deleted,
             delta.old_file().id(),
-            delta.old_file().path().map(|p| workspace_path.join(p))?,
+            delta.old_file().path().map(|p| files.path_of(p))?,
         )),
         git2::Delta::Modified => Some((
             git2::Delta::Modified,
             delta.new_file().id(),
-            delta.new_file().path().map(|p| workspace_path.join(p))?,
+            delta.new_file().path().map(|p| files.path_of(p))?,
         )),
         _ => None,
     }
 }
 
 fn git_diff_new(workspace_path: &Path) -> Option<DiffInfo> {
-    let repo = Repository::discover(workspace_path).ok()?;
+    let files = WorkspaceRepository::of(workspace_path).ok()?;
+    let repo = &files.repo;
     let name = match repo.head() {
         Ok(head) => head.shorthand().ok()?.to_string(),
         _ => "(No branch)".to_owned(),
@@ -1870,7 +1960,7 @@ fn git_diff_new(workspace_path: &Path) -> Option<DiffInfo> {
         )
         .ok()?;
     for delta in diff.deltas() {
-        if let Some(delta) = git_delta_format(workspace_path, &delta) {
+        if let Some(delta) = git_delta_format(&files, &delta) {
             deltas.push(delta);
         }
     }
@@ -1886,7 +1976,7 @@ fn git_diff_new(workspace_path: &Path) -> Option<DiffInfo> {
 
     if let Some(cached_diff) = cached_diff {
         for delta in cached_diff.deltas() {
-            if let Some(delta) = git_delta_format(workspace_path, &delta) {
+            if let Some(delta) = git_delta_format(&files, &delta) {
                 deltas.push(delta);
             }
         }
@@ -1941,10 +2031,11 @@ fn git_diff_new(workspace_path: &Path) -> Option<DiffInfo> {
 }
 
 fn file_get_head(workspace_path: &Path, path: &Path) -> Result<(String, String)> {
-    let repo = Repository::discover(workspace_path)?;
+    let files = WorkspaceRepository::of(workspace_path)?;
+    let repo = &files.repo;
     let head = repo.head()?;
     let tree = head.peel_to_tree()?;
-    let tree_entry = tree.get_path(path.strip_prefix(workspace_path)?)?;
+    let tree_entry = tree.get_path(&files.path_in_git(path)?)?;
     let blob = repo.find_blob(tree_entry.id())?;
     let id = blob.id().to_string();
     let content = std::str::from_utf8(blob.content())
@@ -1954,7 +2045,8 @@ fn file_get_head(workspace_path: &Path, path: &Path) -> Result<(String, String)>
 }
 
 fn git_get_remote_file_url(workspace_path: &Path, file: &Path) -> Result<String> {
-    let repo = Repository::discover(workspace_path)?;
+    let files = WorkspaceRepository::of(workspace_path)?;
+    let repo = &files.repo;
     let head = repo.head()?;
     let target_remote = repo.find_remote(
         repo.branch_upstream_remote(head.name().unwrap())?
@@ -1988,10 +2080,14 @@ fn git_get_remote_file_url(workspace_path: &Path, file: &Path) -> Result<String>
 
     let commit = head.peel_to_commit()?.id();
 
-    let file_path = file
-        .strip_prefix(workspace_path)?
-        .to_str()
-        .ok_or(anyhow!("Couldn't convert file path to str"))?;
+    let file_path = files.path_in_git(file)?;
+    let names: Option<Vec<_>> = file_path
+        .components()
+        .map(|name| name.as_os_str().to_str())
+        .collect();
+    let file_path = names
+        .ok_or(anyhow!("Couldn't convert file path to str"))?
+        .join("/");
 
     let url = format!("https://{host}{namespace}/blob/{commit}/{file_path}",);
 
@@ -2086,7 +2182,13 @@ fn search_in_path(
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, path::Path, sync::mpsc, thread, time::Duration};
+    use std::{
+        fs,
+        path::{Path, PathBuf},
+        sync::mpsc,
+        thread,
+        time::Duration,
+    };
 
     use lapce_rpc::{
         RpcError,
@@ -2104,7 +2206,9 @@ mod tests {
     use lsp_types::{InlineCompletionTriggerKind, Location, Position, Range, Url};
 
     use super::{
-        Dispatcher, FileWatchNotifier, folder_to_await_in, git_discard_files_changes,
+        Dispatcher, FileWatchNotifier, file_get_head, folder_to_await_in,
+        git_commit, git_diff_new, git_discard_files_changes,
+        git_get_remote_file_url,
     };
 
     /// Runs a proxy that has no plugin and no workspace.
@@ -2326,6 +2430,7 @@ mod tests {
                 Some(folder.path().to_path_buf()),
                 core_rpc.clone(),
                 ProxyRpcHandler::new(),
+                Default::default(),
             );
             for event in events {
                 notifier.handle_workspace_fs_event(event.add_path(copy.clone()));
@@ -2498,5 +2603,167 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// Repositories with a.txt and sub/a.txt committed, by what is opened of them: the folder
+    /// to open, the repository's folder as it is told from there, and what holds them.
+    fn opened() -> Vec<(&'static str, PathBuf, PathBuf, Vec<tempfile::TempDir>)> {
+        let files = ["a.txt", "sub/a.txt"];
+        let mut opened = Vec::new();
+
+        let (folder, _) = repository(&files);
+        let root = folder.path().to_path_buf();
+        opened.push(("the root", root.clone(), root, vec![folder]));
+
+        let (folder, _) = repository(&files);
+        let root = folder.path().to_path_buf();
+        opened.push(("a folder", root.join("sub"), root, vec![folder]));
+
+        let (folder, repo) = repository(&files);
+        let beside = tempfile::tempdir().unwrap();
+        let tree = beside.path().join("tree");
+        repo.worktree("tree", &tree, None).unwrap();
+        opened.push((
+            "a folder of a worktree",
+            tree.join("sub"),
+            tree,
+            vec![folder, beside],
+        ));
+
+        // As in a submodule, .git is a file that names the folder.
+        let (folder, _) = repository(&files);
+        let beside = tempfile::tempdir().unwrap();
+        let git = beside.path().join("git");
+        let root = folder.path().to_path_buf();
+        fs::rename(root.join(".git"), &git).unwrap();
+        fs::write(root.join(".git"), format!("gitdir: {}\n", git.display()))
+            .unwrap();
+        opened.push((
+            "a folder with .git elsewhere",
+            root.join("sub"),
+            root,
+            vec![folder, beside],
+        ));
+
+        #[cfg(unix)]
+        {
+            let (folder, _) = repository(&files);
+            let beside = tempfile::tempdir().unwrap();
+            let link = beside.path().join("link");
+            std::os::unix::fs::symlink(folder.path(), &link).unwrap();
+            opened.push((
+                "a folder in a link to the root",
+                link.join("sub"),
+                link,
+                vec![folder, beside],
+            ));
+
+            let (folder, _) = repository(&files);
+            let beside = tempfile::tempdir().unwrap();
+            let link = beside.path().join("sub");
+            std::os::unix::fs::symlink(folder.path().join("sub"), &link).unwrap();
+            let root = folder.path().canonicalize().unwrap();
+            opened.push(("a link to a folder", link, root, vec![folder, beside]));
+        }
+        opened
+    }
+
+    /// The path that `folder`, opened, has for the repository's `file`.
+    fn told(folder: &Path, root: &Path, file: &str) -> PathBuf {
+        match file.strip_prefix("sub/") {
+            Some(file) if folder.ends_with("sub") => folder.join(file),
+            _ => root.join(file),
+        }
+    }
+
+    #[test]
+    fn changes_go_by_their_own_paths_whatever_is_opened_of_the_repository() {
+        for (what, folder, root, _held) in opened() {
+            fs::write(root.join("a.txt"), "changed").unwrap();
+            fs::write(root.join("new.txt"), "new").unwrap();
+            fs::remove_file(root.join("sub/a.txt")).unwrap();
+            fs::write(root.join("sub/new.txt"), "new").unwrap();
+            let told = |file| told(&folder, &root, file);
+            let mut wanted = vec![
+                FileDiff::Modified(told("a.txt")),
+                FileDiff::Added(told("new.txt")),
+                FileDiff::Deleted(told("sub/a.txt")),
+                FileDiff::Added(told("sub/new.txt")),
+            ];
+            wanted.sort_by_key(|diff| diff.path().clone());
+            assert_eq!(git_diff_new(&folder).unwrap().diffs, wanted, "{what}");
+        }
+    }
+
+    #[test]
+    fn the_head_of_a_file_is_its_own_whatever_is_opened_of_the_repository() {
+        for (what, folder, root, _held) in opened() {
+            for file in ["a.txt", "sub/a.txt"] {
+                let head = file_get_head(&folder, &told(&folder, &root, file));
+                let text = head.map(|(_, text)| text).map_err(|e| e.to_string());
+                assert_eq!(text.as_deref(), Ok(file), "{what}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_discard_reaches_the_file_whatever_is_opened_of_the_repository() {
+        for (what, folder, root, _held) in opened() {
+            for file in ["a.txt", "sub/a.txt"] {
+                fs::write(root.join("a.txt"), "changed").unwrap();
+                fs::write(root.join("sub/a.txt"), "changed").unwrap();
+                let path = told(&folder, &root, file);
+                git_discard_files_changes(&folder, [path.as_path()].into_iter())
+                    .unwrap();
+                let texts = ["a.txt", "sub/a.txt"]
+                    .map(|file| fs::read_to_string(root.join(file)).unwrap());
+                let wanted = ["a.txt", "sub/a.txt"]
+                    .map(|f| if f == file { f } else { "changed" });
+                assert_eq!(texts, wanted, "{what}, {file}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_commit_takes_the_files_whatever_is_opened_of_the_repository() {
+        for (what, folder, root, _held) in opened() {
+            let repo = git2::Repository::open(&root).unwrap();
+            let mut config = repo.config().unwrap();
+            config.set_str("user.name", "Test").unwrap();
+            config
+                .set_str("user.email", "test@example.invalid")
+                .unwrap();
+            fs::write(root.join("a.txt"), "changed").unwrap();
+            fs::remove_file(root.join("sub/a.txt")).unwrap();
+            fs::write(root.join("sub/new.txt"), "new").unwrap();
+            let diffs = git_diff_new(&folder).unwrap().diffs;
+            git_commit(&folder, "Changes", diffs).unwrap();
+            let tree = repo.head().unwrap().peel_to_tree().unwrap();
+            let has = |file: &str| tree.get_path(Path::new(file)).is_ok();
+            assert!(has("a.txt") && has("sub/new.txt"), "{what}");
+            assert!(!has("sub/a.txt") && !has("sub/sub"), "{what}");
+            assert_eq!(git_diff_new(&folder).unwrap().diffs, [], "{what}");
+        }
+    }
+
+    #[test]
+    fn the_remote_url_of_a_file_has_its_path_in_the_repository() {
+        let (folder, repo) = repository(&["sub/a.txt"]);
+        let branch = repo.head().unwrap().shorthand().unwrap().to_string();
+        repo.remote("origin", "https://example.invalid/someone/project.git")
+            .unwrap();
+        let mut config = repo.config().unwrap();
+        config
+            .set_str(&format!("branch.{branch}.remote"), "origin")
+            .unwrap();
+        let sub = folder.path().join("sub");
+        let url = git_get_remote_file_url(&sub, &sub.join("a.txt")).unwrap();
+        let commit = repo.head().unwrap().peel_to_commit().unwrap().id();
+        assert_eq!(
+            url,
+            format!(
+                "https://example.invalid/someone/project/blob/{commit}/sub/a.txt"
+            )
+        );
     }
 }
