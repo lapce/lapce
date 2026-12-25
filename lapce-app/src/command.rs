@@ -520,17 +520,9 @@ pub enum LapceWorkbenchCommand {
     #[strum(serialize = "source_control_discard_target_file_changes")]
     SourceControlDiscardTargetFileChanges,
 
-    #[strum(message = "Source Control: Discard Workspace Changes")]
-    #[strum(serialize = "source_control_discard_workspace_changes")]
-    SourceControlDiscardWorkspaceChanges,
-
     #[strum(serialize = "export_current_theme_settings")]
     #[strum(message = "Export current settings to a theme file")]
     ExportCurrentThemeSettings,
-
-    #[strum(serialize = "install_theme")]
-    #[strum(message = "Install current theme file")]
-    InstallTheme,
 
     #[strum(serialize = "change_file_language")]
     #[strum(message = "Change current file language")]

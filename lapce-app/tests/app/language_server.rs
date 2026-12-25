@@ -273,6 +273,7 @@ pub fn serve(script: &Path) -> ! {
                         "completionProvider": {},
                         "documentFormattingProvider": true,
                         "hoverProvider": true,
+                        "workspaceSymbolProvider": true,
                     },
                 });
                 send(json!({ "id": message["id"], "result": capabilities }));
@@ -292,6 +293,18 @@ pub fn serve(script: &Path) -> ! {
             }
             "textDocument/completion" => {
                 send(json!({ "id": message["id"], "result": script["completion"] }))
+            }
+            "workspace/symbol" => {
+                let place = json!({ "line": 2, "character": 0 });
+                let symbol = json!({
+                    "name": "a_symbol",
+                    "kind": 12,
+                    "location": {
+                        "uri": opened.lock().unwrap().clone(),
+                        "range": { "start": place, "end": place },
+                    },
+                });
+                send(json!({ "id": message["id"], "result": [symbol] }))
             }
             // Each time a letter more at the start, as a formatter that changes the text does.
             "textDocument/formatting" => {

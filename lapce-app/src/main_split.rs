@@ -2440,6 +2440,20 @@ impl MainSplitData {
     }
 
     pub fn next_error(&self) {
+        self.go_to_error(next_in_file_errors_offset);
+    }
+
+    pub fn previous_error(&self) {
+        self.go_to_error(previous_in_file_errors_offset);
+    }
+
+    fn go_to_error(
+        &self,
+        from: impl FnOnce(
+            Option<(PathBuf, usize, Position)>,
+            &[(PathBuf, Vec<EditorDiagnostic>)],
+        ) -> (PathBuf, EditorPosition),
+    ) {
         let file_diagnostics =
             self.file_diagnostics_items(DiagnosticSeverity::ERROR);
         if file_diagnostics.is_empty() {
@@ -2456,8 +2470,7 @@ impl MainSplitData {
                 );
                 path.map(|path| (path, offset, position))
             });
-        let (path, position) =
-            next_in_file_errors_offset(active_path, &file_diagnostics);
+        let (path, position) = from(active_path, &file_diagnostics);
         let location = EditorLocation {
             path,
             position: Some(position),
@@ -3208,10 +3221,6 @@ fn next_in_file_errors_offset(
     active_path: Option<(PathBuf, usize, Position)>,
     file_diagnostics: &[(PathBuf, Vec<EditorDiagnostic>)],
 ) -> (PathBuf, EditorPosition) {
-    let place = |diagnostic: &EditorDiagnostic| match diagnostic.range {
-        Some((start, _)) => EditorPosition::Offset(start),
-        None => EditorPosition::Position(diagnostic.diagnostic.range.start),
-    };
     if let Some((active_path, offset, position)) = active_path {
         for (path, diagnostics) in file_diagnostics {
             let next = match path.cmp(&active_path) {
@@ -3224,13 +3233,44 @@ fn next_in_file_errors_offset(
                 Ordering::Greater => diagnostics.first(),
             };
             if let Some(next) = next {
-                return (path.clone(), place(next));
+                return (path.clone(), start_of(next));
             }
         }
     }
 
     let (path, diagnostics) = &file_diagnostics[0];
-    (path.clone(), place(&diagnostics[0]))
+    (path.clone(), start_of(&diagnostics[0]))
+}
+
+fn previous_in_file_errors_offset(
+    active_path: Option<(PathBuf, usize, Position)>,
+    file_diagnostics: &[(PathBuf, Vec<EditorDiagnostic>)],
+) -> (PathBuf, EditorPosition) {
+    if let Some((active_path, offset, position)) = active_path {
+        for (path, diagnostics) in file_diagnostics.iter().rev() {
+            let previous = match path.cmp(&active_path) {
+                Ordering::Greater => None,
+                Ordering::Equal => diagnostics.iter().rfind(|d| match d.range {
+                    Some((start, _)) => start < offset,
+                    None => d.diagnostic.range.start < position,
+                }),
+                Ordering::Less => diagnostics.last(),
+            };
+            if let Some(previous) = previous {
+                return (path.clone(), start_of(previous));
+            }
+        }
+    }
+
+    let (path, diagnostics) = &file_diagnostics[file_diagnostics.len() - 1];
+    (path.clone(), start_of(&diagnostics[diagnostics.len() - 1]))
+}
+
+fn start_of(diagnostic: &EditorDiagnostic) -> EditorPosition {
+    match diagnostic.range {
+        Some((start, _)) => EditorPosition::Offset(start),
+        None => EditorPosition::Position(diagnostic.diagnostic.range.start),
+    }
 }
 
 #[derive(Clone, Copy, Debug)]

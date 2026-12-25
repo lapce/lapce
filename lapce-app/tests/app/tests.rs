@@ -1432,6 +1432,34 @@ pub const ALL: &[Test] = &[
         an_error_of_no_width_has_a_mark_and_is_listed,
     ),
     Test::headless_only(
+        "previous_error_goes_from_each_to_the_one_before",
+        previous_error_goes_from_each_to_the_one_before,
+    ),
+    Test::headless_only(
+        "a_workspace_symbol_is_found_and_gone_to",
+        a_workspace_symbol_is_found_and_gone_to,
+    ),
+    Test::headless_only(
+        "toggle_inlay_hints_writes_the_setting",
+        toggle_inlay_hints_writes_the_setting,
+    ),
+    Test::headless_only(
+        "the_remote_url_of_the_active_file_is_copied",
+        the_remote_url_of_the_active_file_is_copied,
+    ),
+    Test::headless_only(
+        "discard_file_changes_restores_the_active_file",
+        discard_file_changes_restores_the_active_file,
+    ),
+    Test::headless_only(
+        "discard_file_changes_asks_for_unsaved_text_first",
+        discard_file_changes_asks_for_unsaved_text_first,
+    ),
+    Test::headless_only(
+        "discard_file_changes_tells_of_a_file_without_a_change",
+        discard_file_changes_tells_of_a_file_without_a_change,
+    ),
+    Test::headless_only(
         "next_error_goes_from_each_to_the_next",
         next_error_goes_from_each_to_the_next,
     ),
@@ -11911,6 +11939,162 @@ fn next_error_goes_from_each_to_the_next() {
         carets.push(editors_on(&lapce, "a.txt")[0].caret);
     }
     assert_eq!(carets, [4, 7, 8, 13, 4, 7]);
+}
+
+fn previous_error_goes_from_each_to_the_one_before() {
+    let errors = vec![
+        error_over((0, 4), (0, 4), "between"),
+        error_over((0, 90), (0, 95), "past the line's end"),
+        error_over((1, 0), (1, 0), "empty line"),
+        error_over((70, 3), (80, 1), "past the text's end"),
+    ];
+    let mut lapce = open_with_errors("one two\n\nend\n", errors, "4");
+    with_first_tab(&mut lapce, |tab| {
+        use floem::reactive::{SignalGet, SignalUpdate};
+        use lapce_core::cursor::CursorAffinity;
+        let editor = tab.main_split.active_editor.get_untracked().unwrap();
+        editor
+            .cursor()
+            .update(|c| c.set_offset(0, CursorAffinity::Backward, false, false));
+    });
+    lapce.settle();
+    let mut carets = Vec::new();
+    for _ in 0..6 {
+        lapce.run_command("Previous Error");
+        lapce.settle();
+        carets.push(editors_on(&lapce, "a.txt")[0].caret);
+    }
+    assert_eq!(carets, [13, 8, 7, 4, 13, 8]);
+}
+
+fn a_workspace_symbol_is_found_and_gone_to() {
+    let mut lapce = heard_of_by_a_server("a\nb\nc\nd\n");
+    lapce.run_command("Go To Symbol In Workspace");
+    lapce.wait_for("the symbol", |o| o.contains("a_symbol"));
+    lapce.press_key("Enter", &[]);
+    lapce.settle();
+    lapce.wait_until_app("the caret at the symbol", |lapce| {
+        editors_on(lapce, "a.txt")[0].caret == 4
+    });
+}
+
+/// Lapce with a.txt open and heard of by a language server.
+fn heard_of_by_a_server(text: &str) -> Lapce {
+    use crate::language_server::Script;
+    let fixture = Fixture::new().file("a.txt", text);
+    let mut lapce = Lapce::start(fixture.language_server(Script::new()));
+    open_confirmed(&mut lapce, "a.txt");
+    let fixture = lapce.fixture.clone();
+    lapce.wait_until("the server has the file", || {
+        let all = fixture.server_received();
+        all.iter().any(|m| m["method"] == "textDocument/didOpen")
+    });
+    lapce
+}
+
+fn toggle_inlay_hints_writes_the_setting() {
+    let mut fixture = Fixture::new().file("a.txt", "alpha\n");
+    // Headless, Lapce reads its settings at the start alone.
+    for on in [false, true] {
+        let mut lapce = Lapce::start(fixture);
+        editor_on_a_txt(&mut lapce);
+        lapce.run_command("Toggle Inlay Hints");
+        fixture = lapce.fixture.clone();
+        let settings = fixture.profile().join("config/settings.toml");
+        let settings = std::fs::read_to_string(settings).unwrap();
+        let line = format!("enable-inlay-hints = {on}");
+        assert!(settings.contains(&line), "{settings}");
+    }
+}
+
+fn the_remote_url_of_the_active_file_is_copied() {
+    let fixture = Fixture::new()
+        .file("dir/a.txt", "alpha\n")
+        .git("main", &[])
+        .file("dir/b.txt", "not in git yet\n");
+    let folder = fixture.workspace().to_path_buf();
+    let remote = "https://example.invalid/someone/project.git";
+    for (key, value) in [
+        ("remote.origin.url", remote),
+        ("remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"),
+        ("branch.main.remote", "origin"),
+        ("branch.main.merge", "refs/heads/main"),
+    ] {
+        git_in(&folder, &["config", key, value]);
+    }
+    let commit = git_in(&folder, &["rev-parse", "HEAD"]);
+    let mut lapce = Lapce::start(fixture);
+    lapce.settle();
+    lapce.click_node("Label value=\"dir\"");
+    lapce.settle();
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.run_command("Copy Remote File Url");
+    let url = format!(
+        "https://example.invalid/someone/project/blob/{}/dir/a.txt",
+        commit.trim()
+    );
+    lapce.wait_until_app("the url in the clipboard", move |lapce| {
+        let copied = read_first_tab(lapce, |_| floem::Clipboard::get_contents());
+        copied.is_ok_and(|copied| copied == url)
+    });
+}
+
+fn a_changed_file() -> Lapce {
+    let fixture = Fixture::new()
+        .file("a.txt", "alpha\n")
+        .file("b.txt", "beta\n")
+        .git("main", &[("a.txt", "changed\n"), ("b.txt", "changed\n")]);
+    let mut lapce = Lapce::start(fixture);
+    lapce.wait_for("the change mark", |o| {
+        has_node(o, "Button \"Source Control\" value=\"main*\"")
+    });
+    open_confirmed(&mut lapce, "a.txt");
+    lapce
+}
+
+const DISCARD: &str = "Label value=\"Discard Changes\"";
+
+fn discard_file_changes_restores_the_active_file() {
+    let mut lapce = a_changed_file();
+    lapce.run_command("Discard File Changes");
+    assert!(!has_node(&lapce.snapshot(), DISCARD), "nothing to ask");
+    lapce.wait_until_app("a.txt as committed", |lapce| {
+        active_editor_text(lapce) == "alpha\n"
+    });
+    assert_eq!(on_disk(&lapce, "a.txt").as_deref(), Some("alpha\n"));
+    assert_eq!(on_disk(&lapce, "b.txt").as_deref(), Some("changed\n"));
+}
+
+fn discard_file_changes_asks_for_unsaved_text_first() {
+    let mut lapce = a_changed_file();
+    type_unsaved(&mut lapce, "NEW ");
+    lapce.run_command("Discard File Changes");
+    lapce.wait_for("the question", |o| has_node(o, DISCARD));
+    assert_eq!(on_disk(&lapce, "a.txt").as_deref(), Some("changed\n"));
+    lapce.click_node("Label value=\"Cancel\"");
+    lapce.settle();
+    assert_eq!(active_editor_text(&lapce), "NEW changed\n");
+    assert_eq!(on_disk(&lapce, "a.txt").as_deref(), Some("changed\n"));
+
+    lapce.run_command("Discard File Changes");
+    lapce.click_node(DISCARD);
+    lapce.wait_until_app("a.txt as committed", |lapce| {
+        active_editor_text(lapce) == "alpha\n"
+    });
+    assert_eq!(on_disk(&lapce, "a.txt").as_deref(), Some("alpha\n"));
+    assert!(!editors_on(&lapce, "a.txt")[0].changed);
+    lapce.focus_editor();
+    lapce.press_command_key("z", &[]);
+    lapce.settle();
+    assert_eq!(active_editor_text(&lapce), "NEW changed\n");
+}
+
+fn discard_file_changes_tells_of_a_file_without_a_change() {
+    let mut lapce =
+        Lapce::start(Fixture::new().file("a.txt", "alpha\n").git("main", &[]));
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.run_command("Discard File Changes");
+    lapce.wait_for("the message", |o| o.contains("a.txt has no changes"));
 }
 
 fn next_error_goes_by_the_place_after_an_edit() {

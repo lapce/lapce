@@ -25,15 +25,19 @@ use floem::{
     },
     text::{Attrs, AttrsList, FamilyOwned, LineHeightValue, TextLayout},
     ui_events::keyboard::Modifiers,
-    views::editor::core::buffer::rope_text::RopeText,
+    views::editor::{core::buffer::rope_text::RopeText, text::SystemClipboard},
     window::Window,
 };
 use im::HashMap;
 use indexmap::IndexMap;
 use itertools::Itertools;
 use lapce_core::{
-    command::FocusCommand, cursor::CursorAffinity, directory::Directory, meta,
-    mode::Mode, register::Register,
+    command::FocusCommand,
+    cursor::CursorAffinity,
+    directory::Directory,
+    meta,
+    mode::Mode,
+    register::{Clipboard, Register},
 };
 use lapce_rpc::{
     RpcError,
@@ -1007,11 +1011,20 @@ impl WindowTabData {
                 }
             }
 
-            InstallTheme => {}
             ExportCurrentThemeSettings => {
                 self.main_split.export_theme();
             }
-            ToggleInlayHints => {}
+            ToggleInlayHints => {
+                let shown = self
+                    .common
+                    .config
+                    .with_untracked(|config| config.editor.enable_inlay_hints);
+                LapceConfig::update_file(
+                    "editor",
+                    "enable-inlay-hints",
+                    toml_edit::Value::from(!shown),
+                );
+            }
 
             // ==== Window ====
             ReloadWindow => {
@@ -1208,7 +1221,9 @@ impl WindowTabData {
             PaletteSymbol => {
                 self.palette.run(PaletteKind::DocumentSymbol);
             }
-            PaletteWorkspaceSymbol => {}
+            PaletteWorkspaceSymbol => {
+                self.palette.run(PaletteKind::WorkspaceSymbol);
+            }
             PaletteCommand => {
                 self.palette.run(PaletteKind::Command);
             }
@@ -1410,29 +1425,30 @@ impl WindowTabData {
             SourceControlCommit => {
                 self.source_control.commit();
             }
-            SourceControlCopyActiveFileRemoteUrl => {}
-            SourceControlDiscardActiveFileChanges => {}
+            SourceControlCopyActiveFileRemoteUrl => {
+                let editor = self.main_split.active_editor.get_untracked();
+                let path = editor.and_then(|editor| editor.doc().file_path());
+                if let Some(path) = path {
+                    let send = self.scope.create_sender(|result| {
+                        if let Ok(ProxyResponse::GitGetRemoteFileUrl { file_url }) =
+                            result
+                        {
+                            SystemClipboard::new().put_string(file_url);
+                        }
+                    });
+                    self.common.proxy.git_get_remote_file_url(path, send);
+                }
+            }
+            SourceControlDiscardActiveFileChanges => {
+                self.discard_active_file_changes();
+            }
             SourceControlDiscardTargetFileChanges => {
                 if let Some(diff) = data
                     .and_then(|data| serde_json::from_value::<FileDiff>(data).ok())
                 {
-                    match diff {
-                        FileDiff::Added(path) => {
-                            self.common.trash(path);
-                        }
-                        FileDiff::Modified(path) | FileDiff::Deleted(path) => {
-                            self.common.proxy.git_discard_files_changes(vec![path]);
-                        }
-                        FileDiff::Renamed { old, new, .. } => {
-                            let proxy = self.common.proxy.clone();
-                            self.common.trash_then(new.clone(), move || {
-                                proxy.git_discard_rename(old, new);
-                            });
-                        }
-                    }
+                    self.discard_changes(diff);
                 }
             }
-            SourceControlDiscardWorkspaceChanges => {}
 
             // ==== UI ====
             ShowAbout => {
@@ -1515,7 +1531,9 @@ impl WindowTabData {
             NextError => {
                 self.main_split.next_error();
             }
-            PreviousError => {}
+            PreviousError => {
+                self.main_split.previous_error();
+            }
             Quit => {
                 Application::quit();
             }
@@ -3125,6 +3143,68 @@ impl WindowTabData {
                 }
             },
         }
+    }
+
+    fn discard_changes(&self, diff: FileDiff) {
+        match diff {
+            FileDiff::Added(path) => {
+                self.common.trash(path);
+            }
+            FileDiff::Modified(path) | FileDiff::Deleted(path) => {
+                self.common.proxy.git_discard_files_changes(vec![path]);
+            }
+            FileDiff::Renamed { old, new, .. } => {
+                let proxy = self.common.proxy.clone();
+                self.common.trash_then(new.clone(), move || {
+                    proxy.git_discard_rename(old, new);
+                });
+            }
+        }
+    }
+
+    fn discard_active_file_changes(&self) {
+        let editor = self.main_split.active_editor.get_untracked();
+        let Some(doc) = editor.map(|editor| editor.doc()) else {
+            return;
+        };
+        let Some(path) = doc.file_path() else {
+            return;
+        };
+        let diff = self
+            .source_control
+            .file_diffs
+            .with_untracked(|diffs| diffs.get(&path).map(|(diff, _)| diff.clone()));
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        // A tab with unsaved text outlives its file's way to the trash.
+        let goes_to_the_trash =
+            matches!(diff, Some(FileDiff::Added(_) | FileDiff::Renamed { .. }));
+        if goes_to_the_trash || doc.is_pristine() {
+            match diff {
+                Some(diff) => self.discard_changes(diff),
+                None => {
+                    let message = format!("{name} has no changes to discard");
+                    self.common.show_error("Discard Changes", message);
+                }
+            }
+            return;
+        }
+        let tab = self.clone();
+        let discard = move || {
+            tab.common.internal_command.send(InternalCommand::HideAlert);
+            if let Some(diff) = diff.clone() {
+                tab.discard_changes(diff);
+            }
+            // The proxy reads the file after it has restored it.
+            doc.use_disk_text(Box::new(|| {}));
+        };
+        self.show_alert(
+            format!("Discard the changes of {name}?"),
+            "Its unsaved text goes too. One undo brings the text back.".to_string(),
+            vec![AlertButton {
+                text: "Discard Changes".to_string(),
+                action: Rc::new(discard),
+            }],
+        );
     }
 
     fn show_message(&self, title: &str, message: &ShowMessageParams) {
