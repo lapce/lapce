@@ -37,6 +37,7 @@
 - Fix a crash that lost unsaved text after another program deleted an open file: its tabs now stay with their text, marked as deleted, and a save writes the file again
 - Show a message when a file can't be saved
 - Fix a crash, or a message closed that nobody had read, on closing messages with quick clicks on their X
+- Fix the terminal panel growing to its full height, or back, on two quick clicks on its + or on a tab's X
 - Fix a save writing over what another program or window had written to the file: Lapce now marks a file that has changed on disk and asks before it overwrites it
 - Fix every save deleting a file of the same name with `.bak` after it; a save that breaks off half way now says where it keeps the text that was there
 - Fix a renamed open file whose saves were lost or that did not take another program's changes: it is now the same open file under its new name, with its breakpoints, problems and places to go back to

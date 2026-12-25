@@ -1,4 +1,4 @@
-use std::rc::Rc;
+use std::{cell::Cell, rc::Rc};
 
 use floem::{
     ParentView, View, ViewId,
@@ -57,6 +57,12 @@ fn terminal_tab_header(window_tab_data: Rc<WindowTabData>) -> impl View {
     let icon_width = RwSignal::new(0.0);
     let scroll_size = RwSignal::new(Size::ZERO);
     let workbench_command = window_tab_data.common.workbench_command;
+    // The buttons move as they add and close tabs, so the second of two quick clicks on one can be
+    // beside it. Such a pair is no double click on the header.
+    let on_button = Rc::new(Cell::new(false));
+    let began_on_button = Rc::new(Cell::new(false));
+    let on_close = on_button.clone();
+    let on_add = on_button.clone();
 
     Stack::new()
         .children((
@@ -72,6 +78,7 @@ fn terminal_tab_header(window_tab_data: Rc<WindowTabData>) -> impl View {
                 },
                 |(_, tab)| tab.terminal_tab_id,
                 move |(index, tab)| {
+                    let on_close = on_close.clone();
                     let terminal = terminal.clone();
                     let local_terminal = terminal.clone();
                     let terminal_tab_id = tab.terminal_tab_id;
@@ -168,6 +175,10 @@ fn terminal_tab_header(window_tab_data: Rc<WindowTabData>) -> impl View {
                                                 || false,
                                                 || "Close",
                                                 config,
+                                            )
+                                            .on_event_cont(
+                                                listener::PointerDown,
+                                                move |_, _| on_close.set(true),
                                             )
                                             .style(|s| s.margin_horiz(6.0)),
                                             Empty::new().style(move |s| {
@@ -266,6 +277,7 @@ fn terminal_tab_header(window_tab_data: Rc<WindowTabData>) -> impl View {
                     || "New Terminal",
                     config,
                 ))
+                .on_event_cont(listener::PointerDown, move |_, _| on_add.set(true))
                 .on_event_stop(floem::event::listener::LayoutChanged, move |_, e| {
                     let rect = e.new_box;
                     let width = rect.size().width;
@@ -285,10 +297,21 @@ fn terminal_tab_header(window_tab_data: Rc<WindowTabData>) -> impl View {
                 header_height.set(size.height);
             }
         })
+        .on_event_cont(listener::PointerDown, {
+            let began_on_button = began_on_button.clone();
+            move |_, event| {
+                let on_button = on_button.take();
+                if event.state.count <= 1 || on_button {
+                    began_on_button.set(on_button);
+                }
+            }
+        })
         .on_event(listener::DoubleClick, move |_, _| {
-            window_tab_data
-                .panel
-                .toggle_maximize(&crate::panel::kind::PanelKind::Terminal);
+            if !began_on_button.get() {
+                window_tab_data
+                    .panel
+                    .toggle_maximize(&crate::panel::kind::PanelKind::Terminal);
+            }
             EventPropagation::Stop
         })
         .style(move |s| {

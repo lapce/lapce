@@ -1080,6 +1080,30 @@ pub const ALL: &[Test] = &[
         two_quick_clicks_on_the_x_leave_the_third_message,
     ),
     Test::headless_only(
+        "two_quick_clicks_on_the_terminals_plus_leave_the_panels_size",
+        two_quick_clicks_on_the_terminals_plus_leave_the_panels_size,
+    ),
+    Test::headless_only(
+        "two_quick_clicks_on_a_terminal_tabs_x_leave_the_panels_size",
+        two_quick_clicks_on_a_terminal_tabs_x_leave_the_panels_size,
+    ),
+    Test::headless_only(
+        "two_quick_clicks_on_the_last_terminal_tabs_x_leave_the_panels_size",
+        two_quick_clicks_on_the_last_terminal_tabs_x_leave_the_panels_size,
+    ),
+    Test::headless_only(
+        "a_double_click_on_a_terminals_title_maximizes_after_a_click_on_the_plus",
+        a_double_click_on_a_terminals_title_maximizes_after_a_click_on_the_plus,
+    ),
+    Test::headless_only(
+        "a_second_quick_click_on_a_terminal_tabs_x_leaves_the_panels_size",
+        a_second_quick_click_on_a_terminal_tabs_x_leaves_the_panels_size,
+    ),
+    Test::headless_only(
+        "a_double_click_on_the_terminals_header_maximizes_the_panel",
+        a_double_click_on_the_terminals_header_maximizes_the_panel,
+    ),
+    Test::headless_only(
         "a_message_that_comes_between_two_clicks_stays",
         a_message_that_comes_between_two_clicks_stays,
     ),
@@ -10148,6 +10172,111 @@ fn an_autosave_due_as_the_file_is_deleted_does_not_write_it() {
     assert!(has_node(&lapce.snapshot(), &gone("a.txt")));
     let messages = messages(&lapce);
     assert!(messages.is_empty(), "no message: {messages:?}");
+}
+
+/// The middle of each of the terminal panel's buttons called `name`, from left to right.
+fn terminal_buttons(lapce: &mut Lapce, name: &str) -> Vec<(f64, f64)> {
+    let outline = lapce.snapshot();
+    let plus = find_node(&outline, "Button \"New Terminal\"").and_then(bounds);
+    let (_, top, _, height) = plus.expect("the terminal panel's +");
+    let mut middles: Vec<_> = nodes(&outline)
+        .filter(|node| node.starts_with(&format!("Button {name:?}")))
+        .filter_map(bounds)
+        .map(|(x, y, w, h)| (x + w / 2.0, y + h / 2.0))
+        .filter(|(_, y)| (top..top + height).contains(y))
+        .collect();
+    middles.sort_by(|a, b| a.0.total_cmp(&b.0));
+    middles
+}
+
+fn is_terminal_maximized(lapce: &Lapce) -> bool {
+    read_first_tab(lapce, |tab| tab.panel.panel_bottom_maximized(false))
+}
+
+/// The + moves aside for the new tab, which the second click is on.
+fn two_quick_clicks_on_the_terminals_plus_leave_the_panels_size() {
+    let mut lapce = Lapce::start(two_files());
+    let open = terminals(&lapce).0.len();
+    let (x, y) = terminal_buttons(&mut lapce, "New Terminal")[0];
+    lapce.click_at(x, y);
+    lapce.click_at(x, y);
+    lapce.settle();
+    assert_eq!(terminals(&lapce).0.len(), open + 1);
+    assert!(!is_terminal_maximized(&lapce));
+}
+
+/// Two quick clicks where the X of tab `tab` of two is, and how many tabs are left.
+fn click_twice_on_the_x_of_a_terminal(tab: usize) -> usize {
+    let mut lapce = Lapce::start(two_files());
+    while terminals(&lapce).0.len() < 2 {
+        let (x, y) = terminal_buttons(&mut lapce, "New Terminal")[0];
+        pass_time(&mut lapce, 1000);
+        lapce.click_at(x, y);
+        lapce.settle();
+    }
+    let (x, y) = terminal_buttons(&mut lapce, "Close")[tab];
+    pass_time(&mut lapce, 1000);
+    lapce.click_at(x, y);
+    lapce.click_at(x, y);
+    lapce.settle();
+    assert!(!is_terminal_maximized(&lapce));
+    terminals(&lapce).0.len()
+}
+
+/// The second click is on the X of the tab that has moved up.
+fn two_quick_clicks_on_a_terminal_tabs_x_leave_the_panels_size() {
+    assert_eq!(click_twice_on_the_x_of_a_terminal(0), 0);
+}
+
+/// The second click is beside the tabs.
+fn two_quick_clicks_on_the_last_terminal_tabs_x_leave_the_panels_size() {
+    assert_eq!(click_twice_on_the_x_of_a_terminal(1), 1);
+}
+
+fn a_double_click_on_a_terminals_title_maximizes_after_a_click_on_the_plus() {
+    let mut lapce = Lapce::start(two_files());
+    let (x, y) = terminal_buttons(&mut lapce, "New Terminal")[0];
+    lapce.click_at(x, y);
+    lapce.settle();
+    pass_time(&mut lapce, 1000);
+    let (x, y) = terminal_buttons(&mut lapce, "Close")[0];
+    lapce.click_at(x - 60.0, y);
+    lapce.click_at(x - 60.0, y);
+    lapce.settle();
+    assert!(is_terminal_maximized(&lapce));
+}
+
+/// The first press is on the title, a pixel beside the X: two that are further apart are no
+/// double click.
+fn a_second_quick_click_on_a_terminal_tabs_x_leaves_the_panels_size() {
+    let mut lapce = Lapce::start(two_files());
+    let (x, y) = terminal_buttons(&mut lapce, "New Terminal")[0];
+    lapce.click_at(x, y);
+    lapce.settle();
+    pass_time(&mut lapce, 1000);
+    let (middle, y) = terminal_buttons(&mut lapce, "Close")[1];
+    let outline = lapce.snapshot();
+    let (_, _, width, _) = bounds(&node_line(&outline, "Button \"Close\"")).unwrap();
+    let edge = middle - width / 2.0;
+    lapce.click_at(edge - 1.0, y);
+    lapce.click_at(edge + 1.0, y);
+    lapce.settle();
+    assert_eq!(terminals(&lapce).0.len(), 1);
+    assert!(!is_terminal_maximized(&lapce));
+}
+
+fn a_double_click_on_the_terminals_header_maximizes_the_panel() {
+    let mut lapce = Lapce::start(two_files());
+    let (x, _) = terminal_buttons(&mut lapce, "Close")[0];
+    // On the tab's title, then beside the tab.
+    for (x, maximized) in [(x - 60.0, true), (x + 100.0, false)] {
+        let (_, y) = terminal_buttons(&mut lapce, "Close")[0];
+        lapce.click_at(x, y);
+        lapce.click_at(x, y);
+        lapce.settle();
+        assert_eq!(is_terminal_maximized(&lapce), maximized, "at {x}");
+        pass_time(&mut lapce, 1000);
+    }
 }
 
 /// Shows `texts` as messages, in order.
