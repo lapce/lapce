@@ -257,6 +257,10 @@ pub const ALL: &[Test] = &[
         floem_focus_moved_into_a_diff_side_focuses_that_side,
     ),
     Test::headless_only(
+        "a_plugin_off_for_a_workspace_is_off_there_alone_after_a_restart",
+        a_plugin_off_for_a_workspace_is_off_there_alone_after_a_restart,
+    ),
+    Test::headless_only(
         "floem_focus_moved_into_find_or_replace_gives_find_focus",
         floem_focus_moved_into_find_or_replace_gives_find_focus,
     ),
@@ -741,10 +745,6 @@ pub const ALL: &[Test] = &[
     Test::headless_only(
         "a_restarted_run_waits_for_a_run_toml_that_is_loading",
         a_restarted_run_waits_for_a_run_toml_that_is_loading,
-    ),
-    Test::headless_only(
-        "a_plugin_off_for_a_workspace_is_off_there_alone_after_a_restart",
-        a_plugin_off_for_a_workspace_is_off_there_alone_after_a_restart,
     ),
     Test::both(
         "a_german_dead_circumflex_in_normal_mode_moves_to_the_first_non_blank",
@@ -3993,6 +3993,44 @@ fn floem_focus_moved_into_a_diff_side_focuses_that_side() {
         );
         assert_eq!(focus_right(&lapce), right, "the diff editor's focused side");
     }
+}
+
+fn a_plugin_off_for_a_workspace_is_off_there_alone_after_a_restart() {
+    let volt = |name: &str| lapce_rpc::plugin::VoltInfo {
+        name: name.to_string(),
+        version: "0.1.0".to_string(),
+        display_name: name.to_string(),
+        author: "test".to_string(),
+        description: String::new(),
+        repository: None,
+        wasm: true,
+        updated_at_ts: 0,
+    };
+    // The names of the plugins that are off everywhere, and in this workspace.
+    let off = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| {
+            use floem::reactive::SignalGet;
+            let plugin = &tab.plugin;
+            [plugin.disabled, plugin.workspace_disabled].map(|off| {
+                off.get_untracked()
+                    .into_iter()
+                    .map(|id| id.name)
+                    .collect::<Vec<_>>()
+            })
+        })
+    };
+    let (everywhere, here) = (volt("everywhere"), volt("here"));
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    let turned_off = here.clone();
+    with_first_tab(&mut lapce, move |tab| {
+        tab.plugin.disable_volt(everywhere);
+        tab.plugin.disable_volt_for_ws(turned_off);
+    });
+    let mut lapce = restart(lapce);
+    assert_eq!(off(&lapce), [vec!["everywhere"], vec!["here"]]);
+    with_first_tab(&mut lapce, move |tab| tab.plugin.enable_volt_for_ws(here));
+    let lapce = restart(lapce);
+    assert_eq!(off(&lapce), [vec!["everywhere"], vec![]]);
 }
 
 fn floem_focus_moved_into_find_or_replace_gives_find_focus() {
@@ -7330,44 +7368,6 @@ fn a_restarted_run_asks_for_run_toml_and_waits() {
 
 fn a_restarted_run_waits_for_a_run_toml_that_is_loading() {
     restart_with_a_changed_run_toml(true);
-}
-
-fn a_plugin_off_for_a_workspace_is_off_there_alone_after_a_restart() {
-    let volt = |name: &str| lapce_rpc::plugin::VoltInfo {
-        name: name.to_string(),
-        version: "0.1.0".to_string(),
-        display_name: name.to_string(),
-        author: "test".to_string(),
-        description: String::new(),
-        repository: None,
-        wasm: true,
-        updated_at_ts: 0,
-    };
-    // The names of the plugins that are off everywhere, and in this workspace.
-    let off = |lapce: &Lapce| {
-        read_first_tab(lapce, |tab| {
-            use floem::reactive::SignalGet;
-            let plugin = &tab.plugin;
-            [plugin.disabled, plugin.workspace_disabled].map(|off| {
-                off.get_untracked()
-                    .into_iter()
-                    .map(|id| id.name)
-                    .collect::<Vec<_>>()
-            })
-        })
-    };
-    let (everywhere, here) = (volt("everywhere"), volt("here"));
-    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
-    let turned_off = here.clone();
-    with_first_tab(&mut lapce, move |tab| {
-        tab.plugin.disable_volt(everywhere);
-        tab.plugin.disable_volt_for_ws(turned_off);
-    });
-    let mut lapce = restart(lapce);
-    assert_eq!(off(&lapce), [vec!["everywhere"], vec!["here"]]);
-    with_first_tab(&mut lapce, move |tab| tab.plugin.enable_volt_for_ws(here));
-    let lapce = restart(lapce);
-    assert_eq!(off(&lapce), [vec!["everywhere"], vec![]]);
 }
 
 fn restart_with_a_changed_run_toml(loading: bool) {
