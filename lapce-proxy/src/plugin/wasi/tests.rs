@@ -673,6 +673,20 @@ fn a_volt_can_ask_a_server_over_http() {
 }
 
 #[test]
+fn a_volt_can_read_into_a_place_of_more_than_128_megabytes() {
+    let folder = tempfile::tempdir().unwrap();
+    // Nothing is read, as its stdin is empty by then.
+    let then = "(drop (memory.grow (i32.const 2400)))
+      (i32.store (i32.const 0) (i32.const 4194304))
+      (i32.store (i32.const 4) (i32.const 150000000))
+      (call $need_none (call $fd_read
+        (i32.const 0) (i32.const 0) (i32.const 1) (i32.const 8)))
+      (call $tell (i32.const 5000) (i32.const 4))";
+    let wat = volt_that(WASI, 1, &[(5000, "read")], then);
+    assert_eq!(Started::new(folder.path(), &wat).told(), "read");
+}
+
+#[test]
 fn a_volt_can_know_wasi_by_its_older_name() {
     let folder = tempfile::tempdir().unwrap();
     let texts = [(5000, "out.txt"), (5100, "out")];

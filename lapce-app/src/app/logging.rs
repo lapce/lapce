@@ -25,13 +25,8 @@ pub(crate) fn logging() -> (Handle<Targets>, Option<WorkerGuard>) {
         None => (None, None),
     };
 
-    let log_file_filter_targets = filter::Targets::new()
-        .with_target("lapce_app", LevelFilter::DEBUG)
-        .with_target("lapce_proxy", LevelFilter::DEBUG)
-        .with_target("lapce_core", LevelFilter::DEBUG)
-        .with_default(LevelFilter::from_level(TraceLevel::INFO));
     let (log_file_filter, reload_handle) =
-        reload::Subscriber::new(log_file_filter_targets);
+        reload::Subscriber::new(log_file_targets());
 
     let console_filter_targets = std::env::var("LAPCE_LOG")
         .unwrap_or_default()
@@ -61,6 +56,18 @@ pub(crate) fn logging() -> (Handle<Targets>, Option<WorkerGuard>) {
     };
 
     (reload_handle, guard)
+}
+
+/// What goes into the log file.
+fn log_file_targets() -> Targets {
+    Targets::new()
+        .with_target("lapce_app", LevelFilter::DEBUG)
+        .with_target("lapce_proxy", LevelFilter::DEBUG)
+        .with_target("lapce_core", LevelFilter::DEBUG)
+        // One line for each call of a plugin, at INFO.
+        .with_target("wasmtime", LevelFilter::WARN)
+        .with_target("wiggle", LevelFilter::WARN)
+        .with_default(LevelFilter::from_level(TraceLevel::INFO))
 }
 
 #[cfg(windows)]
@@ -120,4 +127,28 @@ pub(super) fn error_notification(title: &str, msg: &str) {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::log_file_targets;
+    use crate::tracing::TraceLevel;
+
+    #[test]
+    fn the_log_file_has_no_line_for_each_call_of_a_plugin() {
+        let targets = log_file_targets();
+        for target in [
+            "wasmtime_wasi::p1",
+            "wasmtime_wasi::p0",
+            "wiggle",
+            "wasmtime",
+        ] {
+            assert!(!targets.would_enable(target, &TraceLevel::INFO), "{target}");
+            assert!(targets.would_enable(target, &TraceLevel::WARN), "{target}");
+        }
+        assert!(
+            targets.would_enable("lapce_proxy::plugin::wasi", &TraceLevel::DEBUG)
+        );
+        assert!(targets.would_enable("floem", &TraceLevel::INFO));
+    }
 }

@@ -479,9 +479,13 @@ pub fn start_volt(
         .stdin(stdin.clone())
         .stdout(stdout.clone())
         .stderr(stderr.clone())
+        // The volt's thread is its own. Without this each call on a file goes to another and back.
+        .allow_blocking_current_thread(true)
         .preopened_dir(volt_path, "/", FsPerms::ReadWrite)?
         .build_p1();
     let mut store = wasmtime::Store::new(&engine, wasi);
+    // What a volt can hand over in one call, such as a file it writes at once, has no limit.
+    store.set_hostcall_fuel(usize::MAX);
 
     let (io_tx, io_rx) = crossbeam_channel::unbounded();
     let rpc = PluginServerRpcHandler::new(meta.id(), None, None, io_tx);
