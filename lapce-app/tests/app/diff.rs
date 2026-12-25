@@ -4,16 +4,18 @@ use std::ops::Range;
 
 use floem::{
     kurbo::{Point, Rect},
-    reactive::{SignalGet, SignalUpdate},
+    reactive::{SignalGet, SignalUpdate, SignalWith},
     views::editor::{view::DiffSectionKind, visual_line::RVLine},
 };
 use lapce_app::{
-    command::{CommandKind, LapceCommand},
+    command::{CommandKind, InternalCommand, LapceCommand},
+    doc::{Doc, DocContent, DocHistory},
     editor::{
         EditorData, EditorViewKind,
         diff::DiffEditorData,
         diff_rows::{DiffRows, Place, Side},
     },
+    id::{DiffEditorId, EditorTabId},
     keypress::KeyPressFocus,
 };
 use lapce_core::{
@@ -24,11 +26,11 @@ use lapce_core::{
     rope_text_pos::RopeTextPosition,
     selection::Selection,
 };
-use lapce_xi_rope::{Interval, spans::SpansBuilder};
+use lapce_xi_rope::{Interval, Rope, spans::SpansBuilder};
 use lsp_types::{InlayHint, InlayHintLabel};
 
 use crate::{
-    driver::{Fixture, Lapce},
+    driver::{Fixture, Lapce, bounds, has_node},
     tests::{
         move_pointer, open_a_diff_editor, read_first_tab, resized_window_layout,
         turn_wheel,
@@ -857,4 +859,213 @@ pub fn a_selection_over_a_wrapped_diff_is_what_the_pointer_has_passed() {
         ((cursor.start_offset(), cursor.offset()), (start, end))
     });
     assert_eq!(selected, expected);
+}
+
+/// `lines` lines of which those `at` are `changed`.
+fn lines_with(changed: &str, at: &[usize], lines: usize) -> String {
+    let line = |n: usize| match at.contains(&n) {
+        true => format!("{changed} {n} here\n"),
+        false => format!("line {n} here\n"),
+    };
+    (0..lines).map(line).collect()
+}
+
+/// a.txt with changes in 10, 30 and 50, and b.txt with changes in 25 and 70.
+fn two_changed_files() -> Fixture {
+    let text = |changed: &str| {
+        [
+            lines_with(changed, &[10, 30, 50], 60),
+            lines_with(changed, &[25, 70], 90),
+        ]
+    };
+    let ([a, b], [now_a, now_b]) = (text("was"), text("now"));
+    Fixture::new()
+        .file("a.txt", &a)
+        .file("b.txt", &b)
+        .git("main", &[("a.txt", &now_a), ("b.txt", &now_b)])
+}
+
+/// How many lines each bar stands for.
+fn hidden_lines(lapce: &Lapce) -> Vec<usize> {
+    diff_editor(lapce, |diff| {
+        let Some((rows, _)) = diff.right.diff_rows() else {
+            return Vec::new();
+        };
+        rows.with_untracked(|rows| rows.bars().map(|bar| bar.2).collect())
+    })
+}
+
+#[track_caller]
+fn assert_b_has_just_opened(lapce: &mut Lapce) {
+    lapce.wait_until_app("b.txt's changes come", |lapce| {
+        diff_editor(lapce, |diff| {
+            let text = diff.right.editor.text().to_string();
+            text.contains("now 70") && !diff.right.kind.get_untracked().is_normal()
+        })
+    });
+    lapce.settle();
+    assert_eq!(hidden_lines(lapce), [22, 38, 17]);
+    assert_eq!(caret(lapce), (25, 0));
+    let view = sides(lapce).view[1];
+    assert_eq!(view.y0, 0.0, "the view is at the first difference");
+}
+
+pub fn a_second_file_in_a_diffs_tab_opens_as_the_first_did() {
+    let mut lapce = Lapce::start(two_changed_files());
+    resized_window_layout(&mut lapce, 1500, 1800);
+    let name = |name: &str| format!("Label value=\"{name}\"");
+    lapce.wait_for("the explorer lists a.txt", |o| has_node(o, &name("a.txt")));
+    lapce.open_source_control();
+    lapce.wait_for("Source Control lists b.txt", |o| {
+        has_node(o, &name("b.txt"))
+    });
+    lapce.click_node(&name("a.txt"));
+    lapce.wait_until_app("a.txt's changes come", |lapce| {
+        read_first_tab(lapce, |tab| {
+            let diffs = tab.main_split.diff_editors.get_untracked();
+            diffs
+                .values()
+                .any(|diff| !diff.right.kind.get_untracked().is_normal())
+        })
+    });
+    lapce.settle();
+    assert_eq!(hidden_lines(&lapce).len(), 4);
+    lapce.click_node(&name("b.txt"));
+    lapce.settle();
+    assert_b_has_just_opened(&mut lapce);
+}
+
+/// b.txt open in an editor, with its text there.
+fn b_is_open() -> Lapce {
+    let mut lapce = Lapce::start(two_changed_files());
+    resized_window_layout(&mut lapce, 1500, 1800);
+    let label = "Label value=\"b.txt\"";
+    lapce.wait_for("the explorer lists b.txt", |o| has_node(o, label));
+    lapce.click_node(label);
+    lapce.wait_until_app("b.txt has its text", |lapce| {
+        lapce
+            .document_text("b.txt")
+            .is_some_and(|text| !text.is_empty())
+    });
+    lapce.settle();
+    lapce
+}
+
+fn open_changes(lapce: &mut Lapce, file: &str) {
+    let path = lapce.fixture.workspace().join(file);
+    read_first_tab(lapce, move |tab| {
+        let command = InternalCommand::OpenFileChanges { path };
+        tab.common.internal_command.send(command);
+    });
+    lapce.settle();
+}
+
+pub fn the_changes_of_a_file_that_is_open_already_have_their_bars() {
+    let mut lapce = b_is_open();
+    open_changes(&mut lapce, "b.txt");
+    assert_b_has_just_opened(&mut lapce);
+}
+
+pub fn the_changes_of_another_open_file_do_not_have_the_caret_of_the_first() {
+    let mut lapce = b_is_open();
+    open_changes(&mut lapce, "a.txt");
+    lapce.wait_until_app("a.txt's changes come", |lapce| {
+        !hidden_lines(lapce).is_empty()
+    });
+    put_caret(&mut lapce, 50, 3);
+    open_changes(&mut lapce, "b.txt");
+    assert_b_has_just_opened(&mut lapce);
+}
+
+/// The head's text comes after the changes against none have been made.
+pub fn a_diff_has_its_bars_when_the_heads_text_comes_late() {
+    let mut lapce = b_is_open();
+    let path = lapce.fixture.workspace().join("b.txt");
+    let diffs = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| {
+            let diffs = tab.main_split.diff_editors.get_untracked();
+            diffs.keys().copied().collect::<Vec<_>>()
+        })
+    };
+    assert!(diffs(&lapce).is_empty());
+    read_first_tab(&lapce, move |tab| {
+        let main_split = &tab.main_split;
+        let common = main_split.common.clone();
+        let (right, _) = main_split.get_doc(path.clone(), None);
+        assert!(right.loaded());
+        let history = DocContent::History(DocHistory {
+            path,
+            version: "head".to_string(),
+        });
+        let cx = main_split.scope;
+        let left = Doc::new_history(cx, history, main_split.editors, common.clone());
+        let id = DiffEditorId::next();
+        let tab_id = EditorTabId::next();
+        let editors = main_split.editors;
+        let diff =
+            DiffEditorData::new(cx, id, tab_id, left.into(), right, editors, common);
+        main_split
+            .diff_editors
+            .update(|diffs| drop(diffs.insert(id, diff)));
+    });
+    lapce.wait_until_app("the changes against no text come", |lapce| {
+        diff_editor(lapce, |diff| !diff.right.kind.get_untracked().is_normal())
+    });
+    lapce.settle();
+    diff_editor(&lapce, |diff| {
+        let text = lines_with("was", &[25, 70], 90);
+        diff.left.doc().init_content(Rope::from(text));
+    });
+    lapce.settle();
+    lapce.wait_until_app("the changes come", |lapce| {
+        diff_editor(lapce, |diff| {
+            let (rows, side) = diff.left.diff_rows().unwrap();
+            rows.with_untracked(|rows| rows.row_of_line(side, 25).is_some())
+        })
+    });
+    lapce.settle();
+    assert_eq!(hidden_lines(&lapce), [22, 38, 17]);
+    assert_eq!(caret(&lapce), (25, 0));
+}
+
+pub fn a_bar_expands_after_an_edit_on_the_left_side_alone() {
+    let fixture = Fixture::new()
+        .file("a.txt", &lines_with("was", &[10, 30, 50], 60))
+        .file("b.txt", &lines_with("now", &[10, 30, 50], 60));
+    let mut lapce = Lapce::start(fixture);
+    resized_window_layout(&mut lapce, 1500, 1800);
+    let label = "Label value=\"b.txt\"";
+    lapce.wait_for("the explorer lists b.txt", |o| has_node(o, label));
+    let root = lapce.fixture.workspace();
+    let (left_path, right_path) = (root.join("a.txt"), root.join("b.txt"));
+    read_first_tab(&lapce, move |tab| {
+        let command = InternalCommand::OpenDiffFiles {
+            left_path,
+            right_path,
+        };
+        tab.common.internal_command.send(command);
+    });
+    let expand = "Label value=\"Expand All\"";
+    lapce.wait_for("bars", |o| has_node(o, expand));
+    lapce.settle();
+    let before = hidden_lines(&lapce);
+    assert_eq!(before.len(), 4);
+    diff_editor(&lapce, |diff| {
+        let editor = &diff.left.editor;
+        let start = editor.offset_of_line(10);
+        let caret = Selection::region(start, start, CursorAffinity::Backward);
+        let doc = diff.left.doc();
+        doc.do_raw_edit(&[(caret, "one more\n")], EditType::InsertChars);
+    });
+    lapce.settle();
+    assert_eq!(hidden_lines(&lapce), before);
+    let outline = lapce.snapshot();
+    let buttons = outline.lines().filter(|line| line.contains(expand));
+    let last = buttons
+        .filter_map(bounds)
+        .max_by(|a, b| a.1.total_cmp(&b.1));
+    let (x, y, width, height) = last.expect("a bar with bounds");
+    lapce.click_at(x + width / 2.0, y + height / 2.0);
+    lapce.settle();
+    assert_eq!(hidden_lines(&lapce), before[..3], "the last bar has gone");
 }
