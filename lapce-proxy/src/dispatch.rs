@@ -2886,11 +2886,22 @@ mod tests {
 
     /// A repository with one commit of `files`, each with its name as its text.
     fn repository(files: &[&str]) -> (tempfile::TempDir, git2::Repository) {
+        // The settings of who runs the tests are not to count.
+        static ALONE: std::sync::Once = std::sync::Once::new();
+        ALONE.call_once(|| {
+            use git2::ConfigLevel::{Global, ProgramData, System, XDG};
+            for level in [ProgramData, System, XDG, Global] {
+                // SAFETY: a test comes here before it opens a repository, which reads them.
+                unsafe { git2::opts::set_search_path(level, "") }.unwrap();
+            }
+        });
         let folder = tempfile::tempdir().unwrap();
         let repo = git2::Repository::init(folder.path()).unwrap();
-        repo.config()
-            .unwrap()
-            .set_bool("core.autocrlf", false)
+        let mut config = repo.config().unwrap();
+        config.set_bool("core.autocrlf", false).unwrap();
+        config.set_str("user.name", "Fixture").unwrap();
+        config
+            .set_str("user.email", "fixture@example.invalid")
             .unwrap();
         let mut index = repo.index().unwrap();
         for name in files {
