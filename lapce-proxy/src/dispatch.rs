@@ -951,6 +951,9 @@ impl ProxyHandler for Dispatcher {
                 if is_new && written {
                     self.watch_open_file(&path);
                 }
+                if written && !self.in_workspace(&path) {
+                    self.report_git_changes();
+                }
                 self.respond_rpc(id, result);
             }
             CheckSave { path, over } => {
@@ -1001,6 +1004,7 @@ impl ProxyHandler for Dispatcher {
                     Ok(Saved::Written) => {
                         let on_disk = Some(buffer.text_from.clone());
                         self.open_buffer(buffer);
+                        self.report_git_changes();
                         Ok(ProxyResponse::SaveResponse { on_disk })
                     }
                     Ok(Saved::Refused(_)) => Err("the file has changed".to_string()),
@@ -1777,20 +1781,21 @@ impl WorkspaceRepository {
         let root = repo
             .workdir()
             .ok_or_else(|| anyhow!("The repository has no working folder"))?;
-        // git follows links on its way to the folder.
-        let real = root.canonicalize()?;
-        let inside = workspace
-            .canonicalize()?
-            .strip_prefix(&real)
+        // git follows links on its way to the folder. Some volumes on Windows, as RAM disks, know
+        // no canonical path.
+        let real =
+            |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let real_root = real(root);
+        let inside = real(workspace)
+            .strip_prefix(&real_root)
             .ok()
             .map(Path::to_path_buf);
         let root = inside
             .as_ref()
-            .filter(|inside| workspace.ends_with(inside))
             .and_then(|inside| {
                 workspace.ancestors().nth(inside.components().count())
             })
-            .filter(|above| above.canonicalize().is_ok_and(|above| above == real))
+            .filter(|above| real(above) == real_root)
             .map_or_else(|| root.components().collect(), Path::to_path_buf);
         Ok(Self {
             workspace: workspace.to_path_buf(),
@@ -2167,9 +2172,13 @@ fn git_get_remote_file_url(workspace_path: &Path, file: &Path) -> Result<String>
     let commit = head.peel_to_commit()?.id();
 
     let file_path = files.path_in_git(file)?;
-    let file_path = file_path
-        .to_str()
-        .ok_or(anyhow!("Couldn't convert file path to str"))?;
+    let names: Option<Vec<_>> = file_path
+        .components()
+        .map(|name| name.as_os_str().to_str())
+        .collect();
+    let file_path = names
+        .ok_or(anyhow!("Couldn't convert file path to str"))?
+        .join("/");
 
     let url = format!("https://{host}{namespace}/blob/{commit}/{file_path}",);
 
