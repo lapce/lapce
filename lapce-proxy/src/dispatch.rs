@@ -1518,11 +1518,20 @@ fn not_open(path: &Path) -> RpcError {
     }
 }
 
+/// What can make the explorer read its folders again.
+enum ExplorerChange {
+    Any,
+    /// The copy that a save makes and removes, and whether it has just been made.
+    Copy(PathBuf, bool),
+}
+
 struct FileWatchNotifier {
     core_rpc: CoreRpcHandler,
     changed_files: Sender<PathBuf>,
     workspace: Option<PathBuf>,
-    workspace_fs_change_handler: Arc<Mutex<Option<Sender<bool>>>>,
+    workspace_fs_change_handler: Arc<Mutex<Option<Sender<ExplorerChange>>>>,
+    /// The copies of saves that have outlived them, so the explorer can show them.
+    copies_that_stay: Arc<Mutex<HashSet<PathBuf>>>,
     last_diff: Arc<Mutex<DiffInfo>>,
 }
 
@@ -1545,6 +1554,7 @@ impl FileWatchNotifier {
                 proxy_rpc.notification(ProxyNotification::OpenFileChanged { path });
             }),
             workspace_fs_change_handler: Arc::new(Mutex::new(None)),
+            copies_that_stay: Default::default(),
             last_diff: Arc::new(Mutex::new(DiffInfo::default())),
         };
 
@@ -1603,28 +1613,38 @@ impl FileWatchNotifier {
             }
         }
 
-        let mut handler = self.workspace_fs_change_handler.lock();
-        if let Some(sender) = handler.as_mut() {
-            if explorer_change {
-                // only send the value if we need to update file explorer as well
-                if let Err(err) = sender.send(explorer_change) {
+        let is_copies =
+            !event.paths.is_empty() && event.paths.iter().all(|p| disk::is_copy(p));
+        let changes: Vec<_> = if !explorer_change {
+            Vec::new()
+        } else if is_copies {
+            let is_made = event.kind.is_create();
+            let of = |path| ExplorerChange::Copy(path, is_made);
+            event.paths.into_iter().map(of).collect()
+        } else {
+            vec![ExplorerChange::Any]
+        };
+        let send = |sender: &Sender<ExplorerChange>| {
+            for change in changes {
+                if let Err(err) = sender.send(change) {
                     tracing::error!("{:?}", err);
                 }
             }
+        };
+
+        let mut handler = self.workspace_fs_change_handler.lock();
+        if let Some(sender) = handler.as_mut() {
+            send(sender);
             return;
         }
         let (sender, receiver) = crossbeam_channel::unbounded();
-        if explorer_change {
-            // only send the value if we need to update file explorer as well
-            if let Err(err) = sender.send(explorer_change) {
-                tracing::error!("{:?}", err);
-            }
-        }
+        send(&sender);
 
         let local_handler = self.workspace_fs_change_handler.clone();
         let core_rpc = self.core_rpc.clone();
         let workspace = self.workspace.clone().unwrap();
         let last_diff = self.last_diff.clone();
+        let copies_that_stay = self.copies_that_stay.clone();
         thread::spawn(move || {
             thread::sleep(Duration::from_millis(500));
 
@@ -1633,12 +1653,27 @@ impl FileWatchNotifier {
             }
 
             let mut explorer_change = false;
-            for e in receiver {
-                if e {
-                    explorer_change = true;
-                    break;
+            let mut copies = HashMap::new();
+            for change in receiver {
+                match change {
+                    ExplorerChange::Any => explorer_change = true,
+                    ExplorerChange::Copy(path, is_made) => {
+                        copies.entry(path).or_insert(is_made);
+                    }
                 }
             }
+            // One that has come and gone since was never seen. macOS tells of a removal together
+            // with the creation, however long ago that was.
+            let mut stay = copies_that_stay.lock();
+            for (path, is_made) in copies {
+                let was_there = stay.remove(&path) || !is_made;
+                let is_there = path.exists();
+                explorer_change |= was_there || is_there;
+                if is_there {
+                    stay.insert(path);
+                }
+            }
+            drop(stay);
             if explorer_change {
                 core_rpc.workspace_file_change();
             }
@@ -2053,7 +2088,7 @@ mod tests {
     use lapce_rpc::{
         RpcError,
         buffer::BufferId,
-        core::CoreRpcHandler,
+        core::{CoreNotification, CoreRpc, CoreRpcHandler},
         disk::Overwrite,
         file::PathObject,
         proxy::{
@@ -2065,7 +2100,7 @@ mod tests {
     use lapce_xi_rope::{Rope, RopeDelta};
     use lsp_types::{InlineCompletionTriggerKind, Location, Position, Range, Url};
 
-    use super::{Dispatcher, folder_to_await_in};
+    use super::{Dispatcher, FileWatchNotifier, folder_to_await_in};
 
     /// Runs a proxy that has no plugin and no workspace.
     fn proxy() -> ProxyRpcHandler {
@@ -2267,6 +2302,43 @@ mod tests {
         });
         assert!(matches!(ask(save()), ProxyResponse::SaveResponse { .. }));
         assert_eq!(std::fs::read_to_string(&new).unwrap(), "alpha\n");
+    }
+
+    /// Each save makes one and removes it, and the explorer reads its folders again when it is told.
+    #[test]
+    fn the_explorer_hears_of_a_copy_only_if_it_stays_or_was_there() {
+        use notify::{
+            Event, EventKind,
+            event::{CreateKind, RemoveKind},
+        };
+        let folder = tempfile::tempdir().unwrap();
+        let copy = folder.path().join("a.txt.lapce-copy");
+        let made = || Event::new(EventKind::Create(CreateKind::File));
+        let removed = || Event::new(EventKind::Remove(RemoveKind::File));
+        let hears = |events: Vec<Event>| {
+            let core_rpc = CoreRpcHandler::new();
+            let notifier = FileWatchNotifier::new(
+                Some(folder.path().to_path_buf()),
+                core_rpc.clone(),
+                ProxyRpcHandler::new(),
+            );
+            for event in events {
+                notifier.handle_workspace_fs_event(event.add_path(copy.clone()));
+            }
+            let end = std::time::Instant::now() + Duration::from_millis(1500);
+            while let Ok(rpc) = core_rpc.rx().recv_deadline(end) {
+                if let CoreRpc::Notification(rpc) = rpc
+                    && matches!(*rpc, CoreNotification::WorkspaceFileChange)
+                {
+                    return true;
+                }
+            }
+            false
+        };
+        assert!(!hears(vec![made(), removed()]), "it came and went");
+        assert!(hears(vec![removed()]), "it was there before");
+        std::fs::write(&copy, "alpha").unwrap();
+        assert!(hears(vec![made()]), "it stays");
     }
 
     #[test]
