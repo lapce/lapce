@@ -303,6 +303,8 @@ impl View for FocusText {
 mod tests {
     use floem::{
         headless::{HeadlessHarness, TestRoot},
+        kurbo::Point,
+        paint::PaintEntry,
         peniko::Color,
         prelude::*,
     };
@@ -394,5 +396,44 @@ mod tests {
         size.set(20.0);
         harness.settle().unwrap();
         assert_eq!(sizes()[0], sizes()[1]);
+    }
+
+    /// The id and place of each glyph a frame draws of `text`, in a box of `width` with lines
+    /// twice as high as the text.
+    fn glyphs(harness: &mut HeadlessHarness) -> Vec<(u32, Point)> {
+        harness.settle().unwrap();
+        let record = harness.paint_record();
+        let glyphs = record.entries().iter().flat_map(|entry| match entry {
+            PaintEntry::Glyphs { glyphs, .. } => glyphs.clone(),
+            _ => Vec::new(),
+        });
+        glyphs.map(|glyph| (glyph.id, glyph.baseline)).collect()
+    }
+
+    fn in_a_box(text: RwSignal<String>, width: f64) -> HeadlessHarness {
+        let root = TestRoot::new();
+        let view = focus_text(move || text.get(), || vec![1], || Color::BLACK)
+            .style(move |s| s.width(width).font_size(10.0).line_height(2.0));
+        HeadlessHarness::new(root, Stack::horizontal().children(view))
+    }
+
+    #[test]
+    fn a_cut_text_stands_where_the_whole_one_does() {
+        let text = RwSignal::new("a text too long for its box".to_string());
+        let whole = glyphs(&mut in_a_box(text, 500.0));
+        let cut = glyphs(&mut in_a_box(text, 80.0));
+        assert!(cut.len() < whole.len(), "{} glyphs are cut", cut.len());
+        assert_eq!(cut[0], whole[0]);
+    }
+
+    #[test]
+    fn a_cut_text_that_changes_is_drawn_anew() {
+        let text = RwSignal::new("a text too long for its box".to_string());
+        let mut harness = in_a_box(text, 80.0);
+        glyphs(&mut harness);
+        let other = "other words, as long as those before";
+        text.set(other.to_string());
+        let fresh = RwSignal::new(other.to_string());
+        assert_eq!(glyphs(&mut harness), glyphs(&mut in_a_box(fresh, 80.0)));
     }
 }
