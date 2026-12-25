@@ -12009,7 +12009,7 @@ fn toggle_inlay_hints_writes_the_setting() {
 
 fn the_remote_url_of_the_active_file_is_copied() {
     let fixture = Fixture::new()
-        .file("dir/a.txt", "alpha\n")
+        .file("dir/a.txt", "one\ntwo\nthree\nfour\n")
         .git("main", &[])
         .file("dir/b.txt", "not in git yet\n");
     let folder = fixture.workspace().to_path_buf();
@@ -12028,15 +12028,35 @@ fn the_remote_url_of_the_active_file_is_copied() {
     lapce.click_node("Label value=\"dir\"");
     lapce.settle();
     open_confirmed(&mut lapce, "a.txt");
-    lapce.run_command("Copy Remote File Url");
-    let url = format!(
-        "https://example.invalid/someone/project/blob/{}/dir/a.txt",
-        commit.trim()
-    );
-    lapce.wait_until_app("the url in the clipboard", move |lapce| {
-        let copied = read_first_tab(lapce, |_| floem::Clipboard::get_contents());
-        copied.is_ok_and(|copied| copied == url)
-    });
+    let shift: &[&str] = &["shift"];
+    for (keys, lines) in [
+        (&[("ArrowUp", &[][..]); 5][..], "L1"),
+        (&[("ArrowDown", &[][..])], "L2"),
+        (&[("ArrowRight", shift)], "L2"),
+        (&[("ArrowDown", shift)], "L2-L3"),
+        // Up to the start of line 4, with nothing of it.
+        (&[("ArrowDown", shift), ("Home", shift)], "L2-L3"),
+        (&[("ArrowRight", shift)], "L2-L4"),
+        (&[("Home", &[]), ("ArrowUp", shift)], "L3"),
+        (&[("ArrowUp", shift)], "L2-L3"),
+    ] {
+        for (key, held) in keys {
+            lapce.press_key(key, held);
+        }
+        read_first_tab(&mut lapce, |_| {
+            floem::Clipboard::set_contents("before".to_string()).unwrap()
+        });
+        lapce.run_command("Copy Remote File Url");
+        let url = format!(
+            "https://example.invalid/someone/project/blob/{}/dir/a.txt#{lines}",
+            commit.trim()
+        );
+        let what = format!("{lines} in the clipboard after {keys:?}");
+        lapce.wait_until_app(&what, move |lapce| {
+            let copied = read_first_tab(lapce, |_| floem::Clipboard::get_contents());
+            copied.is_ok_and(|copied| copied == url)
+        });
+    }
 }
 
 fn a_changed_file() -> Lapce {

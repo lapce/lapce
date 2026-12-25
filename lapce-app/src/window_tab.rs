@@ -1426,18 +1426,9 @@ impl WindowTabData {
                 self.source_control.commit();
             }
             SourceControlCopyActiveFileRemoteUrl => {
-                let editor = self.main_split.active_editor.get_untracked();
-                let path = editor.and_then(|editor| editor.doc().file_path());
-                if let Some(path) = path {
-                    let send = self.scope.create_sender(|result| {
-                        if let Ok(ProxyResponse::GitGetRemoteFileUrl { file_url }) =
-                            result
-                        {
-                            SystemClipboard::new().put_string(file_url);
-                        }
-                    });
-                    self.common.proxy.git_get_remote_file_url(path, send);
-                }
+                self.with_active_file_remote_url(|url| {
+                    SystemClipboard::new().put_string(url);
+                });
             }
             SourceControlDiscardActiveFileChanges => {
                 self.discard_active_file_changes();
@@ -1552,30 +1543,11 @@ impl WindowTabData {
                 }
             }
             SourceControlOpenActiveFileRemoteUrl => {
-                if let Some(editor_data) =
-                    self.main_split.active_editor.get_untracked()
-                {
-                    if let DocContent::File {path, ..} = editor_data.doc().content.get_untracked() {
-                        let offset = editor_data.cursor().with_untracked(|c| c.offset());
-                        let line = editor_data.doc()
-                            .buffer
-                            .with_untracked(|buffer| buffer.line_of_offset(offset));
-                        self.common.proxy.git_get_remote_file_url(
-                            path,
-                            self.scope.create_sender(move |result| {
-                                if let Ok(ProxyResponse::GitGetRemoteFileUrl {
-                                              file_url
-                                          }) = result
-                                {
-                                    if let Err(err) = open::that(format!("{}#L{}", file_url, line)) {
-                                        error!("Failed to open file in github: {}",  err);
-                                    }
-                                }
-                            }),
-                        );
-
+                self.with_active_file_remote_url(|url| {
+                    if let Err(err) = open::that(url) {
+                        error!("Failed to open file in github: {}", err);
                     }
-                }
+                });
             }
             RevealInFileExplorer => {
                 if let Some(editor_data) =
@@ -3160,6 +3132,44 @@ impl WindowTabData {
                 });
             }
         }
+    }
+
+    /// Calls `f` with the link of the active file to its line, or to the lines selected in it.
+    fn with_active_file_remote_url(&self, f: impl Fn(String) + 'static) {
+        let Some(editor) = self.main_split.active_editor.get_untracked() else {
+            return;
+        };
+        let doc = editor.doc();
+        let Some(path) = doc.file_path() else {
+            return;
+        };
+        let (start, end, ends_before) = editor.cursor().with_untracked(|cursor| {
+            let caret = cursor.offset();
+            let (start, end, _) = cursor
+                .regions_iter()
+                .find(|(_, end, _)| *end == caret)
+                .unwrap_or((caret, caret, cursor.affinity()));
+            (start.min(end), start.max(end), cursor.is_insert())
+        });
+        let (first, last) = doc.buffer.with_untracked(|buffer| {
+            let (first, last) =
+                (buffer.line_of_offset(start), buffer.line_of_offset(end));
+            // One that ends where a line starts has nothing of that line.
+            let is_before =
+                ends_before && last > first && buffer.offset_of_line(last) == end;
+            (first + 1, last + 1 - usize::from(is_before))
+        });
+        let lines = if first == last {
+            format!("L{first}")
+        } else {
+            format!("L{first}-L{last}")
+        };
+        let send = self.scope.create_sender(move |result| {
+            if let Ok(ProxyResponse::GitGetRemoteFileUrl { file_url }) = result {
+                f(format!("{file_url}#{lines}"));
+            }
+        });
+        self.common.proxy.git_get_remote_file_url(path, send);
     }
 
     fn discard_active_file_changes(&self) {

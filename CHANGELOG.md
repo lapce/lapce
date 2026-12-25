@@ -32,6 +32,7 @@
 - Fix Discard Changes on a file such as `[id].txt` also throwing away the changes of `i.txt`: its name was taken as a pattern
 - Fix Discard Changes on a deleted file taking what is now in its place, such as a folder of its name with new files: Lapce says what is in the way
 - Show a message when git refuses a commit, a checkout or a discard, or leaves the change, with the file's name and git's reason. A refused commit keeps its message in the field, and undo brings back that of one that was made
+- Fix Open Remote File Url, which opened the line above the caret's. It opens all the lines of a selection
 - Fix commands of the palette that did nothing: Previous Error in Workspace, Go To Symbol In Workspace, Toggle Inlay Hints, Copy Remote File Url and Discard File Changes. Discard Workspace Changes and Install current theme file, which did nothing either, are gone
 - Tell a file that is renamed and edited as one change in Source Control, and compare a renamed file with its old one: it was shown as all new
 - Fix a renamed file in Source Control and the explorer: it goes by its new name and tells the old one, and Discard Changes takes it back to the old name. It did nothing, or put another file in the trash that had come to the old path
