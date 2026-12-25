@@ -342,10 +342,33 @@ mod tests {
     }
 
     fn in_a_box(text: RwSignal<String>, width: f64) -> HeadlessHarness {
+        marked_in_a_box(text, vec![1], RwSignal::new(width))
+    }
+
+    const MARK: Color = Color::from_rgb8(1, 2, 3);
+
+    fn marked_in_a_box(
+        text: RwSignal<String>,
+        marks: Vec<usize>,
+        width: RwSignal<f64>,
+    ) -> HeadlessHarness {
         let root = TestRoot::new();
-        let view = focus_text(move || text.get(), || vec![1], || Color::BLACK)
-            .style(move |s| s.width(width).font_size(10.0).line_height(2.0));
+        let view = focus_text(move || text.get(), move || marks.clone(), || MARK)
+            .style(move |s| s.width(width.get()).font_size(10.0).line_height(2.0));
         HeadlessHarness::new(root, Stack::horizontal().children(view))
+    }
+
+    /// The ids of the glyphs a frame draws in the colour of the marks.
+    fn marked(harness: &mut HeadlessHarness) -> Vec<u32> {
+        harness.settle().unwrap();
+        let record = harness.paint_record();
+        let glyphs = record.entries().iter().flat_map(|entry| match entry {
+            PaintEntry::Glyphs { glyphs, brush, .. } if *brush == MARK.into() => {
+                glyphs.clone()
+            }
+            _ => Vec::new(),
+        });
+        glyphs.map(|glyph| glyph.id).collect()
     }
 
     #[test]
@@ -366,5 +389,30 @@ mod tests {
         text.set(other.to_string());
         let fresh = RwSignal::new(other.to_string());
         assert_eq!(glyphs(&mut harness), glyphs(&mut in_a_box(fresh, 80.0)));
+    }
+
+    #[test]
+    fn a_cut_text_marks_what_is_left_of_it_and_not_the_dots() {
+        let text = RwSignal::new("a text too long for its box".to_string());
+        let width = RwSignal::new(80.0);
+        // The marked letters are one glyph each, like all of this text.
+        let whole =
+            glyphs(&mut marked_in_a_box(text, vec![2], RwSignal::new(500.0)));
+        let cut_at = glyphs(&mut marked_in_a_box(text, vec![2], width)).len() - 3;
+        let mut harness = marked_in_a_box(text, vec![2, cut_at, cut_at + 1], width);
+        assert_eq!(glyphs(&mut harness).len() - 3, cut_at);
+        assert_eq!(marked(&mut harness), [whole[2].0]);
+    }
+
+    #[test]
+    fn a_cut_text_follows_the_width_of_its_box() {
+        let text = RwSignal::new("a text too long for its box".to_string());
+        let width = RwSignal::new(60.0);
+        let mut harness = marked_in_a_box(text, vec![1], width);
+        for to in [60.0, 90.0, 70.0, 500.0, 80.0] {
+            width.set(to);
+            let fresh = glyphs(&mut in_a_box(text, to));
+            assert_eq!(glyphs(&mut harness), fresh, "{to} wide");
+        }
     }
 }
