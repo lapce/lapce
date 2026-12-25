@@ -1146,6 +1146,22 @@ pub const ALL: &[Test] = &[
         a_commit_of_a_folder_of_a_repository_clears_the_list,
     ),
     Test::headless_only(
+        "a_commit_in_a_terminal_above_the_opened_folder_clears_the_list",
+        a_commit_in_a_terminal_above_the_opened_folder_clears_the_list,
+    ),
+    Test::headless_only(
+        "a_commit_in_a_terminal_in_a_worktree_clears_the_list",
+        a_commit_in_a_terminal_in_a_worktree_clears_the_list,
+    ),
+    Test::headless_only(
+        "a_branch_made_in_a_terminal_above_the_opened_folder_is_offered",
+        a_branch_made_in_a_terminal_above_the_opened_folder_is_offered,
+    ),
+    Test::headless_only(
+        "an_open_file_above_the_opened_folder_written_by_another_program_is_listed",
+        an_open_file_above_the_opened_folder_written_by_another_program_is_listed,
+    ),
+    Test::headless_only(
         "a_checkout_in_a_folder_of_a_repository_shows_the_branch",
         a_checkout_in_a_folder_of_a_repository_shows_the_branch,
     ),
@@ -10460,6 +10476,80 @@ fn a_commit_of_a_folder_of_a_repository_clears_the_list() {
             && has_node(o, "Button \"Source Control\" value=\"main\"")
     });
     assert_eq!(git_in(&folder, &["status", "--porcelain"]), "");
+}
+
+/// Commits all changes with another git while Lapce has `sub` of the repository open, and waits
+/// for the list to be empty.
+fn a_commit_by_another_git_clears_the_list(fixture: Fixture, repository: &str) {
+    let repository = fixture.workspace().join(repository);
+    let mut lapce = Lapce::start(fixture);
+    lapce.open_source_control();
+    lapce.wait_for("the change", |o| has_node(o, "ListBoxOption \"a.txt\""));
+    git_in(&repository, &["commit", "--quiet", "-am", "Changes"]);
+    lapce.wait_for("no change", |o| {
+        !has_node(o, "ListBoxOption \"a.txt\"")
+            && has_node(o, "Button \"Source Control\" value=\"main\"")
+    });
+}
+
+fn a_commit_in_a_terminal_above_the_opened_folder_clears_the_list() {
+    let fixture = Fixture::new()
+        .file("a.txt", "a\n")
+        .file("sub/b.txt", "b\n")
+        .git("main", &[("a.txt", "changed\n")])
+        .opens("sub");
+    a_commit_by_another_git_clears_the_list(fixture, "");
+}
+
+fn a_commit_in_a_terminal_in_a_worktree_clears_the_list() {
+    let fixture = Fixture::new()
+        .file("first/a.txt", "a\n")
+        .file("first/sub/b.txt", "b\n");
+    let first = fixture.workspace().join("first");
+    git_in(&first, &["init", "--quiet", "--initial-branch", "first"]);
+    git_in(&first, &["add", "--all"]);
+    git_in(&first, &["commit", "--quiet", "-m", "Files"]);
+    let add = ["worktree", "add", "--quiet", "-b", "main", "../tree"];
+    git_in(&first, &add);
+    let fixture = fixture.file("tree/a.txt", "changed\n").opens("tree/sub");
+    a_commit_by_another_git_clears_the_list(fixture, "tree");
+}
+
+fn a_branch_made_in_a_terminal_above_the_opened_folder_is_offered() {
+    use floem::reactive::SignalWith;
+    let mut lapce = Lapce::start(a_folder_of_a_repository());
+    let branches = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| {
+            tab.source_control.branches.with_untracked(|b| b.len())
+        })
+    };
+    lapce.wait_until_app("one branch", |lapce| branches(lapce) == 1);
+    git_in(lapce.fixture.workspace(), &["branch", "feature/new"]);
+    lapce.wait_until_app("two branches", |lapce| branches(lapce) == 2);
+}
+
+fn an_open_file_above_the_opened_folder_written_by_another_program_is_listed() {
+    let mut lapce = Lapce::start(
+        Fixture::new()
+            .file("a.txt", "a\n")
+            .file("sub/b.txt", "b\n")
+            .git("main", &[])
+            .opens("sub"),
+    );
+    let above = lapce.fixture.workspace().join("a.txt");
+    let path = above.clone();
+    with_first_tab(&mut lapce, move |tab| {
+        use lapce_app::command::InternalCommand;
+        tab.common
+            .internal_command
+            .send(InternalCommand::OpenFile { path });
+    });
+    lapce.wait_for("a.txt's tab", |o| has_node(o, "Tab \"a.txt\""));
+    std::fs::write(above, "another program's\n").unwrap();
+    lapce.open_source_control();
+    lapce.wait_for("a.txt in the list", |o| {
+        has_node(o, "ListBoxOption \"a.txt\"")
+    });
 }
 
 fn a_checkout_in_a_folder_of_a_repository_shows_the_branch() {
