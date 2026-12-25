@@ -1124,6 +1124,7 @@ impl PluginHostHandler {
                 let workspace = self.workspace.clone();
                 let pwd = self.pwd.clone();
                 let catalog_rpc = self.catalog_rpc.clone();
+                let plugin_id = self.server_rpc.plugin_id;
                 let volt_id = self.volt_id.clone();
                 let volt_display_name = self.volt_display_name.clone();
                 thread::spawn(move || {
@@ -1133,7 +1134,7 @@ impl PluginHostHandler {
                         workspace,
                         volt_id,
                         volt_display_name,
-                        None,
+                        Some(plugin_id),
                         None,
                         pwd,
                         params.server_uri,

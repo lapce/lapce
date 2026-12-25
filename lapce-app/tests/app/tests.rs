@@ -1287,6 +1287,10 @@ pub const ALL: &[Test] = &[
         the_palettes_preview_of_a_deleted_file_goes_on,
     ),
     Test::headless_only(
+        "uninstall_leaves_a_theme_plugin_outside_the_plugins_folder",
+        uninstall_leaves_a_theme_plugin_outside_the_plugins_folder,
+    ),
+    Test::headless_only(
         "a_git_stash_and_its_pop_keep_the_tabs_and_their_text",
         a_git_stash_and_its_pop_keep_the_tabs_and_their_text,
     ),
@@ -10669,6 +10673,28 @@ fn the_palettes_preview_of_a_deleted_file_goes_on() {
     drop(lapce);
     let lapce = Lapce::start(fixture);
     assert_eq!(editors_on(&lapce, "b.txt").len(), 1);
+}
+
+fn uninstall_leaves_a_theme_plugin_outside_the_plugins_folder() {
+    let about = "name = \"own\"\nversion = \"0.1.0\"\nauthor = \"test\"\n\
+                 display-name = \"Own Theme\"\ndescription = \"\"\n";
+    let fixture = Fixture::new().file("own/volt.toml", about);
+    let folder = fixture.workspace().join("own");
+    let installed = fixture.profile().join("data").join("plugins").join("own");
+    std::fs::create_dir_all(&installed).unwrap();
+    std::fs::write(installed.join("volt.toml"), about).unwrap();
+    let mut lapce = Lapce::start(fixture);
+    let uninstall = |lapce: &mut Lapce, folder: &std::path::Path| {
+        let volt = lapce_proxy::plugin::wasi::load_volt(folder).unwrap();
+        with_first_tab(lapce, move |tab| tab.plugin.uninstall_volt(volt));
+    };
+    uninstall(&mut lapce, &folder);
+    lapce.wait_for("the message", |o| {
+        o.contains("Could not uninstall Own Theme: Lapce did not install it")
+    });
+    assert!(folder.join("volt.toml").exists());
+    uninstall(&mut lapce, &installed);
+    lapce.wait_until("the installed one is gone", || !installed.exists());
 }
 
 /// A repository with a.txt and sub/b.txt changed, of which Lapce opens sub.
