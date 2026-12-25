@@ -896,6 +896,8 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_letter_typed_into_a_wrapped_diff_leaves_its_sides_level", diff::a_letter_typed_into_a_wrapped_diff_leaves_its_sides_level),
     Test::headless_only("a_drag_over_a_bar_selects_what_the_pointer_has_passed", diff::a_drag_over_a_bar_selects_what_the_pointer_has_passed),
     Test::headless_only("a_diff_has_a_row_for_the_empty_line_at_its_end", diff::a_diff_has_a_row_for_the_empty_line_at_its_end),
+    Test::headless_only("a_diff_stays_level_over_lines_that_come_into_view", diff::a_diff_stays_level_over_lines_that_come_into_view),
+    Test::headless_only("a_letter_in_a_diff_lays_out_no_line_far_away", diff::a_letter_in_a_diff_lays_out_no_line_far_away),
     Test::headless_only("a_file_that_the_head_does_not_have_keeps_its_first_line", diff::a_file_that_the_head_does_not_have_keeps_its_first_line),
     Test::headless_only("a_file_that_the_head_does_not_have_keeps_it_after_another_file", diff::a_file_that_the_head_does_not_have_keeps_it_after_another_file),
     Test::headless_only("a_file_whose_first_lines_are_gone_opens_at_the_top", diff::a_file_whose_first_lines_are_gone_opens_at_the_top),

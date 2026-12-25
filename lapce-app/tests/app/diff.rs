@@ -673,7 +673,7 @@ fn stays_level_over_any_change(seed: u64) {
                         Side::Left => &diff.left.editor,
                         Side::Right => &diff.right.editor,
                     };
-                    editor.text_layout(line).line_count()
+                    editor.text_layout_trigger(line, false).line_count()
                 });
                 let hides_caret = |editor: &EditorData, side: Side| {
                     let editor = &editor.editor;
@@ -719,6 +719,11 @@ pub fn a_diff_stays_level_over_any_change() {
 /// An undo on the left with its caret far from the view.
 pub fn a_diff_stays_level_over_changes_and_a_far_undo() {
     stays_level_over_any_change(14_912_788_301_776_526_209);
+}
+
+/// Lines come into view above those that were there, and are laid out then.
+pub fn a_diff_stays_level_over_lines_that_come_into_view() {
+    stays_level_over_any_change(2_541_360_246_100_669_508);
 }
 
 pub fn a_diff_stays_level_over_other_changes() {
@@ -1602,4 +1607,33 @@ pub fn a_caret_far_down_a_wrapped_line_comes_into_view() {
     let row = rows.iter().find(|row| (row.0, row.1) == (line, index));
     let y = row.expect("the caret's row is drawn").2;
     assert!(y >= sides.view[1].y0 && y + sides.line_height <= sides.view[1].y1);
+    let in_view = (sides.view[1].height() / sides.line_height) as usize;
+    assert!(
+        rows.len() <= in_view + 3,
+        "{} rows of {in_view}",
+        rows.len()
+    );
+}
+
+pub fn a_letter_in_a_diff_lays_out_no_line_far_away() {
+    let [left, right] = ["was", "now"].map(long_and_short);
+    let mut lapce = open_two_files(&left, &right, 1100, 700);
+    let far_is_laid_out = |lapce: &Lapce| {
+        diff_editor(lapce, |diff| {
+            [&diff.left, &diff.right].map(|side| {
+                let editor = &side.editor;
+                let rev = side.doc().cache_rev.get_untracked();
+                let lines = editor.lines();
+                let config = editor.config_id();
+                lines.try_get_text_layout(rev, config, 128).is_some()
+            })
+        })
+    };
+    put_caret(&mut lapce, 3, 0);
+    lapce.type_text("a");
+    lapce.settle();
+    assert!(!far_is_laid_out(&lapce)[1], "after a letter");
+    resized_window_layout(&mut lapce, 1000, 700);
+    assert_eq!(far_is_laid_out(&lapce), [false; 2], "at another width");
+    assert_level(&sides(&lapce), "at another width");
 }
