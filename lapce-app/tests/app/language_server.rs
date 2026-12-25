@@ -83,6 +83,16 @@ pub fn diagnostic(line: u32, len: u32, severity: u8, message: &str) -> Value {
     })
 }
 
+/// An error at a place between two characters, as a parser reports what it expected there.
+pub fn error_at(line: u32, character: u32, message: &str) -> Value {
+    let place = json!({ "line": line, "character": character });
+    json!({
+        "range": { "start": place, "end": place },
+        "severity": 1,
+        "message": message,
+    })
+}
+
 fn folder(fixture: &Fixture) -> PathBuf {
     fixture.profile().join("scripted-language-server")
 }
@@ -258,6 +268,7 @@ pub fn serve(script: &Path) -> ! {
             "initialize" => {
                 let capabilities = json!({
                     "capabilities": {
+                        "codeActionProvider": true,
                         "textDocumentSync": 1,
                         "completionProvider": {},
                         "documentFormattingProvider": true,

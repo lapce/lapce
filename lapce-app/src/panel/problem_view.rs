@@ -124,37 +124,11 @@ fn file_view(
 
     let diagnostics = RwSignal::new(im::Vector::new());
     Effect::new(move |_| {
-        let span = diagnostic_data.diagnostics_span.get();
-        let d = if !span.is_empty() {
-            span.iter()
-                .filter_map(|(iv, diag)| {
-                    if diag.severity == Some(severity) {
-                        Some(EditorDiagnostic {
-                            range: Some((iv.start, iv.end)),
-                            diagnostic: diag.to_owned(),
-                        })
-                    } else {
-                        None
-                    }
-                })
-                .collect::<im::Vector<EditorDiagnostic>>()
-        } else {
-            let diagnostics = diagnostic_data.diagnostics.get();
-            let diagnostics: im::Vector<EditorDiagnostic> = diagnostics
-                .into_iter()
-                .filter_map(|d| {
-                    if d.severity == Some(severity) {
-                        Some(EditorDiagnostic {
-                            range: None,
-                            diagnostic: d,
-                        })
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-            diagnostics
-        };
+        let d: im::Vector<_> = diagnostic_data
+            .of_severity(severity)
+            .into_iter()
+            .enumerate()
+            .collect();
         diagnostics.set(d);
     });
 
@@ -288,8 +262,16 @@ fn file_view(
                         diagnostics.get()
                     }
                 },
-                |d| (d.range, d.diagnostic.range),
-                move |d| {
+                // Two can be the same in all they say.
+                |(n, d)| {
+                    (
+                        *n,
+                        d.range,
+                        d.diagnostic.range,
+                        d.diagnostic.message.clone(),
+                    )
+                },
+                move |(_, d)| {
                     item_view(
                         full_path.clone(),
                         d,
