@@ -1171,6 +1171,48 @@ pub const ALL: &[Test] = &[
         "inner_discards_a_new_file_above_the_opened_folder",
         inner_discards_a_new_file_above_the_opened_folder,
     ),
+    Test::both(
+        "a_renamed_file_goes_by_its_new_name_and_tells_the_old",
+        a_renamed_file_goes_by_its_new_name_and_tells_the_old,
+    ),
+    Test::headless_only(
+        "a_renamed_files_tooltip_tells_the_old_name",
+        a_renamed_files_tooltip_tells_the_old_name,
+    ),
+    Test::headless_only(
+        "a_commit_of_a_renamed_file_has_both_its_names",
+        a_commit_of_a_renamed_file_has_both_its_names,
+    ),
+    #[cfg(target_os = "linux")]
+    Test::headless_only(
+        "a_discard_of_a_rename_trashes_the_new_file_and_restores_the_old",
+        a_discard_of_a_rename_trashes_the_new_file_and_restores_the_old,
+    ),
+    #[cfg(target_os = "linux")]
+    Test::inner(
+        "inner_discards_a_rename",
+        inner_discards_a_rename,
+    ),
+    #[cfg(target_os = "linux")]
+    Test::headless_only(
+        "a_discard_of_a_rename_keeps_a_file_written_at_the_old_path_since",
+        a_discard_of_a_rename_keeps_a_file_written_at_the_old_path_since,
+    ),
+    #[cfg(target_os = "linux")]
+    Test::inner(
+        "inner_discards_a_rename_with_the_old_path_taken",
+        inner_discards_a_rename_with_the_old_path_taken,
+    ),
+    #[cfg(target_os = "linux")]
+    Test::headless_only(
+        "a_discard_of_a_rename_does_nothing_if_the_new_file_cannot_go_to_the_trash",
+        a_discard_of_a_rename_does_nothing_if_the_new_file_cannot_go_to_the_trash,
+    ),
+    #[cfg(target_os = "linux")]
+    Test::inner(
+        "inner_discards_a_rename_without_a_trash",
+        inner_discards_a_rename_without_a_trash,
+    ),
     #[cfg(target_os = "linux")]
     Test::headless_only(
         "a_file_that_cannot_go_to_the_trash_keeps_its_tab_and_says_so",
@@ -10492,12 +10534,19 @@ fn a_discard_outside_the_folder_of_a_repository_takes_its_row() {
 
 /// Does what Discard Changes does on the row of the changed file whose path ends in `name`.
 fn discard_changes(lapce: &mut Lapce, name: &'static str) {
+    discard_the(lapce, move |diff| diff.path().ends_with(name));
+}
+
+/// Does what Discard Changes does on the row of the change that `is` picks.
+fn discard_the(
+    lapce: &mut Lapce,
+    is: impl Fn(&lapce_rpc::source_control::FileDiff) -> bool + Send + 'static,
+) {
     use floem::reactive::SignalGet;
     use lapce_app::command::{CommandKind, LapceCommand, LapceWorkbenchCommand};
     with_first_tab(lapce, move |tab| {
         let diffs = tab.source_control.file_diffs.get_untracked();
-        let (_, (diff, _)) =
-            diffs.iter().find(|(path, _)| path.ends_with(name)).unwrap();
+        let (diff, _) = diffs.values().find(|(diff, _)| is(diff)).unwrap();
         tab.common.lapce_command.send(LapceCommand {
             kind: CommandKind::Workbench(
                 LapceWorkbenchCommand::SourceControlDiscardTargetFileChanges,
@@ -10564,6 +10613,147 @@ fn git_in(folder: &std::path::Path, args: &[&str]) -> String {
         .unwrap();
     assert!(output.status.success(), "git {args:?} failed: {output:?}");
     String::from_utf8(output.stdout).unwrap()
+}
+
+/// A repository where git has been told that dir/old.txt is now new.txt.
+fn renamed_file() -> Fixture {
+    let fixture = Fixture::new()
+        .file("kept.txt", "kept\n")
+        .file("dir/old.txt", "text\n")
+        .git("main", &[]);
+    git_in(fixture.workspace(), &["mv", "dir/old.txt", "new.txt"]);
+    fixture
+}
+
+fn a_renamed_file_goes_by_its_new_name_and_tells_the_old() {
+    let mut lapce = Lapce::start(renamed_file());
+    lapce.wait_for("the explorer's new.txt, renamed", |o| {
+        find_node(o, "TreeItem \"new.txt\"")
+            .is_some_and(|row| description_of(row) == Some("renamed"))
+    });
+    lapce.open_source_control();
+    let row = "ListBoxOption \"new.txt\"";
+    let old = std::path::Path::new("dir").join("old.txt");
+    let from = format!("renamed from {}", old.display());
+    let outline = lapce.wait_for("Source Control's new.txt", |o| has_node(o, row));
+    let node = node_line(&outline, row);
+    assert_eq!(description_of(&node), Some(from.as_str()));
+    assert!(
+        !has_node(&outline, "ListBoxOption \"old.txt\""),
+        "{outline}"
+    );
+}
+
+fn a_renamed_files_tooltip_tells_the_old_name() {
+    let mut lapce = Lapce::start(renamed_file());
+    lapce.open_source_control();
+    let row = "ListBoxOption \"new.txt\"";
+    lapce.wait_for("Source Control's new.txt", |o| has_node(o, row));
+    let (x, y, _, h) = lapce.node_bounds(row);
+    move_pointer(&mut lapce, x + 60.0, y + h / 2.0);
+    pass_time(&mut lapce, 1000);
+    let old = std::path::Path::new("dir").join("old.txt");
+    let tip = format!("Renamed from {}", old.display());
+    let tip = format!("Label value={tip:?}");
+    lapce.wait_for("the tooltip", |o| has_node(o, &tip));
+}
+
+fn a_commit_of_a_renamed_file_has_both_its_names() {
+    let mut lapce = Lapce::start(renamed_file());
+    lapce.wait_for("the change mark", |o| {
+        has_node(o, "Button \"Source Control\" value=\"main*\"")
+    });
+    let folder = lapce.fixture.workspace().to_path_buf();
+    git_in(&folder, &["config", "user.name", "Fixture"]);
+    git_in(
+        &folder,
+        &["config", "user.email", "fixture@example.invalid"],
+    );
+    with_first_tab(&mut lapce, |tab| {
+        let doc = tab.source_control.editor.doc();
+        doc.reload(lapce_xi_rope::Rope::from("Rename"), false);
+        tab.source_control.commit();
+    });
+    lapce.wait_for("no change mark", |o| {
+        has_node(o, "Button \"Source Control\" value=\"main\"")
+    });
+    let commit = ["show", "--no-renames", "--name-status", "--format=%s"];
+    assert_eq!(
+        git_in(&folder, &commit),
+        "Rename\n\nD\tdir/old.txt\nA\tnew.txt\n"
+    );
+    assert_eq!(git_in(&folder, &["status", "--porcelain"]), "");
+}
+
+#[cfg(target_os = "linux")]
+fn discard_the_rename(lapce: &mut Lapce) {
+    use lapce_rpc::source_control::FileDiffKind::Renamed;
+    lapce.wait_for("the change mark", |o| {
+        has_node(o, "Button \"Source Control\" value=\"main*\"")
+    });
+    discard_the(lapce, |diff| diff.kind() == Renamed);
+}
+
+#[cfg(target_os = "linux")]
+fn a_discard_of_a_rename_trashes_the_new_file_and_restores_the_old() {
+    assert_eq!(trashed_by("inner_discards_a_rename"), ["text\n"]);
+}
+
+#[cfg(target_os = "linux")]
+fn inner_discards_a_rename() {
+    let mut lapce = Lapce::start(renamed_file());
+    discard_the_rename(&mut lapce);
+    lapce.wait_for("no change mark", |o| {
+        has_node(o, "Button \"Source Control\" value=\"main\"")
+    });
+    assert_eq!(on_disk(&lapce, "dir/old.txt").as_deref(), Some("text\n"));
+    assert_eq!(on_disk(&lapce, "new.txt"), None);
+    let folder = lapce.fixture.workspace();
+    assert_eq!(git_in(folder, &["status", "--porcelain"]), "");
+}
+
+#[cfg(target_os = "linux")]
+fn a_discard_of_a_rename_keeps_a_file_written_at_the_old_path_since() {
+    let trashed = trashed_by("inner_discards_a_rename_with_the_old_path_taken");
+    assert_eq!(trashed, ["text\n"]);
+}
+
+#[cfg(target_os = "linux")]
+fn inner_discards_a_rename_with_the_old_path_taken() {
+    let fixture = renamed_file().file("dir/old.txt", "another\n");
+    let mut lapce = Lapce::start(fixture);
+    discard_the_rename(&mut lapce);
+    let folder = lapce.fixture.workspace().to_path_buf();
+    lapce.wait_until_app("dir/old.txt modified and nothing else", move |_| {
+        git_in(&folder, &["status", "--porcelain"]) == " M dir/old.txt\n"
+    });
+    assert_eq!(on_disk(&lapce, "dir/old.txt").as_deref(), Some("another\n"));
+}
+
+/// With HOME a file, there is no trash.
+#[cfg(target_os = "linux")]
+fn a_discard_of_a_rename_does_nothing_if_the_new_file_cannot_go_to_the_trash() {
+    let home = tempfile::NamedTempFile::new().unwrap();
+    let path = home.path().to_str().unwrap();
+    let outcome = crate::run_in_child_with(
+        "inner_discards_a_rename_without_a_trash",
+        &[("HOME", path), ("XDG_DATA_HOME", path)],
+    );
+    assert!(outcome.is_ok(), "{}", outcome.unwrap_err());
+}
+
+#[cfg(target_os = "linux")]
+fn inner_discards_a_rename_without_a_trash() {
+    let mut lapce = Lapce::start(renamed_file());
+    let folder = lapce.fixture.workspace().to_path_buf();
+    discard_the_rename(&mut lapce);
+    lapce.wait_for("the message", |o| o.contains("new.txt to the trash"));
+    lapce.settle();
+    assert_eq!(
+        git_in(&folder, &["status", "--porcelain"]),
+        "R  dir/old.txt -> new.txt\n"
+    );
+    assert_eq!(on_disk(&lapce, "new.txt").as_deref(), Some("text\n"));
 }
 
 fn a_git_stash_and_its_pop_keep_the_tabs_and_their_text() {
