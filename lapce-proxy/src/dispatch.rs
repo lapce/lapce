@@ -1775,7 +1775,10 @@ fn git_discard_files_changes<'a>(
     let repo = Repository::discover(workspace_path)?;
 
     let mut checkout_b = CheckoutBuilder::new();
-    checkout_b.update_only(false).force();
+    checkout_b
+        .update_only(false)
+        .force()
+        .disable_pathspec_match(true);
 
     let mut had_path = false;
     for path in files {
@@ -2083,7 +2086,7 @@ fn search_in_path(
 
 #[cfg(test)]
 mod tests {
-    use std::{path::Path, sync::mpsc, thread, time::Duration};
+    use std::{fs, path::Path, sync::mpsc, thread, time::Duration};
 
     use lapce_rpc::{
         RpcError,
@@ -2100,7 +2103,9 @@ mod tests {
     use lapce_xi_rope::{Rope, RopeDelta};
     use lsp_types::{InlineCompletionTriggerKind, Location, Position, Range, Url};
 
-    use super::{Dispatcher, FileWatchNotifier, folder_to_await_in};
+    use super::{
+        Dispatcher, FileWatchNotifier, folder_to_await_in, git_discard_files_changes,
+    };
 
     /// Runs a proxy that has no plugin and no workspace.
     fn proxy() -> ProxyRpcHandler {
@@ -2427,5 +2432,71 @@ mod tests {
             assert_answers(&proxy, &name);
             proxy.shutdown();
         }
+    }
+
+    /// A repository with one commit of `files`, each with its name as its text.
+    fn repository(files: &[&str]) -> (tempfile::TempDir, git2::Repository) {
+        let folder = tempfile::tempdir().unwrap();
+        let repo = git2::Repository::init(folder.path()).unwrap();
+        repo.config()
+            .unwrap()
+            .set_bool("core.autocrlf", false)
+            .unwrap();
+        let mut index = repo.index().unwrap();
+        for name in files {
+            let path = folder.path().join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, name).unwrap();
+            index.add_path(Path::new(name)).unwrap();
+        }
+        index.write().unwrap();
+        let tree = index.write_tree().unwrap();
+        let signature =
+            git2::Signature::now("Test", "test@example.invalid").unwrap();
+        repo.commit(
+            Some("HEAD"),
+            &signature,
+            &signature,
+            "Files",
+            &repo.find_tree(tree).unwrap(),
+            &[],
+        )
+        .unwrap();
+        (folder, repo)
+    }
+
+    #[test]
+    fn discarding_a_file_leaves_those_its_name_would_match_as_a_pattern() {
+        let mut names = vec![["[id].txt", "i.txt"], ["[id]/a.txt", "i/a.txt"]];
+        if cfg!(unix) {
+            names.extend([
+                ["*.txt", "a.txt"],
+                ["*/a.txt", "b/a.txt"],
+                ["?.txt", "a.txt"],
+                ["a\\b.txt", "ab.txt"],
+                ["!a.txt", "b.txt"],
+                ["#a.txt", "b.txt"],
+                ["a.txt ", "a.txt"],
+            ]);
+        }
+        let mut wrong = Vec::new();
+        for [name, other] in names {
+            let (folder, _repo) = repository(&[name, other]);
+            for file in [name, other] {
+                fs::write(folder.path().join(file), "changed").unwrap();
+            }
+            let path = folder.path().join(name);
+            git_discard_files_changes(folder.path(), [path.as_path()].into_iter())
+                .unwrap();
+            let text = |file| fs::read_to_string(folder.path().join(file)).unwrap();
+            // libgit2 does not find a path with a backslash in it.
+            if !name.contains('\\') && text(name) != name {
+                wrong.push(format!("{name} keeps its changes"));
+            }
+            if text(other) != "changed" {
+                wrong.push(format!("{name} takes the changes of {other} with it"));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 }
