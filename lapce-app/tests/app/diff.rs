@@ -1184,6 +1184,8 @@ pub fn up_at_a_bar_with_wrapped_lines_above_scrolls_nothing() {
     }
 }
 
+/// An undo moves the caret, and the view goes there. Only without a caret that has moved does it
+/// hold its first line.
 fn undo_far_away(right: bool) {
     let text = |changed: &str| -> String {
         let line = |n: usize| match n % 12 {
@@ -1202,8 +1204,10 @@ fn undo_far_away(right: bool) {
         lapce.settle();
         run_on(&mut lapce, right, CommandKind::Edit(EditCommand::Undo));
         assert_scrolled_as_told(&mut lapce, &format!("undone, right {right}"));
+        assert_caret_in_view(&lapce, right, "undone");
         run_on(&mut lapce, right, CommandKind::Edit(EditCommand::Redo));
         assert_scrolled_as_told(&mut lapce, &format!("redone, right {right}"));
+        assert_caret_in_view(&lapce, right, "redone");
     }
 }
 
