@@ -423,17 +423,17 @@ impl ProxyHandler for Dispatcher {
             }
             BufferHead { path } => {
                 let result = if let Some(workspace) = self.workspace.as_ref() {
-                    let result = file_get_head(workspace, &path);
-                    if let Ok((_blob_id, content)) = result {
-                        Ok(ProxyResponse::BufferHeadResponse {
-                            version: "head".to_string(),
-                            content,
-                        })
-                    } else {
-                        Err(RpcError {
+                    match file_get_head(workspace, &path) {
+                        Ok((_blob_id, content)) => {
+                            Ok(ProxyResponse::BufferHeadResponse {
+                                version: "head".to_string(),
+                                content,
+                            })
+                        }
+                        Err(err) => Err(RpcError {
                             code: 0,
-                            message: "can't get file head".to_string(),
-                        })
+                            message: format!("can't get file head: {err}"),
+                        }),
                     }
                 } else {
                     Err(RpcError {
@@ -441,6 +441,10 @@ impl ProxyHandler for Dispatcher {
                         message: "no workspace set".to_string(),
                     })
                 };
+                // No one who asks tells of it.
+                if let Err(err) = &result {
+                    tracing::warn!("{}: {}", path.display(), err.message);
+                }
                 self.respond_rpc(id, result);
             }
             GlobalSearch {
