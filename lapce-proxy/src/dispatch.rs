@@ -2086,7 +2086,13 @@ fn search_in_path(
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, path::Path, sync::mpsc, thread, time::Duration};
+    use std::{
+        fs,
+        path::{Path, PathBuf},
+        sync::mpsc,
+        thread,
+        time::Duration,
+    };
 
     use lapce_rpc::{
         RpcError,
@@ -2104,7 +2110,9 @@ mod tests {
     use lsp_types::{InlineCompletionTriggerKind, Location, Position, Range, Url};
 
     use super::{
-        Dispatcher, FileWatchNotifier, folder_to_await_in, git_discard_files_changes,
+        Dispatcher, FileWatchNotifier, file_get_head, folder_to_await_in,
+        git_commit, git_diff_new, git_discard_files_changes,
+        git_get_remote_file_url,
     };
 
     /// Runs a proxy that has no plugin and no workspace.
@@ -2498,5 +2506,167 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// Repositories with a.txt and sub/a.txt committed, by what is opened of them: the folder
+    /// to open, the repository's folder as it is told from there, and what holds them.
+    fn opened() -> Vec<(&'static str, PathBuf, PathBuf, Vec<tempfile::TempDir>)> {
+        let files = ["a.txt", "sub/a.txt"];
+        let mut opened = Vec::new();
+
+        let (folder, _) = repository(&files);
+        let root = folder.path().to_path_buf();
+        opened.push(("the root", root.clone(), root, vec![folder]));
+
+        let (folder, _) = repository(&files);
+        let root = folder.path().to_path_buf();
+        opened.push(("a folder", root.join("sub"), root, vec![folder]));
+
+        let (folder, repo) = repository(&files);
+        let beside = tempfile::tempdir().unwrap();
+        let tree = beside.path().join("tree");
+        repo.worktree("tree", &tree, None).unwrap();
+        opened.push((
+            "a folder of a worktree",
+            tree.join("sub"),
+            tree,
+            vec![folder, beside],
+        ));
+
+        // As in a submodule, .git is a file that names the folder.
+        let (folder, _) = repository(&files);
+        let beside = tempfile::tempdir().unwrap();
+        let git = beside.path().join("git");
+        let root = folder.path().to_path_buf();
+        fs::rename(root.join(".git"), &git).unwrap();
+        fs::write(root.join(".git"), format!("gitdir: {}\n", git.display()))
+            .unwrap();
+        opened.push((
+            "a folder with .git elsewhere",
+            root.join("sub"),
+            root,
+            vec![folder, beside],
+        ));
+
+        #[cfg(unix)]
+        {
+            let (folder, _) = repository(&files);
+            let beside = tempfile::tempdir().unwrap();
+            let link = beside.path().join("link");
+            std::os::unix::fs::symlink(folder.path(), &link).unwrap();
+            opened.push((
+                "a folder in a link to the root",
+                link.join("sub"),
+                link,
+                vec![folder, beside],
+            ));
+
+            let (folder, _) = repository(&files);
+            let beside = tempfile::tempdir().unwrap();
+            let link = beside.path().join("sub");
+            std::os::unix::fs::symlink(folder.path().join("sub"), &link).unwrap();
+            let root = folder.path().canonicalize().unwrap();
+            opened.push(("a link to a folder", link, root, vec![folder, beside]));
+        }
+        opened
+    }
+
+    /// The path that `folder`, opened, has for the repository's `file`.
+    fn told(folder: &Path, root: &Path, file: &str) -> PathBuf {
+        match file.strip_prefix("sub/") {
+            Some(file) if folder.ends_with("sub") => folder.join(file),
+            _ => root.join(file),
+        }
+    }
+
+    #[test]
+    fn changes_go_by_their_own_paths_whatever_is_opened_of_the_repository() {
+        for (what, folder, root, _held) in opened() {
+            fs::write(root.join("a.txt"), "changed").unwrap();
+            fs::write(root.join("new.txt"), "new").unwrap();
+            fs::remove_file(root.join("sub/a.txt")).unwrap();
+            fs::write(root.join("sub/new.txt"), "new").unwrap();
+            let told = |file| told(&folder, &root, file);
+            let mut wanted = vec![
+                FileDiff::Modified(told("a.txt")),
+                FileDiff::Added(told("new.txt")),
+                FileDiff::Deleted(told("sub/a.txt")),
+                FileDiff::Added(told("sub/new.txt")),
+            ];
+            wanted.sort_by_key(|diff| diff.path().clone());
+            assert_eq!(git_diff_new(&folder).unwrap().diffs, wanted, "{what}");
+        }
+    }
+
+    #[test]
+    fn the_head_of_a_file_is_its_own_whatever_is_opened_of_the_repository() {
+        for (what, folder, root, _held) in opened() {
+            for file in ["a.txt", "sub/a.txt"] {
+                let head = file_get_head(&folder, &told(&folder, &root, file));
+                let text = head.map(|(_, text)| text).map_err(|e| e.to_string());
+                assert_eq!(text.as_deref(), Ok(file), "{what}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_discard_reaches_the_file_whatever_is_opened_of_the_repository() {
+        for (what, folder, root, _held) in opened() {
+            for file in ["a.txt", "sub/a.txt"] {
+                fs::write(root.join("a.txt"), "changed").unwrap();
+                fs::write(root.join("sub/a.txt"), "changed").unwrap();
+                let path = told(&folder, &root, file);
+                git_discard_files_changes(&folder, [path.as_path()].into_iter())
+                    .unwrap();
+                let texts = ["a.txt", "sub/a.txt"]
+                    .map(|file| fs::read_to_string(root.join(file)).unwrap());
+                let wanted = ["a.txt", "sub/a.txt"]
+                    .map(|f| if f == file { f } else { "changed" });
+                assert_eq!(texts, wanted, "{what}, {file}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_commit_takes_the_files_whatever_is_opened_of_the_repository() {
+        for (what, folder, root, _held) in opened() {
+            let repo = git2::Repository::open(&root).unwrap();
+            let mut config = repo.config().unwrap();
+            config.set_str("user.name", "Test").unwrap();
+            config
+                .set_str("user.email", "test@example.invalid")
+                .unwrap();
+            fs::write(root.join("a.txt"), "changed").unwrap();
+            fs::remove_file(root.join("sub/a.txt")).unwrap();
+            fs::write(root.join("sub/new.txt"), "new").unwrap();
+            let diffs = git_diff_new(&folder).unwrap().diffs;
+            git_commit(&folder, "Changes", diffs).unwrap();
+            let tree = repo.head().unwrap().peel_to_tree().unwrap();
+            let has = |file: &str| tree.get_path(Path::new(file)).is_ok();
+            assert!(has("a.txt") && has("sub/new.txt"), "{what}");
+            assert!(!has("sub/a.txt") && !has("sub/sub"), "{what}");
+            assert_eq!(git_diff_new(&folder).unwrap().diffs, [], "{what}");
+        }
+    }
+
+    #[test]
+    fn the_remote_url_of_a_file_has_its_path_in_the_repository() {
+        let (folder, repo) = repository(&["sub/a.txt"]);
+        let branch = repo.head().unwrap().shorthand().unwrap().to_string();
+        repo.remote("origin", "https://example.invalid/someone/project.git")
+            .unwrap();
+        let mut config = repo.config().unwrap();
+        config
+            .set_str(&format!("branch.{branch}.remote"), "origin")
+            .unwrap();
+        let sub = folder.path().join("sub");
+        let url = git_get_remote_file_url(&sub, &sub.join("a.txt")).unwrap();
+        let commit = repo.head().unwrap().peel_to_commit().unwrap().id();
+        assert_eq!(
+            url,
+            format!(
+                "https://example.invalid/someone/project/blob/{commit}/sub/a.txt"
+            )
+        );
     }
 }
