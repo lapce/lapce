@@ -22,6 +22,13 @@ impl Side {
         if is_right { Side::Right } else { Side::Left }
     }
 
+    pub fn other(self) -> Side {
+        match self {
+            Side::Left => Side::Right,
+            Side::Right => Side::Left,
+        }
+    }
+
     fn of<T>(self, [left, right]: &[T; 2]) -> &T {
         match self {
             Side::Left => left,

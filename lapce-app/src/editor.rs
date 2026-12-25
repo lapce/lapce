@@ -104,6 +104,7 @@ use crate::{
 pub mod diff;
 pub mod diff_lines;
 pub mod diff_rows;
+pub mod diff_scroll;
 pub mod gutter;
 pub mod location;
 pub mod view;
@@ -249,6 +250,8 @@ pub struct EditorData {
     pub editor: Rc<Editor>,
     pub kind: RwSignal<EditorViewKind>,
     pub sticky_header_height: RwSignal<f64>,
+    /// Set to have the view go to the caret, if it is not in view.
+    pub show_caret: RwSignal<()>,
     pub common: Rc<CommonData>,
     pub sticky_header_info: RwSignal<StickyHeaderInfo>,
 }
@@ -288,6 +291,7 @@ impl EditorData {
             editor: Rc::new(editor),
             kind: cx.create_rw_signal(EditorViewKind::Normal),
             sticky_header_height: cx.create_rw_signal(0.0),
+            show_caret: cx.create_rw_signal(()),
             common,
             sticky_header_info: cx.create_rw_signal(StickyHeaderInfo::default()),
         }
@@ -766,6 +770,7 @@ impl EditorData {
             {
                 let rows = rows.get_untracked();
                 for _ in 0..count {
+                    self.lay_out_around_carets(&cursor);
                     move_by(&mut cursor, 1);
                     self.go_over_hidden_lines(&mut cursor, movement, &rows, side);
                 }
@@ -3327,6 +3332,27 @@ impl EditorData {
         (offset, false, CursorAffinity::Backward)
     }
 
+    /// Lays out the lines a step can lead to, which can be hidden. floem would do so and take each
+    /// for a line that is drawn, and with one above the view it would shift the view.
+    fn lay_out_around_carets(&self, cursor: &Cursor) {
+        let last_line = self.editor.last_line();
+        let around = |offset: usize| {
+            let line = self.editor.line_of_offset(offset);
+            for line in line.saturating_sub(1)..=(line + 1).min(last_line) {
+                self.editor.text_layout_trigger(line, false);
+            }
+        };
+        match &cursor.mode {
+            CursorMode::Insert(selection) => {
+                for region in selection.regions() {
+                    around(region.start);
+                    around(region.end);
+                }
+            }
+            _ => around(cursor.offset()),
+        }
+    }
+
     /// Takes each caret that `movement` has put in a hidden line on to the next shown one, or back
     /// to the last if there is none.
     fn go_over_hidden_lines(
@@ -3824,7 +3850,6 @@ fn show_inline_completion(cmd: &EditCommand) -> bool {
     )
 }
 
-// TODO(minor): Should we just put this on view, since it only requires those values?
 /// Whether a movement goes on from where the caret is, and not to a place of its own.
 fn is_step(movement: &Movement) -> bool {
     !matches!(
@@ -3837,6 +3862,7 @@ fn is_step(movement: &Movement) -> bool {
     )
 }
 
+// TODO(minor): Should we just put this on view, since it only requires those values?
 pub(crate) fn compute_screen_lines(
     config: ReadSignal<Arc<LapceConfig>>,
     base: RwSignal<ScreenLinesBase>,

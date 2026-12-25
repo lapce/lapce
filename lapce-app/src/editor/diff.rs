@@ -7,7 +7,6 @@ use std::{
 use floem::{
     ParentView, View,
     event::listener,
-    kurbo::{Point, Vec2},
     reactive::{
         Effect, Memo, ReadSignal, RwSignal, Scope, SignalGet, SignalTrack,
         SignalUpdate, SignalWith,
@@ -37,10 +36,10 @@ use serde::{Deserialize, Serialize};
 use super::{
     EditorData, EditorViewKind,
     diff_lines::{
-        Moved, diff_lines, hide_far_lines, hide_what_was_hidden, moved_line,
-        show_line,
+        Moved, diff_lines, hide_far_lines, hide_what_was_hidden, show_line,
     },
     diff_rows::{DiffRows, Place, Side},
+    diff_scroll::DiffScroll,
 };
 use crate::{
     config::{color::LapceColor, icon::LapceIcons},
@@ -287,14 +286,20 @@ impl DiffEditorData {
 
         // The texts that `shown` is of, once both have been loaded.
         let shown_of: Rc<RefCell<Option<[Text; 2]>>> = Rc::default();
-        let moved: Rc<RefCell<[Moved; 2]>> = Rc::default();
         let latest = Rc::new(Cell::new(0_u64));
-        let leaves_view = Rc::new(Cell::new(false));
-
-        let goes_to = Rc::new(Cell::new(None));
-        self.scroll_as_one(goes_to.clone());
-        self.keep_first_line(moved.clone(), leaves_view.clone(), goes_to);
-        self.keep_caret_shown(shown_of.clone(), leaves_view.clone());
+        let scroll = {
+            let shown_of = shown_of.clone();
+            let docs = sides.clone();
+            DiffScroll::new(cx, sides.clone(), rows, move || {
+                shown_of.borrow().as_ref().is_none_or(|texts| {
+                    texts.iter().zip(&docs).all(|(text, side)| {
+                        let doc = side.doc();
+                        text.of == (doc.buffer_id, doc.rev())
+                    })
+                })
+            })
+        };
+        self.keep_caret_shown(shown_of.clone(), scroll.leaves_view.clone());
 
         cx.create_effect(move |_| {
             revs.iter().for_each(|rev| rev.track());
@@ -327,8 +332,7 @@ impl DiffEditorData {
                     (left_atomic.clone(), right_atomic.clone());
                 let latest = latest.clone();
                 let shown_of = shown_of.clone();
-                let moved = moved.clone();
-                let leaves_view = leaves_view.clone();
+                let scroll = scroll.clone();
                 let sides = sides.clone();
                 let texts = texts.clone();
                 cx.create_sender(
@@ -350,13 +354,13 @@ impl DiffEditorData {
                             changes = shown.with_untracked(|old| {
                                 hide_what_was_hidden(old, &lines_moved, &changes)
                             });
-                            moved.replace(lines_moved);
+                            scroll.moved.replace(lines_moved);
                         }
                         if both_loaded {
                             shown_of.replace(Some(texts));
                         }
                         if opens {
-                            leaves_view.set(true);
+                            scroll.leaves_view.set(true);
                         }
                         Effect::batch(|| {
                             shown.set(changes);
@@ -376,6 +380,7 @@ impl DiffEditorData {
                                 }
                             }
                         });
+                        scroll.carets_have_their_rows();
                     },
                 )
             };
@@ -402,117 +407,6 @@ impl DiffEditorData {
                 send(new);
             });
         });
-    }
-
-    /// Has each side follow when the other is scrolled. `goes_to` is the height at which both are
-    /// about to be, if they were sent somewhere.
-    fn scroll_as_one(&self, goes_to: Rc<Cell<Option<f64>>>) {
-        let sides = [self.left.clone(), self.right.clone()];
-        let rows = self.rows;
-        // In one effect: with one for each side, two that move at once would swap their places
-        // for ever.
-        self.scope.create_effect(move |both_at: Option<Point>| {
-            let views = sides.each_ref().map(|side| side.viewport().get());
-            let [left, right] = views.map(|view| view.origin());
-            if let Some(to) = goes_to.get() {
-                // Content that got shorter can hold a side at its end until it goes there.
-                let end = scroll_end(&sides[1], &rows.get_untracked());
-                let from = both_at.unwrap_or_default().y;
-                let waits = |at: Point| {
-                    at.y == to || at.y == from || (at.y - end).abs() < 1.0
-                };
-                if [left.y, right.y] != [to; 2] && waits(left) && waits(right) {
-                    return both_at.unwrap_or_default();
-                }
-                goes_to.set(None);
-            }
-            if left == right {
-                return left;
-            }
-            let (to, follower) = match both_at == Some(right) {
-                true => (left, &sides[1]),
-                false => (right, &sides[0]),
-            };
-            follower.scroll_to().set(Some(to.to_vec2()));
-            to
-        });
-    }
-
-    /// Scrolls so that the first line in view stays the first when lines above it get other rows.
-    /// `moved` says where the lines went if the rows are those of another text. With
-    /// `leaves_view` the view goes to a caret instead.
-    fn keep_first_line(
-        &self,
-        moved: Rc<RefCell<[Moved; 2]>>,
-        leaves_view: Rc<Cell<bool>>,
-        goes_to: Rc<Cell<Option<f64>>>,
-    ) {
-        let rows = self.rows;
-        let sides = [self.left.clone(), self.right.clone()];
-        // The line that was kept last, and the height the view had with it. A width can come to the
-        // two sides one after the other, and the line is to be the same for both.
-        let kept: Cell<Option<(f64, Side, usize)>> = Cell::new(None);
-
-        self.scope
-            .create_effect(move |before: Option<Rc<DiffRows>>| {
-                let now = rows.get();
-                let moved = moved.take();
-                let leaves_view = leaves_view.take();
-                let changed = |before: &Rc<DiffRows>| *before != now && !leaves_view;
-                let Some(before) = before.filter(changed) else {
-                    return now;
-                };
-                let line_height = sides[1].line_height();
-                let viewport = sides[1].viewport().get_untracked();
-                // The rows can change more than once before the view is where it was sent.
-                let top = goes_to.get().unwrap_or(viewport.y0);
-                let row = (top / line_height).max(0.0) as usize;
-                let line_at = |side: Side| match before.at(side, row) {
-                    Place::Line { line, .. } => Some(line),
-                    Place::Bar { .. } => {
-                        let bar = before.bars().find(|bar| bar.0 == row)?;
-                        Some(bar.1[side as usize])
-                    }
-                    _ => None,
-                };
-                let first = kept
-                    .take()
-                    .filter(|(at, side, line)| {
-                        *at == top && line_at(*side) == Some(*line)
-                    })
-                    .map(|(_, side, line)| (side, line))
-                    .or_else(|| {
-                        let mut sides = [Side::Right, Side::Left].into_iter();
-                        sides.find_map(|side| Some((side, line_at(side)?)))
-                    });
-                let Some((side, line)) = first else {
-                    return now;
-                };
-                let to = moved_line(&moved[side as usize], line);
-                let rows_of = |rows: &DiffRows, line: usize| {
-                    rows.rows_or_bar(side, line).or_else(|| {
-                        rows.rows_or_bar(side, rows.shown(side, line, true)?)
-                    })
-                };
-                let (Some(old), Some(new)) =
-                    (rows_of(&before, line), rows_of(&now, to))
-                else {
-                    return now;
-                };
-                // The line can have fewer rows than there were above the view.
-                let row_now = new.start + (row - old.start).min(new.len() - 1);
-                let to_top = top + (row_now as f64 - row as f64) * line_height;
-                let to_top = to_top.min(scroll_end(&sides[1], &now)).max(0.0);
-                kept.set(Some((to_top, side, to)));
-                if to_top != top {
-                    goes_to.set((to_top != viewport.y0).then_some(to_top));
-                    for editor in &sides {
-                        let x = editor.viewport().get_untracked().x0;
-                        editor.scroll_to().set(Some(Vec2::new(x, to_top)));
-                    }
-                }
-                now
-            });
     }
 
     /// Shows the line of a caret that has gone to a hidden one.
@@ -559,16 +453,6 @@ impl DiffEditorData {
             });
         }
     }
-}
-
-/// How far a side that shows `rows` can be scrolled down.
-fn scroll_end(side: &EditorData, rows: &DiffRows) -> f64 {
-    let style = side.editor.es;
-    let last = match style.with_untracked(|style| style.scroll_beyond_last_line()) {
-        true => side.line_height(),
-        false => side.viewport().get_untracked().height(),
-    };
-    (rows.height() as f64 * side.line_height() - last).max(0.0)
 }
 
 /// Puts the caret of a diff that has just opened on the first change, if it was not put anywhere.
