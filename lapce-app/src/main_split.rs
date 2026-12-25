@@ -1331,6 +1331,9 @@ impl MainSplitData {
                         // cannot apply stale diff ranges to the new buffers.
                         diff_editor.left.kind.set(EditorViewKind::Normal);
                         diff_editor.right.kind.set(EditorViewKind::Normal);
+                        let modal = config.core.modal;
+                        diff_editor.left.cursor().set(Cursor::origin(modal));
+                        diff_editor.right.cursor().set(Cursor::origin(modal));
                         diff_editor.left.update_doc(left.clone());
                         diff_editor.right.update_doc(right.clone());
                     }

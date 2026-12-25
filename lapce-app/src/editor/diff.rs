@@ -289,12 +289,12 @@ impl DiffEditorData {
         let shown_of: Rc<RefCell<Option<[Text; 2]>>> = Rc::default();
         let moved: Rc<RefCell<[Moved; 2]>> = Rc::default();
         let latest = Rc::new(Cell::new(0_u64));
-        let goes_to_caret = Rc::new(Cell::new(false));
+        let leaves_view = Rc::new(Cell::new(false));
 
         let goes_to = Rc::new(Cell::new(None));
         self.scroll_as_one(goes_to.clone());
-        self.keep_first_line(moved.clone(), goes_to_caret.clone(), goes_to);
-        self.keep_caret_shown(shown_of.clone(), goes_to_caret);
+        self.keep_first_line(moved.clone(), leaves_view.clone(), goes_to);
+        self.keep_caret_shown(shown_of.clone(), leaves_view.clone());
 
         cx.create_effect(move |_| {
             revs.iter().for_each(|rev| rev.track());
@@ -316,7 +316,10 @@ impl DiffEditorData {
 
             latest.set(latest.get() + 1);
             let request = latest.get();
-            let before = shown_of.borrow().clone();
+            // Other documents than before are a diff that opens, and not an edit.
+            let same_docs =
+                |shown: &[Text; 2]| (0..2).all(|i| shown[i].of.0 == texts[i].of.0);
+            let before = shown_of.borrow().clone().filter(same_docs);
 
             let send = {
                 let kinds = sides.each_ref().map(|side| side.kind);
@@ -325,6 +328,7 @@ impl DiffEditorData {
                 let latest = latest.clone();
                 let shown_of = shown_of.clone();
                 let moved = moved.clone();
+                let leaves_view = leaves_view.clone();
                 let sides = sides.clone();
                 let texts = texts.clone();
                 cx.create_sender(
@@ -350,6 +354,9 @@ impl DiffEditorData {
                         }
                         if both_loaded {
                             shown_of.replace(Some(texts));
+                        }
+                        if opens {
+                            leaves_view.set(true);
                         }
                         Effect::batch(|| {
                             shown.set(changes);
@@ -433,11 +440,11 @@ impl DiffEditorData {
 
     /// Scrolls so that the first line in view stays the first when lines above it get other rows.
     /// `moved` says where the lines went if the rows are those of another text. With
-    /// `goes_to_caret` the view follows a caret and is left to it.
+    /// `leaves_view` the view goes to a caret instead.
     fn keep_first_line(
         &self,
         moved: Rc<RefCell<[Moved; 2]>>,
-        goes_to_caret: Rc<Cell<bool>>,
+        leaves_view: Rc<Cell<bool>>,
         goes_to: Rc<Cell<Option<f64>>>,
     ) {
         let rows = self.rows;
@@ -450,9 +457,8 @@ impl DiffEditorData {
             .create_effect(move |before: Option<Rc<DiffRows>>| {
                 let now = rows.get();
                 let moved = moved.take();
-                let goes_to_caret = goes_to_caret.take();
-                let changed =
-                    |before: &Rc<DiffRows>| *before != now && !goes_to_caret;
+                let leaves_view = leaves_view.take();
+                let changed = |before: &Rc<DiffRows>| *before != now && !leaves_view;
                 let Some(before) = before.filter(changed) else {
                     return now;
                 };
@@ -513,14 +519,14 @@ impl DiffEditorData {
     fn keep_caret_shown(
         &self,
         shown_of: Rc<RefCell<Option<[Text; 2]>>>,
-        goes_to_caret: Rc<Cell<bool>>,
+        leaves_view: Rc<Cell<bool>>,
     ) {
         let changes = self.changes;
         let rows = self.rows;
         for (editor, side) in [&self.left, &self.right].into_iter().zip(Side::BOTH) {
             let editor = editor.clone();
             let shown_of = shown_of.clone();
-            let goes_to_caret = goes_to_caret.clone();
+            let leaves_view = leaves_view.clone();
             self.scope.create_effect(move |_| {
                 let cursor = editor.cursor().get();
                 changes.track();
@@ -543,7 +549,7 @@ impl DiffEditorData {
                 for offset in carets {
                     let line = editor.editor.line_of_offset(offset);
                     if rows.with_untracked(|rows| rows.hides(side, line)) {
-                        goes_to_caret.set(true);
+                        leaves_view.set(true);
                         let is_right = side == Side::Right;
                         changes.update(|changes| {
                             *changes = show_line(changes, is_right, line);
@@ -695,7 +701,8 @@ pub fn diff_show_more_section_view(diff: &DiffEditorData) -> impl View + use<> {
         })
     };
 
-    let key_fn = move |hidden: &HiddenLines| (hidden.right, hidden.lines);
+    let key_fn =
+        move |hidden: &HiddenLines| (hidden.left, hidden.right, hidden.lines);
 
     let view_fn = move |section: HiddenLines| {
         Stack::new()
