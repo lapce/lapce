@@ -66,7 +66,7 @@ use lapce_rpc::{
     core::{CoreMessage, CoreNotification},
     file::PathObject,
 };
-use lsp_types::{CompletionItemKind, MessageType, ShowMessageParams};
+use lsp_types::{CompletionItemKind, MessageType};
 use notify::Watcher;
 use serde::{Deserialize, Serialize};
 use tracing_subscriber::{filter::Targets, reload::Handle};
@@ -115,7 +115,7 @@ use crate::{
     tracing::*,
     update::ReleaseInfo,
     window::{TabsInfo, WindowData, WindowInfo},
-    window_tab::{Focus, WindowTabData},
+    window_tab::{Focus, WindowMessage, WindowTabData},
     workspace::{LapceWorkspace, LapceWorkspaceType},
 };
 
@@ -3363,98 +3363,93 @@ fn palette(window_tab_data: Rc<WindowTabData>) -> impl View {
 }
 
 fn window_message_view(
-    messages: RwSignal<Vec<(String, ShowMessageParams)>>,
+    messages: RwSignal<Vec<WindowMessage>>,
     config: ReadSignal<Arc<LapceConfig>>,
 ) -> impl View {
-    let view_fn =
-        move |(i, (title, message)): (usize, (String, ShowMessageParams))| {
-            Stack::new()
-                .children((
-                    Svg::new(move || {
-                        if let MessageType::ERROR = message.typ {
-                            config.get().ui_svg(LapceIcons::ERROR)
-                        } else {
-                            config.get().ui_svg(LapceIcons::WARNING)
-                        }
-                    })
-                    .style(move |s| {
-                        let config = config.get();
-                        let size = config.ui.icon_size() as f32;
-                        let color = if let MessageType::ERROR = message.typ {
-                            config.color(LapceColor::LAPCE_ERROR)
-                        } else {
-                            config.color(LapceColor::LAPCE_WARN)
-                        };
-                        s.min_width(size)
-                            .size(size, size)
-                            .margin_right(10.0)
-                            .margin_top(4.0)
-                            .color(color)
-                    }),
-                    Stack::new()
-                        .children((
-                            Label::new(title.clone()).style(|s| {
-                                alert::wrapped(s)
-                                    .min_width(0.0)
-                                    .line_height(1.8)
-                                    .font_weight(FontWeight::BOLD)
-                            }),
-                            Label::new(message.message.clone()).style(|s| {
-                                alert::wrapped(s)
-                                    .min_width(0.0)
-                                    .line_height(1.8)
-                                    .margin_top(5.0)
-                            }),
-                        ))
-                        .style(move |s| {
-                            s.flex_col()
-                                .min_width(0.0)
-                                .flex_basis(0.0)
-                                .flex_grow(1.0f32)
-                        }),
-                    clickable_icon(
-                        || LapceIcons::CLOSE,
-                        move || {
-                            messages.update(|messages| {
-                                messages.remove(i);
-                            });
-                        },
-                        || false,
-                        || false,
-                        || "Close",
-                        config,
-                    )
-                    .style(|s| s.margin_left(6.0)),
-                ))
-                .on_event_stop(listener::DoubleClick, move |_, _| {
-                    messages.update(|messages| {
-                        messages.remove(i);
-                    });
-                })
-                .on_event_stop(listener::SecondaryClick, {
-                    let message = message.message.clone();
-                    move |_, _| {
-                        let mut clipboard = SystemClipboard::new();
-                        if !message.is_empty() {
-                            clipboard.put_string(&message);
-                        }
+    let close = move |id| {
+        messages.update(|messages| messages.retain(|message| message.id != id));
+    };
+    let view_fn = move |WindowMessage { id, title, message }: WindowMessage| {
+        Stack::new()
+            .children((
+                Svg::new(move || {
+                    if let MessageType::ERROR = message.typ {
+                        config.get().ui_svg(LapceIcons::ERROR)
+                    } else {
+                        config.get().ui_svg(LapceIcons::WARNING)
                     }
                 })
-                .on_event_stop(listener::PointerDown, |_, _| {})
                 .style(move |s| {
                     let config = config.get();
-                    s.width_full()
-                        .items_start()
-                        .padding(10.0)
-                        .border(1.0)
-                        .border_radius(6.0)
-                        .border_color(config.color(LapceColor::LAPCE_BORDER))
-                        .background(config.color(LapceColor::PANEL_BACKGROUND))
-                        .apply_if(i > 0, |s| s.margin_top(10.0))
-                })
-        };
+                    let size = config.ui.icon_size() as f32;
+                    let color = if let MessageType::ERROR = message.typ {
+                        config.color(LapceColor::LAPCE_ERROR)
+                    } else {
+                        config.color(LapceColor::LAPCE_WARN)
+                    };
+                    s.min_width(size)
+                        .size(size, size)
+                        .margin_right(10.0)
+                        .margin_top(4.0)
+                        .color(color)
+                }),
+                Stack::new()
+                    .children((
+                        Label::new(title.clone()).style(|s| {
+                            alert::wrapped(s)
+                                .min_width(0.0)
+                                .line_height(1.8)
+                                .font_weight(FontWeight::BOLD)
+                        }),
+                        Label::new(message.message.clone()).style(|s| {
+                            alert::wrapped(s)
+                                .min_width(0.0)
+                                .line_height(1.8)
+                                .margin_top(5.0)
+                        }),
+                    ))
+                    .style(move |s| {
+                        s.flex_col()
+                            .min_width(0.0)
+                            .flex_basis(0.0)
+                            .flex_grow(1.0f32)
+                    }),
+                clickable_icon(
+                    || LapceIcons::CLOSE,
+                    move || close(id),
+                    || false,
+                    || false,
+                    || "Close",
+                    config,
+                )
+                // A second quick click closes the message that has moved up. It is not a
+                // double click on that one's text.
+                .on_event_stop(listener::DoubleClick, |_, _| {})
+                .style(|s| s.margin_left(6.0)),
+            ))
+            .on_event_stop(listener::DoubleClick, move |_, _| close(id))
+            .on_event_stop(listener::SecondaryClick, {
+                let message = message.message.clone();
+                move |_, _| {
+                    let mut clipboard = SystemClipboard::new();
+                    if !message.is_empty() {
+                        clipboard.put_string(&message);
+                    }
+                }
+            })
+            .on_event_stop(listener::PointerDown, |_, _| {})
+            .style(move |s| {
+                let config = config.get();
+                s.width_full()
+                    .items_start()
+                    .padding(10.0)
+                    .border(1.0)
+                    .border_radius(6.0)
+                    .border_color(config.color(LapceColor::LAPCE_BORDER))
+                    .background(config.color(LapceColor::PANEL_BACKGROUND))
+            })
+    };
 
-    let id = AtomicU64::new(0);
     Stack::new()
         .children(
             Stack::new()
@@ -3463,16 +3458,11 @@ fn window_message_view(
                         .children(
                             Scroll::new(
                                 keyed_stack(
-                                    move || messages.get().into_iter().enumerate(),
-                                    move |_| {
-                                        id.fetch_add(
-                                            1,
-                                            std::sync::atomic::Ordering::Relaxed,
-                                        )
-                                    },
+                                    move || messages.get(),
+                                    |message| message.id,
                                     view_fn,
                                 )
-                                .style(|s| s.flex_col().width_full()),
+                                .style(|s| s.flex_col().width_full().gap(10.0)),
                             )
                             .style(|s| s.overflow_x(floem::taffy::Overflow::Hidden))
                             .style(|s| {

@@ -10021,7 +10021,7 @@ fn messages(lapce: &Lapce) -> Vec<String> {
     read_first_tab(lapce, |tab| {
         use floem::reactive::SignalGet;
         let messages = tab.messages.get_untracked();
-        messages.into_iter().map(|(_, m)| m.message).collect()
+        messages.into_iter().map(|m| m.message.message).collect()
     })
 }
 

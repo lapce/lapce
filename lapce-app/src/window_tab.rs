@@ -76,7 +76,7 @@ use crate::{
     focus_target::{FocusTarget, FocusTargets},
     global_search::GlobalSearchData,
     hover::HoverData,
-    id::WindowTabId,
+    id::{WindowMessageId, WindowTabId},
     inline_completion::InlineCompletionData,
     keypress::{EventRef, KeyPressData, KeyPressFocus, condition::Condition},
     listener::Listener,
@@ -203,6 +203,14 @@ impl std::fmt::Debug for CommonData {
     }
 }
 
+/// A message shown over the window until it is closed.
+#[derive(Clone)]
+pub struct WindowMessage {
+    pub id: WindowMessageId,
+    pub title: String,
+    pub message: ShowMessageParams,
+}
+
 #[derive(Clone)]
 pub struct WindowTabData {
     pub scope: Scope,
@@ -229,7 +237,7 @@ pub struct WindowTabData {
     pub set_config: WriteSignal<Arc<LapceConfig>>,
     pub update_in_progress: RwSignal<bool>,
     pub progresses: RwSignal<IndexMap<ProgressToken, WorkProgress>>,
-    pub messages: RwSignal<Vec<(String, ShowMessageParams)>>,
+    pub messages: RwSignal<Vec<WindowMessage>>,
     pub common: Rc<CommonData>,
 }
 
@@ -3121,7 +3129,11 @@ impl WindowTabData {
 
     fn show_message(&self, title: &str, message: &ShowMessageParams) {
         self.messages.update(|messages| {
-            messages.push((title.to_string(), message.clone()));
+            messages.push(WindowMessage {
+                id: WindowMessageId::next(),
+                title: title.to_string(),
+                message: message.clone(),
+            });
         });
     }
 

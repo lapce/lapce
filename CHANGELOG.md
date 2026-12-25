@@ -30,6 +30,7 @@
 - Fix an open file that never takes another program's changes when it was opened through a linked folder or a link
 - Fix a crash that lost unsaved text after another program deleted an open file: its tabs now stay with their text, marked as deleted, and a save writes the file again
 - Show a message when a file can't be saved
+- Fix a crash, or a message closed that nobody had read, on closing messages with quick clicks on their X
 - Fix a save writing over what another program or window had written to the file: Lapce now marks a file that has changed on disk and asks before it overwrites it
 - Fix a renamed open file whose saves were lost or that did not take another program's changes: it is now the same open file under its new name, with its breakpoints, problems and places to go back to
 - Tell language servers of a renamed file
