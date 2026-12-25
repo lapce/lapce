@@ -1293,7 +1293,7 @@ fn cursor_at(lapce: &Lapce) -> At {
         match editor.cursor.get_untracked().mode {
             CursorMode::Insert(selection) => {
                 assert_eq!(selection.regions().len(), 1);
-                let region = selection.regions()[0].clone();
+                let region = selection.regions()[0];
                 At::Insert(at(region.start), at(region.end))
             }
             CursorMode::Normal { offset, .. } => At::Normal(at(offset)),
