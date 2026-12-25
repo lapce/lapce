@@ -1,6 +1,5 @@
 use std::{
     borrow::Cow,
-    ffi::OsString,
     fs,
     fs::File,
     io::{self, ErrorKind, Write},
@@ -46,6 +45,8 @@ pub struct Buffer {
     pub text_from: DiskStamp,
     /// Whether another program has deleted the file. The text stays.
     pub deleted: bool,
+    /// What was on disk before a save that broke off, and what that save has left there.
+    kept: Option<(disk::KeptCopy, DiskStamp)>,
 }
 
 impl Buffer {
@@ -82,12 +83,16 @@ impl Buffer {
             mod_time,
             text_from,
             deleted: false,
+            kept: None,
         }
     }
 
     /// Goes on as the file at `path`, whose name can be that of another language.
     pub fn set_path(&mut self, path: PathBuf) {
         self.language_id = language_id_from_path(&path).unwrap_or("");
+        if let Some((copy, _)) = &mut self.kept {
+            copy.goes_beside(&path);
+        }
         self.path = path;
     }
 
@@ -145,57 +150,85 @@ impl Buffer {
         if self.rev != rev {
             return Err(anyhow!("not the right rev"));
         }
-        let bak_extension = self.path.extension().map_or_else(
-            || OsString::from("bak"),
-            |ext| {
-                let mut ext = ext.to_os_string();
-                ext.push(".bak");
-                ext
-            },
-        );
         let path = if self.path.is_symlink() {
             self.path.canonicalize()?
         } else {
             self.path.clone()
         };
-        let new_file = !path.exists();
-
-        let bak_file_path = &path.with_extension(bak_extension);
-        if !new_file {
-            fs::copy(&path, bak_file_path)?;
-        }
-
         if create_parents {
             if let Some(parent) = path.parent() {
                 fs::create_dir_all(parent)?;
             }
         }
 
-        // Nothing comes between this and the write.
-        let on_disk = disk::stamp(&path)?;
-        if !self.can_write_over(&on_disk, over) {
-            if !new_file {
-                fs::remove_file(bak_file_path)?;
+        let remove = |copy: Option<disk::KeptCopy>| {
+            if let Some(copy) = copy {
+                copy.remove();
             }
-            if !self.is_text_of(&on_disk) {
-                return Ok(Saved::Refused(on_disk));
+        };
+        let mut copy = None;
+        let mut copy_of = None;
+        // The copy takes time, so the file is looked at once more after it. Nothing comes between the
+        // last look and the write.
+        loop {
+            let on_disk = match disk::stamp(&path) {
+                Ok(on_disk) => on_disk,
+                Err(err) => {
+                    remove(copy);
+                    return Err(err.into());
+                }
+            };
+            if !self.can_write_over(&on_disk, over) {
+                remove(copy);
+                if !self.is_text_of(&on_disk) {
+                    return Ok(Saved::Refused(on_disk));
+                }
+                self.is_on_disk_as(on_disk);
+                return Ok(Saved::Written);
             }
-            self.is_on_disk_as(on_disk);
-            return Ok(Saved::Written);
+            // What a save that broke off has left needs no copy: it is half of a text that is here
+            // whole.
+            self.kept.take_if(|(_, left)| *left != on_disk);
+            let is_copied = copy_of.as_ref() == Some(&on_disk)
+                || (copy.is_some() && *over == Overwrite::Anything);
+            if is_copied || self.kept.is_some() || on_disk == DiskStamp::NoFile {
+                break;
+            }
+            remove(copy.take());
+            copy = Some(disk::KeptCopy::of(&path)?);
+            copy_of = Some(on_disk);
+            #[cfg(test)]
+            if let Some(act) = tests::AFTER_COPY.take() {
+                act();
+            }
         }
 
-        let mut f = fs::OpenOptions::new()
+        let opened = fs::OpenOptions::new()
             .create(true)
             .write(true)
             .truncate(true)
-            .open(&path)?;
+            .open(&path);
+        let mut f = match opened {
+            Ok(f) => f,
+            Err(err) => {
+                remove(copy);
+                return Err(err.into());
+            }
+        };
         if let Err(err) = write_all(&mut f, self.chunks()) {
             drop(f);
             self.mod_time = get_mod_time(&path);
+            let mut message = err.to_string();
+            let copy = copy.or(self.kept.take().map(|(copy, _)| copy));
+            if let Some(copy) = &copy {
+                let copy = copy.path.display();
+                message += &format!(". What was on disk before is kept in {copy}");
+            }
             if let Ok(left) = disk::stamp(&path) {
+                self.kept = copy.map(|copy| (copy, left.clone()));
                 self.text_from = left;
             }
-            return Ok(Saved::Broken(err.to_string()));
+            return Ok(Saved::Broken(message));
         }
 
         // Windows can write the time as the file closes. Elsewhere that of the open file is surely
@@ -212,9 +245,7 @@ impl Buffer {
             .and_then(|metadata| disk::stamp_of_large(&metadata))
             .unwrap_or_else(|| disk::stamp_of_bytes(self.chunks()));
         self.deleted = false;
-        if !new_file {
-            fs::remove_file(bak_file_path)?;
-        }
+        remove(copy.or(self.kept.take().map(|(copy, _)| copy)));
 
         Ok(Saved::Written)
     }
@@ -474,6 +505,9 @@ mod tests {
     use crate::disk;
 
     thread_local! {
+        /// Runs once, right after the next save has made its copy.
+        pub static AFTER_COPY: Cell<Option<Box<dyn FnOnce()>>> =
+            const { Cell::new(None) };
         /// How many bytes the next save can write before the disk is full.
         pub static WRITES_LEFT: Cell<Option<usize>> = const { Cell::new(None) };
     }
@@ -586,6 +620,138 @@ mod tests {
         assert_eq!(std::fs::metadata(&path).unwrap().len(), 17 * 1024 * 1024);
     }
 
+    /// The names in `folder`, sorted, but for a.txt.
+    fn beside(folder: &Path) -> Vec<String> {
+        let names = std::fs::read_dir(folder).unwrap();
+        let name =
+            |entry: std::fs::DirEntry| entry.file_name().into_string().unwrap();
+        let mut names: Vec<_> = names.map(|entry| name(entry.unwrap())).collect();
+        names.retain(|name| name != "a.txt");
+        names.sort();
+        names
+    }
+
+    /// Whether the file cannot be written then: root can all the same.
+    fn set_readonly(path: &Path, readonly: bool) -> bool {
+        let mut permissions = std::fs::metadata(path).unwrap().permissions();
+        permissions.set_readonly(readonly);
+        std::fs::set_permissions(path, permissions).unwrap();
+        std::fs::File::options().write(true).open(path).is_err()
+    }
+
+    #[test]
+    fn a_bak_file_of_the_persons_own_stays() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("a.txt");
+        let bak = folder.path().join("a.txt.bak");
+        std::fs::write(&path, "alpha").unwrap();
+        std::fs::write(&bak, "my own").unwrap();
+        let stays = |after: &str| {
+            let text = std::fs::read_to_string(&bak);
+            assert_eq!(text.ok().as_deref(), Some("my own"), "after {after}");
+        };
+        let mut buffer = open(&path, "mine, longer");
+        assert_eq!(save(&mut buffer, &Overwrite::Nothing), Saved::Written);
+        stays("a save");
+        WRITES_LEFT.set(Some(4));
+        let ended = save(&mut buffer, &Overwrite::Nothing);
+        assert!(matches!(ended, Saved::Broken(_)), "{ended:?}");
+        stays("a save that broke off");
+        std::fs::write(&path, "theirs").unwrap();
+        let ended = save(&mut buffer, &Overwrite::Nothing);
+        assert!(matches!(ended, Saved::Refused(_)), "{ended:?}");
+        stays("a refused save");
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_written_has_no_copy_left_beside_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("a.txt");
+        std::fs::write(&path, "alpha").unwrap();
+        let mut buffer = open(&path, "mine");
+        let is_readonly = set_readonly(&path, true);
+        let ended = buffer.save(buffer.rev, true, &Overwrite::Nothing);
+        assert_eq!(ended.is_err(), is_readonly);
+        assert!(beside(folder.path()).is_empty());
+        set_readonly(&path, false);
+    }
+
+    #[test]
+    fn a_save_that_breaks_off_keeps_what_was_there_until_one_works() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("a.txt");
+        std::fs::write(&path, "alpha").unwrap();
+        let mut buffer = open(&path, "mine, longer");
+        // The second one finds the half that the first one left, which needs no copy.
+        for left in [4, 6] {
+            WRITES_LEFT.set(Some(left));
+            let ended = save(&mut buffer, &Overwrite::Nothing);
+            let Saved::Broken(message) = ended else {
+                panic!("{ended:?}");
+            };
+            let names = beside(folder.path());
+            let [copy] = names.as_slice() else {
+                panic!("{names:?}");
+            };
+            assert!(message.contains(copy), "{message:?} names {copy:?}");
+            let kept = std::fs::read_to_string(folder.path().join(copy));
+            assert_eq!(kept.unwrap(), "alpha");
+        }
+        assert_eq!(save(&mut buffer, &Overwrite::Nothing), Saved::Written);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "mine, longer");
+        assert!(beside(folder.path()).is_empty());
+    }
+
+    /// The file has only half of Lapce's text then.
+    #[test]
+    fn a_kept_copy_outlives_a_save_that_cannot_begin() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("a.txt");
+        let mut buffer = a_broken_save(&path);
+        if set_readonly(&path, true) {
+            let ended = buffer.save(buffer.rev, true, &Overwrite::Nothing);
+            assert!(ended.is_err(), "{ended:?}");
+            assert_eq!(beside(folder.path()).len(), 1);
+        }
+        set_readonly(&path, false);
+        assert_eq!(save(&mut buffer, &Overwrite::Nothing), Saved::Written);
+        assert!(beside(folder.path()).is_empty());
+    }
+
+    #[test]
+    fn a_kept_copy_that_was_changed_stays() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("a.txt");
+        let mut buffer = a_broken_save(&path);
+        let names = beside(folder.path());
+        let copy = folder.path().join(&names[0]);
+        std::fs::write(&copy, "alpha, and more").unwrap();
+        assert_eq!(save(&mut buffer, &Overwrite::Nothing), Saved::Written);
+        assert_eq!(std::fs::read_to_string(&copy).unwrap(), "alpha, and more");
+    }
+
+    #[test]
+    fn a_file_of_the_longest_name_can_be_saved() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("n".repeat(255));
+        std::fs::write(&path, "alpha").unwrap();
+        let mut buffer = open(&path, "mine");
+        assert_eq!(save(&mut buffer, &Overwrite::Nothing), Saved::Written);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "mine");
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_kept_copy_is_for_its_owner_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = tempfile::tempdir().unwrap();
+        a_broken_save(&folder.path().join("a.txt"));
+        let copy = folder.path().join(&beside(folder.path())[0]);
+        let mode = std::fs::metadata(copy).unwrap().permissions().mode();
+        assert_eq!(mode & 0o077, 0, "{mode:o}");
+    }
+
     #[test]
     fn a_text_can_come_from_no_file() {
         let folder = tempfile::tempdir().unwrap();
@@ -600,5 +766,175 @@ mod tests {
         );
         std::fs::remove_file(&path).unwrap();
         assert_eq!(save(&mut buffer, &Overwrite::Nothing), Saved::Written);
+    }
+
+    #[test]
+    fn a_change_during_the_copy_is_not_written_over() {
+        for over in [
+            Overwrite::Nothing,
+            Overwrite::Only(disk::stamp_of_bytes([b"alpha".as_slice()])),
+        ] {
+            let folder = tempfile::tempdir().unwrap();
+            let path = folder.path().join("a.txt");
+            std::fs::write(&path, "alpha").unwrap();
+            let mut buffer = open(&path, "mine");
+            let theirs = path.clone();
+            AFTER_COPY.set(Some(Box::new(move || {
+                std::fs::write(theirs, "theirs").unwrap()
+            })));
+            assert_eq!(
+                save(&mut buffer, &over),
+                Saved::Refused(disk::stamp(&path).unwrap())
+            );
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "theirs");
+            assert!(
+                beside(folder.path()).is_empty(),
+                "{:?}",
+                beside(folder.path())
+            );
+        }
+    }
+
+    #[test]
+    fn a_file_deleted_during_the_copy_is_written_again() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("a.txt");
+        std::fs::write(&path, "alpha").unwrap();
+        let mut buffer = open(&path, "mine");
+        let gone = path.clone();
+        AFTER_COPY.set(Some(Box::new(move || std::fs::remove_file(gone).unwrap())));
+        let ended = save(&mut buffer, &Overwrite::Nothing);
+        assert_eq!(ended, Saved::Written);
+        assert!(
+            beside(folder.path()).is_empty(),
+            "{:?}",
+            beside(folder.path())
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_cannot_be_read_after_the_copy_has_none_left_beside_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("a.txt");
+        std::fs::write(&path, "alpha").unwrap();
+        let mut buffer = open(&path, "mine");
+        let shut = path.clone();
+        AFTER_COPY.set(Some(Box::new(move || {
+            std::fs::set_permissions(shut, std::fs::Permissions::from_mode(0o000))
+                .unwrap()
+        })));
+        let ended = buffer.save(buffer.rev, true, &Overwrite::Nothing);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+            .unwrap();
+        // Root can read it all the same.
+        assert!(
+            beside(folder.path()).is_empty(),
+            "{ended:?} leaves {:?}",
+            beside(folder.path())
+        );
+    }
+
+    #[test]
+    fn a_file_with_the_name_of_the_copy_stays() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("a.txt");
+        std::fs::write(&path, "alpha").unwrap();
+        for name in ["a.txt.lapce-copy", "a.txt.lapce-copy2"] {
+            std::fs::write(folder.path().join(name), "my own").unwrap();
+        }
+        let mut buffer = open(&path, "mine, longer");
+        assert_eq!(save(&mut buffer, &Overwrite::Nothing), Saved::Written);
+        WRITES_LEFT.set(Some(4));
+        let Saved::Broken(message) = save(&mut buffer, &Overwrite::Nothing) else {
+            panic!()
+        };
+        assert!(message.contains("a.txt.lapce-copy3"), "{message}");
+        assert_eq!(save(&mut buffer, &Overwrite::Nothing), Saved::Written);
+        assert_eq!(
+            beside(folder.path()),
+            ["a.txt.lapce-copy", "a.txt.lapce-copy2"]
+        );
+        for name in beside(folder.path()) {
+            assert_eq!(
+                std::fs::read_to_string(folder.path().join(name)).unwrap(),
+                "my own"
+            );
+        }
+    }
+
+    /// What another program wrote over our half gets a copy of its own before it is written over.
+    #[test]
+    fn a_change_over_the_half_gets_a_copy_too() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("a.txt");
+        let mut buffer = a_broken_save(&path);
+        std::fs::write(&path, "theirs").unwrap();
+        let theirs = disk::stamp(&path).unwrap();
+        WRITES_LEFT.set(Some(4));
+        let Saved::Broken(message) = save(&mut buffer, &Overwrite::Only(theirs))
+        else {
+            panic!()
+        };
+        assert!(message.contains("a.txt.lapce-copy2"), "{message}");
+        let read =
+            |name: &str| std::fs::read_to_string(folder.path().join(name)).unwrap();
+        assert_eq!(
+            (
+                read("a.txt.lapce-copy").as_str(),
+                read("a.txt.lapce-copy2").as_str()
+            ),
+            ("alpha", "theirs")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_has_its_copy_beside_the_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let (real, links) =
+            (folder.path().join("real"), folder.path().join("links"));
+        std::fs::create_dir(&real).unwrap();
+        std::fs::create_dir(&links).unwrap();
+        std::fs::write(real.join("b.txt"), "alpha").unwrap();
+        std::os::unix::fs::symlink(real.join("b.txt"), links.join("a.txt")).unwrap();
+        let mut buffer = open(&links.join("a.txt"), "mine, longer");
+        WRITES_LEFT.set(Some(4));
+        assert!(matches!(
+            save(&mut buffer, &Overwrite::Nothing),
+            Saved::Broken(_)
+        ));
+        assert_eq!(
+            std::fs::read_to_string(real.join("b.txt.lapce-copy")).unwrap(),
+            "alpha"
+        );
+        assert_eq!(save(&mut buffer, &Overwrite::Nothing), Saved::Written);
+        assert!(links.join("a.txt").is_symlink());
+        assert_eq!(std::fs::read_dir(&real).unwrap().count(), 1);
+        assert_eq!(std::fs::read_dir(&links).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_kept_copy_goes_after_its_folder_is_renamed() {
+        let folder = tempfile::tempdir().unwrap();
+        let (old, new) = (folder.path().join("old"), folder.path().join("new"));
+        std::fs::create_dir(&old).unwrap();
+        let mut buffer = a_broken_save(&old.join("a.txt"));
+        std::fs::rename(&old, &new).unwrap();
+        buffer.set_path(new.join("a.txt"));
+        assert_eq!(beside(&new).len(), 1);
+        assert_eq!(save(&mut buffer, &Overwrite::Nothing), Saved::Written);
+        assert!(beside(&new).is_empty());
+        // The file alone gets another name, and its copy keeps its own.
+        WRITES_LEFT.set(Some(4));
+        assert!(matches!(
+            save(&mut buffer, &Overwrite::Nothing),
+            Saved::Broken(_)
+        ));
+        std::fs::rename(new.join("a.txt"), new.join("z.txt")).unwrap();
+        buffer.set_path(new.join("z.txt"));
+        assert_eq!(save(&mut buffer, &Overwrite::Nothing), Saved::Written);
+        assert_eq!(beside(&new), ["z.txt"]);
     }
 }

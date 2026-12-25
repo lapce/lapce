@@ -963,6 +963,14 @@ pub const ALL: &[Test] = &[
         an_undo_under_the_mark_can_be_redone_after_the_file_was_gone,
     ),
     #[cfg(unix)]
+    Test::headless_only("a_copy_that_stays_is_listed", a_copy_that_stays_is_listed),
+    #[cfg(unix)]
+    Test::headless_only("a_copy_that_a_save_removes_is_listed_no_more", a_copy_that_a_save_removes_is_listed_no_more),
+    #[cfg(unix)]
+    Test::headless_only("a_copy_that_the_person_removes_is_listed_no_more", a_copy_that_the_person_removes_is_listed_no_more),
+    #[cfg(unix)]
+    Test::headless_only("a_copy_open_in_a_tab", a_copy_open_in_a_tab),
+    #[cfg(unix)]
     Test::headless_only(
         "autosave_goes_on_after_an_overwrite_that_broke_off",
         autosave_goes_on_after_an_overwrite_that_broke_off,
@@ -1030,6 +1038,14 @@ pub const ALL: &[Test] = &[
     Test::headless_only(
         "a_deleted_file_back_with_other_text_is_marked_as_changed",
         a_deleted_file_back_with_other_text_is_marked_as_changed,
+    ),
+    Test::headless_only(
+        "a_question_wraps_its_text_and_a_long_name",
+        a_question_wraps_its_text_and_a_long_name,
+    ),
+    Test::headless_only(
+        "a_message_wraps_a_long_path",
+        a_message_wraps_a_long_path,
     ),
     Test::headless_only(
         "a_file_that_was_not_there_and_was_made_since_is_asked_about",
@@ -9520,22 +9536,24 @@ fn an_undo_under_the_mark_can_be_redone_after_the_file_was_gone() {
     assert_eq!(active_editor_text(&lapce), "MINE alpha\n", "the redo");
 }
 
-/// The limit on a file's size stands in for a full disk.
+/// Stands in for a full disk, in this process alone. It holds for root too.
+#[cfg(unix)]
+fn limit_file_size(size: Option<u64>) {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: the limit outlives the calls. A write over it fails once the signal is ignored.
+    unsafe {
+        libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
+        assert_eq!(libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit), 0);
+        limit.rlim_cur = size.map_or(limit.rlim_max, |size| size as _);
+        assert_eq!(libc::setrlimit(libc::RLIMIT_FSIZE, &limit), 0);
+    }
+}
+
 #[cfg(unix)]
 fn autosave_goes_on_after_an_overwrite_that_broke_off() {
-    let limit_file_size = |size: Option<u64>| {
-        let mut limit = libc::rlimit {
-            rlim_cur: 0,
-            rlim_max: 0,
-        };
-        // SAFETY: the limit outlives the calls. A write over it fails once the signal is ignored.
-        unsafe {
-            libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
-            assert_eq!(libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit), 0);
-            limit.rlim_cur = size.map_or(limit.rlim_max, |size| size as _);
-            assert_eq!(libc::setrlimit(libc::RLIMIT_FSIZE, &limit), 0);
-        }
-    };
     let mut lapce = Lapce::start(autosaving(two_files()));
     open_confirmed(&mut lapce, "a.txt");
     let long = "0123456789abcde\n".repeat(3 << 16);
@@ -9559,7 +9577,13 @@ fn autosave_goes_on_after_an_overwrite_that_broke_off() {
     give_answer(&mut lapce, "Overwrite");
     let said = messages(&lapce);
     limit_file_size(None);
-    assert!(said.iter().any(|m| m.contains("Can't save")), "{said:?}");
+    let copy = "a.txt.lapce-copy";
+    assert!(
+        said.iter()
+            .any(|m| m.contains("Can't save") && m.contains(copy)),
+        "{said:?}"
+    );
+    assert_eq!(on_disk(&lapce, copy).as_deref(), Some("theirs\n"));
     assert_eq!(on_disk(&lapce, "a.txt").unwrap().len(), 1 << 20);
     assert!(!has_node(&lapce.snapshot(), &changed("a.txt")), "marked");
     type_unsaved(&mut lapce, "x");
@@ -9568,6 +9592,105 @@ fn autosave_goes_on_after_an_overwrite_that_broke_off() {
         on_disk(&lapce, "a.txt") == Some(format!("x{mine}")),
         "saved"
     );
+    assert_eq!(on_disk(&lapce, copy), None);
+}
+
+/// a.txt with a long unsaved text over "theirs\n", whose save has broken off, and the copy's name.
+#[cfg(unix)]
+fn a_broken_overwrite(lapce: &mut Lapce) -> &'static str {
+    open_confirmed(lapce, "a.txt");
+    let long = "0123456789abcde\n".repeat(3 << 16);
+    with_first_tab(lapce, move |tab| {
+        use floem::reactive::SignalGet;
+        use lapce_core::{
+            cursor::CursorAffinity, editor::EditType, selection::Selection,
+        };
+        let editor = tab.main_split.active_editor.get_untracked().unwrap();
+        let start = Selection::caret(0, CursorAffinity::Backward);
+        editor
+            .doc()
+            .do_raw_edit(&[(start, long.as_str())], EditType::InsertChars);
+    });
+    write_on_disk(lapce, "a.txt", "theirs\n");
+    wait_marked(lapce, "a.txt");
+    save(lapce);
+    lapce.wait_for("the question", |o| asks(o, "a.txt"));
+    limit_file_size(Some(1 << 20));
+    give_answer(lapce, "Overwrite");
+    limit_file_size(None);
+    let copy = "a.txt.lapce-copy";
+    assert_eq!(on_disk(lapce, copy).as_deref(), Some("theirs\n"));
+    copy
+}
+
+fn is_listed(o: &str, name: &str) -> bool {
+    has_node(o, &format!("TreeItem \"{name}\""))
+}
+
+/// Another program makes a file, so that the explorer reads its folder again.
+fn a_reread(lapce: &mut Lapce, name: &str) {
+    write_on_disk(lapce, name, "x\n");
+    lapce.wait_for("the new file is listed", |o| is_listed(o, name));
+}
+
+#[cfg(unix)]
+fn a_copy_that_stays_is_listed() {
+    let mut lapce = Lapce::start(two_files());
+    let copy = a_broken_overwrite(&mut lapce);
+    lapce.wait_for_within(Duration::from_secs(5), "the copy is listed", |o| {
+        is_listed(o, copy)
+    });
+}
+
+#[cfg(unix)]
+fn a_copy_that_a_save_removes_is_listed_no_more() {
+    let mut lapce = Lapce::start(two_files());
+    let copy = a_broken_overwrite(&mut lapce);
+    a_reread(&mut lapce, "n1.txt");
+    let outline = lapce.snapshot();
+    assert!(is_listed(&outline, copy), "{outline}");
+    save(&mut lapce);
+    assert_eq!(on_disk(&lapce, copy), None);
+    lapce.wait_for_within(
+        Duration::from_secs(5),
+        "the copy is gone from the list",
+        |o| !is_listed(o, copy),
+    );
+}
+
+#[cfg(unix)]
+fn a_copy_that_the_person_removes_is_listed_no_more() {
+    let mut lapce = Lapce::start(two_files());
+    let copy = a_broken_overwrite(&mut lapce);
+    a_reread(&mut lapce, "n1.txt");
+    std::fs::remove_file(lapce.fixture.workspace().join(copy)).unwrap();
+    lapce.wait_for_within(
+        Duration::from_secs(5),
+        "the copy is gone from the list",
+        |o| !is_listed(o, copy),
+    );
+}
+
+/// Opened to look at what was there, with a change of its own to it.
+#[cfg(unix)]
+fn a_copy_open_in_a_tab() {
+    let mut lapce = Lapce::start(two_files());
+    let copy = a_broken_overwrite(&mut lapce);
+    let path = lapce.fixture.workspace().join(copy);
+    open_path(&mut lapce, path.clone());
+    lapce.wait_until_app("the copy is open", |l| editors_on(l, copy).len() == 1);
+    assert_eq!(editors_on(&lapce, copy)[0].text, "theirs\n");
+    std::fs::write(&path, "theirs, changed\n").unwrap();
+    lapce.wait_until_app("the change shows", |l| {
+        editors_on(l, copy)[0].text == "theirs, changed\n"
+    });
+    type_unsaved(&mut lapce, "x");
+    save_unasked(&mut lapce, copy);
+    assert_eq!(on_disk(&lapce, copy).as_deref(), Some("xtheirs, changed\n"));
+    std::fs::remove_file(&path).unwrap();
+    lapce.wait_for_within(Duration::from_secs(5), "seen as deleted", |o| {
+        has_node(o, &gone(copy)) || !has_node(o, &format!("Label value=\"{copy}\""))
+    });
 }
 
 /// a.txt with "MINE " typed and a formatter that is up, which puts an "f" before the text.
@@ -9608,6 +9731,76 @@ fn an_autosave_that_is_refused_leaves_the_text_unformatted() {
     wait_marked(&mut lapce, "a.txt");
     assert_eq!(active_editor_text(&lapce), mine);
     assert_eq!(on_disk(&lapce, "a.txt").as_deref(), Some("theirs\n"));
+}
+
+/// Each label of the node, as its value and its place: x, y, width and height.
+fn labels_in(outline: &str, node: &str) -> Vec<(String, (f64, f64, f64, f64))> {
+    let indent = |line: &str| line.len() - line.trim_start().len();
+    let mut lines = outline
+        .lines()
+        .skip_while(|line| !line.trim_start().starts_with(node));
+    let depth = indent(lines.next().expect("the node"));
+    lines
+        .take_while(|line| indent(line) > depth)
+        .filter(|line| line.trim_start().starts_with("Label value="))
+        .map(|line| {
+            let value = line.split('"').nth(1).unwrap().to_string();
+            (value, bounds(line).unwrap())
+        })
+        .collect()
+}
+
+/// The name has no space at which it could be broken.
+fn a_question_wraps_its_text_and_a_long_name() {
+    let name = format!("{}.txt", "a_long_name".repeat(8));
+    let mut lapce = Lapce::start(Fixture::new().file(&name, "alpha\n"));
+    let path = lapce.fixture.workspace().join(&name);
+    open_path(&mut lapce, path);
+    type_unsaved(&mut lapce, "MINE ");
+    write_on_disk(&lapce, &name, "theirs\n");
+    wait_marked(&mut lapce, &name);
+    save(&mut lapce);
+    lapce.wait_for("the question", |o| asks(o, &name));
+    let outline = lapce.snapshot();
+    let question = find_node(&outline, "AlertDialog").and_then(bounds);
+    let (x, y, width, height) = question.unwrap();
+    let labels = labels_in(&outline, "AlertDialog");
+    let button = labels.iter().find(|(text, _)| text == "Cancel").unwrap();
+    let line = button.1.3;
+    // The title would have two lines if it were broken at its spaces alone.
+    for ((text, place), lines) in labels.iter().zip([3.5, 1.5]) {
+        assert!(place.3 > lines * line, "too few lines in {place:?}: {text}");
+    }
+    for (text, place) in &labels {
+        let is_in = place.0 >= x
+            && place.1 >= y
+            && place.0 + place.2 <= x + width
+            && place.1 + place.3 <= y + height;
+        assert!(is_in, "{place:?} is out of {question:?}: {text}");
+    }
+    for pair in labels.windows(2) {
+        let (above, below) = (pair[0].1, pair[1].1);
+        assert!(above.1 + above.3 <= below.1, "{pair:?}");
+    }
+}
+
+fn a_message_wraps_a_long_path() {
+    let path = format!("/{}/a.txt", "a_long_folder".repeat(12));
+    let mut lapce = Lapce::start(two_files());
+    let message = format!("Can't save {path}");
+    let told = message.clone();
+    with_first_tab(&mut lapce, move |tab| {
+        tab.common.show_error("Save", told);
+    });
+    lapce.settle();
+    let outline = lapce.snapshot();
+    let title = find_node(&outline, "Label value=\"Save\"").and_then(bounds);
+    let text = find_node(&outline, &format!("Label value=\"{message}\""));
+    let ((_, _, _, line), (x, _, width, height)) =
+        (title.unwrap(), text.and_then(bounds).unwrap());
+    // It would have three lines if it were broken at its spaces and slashes alone.
+    assert!(height > 4.0 * line, "too few lines in {height}");
+    assert!(x + width <= 800.0, "{x} and {width} in a window of 800");
 }
 
 fn a_file_that_was_not_there_and_was_made_since_is_asked_about() {
@@ -10087,13 +10280,15 @@ fn an_autosave_that_keeps_failing_says_so_once() {
     let mut lapce = Lapce::start(autosaving(fixture));
     open_path(&mut lapce, new.clone());
     std::fs::create_dir(&new).unwrap();
+    // Without a click, which could close the message.
     for _ in 0..4 {
-        type_unsaved(&mut lapce, "x");
+        lapce.type_text("x");
+        lapce.settle();
         pass_autosaves(&mut lapce);
     }
     assert_eq!(messages(&lapce).len(), 1, "{:?}", messages(&lapce));
     std::fs::remove_dir(&new).unwrap();
-    save(&mut lapce);
+    lapce.press_command_key("s", &[]);
     wait_saved(&mut lapce, "new.txt", "xxxx");
 }
 
@@ -11509,19 +11704,29 @@ fn a_folder_moved_away_and_back_marks_and_unmarks_its_file() {
     lapce.wait_for("no mark", |o| !has_node(o, &gone("c.txt")));
 }
 
+#[cfg(unix)]
+fn let_saves_fail(_: &std::path::Path, fail: bool) {
+    limit_file_size(fail.then_some(0));
+}
+
+#[cfg(windows)]
+fn let_saves_fail(file: &std::path::Path, fail: bool) {
+    let mut permissions = std::fs::metadata(file).unwrap().permissions();
+    permissions.set_readonly(fail);
+    std::fs::set_permissions(file, permissions).unwrap();
+}
+
 fn an_autosave_that_fails_again_after_a_save_says_so_again() {
     let mut lapce = Lapce::start(autosaving(two_files()));
     open_confirmed(&mut lapce, "a.txt");
-    // A save keeps a copy there while it writes, and none can be made in a folder's place, not by
-    // root either.
-    let in_the_way = lapce.fixture.workspace().join("a.txt.bak");
+    let a = lapce.fixture.workspace().join("a.txt");
     let mut told = Vec::new();
     for text in ["1", "2"] {
-        std::fs::create_dir(&in_the_way).unwrap();
+        let_saves_fail(&a, true);
         type_unsaved(&mut lapce, text);
         pass_autosaves(&mut lapce);
         told.push(messages(&lapce).len());
-        std::fs::remove_dir(&in_the_way).unwrap();
+        let_saves_fail(&a, false);
         type_unsaved(&mut lapce, "x");
         pass_autosaves(&mut lapce);
         assert!(!editors_on(&lapce, "a.txt")[0].changed, "saved");

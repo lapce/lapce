@@ -3387,12 +3387,16 @@ fn window_message_view(
                     Stack::new()
                         .children((
                             Label::new(title.clone()).style(|s| {
-                                s.min_width(0.0)
+                                alert::wrapped(s)
+                                    .min_width(0.0)
                                     .line_height(1.8)
                                     .font_weight(FontWeight::BOLD)
                             }),
                             Label::new(message.message.clone()).style(|s| {
-                                s.min_width(0.0).line_height(1.8).margin_top(5.0)
+                                alert::wrapped(s)
+                                    .min_width(0.0)
+                                    .line_height(1.8)
+                                    .margin_top(5.0)
                             }),
                         ))
                         .style(move |s| {
