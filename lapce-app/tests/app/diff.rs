@@ -5,6 +5,7 @@ use std::ops::Range;
 use floem::{
     kurbo::{Point, Rect},
     reactive::{SignalGet, SignalUpdate, SignalWith},
+    ui_events::keyboard::Modifiers,
     views::editor::{view::DiffSectionKind, visual_line::RVLine},
 };
 use lapce_app::{
@@ -21,8 +22,9 @@ use lapce_app::{
 use lapce_core::{
     buffer::{diff::DiffLines, rope_text::RopeText},
     command::{EditCommand, FocusCommand, MoveCommand, ScrollCommand},
-    cursor::CursorAffinity,
+    cursor::{Cursor, CursorAffinity, CursorMode},
     editor::EditType,
+    mode::VisualMode,
     rope_text_pos::RopeTextPosition,
     selection::Selection,
 };
@@ -65,8 +67,14 @@ fn diff_editor<T: Send + 'static>(
 fn sides(lapce: &Lapce) -> Sides {
     diff_editor(lapce, |diff| {
         let both = [&diff.left, &diff.right];
+        let config = diff.right.common.config.get_untracked();
+        let height = config.editor.line_height() as f64;
         let drawn = |editor: &EditorData| {
             let lines = editor.screen_lines().get_untracked();
+            for info in lines.iter_line_info() {
+                let index = info.vline_info.rvline.line_index as f64;
+                assert_eq!(info.y + index * height, info.vline_y, "a line's top");
+            }
             lines
                 .iter_line_info()
                 .map(|info| {
@@ -88,13 +96,12 @@ fn sides(lapce: &Lapce) -> Sides {
                 .filter(|n| !skip.contains(n));
             alike.extend(shown.map(|n| (both.left.start + n, both.right.start + n)));
         }
-        let config = diff.right.common.config.get_untracked();
         Sides {
             drawn: both.map(drawn),
             alike,
             view: both.map(|editor| editor.viewport().get_untracked()),
             origin: both.map(|editor| editor.window_origin().get_untracked()),
-            line_height: config.editor.line_height() as f64,
+            line_height: height,
         }
     })
 }
@@ -200,7 +207,7 @@ pub fn a_wrapped_diff_scrolls_to_its_last_row() {
     turn_wheel(&lapce, x + 100.0, y + 80.0, 0.0, -1000.0);
     lapce.settle();
     let end = sides(&lapce);
-    // Both end with a line that did not change. A diff has none for the empty one after it.
+    // Both end with the empty line after the last line break.
     let last = *end.alike.last().unwrap();
     let last = [last.0, last.1];
     for side in 0..2 {
@@ -275,8 +282,13 @@ fn shown(lapce: &Lapce, right: bool) -> Vec<usize> {
 }
 
 fn put_caret(lapce: &mut Lapce, line: usize, col: usize) {
+    put_caret_on(lapce, true, line, col);
+}
+
+fn put_caret_on(lapce: &mut Lapce, right: bool, line: usize, col: usize) {
     diff_editor(lapce, move |diff| {
-        let editor = &diff.right.editor;
+        let editor = if right { &diff.right } else { &diff.left };
+        let editor = &editor.editor;
         let offset = editor.offset_of_line_col(line, col);
         editor.cursor.update(|c| {
             c.set_offset(offset, CursorAffinity::Backward, false, false)
@@ -287,9 +299,14 @@ fn put_caret(lapce: &mut Lapce, line: usize, col: usize) {
 
 /// Runs a command in the right side.
 fn run(lapce: &mut Lapce, kind: CommandKind) {
+    run_on(lapce, true, kind);
+}
+
+fn run_on(lapce: &mut Lapce, right: bool, kind: CommandKind) {
     diff_editor(lapce, move |diff| {
         let command = LapceCommand { kind, data: None };
-        diff.right.run_command(&command, None, Default::default());
+        let side = if right { &diff.right } else { &diff.left };
+        side.run_command(&command, None, Default::default());
     });
     lapce.settle();
 }
@@ -465,11 +482,26 @@ impl Random {
     }
 }
 
-/// The right side's caret, with the earlier ones that an undo can go back to.
-fn whole_cursor(lapce: &Lapce) -> String {
+/// The carets, with the earlier ones that an undo can go back to.
+fn whole_cursors(lapce: &Lapce) -> String {
     diff_editor(lapce, |diff| {
-        format!("{:?}", diff.right.editor.cursor.get_untracked())
+        let cursors =
+            [&diff.left, &diff.right].map(|side| side.editor.cursor.get_untracked());
+        format!("{cursors:?}")
     })
+}
+
+#[track_caller]
+fn assert_caret_in_view(lapce: &Lapce, right: bool, when: &str) {
+    let (line, index) = caret_row(lapce, right);
+    let sides = sides(lapce);
+    let (rows, view) = (&sides.drawn[right as usize], sides.view[right as usize]);
+    let row = rows.iter().find(|row| (row.0, row.1) == (line, index));
+    let is_in_view = |y: f64| y >= view.y0 && y + sides.line_height <= view.y1 + 0.5;
+    assert!(
+        row.is_some_and(|row| is_in_view(row.2)),
+        "{when}: the caret's row {row:?} is in view, {view:?}"
+    );
 }
 
 /// The text of the first line in view on each side, the right one first. A bar and a hatched area
@@ -491,16 +523,17 @@ fn first_lines_in_view(lapce: &Lapce) -> [Option<String>; 2] {
     })
 }
 
-/// Edits the right side without its caret: takes away the lines `out` and puts `text` there.
+/// Edits a side without its caret: takes away the lines `out` and puts `text` there.
 /// Both sides are drawn from the blocks of before, as they are until those of the edit are there.
-fn edit_lines(lapce: &mut Lapce, out: Range<usize>, text: String) {
+fn edit_lines(lapce: &mut Lapce, right: bool, out: Range<usize>, text: String) {
     diff_editor(lapce, move |diff| {
-        let editor = &diff.right.editor;
+        let edited = if right { &diff.right } else { &diff.left };
+        let editor = &edited.editor;
         let rope = editor.rope_text();
         let start = rope.offset_of_line(out.start);
         let end = rope.offset_of_line(out.end);
         let region = Selection::region(start, end, CursorAffinity::Backward);
-        diff.right
+        edited
             .doc()
             .do_raw_edit(&[(region, text.as_str())], EditType::InsertChars);
         for side in [&diff.left, &diff.right] {
@@ -555,18 +588,20 @@ fn stays_level_over_any_change(seed: u64) {
             _ => line(n),
         })
         .collect();
-    let fixture = Fixture::new()
-        .file("changed.txt", &before)
-        .git("main", &[("changed.txt", &after)]);
-    let mut lapce = open(fixture, 1100, 700);
+    let mut lapce = open_two_files(&before, &after, 1100, 700);
     let origin = sides(&lapce).origin[1];
     for step in 0..40 {
-        let last = diff_editor(&lapce, |diff| diff.right.editor.last_line());
+        let right = random.below(3) > 0;
+        let last = diff_editor(&lapce, move |diff| {
+            let side = if right { &diff.right } else { &diff.left };
+            side.editor.last_line()
+        });
         let first = first_lines_in_view(&lapce);
         let first = [0, 1]
             .into_iter()
             .find_map(|i| Some((i, first[i].clone()?)));
-        let caret_before = whole_cursor(&lapce);
+        let caret_before = whole_cursors(&lapce);
+        let row_before = [false, true].map(|right| caret_row(&lapce, right));
         let at = random.below(last);
         let new = |n: usize| match n {
             0 => long(&format!("new {step}")),
@@ -580,20 +615,19 @@ fn stays_level_over_any_change(seed: u64) {
                 format!("{width} wide")
             }
             1 => {
-                edit_lines(&mut lapce, at..at, new(random.below(2)));
-                format!("a line into {at}")
+                edit_lines(&mut lapce, right, at..at, new(random.below(2)));
+                format!("a line into {at}, right {right}")
             }
             2 => {
                 let end = (at + 1 + random.below(6)).min(last);
-                edit_lines(&mut lapce, at..end, String::new());
-                format!("lines {at} to {end} taken away")
+                edit_lines(&mut lapce, right, at..end, String::new());
+                format!("lines {at} to {end} taken away, right {right}")
             }
             3 => {
-                edit_lines(&mut lapce, at..at + 1, new(random.below(2)));
-                format!("line {at} changed")
+                edit_lines(&mut lapce, right, at..at + 1, new(random.below(2)));
+                format!("line {at} changed, right {right}")
             }
             4 => {
-                let right = random.below(2) == 0;
                 let last = last.min(100);
                 let mut lines: Vec<usize> =
                     (0..5).map(|_| random.below(last)).collect();
@@ -604,13 +638,13 @@ fn stays_level_over_any_change(seed: u64) {
             }
             5 => {
                 scrolls = true;
-                put_caret(&mut lapce, at, 0);
-                format!("the caret in {at}")
+                put_caret_on(&mut lapce, right, at, 0);
+                format!("the caret in {at}, right {right}")
             }
             6 => {
                 scrolls = true;
-                run(&mut lapce, CommandKind::Edit(EditCommand::Undo));
-                "undo".to_string()
+                run_on(&mut lapce, right, CommandKind::Edit(EditCommand::Undo));
+                format!("undo, right {right}")
             }
             _ => {
                 scrolls = true;
@@ -625,6 +659,7 @@ fn stays_level_over_any_change(seed: u64) {
         // One long block of changes can fill the view.
         level_lines(&sides, &when);
         assert_eq!(sides.view[0].y0, sides.view[1].y0, "{when}");
+        assert_scrolled_as_told(&mut lapce, &when);
         let (fresh, caret_is_shown, still_there) = {
             let first = first.clone();
             diff_editor(&lapce, move |diff| {
@@ -640,9 +675,13 @@ fn stays_level_over_any_change(seed: u64) {
                     };
                     editor.text_layout(line).line_count()
                 });
-                let editor = &diff.right.editor;
-                let offset = editor.cursor.get_untracked().offset();
-                let caret = editor.line_of_offset(offset);
+                let hides_caret = |editor: &EditorData, side: Side| {
+                    let editor = &editor.editor;
+                    let offset = editor.cursor.get_untracked().offset();
+                    fresh.hides(side, editor.line_of_offset(offset))
+                };
+                let caret_is_hidden = hides_caret(&diff.left, Side::Left)
+                    || hides_caret(&diff.right, Side::Right);
                 let still_there = first.is_some_and(|(i, text)| {
                     let side = [&diff.right, &diff.left][i];
                     let whole = side.editor.rope_text().text().to_string();
@@ -650,15 +689,19 @@ fn stays_level_over_any_change(seed: u64) {
                 });
                 (
                     fresh == *info.rows.get_untracked(),
-                    !fresh.hides(Side::Right, caret),
+                    !caret_is_hidden,
                     still_there,
                 )
             })
         };
         assert!(fresh, "{when}: the table is that of the lines");
         assert!(caret_is_shown, "{when}: the caret is in a shown line");
+        let went = caret_row(&lapce, right) != row_before[right as usize];
+        if went && (what.starts_with("the caret") || what.starts_with("undo")) {
+            assert_caret_in_view(&lapce, right, &when);
+        }
         // The view goes to a caret that has moved, in a diff as in any editor.
-        scrolls |= whole_cursor(&lapce) != caret_before;
+        scrolls |= whole_cursors(&lapce) != caret_before;
         if let Some((i, line)) = first
             && !scrolls
             && still_there
@@ -671,6 +714,11 @@ fn stays_level_over_any_change(seed: u64) {
 
 pub fn a_diff_stays_level_over_any_change() {
     stays_level_over_any_change(0x2545_f491_4f6c_dd1d);
+}
+
+/// An undo on the left with its caret far from the view.
+pub fn a_diff_stays_level_over_changes_and_a_far_undo() {
+    stays_level_over_any_change(14_912_788_301_776_526_209);
 }
 
 pub fn a_diff_stays_level_over_other_changes() {
@@ -1028,12 +1076,11 @@ pub fn a_diff_has_its_bars_when_the_heads_text_comes_late() {
     assert_eq!(caret(&lapce), (25, 0));
 }
 
-pub fn a_bar_expands_after_an_edit_on_the_left_side_alone() {
-    let fixture = Fixture::new()
-        .file("a.txt", &lines_with("was", &[10, 30, 50], 60))
-        .file("b.txt", &lines_with("now", &[10, 30, 50], 60));
+/// A diff of two files, so that both sides can be edited.
+fn open_two_files(left: &str, right: &str, width: u32, height: u32) -> Lapce {
+    let fixture = Fixture::new().file("a.txt", left).file("b.txt", right);
     let mut lapce = Lapce::start(fixture);
-    resized_window_layout(&mut lapce, 1500, 1800);
+    resized_window_layout(&mut lapce, width, height);
     let label = "Label value=\"b.txt\"";
     lapce.wait_for("the explorer lists b.txt", |o| has_node(o, label));
     let root = lapce.fixture.workspace();
@@ -1045,9 +1092,23 @@ pub fn a_bar_expands_after_an_edit_on_the_left_side_alone() {
         };
         tab.common.internal_command.send(command);
     });
-    let expand = "Label value=\"Expand All\"";
-    lapce.wait_for("bars", |o| has_node(o, expand));
+    lapce.wait_until_app("the changes come", |lapce| {
+        read_first_tab(lapce, |tab| {
+            let diffs = tab.main_split.diff_editors.get_untracked();
+            diffs
+                .values()
+                .any(|diff| !diff.right.kind.get_untracked().is_normal())
+        })
+    });
     lapce.settle();
+    lapce
+}
+
+pub fn a_bar_expands_after_an_edit_on_the_left_side_alone() {
+    let [left, right] =
+        ["was", "now"].map(|text| lines_with(text, &[10, 30, 50], 60));
+    let mut lapce = open_two_files(&left, &right, 1500, 1800);
+    let expand = "Label value=\"Expand All\"";
     let before = hidden_lines(&lapce);
     assert_eq!(before.len(), 4);
     diff_editor(&lapce, |diff| {
@@ -1068,4 +1129,335 @@ pub fn a_bar_expands_after_an_edit_on_the_left_side_alone() {
     lapce.click_at(x + width / 2.0, y + height / 2.0);
     lapce.settle();
     assert_eq!(hidden_lines(&lapce), before[..3], "the last bar has gone");
+}
+
+/// Claims that each side's text stands where its editor takes it to be, and both at one height.
+/// The editor's own viewport can be wrong, so this asks the views.
+#[track_caller]
+fn assert_scrolled_as_told(lapce: &mut Lapce, when: &str) {
+    let sides = sides(lapce);
+    let outline = lapce.snapshot();
+    let texts = outline
+        .lines()
+        .filter(|line| line.contains("MultilineTextInput"));
+    // The commit message is one too, to the left of both.
+    let tops: Vec<f64> = texts
+        .filter_map(bounds)
+        .filter(|text| text.0 + text.2 > sides.origin[0].x)
+        .map(|text| text.1)
+        .collect();
+    assert_eq!(tops.len(), 2, "{when}: two texts");
+    assert_eq!(tops[0], tops[1], "{when}: the sides are scrolled as one");
+    for (i, top) in tops.iter().enumerate() {
+        let scrolled = sides.origin[i].y - top;
+        assert!(
+            (scrolled - sides.view[i].y0).abs() < 1.5,
+            "{when}: side {i} is scrolled by {scrolled}, {:?}",
+            sides.view[i]
+        );
+    }
+}
+
+pub fn up_at_a_bar_with_wrapped_lines_above_scrolls_nothing() {
+    let text = |changed: &str| -> String {
+        let line = |n: usize| match n {
+            30 => long(changed),
+            n => long(&format!("line {n}")),
+        };
+        (0..60).map(line).collect()
+    };
+    let fixture = Fixture::new()
+        .file("changed.txt", &text("was"))
+        .git("main", &[("changed.txt", &text("now"))]);
+    let mut lapce = open(fixture, 1100, 900);
+    assert_scrolled_as_told(&mut lapce, "just open");
+    put_caret(&mut lapce, 27, 0);
+    for command in [
+        CommandKind::Move(MoveCommand::Up),
+        CommandKind::Move(MoveCommand::Left),
+        CommandKind::Move(MoveCommand::WordBackward),
+        CommandKind::Scroll(ScrollCommand::PageUp),
+    ] {
+        run(&mut lapce, command.clone());
+        assert_eq!(caret(&lapce), (27, 0), "{command:?}");
+        assert_scrolled_as_told(&mut lapce, &format!("{command:?}"));
+    }
+}
+
+fn undo_far_away(right: bool) {
+    let text = |changed: &str| -> String {
+        let line = |n: usize| match n % 12 {
+            3 => long(&format!("{changed} {n}")),
+            n => long(&format!("line {n}")),
+        };
+        (0..150).map(line).collect()
+    };
+    let mut lapce = open_two_files(&text("was"), &text("now"), 1100, 700);
+    let lines = "one more\n".repeat(8);
+    put_caret_on(&mut lapce, right, 15, 0);
+    edit_lines(&mut lapce, right, 4..4, lines);
+    let origin = sides(&lapce).origin[1];
+    for down in [-20.0, -1000.0] {
+        turn_wheel(&lapce, origin.x + 100.0, origin.y + 80.0, 0.0, down);
+        lapce.settle();
+        run_on(&mut lapce, right, CommandKind::Edit(EditCommand::Undo));
+        assert_scrolled_as_told(&mut lapce, &format!("undone, right {right}"));
+        run_on(&mut lapce, right, CommandKind::Edit(EditCommand::Redo));
+        assert_scrolled_as_told(&mut lapce, &format!("redone, right {right}"));
+    }
+}
+
+pub fn an_undo_far_away_takes_both_sides_to_its_caret() {
+    undo_far_away(true);
+}
+
+pub fn an_undo_far_away_on_the_left_takes_both_sides_to_its_caret() {
+    undo_far_away(false);
+}
+
+/// 150 lines, many of them wrapped, with changes in between.
+fn long_and_short(changed: &str) -> String {
+    let line = |n: usize| match n {
+        n if n % 5 == 3 => format!("{changed} {n}\n"),
+        n if n % 2 == 0 => long(&format!("line {n}")),
+        n => format!("line {n}\n"),
+    };
+    (0..150).map(line).collect()
+}
+
+pub fn an_edit_above_the_view_leaves_its_first_line() {
+    let [left, right] = ["was", "now"].map(long_and_short);
+    let mut lapce = open_two_files(&left, &right, 1100, 1100);
+    let origin = sides(&lapce).origin[1];
+    turn_wheel(&lapce, origin.x + 50.0, origin.y + 60.0, 0.0, -80.0);
+    lapce.settle();
+    let cursors = whole_cursors(&lapce);
+    let first = first_lines_in_view(&lapce);
+    let i = first
+        .iter()
+        .position(Option::is_some)
+        .expect("a line there");
+    for (right, out, text) in [
+        (true, 20..20, "put in\n".to_string()),
+        (false, 20..20, "put in\n".repeat(5)),
+        (true, 10..16, String::new()),
+        (true, 20..20, long("put in")),
+    ] {
+        let when = format!("{out:?} gives way to {text:?}, right {right}");
+        edit_lines(&mut lapce, right, out, text);
+        assert_eq!(whole_cursors(&lapce), cursors, "{when}: no caret has moved");
+        assert_eq!(first_lines_in_view(&lapce)[i], first[i], "{when}");
+        assert_scrolled_as_told(&mut lapce, &when);
+    }
+}
+
+/// A caret or a selection, from and to a line and a column.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum At {
+    Insert((usize, usize), (usize, usize)),
+    Normal((usize, usize)),
+    Visual((usize, usize), (usize, usize)),
+}
+
+fn put_cursor(lapce: &mut Lapce, at: At) {
+    diff_editor(lapce, move |diff| {
+        let editor = &diff.right.editor;
+        let offset = |(line, col)| editor.offset_of_line_col(line, col);
+        let affinity = CursorAffinity::Backward;
+        let mode = match at {
+            At::Insert(from, to) => CursorMode::Insert(Selection::region(
+                offset(from),
+                offset(to),
+                affinity,
+            )),
+            At::Normal(at) => CursorMode::Normal {
+                offset: offset(at),
+                affinity,
+            },
+            At::Visual(from, to) => CursorMode::Visual {
+                start: offset(from),
+                end: offset(to),
+                mode: VisualMode::Normal,
+                affinity,
+            },
+        };
+        editor.cursor.set(Cursor::new(mode, None, None));
+    });
+    lapce.settle();
+}
+
+fn cursor_at(lapce: &Lapce) -> At {
+    diff_editor(lapce, |diff| {
+        let editor = &diff.right.editor;
+        let at = |offset| editor.offset_to_line_col(offset);
+        match editor.cursor.get_untracked().mode {
+            CursorMode::Insert(selection) => {
+                assert_eq!(selection.regions().len(), 1);
+                let region = selection.regions()[0].clone();
+                At::Insert(at(region.start), at(region.end))
+            }
+            CursorMode::Normal { offset, .. } => At::Normal(at(offset)),
+            CursorMode::Visual { start, end, .. } => At::Visual(at(start), at(end)),
+        }
+    })
+}
+
+pub fn a_step_over_hidden_lines_moves_the_whole_cursor() {
+    use At::{Insert, Normal, Visual};
+    use MoveCommand::{DocumentEnd, Down, Left, Up, WordBackward, WordForward};
+    let mut lapce = open_with_bars();
+    let before = shown(&lapce, true);
+    let end = "line 13 here".len();
+    let caret = |at| Insert(at, at);
+    for (from, command, count, shift, to) in [
+        (caret((13, 3)), Down, 1, false, caret((27, 3))),
+        (caret((13, 3)), Down, 1, true, Insert((13, 3), (27, 3))),
+        (
+            Insert((12, 1), (13, 3)),
+            Down,
+            1,
+            true,
+            Insert((12, 1), (27, 3)),
+        ),
+        (caret((27, 0)), Left, 1, true, Insert((27, 0), (13, end))),
+        (caret((12, 3)), Down, 3, false, caret((28, 3))),
+        (caret((28, 3)), Up, 3, false, caret((12, 3))),
+        (caret((13, 0)), WordForward, 4, false, caret((27, 5))),
+        (Normal((13, 3)), Down, 1, false, Normal((27, 3))),
+        (Normal((12, 3)), Down, 3, false, Normal((28, 3))),
+        (Normal((27, 0)), WordBackward, 1, false, Normal((13, 8))),
+        (
+            Normal((30, 0)),
+            DocumentEnd,
+            1,
+            false,
+            Normal((53, end - 1)),
+        ),
+        (Normal((53, 3)), Down, 1, false, Normal((53, end - 1))),
+        (
+            Visual((12, 1), (13, 3)),
+            Down,
+            1,
+            false,
+            Visual((12, 1), (27, 3)),
+        ),
+        (
+            Visual((28, 1), (27, 3)),
+            Up,
+            2,
+            false,
+            Visual((28, 1), (12, 3)),
+        ),
+    ] {
+        put_cursor(&mut lapce, from);
+        let mods = if shift {
+            Modifiers::SHIFT
+        } else {
+            Modifiers::empty()
+        };
+        let kind = CommandKind::Move(command.clone());
+        diff_editor(&lapce, move |diff| {
+            let command = LapceCommand { kind, data: None };
+            diff.right.run_command(&command, Some(count), mods);
+        });
+        lapce.settle();
+        let what = format!("{count} times {command:?} from {from:?}, shift {shift}");
+        assert_eq!(cursor_at(&lapce), to, "{what}");
+        assert_eq!(shown(&lapce, true), before, "{what} shows no more");
+    }
+}
+
+pub fn up_over_a_bar_goes_to_the_last_row_of_a_wrapped_line() {
+    let text = |changed: &str| -> String {
+        let line = |n: usize| match n {
+            10 | 30 => format!("{changed} {n}\n"),
+            n => long(&format!("line {n}")),
+        };
+        (0..40).map(line).collect()
+    };
+    let fixture = Fixture::new()
+        .file("changed.txt", &text("was"))
+        .git("main", &[("changed.txt", &text("now"))]);
+    let mut lapce = open(fixture, 1100, 1800);
+    let rows = sides(&lapce).drawn[1].clone();
+    let last = rows
+        .iter()
+        .rev()
+        .find(|row| row.0 == 13)
+        .expect("line 13")
+        .1;
+    assert!(last > 0, "line 13 is wrapped");
+    put_caret(&mut lapce, 27, 2);
+    run(&mut lapce, CommandKind::Move(MoveCommand::Up));
+    assert_eq!(caret_row(&lapce, true), (13, last));
+    run(&mut lapce, CommandKind::Move(MoveCommand::Down));
+    assert_eq!(caret_row(&lapce, true), (27, 0));
+}
+
+/// Lines 10 to 89 are gone on the right, where line 90 is line 10.
+fn mostly_gone() -> Lapce {
+    let line = |n: usize| format!("line {n} here\n");
+    let left: String = (0..100).map(line).collect();
+    let right: String = (0..10).chain(90..100).map(line).collect();
+    open_two_files(&left, &right, 1500, 900)
+}
+
+pub fn a_click_far_down_a_hatched_area_goes_to_the_line_above_it() {
+    let mut lapce = mostly_gone();
+    let origin = sides(&lapce).origin[1];
+    let (x, y) = (origin.x + 5.0, origin.y + 100.0);
+    turn_wheel(&lapce, x, y, 0.0, -10.0);
+    lapce.settle();
+    let now = sides(&lapce);
+    assert!(
+        now.drawn[1].is_empty(),
+        "nothing but the hatched area is there"
+    );
+    for clicks in 1..=3 {
+        put_caret(&mut lapce, 15, 3);
+        turn_wheel(&lapce, x, y, 0.0, 1000.0);
+        lapce.settle();
+        turn_wheel(&lapce, x, y, 0.0, -10.0);
+        lapce.settle();
+        for _ in 0..clicks {
+            lapce.pointer_down("primary", x, y);
+            lapce.pointer_up("primary", x, y);
+        }
+        lapce.settle();
+        let At::Insert(from, to) = cursor_at(&lapce) else {
+            panic!("no insert mode");
+        };
+        assert_eq!(from.0, 9, "{clicks} clicks, from {from:?} to {to:?}");
+        // Three clicks take the line with its end.
+        assert!([9, 10].contains(&to.0), "{clicks} clicks, to {to:?}");
+        assert_eq!(from == to, clicks == 1, "{clicks} clicks select");
+    }
+}
+
+pub fn a_click_below_the_last_row_goes_to_the_last_shown_line() {
+    let mut lapce = open_with_bars();
+    let sides = sides(&lapce);
+    // The last row is a bar, over which the lines from 54 on are hidden.
+    let y = row_y(&sides, true, 53, 0) + 5.5 * sides.line_height;
+    lapce.click_at(sides.origin[1].x + 5.0, y);
+    lapce.settle();
+    assert_eq!(caret_row(&lapce, true), (53, 0));
+}
+
+pub fn a_caret_far_down_a_wrapped_line_comes_into_view() {
+    let text = |changed: &str| {
+        format!(
+            "a\n{changed} {}\nb\n",
+            "words that go on and on ".repeat(300)
+        )
+    };
+    let mut lapce = open_two_files(&text("was"), &text("now"), 1100, 700);
+    put_caret(&mut lapce, 1, 7000);
+    let (line, index) = caret_row(&lapce, true);
+    assert!(line == 1 && index > 60, "far down the line: {index}");
+    let sides = sides(&lapce);
+    let rows = &sides.drawn[1];
+    let row = rows.iter().find(|row| (row.0, row.1) == (line, index));
+    let y = row.expect("the caret's row is drawn").2;
+    assert!(y >= sides.view[1].y0 && y + sides.line_height <= sides.view[1].y1);
 }
