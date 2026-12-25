@@ -27,6 +27,18 @@ const ROUNDS: usize = 3;
 /// How often the sides are helped to where they go.
 const TRIES: usize = 3;
 
+/// How far apart two heights can be that are meant to be one. Layouts are of 32 bits, so that a
+/// view at the end of its text can be a hair to either side of a row's top.
+const HAIR: f64 = 0.1;
+
+fn is_near(a: f64, b: f64) -> bool {
+    (a - b).abs() < HAIR
+}
+
+fn are_near(a: Point, b: Point) -> bool {
+    is_near(a.x, b.x) && is_near(a.y, b.y)
+}
+
 /// What the sides are doing. A scroll that is asked for is carried out later, one side can be there
 /// before the other, and content whose height is not yet the new one can hold a side short of
 /// where it goes. What a side does on the way is not to be taken for a scroll of its own.
@@ -144,8 +156,9 @@ impl DiffScroll {
         match self.going.get_untracked() {
             None => true,
             Some(Going::To(top)) => {
-                let is_there =
-                    Side::BOTH.map(|side| self.view_origin(side).y) == [top; 2];
+                let is_there = Side::BOTH
+                    .iter()
+                    .all(|side| is_near(self.view_origin(*side).y, top));
                 if !is_there {
                     self.scroll_both(top);
                 }
@@ -163,7 +176,7 @@ impl DiffScroll {
                 let follower = leader.other();
                 let [to, at] = [leader, follower].map(|side| self.view_origin(side));
                 match tries {
-                    _ if to == at => return true,
+                    _ if are_near(to, at) => return true,
                     // The follower cannot go as far.
                     1 => self.scroll(leader, at),
                     _ => self.scroll(follower, to),
@@ -188,7 +201,8 @@ impl DiffScroll {
                 scroll.open_at(row);
                 return now;
             }
-            let has_moved = |side: Side| now[side as usize] != before[side as usize];
+            let has_moved =
+                |side: Side| !are_near(now[side as usize], before[side as usize]);
             match scroll.going.get() {
                 Some(Going::To(_)) => {}
                 Some(Going::After { leader, .. }) => {
@@ -196,7 +210,9 @@ impl DiffScroll {
                         scroll.scroll(leader.other(), now[leader as usize]);
                     }
                 }
-                None if now[0] != now[1] && now != before => {
+                None if !are_near(now[0], now[1])
+                    && Side::BOTH.into_iter().any(has_moved) =>
+                {
                     let leader = Side::right(has_moved(Side::Right));
                     scroll.go(Going::After {
                         leader,
@@ -292,7 +308,7 @@ impl DiffScroll {
                     scroll.first_line_kept(&before, &now, &moved, top, kept.take());
                 if let Some((to, ..)) = first {
                     kept.set(first);
-                    if to != top {
+                    if !is_near(to, top) {
                         scroll.scroll_both(to);
                         scroll.go(Going::To(to));
                     }
@@ -319,7 +335,7 @@ impl DiffScroll {
         kept: Option<(f64, Side, usize)>,
     ) -> Option<(f64, Side, usize)> {
         let line_height = self.sides[1].line_height();
-        let row = (top / line_height).max(0.0) as usize;
+        let row = ((top + HAIR) / line_height).max(0.0) as usize;
         let line_at = |side: Side| match before.at(side, row) {
             Place::Line { line, .. } => Some(line),
             Place::Bar { .. } => {
@@ -329,7 +345,9 @@ impl DiffScroll {
             _ => None,
         };
         let (side, line) = kept
-            .filter(|(at, side, line)| *at == top && line_at(*side) == Some(*line))
+            .filter(|(at, side, line)| {
+                is_near(*at, top) && line_at(*side) == Some(*line)
+            })
             .map(|(_, side, line)| (side, line))
             .or_else(|| {
                 let mut sides = [Side::Right, Side::Left].into_iter();
