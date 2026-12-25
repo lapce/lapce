@@ -157,11 +157,11 @@ pub fn editor_view(
     let viewport = e_data.viewport();
 
     let doc = e_data.doc_signal();
-    let view_kind = e_data.kind;
     let screen_lines = e_data.screen_lines();
+    let sized = e_data.clone();
     Effect::new(move |_| {
         doc.track();
-        view_kind.track();
+        sized.track_diff_rows();
         id.request_mark_view_layout_dirty();
         id.request_layout();
     });
@@ -1081,9 +1081,7 @@ fn editor_content_size(e_data: &EditorData, viewport: RwSignal<Rect>) -> (f64, f
     } else {
         width
     };
-    let last_vline = editor.last_vline().get();
-    let last_vline = e_data.visual_line(last_vline);
-    let last_line_height = line_height * (last_vline + 1) as f64;
+    let last_line_height = line_height * e_data.drawn_rows() as f64;
     let height = last_line_height.max(line_height);
     let height = if !is_local {
         height.max(viewport_size.height)
@@ -2239,8 +2237,11 @@ fn editor_content(
         let config = config.get_untracked();
         let line_height = config.editor.line_height();
         // TODO: is there a good way to avoid the calculation of the vline here?
-        let vline = e_data.editor.vline_of_rvline(rvline);
-        let vline = e_data.visual_line(vline.get());
+        let Some(vline) = e_data.drawn_row(rvline) else {
+            // The line is hidden, and about to be shown.
+            e_data.track_diff_rows();
+            return viewport.get_untracked();
+        };
         let rect = Rect::from_origin_size(
             (x, (vline * line_height) as f64),
             (width, line_height as f64),
