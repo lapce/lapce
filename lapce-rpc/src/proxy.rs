@@ -330,7 +330,6 @@ pub enum ProxyNotification {
         old: PathBuf,
         new: PathBuf,
     },
-    GitDiscardWorkspaceChanges {},
     GitInit {},
     LspCancel {
         id: i32,
@@ -1254,10 +1253,6 @@ impl ProxyRpcHandler {
 
     pub fn git_discard_rename(&self, old: PathBuf, new: PathBuf) {
         self.notification(ProxyNotification::GitDiscardRename { old, new });
-    }
-
-    pub fn git_discard_workspace_changes(&self) {
-        self.notification(ProxyNotification::GitDiscardWorkspaceChanges {});
     }
 
     pub fn get_selection_range(

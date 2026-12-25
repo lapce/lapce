@@ -379,14 +379,6 @@ impl ProxyHandler for Dispatcher {
                     self.report_git_changes();
                 }
             }
-            GitDiscardWorkspaceChanges {} => {
-                if let Some(workspace) = self.workspace.as_ref() {
-                    match git_discard_workspace_changes(workspace) {
-                        Ok(()) => self.report_git_changes(),
-                        Err(e) => self.show_git_error("Git Discard failure", &e),
-                    }
-                }
-            }
             GitInit {} => {
                 if let Some(workspace) = self.workspace.as_ref() {
                     match git_init(workspace) {
@@ -2097,16 +2089,6 @@ fn git_discard_rename(workspace_path: &Path, old: &Path, new: &Path) -> Result<(
         .repo
         .checkout_index(Some(&mut index), Some(&mut checkout))?;
     old.symlink_metadata()?;
-    Ok(())
-}
-
-fn git_discard_workspace_changes(workspace_path: &Path) -> Result<()> {
-    let WorkspaceRepository { repo, .. } = WorkspaceRepository::of(workspace_path)?;
-    let mut checkout_b = CheckoutBuilder::new();
-    checkout_b.force();
-
-    repo.checkout_index(None, Some(&mut checkout_b))?;
-
     Ok(())
 }
 
