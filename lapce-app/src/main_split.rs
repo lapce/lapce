@@ -853,12 +853,12 @@ impl MainSplitData {
         }
     }
 
-    pub fn open_file_changes(&self, path: PathBuf) {
-        let (right, _) = self.get_doc(path.clone(), None);
+    pub fn open_file_changes(&self, old: PathBuf, path: PathBuf) {
+        let (right, _) = self.get_doc(path, None);
         let left = Doc::new_history(
             self.scope,
             DocContent::History(DocHistory {
-                path: path.clone(),
+                path: old.clone(),
                 version: "head".to_string(),
             }),
             self.editors,
@@ -875,7 +875,7 @@ impl MainSplitData {
                 }
             })
         };
-        self.common.proxy.get_buffer_head(path, move |result| {
+        self.common.proxy.get_buffer_head(old, move |result| {
             send(result);
         });
 

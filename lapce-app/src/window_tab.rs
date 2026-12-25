@@ -1423,7 +1423,7 @@ impl WindowTabData {
                         FileDiff::Modified(path) | FileDiff::Deleted(path) => {
                             self.common.proxy.git_discard_files_changes(vec![path]);
                         }
-                        FileDiff::Renamed { old, new } => {
+                        FileDiff::Renamed { old, new, .. } => {
                             let proxy = self.common.proxy.clone();
                             self.common.trash_then(new.clone(), move || {
                                 proxy.git_discard_rename(old, new);
@@ -1737,8 +1737,8 @@ impl WindowTabData {
                     None,
                 );
             }
-            InternalCommand::OpenFileChanges { path } => {
-                self.main_split.open_file_changes(path);
+            InternalCommand::OpenFileChanges { old, path } => {
+                self.main_split.open_file_changes(old, path);
             }
             InternalCommand::ReloadFileExplorer => {
                 self.file_explorer.reload();

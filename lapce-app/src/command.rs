@@ -631,7 +631,9 @@ pub enum InternalCommand {
         path: PathBuf,
     },
     MakeConfirmed,
+    /// Shows the file at `path` beside the one that was at `old` in the last commit.
     OpenFileChanges {
+        old: PathBuf,
         path: PathBuf,
     },
     ReloadFileExplorer,
