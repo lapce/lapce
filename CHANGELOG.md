@@ -29,9 +29,12 @@
 - Fix incorrect syntax property lookup for Fish, Fluent, Forth, Fortran and F#
 - Fix Run and Debug opening `run.toml` in place of its list, and a restarted run using its old configuration, while `run.toml` is still loading
 - Fix a preview going to the place of the file shown before it
+- Close the hover box when its file is closed or another tab comes to the front
 - Fix Discard Changes on a file such as `[id].txt` also throwing away the changes of `i.txt`: its name was taken as a pattern
-- Fix Source Control with a folder open that is inside a repository: files were listed under wrong paths, Discard Changes could put another file in the trash, and an editor's change marks could compare with another file. Its list now also follows a commit and a discard made in Lapce there
-- Fix Disable For Workspace being forgotten at a restart, with the plugins disabled everywhere taken as the workspace's own
+- Fix Discard Changes on a deleted file taking what is now in its place, such as a folder of its name with new files: Lapce says what is in the way
+- Show a message when git refuses a commit, a checkout or a discard, or leaves the change, with the file's name and git's reason. A refused commit keeps its message in the field, and undo brings back that of one that was made
+- Fix a renamed file in Source Control and the explorer: it goes by its new name and tells the old one, and Discard Changes takes it back to the old name. It did nothing, or put another file in the trash that had come to the old path
+- Fix Source Control with a folder open that is inside a repository: files were listed under wrong paths, Discard Changes could put another file in the trash, and an editor's change marks could compare with another file. Its list now also follows what is saved and discarded above the folder, and commits and branches made in a terminal
 - Fix a rename that missed files that were not open, or froze Lapce, with `show-tab` off
 - Fix an open file read half written when another program empties it before writing it
 - Fix an open file that never takes another program's changes when it was opened through a linked folder or a link
@@ -48,6 +51,7 @@
 - Fix a freeze after typing into a file before its text was there, as with a large file or a remote workspace
 - Fix Vim's line commands, such as `dd`, taking lines out of a read-only file's view
 - Fix crash on Save All after closing settings (<https://github.com/lapce/lapce/issues/3867>)
+- Fix Disable For Workspace being forgotten at a restart, with the plugins disabled everywhere taken as the workspace's own
 - Fix a crash on opening the theme colour settings, and on closing, renaming or deleting a file after they were open
 - Fix a crash on typing after another program made an open file shorter, and keep the caret, selections and snippet placeholders of every editor on a file in place as its text changes
 - Start without `stderr.log` and `stdout.log` when they cannot be opened, and name a plugin that does not fit in the log instead of panicking

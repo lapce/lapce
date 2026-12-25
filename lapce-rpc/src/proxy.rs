@@ -102,6 +102,10 @@ pub enum ProxyRequest {
         path: PathBuf,
         positions: Vec<Position>,
     },
+    GitCommit {
+        message: String,
+        diffs: Vec<FileDiff>,
+    },
     GitGetRemoteFileUrl {
         file: PathBuf,
     },
@@ -315,17 +319,17 @@ pub enum ProxyNotification {
     EnableVolt {
         volt: VoltInfo,
     },
-    GitCommit {
-        message: String,
-        diffs: Vec<FileDiff>,
-    },
     GitCheckout {
         reference: String,
     },
     GitDiscardFilesChanges {
         files: Vec<PathBuf>,
     },
-    GitDiscardWorkspaceChanges {},
+    /// Takes the file back to its old name, once its new file is gone.
+    GitDiscardRename {
+        old: PathBuf,
+        new: PathBuf,
+    },
     GitInit {},
     LspCancel {
         id: i32,
@@ -705,8 +709,13 @@ impl ProxyRpcHandler {
         self.notification(ProxyNotification::GitInit {});
     }
 
-    pub fn git_commit(&self, message: String, diffs: Vec<FileDiff>) {
-        self.notification(ProxyNotification::GitCommit { message, diffs });
+    pub fn git_commit(
+        &self,
+        message: String,
+        diffs: Vec<FileDiff>,
+        f: impl ProxyCallback + 'static,
+    ) {
+        self.request_async(ProxyRequest::GitCommit { message, diffs }, f);
     }
 
     pub fn git_checkout(&self, reference: String) {
@@ -1242,8 +1251,8 @@ impl ProxyRpcHandler {
         self.notification(ProxyNotification::GitDiscardFilesChanges { files });
     }
 
-    pub fn git_discard_workspace_changes(&self) {
-        self.notification(ProxyNotification::GitDiscardWorkspaceChanges {});
+    pub fn git_discard_rename(&self, old: PathBuf, new: PathBuf) {
+        self.notification(ProxyNotification::GitDiscardRename { old, new });
     }
 
     pub fn get_selection_range(

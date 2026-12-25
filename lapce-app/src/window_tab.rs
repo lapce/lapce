@@ -173,11 +173,18 @@ impl CommonData {
 
     /// Moves a file or a folder to the trash, and closes the tabs that have no unsaved text of it.
     pub fn trash(&self, path: PathBuf) {
+        self.trash_then(path, || {});
+    }
+
+    /// [`trash`](Self::trash), and then runs `then` if the file or folder went there.
+    pub fn trash_then(&self, path: PathBuf, then: impl FnOnce() + 'static) {
         let internal_command = self.internal_command;
         let trashed = path.clone();
         let send = self.scope.create_sender(move |result| match result {
             Ok(_) => {
-                internal_command.send(InternalCommand::PathDeleted { path: trashed })
+                internal_command
+                    .send(InternalCommand::PathDeleted { path: trashed });
+                then();
             }
             Err(RpcError { message, .. }) => {
                 internal_command.send(InternalCommand::ShowError {
@@ -452,6 +459,22 @@ impl WindowTabData {
         });
 
         let main_split = MainSplitData::new(cx, common.clone());
+        {
+            let main_split = main_split.clone();
+            let hover = common.hover.clone();
+            cx.create_effect(move |_| {
+                let is_there = || {
+                    let editor_id = hover.editor_id.get();
+                    let editor = main_split.editors.editor(editor_id);
+                    let shown = editor.map(|e| e.doc_signal().get().buffer_id);
+                    shown == hover.buffer_id.get()
+                        && main_split.is_in_front(editor_id)
+                };
+                if hover.active.get() && !is_there() {
+                    hover.active.set(false);
+                }
+            });
+        }
         let code_action =
             cx.create_rw_signal(CodeActionData::new(cx, common.clone()));
         let source_control =
@@ -1416,11 +1439,11 @@ impl WindowTabData {
                         FileDiff::Modified(path) | FileDiff::Deleted(path) => {
                             self.common.proxy.git_discard_files_changes(vec![path]);
                         }
-                        FileDiff::Renamed(old_path, new_path) => {
-                            self.common
-                                .proxy
-                                .git_discard_files_changes(vec![old_path]);
-                            self.common.trash(new_path);
+                        FileDiff::Renamed { old, new } => {
+                            let proxy = self.common.proxy.clone();
+                            self.common.trash_then(new.clone(), move || {
+                                proxy.git_discard_rename(old, new);
+                            });
                         }
                     }
                 }
