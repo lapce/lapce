@@ -3,7 +3,7 @@
 use std::ops::Range;
 
 use floem::{
-    kurbo::{Point, Rect},
+    kurbo::{Point, Rect, Vec2},
     reactive::{SignalGet, SignalUpdate, SignalWith},
     ui_events::keyboard::Modifiers,
     views::editor::{view::DiffSectionKind, visual_line::RVLine},
@@ -73,7 +73,8 @@ fn sides(lapce: &Lapce) -> Sides {
             let lines = editor.screen_lines().get_untracked();
             for info in lines.iter_line_info() {
                 let index = info.vline_info.rvline.line_index as f64;
-                assert_eq!(info.y + index * height, info.vline_y, "a line's top");
+                let top = info.y + index * height;
+                assert!((top - info.vline_y).abs() < 0.01, "a line's top");
             }
             lines
                 .iter_line_info()
@@ -106,6 +107,14 @@ fn sides(lapce: &Lapce) -> Sides {
     })
 }
 
+/// Claims that both sides are scrolled to one height. Their offsets are of 32 bits, and can differ
+/// by the last of them.
+#[track_caller]
+fn assert_at_one_height(sides: &Sides, when: &str) {
+    let [left, right] = sides.view.map(|view| view.y0);
+    assert!((left - right).abs() < 0.1, "{when}: {left} and {right}");
+}
+
 /// Claims that lines that did not change stand at one height on both sides, and that no two rows
 /// of a side stand at one place.
 #[track_caller]
@@ -132,13 +141,16 @@ fn level_lines(sides: &Sides, when: &str) -> usize {
         ];
         if let [Some(l), Some(r)] = y {
             seen += 1;
-            assert_eq!(l, r, "{when}: line {left} beside line {right}");
+            assert!(
+                (l - r).abs() < 0.1,
+                "{when}: line {left} at {l} beside line {right} at {r}"
+            );
         }
     }
     for (side, rows) in ["left", "right"].iter().zip(&sides.drawn) {
         for two in rows.windows(2) {
             assert!(
-                two[0].2 + sides.line_height <= two[1].2,
+                two[0].2 + sides.line_height < two[1].2 + 0.1,
                 "{when}: {side}, {two:?} of {} high rows",
                 sides.line_height
             );
@@ -214,12 +226,12 @@ pub fn a_wrapped_diff_scrolls_to_its_last_row() {
         let row = end.drawn[side].last().expect("rows in view");
         assert_eq!(row.0, last[side], "side {side} is at its last line");
         assert!(
-            row.2 >= end.view[side].y0 && row.2 < end.view[side].y1,
+            row.2 > end.view[side].y0 - 0.5 && row.2 < end.view[side].y1,
             "side {side}: {row:?} is in view, {:?}",
             end.view[side]
         );
     }
-    assert_eq!(end.view[0].y0, end.view[1].y0, "the sides scroll as one");
+    assert_at_one_height(&end, "the sides scroll as one");
 }
 
 /// The right side's caret, as line and column.
@@ -389,10 +401,10 @@ pub fn a_jump_into_hidden_lines_out_of_view_goes_there() {
         let y = row.expect("the line is drawn").2;
         let view = sides.view[1];
         assert!(
-            y >= view.y0 && y + sides.line_height <= view.y1,
+            y > view.y0 - 0.5 && y + sides.line_height < view.y1 + 0.5,
             "line {line} at {y} is in view, {view:?}"
         );
-        assert_eq!(sides.view[0].y0, view.y0);
+        assert_at_one_height(&sides, "after a jump");
     }
 }
 
@@ -497,7 +509,8 @@ fn assert_caret_in_view(lapce: &Lapce, right: bool, when: &str) {
     let sides = sides(lapce);
     let (rows, view) = (&sides.drawn[right as usize], sides.view[right as usize]);
     let row = rows.iter().find(|row| (row.0, row.1) == (line, index));
-    let is_in_view = |y: f64| y >= view.y0 && y + sides.line_height <= view.y1 + 0.5;
+    let is_in_view =
+        |y: f64| y > view.y0 - 0.5 && y + sides.line_height < view.y1 + 0.5;
     assert!(
         row.is_some_and(|row| is_in_view(row.2)),
         "{when}: the caret's row {row:?} is in view, {view:?}"
@@ -658,7 +671,7 @@ fn stays_level_over_any_change(seed: u64) {
         let sides = sides(&lapce);
         // One long block of changes can fill the view.
         level_lines(&sides, &when);
-        assert_eq!(sides.view[0].y0, sides.view[1].y0, "{when}");
+        assert_at_one_height(&sides, &when);
         assert_scrolled_as_told(&mut lapce, &when);
         let (fresh, caret_is_shown, still_there) = {
             let first = first.clone();
@@ -882,7 +895,7 @@ pub fn a_find_in_hidden_lines_shows_them() {
     let sides = sides(&lapce);
     let y = row_y(&sides, true, 20, 0) - sides.origin[1].y;
     assert!(
-        y >= sides.view[1].y0 && y < sides.view[1].y1,
+        y > sides.view[1].y0 - 0.5 && y < sides.view[1].y1,
         "line 20 at {y}"
     );
     assert_level(&sides, "after a find");
@@ -1281,7 +1294,10 @@ fn assert_scrolled_as_told(lapce: &mut Lapce, when: &str) {
         .map(|text| text.1)
         .collect();
     assert_eq!(tops.len(), 2, "{when}: two texts");
-    assert_eq!(tops[0], tops[1], "{when}: the sides are scrolled as one");
+    assert!(
+        (tops[0] - tops[1]).abs() < 0.1,
+        "{when}: the sides are scrolled as one, {tops:?}"
+    );
     for (i, top) in tops.iter().enumerate() {
         let scrolled = sides.origin[i].y - top;
         assert!(
@@ -1601,5 +1617,53 @@ pub fn a_caret_far_down_a_wrapped_line_comes_into_view() {
     let rows = &sides.drawn[1];
     let row = rows.iter().find(|row| (row.0, row.1) == (line, index));
     let y = row.expect("the caret's row is drawn").2;
-    assert!(y >= sides.view[1].y0 && y + sides.line_height <= sides.view[1].y1);
+    assert!(
+        y > sides.view[1].y0 - 0.5 && y + sides.line_height < sides.view[1].y1 + 0.5
+    );
+}
+
+/// Layouts are of 32 bits, so that a view at the end of its text can be a hair to either side of
+/// a row's top. The scroll view gives such an offset at its end alone, so it is set here.
+pub fn a_view_a_hair_off_a_rows_top_keeps_its_first_line() {
+    let [left, right] = ["was", "now"].map(long_and_short);
+    let mut lapce = open_two_files(&left, &right, 1100, 1100);
+    let mut row = 60;
+    for offs in [[0.0; 2], [0.0002; 2], [-0.0002; 2], [0.0, -0.0002]] {
+        // To a row that both sides have a line's first row at.
+        let (line, top) = diff_editor(&lapce, move |diff| {
+            let (rows, side) = diff.right.diff_rows().unwrap();
+            let rows = rows.get_untracked();
+            let first = |row: &usize| {
+                Side::BOTH.iter().all(|side| {
+                    matches!(rows.at(*side, *row), Place::Line { index: 0, .. })
+                })
+            };
+            let row = (row..).find(first).unwrap();
+            let Place::Line { line, .. } = rows.at(side, row) else {
+                unreachable!()
+            };
+            let height = diff.right.editor.line_height(0) as f64;
+            for side in [&diff.left, &diff.right] {
+                let to = Vec2::new(-1.0, row as f64 * height);
+                side.scroll_to().set(Some(to));
+            }
+            (line, row as f64 * height)
+        });
+        lapce.settle();
+        diff_editor(&lapce, move |diff| {
+            for (side, off) in [&diff.left, &diff.right].into_iter().zip(offs) {
+                side.viewport().update(|view| {
+                    assert_eq!(view.y0, top);
+                    *view = *view + Vec2::new(0.0, off);
+                });
+            }
+        });
+        let first = first_lines_in_view(&lapce)[0].clone();
+        assert!(first.is_some());
+        let when = format!("{offs:?} off, three lines put in before {line}");
+        edit_lines(&mut lapce, true, line..line, "put in\n".repeat(3));
+        assert_eq!(first_lines_in_view(&lapce)[0], first, "{when}");
+        assert_scrolled_as_told(&mut lapce, &when);
+        row += 20;
+    }
 }
