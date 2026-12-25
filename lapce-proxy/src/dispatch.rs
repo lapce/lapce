@@ -2191,7 +2191,7 @@ mod tests {
             PathRequest, ProxyNotification, ProxyRequest, ProxyResponse,
             ProxyRpcHandler,
         },
-        source_control::FileDiff,
+        source_control::{FileDiff, FileDiffKind},
     };
     use lapce_xi_rope::{Rope, RopeDelta};
     use lsp_types::{InlineCompletionTriggerKind, Location, Position, Range, Url};
@@ -2755,6 +2755,24 @@ mod tests {
             format!(
                 "https://example.invalid/someone/project/blob/{commit}/sub/a.txt"
             )
+        );
+    }
+
+    #[test]
+    fn a_new_file_staged_and_then_deleted_is_not_renamed_to_itself() {
+        let (folder, repo) = repository(&["kept.txt"]);
+        let new = folder.path().join("new.txt");
+        fs::write(&new, "new").unwrap();
+        let mut index = repo.index().unwrap();
+        index.add_path(Path::new("new.txt")).unwrap();
+        index.write().unwrap();
+        fs::remove_file(&new).unwrap();
+        let diffs = git_diff_new(folder.path()).unwrap().diffs;
+        assert!(
+            diffs
+                .iter()
+                .all(|diff| diff.kind() != FileDiffKind::Renamed),
+            "{diffs:?}"
         );
     }
 }
