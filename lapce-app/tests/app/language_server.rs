@@ -22,6 +22,7 @@ pub struct Script {
     on_change: Option<Vec<Value>>,
     on_signal: Vec<(Option<String>, Vec<Value>)>,
     completion: Vec<(String, String)>,
+    hover: Option<String>,
     exit_on: Option<String>,
 }
 
@@ -61,6 +62,12 @@ impl Script {
     pub fn completion(mut self, label: &str, insert: &str) -> Script {
         self.completion
             .push((label.to_string(), insert.to_string()));
+        self
+    }
+
+    /// Answers a hover with `text`, wherever it is.
+    pub fn hover(mut self, text: &str) -> Script {
+        self.hover = Some(text.to_string());
         self
     }
 
@@ -116,6 +123,7 @@ impl Fixture {
                 "on_open": script.on_open,
                 "on_change": script.on_change,
                 "completion": completion,
+                "hover": script.hover.map(|text| json!({ "contents": text })),
                 "exit_on": script.exit_on,
                 "on_signal": script
                     .on_signal
@@ -305,6 +313,9 @@ pub fn serve(script: &Path) -> ! {
                     },
                 });
                 send(json!({ "id": message["id"], "result": [symbol] }))
+            }
+            "textDocument/hover" => {
+                send(json!({ "id": message["id"], "result": script["hover"] }))
             }
             // Each time a letter more at the start, as a formatter that changes the text does.
             "textDocument/formatting" => {

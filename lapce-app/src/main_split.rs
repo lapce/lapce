@@ -416,6 +416,27 @@ impl std::fmt::Debug for MainSplitData {
 }
 
 impl MainSplitData {
+    /// Whether the editor is there, and at the front of its group if it is a tab.
+    pub fn is_in_front(&self, editor_id: EditorId) -> bool {
+        let Some(editor) = self.editors.editor(editor_id) else {
+            return false;
+        };
+        let (group, tab) = if let Some((group, diff)) = editor.diff_editor_id.get() {
+            (group, EditorTabChild::DiffEditor(diff))
+        } else if let Some(group) = editor.editor_tab_id.get() {
+            (group, EditorTabChild::Editor(editor_id))
+        } else {
+            return true;
+        };
+        let group = self.editor_tabs.with(|groups| groups.get(&group).copied());
+        group.is_some_and(|group| {
+            group.with(|group| {
+                let front = group.children.get(group.active);
+                front.is_some_and(|(_, _, front)| *front == tab)
+            })
+        })
+    }
+
     /// The editor tabs in split layout order: depth first from the root split, so left to right
     /// and top to bottom.
     pub fn editor_tabs_in_layout_order(

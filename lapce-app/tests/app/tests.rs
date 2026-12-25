@@ -1080,6 +1080,30 @@ pub const ALL: &[Test] = &[
         two_quick_clicks_on_the_x_leave_the_third_message,
     ),
     Test::headless_only(
+        "two_quick_clicks_on_the_terminals_plus_leave_the_panels_size",
+        two_quick_clicks_on_the_terminals_plus_leave_the_panels_size,
+    ),
+    Test::headless_only(
+        "two_quick_clicks_on_a_terminal_tabs_x_leave_the_panels_size",
+        two_quick_clicks_on_a_terminal_tabs_x_leave_the_panels_size,
+    ),
+    Test::headless_only(
+        "two_quick_clicks_on_the_last_terminal_tabs_x_leave_the_panels_size",
+        two_quick_clicks_on_the_last_terminal_tabs_x_leave_the_panels_size,
+    ),
+    Test::headless_only(
+        "a_double_click_on_a_terminals_title_maximizes_after_a_click_on_the_plus",
+        a_double_click_on_a_terminals_title_maximizes_after_a_click_on_the_plus,
+    ),
+    Test::headless_only(
+        "a_second_quick_click_on_a_terminal_tabs_x_leaves_the_panels_size",
+        a_second_quick_click_on_a_terminal_tabs_x_leaves_the_panels_size,
+    ),
+    Test::headless_only(
+        "a_double_click_on_the_terminals_header_maximizes_the_panel",
+        a_double_click_on_the_terminals_header_maximizes_the_panel,
+    ),
+    Test::headless_only(
         "a_message_that_comes_between_two_clicks_stays",
         a_message_that_comes_between_two_clicks_stays,
     ),
@@ -1576,6 +1600,26 @@ pub const ALL: &[Test] = &[
     Test::headless_only(
         "a_hover_is_asked_for_where_the_pointer_rests",
         a_hover_is_asked_for_where_the_pointer_rests,
+    ),
+    Test::headless_only(
+        "a_hover_box_goes_when_a_preview_takes_another_file",
+        a_hover_box_goes_when_a_preview_takes_another_file,
+    ),
+    Test::headless_only(
+        "a_hover_box_stays_while_another_split_changes",
+        a_hover_box_stays_while_another_split_changes,
+    ),
+    Test::headless_only(
+        "a_late_answer_opens_no_hover_box",
+        a_late_answer_opens_no_hover_box,
+    ),
+    Test::headless_only(
+        "a_hover_box_goes_when_its_file_is_no_longer_in_front",
+        a_hover_box_goes_when_its_file_is_no_longer_in_front,
+    ),
+    Test::headless_only(
+        "a_hover_box_shows_over_a_diff",
+        a_hover_box_shows_over_a_diff,
     ),
     Test::headless_only(
         "a_setting_is_written_half_a_second_after_the_last_key",
@@ -10271,6 +10315,111 @@ fn an_autosave_due_as_the_file_is_deleted_does_not_write_it() {
     assert!(messages.is_empty(), "no message: {messages:?}");
 }
 
+/// The middle of each of the terminal panel's buttons called `name`, from left to right.
+fn terminal_buttons(lapce: &mut Lapce, name: &str) -> Vec<(f64, f64)> {
+    let outline = lapce.snapshot();
+    let plus = find_node(&outline, "Button \"New Terminal\"").and_then(bounds);
+    let (_, top, _, height) = plus.expect("the terminal panel's +");
+    let mut middles: Vec<_> = nodes(&outline)
+        .filter(|node| node.starts_with(&format!("Button {name:?}")))
+        .filter_map(bounds)
+        .map(|(x, y, w, h)| (x + w / 2.0, y + h / 2.0))
+        .filter(|(_, y)| (top..top + height).contains(y))
+        .collect();
+    middles.sort_by(|a, b| a.0.total_cmp(&b.0));
+    middles
+}
+
+fn is_terminal_maximized(lapce: &Lapce) -> bool {
+    read_first_tab(lapce, |tab| tab.panel.panel_bottom_maximized(false))
+}
+
+/// The + moves aside for the new tab, which the second click is on.
+fn two_quick_clicks_on_the_terminals_plus_leave_the_panels_size() {
+    let mut lapce = Lapce::start(two_files());
+    let open = terminals(&lapce).0.len();
+    let (x, y) = terminal_buttons(&mut lapce, "New Terminal")[0];
+    lapce.click_at(x, y);
+    lapce.click_at(x, y);
+    lapce.settle();
+    assert_eq!(terminals(&lapce).0.len(), open + 1);
+    assert!(!is_terminal_maximized(&lapce));
+}
+
+/// Two quick clicks where the X of tab `tab` of two is, and how many tabs are left.
+fn click_twice_on_the_x_of_a_terminal(tab: usize) -> usize {
+    let mut lapce = Lapce::start(two_files());
+    while terminals(&lapce).0.len() < 2 {
+        let (x, y) = terminal_buttons(&mut lapce, "New Terminal")[0];
+        pass_time(&mut lapce, 1000);
+        lapce.click_at(x, y);
+        lapce.settle();
+    }
+    let (x, y) = terminal_buttons(&mut lapce, "Close")[tab];
+    pass_time(&mut lapce, 1000);
+    lapce.click_at(x, y);
+    lapce.click_at(x, y);
+    lapce.settle();
+    assert!(!is_terminal_maximized(&lapce));
+    terminals(&lapce).0.len()
+}
+
+/// The second click is on the X of the tab that has moved up.
+fn two_quick_clicks_on_a_terminal_tabs_x_leave_the_panels_size() {
+    assert_eq!(click_twice_on_the_x_of_a_terminal(0), 0);
+}
+
+/// The second click is beside the tabs.
+fn two_quick_clicks_on_the_last_terminal_tabs_x_leave_the_panels_size() {
+    assert_eq!(click_twice_on_the_x_of_a_terminal(1), 1);
+}
+
+fn a_double_click_on_a_terminals_title_maximizes_after_a_click_on_the_plus() {
+    let mut lapce = Lapce::start(two_files());
+    let (x, y) = terminal_buttons(&mut lapce, "New Terminal")[0];
+    lapce.click_at(x, y);
+    lapce.settle();
+    pass_time(&mut lapce, 1000);
+    let (x, y) = terminal_buttons(&mut lapce, "Close")[0];
+    lapce.click_at(x - 60.0, y);
+    lapce.click_at(x - 60.0, y);
+    lapce.settle();
+    assert!(is_terminal_maximized(&lapce));
+}
+
+/// The first press is on the title, a pixel beside the X: two that are further apart are no
+/// double click.
+fn a_second_quick_click_on_a_terminal_tabs_x_leaves_the_panels_size() {
+    let mut lapce = Lapce::start(two_files());
+    let (x, y) = terminal_buttons(&mut lapce, "New Terminal")[0];
+    lapce.click_at(x, y);
+    lapce.settle();
+    pass_time(&mut lapce, 1000);
+    let (middle, y) = terminal_buttons(&mut lapce, "Close")[1];
+    let outline = lapce.snapshot();
+    let (_, _, width, _) = bounds(&node_line(&outline, "Button \"Close\"")).unwrap();
+    let edge = middle - width / 2.0;
+    lapce.click_at(edge - 1.0, y);
+    lapce.click_at(edge + 1.0, y);
+    lapce.settle();
+    assert_eq!(terminals(&lapce).0.len(), 1);
+    assert!(!is_terminal_maximized(&lapce));
+}
+
+fn a_double_click_on_the_terminals_header_maximizes_the_panel() {
+    let mut lapce = Lapce::start(two_files());
+    let (x, _) = terminal_buttons(&mut lapce, "Close")[0];
+    // On the tab's title, then beside the tab.
+    for (x, maximized) in [(x - 60.0, true), (x + 100.0, false)] {
+        let (_, y) = terminal_buttons(&mut lapce, "Close")[0];
+        lapce.click_at(x, y);
+        lapce.click_at(x, y);
+        lapce.settle();
+        assert_eq!(is_terminal_maximized(&lapce), maximized, "at {x}");
+        pass_time(&mut lapce, 1000);
+    }
+}
+
 /// Shows `texts` as messages, in order.
 fn show_messages(lapce: &mut Lapce, texts: &'static [&'static str]) {
     with_first_tab(lapce, move |tab| {
@@ -13564,6 +13713,142 @@ fn a_hover_is_asked_for_where_the_pointer_rests() {
         hovered().contains(&4)
     });
     assert_eq!(hovered(), [3, 4], "the lines a hover was asked for");
+}
+
+/// Lapce with b.txt in a tab and a.txt in front, and a server that tells of every place in them.
+fn hovered_files() -> Lapce {
+    use crate::language_server::Script;
+    let line = "alpha alpha alpha alpha\n";
+    let fixture = Fixture::new()
+        .file("a.txt", &line.repeat(6))
+        .file("b.txt", "beta\n")
+        .file("c.txt", &line.repeat(6));
+    let script = Script::new().hover("told of alpha");
+    let mut lapce = Lapce::start(fixture.language_server(script));
+    open_confirmed(&mut lapce, "b.txt");
+    editor_on_a_txt(&mut lapce);
+    let fixture = lapce.fixture.clone();
+    lapce.wait_until("the server has the file", || {
+        let all = fixture.server_received();
+        all.iter().any(|m| m["method"] == "textDocument/didOpen")
+    });
+    lapce
+}
+
+fn has_hover_box(outline: &str) -> bool {
+    outline.contains("told of alpha")
+}
+
+/// Rests the pointer on the text of the rightmost editor until its hover box is there.
+fn hover_over_the_text(lapce: &mut Lapce) {
+    // Of the text, which can be scrolled.
+    let (x, y, ..) = nodes(&lapce.snapshot())
+        .filter(|node| node.starts_with("MultilineTextInput"))
+        .filter_map(bounds)
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+        .unwrap();
+    move_pointer(lapce, x + 60.0, y + 13.0 * 1.5 * 5.5);
+    pass_time(lapce, 1000);
+    lapce.wait_for("the hover box", has_hover_box);
+}
+
+/// Opens `name` by the palette, which leaves the pointer where it is.
+fn open_by_the_palette(lapce: &mut Lapce, name: &str) {
+    lapce.press_command_key("p", &[]);
+    lapce.settle();
+    lapce.type_keys(name);
+    lapce.settle();
+    lapce.press_key("Enter", &[]);
+    lapce.settle();
+}
+
+fn a_hover_box_goes_when_its_file_is_no_longer_in_front() {
+    let mut lapce = hovered_files();
+    let ways: [(&str, fn(&mut Lapce)); 3] = [
+        ("another tab", |lapce| lapce.run_command("Next Editor Tab")),
+        ("the settings", |lapce| lapce.run_command("Open Settings")),
+        ("closed", |lapce| lapce.run_command("Split Close")),
+    ];
+    for (what, leave) in ways {
+        open_confirmed(&mut lapce, "a.txt");
+        hover_over_the_text(&mut lapce);
+        leave(&mut lapce);
+        lapce.settle();
+        let outline = lapce.snapshot();
+        assert!(!has_hover_box(&outline), "{what}: {outline}");
+        open_confirmed(&mut lapce, "a.txt");
+        assert!(!has_hover_box(&lapce.snapshot()), "{what}, and back");
+    }
+}
+
+fn a_hover_box_goes_when_a_preview_takes_another_file() {
+    let mut lapce = hovered_files();
+    hover_over_the_text(&mut lapce);
+    open_by_the_palette(&mut lapce, "c.txt");
+    let outline = lapce.snapshot();
+    let a = "Tab \"a.txt\"";
+    assert!(!has_node(&outline, a), "c.txt took its place: {outline}");
+    assert!(!has_hover_box(&outline), "{outline}");
+}
+
+fn a_hover_box_stays_while_another_split_changes() {
+    let mut lapce = hovered_files();
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.run_command("Split Vertical");
+    hover_over_the_text(&mut lapce);
+    // On the left, as the split leaves the focus there.
+    lapce.run_command("Open Settings");
+    let outline = lapce.snapshot();
+    let (x, ..) = find_node(&outline, "Tab \"Settings\"")
+        .and_then(bounds)
+        .unwrap();
+    let lists = nodes(&outline).filter(|node| node.starts_with("TabList"));
+    let right = lists.filter_map(bounds).map(|b| b.0).fold(0.0, f64::max);
+    assert!(x < right, "{outline}");
+    assert!(has_hover_box(&outline), "{outline}");
+}
+
+fn a_late_answer_opens_no_hover_box() {
+    use floem::reactive::{SignalGet, SignalUpdate};
+    let ways: [fn(&mut Lapce); 2] = [
+        |lapce| open_by_the_palette(lapce, "c.txt"),
+        |lapce| lapce.run_command("Open Settings"),
+    ];
+    let mut lapce = hovered_files();
+    for leave in ways {
+        hover_over_the_text(&mut lapce);
+        leave(&mut lapce);
+        with_first_tab(&mut lapce, |tab| {
+            let active = tab.common.hover.active;
+            active.set(true);
+            assert!(!active.get_untracked());
+        });
+        lapce.settle();
+        assert!(!has_hover_box(&lapce.snapshot()));
+    }
+}
+
+fn a_hover_box_shows_over_a_diff() {
+    use crate::language_server::Script;
+    let (old, new) = ("alpha\n".repeat(7), "alpha alpha alpha\n".repeat(7));
+    let fixture = Fixture::new()
+        .file("changed.txt", &old)
+        .git("main", &[("changed.txt", new.as_str())]);
+    let script = Script::new().hover("told of alpha");
+    let mut lapce = Lapce::start(fixture.language_server(script));
+    open_a_diff_editor(&mut lapce);
+    let fixture = lapce.fixture.clone();
+    lapce.wait_until("the server has the file", || {
+        let all = fixture.server_received();
+        all.iter().any(|m| m["method"] == "textDocument/didOpen")
+    });
+    let now = format!("MultilineTextInput value={new:?}");
+    let outline = lapce.wait_for("the diff", |o| has_node(o, &now));
+    let (x, y, ..) = find_node(&outline, &now).and_then(bounds).unwrap();
+    // Below the notice in the window's corner.
+    move_pointer(&lapce, x + 60.0, y + 13.0 * 1.5 * 5.5);
+    pass_time(&mut lapce, 1000);
+    lapce.wait_for("the hover box", |o| o.contains("told of alpha"));
 }
 
 fn a_setting_is_written_half_a_second_after_the_last_key() {
