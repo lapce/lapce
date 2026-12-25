@@ -429,12 +429,14 @@ pub fn load_volt(path: &Path) -> Result<VoltMetadata> {
 
 pub fn enable_volt(
     plugin_rpc: PluginCatalogRpcHandler,
+    extra_plugin_paths: &[PathBuf],
     volt: VoltInfo,
 ) -> Result<()> {
-    let path = Directory::plugins_directory()
-        .ok_or_else(|| anyhow!("can't get plugin directory"))?
-        .join(volt.id().to_string());
-    let meta = load_volt(&path)?;
+    let id = volt.id();
+    let meta = find_all_volts(extra_plugin_paths)
+        .into_iter()
+        .find(|meta| meta.id() == id)
+        .ok_or_else(|| anyhow!("there is no plugin {id}"))?;
     plugin_rpc.unactivated_volts(vec![meta])?;
     Ok(())
 }

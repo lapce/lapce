@@ -1641,37 +1641,58 @@ pub fn install_volt(
     Ok(())
 }
 
-/// Uninstalls `volt`, which has been stopped, and tells how that went.
-fn remove_volt(core_rpc: &CoreRpcHandler, volt: VoltMetadata) {
-    match remove_volt_folder(&volt) {
+/// Uninstalls `volt`, which has been stopped, from its `installed` folder, and tells how that went.
+fn remove_volt(
+    core_rpc: &CoreRpcHandler,
+    volt: VoltMetadata,
+    installed: Option<PathBuf>,
+) {
+    match installed.map_or(Ok(()), |installed| remove_installed(&installed)) {
         Ok(()) => core_rpc.volt_removed(volt.info(), false),
-        Err(err) => core_rpc.show_message(
-            "Uninstall Plugin".to_string(),
-            ShowMessageParams {
-                typ: MessageType::ERROR,
-                message: format!("Could not uninstall {}: {err}", volt.display_name),
-            },
-        ),
+        Err(err) => tell_not_uninstalled(core_rpc, &volt, &err.into()),
     }
+}
+
+fn tell_not_uninstalled(
+    core_rpc: &CoreRpcHandler,
+    volt: &VoltMetadata,
+    err: &anyhow::Error,
+) {
+    core_rpc.show_message(
+        "Uninstall Plugin".to_string(),
+        ShowMessageParams {
+            typ: MessageType::ERROR,
+            message: format!("Could not uninstall {}: {err}", volt.display_name),
+        },
+    );
 }
 
 /// Removes what Lapce has installed of `volt`, and nothing outside the folder of plugins.
 pub fn remove_volt_folder(volt: &VoltMetadata) -> Result<()> {
+    if let Some(installed) = installed_folder(volt)? {
+        remove_installed(&installed)?;
+    }
+    Ok(())
+}
+
+/// The entry of the folder of plugins that `volt` is, `None` if its folder is gone already. An
+/// error for a plugin that Lapce did not install.
+fn installed_folder(volt: &VoltMetadata) -> Result<Option<PathBuf>> {
     let folder = volt.dir.as_ref().ok_or(anyhow!("it has no folder"))?;
     if !folder.exists() {
-        return Ok(());
+        return Ok(None);
     }
     // `folder` is where links lead to, which can be the place where a plugin is developed.
-    let installed = Directory::plugins_directory()
+    Directory::plugins_directory()
         .ok_or(anyhow!("there is no folder of plugins"))?
         .read_dir()?
         .flatten()
         .map(|entry| entry.path())
         .find(|path| path.canonicalize().is_ok_and(|path| path == *folder))
+        .map(Some)
         .ok_or_else(|| {
             anyhow!("Lapce did not install it, it is in {}", folder.display())
-        })?;
-    Ok(remove_installed(&installed)?)
+        })
 }
 
 /// Makes `folder` a new and empty one. Written into a link left there, a plugin would go to the
