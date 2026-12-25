@@ -14,8 +14,8 @@ use alacritty_terminal::{event::WindowSize, event_loop::Msg};
 use anyhow::{Context, Result, anyhow, bail};
 use crossbeam_channel::Sender;
 use git2::{
-    DiffOptions, ErrorCode::NotFound, FileMode, IndexEntry, IndexTime, Oid,
-    Repository, RepositoryOpenFlags, Status, build::CheckoutBuilder,
+    DiffFindOptions, DiffOptions, ErrorCode::NotFound, FileMode, IndexEntry,
+    IndexTime, Oid, Repository, RepositoryOpenFlags, Status, build::CheckoutBuilder,
 };
 use grep_matcher::Matcher;
 use grep_regex::RegexMatcherBuilder;
@@ -2252,26 +2252,36 @@ fn git_diff_new(workspace_path: &Path) -> Option<DiffInfo> {
         _ => Oid::ZERO_SHA1,
     };
 
-    let cached_diff = repo
+    let staged_diff = repo
         .diff_tree_to_index(repo.find_tree(oid).ok().as_ref(), None, None)
-        .ok();
+        .and_then(|mut diff| {
+            diff.find_similar(Some(DiffFindOptions::new().renames(true)))?;
+            Ok(diff)
+        });
 
-    if let Some(cached_diff) = cached_diff {
-        for delta in cached_diff.deltas() {
-            if let Some(delta) = git_delta_format(&files, &delta) {
+    // Each with whether it is edited too.
+    let mut renames = Vec::new();
+    if let Ok(staged_diff) = staged_diff {
+        for delta in staged_diff.deltas() {
+            let (old, new) = (delta.old_file(), delta.new_file());
+            if delta.status() == git2::Delta::Renamed
+                && let (Some(old_path), Some(new_path)) = (old.path(), new.path())
+            {
+                let paths = (files.path_of(old_path), files.path_of(new_path));
+                renames.push((paths, old.id() != new.id()));
+            } else if let Some(delta) = git_delta_format(&files, &delta) {
                 deltas.push(delta);
             }
         }
     }
-    let mut renames = Vec::new();
+    // One whose old file's loss is not staged is in no diff as a whole.
     let mut renamed_deltas = HashSet::new();
-
     for (added_index, delta) in deltas.iter().enumerate() {
         if delta.0 == git2::Delta::Added {
             for (deleted_index, d) in deltas.iter().enumerate() {
                 // One that is in the index and gone from the disk is both, with one path.
                 if d.0 == git2::Delta::Deleted && d.1 == delta.1 && d.2 != delta.2 {
-                    renames.push((added_index, deleted_index));
+                    renames.push(((d.2.clone(), delta.2.clone()), false));
                     renamed_deltas.insert(added_index);
                     renamed_deltas.insert(deleted_index);
                     break;
@@ -2281,11 +2291,14 @@ fn git_diff_new(workspace_path: &Path) -> Option<DiffInfo> {
     }
 
     let mut file_diffs = Vec::new();
-    for (added_index, deleted_index) in renames.iter() {
-        file_diffs.push(FileDiff::Renamed {
-            old: deltas[*deleted_index].2.clone(),
-            new: deltas[*added_index].2.clone(),
-        });
+    for ((old, new), mut edited) in renames {
+        for (i, delta) in deltas.iter().enumerate() {
+            if delta.0 == git2::Delta::Modified && delta.2 == new {
+                edited = true;
+                renamed_deltas.insert(i);
+            }
+        }
+        file_diffs.push(FileDiff::Renamed { old, new, edited });
     }
     for (i, delta) in deltas.iter().enumerate() {
         if renamed_deltas.contains(&i) {
@@ -3101,6 +3114,7 @@ mod tests {
                     [FileDiff::Renamed {
                         old: old_path.clone(),
                         new: new_path.clone(),
+                        edited: false,
                     }],
                     "{old}, {both}"
                 );
@@ -3119,6 +3133,59 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_file_renamed_and_edited_is_one_change() {
+        let text = "one line of the text\n".repeat(20);
+        let edited = format!("{text}and another\n");
+        for (what, both, staged_text, on_disk) in [
+            ("edited after it", true, &text, &edited),
+            (
+                "edited after it, the old file's loss not staged",
+                false,
+                &text,
+                &edited,
+            ),
+            ("staged with its edit", true, &edited, &edited),
+            ("edited again", true, &edited, &text),
+        ] {
+            let (folder, repo) = repository(&["old.txt"]);
+            let root = folder.path();
+            let (old, new) = (root.join("old.txt"), root.join("new.txt"));
+            fs::write(&old, &text).unwrap();
+            let diffs = vec![FileDiff::Modified(old.clone())];
+            git_commit(root, "Text", diffs).unwrap();
+            repo.index().unwrap().read(true).unwrap();
+            fs::write(&old, staged_text).unwrap();
+            rename(&repo, "old.txt", "new.txt", both);
+            fs::write(&new, on_disk).unwrap();
+            assert_eq!(
+                git_diff_new(root).unwrap().diffs,
+                [FileDiff::Renamed {
+                    old,
+                    new,
+                    edited: true
+                }],
+                "{what}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_new_file_unlike_the_deleted_one_is_not_that_renamed() {
+        let (folder, repo) = repository(&["old.txt"]);
+        let root = folder.path();
+        fs::write(root.join("old.txt"), "another text altogether\n".repeat(9))
+            .unwrap();
+        rename(&repo, "old.txt", "new.txt", true);
+        assert_eq!(
+            git_diff_new(root).unwrap().diffs,
+            [
+                FileDiff::Added(root.join("new.txt")),
+                FileDiff::Deleted(root.join("old.txt")),
+            ]
+        );
     }
 
     #[test]
