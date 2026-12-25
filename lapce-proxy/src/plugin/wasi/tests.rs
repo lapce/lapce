@@ -1,9 +1,25 @@
-use std::{collections::HashMap, process::Command};
+use std::{
+    collections::HashMap,
+    fs,
+    io::{Read, Write},
+    path::Path,
+    process::Command,
+    sync::mpsc,
+    time::Duration,
+};
 
-use lapce_rpc::plugin::VoltMetadata;
+use lapce_rpc::{
+    core::{CoreNotification, CoreRpc, CoreRpcHandler},
+    plugin::VoltMetadata,
+    proxy::ProxyRpcHandler,
+};
 use serde_json::{Value, json};
 
-use super::{find_volts, load_volt, unflatten_map};
+use super::{find_volts, load_volt, start_volt, unflatten_map};
+use crate::plugin::{
+    PluginCatalogNotification, PluginCatalogRpc, PluginCatalogRpcHandler,
+    psp::PluginServerRpcHandler,
+};
 
 #[test]
 fn test_unflatten_map() {
@@ -333,8 +349,8 @@ pub fn is_alone(test: &str) -> bool {
 }
 
 /// A volt that does `then` at its message number `at`, or at each for 0, with that message at
-/// [`READ`] and its length in `$len`. It has `texts` in its memory, and answers `initialize` before all else.
-/// `wasi` is the name it knows WASI by.
+/// [`READ`] and its length in `$len`. It has `texts` in its memory, and answers `initialize` before
+/// all else. `wasi` is the name it knows WASI by.
 ///
 /// It can call `$tell`, for Lapce to show a text, `$write` and `$read_all` on a file, and
 /// `$write_file` for a file of its folder.
@@ -367,6 +383,7 @@ pub fn volt_that(wasi: &str, at: u32, texts: &[(u32, &str)], then: &str) -> Stri
   (import "{wasi}" "environ_get"
     (func $environ_get (param i32 i32) (result i32)))
   (import "lapce" "host_handle_rpc" (func $host_handle_rpc))
+  (import "lapce" "host_handle_stderr" (func $host_handle_stderr))
   (import "wasi_experimental_http" "req" (func $http_req
     (param i32 i32 i32 i32 i32 i32 i32 i32 i32 i32) (result i32)))
   (import "wasi_experimental_http" "body_read"
@@ -442,3 +459,340 @@ pub fn volt_that(wasi: &str, at: u32, texts: &[(u32, &str)], then: &str) -> Stri
 }
 
 const READ: u32 = 1 << 20;
+
+/// A volt that was started from `folder`.
+struct Started {
+    core_rpc: CoreRpcHandler,
+    plugin: PluginServerRpcHandler,
+}
+
+impl Started {
+    fn new(folder: &Path, wat: &str) -> Self {
+        let wasm = folder.join("volt.wat");
+        fs::write(&wasm, wat).unwrap();
+        let meta = VoltMetadata {
+            name: "volt".to_string(),
+            version: "0.1.0".to_string(),
+            display_name: "Volt".to_string(),
+            author: "test".to_string(),
+            description: String::new(),
+            icon: None,
+            repository: None,
+            wasm: Some(wasm.to_str().unwrap().to_string()),
+            color_themes: None,
+            icon_themes: None,
+            dir: Some(folder.to_path_buf()),
+            activation: None,
+            config: None,
+        };
+        let core_rpc = CoreRpcHandler::new();
+        let catalog =
+            PluginCatalogRpcHandler::new(core_rpc.clone(), ProxyRpcHandler::new());
+        start_volt(None, None, catalog.clone(), meta).unwrap();
+        let to_catalog = catalog.plugin_rx.lock().take().unwrap();
+        let Ok(PluginCatalogRpc::Handler(
+            PluginCatalogNotification::PluginServerLoaded(plugin),
+        )) = to_catalog.recv()
+        else {
+            panic!("the catalog is told of the volt");
+        };
+        Self { core_rpc, plugin }
+    }
+
+    fn told_within(&self, seconds: u64) -> Option<String> {
+        let end = std::time::Instant::now() + Duration::from_secs(seconds);
+        while let Ok(rpc) = self.core_rpc.rx().recv_deadline(end) {
+            if let CoreRpc::Notification(rpc) = rpc
+                && let CoreNotification::ShowMessage { message, .. } = *rpc
+            {
+                return Some(message.message);
+            }
+        }
+        None
+    }
+
+    fn told(&self) -> String {
+        self.told_within(60).expect("the volt tells of something")
+    }
+}
+
+const WASI: &str = "wasi_snapshot_preview1";
+
+#[test]
+fn a_volt_has_its_folder_as_root_and_nothing_above() {
+    let above = tempfile::tempdir().unwrap();
+    let folder = above.path().join("volt");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("in.txt"), "in it").unwrap();
+    fs::write(above.path().join("above.txt"), "above it").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("../above.txt", folder.join("link.txt")).unwrap();
+    let texts = [
+        (5000, "in.txt"),
+        (5100, "../above.txt"),
+        (5200, "link.txt"),
+        (5300, "out.txt"),
+        (5400, "out"),
+        (5500, "opened"),
+    ];
+    let then = r#"
+      (call $need_none
+        (call $fd_prestat_dir_name (i32.const 3) (i32.const 6000) (i32.const 1)))
+      (call $tell (i32.const 6000) (i32.const 1))
+      (call $need_none (call $open (i32.const 5000) (i32.const 6) (i32.const 0)))
+      (call $tell (i32.const 7000)
+        (call $read_all (i32.load (i32.const 12)) (i32.const 7000)))
+      (call $write_file (i32.const 5300) (i32.const 7)
+        (i32.const 5400) (i32.const 3))
+      (if (i32.eqz (call $open (i32.const 5100) (i32.const 12) (i32.const 0)))
+        (then (call $tell (i32.const 5500) (i32.const 6))))
+      (if (i32.eqz (call $open (i32.const 5200) (i32.const 8) (i32.const 0)))
+        (then (call $tell (i32.const 5500) (i32.const 6))))
+      (call $tell (i32.const 5400) (i32.const 3))"#;
+    let started = Started::new(&folder, &volt_that(WASI, 1, &texts, then));
+    assert_eq!(started.told(), "/");
+    assert_eq!(started.told(), "in it");
+    assert_eq!(started.told(), "out", "nothing above is opened");
+    assert_eq!(fs::read_to_string(folder.join("out.txt")).unwrap(), "out");
+}
+
+#[test]
+fn a_volt_has_the_environment_of_lapce_and_its_own() {
+    let folder = tempfile::tempdir().unwrap();
+    let texts = [(5000, "env"), (5100, "done")];
+    let then = r#"
+      (call $need_none
+        (call $environ_sizes_get (i32.const 5200) (i32.const 5204)))
+      (call $need_none
+        (call $environ_get (i32.const 200000) (i32.const 300000)))
+      (call $write_file (i32.const 5000) (i32.const 3)
+        (i32.const 300000) (i32.load (i32.const 5204)))
+      (call $tell (i32.const 5100) (i32.const 4))"#;
+    let started = Started::new(folder.path(), &volt_that(WASI, 1, &texts, then));
+    assert_eq!(started.told(), "done");
+    let env = fs::read_to_string(folder.path().join("env")).unwrap();
+    let env: Vec<_> = env.split('\0').collect();
+    let has = |name: &str, value: &str| {
+        let line = format!("{name}={value}");
+        assert!(env.contains(&line.as_str()), "{line} in {env:?}");
+    };
+    has("VOLT_OS", std::env::consts::OS);
+    has("VOLT_ARCH", std::env::consts::ARCH);
+    let folder = lsp_types::Url::from_directory_path(folder.path()).unwrap();
+    has("VOLT_URI", folder.as_str());
+    assert!(env.iter().any(|line| line.starts_with("VOLT_LIBC=")));
+    has("CARGO_PKG_NAME", &std::env::var("CARGO_PKG_NAME").unwrap());
+}
+
+#[test]
+fn a_volt_is_given_and_gives_a_message_of_a_megabyte() {
+    let folder = tempfile::tempdir().unwrap();
+    let len = 1 << 20;
+    let letters: String = (0..len)
+        .map(|i: u32| char::from(b'a' + (i.wrapping_mul(2654435761) >> 28) as u8))
+        .collect();
+    // It gives back the letters, which end before the last two signs and the end of the line.
+    let then = format!(
+        "(if (i32.gt_u (global.get $len) (i32.const {len}))
+          (then (call $tell (i32.sub (i32.add (i32.const {READ}) (global.get $len))
+          (i32.const {})) (i32.const {len}))))",
+        len + r#""]}"#.len() as u32 + 1
+    );
+    let started = Started::new(folder.path(), &volt_that(WASI, 0, &[], &then));
+    started.plugin.server_notification(
+        "test/letters",
+        [&letters],
+        None,
+        None,
+        false,
+    );
+    assert!(
+        started.told() == letters,
+        "the letters come back as they were"
+    );
+}
+
+#[test]
+fn a_volt_reads_the_answer_to_its_request_in_the_same_call() {
+    let folder = tempfile::tempdir().unwrap();
+    let request = json!({ "jsonrpc": "2.0", "id": 7, "method": "test/none" });
+    let request = request.to_string();
+    let texts = [(5000, request.as_str()), (5500, "answer")];
+    let then = format!(
+        r#"
+      (if (call $read_all (i32.const 0) (i32.const {READ})) (then unreachable))
+      (call $write (i32.const 1) (i32.const 5000) (i32.const {}))
+      (call $host_handle_rpc)
+      (global.set $len (call $read_all (i32.const 0) (i32.const {READ})))
+      (call $write_file (i32.const 5500) (i32.const 6)
+        (i32.const {READ}) (global.get $len))
+      (call $tell (i32.const 5500) (i32.const 6))"#,
+        request.len()
+    );
+    let started = Started::new(folder.path(), &volt_that(WASI, 1, &texts, &then));
+    assert_eq!(started.told(), "answer");
+    let answer = fs::read(folder.path().join("answer")).unwrap();
+    let answer: Value = serde_json::from_slice(&answer).unwrap();
+    assert_eq!(answer["id"], 7);
+    assert!(answer.get("error").is_some(), "{answer}");
+}
+
+#[test]
+fn a_volt_can_ask_a_server_over_http() {
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/file", server.local_addr().unwrap());
+    let served = std::thread::spawn(move || {
+        let (mut client, _) = server.accept().unwrap();
+        let (mut request, mut byte) = (Vec::new(), [0]);
+        while !request.ends_with(b"\r\n\r\n") {
+            client.read_exact(&mut byte).unwrap();
+            request.extend(byte);
+        }
+        let answer = b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nback";
+        client.write_all(answer).unwrap();
+        String::from_utf8(request).unwrap()
+    });
+    let texts = [(5000, url.as_str()), (5500, "GET"), (5600, "x-volt:1")];
+    let then = format!(
+        r#"
+      (call $need_none (call $http_req
+        (i32.const 5000) (i32.const {}) (i32.const 5500) (i32.const 3)
+        (i32.const 5600) (i32.const 8) (i32.const 0) (i32.const 0)
+        (i32.const 5700) (i32.const 5704)))
+      (call $need_none (call $http_body_read (i32.load (i32.const 5704))
+        (i32.const 6000) (i32.const 100) (i32.const 5708)))
+      (call $tell (i32.const 6000) (i32.load (i32.const 5708)))"#,
+        url.len()
+    );
+    let folder = tempfile::tempdir().unwrap();
+    let started = Started::new(folder.path(), &volt_that(WASI, 1, &texts, &then));
+    assert_eq!(started.told(), "back");
+    let request = served.join().unwrap();
+    assert!(request.starts_with("GET /file HTTP/1.1\r\n"), "{request}");
+    assert!(request.contains("x-volt: 1\r\n"), "{request}");
+}
+
+#[test]
+fn a_volt_can_know_wasi_by_its_older_name() {
+    let folder = tempfile::tempdir().unwrap();
+    let texts = [(5000, "out.txt"), (5100, "out")];
+    let then = "(call $write_file (i32.const 5000) (i32.const 7)
+        (i32.const 5100) (i32.const 3))
+      (call $tell (i32.const 5100) (i32.const 3))";
+    let wat = volt_that("wasi_unstable", 2, &texts, then);
+    let started = Started::new(folder.path(), &wat);
+    assert_eq!(started.told(), "out");
+    let written = fs::read_to_string(folder.path().join("out.txt")).unwrap();
+    assert_eq!(written, "out");
+}
+
+#[test]
+fn what_a_volt_writes_as_an_error_is_in_the_log() {
+    use tracing_log::log;
+
+    struct Heard(mpsc::Sender<(String, String)>);
+    impl log::Log for Heard {
+        fn enabled(&self, _: &log::Metadata) -> bool {
+            true
+        }
+        fn log(&self, record: &log::Record) {
+            let told = (record.target().to_string(), record.args().to_string());
+            let _ = self.0.send(told);
+        }
+        fn flush(&self) {}
+    }
+    if !is_alone("plugin::wasi::tests::what_a_volt_writes_as_an_error_is_in_the_log")
+    {
+        return;
+    }
+    let (sender, heard) = mpsc::channel();
+    log::set_boxed_logger(Box::new(Heard(sender))).unwrap();
+    log::set_max_level(log::LevelFilter::Trace);
+    let folder = tempfile::tempdir().unwrap();
+    let texts = [(5000, "one"), (5100, "two"), (5200, "told")];
+    let then = "(call $write (i32.const 2) (i32.const 5000) (i32.const 3))
+      (call $write (i32.const 2) (i32.const 5100) (i32.const 3))
+      (call $host_handle_stderr)
+      (call $write (i32.const 2) (i32.const 5000) (i32.const 3))
+      (call $host_handle_stderr)
+      (call $tell (i32.const 5200) (i32.const 4))";
+    let started = Started::new(folder.path(), &volt_that(WASI, 1, &texts, then));
+    assert_eq!(started.told(), "told");
+    let of_volt: Vec<_> = heard
+        .try_iter()
+        .filter(|(target, _)| target == "lapce_proxy::plugin::wasi::test::volt")
+        .map(|(_, text)| text)
+        .collect();
+    assert_eq!(of_volt, ["onetwo", "one"]);
+}
+
+/// Starts a [`volt`] that does `end` after its first message, beside another, in a process of its
+/// own, as one that ends Lapce would end the other tests too.
+fn ends_alone(test: &str, end: &str) {
+    if !is_alone(&format!("plugin::wasi::tests::{test}")) {
+        return;
+    }
+    let (one, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let other = Started::new(other.path(), &volt(""));
+    assert_eq!(other.told(), "message 1");
+    assert_eq!(other.told(), "message 2");
+    let one = Started::new(one.path(), &volt(end));
+    assert_eq!(one.told(), "message 1");
+    let send = |started: &Started| {
+        let plugin = &started.plugin;
+        plugin.server_notification("test/any", Value::Null, None, None, false);
+    };
+    send(&one);
+    assert_eq!(one.told_within(1), None, "it is given nothing more");
+    send(&other);
+    assert_eq!(other.told(), "message 3");
+}
+
+#[test]
+fn a_volt_that_exits_ends_alone() {
+    let end = "(call $proc_exit (i32.const 1))";
+    ends_alone("a_volt_that_exits_ends_alone", end);
+}
+
+#[test]
+fn a_volt_that_exits_without_an_error_ends_alone() {
+    let end = "(call $proc_exit (i32.const 0))";
+    ends_alone("a_volt_that_exits_without_an_error_ends_alone", end);
+}
+
+#[test]
+fn a_volt_that_panics_ends_alone() {
+    ends_alone("a_volt_that_panics_ends_alone", "unreachable");
+}
+
+#[test]
+fn a_volt_whose_call_into_lapce_fails_ends_alone() {
+    // A place outside the volt's memory, which WASI answers with a trap.
+    let end = "(drop (call $fd_write
+        (i32.const 1) (i32.const -8) (i32.const 1) (i32.const 8)))";
+    ends_alone("a_volt_whose_call_into_lapce_fails_ends_alone", end);
+}
+
+#[test]
+fn a_request_to_a_volt_that_ends_is_answered_with_an_error() {
+    let folder = tempfile::tempdir().unwrap();
+    let then = "(if (i32.eq (global.get $messages) (i32.const 2))
+        (then (call $tell (i32.const 5000) (i32.const 5))))
+      (if (i32.eq (global.get $messages) (i32.const 3)) (then unreachable))";
+    let wat = volt_that(WASI, 0, &[(5000, "ready")], then);
+    let started = Started::new(folder.path(), &wat);
+    assert_eq!(started.told(), "ready");
+    for when in ["the volt ends at it", "the volt has ended"] {
+        let (sender, answers) = std::sync::mpsc::channel();
+        started.plugin.server_request_async(
+            "test/any",
+            Value::Null,
+            None,
+            None,
+            false,
+            move |answer| sender.send(answer).unwrap(),
+        );
+        let answer = answers.recv_timeout(Duration::from_secs(10));
+        assert!(matches!(answer, Ok(Err(_))), "{when}: {answer:?}");
+    }
+}
