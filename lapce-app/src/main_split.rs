@@ -41,7 +41,7 @@ use crate::{
     alert::AlertButton,
     code_lens::CodeLensData,
     command::InternalCommand,
-    doc::{DiagnosticData, Doc, DocContent, DocHistory, EditorDiagnostic},
+    doc::{DiagnosticData, Doc, DocContent, EditorDiagnostic},
     editor::{
         EditorData, EditorViewKind,
         diff::DiffEditorData,
@@ -855,29 +855,8 @@ impl MainSplitData {
 
     pub fn open_file_changes(&self, path: PathBuf) {
         let (right, _) = self.get_doc(path.clone(), None);
-        let left = Doc::new_history(
-            self.scope,
-            DocContent::History(DocHistory {
-                path: path.clone(),
-                version: "head".to_string(),
-            }),
-            self.editors,
-            self.common.clone(),
-        );
-        let left = Rc::new(left);
-
-        let send = {
-            let left = left.clone();
-            self.scope.create_sender(move |result| {
-                if let Ok(ProxyResponse::BufferHeadResponse { content, .. }) = result
-                {
-                    left.init_content(Rope::from(content));
-                }
-            })
-        };
-        self.common.proxy.get_buffer_head(path, move |result| {
-            send(result);
-        });
+        let left =
+            Doc::of_the_head(self.scope, path, self.editors, self.common.clone());
 
         self.get_editor_tab_child(
             EditorTabChildSource::DiffEditor { left, right },

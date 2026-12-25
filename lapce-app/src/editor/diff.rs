@@ -29,7 +29,7 @@ use lapce_core::{
     },
     cursor::{Cursor, CursorAffinity, CursorMode},
 };
-use lapce_rpc::{buffer::BufferId, proxy::ProxyResponse};
+use lapce_rpc::buffer::BufferId;
 use lapce_xi_rope::Rope;
 use serde::{Deserialize, Serialize};
 
@@ -92,36 +92,12 @@ impl DiffEditorInfo {
                 DocContent::Local => {
                     Rc::new(Doc::new_local(cx, data.editors, common.clone()))
                 }
-                DocContent::History(history) => {
-                    let doc = Doc::new_history(
-                        cx,
-                        content.clone(),
-                        data.editors,
-                        common.clone(),
-                    );
-                    let doc = Rc::new(doc);
-
-                    {
-                        let doc = doc.clone();
-                        let send = cx.create_sender(move |result| {
-                            if let Ok(ProxyResponse::BufferHeadResponse {
-                                content,
-                                ..
-                            }) = result
-                            {
-                                doc.init_content(Rope::from(content));
-                            }
-                        });
-                        common.proxy.get_buffer_head(
-                            history.path.clone(),
-                            move |result| {
-                                send(result);
-                            },
-                        );
-                    }
-
-                    doc
-                }
+                DocContent::History(history) => Doc::of_the_head(
+                    cx,
+                    history.path.clone(),
+                    data.editors,
+                    common.clone(),
+                ),
                 DocContent::Scratch { name, .. } => {
                     let doc_content = DocContent::Scratch {
                         id: BufferId::next(),
@@ -280,7 +256,11 @@ impl DiffEditorData {
         let revs = sides.clone().map(|side| {
             cx.create_memo(move |_| {
                 let doc = side.doc_signal().get();
-                (doc.content.get(), doc.buffer.with(|b| b.rev()))
+                (
+                    doc.content.get(),
+                    doc.loaded.get(),
+                    doc.buffer.with(|b| b.rev()),
+                )
             })
         });
 
@@ -362,6 +342,7 @@ impl DiffEditorData {
                         if opens {
                             scroll.leaves_view.set(true);
                         }
+                        let mut opens_at = None;
                         Effect::batch(|| {
                             shown.set(changes);
                             for (kind, is_right) in kinds.iter().zip([false, true]) {
@@ -375,12 +356,22 @@ impl DiffEditorData {
                             }
                             if opens {
                                 let rows = rows.get_untracked();
-                                for (editor, side) in sides.iter().zip(Side::BOTH) {
-                                    go_to_first_change(editor, &rows, side);
+                                let sides = sides.iter().zip(Side::BOTH);
+                                if sides
+                                    .clone()
+                                    .all(|(side, _)| is_at_the_start(side))
+                                {
+                                    opens_at = rows.changes().next();
                                 }
+                                sides.for_each(|(editor, side)| {
+                                    go_to_first_change(editor, &rows, side)
+                                });
                             }
                         });
                         scroll.carets_have_their_rows();
+                        if let Some(row) = opens_at {
+                            scroll.open_at(row);
+                        }
                     },
                 )
             };
@@ -455,11 +446,15 @@ impl DiffEditorData {
     }
 }
 
-/// Puts the caret of a diff that has just opened on the first change, if it was not put anywhere.
-fn go_to_first_change(editor: &EditorData, rows: &DiffRows, side: Side) {
+fn is_at_the_start(editor: &EditorData) -> bool {
     let is_at_the_start =
         |cursor: &Cursor| cursor.offset() == 0 && cursor.start_offset() == 0;
-    if !editor.cursor().with_untracked(is_at_the_start) {
+    editor.cursor().with_untracked(is_at_the_start)
+}
+
+/// Puts the caret of a diff that has just opened on the first change, if it was not put anywhere.
+fn go_to_first_change(editor: &EditorData, rows: &DiffRows, side: Side) {
+    if !is_at_the_start(editor) {
         return;
     }
     let Some(row) = rows.changes().next() else {

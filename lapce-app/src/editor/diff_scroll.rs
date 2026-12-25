@@ -52,6 +52,8 @@ pub struct DiffScroll {
     caret_moved: Rc<Cell<Option<Side>>>,
     /// Where the lines went, for a change of the rows to those of another text.
     pub moved: Rc<RefCell<[Moved; 2]>>,
+    /// The row to open at, of a diff that has no views yet.
+    opens_at: Rc<Cell<Option<usize>>>,
     /// Set for a change of the rows after which the view does not keep its first line.
     pub leaves_view: Rc<Cell<bool>>,
 }
@@ -72,6 +74,7 @@ impl DiffScroll {
             caret_moved: Rc::default(),
             moved: Rc::default(),
             leaves_view: Rc::default(),
+            opens_at: Rc::default(),
         };
         scroll.scroll_as_one(cx);
         scroll.watch_carets(cx, rows_are_current);
@@ -83,6 +86,14 @@ impl DiffScroll {
         self.sides[side as usize]
             .viewport()
             .with_untracked(|viewport| viewport.origin())
+    }
+
+    /// The height of the lower view, 0 before both are laid out.
+    fn view_height(&self) -> f64 {
+        let height = |side: &EditorData| {
+            side.viewport().with_untracked(|viewport| viewport.height())
+        };
+        height(&self.sides[0]).min(height(&self.sides[1]))
     }
 
     fn scroll(&self, side: Side, to: Point) {
@@ -171,6 +182,12 @@ impl DiffScroll {
                 .each_ref()
                 .map(|side| side.viewport().get().origin());
             let before = before.unwrap_or_default();
+            if scroll.view_height() > 0.0
+                && let Some(row) = scroll.opens_at.take()
+            {
+                scroll.open_at(row);
+                return now;
+            }
             let has_moved = |side: Side| now[side as usize] != before[side as usize];
             match scroll.going.get() {
                 Some(Going::To(_)) => {}
@@ -219,6 +236,25 @@ impl DiffScroll {
                 }
             });
         }
+    }
+
+    /// Shows `row`, the first of the first difference of a diff that opens. A caret can be far from
+    /// it, where the side has no line above the difference.
+    pub fn open_at(&self, row: usize) {
+        /// What is shown above it, if it is not in view from the top.
+        const ABOVE: usize = 3;
+
+        let height = self.view_height();
+        if height == 0.0 {
+            self.opens_at.set(Some(row));
+            return;
+        }
+        let line_height = self.sides[1].line_height();
+        let fits = (row + ABOVE) as f64 * line_height <= height;
+        let first = if fits { 0 } else { row.saturating_sub(ABOVE) };
+        self.caret_moved.set(None);
+        self.scroll_both(first as f64 * line_height);
+        self.go(Going::To(first as f64 * line_height));
     }
 
     /// The rows are those of the text the carets are in.
