@@ -28,6 +28,7 @@
 - Fix Run and Debug opening `run.toml` in place of its list, and a restarted run using its old configuration, while `run.toml` is still loading
 - Fix a preview going to the place of the file shown before it
 - Fix Discard Changes on a file such as `[id].txt` also throwing away the changes of `i.txt`: its name was taken as a pattern
+- Fix Source Control with a folder open that is inside a repository: files were listed under wrong paths, Discard Changes could put another file in the trash, and an editor's change marks could compare with another file. Its list now also follows a commit and a discard made in Lapce there
 - Fix a rename that missed files that were not open, or froze Lapce, with `show-tab` off
 - Fix an open file read half written when another program empties it before writing it
 - Fix an open file that never takes another program's changes when it was opened through a linked folder or a link
