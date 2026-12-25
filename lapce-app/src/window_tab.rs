@@ -452,6 +452,22 @@ impl WindowTabData {
         });
 
         let main_split = MainSplitData::new(cx, common.clone());
+        {
+            let main_split = main_split.clone();
+            let hover = common.hover.clone();
+            cx.create_effect(move |_| {
+                let is_there = || {
+                    let editor_id = hover.editor_id.get();
+                    let editor = main_split.editors.editor(editor_id);
+                    let shown = editor.map(|e| e.doc_signal().get().buffer_id);
+                    shown == hover.buffer_id.get()
+                        && main_split.is_in_front(editor_id)
+                };
+                if hover.active.get() && !is_there() {
+                    hover.active.set(false);
+                }
+            });
+        }
         let code_action =
             cx.create_rw_signal(CodeActionData::new(cx, common.clone()));
         let source_control =
