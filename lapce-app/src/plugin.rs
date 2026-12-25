@@ -307,6 +307,8 @@ impl PluginData {
 
     pub fn volt_removed(&self, volt: &VoltInfo) {
         let id = volt.id();
+        // An update that it was removed during tells of no end.
+        self.set_installing(&id, false);
         self.installed.update(|installed| {
             installed.swap_remove(&id);
         });
@@ -526,11 +528,15 @@ impl PluginData {
 
     /// Tells that `volt` could not be installed, and why.
     pub fn volt_not_installed(&self, volt: &VoltInfo, why: &str) {
-        self.set_installing(&volt.id(), false);
-        self.common.show_error(
-            "Install Plugin",
-            format!("Could not install {}: {why}", volt.display_name),
-        );
+        let id = volt.id();
+        self.set_installing(&id, false);
+        let is_update = self.installed.with_untracked(|all| all.contains_key(&id));
+        let (title, what) = match is_update {
+            true => ("Upgrade Plugin", "update"),
+            false => ("Install Plugin", "install"),
+        };
+        let message = format!("Could not {what} {}: {why}", volt.display_name);
+        self.common.show_error(title, message);
     }
 
     fn set_installing(&self, id: &VoltID, installing: bool) {
