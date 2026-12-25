@@ -746,6 +746,10 @@ pub const ALL: &[Test] = &[
         "a_restarted_run_waits_for_a_run_toml_that_is_loading",
         a_restarted_run_waits_for_a_run_toml_that_is_loading,
     ),
+    Test::headless_only(
+        "a_request_right_after_the_start_finds_the_workspace",
+        a_request_right_after_the_start_finds_the_workspace,
+    ),
     Test::both(
         "a_german_dead_circumflex_in_normal_mode_moves_to_the_first_non_blank",
         a_german_dead_circumflex_in_normal_mode_moves_to_the_first_non_blank,
@@ -7368,6 +7372,38 @@ fn a_restarted_run_asks_for_run_toml_and_waits() {
 
 fn a_restarted_run_waits_for_a_run_toml_that_is_loading() {
     restart_with_a_changed_run_toml(true);
+}
+
+/// As a tab that a restart brings back asks for its text.
+fn a_request_right_after_the_start_finds_the_workspace() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    let path = lapce.fixture.workspace().join("a.txt");
+    let (sender, answers) = std::sync::mpsc::channel();
+    with_first_tab(&mut lapce, move |tab| {
+        let scope = tab.scope.create_child();
+        for _ in 0..20 {
+            let proxy = lapce_app::proxy::new_proxy(
+                scope,
+                tab.workspace.clone(),
+                Vec::new(),
+                Vec::new(),
+                Default::default(),
+                std::sync::mpsc::channel().0,
+            );
+            let sender = sender.clone();
+            proxy
+                .proxy_rpc
+                .get_buffer_head(path.clone(), move |answer| {
+                    sender.send(answer.unwrap_err().message).unwrap();
+                });
+        }
+        // Nothing applies what these proxies tell, and a settle would wait for it.
+        scope.dispose();
+    });
+    for _ in 0..20 {
+        let answer = answers.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert!(answer.starts_with("can't get file head"), "{answer}");
+    }
 }
 
 fn restart_with_a_changed_run_toml(loading: bool) {
