@@ -1796,6 +1796,9 @@ impl WorkspaceRepository {
             .as_ref()
             .and_then(|inside| path.strip_prefix(inside).ok())
             .map_or_else(|| self.root.join(path), |path| self.workspace.join(path))
+            // git's own separator is a slash on Windows too.
+            .components()
+            .collect()
     }
 
     /// What git knows the file at `path` as.
@@ -1817,18 +1820,21 @@ fn git_commit(
     let files = WorkspaceRepository::of(workspace_path)?;
     let repo = &files.repo;
     let mut index = repo.index()?;
-    for diff in diffs {
+    // Removals first: another file can be at the old path of a renamed one, and where git ignores
+    // case the two names of one can be the same to it.
+    for diff in &diffs {
+        if let FileDiff::Deleted(old) | FileDiff::Renamed { old, .. } = diff {
+            index.remove_path(&files.path_in_git(old)?)?;
+        }
+    }
+    for diff in &diffs {
         match diff {
-            FileDiff::Modified(p) | FileDiff::Added(p) => {
-                index.add_path(&files.path_in_git(&p)?)?;
+            FileDiff::Modified(new)
+            | FileDiff::Added(new)
+            | FileDiff::Renamed { new, .. } => {
+                index.add_path(&files.path_in_git(new)?)?;
             }
-            FileDiff::Renamed { old, new } => {
-                index.add_path(&files.path_in_git(&new)?)?;
-                index.remove_path(&files.path_in_git(&old)?)?;
-            }
-            FileDiff::Deleted(p) => {
-                index.remove_path(&files.path_in_git(&p)?)?;
-            }
+            FileDiff::Deleted(_) => {}
         }
     }
     index.write()?;
@@ -1914,6 +1920,11 @@ fn git_discard_rename(workspace_path: &Path, old: &Path, new: &Path) -> Result<(
     let (old_in_git, new_in_git) =
         (files.path_in_git(old)?, files.path_in_git(new)?);
     let mut index = files.repo.index()?;
+    // Before the look for `old`, which is the same entry where the case alone has changed and git
+    // ignores it.
+    if index.get_path(&new_in_git, 0).is_some() {
+        index.remove_path(&new_in_git)?;
+    }
     if index.get_path(&old_in_git, 0).is_none() {
         let head = files.repo.head()?.peel_to_tree()?;
         let entry = head.get_path(&old_in_git)?;
@@ -1937,12 +1948,12 @@ fn git_discard_rename(workspace_path: &Path, old: &Path, new: &Path) -> Result<(
             path: names.join(&b'/'),
         })?;
     }
-    if index.get_path(&new_in_git, 0).is_some() {
-        index.remove_path(&new_in_git)?;
-    }
     index.write()?;
-    if old.symlink_metadata().is_ok() {
-        return Ok(());
+    match old.symlink_metadata() {
+        // The folder `new` was in, if it was renamed into one of its own old name.
+        Ok(found) if found.is_dir() => fs::remove_dir(old)?,
+        Ok(_) => return Ok(()),
+        Err(_) => {}
     }
     let mut checkout = CheckoutBuilder::new();
     checkout
