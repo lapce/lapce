@@ -173,11 +173,18 @@ impl CommonData {
 
     /// Moves a file or a folder to the trash, and closes the tabs that have no unsaved text of it.
     pub fn trash(&self, path: PathBuf) {
+        self.trash_then(path, || {});
+    }
+
+    /// [`trash`](Self::trash), and then runs `then` if the file or folder went there.
+    pub fn trash_then(&self, path: PathBuf, then: impl FnOnce() + 'static) {
         let internal_command = self.internal_command;
         let trashed = path.clone();
         let send = self.scope.create_sender(move |result| match result {
             Ok(_) => {
-                internal_command.send(InternalCommand::PathDeleted { path: trashed })
+                internal_command
+                    .send(InternalCommand::PathDeleted { path: trashed });
+                then();
             }
             Err(RpcError { message, .. }) => {
                 internal_command.send(InternalCommand::ShowError {
@@ -1416,11 +1423,11 @@ impl WindowTabData {
                         FileDiff::Modified(path) | FileDiff::Deleted(path) => {
                             self.common.proxy.git_discard_files_changes(vec![path]);
                         }
-                        FileDiff::Renamed(old_path, new_path) => {
-                            self.common
-                                .proxy
-                                .git_discard_files_changes(vec![old_path]);
-                            self.common.trash(new_path);
+                        FileDiff::Renamed { old, new } => {
+                            let proxy = self.common.proxy.clone();
+                            self.common.trash_then(new.clone(), move || {
+                                proxy.git_discard_rename(old, new);
+                            });
                         }
                     }
                 }

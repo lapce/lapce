@@ -3,10 +3,13 @@ use crate::viewport::OnViewport;
 use floem::kurbo::Vec2;
 use floem::ui_events::pointer::PointerButton;
 use floem::views::Scroll;
-use std::{path::PathBuf, rc::Rc};
+use std::{
+    path::{Path, PathBuf},
+    rc::Rc,
+};
 
 use floem::{
-    ParentView, View,
+    IntoView, ParentView, View,
     accesskit::Role,
     event::listener,
     menu::Menu,
@@ -28,6 +31,7 @@ use super::{
     view::foldable_panel_section,
 };
 use crate::{
+    app::tooltip_label,
     command::{CommandKind, InternalCommand, LapceCommand, LapceWorkbenchCommand},
     config::{color::LapceColor, icon::LapceIcons},
     editor::view::editor_view,
@@ -256,13 +260,14 @@ fn file_diffs_view(source_control: SourceControlData) -> impl View {
         let diff_for_menu = diff.clone();
         let path_for_click = full_path.clone();
 
-        let path = if let Some(workspace_path) = workspace.path.as_ref() {
-            path.strip_prefix(workspace_path)
-                .unwrap_or(&full_path)
+        let in_workspace = |path: &Path| {
+            let workspace = workspace.path.as_deref();
+            workspace
+                .and_then(|workspace| path.strip_prefix(workspace).ok())
+                .unwrap_or(path)
                 .to_path_buf()
-        } else {
-            path
         };
+        let path = in_workspace(&path);
         let file_name = path
             .file_name()
             .and_then(|s| s.to_str())
@@ -276,12 +281,20 @@ fn file_diffs_view(source_control: SourceControlData) -> impl View {
         let style_path = path.clone();
         let row_name = file_name.clone();
         let status = match &diff {
-            FileDiff::Modified(_) => "modified",
-            FileDiff::Added(_) => "added",
-            FileDiff::Deleted(_) => "deleted",
-            FileDiff::Renamed(_, _) => "renamed",
+            FileDiff::Modified(_) => "modified".to_string(),
+            FileDiff::Added(_) => "added".to_string(),
+            FileDiff::Deleted(_) => "deleted".to_string(),
+            FileDiff::Renamed { old, .. } => {
+                format!("renamed from {}", in_workspace(old).display())
+            }
         };
-        Stack::new()
+        let tooltip = match &diff {
+            FileDiff::Renamed { old, .. } => {
+                Some(format!("Renamed from {}", in_workspace(old).display()))
+            }
+            _ => None,
+        };
+        let row = Stack::new()
             .children((
                 checkbox(move || checked, config).on_event_stop(
                     listener::Click,
@@ -336,7 +349,7 @@ fn file_diffs_view(source_control: SourceControlData) -> impl View {
                                 }
                                 FileDiff::Added(_) => LapceIcons::SCM_DIFF_ADDED,
                                 FileDiff::Deleted(_) => LapceIcons::SCM_DIFF_REMOVED,
-                                FileDiff::Renamed(_, _) => {
+                                FileDiff::Renamed { .. } => {
                                     LapceIcons::SCM_DIFF_RENAMED
                                 }
                             };
@@ -355,7 +368,7 @@ fn file_diffs_view(source_control: SourceControlData) -> impl View {
                                 FileDiff::Deleted(_) => {
                                     LapceColor::SOURCE_CONTROL_REMOVED
                                 }
-                                FileDiff::Renamed(_, _) => {
+                                FileDiff::Renamed { .. } => {
                                     LapceColor::SOURCE_CONTROL_MODIFIED
                                 }
                             };
@@ -379,7 +392,7 @@ fn file_diffs_view(source_control: SourceControlData) -> impl View {
             .semantics(move |node| {
                 node.set_role(Role::ListBoxOption);
                 node.set_label(row_name.clone());
-                node.set_description(status);
+                node.set_description(status.clone());
             })
             .on_event_cont(listener::PointerDown, move |_, event| {
                 let diff_for_menu = diff_for_menu.clone();
@@ -415,7 +428,13 @@ fn file_diffs_view(source_control: SourceControlData) -> impl View {
                             config.color(LapceColor::PANEL_HOVERED_BACKGROUND),
                         )
                     })
-            })
+            });
+        match tooltip {
+            Some(tooltip) => tooltip_label(config, row, move || tooltip.clone())
+                .style(|s| s.width_full())
+                .into_any(),
+            None => row.into_any(),
+        }
     };
 
     Stack::new()
