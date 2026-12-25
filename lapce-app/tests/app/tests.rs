@@ -11665,9 +11665,9 @@ fn a_hover_is_asked_for_where_the_pointer_rests() {
     // Out of the editor in time.
     rest(&mut lapce, over(2.0), 100);
     rest(&mut lapce, (x + 60.0, 5.0), 1000);
-    // Off the text in time.
+    // Beside the text in time.
     rest(&mut lapce, over(2.0), 100);
-    rest(&mut lapce, (x + 60.0, y + 400.0), 1000);
+    rest(&mut lapce, (x + 400.0, y + 60.0), 1000);
     rest(&mut lapce, over(4.0), 1000);
     lapce.wait_until("a hover on the line rested on last", || {
         hovered().contains(&4)
