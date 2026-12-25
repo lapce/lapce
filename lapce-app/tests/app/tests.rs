@@ -1146,6 +1146,14 @@ pub const ALL: &[Test] = &[
         a_commit_of_a_folder_of_a_repository_clears_the_list,
     ),
     Test::headless_only(
+        "a_checkout_in_a_folder_of_a_repository_shows_the_branch",
+        a_checkout_in_a_folder_of_a_repository_shows_the_branch,
+    ),
+    Test::headless_only(
+        "a_save_above_the_folder_of_a_repository_is_listed",
+        a_save_above_the_folder_of_a_repository_is_listed,
+    ),
+    Test::headless_only(
         "a_discard_outside_the_folder_of_a_repository_takes_its_row",
         a_discard_outside_the_folder_of_a_repository_takes_its_row,
     ),
@@ -10401,12 +10409,15 @@ fn a_folder_of_a_repository_lists_all_changes_where_they_are() {
             .is_some_and(|row| description_of(row) == Some("modified"))
     });
     lapce.open_source_control();
-    let above = lapce.fixture.workspace().display().to_string();
+    // The command line opens the real folder.
+    let above = lapce.fixture.workspace();
+    let above = [above.to_path_buf(), above.canonicalize().unwrap()]
+        .map(|above| format!("Label value={:?}", above.display().to_string()));
     lapce.wait_for("both changes, and the folder of a.txt", |o| {
         has_node(o, "ListBoxOption \"b.txt\"")
             && subtree(o, "ListBoxOption \"a.txt\"").is_some_and(|row| {
                 row.iter()
-                    .any(|n| n.starts_with(&format!("Label value={above:?}")))
+                    .any(|n| above.iter().any(|above| n.starts_with(above)))
             })
     });
 }
@@ -10437,6 +10448,46 @@ fn a_commit_of_a_folder_of_a_repository_clears_the_list() {
             && has_node(o, "Button \"Source Control\" value=\"main\"")
     });
     assert_eq!(git_in(&folder, &["status", "--porcelain"]), "");
+}
+
+fn a_checkout_in_a_folder_of_a_repository_shows_the_branch() {
+    let fixture = Fixture::new()
+        .file("sub/b.txt", "b\n")
+        .git("main", &[])
+        .opens("sub");
+    git_in(fixture.workspace(), &["branch", "other"]);
+    let mut lapce = Lapce::start(fixture);
+    let branch = |name| format!("Button \"Source Control\" value=\"{name}\"");
+    lapce.wait_for("the branch", |o| has_node(o, &branch("main")));
+    with_first_tab(&mut lapce, |tab| {
+        tab.common.proxy.git_checkout("other".to_string());
+    });
+    lapce.wait_for("the other branch", |o| has_node(o, &branch("other")));
+}
+
+fn a_save_above_the_folder_of_a_repository_is_listed() {
+    let mut lapce = Lapce::start(
+        Fixture::new()
+            .file("a.txt", "a\n")
+            .file("sub/b.txt", "b\n")
+            .git("main", &[])
+            .opens("sub"),
+    );
+    let above = lapce.fixture.workspace().join("a.txt");
+    with_first_tab(&mut lapce, move |tab| {
+        use lapce_app::command::InternalCommand;
+        tab.common
+            .internal_command
+            .send(InternalCommand::OpenFile { path: above });
+    });
+    lapce.wait_for("a.txt's tab", |o| has_node(o, "Tab \"a.txt\""));
+    lapce.focus_editor();
+    lapce.type_text("x");
+    save(&mut lapce);
+    lapce.open_source_control();
+    lapce.wait_for("a.txt in the list", |o| {
+        has_node(o, "ListBoxOption \"a.txt\"")
+    });
 }
 
 fn a_discard_outside_the_folder_of_a_repository_takes_its_row() {
