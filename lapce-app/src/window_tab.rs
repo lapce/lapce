@@ -12,19 +12,19 @@ use std::{
 
 use alacritty_terminal::vte::ansi::Handler;
 use floem::{
-    ViewId,
-    action::{TimerToken, open_file, remove_overlay},
+    Timer, ViewId,
+    action::{open_file, remove_overlay},
     event::ImeEvent,
     ext_event::create_ext_action,
     file::FileDialogOptions,
     kurbo::Size,
     peniko::kurbo::{Point, Rect, Vec2},
     prelude::SignalTrack,
+    reactive::ChannelSignal,
     reactive::{
-        Memo, ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith,
-        WriteSignal,
+        Effect, Memo, ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate,
+        SignalWith, WriteSignal,
     },
-    receiver_signal::ChannelSignal,
     text::{Attrs, AttrsList, FamilyOwned, LineHeightValue, TextLayout},
     ui_events::keyboard::Modifiers,
     views::editor::core::buffer::rope_text::RopeText,
@@ -48,8 +48,7 @@ use lapce_rpc::{
     terminal::TermId,
 };
 use lsp_types::{
-    CodeActionOrCommand, CodeLens, Diagnostic, ProgressParams, ProgressToken,
-    ShowMessageParams,
+    CodeActionOrCommand, CodeLens, ProgressParams, ProgressToken, ShowMessageParams,
 };
 use serde_json::Value;
 use tracing::{Level, debug, error, event};
@@ -66,7 +65,7 @@ use crate::{
     config::LapceConfig,
     db::LapceDb,
     debug::{DapData, LapceBreakpoint, RunDebugMode, RunDebugProcess},
-    doc::{DocContent, LeftOut, SaveBy},
+    doc::{DocContent, EditorDiagnostic, LeftOut, SaveBy},
     editor::{
         InlineFindDirection,
         location::{EditorLocation, EditorPosition},
@@ -157,7 +156,7 @@ pub struct CommonData {
     pub dragging: RwSignal<Option<DragContent>>,
     pub config: ReadSignal<Arc<LapceConfig>>,
     pub proxy_status: RwSignal<Option<ProxyStatus>>,
-    pub mouse_hover_timer: RwSignal<TimerToken>,
+    pub mouse_hover_timer: RwSignal<Option<Timer>>,
     pub breakpoints: RwSignal<BTreeMap<PathBuf, BTreeMap<usize, LapceBreakpoint>>>,
     // the current focused view which will receive keyboard events
     pub keyboard_focus: RwSignal<Option<ViewId>>,
@@ -382,6 +381,7 @@ impl WindowTabData {
         }
 
         let proxy = new_proxy(
+            cx,
             workspace.clone(),
             all_disabled_volts,
             window_common.extra_plugin_paths.as_ref().clone(),
@@ -436,7 +436,7 @@ impl WindowTabData {
             workbench_size: cx.create_rw_signal(Size::ZERO),
             config,
             proxy_status,
-            mouse_hover_timer: cx.create_rw_signal(TimerToken::INVALID),
+            mouse_hover_timer: cx.create_rw_signal(None),
             window_origin: cx.create_rw_signal(Point::ZERO),
             breakpoints: cx.create_rw_signal(BTreeMap::new()),
             keyboard_focus: cx.create_rw_signal(None),
@@ -2182,26 +2182,29 @@ impl WindowTabData {
             }
             CoreNotification::PublishDiagnostics { diagnostics } => {
                 let path = path_from_url(&diagnostics.uri);
-                let diagnostics: im::Vector<Diagnostic> = diagnostics
+                let diagnostics: im::Vector<EditorDiagnostic> = diagnostics
                     .diagnostics
                     .clone()
                     .into_iter()
                     .sorted_by_key(|d| d.range.start)
+                    .map(EditorDiagnostic::from)
                     .collect();
 
-                self.main_split
-                    .get_diagnostic_data(&path)
-                    .diagnostics
-                    .set(diagnostics);
+                Effect::batch(|| {
+                    self.main_split
+                        .get_diagnostic_data(&path)
+                        .diagnostics
+                        .set(diagnostics);
 
-                // inform the document about the diagnostics
-                if let Some(doc) = self
-                    .main_split
-                    .docs
-                    .with_untracked(|docs| docs.get(&path).cloned())
-                {
-                    doc.init_diagnostics();
-                }
+                    // inform the document about the diagnostics
+                    if let Some(doc) = self
+                        .main_split
+                        .docs
+                        .with_untracked(|docs| docs.get(&path).cloned())
+                    {
+                        doc.init_diagnostics();
+                    }
+                });
             }
             CoreNotification::ServerStatus { params } => {
                 if params.is_ok() {

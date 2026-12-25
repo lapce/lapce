@@ -1,4 +1,3 @@
-use floem::context::LayoutChangedListener;
 use floem::{
     ParentView, View,
     peniko::kurbo::Rect,
@@ -98,10 +97,13 @@ pub fn text_area(
                 Stack::new()
                     .children((
                         RichText::new(move || text_and_attrs.get())
-                            .on_event_stop(LayoutChangedListener, move |_, e| {
-                                let rect = e.new_box;
-                                text_area_rect.set(rect);
-                            })
+                            .on_event_stop(
+                                floem::event::listener::LayoutChanged,
+                                move |_, e| {
+                                    let rect = e.new_box;
+                                    text_area_rect.set(rect);
+                                },
+                            )
                             .style(|s| s.width_pct(100.0)),
                         Label::new(|| " ".to_string()).style(move |s| {
                             let cursor_pos = cursor_pos();

@@ -1,4 +1,3 @@
-use floem::context::LayoutChangedListener;
 use std::{collections::HashSet, rc::Rc, sync::atomic::AtomicU64};
 
 use anyhow::Result;
@@ -952,7 +951,7 @@ pub fn plugin_info_view(plugin: PluginData, volt: VoltID) -> impl View {
                                 ))
                                 .style(|s| s.absolute())
                                 .on_event_stop(
-                                    LayoutChangedListener,
+                                    floem::event::listener::LayoutChanged,
                                     move |_, e| {
                                         let rect = e.new_box;
                                         if header_rect.get_untracked() != rect {
@@ -1064,7 +1063,7 @@ pub fn plugin_info_view(plugin: PluginData, volt: VoltID) -> impl View {
             )
             .style(|s| s.min_width_full().justify_center()),
     )
-    .on_event_stop(LayoutChangedListener, move |_, e| {
+    .on_event_stop(floem::event::listener::LayoutChanged, move |_, e| {
         let rect = e.new_box;
         if scroll_width.get_untracked() != rect.width() {
             scroll_width.set(rect.width());

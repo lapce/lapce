@@ -1,4 +1,3 @@
-use floem::context::LayoutChangedListener;
 use std::rc::Rc;
 
 use floem::{
@@ -237,7 +236,7 @@ fn terminal_tab_header(window_tab_data: Rc<WindowTabData>) -> impl View {
                         })
                 },
             ))
-            .on_event_stop(LayoutChangedListener, move |_, e| {
+            .on_event_stop(floem::event::listener::LayoutChanged, move |_, e| {
                 let rect = e.new_box;
                 if rect.size() != scroll_size.get_untracked() {
                     scroll_size.set(rect.size());
@@ -267,7 +266,7 @@ fn terminal_tab_header(window_tab_data: Rc<WindowTabData>) -> impl View {
                     || "New Terminal",
                     config,
                 ))
-                .on_event_stop(LayoutChangedListener, move |_, e| {
+                .on_event_stop(floem::event::listener::LayoutChanged, move |_, e| {
                     let rect = e.new_box;
                     let width = rect.size().width;
                     if icon_width.get_untracked() != width {
@@ -276,7 +275,7 @@ fn terminal_tab_header(window_tab_data: Rc<WindowTabData>) -> impl View {
                 })
                 .style(|s| s.padding_horiz(10)),
         ))
-        .on_event_stop(LayoutChangedListener, move |_, e| {
+        .on_event_stop(floem::event::listener::LayoutChanged, move |_, e| {
             let rect = e.new_box;
             let size = rect.size();
             if header_width.get_untracked() != size.width {
@@ -355,9 +354,7 @@ fn terminal_tab_split(
                             }
                         })
                         .on_event_stop(listener::PointerWheel, move |_, event| {
-                            terminal
-                                .clone()
-                                .wheel_scroll(crate::pointer::wheel_delta(event).y);
+                            terminal.wheel_scroll(event);
                         })
                         .on_cleanup(move || {
                             dispose_after_update(terminal_scope);

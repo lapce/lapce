@@ -2,10 +2,17 @@ use std::{
     collections::HashMap,
     path::PathBuf,
     process::Command,
-    sync::{Arc, Mutex, mpsc::Sender},
+    sync::{
+        Arc, Mutex, Weak,
+        atomic::{AtomicU64, Ordering},
+        mpsc::Sender,
+    },
 };
 
-use floem::receiver_signal::ChannelSignal;
+use floem::{
+    reactive::{ChannelSignal, Scope},
+    settle::{PendingGuard, PendingWork},
+};
 use lapce_proxy::dispatch::Dispatcher;
 use lapce_rpc::{
     core::{CoreHandler, CoreNotification, CoreRpcHandler},
@@ -64,7 +71,43 @@ impl ProxyData {
     }
 }
 
+/// Marks work as pending for a settle of this thread while its token lives, and no longer than
+/// `cx`: nothing applies what comes after.
+fn pending_in(cx: Scope) -> PendingHook {
+    type Guards = Mutex<HashMap<u64, PendingGuard>>;
+
+    struct Token {
+        id: u64,
+        guards: Weak<Guards>,
+    }
+
+    impl Drop for Token {
+        fn drop(&mut self) {
+            if let Some(guards) = self.guards.upgrade() {
+                guards.lock().unwrap().remove(&self.id);
+            }
+        }
+    }
+
+    let held: Arc<Guards> = Arc::default();
+    let guards = Arc::downgrade(&held);
+    // Dropped with the scope.
+    cx.create_rw_signal(held);
+    let work = PendingWork::current();
+    let next = AtomicU64::new(0);
+    Arc::new(move |label| {
+        let id = next.fetch_add(1, Ordering::Relaxed);
+        if let Some(guards) = guards.upgrade() {
+            guards.lock().unwrap().insert(id, work.guard(label));
+        }
+        let guards = guards.clone();
+        Box::new(Token { id, guards })
+    })
+}
+
+/// Starts the proxy of a window tab whose scope is `cx`.
 pub fn new_proxy(
+    cx: Scope,
     workspace: Arc<LapceWorkspace>,
     disabled_volts: Vec<VoltID>,
     extra_plugin_paths: Vec<PathBuf>,
@@ -73,12 +116,9 @@ pub fn new_proxy(
 ) -> ProxyData {
     let proxy_rpc = ProxyRpcHandler::new();
     let core_rpc = CoreRpcHandler::new();
-    // A settle of this thread waits for each request until its response handler has run, and
-    // each notification until it has been applied.
-    let pending: PendingHook = {
-        let work = floem::settle::PendingWork::current();
-        Arc::new(move |label| Box::new(work.guard(label)))
-    };
+    // A settle waits for each request until its response handler has run, and for each
+    // notification until it has been applied.
+    let pending = pending_in(cx);
     proxy_rpc.set_pending_hook(pending.clone());
 
     {
@@ -209,18 +249,26 @@ pub fn new_command(program: &str) -> Command {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
+    use std::{
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+        time::Duration,
     };
 
+    use floem::{
+        headless::{HeadlessHarness, TestRoot},
+        reactive::Scope,
+        views::Empty,
+    };
     use lapce_rpc::{
         core::{CoreHandler, CoreNotification},
         proxy::ProxyStatus,
         terminal::TermId,
     };
 
-    use super::Proxy;
+    use super::{Proxy, pending_in};
 
     struct Token(Arc<AtomicUsize>);
 
@@ -228,6 +276,21 @@ mod tests {
         fn drop(&mut self) {
             self.0.fetch_sub(1, Ordering::SeqCst);
         }
+    }
+
+    #[test]
+    fn what_a_proxy_has_pending_is_over_with_its_scope() {
+        let mut harness = HeadlessHarness::new(TestRoot::new(), Empty::new());
+        let mut settles = || harness.settle_within(Duration::ZERO).is_ok();
+        let cx = Scope::new();
+        let pending = pending_in(cx);
+        let before = pending("before".to_string());
+        drop(pending("done".to_string()));
+        assert!(!settles(), "a token is there");
+        cx.dispose();
+        let after = pending("after".to_string());
+        assert!(settles());
+        drop((before, after));
     }
 
     #[test]

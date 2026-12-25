@@ -10,7 +10,7 @@ use std::{
 use crossbeam_channel::RecvTimeoutError;
 use floem::{
     ViewId,
-    action::{TimerToken, exec_after, show_context_menu},
+    action::{exec_after, show_context_menu},
     ext_event::create_ext_action,
     kurbo::{Point, Rect, Vec2},
     menu::Menu,
@@ -2169,7 +2169,22 @@ impl EditorData {
         self.apply_deltas(&[(text, delta, inval_lines)]);
     }
 
+    /// Makes edits that no person typed. Before the file's text is there they wait for it.
     pub fn do_text_edit(&self, edits: &[TextEdit]) {
+        let doc = self.doc();
+        if !doc.loaded() {
+            if let Some(path) = doc.content.with_untracked(|c| c.path().cloned()) {
+                let location = EditorLocation {
+                    path,
+                    position: None,
+                    scroll_offset: None,
+                    ignore_unconfirmed: false,
+                    same_editor_tab: false,
+                };
+                self.go_to_location(location, Some(edits.to_vec()));
+            }
+            return;
+        }
         let (selection, edits) = self.doc().buffer.with_untracked(|buffer| {
             let selection = self.cursor().get_untracked().edit_selection(buffer);
             let edits = edits
@@ -2304,12 +2319,14 @@ impl EditorData {
             // what code actions are available (such as fixes for the diagnostics).
             let diagnostics = doc
                 .diagnostics()
-                .diagnostics_span
+                .diagnostics
                 .get_untracked()
-                .iter_chunks(offset..offset)
-                .filter(|(iv, _diag)| iv.start <= offset && iv.end >= offset)
-                .map(|(_iv, diag)| diag)
-                .cloned()
+                .into_iter()
+                .filter(|d| {
+                    d.range
+                        .is_some_and(|(start, end)| start <= offset && offset <= end)
+                })
+                .map(|d| d.diagnostic)
                 .collect();
 
             (position, rev, diagnostics)
@@ -2982,15 +2999,15 @@ impl EditorData {
                 let mouse_hover_timer = self.common.mouse_hover_timer;
                 let timer_token =
                     exec_after(Duration::from_millis(hover_delay), move |token| {
-                        if mouse_hover_timer.try_get_untracked() == Some(token)
+                        if mouse_hover_timer.try_get_untracked() == Some(Some(token))
                             && editor.editor_tab_id.try_get_untracked().is_some()
                         {
                             editor.update_hover(start_offset);
                         }
                     });
-                mouse_hover_timer.set(timer_token);
+                mouse_hover_timer.set(Some(timer_token));
             } else {
-                self.common.mouse_hover_timer.set(TimerToken::INVALID);
+                self.common.mouse_hover_timer.set(None);
             }
         }
     }
@@ -3002,7 +3019,7 @@ impl EditorData {
 
     #[instrument]
     pub fn pointer_leave(&self) {
-        self.common.mouse_hover_timer.set(TimerToken::INVALID);
+        self.common.mouse_hover_timer.set(None);
     }
 
     #[instrument]

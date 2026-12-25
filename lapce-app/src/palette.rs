@@ -16,6 +16,7 @@ use anyhow::Result;
 use floem::{
     ext_event::create_ext_action,
     reactive::{ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
+    settle::{PendingGuard, PendingWork},
     ui_events::keyboard::Modifiers,
 };
 use im::Vector;
@@ -132,6 +133,8 @@ pub(crate) struct FilterRequest {
     pub(crate) input: String,
     pub(crate) items: im::Vector<PaletteItem>,
     reply: Box<dyn FnOnce(im::Vector<PaletteItem>) + Send>,
+    /// A settle waits while it lives, that is until the answer is given or the request dropped.
+    _pending: PendingGuard,
 }
 
 impl FilterRequest {
@@ -183,6 +186,7 @@ impl PaletteFilter {
         let (filtered_items, set_filtered_items) =
             cx.create_signal(im::Vector::new());
         let latest: Rc<Cell<Option<Scope>>> = Rc::new(Cell::new(None));
+        let pending = PendingWork::current();
         let send = move |run: u64,
                          filter_input: String,
                          items: im::Vector<PaletteItem>,
@@ -206,6 +210,7 @@ impl PaletteFilter {
                 input: filter_input,
                 items,
                 reply: Box::new(reply),
+                _pending: pending.guard("palette filter"),
             }) {
                 tracing::error!("{:?}", err);
             }
@@ -1852,11 +1857,13 @@ mod tests {
         cell::RefCell,
         rc::Rc,
         sync::mpsc::{Receiver, channel},
+        time::Duration,
     };
 
     use floem::{
         headless::{HeadlessHarness, TestRoot},
         reactive::{Effect, ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate},
+        settle::PendingWork,
         views::Empty,
     };
 
@@ -1893,6 +1900,7 @@ mod tests {
                     input: input.to_string(),
                     items: items(&[input]),
                     reply: Box::new(|_| {}),
+                    _pending: PendingWork::current().guard("a test's request"),
                 })
                 .unwrap();
         }
@@ -1993,6 +2001,23 @@ mod tests {
             self.settle();
             assert_eq!(self.filtered.get_untracked(), items(expected));
         }
+    }
+
+    #[test]
+    fn a_settle_waits_for_a_request_until_its_answer_shows_or_it_is_dropped() {
+        let mut filter = Filter::new();
+        filter.items.set(items(&["one"]));
+        let request = filter.request();
+        let error = filter
+            .harness
+            .settle_within(Duration::ZERO)
+            .expect_err("settled with a request unanswered");
+        assert!(error.to_string().contains("palette filter"), "{error}");
+        filter.answer_and_show(request, &["one"], &["one"]);
+
+        filter.items.set(items(&["two"]));
+        drop(filter.request());
+        filter.settle();
     }
 
     #[test]
@@ -2106,8 +2131,7 @@ mod tests {
             .collect();
         filter.items.set(items(&["last"]));
         let last = filter.request();
-        filter.answer_and_show(last, &["last"], &["last"]);
-
+        last.answer(items(&["last"]));
         for request in superseded {
             request.answer(items(&["superseded"]));
         }

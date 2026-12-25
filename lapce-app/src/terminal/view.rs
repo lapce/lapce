@@ -8,7 +8,7 @@ use alacritty_terminal::{
 };
 use floem::{
     Renderer, View, ViewId,
-    context::{EventCx, LayoutChangedListener, PaintCx},
+    context::{EventCx, PaintCx},
     event::{Event, EventPropagation, listener::EventListenerTrait},
     kurbo::Stroke,
     peniko::{
@@ -91,7 +91,7 @@ pub fn terminal_view(
     workspace: Arc<LapceWorkspace>,
 ) -> TerminalView {
     let id = ViewId::new();
-    id.register_listener(LayoutChangedListener::listener_key());
+    id.register_listener(floem::event::listener::LayoutChanged::listener_key());
 
     Effect::new(move |_| {
         let raw = raw.get();
@@ -529,7 +529,9 @@ impl View for TerminalView {
     }
 
     fn event(&mut self, cx: &mut EventCx) -> EventPropagation {
-        if let Some(layout) = LayoutChangedListener::extract(&cx.event) {
+        if let Some(layout) =
+            floem::event::listener::LayoutChanged::extract(&cx.event)
+        {
             self.resize(layout.new_box.size());
         }
         EventPropagation::Continue

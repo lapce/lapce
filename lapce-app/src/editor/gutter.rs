@@ -1,6 +1,6 @@
 use floem::{
     Renderer, View, ViewId,
-    context::{LayoutChangedListener, PaintCx},
+    context::PaintCx,
     event::{EventCx, EventPropagation, listener::EventListenerTrait},
     peniko::kurbo::{Point, Rect, Size},
     reactive::{Memo, SignalGet, SignalWith},
@@ -25,7 +25,7 @@ pub fn editor_gutter_view(
     gutter_padding_right: Memo<f32>,
 ) -> EditorGutterView {
     let id = ViewId::new();
-    id.register_listener(LayoutChangedListener::listener_key());
+    id.register_listener(floem::event::listener::LayoutChanged::listener_key());
 
     EditorGutterView {
         id,
@@ -116,7 +116,9 @@ impl View for EditorGutterView {
     }
 
     fn event(&mut self, cx: &mut EventCx) -> EventPropagation {
-        if let Some(layout) = LayoutChangedListener::extract(&cx.event) {
+        if let Some(layout) =
+            floem::event::listener::LayoutChanged::extract(&cx.event)
+        {
             self.width = layout.new_box.width();
         }
         EventPropagation::Continue

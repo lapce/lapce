@@ -9,7 +9,8 @@ use alacritty_terminal::{
 };
 use anyhow::anyhow;
 use floem::{
-    event::KeyEvent,
+    event::{KeyEvent, PointerWheelEvent},
+    kurbo::Size,
     reactive::{RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
     ui_events::keyboard::{Key, Modifiers, NamedKey},
     views::editor::text::SystemClipboard,
@@ -631,9 +632,11 @@ impl TerminalData {
         }
     }
 
-    pub fn wheel_scroll(&self, delta: f64) {
+    /// Scrolls as far as `event` says. A line of it is a row.
+    pub fn wheel_scroll(&self, event: &PointerWheelEvent) {
         let config = self.common.config.get_untracked();
         let step = config.terminal_line_height() as f64;
+        let delta = event.scroll_delta(Some(Size::new(step, step)), None).y;
         let raw = self.raw.get_untracked();
         let mut raw = raw.write();
         raw.scroll_delta -= delta;
