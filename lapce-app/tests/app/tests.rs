@@ -1048,6 +1048,22 @@ pub const ALL: &[Test] = &[
         a_message_wraps_a_long_path,
     ),
     Test::headless_only(
+        "two_quick_clicks_on_the_x_close_two_messages",
+        two_quick_clicks_on_the_x_close_two_messages,
+    ),
+    Test::headless_only(
+        "two_quick_clicks_on_the_x_leave_the_third_message",
+        two_quick_clicks_on_the_x_leave_the_third_message,
+    ),
+    Test::headless_only(
+        "a_message_that_comes_between_two_clicks_stays",
+        a_message_that_comes_between_two_clicks_stays,
+    ),
+    Test::headless_only(
+        "a_double_click_on_a_messages_text_closes_that_one",
+        a_double_click_on_a_messages_text_closes_that_one,
+    ),
+    Test::headless_only(
         "a_file_that_was_not_there_and_was_made_since_is_asked_about",
         a_file_that_was_not_there_and_was_made_since_is_asked_about,
     ),
@@ -10058,11 +10074,79 @@ fn an_autosave_due_as_the_file_is_deleted_does_not_write_it() {
     assert!(messages.is_empty(), "no message: {messages:?}");
 }
 
+/// Shows `texts` as messages, in order.
+fn show_messages(lapce: &mut Lapce, texts: &'static [&'static str]) {
+    with_first_tab(lapce, move |tab| {
+        for text in texts {
+            tab.common.show_error("Said", text.to_string());
+        }
+    });
+    lapce.settle();
+}
+
+/// The middle of the X of the first message.
+fn first_messages_x(lapce: &mut Lapce) -> (f64, f64) {
+    let outline = lapce.snapshot();
+    let title = find_node(&outline, "Label value=\"Said\"").and_then(bounds);
+    let (left, top, _, height) = title.expect("a message");
+    let x = nodes(&outline)
+        .filter(|node| node.trim_start().starts_with("Button \"Close\""))
+        .filter_map(bounds)
+        .find(|(x, y, _, _)| *x > left && (*y - top).abs() < height)
+        .unwrap_or_else(|| panic!("no X in\n{outline}"));
+    (x.0 + x.2 / 2.0, x.1 + x.3 / 2.0)
+}
+
+fn two_quick_clicks_on_the_x_close_two_messages() {
+    let mut lapce = Lapce::start(two_files());
+    show_messages(&mut lapce, &["one", "two"]);
+    let (x, y) = first_messages_x(&mut lapce);
+    lapce.click_at(x, y);
+    lapce.click_at(x, y);
+    lapce.settle();
+    assert!(messages(&lapce).is_empty(), "{:?}", messages(&lapce));
+}
+
+fn two_quick_clicks_on_the_x_leave_the_third_message() {
+    let mut lapce = Lapce::start(two_files());
+    show_messages(&mut lapce, &["one", "two", "three"]);
+    let (x, y) = first_messages_x(&mut lapce);
+    lapce.click_at(x, y);
+    lapce.click_at(x, y);
+    lapce.settle();
+    assert_eq!(messages(&lapce), ["three"]);
+}
+
+fn a_message_that_comes_between_two_clicks_stays() {
+    let mut lapce = Lapce::start(two_files());
+    show_messages(&mut lapce, &["one", "two"]);
+    let (x, y) = first_messages_x(&mut lapce);
+    lapce.click_at(x, y);
+    show_messages(&mut lapce, &["three"]);
+    lapce.click_at(x, y);
+    lapce.settle();
+    assert_eq!(messages(&lapce), ["three"]);
+}
+
+fn a_double_click_on_a_messages_text_closes_that_one() {
+    let mut lapce = Lapce::start(two_files());
+    show_messages(&mut lapce, &["one", "two", "three"]);
+    let outline = lapce.snapshot();
+    let text = find_node(&outline, "Label value=\"two\"").and_then(bounds);
+    let (x, y, width, height) = text.expect("the text");
+    let middle = (x + width / 2.0, y + height / 2.0);
+    lapce.click_at(middle.0, middle.1);
+    assert_eq!(messages(&lapce), ["one", "two", "three"], "after one click");
+    lapce.click_at(middle.0, middle.1);
+    lapce.settle();
+    assert_eq!(messages(&lapce), ["one", "three"]);
+}
+
 fn messages(lapce: &Lapce) -> Vec<String> {
     read_first_tab(lapce, |tab| {
         use floem::reactive::SignalGet;
         let messages = tab.messages.get_untracked();
-        messages.into_iter().map(|(_, m)| m.message).collect()
+        messages.into_iter().map(|m| m.message.message).collect()
     })
 }
 
