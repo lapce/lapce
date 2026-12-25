@@ -1497,6 +1497,10 @@ pub const ALL: &[Test] = &[
         "a_rename_that_fails_on_the_disk_keeps_the_file_watched",
         a_rename_that_fails_on_the_disk_keeps_the_file_watched,
     ),
+    Test::headless_only(
+        "uninstall_leaves_a_theme_plugin_outside_the_plugins_folder",
+        uninstall_leaves_a_theme_plugin_outside_the_plugins_folder,
+    ),
 ];
 
 fn the_explorer_lists_the_fixtures_files() {
@@ -12965,4 +12969,26 @@ fn a_setting_is_written_half_a_second_after_the_last_key() {
     lapce.wait_until("font-size = 17 in settings.toml", || {
         written().contains("font-size = 17")
     });
+}
+
+fn uninstall_leaves_a_theme_plugin_outside_the_plugins_folder() {
+    let about = "name = \"own\"\nversion = \"0.1.0\"\nauthor = \"test\"\n\
+                 display-name = \"Own Theme\"\ndescription = \"\"\n";
+    let fixture = Fixture::new().file("own/volt.toml", about);
+    let folder = fixture.workspace().join("own");
+    let installed = fixture.profile().join("data").join("plugins").join("own");
+    std::fs::create_dir_all(&installed).unwrap();
+    std::fs::write(installed.join("volt.toml"), about).unwrap();
+    let mut lapce = Lapce::start(fixture);
+    let uninstall = |lapce: &mut Lapce, folder: &std::path::Path| {
+        let volt = lapce_proxy::plugin::wasi::load_volt(folder).unwrap();
+        with_first_tab(lapce, move |tab| tab.plugin.uninstall_volt(volt));
+    };
+    uninstall(&mut lapce, &folder);
+    lapce.wait_for("the message", |o| {
+        o.contains("Could not uninstall Own Theme: Lapce did not install it")
+    });
+    assert!(folder.join("volt.toml").exists());
+    uninstall(&mut lapce, &installed);
+    lapce.wait_until("the installed one is gone", || !installed.exists());
 }

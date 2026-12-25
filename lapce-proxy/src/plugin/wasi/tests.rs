@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, process::Command};
 
 use lapce_rpc::plugin::VoltMetadata;
 use serde_json::{Value, json};
@@ -255,4 +255,79 @@ fn disabled_plugins_find_no_volt_in_the_plugins_folder_or_the_extra_paths() {
         Vec::<String>::new(),
         "plugins found when disabled"
     );
+}
+
+/// A volt that answers `initialize`, so that Lapce sends it a second message, and tells of each
+/// message once it has read its stdin until nothing is left. Then it does what `end` says.
+pub fn volt(end: &str) -> String {
+    let answer =
+        json!({ "jsonrpc": "2.0", "id": 0, "result": { "capabilities": {} } });
+    let told = json!({
+        "jsonrpc": "2.0",
+        "method": "window/showMessage",
+        "params": { "type": 3, "message": "message 0" },
+    });
+    let (answer, told) = (answer.to_string(), told.to_string());
+    let digit = 4096 + told.find("message 0").unwrap() + "message ".len();
+    let (answer_len, told_len) = (answer.len(), told.len());
+    let quoted = |text: &str| text.replace('"', "\\\"");
+    let (answer, told) = (quoted(&answer), quoted(&told));
+    format!(
+        r#"(module
+  (import "wasi_snapshot_preview1" "fd_read"
+    (func $fd_read (param i32 i32 i32 i32) (result i32)))
+  (import "wasi_snapshot_preview1" "fd_write"
+    (func $fd_write (param i32 i32 i32 i32) (result i32)))
+  (import "wasi_snapshot_preview1" "proc_exit" (func $proc_exit (param i32)))
+  (import "lapce" "host_handle_rpc" (func $host_handle_rpc))
+  (memory (export "memory") 2)
+  (data (i32.const 2048) "{answer}")
+  (data (i32.const 4096) "{told}")
+  (global $messages (mut i32) (i32.const 0))
+  (func $send (param $text i32) (param $len i32)
+    (i32.store (i32.const 0) (local.get $text))
+    (i32.store (i32.const 4) (local.get $len))
+    (drop (call $fd_write
+      (i32.const 1) (i32.const 0) (i32.const 1) (i32.const 8)))
+    (call $host_handle_rpc))
+  (func $read (result i32)
+    (local $all i32)
+    (loop $more
+      (i32.store (i32.const 0) (i32.const 65536))
+      (i32.store (i32.const 4) (i32.const 65536))
+      (drop (call $fd_read
+        (i32.const 0) (i32.const 0) (i32.const 1) (i32.const 8)))
+      (local.set $all (i32.add (local.get $all) (i32.load (i32.const 8))))
+      (br_if $more (i32.load (i32.const 8))))
+    (local.get $all))
+  (func (export "handle_rpc")
+    (if (i32.eqz (call $read)) (then return))
+    (global.set $messages (i32.add (global.get $messages) (i32.const 1)))
+    (i32.store8 (i32.const {digit})
+      (i32.add (i32.const 48) (global.get $messages)))
+    (call $send (i32.const 4096) (i32.const {told_len}))
+    (if (i32.eq (global.get $messages) (i32.const 1))
+      (then (call $send (i32.const 2048) (i32.const {answer_len}))))
+    {end}))"#
+    )
+}
+
+/// Whether this is the process that runs `test` alone. If not, runs it in one and fails with it:
+/// for a test that has folders of its own for all of Lapce, or can end the process.
+pub fn is_alone(test: &str) -> bool {
+    const ALONE: &str = "LAPCE_TEST_ALONE";
+    if std::env::var_os(ALONE).is_some() {
+        return true;
+    }
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test, "--nocapture"])
+        .env(ALONE, "1")
+        .output()
+        .unwrap();
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    let (told, errors) = (text(&output.stdout), text(&output.stderr));
+    let status = output.status;
+    assert!(status.success(), "{status}\n{told}\n{errors}");
+    assert!(told.contains("1 passed"), "no such test: {told}");
+    false
 }

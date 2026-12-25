@@ -334,10 +334,14 @@ impl ProxyHandler for Dispatcher {
                 }
             }
             RemoveVolt { volt } => {
-                self.catalog_rpc.remove_volt(volt);
+                if let Err(err) = self.catalog_rpc.remove_volt(volt) {
+                    tracing::error!("{:?}", err);
+                }
             }
             DisableVolt { volt } => {
-                self.catalog_rpc.stop_volt(volt);
+                if let Err(err) = self.catalog_rpc.stop_volt(volt) {
+                    tracing::error!("{:?}", err);
+                }
             }
             EnableVolt { volt } => {
                 if let Err(err) = self.catalog_rpc.enable_volt(volt) {
