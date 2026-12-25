@@ -562,7 +562,10 @@ impl PluginData {
         let db = LapceDb::global();
         db.save_workspace_disabled_volts(
             self.common.workspace.clone(),
-            self.disabled.get_untracked().into_iter().collect(),
+            self.workspace_disabled
+                .get_untracked()
+                .into_iter()
+                .collect(),
         );
     }
 
@@ -575,7 +578,10 @@ impl PluginData {
         let db = LapceDb::global();
         db.save_workspace_disabled_volts(
             self.common.workspace.clone(),
-            self.disabled.get_untracked().into_iter().collect(),
+            self.workspace_disabled
+                .get_untracked()
+                .into_iter()
+                .collect(),
         );
     }
 
