@@ -104,7 +104,7 @@ fn installed_view(plugin: PluginData) -> impl View {
         Stack::new()
             .children((
                 Stack::new()
-                    .stateful_children(
+                    .children_from(
                         move || icon.get(),
                         move |icon| match icon {
                             None => Img::new(move || VOLT_DEFAULT_PNG.to_vec())
@@ -307,7 +307,7 @@ fn available_view(plugin: PluginData, core_rpc: CoreRpcHandler) -> impl View {
         Stack::new()
             .children((
                 Stack::new()
-                    .stateful_children(
+                    .children_from(
                         move || icon.get(),
                         move |icon| match icon {
                             None => Img::new(move || VOLT_DEFAULT_PNG.to_vec())
