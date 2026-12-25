@@ -1497,6 +1497,10 @@ pub const ALL: &[Test] = &[
         "a_rename_that_fails_on_the_disk_keeps_the_file_watched",
         a_rename_that_fails_on_the_disk_keeps_the_file_watched,
     ),
+    Test::headless_only(
+        "a_plugin_off_for_a_workspace_is_off_there_alone_after_a_restart",
+        a_plugin_off_for_a_workspace_is_off_there_alone_after_a_restart,
+    ),
 ];
 
 fn the_explorer_lists_the_fixtures_files() {
@@ -12965,4 +12969,42 @@ fn a_setting_is_written_half_a_second_after_the_last_key() {
     lapce.wait_until("font-size = 17 in settings.toml", || {
         written().contains("font-size = 17")
     });
+}
+
+fn a_plugin_off_for_a_workspace_is_off_there_alone_after_a_restart() {
+    let volt = |name: &str| lapce_rpc::plugin::VoltInfo {
+        name: name.to_string(),
+        version: "0.1.0".to_string(),
+        display_name: name.to_string(),
+        author: "test".to_string(),
+        description: String::new(),
+        repository: None,
+        wasm: true,
+        updated_at_ts: 0,
+    };
+    // The names of the plugins that are off everywhere, and in this workspace.
+    let off = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| {
+            use floem::reactive::SignalGet;
+            let plugin = &tab.plugin;
+            [plugin.disabled, plugin.workspace_disabled].map(|off| {
+                off.get_untracked()
+                    .into_iter()
+                    .map(|id| id.name)
+                    .collect::<Vec<_>>()
+            })
+        })
+    };
+    let (everywhere, here) = (volt("everywhere"), volt("here"));
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    let turned_off = here.clone();
+    with_first_tab(&mut lapce, move |tab| {
+        tab.plugin.disable_volt(everywhere);
+        tab.plugin.disable_volt_for_ws(turned_off);
+    });
+    let mut lapce = restart(lapce);
+    assert_eq!(off(&lapce), [vec!["everywhere"], vec!["here"]]);
+    with_first_tab(&mut lapce, move |tab| tab.plugin.enable_volt_for_ws(here));
+    let lapce = restart(lapce);
+    assert_eq!(off(&lapce), [vec!["everywhere"], vec![]]);
 }
