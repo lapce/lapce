@@ -44,6 +44,7 @@
 - Fix typed letters showing late in the find field, the palette and other inputs
 - Fix the text of a question or a message running out of its box: it wraps, and a long name or path is broken
 - Fix a diff that stops before its end after its hidden lines are shown, or does not scroll at all
+- Fix errors that the status line counted but that had no mark and were not in the Problems panel, such as Rust's syntax errors
 - Fix the global search building every file it found, not only those in view (<https://github.com/lapce/lapce/issues/4044>)
 - Fix Lapce's windows having no icon of their own in a Wayland dock. On X11 the window class is `dev.lapce.lapce` now, no longer `lapce`
 

@@ -1072,7 +1072,6 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_new_file_made_by_another_program_and_deleted_is_marked_after_a_restart", a_new_file_made_by_another_program_and_deleted_is_marked_after_a_restart),
     #[cfg(not(windows))]
     Test::headless_only("a_folder_moved_away_and_back_marks_and_unmarks_its_file", a_folder_moved_away_and_back_marks_and_unmarks_its_file),
-    #[cfg(unix)]
     Test::headless_only("an_autosave_that_fails_again_after_a_save_says_so_again", an_autosave_that_fails_again_after_a_save_says_so_again),
     Test::headless_only(
         "autosave_does_not_write_a_deleted_file_again",
@@ -1277,6 +1276,42 @@ pub const ALL: &[Test] = &[
         going_back_and_forward_leads_to_a_renamed_file,
     ),
     Test::headless_only(
+        "an_error_of_no_width_has_a_mark_and_is_listed",
+        an_error_of_no_width_has_a_mark_and_is_listed,
+    ),
+    Test::headless_only(
+        "next_error_goes_from_each_to_the_next",
+        next_error_goes_from_each_to_the_next,
+    ),
+    Test::headless_only(
+        "next_error_goes_by_the_place_after_an_edit",
+        next_error_goes_by_the_place_after_an_edit,
+    ),
+    Test::headless_only(
+        "each_error_has_its_place_and_its_line",
+        each_error_has_its_place_and_its_line,
+    ),
+    Test::headless_only(
+        "a_new_message_at_the_same_place_is_shown",
+        a_new_message_at_the_same_place_is_shown,
+    ),
+    Test::headless_only(
+        "every_counted_error_of_a_file_is_listed",
+        every_counted_error_of_a_file_is_listed,
+    ),
+    Test::headless_only(
+        "every_counted_error_of_an_unended_line_is_listed",
+        every_counted_error_of_an_unended_line_is_listed,
+    ),
+    Test::headless_only(
+        "every_counted_error_of_an_empty_file_is_listed",
+        every_counted_error_of_an_empty_file_is_listed,
+    ),
+    Test::headless_only(
+        "an_error_of_no_width_leads_to_its_own_place",
+        an_error_of_no_width_leads_to_its_own_place,
+    ),
+    Test::headless_only(
         "a_renamed_files_problems_are_those_of_its_new_name",
         a_renamed_files_problems_are_those_of_its_new_name,
     ),
@@ -1339,6 +1374,10 @@ pub const ALL: &[Test] = &[
     ),
     Test::headless_only("an_untitled_file_saved_once_and_deleted_is_marked_after_a_restart", an_untitled_file_saved_once_and_deleted_is_marked_after_a_restart),
     Test::headless_only("a_server_is_told_the_language_of_the_new_name", a_server_is_told_the_language_of_the_new_name),
+    Test::headless_only(
+        "a_save_evens_the_line_endings_out",
+        a_save_evens_the_line_endings_out,
+    ),
     Test::headless_only(
         "changes_just_before_a_folder_is_renamed_are_taken",
         changes_just_before_a_folder_is_renamed_are_taken,
@@ -5877,9 +5916,9 @@ fn the_status_bar_counts_errors_and_warnings() {
             .get_diagnostic_data(&path)
             .diagnostics
             .set(im::vector![
-                diagnostic(DiagnosticSeverity::ERROR),
-                diagnostic(DiagnosticSeverity::WARNING),
-                diagnostic(DiagnosticSeverity::WARNING),
+                diagnostic(DiagnosticSeverity::ERROR).into(),
+                diagnostic(DiagnosticSeverity::WARNING).into(),
+                diagnostic(DiagnosticSeverity::WARNING).into(),
             ]);
     });
     lapce.settle();
@@ -6156,10 +6195,13 @@ fn each_state_reaches_the_semantics_stream_without_a_frame() {
         main_split
             .get_diagnostic_data(&a)
             .diagnostics
-            .set(im::vector![lsp_types::Diagnostic {
-                severity: Some(lsp_types::DiagnosticSeverity::ERROR),
-                ..lsp_types::Diagnostic::default()
-            }]);
+            .set(im::vector![
+                lsp_types::Diagnostic {
+                    severity: Some(lsp_types::DiagnosticSeverity::ERROR),
+                    ..lsp_types::Diagnostic::default()
+                }
+                .into()
+            ]);
         let update = updates.next_update();
         check(
             "the error count",
@@ -6192,10 +6234,13 @@ fn each_state_reaches_the_semantics_stream_without_a_frame() {
         main_split
             .get_diagnostic_data(&b)
             .diagnostics
-            .set(im::vector![lsp_types::Diagnostic {
-                severity: Some(lsp_types::DiagnosticSeverity::WARNING),
-                ..lsp_types::Diagnostic::default()
-            }]);
+            .set(im::vector![
+                lsp_types::Diagnostic {
+                    severity: Some(lsp_types::DiagnosticSeverity::WARNING),
+                    ..lsp_types::Diagnostic::default()
+                }
+                .into()
+            ]);
         let update = updates.next_update();
         check(
             "the warning count",
@@ -9712,8 +9757,23 @@ fn two_windows_on_one_folder_ask_about_each_others_saves() {
     save_and_answer(&mut lapce, "a.txt", "Overwrite");
     wait_saved(&mut lapce, "a.txt", "FIRST alpha\n");
     lapce.run_command("Go To Next Window Tab");
+    // Its own text was saved, so it takes the first one's.
+    let a = path.clone();
+    lapce.wait_until_app(
+        "the second has taken the first one's text",
+        move |lapce| {
+            let a = a.clone();
+            lapce.with_app(move |app| {
+                use floem::reactive::SignalWith;
+                let docs = app.active_window_tab().unwrap().main_split.docs;
+                docs.with_untracked(|docs| {
+                    let text = docs[&a].buffer.with_untracked(|b| b.to_string());
+                    text == "FIRST alpha\n"
+                })
+            })
+        },
+    );
     in_second(&mut lapce, "THIRD ");
-    // Its own text was saved, so it has taken the first one's.
     lapce.wait_until("the second saves over what it has taken", || {
         std::fs::read_to_string(&path)
             .is_ok_and(|text| text == "THIRD FIRST alpha\n")
@@ -10726,6 +10786,378 @@ fn back_and_forward_over_a_rename(in_the_group: bool) {
     assert_eq!(active(&lapce), ("beta\n".to_string(), 1, 0), "forward");
 }
 
+fn an_error_of_no_width_has_a_mark_and_is_listed() {
+    use crate::language_server::{Script, error_at};
+    let errors = vec![
+        error_at(0, 4, "before a word"),
+        error_at(0, 7, "at a line's end"),
+        error_at(1, 0, "on an empty line"),
+        error_at(3, 0, "at the text's end"),
+    ];
+    let fixture = Fixture::new().file("a.txt", "one two\n\nend\n");
+    let fixture = fixture.settings("[editor]\nonly-render-error-styling = false\n");
+    let fixture = fixture.language_server(Script::new().on_open(errors));
+    let mut lapce = Lapce::start(fixture);
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.click_panel_switcher("Problems");
+    for message in [
+        "before a word",
+        "at a line's end",
+        "on an empty line",
+        "at the text's end",
+    ] {
+        lapce.wait_for(&format!("{message:?} in the list"), |o| {
+            has_node(o, &format!("Label value=\"{message}\""))
+        });
+    }
+    // Each line's underlined places, and the messages after its text.
+    let marks = read_first_tab(&lapce, |tab| {
+        use floem::reactive::SignalGet;
+        let editor = tab.main_split.active_editor.get_untracked().unwrap();
+        (0..4)
+            .map(|line| {
+                let layout = editor.editor.text_layout(line);
+                let waves = layout.extra_style.iter().filter(|style| {
+                    style.wave_line.is_some() && style.width.unwrap_or(0.0) > 0.0
+                });
+                let messages = layout.phantom_text.text.iter();
+                let messages: Vec<_> =
+                    messages.map(|t| t.text.trim().to_string()).collect();
+                (waves.count(), messages)
+            })
+            .collect::<Vec<_>>()
+    });
+    let expected = [
+        (2, vec!["before a word", "at a line's end"]),
+        (0, vec!["on an empty line"]),
+        (0, vec![]),
+        (0, vec!["at the text's end"]),
+    ];
+    let expected = expected.map(|(waves, messages)| {
+        let messages: Vec<_> = messages.into_iter().map(String::from).collect();
+        (waves, messages)
+    });
+    assert_eq!(marks, expected);
+}
+
+/// The errors that the status line counts, and the messages in the problem panel's list.
+fn counted_and_listed(lapce: &mut Lapce) -> (Option<String>, Vec<String>) {
+    let outline = lapce.snapshot();
+    let counted = status_counts(&outline).0.map(String::from);
+    let rows = problem_rows(&outline);
+    (counted, rows.into_iter().map(|row| row.2).collect())
+}
+
+fn error_over(from: (u32, u32), to: (u32, u32), message: &str) -> serde_json::Value {
+    json!({
+        "range": {
+            "start": { "line": from.0, "character": from.1 },
+            "end": { "line": to.0, "character": to.1 },
+        },
+        "severity": 1,
+        "message": message,
+    })
+}
+
+fn open_with_errors(
+    text: &str,
+    errors: Vec<serde_json::Value>,
+    count: &str,
+) -> Lapce {
+    let script = crate::language_server::Script::new().on_open(errors);
+    let fixture = Fixture::new()
+        .file("a.txt", text)
+        .settings("[editor]\nonly-render-error-styling = false\n");
+    let mut lapce = Lapce::start(fixture.language_server(script));
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.wait_for("the errors", |o| status_counts(o).0 == Some(count));
+    lapce
+}
+
+fn next_error_goes_from_each_to_the_next() {
+    let errors = vec![
+        error_over((0, 4), (0, 4), "between"),
+        error_over((0, 90), (0, 95), "past the line's end"),
+        error_over((1, 0), (1, 0), "empty line"),
+        error_over((70, 3), (80, 1), "past the text's end"),
+    ];
+    let mut lapce = open_with_errors("one two\n\nend\n", errors, "4");
+    with_first_tab(&mut lapce, |tab| {
+        use floem::reactive::{SignalGet, SignalUpdate};
+        let editor = tab.main_split.active_editor.get_untracked().unwrap();
+        editor.cursor().update(|c| {
+            c.set_offset(
+                0,
+                lapce_core::cursor::CursorAffinity::Backward,
+                false,
+                false,
+            )
+        });
+    });
+    lapce.settle();
+    let mut carets = Vec::new();
+    for _ in 0..6 {
+        lapce.run_command("Next Error");
+        lapce.settle();
+        carets.push(editors_on(&lapce, "a.txt")[0].caret);
+    }
+    assert_eq!(carets, [4, 7, 8, 13, 4, 7]);
+}
+
+fn next_error_goes_by_the_place_after_an_edit() {
+    let errors = vec![
+        error_over((3, 0), (3, 1), "first"),
+        error_over((4, 0), (4, 1), "second"),
+    ];
+    let mut lapce = open_with_errors("a\nb\nc\nd\ne\nf\n", errors, "2");
+    // The first three lines go, and the server has said nothing yet.
+    with_first_tab(&mut lapce, |tab| {
+        use floem::reactive::SignalGet;
+        use lapce_core::{editor::EditType, selection::Selection};
+        let editor = tab.main_split.active_editor.get_untracked().unwrap();
+        editor.doc().do_raw_edit(
+            &[(
+                Selection::region(
+                    0,
+                    6,
+                    lapce_core::cursor::CursorAffinity::Backward,
+                ),
+                "",
+            )],
+            EditType::Delete,
+        );
+    });
+    lapce.settle();
+    assert_eq!(active_editor_text(&lapce), "d\ne\nf\n");
+    with_first_tab(&mut lapce, |tab| {
+        use floem::reactive::{SignalGet, SignalUpdate};
+        let editor = tab.main_split.active_editor.get_untracked().unwrap();
+        editor.cursor().update(|c| {
+            c.set_offset(
+                0,
+                lapce_core::cursor::CursorAffinity::Backward,
+                false,
+                false,
+            )
+        });
+    });
+    lapce.settle();
+    let mut carets = Vec::new();
+    for _ in 0..4 {
+        lapce.run_command("Next Error");
+        lapce.settle();
+        carets.push(editors_on(&lapce, "a.txt")[0].caret);
+    }
+    assert_eq!(carets, [2, 0, 2, 0]);
+}
+
+/// For each line: the widths of its waves, whether it has a coloured background, and its messages.
+fn marks_of_lines(
+    lapce: &Lapce,
+    lines: usize,
+) -> Vec<(Vec<f64>, bool, Vec<String>)> {
+    read_first_tab(lapce, move |tab| {
+        use floem::reactive::SignalGet;
+        let editor = tab.main_split.active_editor.get_untracked().unwrap();
+        (0..lines)
+            .map(|line| {
+                let layout = editor.editor.text_layout(line);
+                let waves =
+                    layout.extra_style.iter().filter(|s| s.wave_line.is_some());
+                let waves = waves.map(|s| s.width.unwrap_or(-1.0).round()).collect();
+                let back = layout.extra_style.iter().any(|s| s.bg_color.is_some());
+                let texts = layout
+                    .phantom_text
+                    .text
+                    .iter()
+                    .map(|t| t.text.trim().to_string())
+                    .collect();
+                (waves, back, texts)
+            })
+            .collect()
+    })
+}
+
+/// The place of each error, by its message, in the order of the list.
+fn places_of_errors(lapce: &Lapce) -> Vec<(String, (usize, usize))> {
+    read_first_tab(lapce, |tab| {
+        use floem::reactive::{SignalGet, SignalWith};
+        let editor = tab.main_split.active_editor.get_untracked().unwrap();
+        editor.doc().diagnostics.diagnostics.with_untracked(|all| {
+            all.iter()
+                .map(|d| (d.diagnostic.message.clone(), d.range.unwrap()))
+                .collect()
+        })
+    })
+}
+
+fn each_error_has_its_place_and_its_line() {
+    let errors = vec![
+        error_over((0, 2), (0, 3), "narrow"),
+        error_over((0, 6), (0, 1), "reversed"),
+        error_over((1, 0), (2, 0), "up to the next line"),
+        error_over((2, 3), (2, 3), "expected more"),
+    ];
+    let mut lapce = open_with_errors("one two\nend\nabc\nlast\n", errors, "4");
+    let place = |message: &str, start, end| (message.to_string(), (start, end));
+    let expected = [
+        place("reversed", 1, 6),
+        place("narrow", 2, 3),
+        place("up to the next line", 8, 12),
+        place("expected more", 15, 15),
+    ];
+    assert_eq!(places_of_errors(&lapce), expected);
+    let messages = |lapce: &Lapce| {
+        marks_of_lines(lapce, 5)
+            .into_iter()
+            .map(|line| line.2)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        messages(&lapce),
+        [
+            vec!["reversed", "narrow"],
+            vec!["up to the next line"],
+            vec!["expected more"],
+            vec![],
+            vec![]
+        ]
+    );
+    // What is typed at the start of an error is not of it, and an error of no width goes along
+    // with a line that is begun at its place.
+    let edit = |lapce: &mut Lapce, at: usize, text: &'static str| {
+        with_first_tab(lapce, move |tab| {
+            use floem::reactive::SignalGet;
+            use lapce_core::{
+                cursor::CursorAffinity, editor::EditType, selection::Selection,
+            };
+            let editor = tab.main_split.active_editor.get_untracked().unwrap();
+            editor.doc().do_raw_edit(
+                &[(Selection::caret(at, CursorAffinity::Backward), text)],
+                EditType::InsertChars,
+            );
+        });
+        lapce.settle();
+    };
+    edit(&mut lapce, 15, "\n");
+    assert_eq!(places_of_errors(&lapce)[3], place("expected more", 16, 16));
+    assert_eq!(
+        messages(&lapce)[2..4],
+        [vec![], vec!["expected more".to_string()]]
+    );
+    edit(&mut lapce, 8, "xy");
+    assert_eq!(
+        places_of_errors(&lapce)[2],
+        place("up to the next line", 10, 14)
+    );
+}
+
+fn a_new_message_at_the_same_place_is_shown() {
+    let script = crate::language_server::Script::new()
+        .on_open(vec![error_over((0, 0), (0, 3), "the old one")])
+        .on_change(vec![error_over((0, 0), (0, 3), "the new one")]);
+    let mut lapce = Lapce::start(
+        Fixture::new()
+            .file("a.txt", "one\n")
+            .language_server(script),
+    );
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.click_panel_switcher("Problems");
+    lapce.wait_for("the old one", |o| {
+        has_node(o, "ListBoxOption \"the old one\"")
+    });
+    with_first_tab(&mut lapce, |tab| {
+        use floem::reactive::SignalGet;
+        use lapce_core::{
+            cursor::CursorAffinity, editor::EditType, selection::Selection,
+        };
+        let editor = tab.main_split.active_editor.get_untracked().unwrap();
+        editor.doc().do_raw_edit(
+            &[(Selection::caret(4, CursorAffinity::Backward), "x")],
+            EditType::InsertChars,
+        );
+    });
+    lapce.wait_for_within(Duration::from_secs(5), "the new one", |o| {
+        has_node(o, "ListBoxOption \"the new one\"")
+    });
+}
+
+fn every_counted_error_is_listed(text: &str) {
+    use crate::language_server::Script;
+    let error = error_over;
+    let errors = vec![
+        error((0, 1), (0, 1), "same"),
+        error((0, 1), (0, 1), "same"),
+        error((0, 1), (0, 1), "same place"),
+        error((0, 4), (0, 1), "reversed"),
+        error((0, 2), (2, 1), "over lines"),
+        error((1, 0), (2, 0), "up to a line's start"),
+        error((0, 90), (0, 95), "past the line's end"),
+        error((70, 3), (80, 1), "past the text's end"),
+    ];
+    let mut messages: Vec<_> = errors
+        .iter()
+        .map(|e| e["message"].as_str().unwrap().to_string())
+        .collect();
+    messages.sort();
+    let expected = (Some("8".to_string()), messages);
+    let fixture = Fixture::new().file("a.txt", text);
+    let script = Script::new().on_open(errors.clone());
+    let mut lapce = Lapce::start(fixture.language_server(script));
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.click_panel_switcher("Problems");
+    lapce.wait_for("the errors", |o| status_counts(o).0 == Some("8"));
+    assert_eq!(counted_and_listed(&mut lapce), expected, "of {text:?}");
+    // The server says nothing of the change, so all stay.
+    type_unsaved(&mut lapce, "new ");
+    assert_eq!(counted_and_listed(&mut lapce), expected, "after a change");
+    lapce.press_command_key("a", &[]);
+    lapce.press_key("Backspace", &[]);
+    lapce.settle();
+    assert_eq!(active_editor_text(&lapce), "");
+    assert_eq!(counted_and_listed(&mut lapce), expected, "with no text");
+}
+
+fn every_counted_error_of_a_file_is_listed() {
+    every_counted_error_is_listed("alpha\nbeta\ngamma\n");
+}
+
+fn every_counted_error_of_an_unended_line_is_listed() {
+    every_counted_error_is_listed("no line ending");
+}
+
+fn every_counted_error_of_an_empty_file_is_listed() {
+    every_counted_error_is_listed("");
+}
+
+/// Not that of the character which is underlined for it.
+fn an_error_of_no_width_leads_to_its_own_place() {
+    use crate::language_server::{Script, error_at};
+    let script = Script::new().on_open(vec![error_at(0, 5, "expected more")]);
+    let fixture = two_files().language_server(script);
+    let mut lapce = Lapce::start(fixture);
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.click_panel_switcher("Problems");
+    lapce.wait_for("the error", |o| status_counts(o).0 == Some("1"));
+    lapce.click_node("ListBoxOption \"expected more\"");
+    lapce.settle();
+    assert_eq!(editors_on(&lapce, "a.txt")[0].caret, 5);
+    with_first_tab(&mut lapce, |tab| {
+        use floem::reactive::SignalGet;
+        let editor = tab.main_split.active_editor.get_untracked().unwrap();
+        editor.get_code_actions();
+    });
+    let fixture = lapce.fixture.clone();
+    lapce.wait_until("the server is asked how to mend it", move || {
+        fixture.server_received().iter().any(|m| {
+            m["method"] == "textDocument/codeAction"
+                && m["params"]["range"]["start"]["character"] == 5
+                && m["params"]["context"]["diagnostics"][0]["message"]
+                    == "expected more"
+        })
+    });
+}
+
 fn a_renamed_files_problems_are_those_of_its_new_name() {
     use crate::language_server::{Script, diagnostic};
     let script = Script::new().on_open(vec![diagnostic(0, 5, 1, "an error")]);
@@ -10746,8 +11178,11 @@ fn a_renamed_files_problems_are_those_of_its_new_name() {
                 });
             found.sort();
             let editor = tab.main_split.active_editor.get_untracked().unwrap();
-            let shown = editor.doc().diagnostics.diagnostics_span;
-            (found, shown.with_untracked(|spans| spans.iter().count()))
+            let shown = editor.doc().diagnostics.diagnostics;
+            let shown = shown.with_untracked(|all| {
+                all.iter().filter(|d| d.range.is_some()).count()
+            });
+            (found, shown)
         })
     };
     let of = |name: &str| (vec![(name.to_string(), 1)], 1);
@@ -11165,6 +11600,20 @@ fn an_autosave_that_fails_again_after_a_save_says_so_again() {
     assert_eq!(told, [1, 2]);
 }
 
+fn a_save_evens_the_line_endings_out() {
+    let text = "one\r\ntwo\nthree\r\nfour\r\n";
+    let mut lapce = Lapce::start(two_files().file("m.txt", text));
+    open_confirmed(&mut lapce, "m.txt");
+    type_unsaved(&mut lapce, "t");
+    save(&mut lapce);
+    let text = on_disk(&lapce, "m.txt").unwrap();
+    assert!(text.starts_with("tone"), "{text:?}");
+    let (crlf, lf) = (text.matches("\r\n").count(), text.matches('\n').count());
+    assert!(crlf == 0 || crlf == lf, "still mixed: {text:?}");
+    assert_eq!(text, active_editor_text(&lapce));
+    assert!(!editors_on(&lapce, "m.txt")[0].changed);
+}
+
 fn changes_just_before_a_folder_is_renamed_are_taken() {
     const FILES: usize = 40;
     let files = (0..FILES).map(|n| format!("f{n}.txt"));
@@ -11173,9 +11622,24 @@ fn changes_just_before_a_folder_is_renamed_are_taken() {
     });
     let mut lapce = Lapce::start(fixture);
     let workspace = lapce.fixture.workspace().to_path_buf();
-    for name in files.clone() {
-        open_path(&mut lapce, workspace.join("dir").join(name));
-    }
+    lapce.settle();
+    let paths: Vec<_> = files
+        .clone()
+        .map(|name| workspace.join("dir").join(name))
+        .collect();
+    with_first_tab(&mut lapce, |tab| {
+        for path in paths {
+            let location = lapce_app::editor::location::EditorLocation {
+                path,
+                position: None,
+                scroll_offset: None,
+                // Each in a tab of its own.
+                ignore_unconfirmed: true,
+                same_editor_tab: false,
+            };
+            tab.main_split.jump_to_location(location, None);
+        }
+    });
     for (from, to, text) in [
         ("dir", "moved", "theirs\n"),
         ("moved", "dir", "theirs again\n"),
