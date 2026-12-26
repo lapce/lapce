@@ -23,8 +23,10 @@
 
 ### Bug Fixes
 
+- Fix a crash with "RefCell already borrowed" on typing at the end of a long file whose lines are wrapped
 - Fix the two sides of a diff, its line numbers and its colours coming apart where a line wraps, and its last lines being out of reach
 - Fix lines of a diff being hidden again at every edit after they were expanded
+- Fix carets, errors, breakpoints and the view losing their lines when a formatter, a paste or its undo replaces the whole text of a file
 - Fix a crash on Windows when a workspace is closed while a plugin still waits for its language server to start
 - End the plugins, language servers and terminals of a window when it is closed and others stay open
 - Fix a crash on closing all tabs of a group, or when another program deletes an open file, with a tab other than the first active

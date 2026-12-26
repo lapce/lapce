@@ -755,6 +755,10 @@ pub const ALL: &[Test] = &[
         "snippet_placeholders_move_with_the_text",
         snippet_placeholders_move_with_the_text,
     ),
+    Test::headless_only("a_text_replaced_whole_by_an_edit_keeps_what_stands_on_its_lines", a_text_replaced_whole_by_an_edit_keeps_what_stands_on_its_lines),
+    Test::headless_only("a_letter_over_the_whole_text_and_its_undo_leave_the_other_pane_at_the_start", a_letter_over_the_whole_text_and_its_undo_leave_the_other_pane_at_the_start),
+    Test::headless_only("a_text_deleted_whole_and_its_undo_leave_the_other_pane_at_the_start", a_text_deleted_whole_and_its_undo_leave_the_other_pane_at_the_start),
+    Test::headless_only("a_breakpoint_stays_on_its_line_in_a_text_replaced_whole", a_breakpoint_stays_on_its_line_in_a_text_replaced_whole),
     Test::headless_only(
         "undo_and_redo_of_another_programs_change_keep_the_caret_within_the_text",
         undo_and_redo_of_another_programs_change_keep_the_caret_within_the_text,
@@ -1068,7 +1072,9 @@ pub const ALL: &[Test] = &[
     Test::headless_only("the_first_line_stays_in_a_view_made_anew", first_line::the_first_line_stays_in_a_view_made_anew),
     Test::headless_only("the_first_line_stays_in_a_view_made_anew_where_lines_wrap", first_line::the_first_line_stays_in_a_view_made_anew_where_lines_wrap),
     Test::headless_only("the_first_line_stays_over_letters_typed_in_view", first_line::the_first_line_stays_over_letters_typed_in_view),
+    Test::headless_only("letters_go_in_at_the_end_of_a_text_whose_lines_wrap", first_line::letters_go_in_at_the_end_of_a_text_whose_lines_wrap),
     Test::headless_only("the_first_line_stays_over_letters_typed_in_view_where_lines_wrap", first_line::the_first_line_stays_over_letters_typed_in_view_where_lines_wrap),
+    Test::headless_only("the_first_line_stays_when_a_line_right_above_it_is_laid_out", first_line::the_first_line_stays_when_a_line_right_above_it_is_laid_out),
     Test::headless_only("the_first_line_stays_over_a_change_above_it", first_line::the_first_line_stays_over_a_change_above_it),
     Test::headless_only("the_first_line_stays_over_a_change_above_it_where_lines_wrap", first_line::the_first_line_stays_over_a_change_above_it_where_lines_wrap),
     Test::headless_only("an_edit_in_one_pane_leaves_the_other_where_it_is", caret::an_edit_in_one_pane_leaves_the_other_where_it_is),
@@ -7418,7 +7424,7 @@ fn selections_move_with_the_text_another_program_changed() {
 fn a_caret_in_what_another_program_changed_stays_between_two_characters() {
     assert_eq!(
         selections_after_a_write("a12345b\n", &[(2, 2)], "a\u{e9}\u{e9}b\n"),
-        [(1, 1)]
+        [(5, 5)]
     );
 }
 
@@ -7586,6 +7592,69 @@ fn an_undo_keeps_which_caret_was_made_last() {
     lapce.settle();
     assert_eq!(a_txt_carets(&lapce)[0].1, [(0, 3), (8, 11)]);
     assert_eq!(last(&lapce), 3, "after the undo");
+}
+
+/// As a formatter does that answers with one edit.
+fn a_text_replaced_whole_by_an_edit_keeps_what_stands_on_its_lines() {
+    let before = "alpha\nbeta\ngamma\ndelta\nend\n";
+    let after = "  alpha\nnew\nbeta\ngamma!\ndelta\nend\n";
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", before));
+    split_a_file(&mut lapce);
+    let at = |text: &str, line: &str| text.find(line).unwrap() + 2;
+    let carets = |lapce: &Lapce| {
+        let carets = a_txt_carets(lapce).into_iter();
+        carets
+            .map(|(_, regions)| regions[0].0)
+            .collect::<Vec<usize>>()
+    };
+    let in_both = |text| [at(text, "delta"), at(text, "gamma")];
+    for (nth, place) in in_both(before).into_iter().enumerate() {
+        select_in_a_txt(&mut lapce, nth, &[(place, place)]);
+    }
+    lapce.with_app(move |app| {
+        let whole = lsp_types::Range {
+            start: lsp_types::Position::new(0, 0),
+            end: lsp_types::Position::new(5, 0),
+        };
+        let edit = lsp_types::TextEdit::new(whole, after.to_string());
+        a_txt_editors(app)[0].do_text_edit(&[edit]);
+    });
+    lapce.settle();
+    assert_eq!(a_txt_carets(&lapce)[0].0, after);
+    assert_eq!(carets(&lapce), in_both(after), "after the edit");
+    lapce.focus_editor();
+    lapce.press_command_key("z", &[]);
+    lapce.settle();
+    assert_eq!(a_txt_carets(&lapce)[0].0, before);
+    assert_eq!(carets(&lapce), in_both(before), "after its undo");
+}
+
+/// The caret of the second pane on a.txt after `key` over the whole text in the first, and after
+/// the undo of it.
+fn other_caret_after(key: &str, text: &str) -> [usize; 2] {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\nbeta\ngamma"));
+    split_a_file(&mut lapce);
+    select_in_a_txt(&mut lapce, 1, &[(13, 13)]);
+    lapce.focus_editor();
+    lapce.press_command_key("a", &[]);
+    lapce.press_key(key, &[]);
+    lapce.settle();
+    let after = a_txt_carets(&lapce).remove(1);
+    assert_eq!(after.0, text);
+    lapce.press_command_key("z", &[]);
+    lapce.settle();
+    let undone = a_txt_carets(&lapce).remove(1);
+    assert_eq!(undone.0, "alpha\nbeta\ngamma");
+    [after.1[0].0, undone.1[0].0]
+}
+
+fn a_letter_over_the_whole_text_and_its_undo_leave_the_other_pane_at_the_start() {
+    let [after, undone] = other_caret_after("q", "q");
+    assert!(after <= 1 && undone <= 5, "{after}, then {undone}");
+}
+
+fn a_text_deleted_whole_and_its_undo_leave_the_other_pane_at_the_start() {
+    assert_eq!(other_caret_after("Backspace", ""), [0, 0]);
 }
 
 fn undo_and_redo_of_another_programs_change_keep_the_caret_within_the_text() {
@@ -14339,6 +14408,14 @@ fn a_breakpoint_stays_on_a_line_that_is_written_anew() {
     assert_eq!(
         breakpoints_after("a\nb\nc\nd\n", &[1, 2, 3], edits),
         ["B", "C", "xd"]
+    );
+}
+
+fn a_breakpoint_stays_on_its_line_in_a_text_replaced_whole() {
+    let whole = &[(0, 8, "a\nnew\nb\n  c\nD\n")];
+    assert_eq!(
+        breakpoints_after("a\nb\nc\nd\n", &[0, 1, 2, 3], whole),
+        ["a", "b", "  c", "D"]
     );
 }
 

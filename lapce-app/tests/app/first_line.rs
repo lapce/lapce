@@ -292,6 +292,42 @@ pub fn the_first_line_stays_over_letters_typed_in_view_where_lines_wrap() {
     over_letters(true);
 }
 
+/// As the sticky header does, for the lines it paints.
+pub fn the_first_line_stays_when_a_line_right_above_it_is_laid_out() {
+    let line = |n: usize| match n % 3 {
+        0 => format!("line {n}\n"),
+        _ => format!("line {n} {}\n", "and more words ".repeat(60)),
+    };
+    let text: String = (0..200).map(line).collect();
+    let settings =
+        "[editor]\nwrap-style = \"editor-width\"\nsticky-header = false\n";
+    let fixture = Fixture::new().file("a.txt", &text).settings(settings);
+    let mut lapce = Lapce::start(fixture);
+    resized_window_layout(&mut lapce, 1300, 800);
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.settle();
+    let mut wrong = Wrong::default();
+    let origin = read_first_tab(&lapce, |tab| {
+        editors(tab)[0].window_origin().get_untracked()
+    });
+    for step in 0..48 {
+        let above = 1 + step % 4;
+        turn_wheel(&lapce, origin.x + 60.0, origin.y + 60.0, 0.0, -1.3);
+        lapce.settle();
+        // The layouts go, so that all lines above are of one row again.
+        edit(&mut lapce, 3, "x");
+        let before = top(&lapce);
+        read_first_tab(&lapce, move |tab| {
+            let editor = &editors(tab)[0];
+            let first = editor.screen_lines().get_untracked().lines[0].line;
+            editor.editor.text_layout(first.saturating_sub(above));
+        });
+        lapce.settle();
+        wrong.check(&lapce, &before, 1, &format!("{above} above, step {step}"));
+    }
+    wrong.assert_none();
+}
+
 /// A click on another file has the editor show that one, from its start, and hold its lines.
 pub fn another_file_in_an_editor_holds_its_own_first_line() {
     let text = |name: &str| text().replace("line", name);
@@ -359,4 +395,33 @@ pub fn a_view_at_the_top_stays_there_when_it_is_split() {
         }
     }
     wrong.assert_none();
+}
+
+/// Such a letter took the layouts, the view then began inside of a wrapped line, and the line after
+/// that one got its layout while the window was being laid out, where no view can be made.
+pub fn letters_go_in_at_the_end_of_a_text_whose_lines_wrap() {
+    let line = |n: usize| format!("line {n} {}\n", "and more words ".repeat(24));
+    let text: String = (0..100).map(line).collect();
+    let settings = "[editor]\nwrap-style = \"editor-width\"\n";
+    let fixture = Fixture::new().file("a.txt", &text).settings(settings);
+    let mut lapce = Lapce::start(fixture);
+    for (width, height) in [(1300, 800), (900, 700), (1100, 700)] {
+        resized_window_layout(&mut lapce, width, height);
+        open_confirmed(&mut lapce, "a.txt");
+        read_first_tab(&lapce, |tab| {
+            let editor = &editors(tab)[0];
+            let end = editor.doc().buffer.with_untracked(|buffer| buffer.len());
+            editor.cursor().update(|cursor| {
+                cursor.set_offset(end, CursorAffinity::Backward, false, false)
+            });
+        });
+        lapce.settle();
+        for _ in 0..5 {
+            lapce.type_text("a");
+            lapce.settle();
+        }
+    }
+    let typed =
+        read_first_tab(&lapce, |tab| editors(tab)[0].editor.text().to_string());
+    assert_eq!(typed, format!("{text}{}", "a".repeat(15)));
 }

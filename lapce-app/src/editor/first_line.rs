@@ -1,21 +1,23 @@
 //! How an editor that is no diff keeps the first line in view when the rows above it change, and
 //! when its view is made anew. A diff does so for its two sides at once: see [`super::diff_scroll`].
 
-use std::{cell::Cell, collections::HashMap};
+use std::cell::Cell;
 
 use floem::{
     kurbo::Vec2,
     reactive::{
-        Effect, Memo, RwSignal, SignalGet, SignalTrack, SignalUpdate, SignalWith,
+        Effect, Memo, RwSignal, Scope, SignalGet, SignalTrack, SignalUpdate,
+        SignalWith,
     },
-    views::editor::visual_line::VLine,
+    views::editor::visual_line::{LayoutEvent, VLine},
 };
-use lapce_core::{buffer::rope_text::RopeText, cursor::CursorAffinity};
+use lapce_core::{
+    buffer::{Buffer, rope_text::RopeText},
+    cursor::CursorAffinity,
+};
 use lapce_rpc::buffer::BufferId;
-use lapce_xi_rope::Rope;
 
 use super::{EditorData, view::after_layout};
-use crate::doc::offset_within;
 
 /// How far a view can be from where it was sent: the scroll view takes the nearest pixel of the
 /// screen, which with Lapce's zoom can be half a pixel off and more.
@@ -125,8 +127,16 @@ impl EditorData {
         Some(row as f64 * self.line_height() + held.into_row)
     }
 
+    fn held_line(&self) -> Option<usize> {
+        let held = self.first_line.held.get()?;
+        let doc = self.doc();
+        let line =
+            |buffer: &Buffer| buffer.line_of_offset(held.offset.min(buffer.len()));
+        (held.doc == doc.buffer_id).then(|| doc.buffer.with_untracked(line))
+    }
+
     /// Lines above the view have more rows than was known, or fewer.
-    pub fn lines_were_laid_out_above(&self) {
+    fn lines_were_laid_out_above(&self) {
         if !self.first_line.is_going.get() {
             self.go_to_first_line();
         }
@@ -183,35 +193,6 @@ impl EditorData {
     }
 }
 
-/// The place in `after` of what is at `offset` in `before`, where the one text took the place of
-/// the other: in the same line, or as far as there from the nearest line that is in each text
-/// once. With no such line it is the line of the same number.
-pub fn offset_in_other_text(before: &Rope, after: &Rope, offset: usize) -> usize {
-    let line = before.line_of_offset(offset);
-    let col = offset - before.offset_of_line(line);
-    let (old, new) = (lines_there_once(before), lines_there_once(after));
-    let nearest = old
-        .iter()
-        .filter_map(|(text, old)| Some(((*old)?, (*new.get(text)?)?)))
-        .min_by_key(|(old, _)| (old.abs_diff(line), *old < line));
-    let to = nearest.map_or(line, |(old, new)| (new + line).saturating_sub(old));
-    let to = to.min(after.last_line());
-    let start = after.offset_of_line(to);
-    offset_within(after, (start + col).min(after.line_end_offset(to, true)))
-}
-
-/// The number of each line that `text` has once, `None` for one it has more often.
-fn lines_there_once(text: &Rope) -> HashMap<String, Option<usize>> {
-    let mut lines = HashMap::new();
-    for (n, line) in text.lines(..).enumerate() {
-        lines
-            .entry(line.into_owned())
-            .and_modify(|at| *at = None)
-            .or_insert(Some(n));
-    }
-    lines
-}
-
 /// Has the view of `editor` keep its first line, from when it is made.
 pub fn keep_first_line(editor: RwSignal<EditorData>) {
     // The scroll view is new, and the editor can have been in another one.
@@ -230,6 +211,28 @@ pub fn keep_first_line(editor: RwSignal<EditorData>) {
         editor.common.config.track();
         room.track();
         editor.go_to_first_line();
+    });
+    let listens = Cell::new(None::<Scope>);
+    let cx = Scope::current();
+    Effect::new(move |_| {
+        let editor = editor.get();
+        if let Some(before) = listens.take() {
+            before.dispose();
+        }
+        let cx = cx.create_child();
+        listens.set(Some(cx));
+        let layouts = editor.editor.lines().layout_event;
+        layouts.listen_with(
+            cx,
+            move |LayoutEvent::CreatedLayout { line, .. }| {
+                let layout = |line| editor.editor.text_layout_trigger(line, false);
+                if editor.held_line().is_some_and(|held| line < held)
+                    && layout(line).line_count() > 1
+                {
+                    editor.lines_were_laid_out_above();
+                }
+            },
+        );
     });
     let moves_seen = Cell::new(None);
     Effect::new(move |before: Option<()>| {

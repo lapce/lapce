@@ -79,7 +79,10 @@ use crate::{
     completion::CompletionStatus,
     config::LapceConfig,
     db::LapceDb,
-    doc::{AfterSave, Doc, DocContent, DocumentHighlight, SaveBy, hold_within},
+    doc::{
+        AfterSave, Doc, DocContent, DocumentHighlight, SaveBy, hold_within,
+        replaces_all,
+    },
     editor_tab::EditorTabChild,
     find::Find,
     fuzzy::Letters,
@@ -2217,6 +2220,17 @@ impl EditorData {
         selection: &Selection,
         edits: &[(impl AsRef<Selection>, &str)],
     ) {
+        self.edit_and_place_caret(selection, edits, false);
+    }
+
+    /// `is_along`: a caret in a text that is replaced whole stays on its line, and does not go
+    /// behind the new text.
+    fn edit_and_place_caret(
+        &self,
+        selection: &Selection,
+        edits: &[(impl AsRef<Selection>, &str)],
+        is_along: bool,
+    ) {
         let mut cursor = self.cursor().get_untracked();
         let doc = self.doc();
         let (text, delta, inval_lines) =
@@ -2227,7 +2241,12 @@ impl EditorData {
         let selection = selection.apply_delta(&delta, true, InsertDrift::Default);
         let old_cursor = cursor.mode.clone();
         doc.buffer.update(|buffer| {
-            cursor.update_selection(buffer, selection);
+            if is_along && replaces_all(&delta) {
+                // The document has moved it with every other caret.
+                cursor = self.cursor().get_untracked();
+            } else {
+                cursor.update_selection(buffer, selection);
+            }
             buffer.set_cursor_before(old_cursor);
             buffer.set_cursor_after(cursor.mode.clone());
         });
@@ -2268,7 +2287,7 @@ impl EditorData {
             (selection, edits)
         });
 
-        self.do_edit(&selection, &edits);
+        self.edit_and_place_caret(&selection, &edits, true);
     }
 
     fn apply_deltas(&self, deltas: &[(Rope, RopeDelta, InvalLines)]) {

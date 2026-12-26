@@ -34,13 +34,12 @@ use itertools::Itertools;
 use lapce_core::{
     buffer::{
         Buffer, InvalLines,
-        diff::DiffLines,
+        diff::{DiffLines, line_delta, rope_diff},
         rope_text::{RopeText, RopeTextRef},
     },
     char_buffer::CharBuffer,
     command::EditCommand,
     cursor::{Cursor, CursorAffinity, CursorMode},
-    diff::rope_diff,
     editor::{Action, EditConf, EditType},
     indent::IndentStyle,
     language::LapceLanguage,
@@ -81,7 +80,7 @@ use crate::{
     command::{CommandKind, InternalCommand, LapceCommand},
     completion::{CompletionData, CompletionStatus},
     config::{LapceConfig, color::LapceColor},
-    editor::{EditorData, compute_screen_lines, first_line, gutter::FoldingRanges},
+    editor::{EditorData, compute_screen_lines, gutter::FoldingRanges},
     find::{Find, FindProgress, FindResult},
     history::DocumentHistory,
     keypress::KeyPressFocus,
@@ -768,7 +767,7 @@ impl Doc {
         Effect::batch(|| {
             let reload = |buffer: &mut Buffer| buffer.reload(content, set_pristine);
             if let Some(delta) = self.loaded_buffer(reload) {
-                self.apply_deltas(&[delta]);
+                self.apply_changes(&[Change::new(&delta, true)]);
             }
         });
     }
@@ -939,7 +938,15 @@ impl Doc {
         });
 
         if !deltas.is_empty() {
+            let changes = Change::of_edits(&deltas);
             // An undo or redo that swaps the whole text leaves the cursor as it was.
+            if let [change] = &changes[..]
+                && change.compared.is_some()
+                && matches!(cmd, EditCommand::Undo | EditCommand::Redo)
+                && cursor.mode == old_cursor
+            {
+                move_cursor(cursor, |offset| change.new_offset(offset, true));
+            }
             self.buffer.with_untracked(|buffer| {
                 hold_within(cursor, buffer.text());
             });
@@ -947,24 +954,29 @@ impl Doc {
                 buffer.set_cursor_before(old_cursor);
                 buffer.set_cursor_after(cursor.mode.clone());
             });
-            self.apply_deltas(&deltas);
+            self.apply_changes(&changes);
         }
 
         deltas
     }
 
     pub fn apply_deltas(&self, deltas: &[(Rope, RopeDelta, InvalLines)]) {
-        let rev = self.rev() - deltas.len() as u64;
+        self.apply_changes(&Change::of_edits(deltas));
+    }
+
+    fn apply_changes(&self, changes: &[Change]) {
+        let rev = self.rev() - changes.len() as u64;
         Effect::batch(|| {
-            for (i, (before, delta, inval)) in deltas.iter().enumerate() {
-                self.move_carets(before, delta);
+            for (i, change) in changes.iter().enumerate() {
+                let delta = &*change.delta;
+                self.move_carets(change);
                 self.update_styles(delta);
                 self.update_inlay_hints(delta);
                 self.update_diagnostics(delta);
-                self.update_completion_lens(before, delta);
+                self.update_completion_lens(change.before, delta);
                 self.update_find_result(delta);
                 if let DocContent::File { path, .. } = self.content.get_untracked() {
-                    self.update_breakpoints(delta, &path, &inval.old_text);
+                    self.update_breakpoints(delta, &path, change.old_text);
                     self.common.proxy.update(
                         path,
                         delta.clone(),
@@ -972,15 +984,18 @@ impl Doc {
                     );
                 }
             }
-            self.update_completion(deltas.iter().map(|(_, delta, _)| delta));
-            self.update_inline_completion(deltas.iter().map(|(_, delta, _)| delta));
+            self.update_completion(changes.iter().map(|change| &*change.delta));
+            self.update_inline_completion(
+                changes.iter().map(|change| &*change.delta),
+            );
         });
 
         {
             let mut parses = self.parses.borrow_mut();
-            for (i, (before, delta, _)) in deltas.iter().enumerate() {
-                let edit = SyntaxEdit::from_delta(before, delta.clone());
-                parses.edited(rev + i as u64 + 1, edit, delta.clone());
+            for (i, change) in changes.iter().enumerate() {
+                let delta = change.delta.clone().into_owned();
+                let edit = SyntaxEdit::from_delta(change.before, delta.clone());
+                parses.edited(rev + i as u64 + 1, edit, delta);
             }
         }
         self.on_update();
@@ -988,18 +1003,7 @@ impl Doc {
 
     /// Moves the carets, selections and snippet placeholders of every editor on this document
     /// with its text. The editor that made the change sets its own cursor after this.
-    fn move_carets(&self, before: &Rope, delta: &RopeDelta) {
-        let swapped = !delta
-            .els
-            .iter()
-            .any(|el| matches!(el, DeltaElement::Copy(..)));
-        let kept = swapped.then(|| KeptEnds::new(before, delta.apply(before)));
-        // `after`: whether an offset where text is inserted goes behind that text.
-        let new_offset = |offset, after| match &kept {
-            Some(kept) => kept.new_offset(offset),
-            None => Transformer::new(delta).transform(offset, after),
-        };
-
+    fn move_carets(&self, change: &Change) {
         let editors: Vec<EditorData> =
             self.editors.with_editors_untracked(|editors| {
                 editors
@@ -1013,13 +1017,12 @@ impl Doc {
                     .collect()
             });
         for editor in editors {
-            editor.first_line.move_along(|offset| match &kept {
-                Some(kept) => kept.new_first_line(before, offset),
-                None => new_offset(offset, true),
-            });
+            editor
+                .first_line
+                .move_along(|offset| change.new_offset(offset, true));
             let old = editor.cursor().get_untracked();
             let mut cursor = old.clone();
-            move_cursor(&mut cursor, |offset| new_offset(offset, true));
+            move_cursor(&mut cursor, |offset| change.new_offset(offset, true));
             if cursor != old {
                 if cursor.mode != old.mode {
                     cursor.horiz = None;
@@ -1029,8 +1032,9 @@ impl Doc {
             if editor.snippet.with_untracked(|snippet| snippet.is_some()) {
                 editor.snippet.update(|snippet| {
                     for (_, (start, end)) in snippet.iter_mut().flatten() {
-                        *start = new_offset(*start, false);
-                        *end = new_offset(*end, true);
+                        *start = change.new_offset(*start, false);
+                        // It takes in what is typed at its end.
+                        *end = change.new_offset(*end, change.compared.is_none());
                     }
                 });
             }
@@ -1882,7 +1886,7 @@ impl Doc {
         };
 
         rayon::spawn(move || {
-            let changes = rope_diff(&left_rope, &right_rope, rev, &atomic_rev);
+            let changes = rope_diff(left_rope, right_rope, rev, atomic_rev, None);
             send(changes.map(im::Vector::from));
         });
     }
@@ -3015,75 +3019,109 @@ pub fn hold_within(cursor: &mut Cursor, text: &Rope) {
     move_cursor(cursor, |offset| offset_within(text, offset));
 }
 
-/// `offset`, or the end of `text` past it, at the start of a character.
+/// `offset`, or the end of `text` past it, at the start of a character. A `\r\n` counts as one.
 pub fn offset_within(text: &Rope, offset: usize) -> usize {
-    text.at_or_prev_codepoint_boundary(offset.min(text.len()))
-        .unwrap_or(0)
+    let offset = text
+        .at_or_prev_codepoint_boundary(offset.min(text.len()))
+        .unwrap_or(0);
+    let is_in_break = offset > 0
+        && offset < text.len()
+        && text.byte_at(offset - 1) == b'\r'
+        && text.byte_at(offset) == b'\n';
+    offset - usize::from(is_in_break)
 }
 
-/// What a text that was swapped whole has in common with the one before it: its start and end.
-struct KeptEnds {
-    start: usize,
-    end: usize,
-    before_len: usize,
-    after: Rope,
+/// Whether `delta` leaves nothing of the text before it.
+pub fn replaces_all(delta: &RopeDelta) -> bool {
+    !delta
+        .els
+        .iter()
+        .any(|el| matches!(el, DeltaElement::Copy(..)))
 }
 
-impl KeptEnds {
-    fn new(before: &Rope, after: Rope) -> Self {
-        let (old, new) = (String::from(before), String::from(&after));
-        let mut start = old
-            .bytes()
-            .zip(new.bytes())
-            .take_while(|(a, b)| a == b)
-            .count();
-        while !old.is_char_boundary(start) {
-            start -= 1;
-        }
-        let mut end = old[start..]
-            .bytes()
-            .rev()
-            .zip(new[start..].bytes().rev())
-            .take_while(|(a, b)| a == b)
-            .count();
-        while !old.is_char_boundary(old.len() - end) {
-            end -= 1;
-        }
-        KeptEnds {
-            start,
+/// An edit as all that stands in the text goes along with it.
+struct Change<'a> {
+    before: &'a Rope,
+    delta: Cow<'a, RopeDelta>,
+    old_text: &'a Rope,
+    /// The new text, if the delta is from a comparison of the two: nobody has typed just that.
+    compared: Option<Rope>,
+    /// Where the old text's end was replaced, and how far what stood there can go.
+    end: Option<(usize, usize)>,
+}
+
+impl<'a> Change<'a> {
+    fn new(
+        (before, delta, inval): &'a (Rope, RopeDelta, InvalLines),
+        is_reload: bool,
+    ) -> Self {
+        let is_swap = replaces_all(delta);
+        let delta = if is_swap {
+            Cow::Owned(line_delta(before, &delta.apply(before)))
+        } else {
+            Cow::Borrowed(delta)
+        };
+        let compared = (is_reload || is_swap).then(|| delta.apply(before));
+        let end = compared
+            .as_ref()
+            .and_then(|after| replaced_end(before, &delta, after));
+        Self {
+            before,
+            delta,
+            old_text: &inval.old_text,
+            compared,
             end,
-            before_len: before.len(),
-            after,
         }
     }
 
-    /// Where the text at `offset` is now. An offset between the ends stays as it is, or goes to
-    /// the new end of what is between them.
-    fn new_offset(&self, offset: usize) -> usize {
-        let from_end = self.before_len.saturating_sub(offset);
-        if offset <= self.start {
-            offset
-        } else if from_end <= self.end {
-            self.after.len() - from_end
-        } else {
-            offset_within(&self.after, offset.min(self.after.len() - self.end))
-        }
+    fn of_edits(deltas: &'a [(Rope, RopeDelta, InvalLines)]) -> Vec<Self> {
+        deltas.iter().map(|delta| Self::new(delta, false)).collect()
     }
 
-    /// Where the first line in view is now, of which `offset` is a place. Lines that came in
-    /// right above it stay above it.
-    fn new_first_line(&self, before: &Rope, offset: usize) -> usize {
-        let from_end = self.before_len.saturating_sub(offset);
-        // The line that the common start ends in can be another one that begins alike.
-        let kept_lines = before.offset_of_line(before.line_of_offset(self.start));
-        if from_end <= self.end {
-            self.after.len() - from_end
-        } else if offset < kept_lines {
-            offset
-        } else {
-            first_line::offset_in_other_text(before, &self.after, offset)
+    /// Where the text at `offset` is now. `after`: whether an offset where text is put in goes
+    /// behind it.
+    fn new_offset(&self, offset: usize, after: bool) -> usize {
+        let to = Transformer::new(&self.delta).transform(offset, after);
+        let to = match self.end {
+            Some((from, furthest)) if offset >= from => to.min(furthest),
+            _ => to,
+        };
+        match &self.compared {
+            Some(text) => offset_within(text, to),
+            None => to,
         }
     }
+}
+
+/// If `delta` puts text in at the end of `before`, where that begins in `before`, and the end of
+/// the line it begins on in the new text. What stood on a last line without a break stays with the
+/// first of the lines there now, and does not go to the last.
+fn replaced_end(
+    before: &Rope,
+    delta: &RopeDelta,
+    after: &Rope,
+) -> Option<(usize, usize)> {
+    if !matches!(delta.els.last(), Some(DeltaElement::Insert(_))) {
+        return None;
+    }
+    if before.is_empty() {
+        return Some((0, 0));
+    }
+    if before.line_content(before.last_line()).is_empty() {
+        return None;
+    }
+    let (mut from, mut to) = (0, 0);
+    let mut len = 0;
+    for el in &delta.els {
+        match el {
+            DeltaElement::Copy(start, end) => {
+                len += end - start;
+                (from, to) = (*end, len);
+            }
+            DeltaElement::Insert(text) => len += text.len(),
+        }
+    }
+    Some((from, after.line_end_offset(after.line_of_offset(to), true)))
 }
 
 #[cfg(test)]
@@ -3097,14 +3135,14 @@ mod tests {
     };
 
     use lapce_core::{
-        buffer::rope_text::RopeText,
+        buffer::InvalLines,
         cursor::{Cursor, CursorAffinity, CursorMode},
         mode::VisualMode,
         selection::Selection,
     };
-    use lapce_xi_rope::Rope;
+    use lapce_xi_rope::{Rope, RopeDelta};
 
-    use super::{KeptEnds, extra_styles_for_range, move_cursor};
+    use super::{Change, extra_styles_for_range, move_cursor, offset_within};
 
     // DejaVu Sans Mono: 2048 units per em, ascent 1901 and descent 483. At 20 px the
     // glyphs reach 18.56 above the baseline and 4.72 below it; a 30 px line adds 3.36
@@ -3143,94 +3181,53 @@ mod tests {
         );
     }
 
-    /// Where offsets of `before` are in `after`, another program's version of it.
+    /// Where offsets of `before` go when `after` takes its place whole.
     fn moved(before: &str, after: &str, offsets: &[usize]) -> Vec<usize> {
-        let kept = KeptEnds::new(&Rope::from(before), Rope::from(after));
-        offsets
-            .iter()
-            .map(|&offset| kept.new_offset(offset))
-            .collect()
-    }
-
-    #[test]
-    fn texts_that_part_within_a_character_are_cut_beside_it() {
-        // Both characters start with the same byte.
-        assert_eq!(moved("a\u{e9}b", "a\u{e8}b", &[0, 1, 3, 4]), [0, 1, 3, 4]);
-        // And these two end with the same byte.
-        assert_eq!(moved("axx\u{e9}b", "a\u{129}b", &[3, 5]), [3, 3]);
-    }
-
-    #[test]
-    fn the_first_line_is_found_in_another_programs_text() {
-        let before = "a\nb\n}\nheld line\n}\nc\nd\n";
-        let at = |offset, after: &str| {
-            let after = Rope::from(after);
-            let kept = KeptEnds::new(&Rope::from(before), after.clone());
-            let to = kept.new_first_line(&Rope::from(before), offset);
-            let line = after.line_of_offset(to);
-            (
-                after.line_content(line).trim_end().to_string(),
-                to - after.offset_of_line(line),
-            )
+        let before = Rope::from(before);
+        let swap =
+            RopeDelta::simple_edit(0..before.len(), after.into(), before.len());
+        let inval = InvalLines {
+            start_line: 0,
+            inval_count: 0,
+            new_count: 0,
+            old_text: before.clone(),
         };
-        let held = before.find("held").unwrap();
-        let found = |line: &str, col| (line.to_string(), col);
-        let moved = "new\na\nb\n}\nnew\nheld line\n}\nc\nD\n";
-        assert_eq!(at(held, moved), found("held line", 0));
-        assert_eq!(at(held + 5, moved), found("held line", 5));
-        // The line right above is new, and the start of the text is not.
-        let above = "a\nb\n}\nnew\nheld line\n}\nc\nD\n";
-        assert_eq!(at(held, above), found("held line", 0));
-        assert_eq!(at(held, &above.replace('D', "d")), found("held line", 0));
-        // It is another one: `c`, two below, tells where.
-        let changed = "new\na\nb\n}\nother\n}\nc\nD\n";
-        assert_eq!(at(held + 8, changed), found("other", 5));
-        // A brace is there twice.
-        assert_eq!(
-            at(held - 2, "new\na\nb\n}\nheld line\n}\nD\n"),
-            found("}", 0)
-        );
-        // Nothing of it is kept.
-        assert_eq!(at(held, "1\n2\n3\n4\n5"), found("4", 0));
-        assert_eq!(at(held, "1"), found("1", 0));
-        assert_eq!(at(held, ""), found("", 0));
+        let edit = (before, swap, inval);
+        let change = Change::new(&edit, false);
+        assert_eq!(String::from(change.delta.apply(&edit.0)), after);
+        let place = |&offset| change.new_offset(offset, true);
+        offsets.iter().map(place).collect()
     }
 
     #[test]
-    fn a_first_line_is_found_beside_one_that_begins_like_it() {
-        let first_line = |before: &str, after: &str| {
-            let (before, held) = (Rope::from(before), before.find("line 1020"));
-            let kept = KeptEnds::new(&before, Rope::from(after));
-            let to = kept.new_first_line(&before, held.unwrap());
-            let line = kept.after.line_of_offset(to);
-            let start = kept.after.offset_of_line(line);
-            (kept.after.line_content(line).to_string(), to - start)
-        };
-        let held = ("line 1020\n".to_string(), 0);
-        let (one, two) = (
-            "a\nline 1020\nline 1030\n",
-            "a\nline 1012\nline 1020\nline 1030\n",
-        );
-        assert_eq!(first_line(one, two), held, "put in above it");
-        assert_eq!(first_line(two, one), held, "taken out above it");
-        // It is changed itself, and stays the first.
-        let changed = "a\nline 1012\nline 102x\nline 1030\n";
-        assert_eq!(first_line(two, changed), ("line 102x\n".to_string(), 0));
-    }
-
-    #[test]
-    fn an_offset_right_behind_changed_text_stays_right_behind_it() {
+    fn a_swapped_text_keeps_what_stands_on_its_lines() {
+        assert_eq!(moved("a\u{e9}b", "a\u{e8}b", &[0, 1, 3, 4]), [0, 3, 3, 4]);
         assert_eq!(moved("abc def", "wxyz def", &[3, 7]), [4, 8]);
+        let before = "a\nb\n}\nheld line\n}\nc\n";
+        let held = before.find("held").unwrap();
+        let after = "new\na\nb\n}\nnew\nheld line\n}\nC\n";
+        let now = after.find("held").unwrap();
+        assert_eq!(moved(before, after, &[held, held + 5]), [now, now + 5]);
     }
 
     #[test]
-    fn an_offset_in_changed_text_goes_to_its_new_end_at_most() {
-        assert_eq!(moved("one three two", "one x two", &[8, 13]), [5, 9]);
+    fn nothing_goes_between_the_two_letters_of_a_break() {
+        let (unix, windows) = ("one\ntwo\n", "one\r\ntwo\r\n");
+        assert_eq!(moved(unix, windows, &[3, 4, 7, 8]), [3, 5, 8, 10]);
+        assert_eq!(moved(windows, unix, &[3, 5, 8, 10]), [3, 4, 7, 8]);
+        assert_eq!(offset_within(&windows.into(), 4), 3);
     }
 
     #[test]
-    fn a_repeated_text_made_shorter_keeps_offsets_in_order() {
-        assert_eq!(moved("aaaa", "aa", &[0, 1, 2, 3, 4]), [0, 1, 2, 2, 2]);
+    fn what_stands_on_a_last_line_without_a_break_stays_on_its_line() {
+        // Select All and a letter, then the undo of it.
+        assert_eq!(moved("q", "alpha\nbeta\n", &[0, 1]), [5, 5]);
+        assert_eq!(moved("a\nlast", "a\nother\nc\nd", &[1, 4, 6]), [1, 7, 7]);
+        assert_eq!(moved("a\nlast", "a\nlast\nc\nd", &[2, 6]), [2, 6]);
+        assert_eq!(moved("a\nlast", "a\nnew\nlast", &[2, 6]), [6, 10]);
+        // Select All and Delete, then the undo of it.
+        assert_eq!(moved("", "alpha\nbeta", &[0]), [0]);
+        assert_eq!(moved("alpha\nbeta", "", &[0, 7]), [0, 0]);
     }
 
     #[test]
