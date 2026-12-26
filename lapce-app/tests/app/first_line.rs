@@ -312,7 +312,7 @@ pub fn the_first_line_stays_when_a_line_right_above_it_is_laid_out() {
     });
     for step in 0..48 {
         let above = 1 + step % 4;
-        turn_wheel(&mut lapce, origin.x + 60.0, origin.y + 60.0, 0.0, -1.3);
+        turn_wheel(&lapce, origin.x + 60.0, origin.y + 60.0, 0.0, -1.3);
         lapce.settle();
         // The layouts go, so that all lines above are of one row again.
         edit(&mut lapce, 3, "x");
