@@ -2264,6 +2264,10 @@ impl Document for Doc {
             };
         };
 
+        // The rows from the first line on, or the view can be past the end of those that are known.
+        let height = base.with_untracked(|base| base.active_viewport.height());
+        Effect::untrack(|| editor_data.lay_out_from_first_line(height));
+
         compute_screen_lines(
             self.common.config,
             base,
