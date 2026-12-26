@@ -1,21 +1,47 @@
-use std::{rc::Rc, sync::atomic};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    sync::atomic,
+};
 
 use floem::{
     ParentView, View,
     event::listener,
-    reactive::{RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
+    reactive::{
+        Effect, Memo, ReadSignal, RwSignal, Scope, SignalGet, SignalTrack,
+        SignalUpdate, SignalWith,
+    },
     style::CursorStyle,
-    views::{Clip, Decorators, Empty, Label, Stack, Svg, editor::id::EditorId},
+    views::{
+        Clip, Decorators, Empty, Label, Stack, Svg,
+        editor::{
+            Editor,
+            id::EditorId,
+            text::{Document, WrapMethod},
+            visual_line::ResolvedWrap,
+        },
+    },
 };
-use lapce_core::buffer::{
-    diff::{DiffExpand, DiffLines, expand_diff_lines, rope_diff},
-    rope_text::RopeText,
+use lapce_core::{
+    buffer::{
+        diff::{DiffExpand, DiffLines, expand_diff_lines},
+        rope_text::RopeText,
+    },
+    cursor::{Cursor, CursorAffinity, CursorMode},
 };
-use lapce_rpc::{buffer::BufferId, proxy::ProxyResponse};
+use lapce_rpc::buffer::BufferId;
 use lapce_xi_rope::Rope;
 use serde::{Deserialize, Serialize};
 
-use super::{EditorData, EditorViewKind};
+use super::{
+    EditorData, EditorViewKind,
+    diff_counts::Counts,
+    diff_lines::{
+        Moved, diff_lines, hide_far_lines, hide_what_was_hidden, show_line,
+    },
+    diff_rows::{DiffRows, Place, Side},
+    diff_scroll::DiffScroll,
+};
 use crate::{
     config::{color::LapceColor, icon::LapceIcons},
     doc::{Doc, DocContent},
@@ -26,10 +52,18 @@ use crate::{
     window_tab::CommonData,
 };
 
+/// What an editor knows of the diff it is a side of.
 #[derive(Clone)]
 pub struct DiffInfo {
     pub is_right: bool,
-    pub changes: Vec<DiffLines>,
+    pub changes: ReadSignal<Vec<DiffLines>>,
+    pub rows: Memo<Rc<DiffRows>>,
+}
+
+impl DiffInfo {
+    pub fn side(&self) -> Side {
+        Side::right(self.is_right)
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -44,7 +78,7 @@ impl DiffEditorInfo {
         data: MainSplitData,
         editor_tab_id: EditorTabId,
     ) -> DiffEditorData {
-        let cx = data.scope.create_child();
+        let cx = data.scope;
 
         let diff_editor_id = DiffEditorId::next();
 
@@ -59,36 +93,12 @@ impl DiffEditorInfo {
                 DocContent::Local => {
                     Rc::new(Doc::new_local(cx, data.editors, common.clone()))
                 }
-                DocContent::History(history) => {
-                    let doc = Doc::new_history(
-                        cx,
-                        content.clone(),
-                        data.editors,
-                        common.clone(),
-                    );
-                    let doc = Rc::new(doc);
-
-                    {
-                        let doc = doc.clone();
-                        let send = cx.create_sender(move |result| {
-                            if let Ok(ProxyResponse::BufferHeadResponse {
-                                content,
-                                ..
-                            }) = result
-                            {
-                                doc.init_content(Rope::from(content));
-                            }
-                        });
-                        common.proxy.get_buffer_head(
-                            history.path.clone(),
-                            move |result| {
-                                send(result);
-                            },
-                        );
-                    }
-
-                    doc
-                }
+                DocContent::History(history) => Doc::of_the_head(
+                    cx,
+                    history.path.clone(),
+                    data.editors,
+                    common.clone(),
+                ),
                 DocContent::Scratch { name, .. } => {
                     let doc_content = DocContent::Scratch {
                         id: BufferId::next(),
@@ -139,6 +149,18 @@ pub struct DiffEditorData {
     pub right: EditorData,
     pub confirmed: RwSignal<bool>,
     pub focus_right: RwSignal<bool>,
+    changes: RwSignal<Vec<DiffLines>>,
+    rows: Memo<Rc<DiffRows>>,
+    /// The texts that `changes` is of, once both have been loaded.
+    shown_of: Rc<RefCell<Option<[Text; 2]>>>,
+    scroll: DiffScroll,
+}
+
+/// A text, and the document and the revision it is of.
+#[derive(Clone)]
+struct Text {
+    rope: Rope,
+    of: (BufferId, u64),
 }
 
 impl DiffEditorData {
@@ -165,19 +187,63 @@ impl DiffEditorData {
             )
         });
 
+        Self::make(cx, id, editor_tab_id, [left, right], confirmed, None)
+    }
+
+    /// `of` is the diff that this one is a copy of, which goes on showing what that one shows.
+    fn make(
+        cx: Scope,
+        id: DiffEditorId,
+        editor_tab_id: EditorTabId,
+        sides: [EditorData; 2],
+        confirmed: RwSignal<bool>,
+        of: Option<&DiffEditorData>,
+    ) -> Self {
+        let changes = of.map(|of| of.changes.get_untracked());
+        let changes = cx.create_rw_signal(changes.unwrap_or_default());
+        let shown_of = of.and_then(|of| of.shown_of.borrow().clone());
+        let shown_of = Rc::new(RefCell::new(shown_of));
+        let right_in_front = of.is_none_or(|of| of.focus_right.get_untracked());
+        let rows = rows(cx, changes.read_only(), [&sides[0], &sides[1]]);
+        if shown_of.borrow().is_some() {
+            show_as_diff(&sides, changes, rows);
+        }
+        let scroll = {
+            let shown_of = shown_of.clone();
+            let docs = sides.clone();
+            DiffScroll::new(cx, sides.clone(), rows, move || {
+                shown_of.borrow().as_ref().is_none_or(|texts| {
+                    texts.iter().zip(&docs).all(|(text, side)| {
+                        let doc = side.doc();
+                        text.of == (doc.buffer_id, doc.rev())
+                    })
+                })
+            })
+        };
+        if let Some(of) = of {
+            scroll.copy_place(&of.scroll);
+        }
+        let [left, right] = sides;
         let data = Self {
             id,
             editor_tab_id: cx.create_rw_signal(editor_tab_id),
             scope: cx,
+            changes,
+            rows,
+            shown_of,
+            scroll,
             left,
             right,
             confirmed,
-            focus_right: cx.create_rw_signal(true),
+            focus_right: cx.create_rw_signal(right_in_front),
         };
-
         data.listen_diff_changes();
-
         data
+    }
+
+    /// The views of the two sides are about to be made, for the first time or again.
+    pub fn views_are_new(&self) {
+        self.scroll.views_are_new();
     }
 
     pub fn diff_editor_info(&self) -> DiffEditorInfo {
@@ -197,7 +263,7 @@ impl DiffEditorData {
         let cx = cx.create_child();
         let confirmed = cx.create_rw_signal(true);
 
-        let [left, right] = [&self.left, &self.right].map(|editor_data| {
+        let sides = [&self.left, &self.right].map(|editor_data| {
             editors
                 .make_copy(
                     editor_data.id(),
@@ -209,153 +275,353 @@ impl DiffEditorData {
                 .unwrap()
         });
 
-        let diff_editor = DiffEditorData {
-            scope: cx,
-            id: diff_editor_id,
-            editor_tab_id: cx.create_rw_signal(editor_tab_id),
-            focus_right: cx.create_rw_signal(true),
-            left,
-            right,
+        Self::make(
+            cx,
+            diff_editor_id,
+            editor_tab_id,
+            sides,
             confirmed,
-        };
-
-        diff_editor.listen_diff_changes();
-        diff_editor
+            Some(self),
+        )
     }
 
     fn listen_diff_changes(&self) {
         let cx = self.scope;
+        let shown = self.changes;
+        let rows = self.rows;
+        let sides = [self.left.clone(), self.right.clone()];
 
-        let left = self.left.clone();
-        let left_doc_rev = {
-            let left = left.clone();
+        let revs = sides.clone().map(|side| {
             cx.create_memo(move |_| {
-                let doc = left.doc_signal().get();
-                (doc.content.get(), doc.buffer.with(|b| b.rev()))
+                let doc = side.doc_signal().get();
+                (
+                    doc.content.get(),
+                    doc.loaded.get(),
+                    doc.buffer.with(|b| b.rev()),
+                )
             })
-        };
+        });
 
-        let right = self.right.clone();
-        let right_doc_rev = {
-            let right = right.clone();
-            cx.create_memo(move |_| {
-                let doc = right.doc_signal().get();
-                (doc.content.get(), doc.buffer.with(|b| b.rev()))
-            })
-        };
+        let shown_of = self.shown_of.clone();
+        let latest = Rc::new(Cell::new(0_u64));
+        let scroll = self.scroll.clone();
+        self.keep_caret_shown(shown_of.clone(), scroll.leaves_view.clone());
 
         cx.create_effect(move |_| {
-            let (_, left_rev) = left_doc_rev.get();
-            let (left_editor_view, left_doc) = (left.kind, left.doc());
-            let (left_atomic_rev, left_rope) =
-                left_doc.buffer.with_untracked(|buffer| {
-                    (buffer.atomic_rev(), buffer.text().clone())
-                });
+            revs.iter().for_each(|rev| rev.track());
+            let docs = sides.each_ref().map(|side| side.doc());
+            let both_loaded = docs.iter().all(|doc| doc.loaded());
+            let [
+                (left, left_rev, left_atomic),
+                (right, right_rev, right_atomic),
+            ] = docs.map(|doc| {
+                doc.buffer.with_untracked(|buffer| {
+                    (buffer.text().clone(), buffer.rev(), buffer.atomic_rev())
+                })
+            });
+            let texts = [(left, left_rev), (right, right_rev)];
+            let texts = [0, 1].map(|i| Text {
+                rope: texts[i].0.clone(),
+                of: (sides[i].doc().buffer_id, texts[i].1),
+            });
 
-            let (_, right_rev) = right_doc_rev.get();
-            let (right_editor_view, right_doc) = (right.kind, right.doc());
-            let (right_atomic_rev, right_rope) =
-                right_doc.buffer.with_untracked(|buffer| {
-                    (buffer.atomic_rev(), buffer.text().clone())
-                });
+            latest.set(latest.get() + 1);
+            let request = latest.get();
+            // Other documents than before are a diff that opens, and not an edit.
+            let same_docs =
+                |shown: &[Text; 2]| (0..2).all(|i| shown[i].of.0 == texts[i].of.0);
+            let before = shown_of.borrow().clone().filter(same_docs);
 
             let send = {
-                let right_atomic_rev = right_atomic_rev.clone();
-                cx.create_sender(move |changes: Option<Vec<DiffLines>>| {
-                    let changes = if let Some(changes) = changes {
-                        changes
-                    } else {
-                        return;
-                    };
+                let (left_atomic, right_atomic) =
+                    (left_atomic.clone(), right_atomic.clone());
+                let latest = latest.clone();
+                let shown_of = shown_of.clone();
+                let scroll = scroll.clone();
+                let sides = sides.clone();
+                let texts = texts.clone();
+                cx.create_sender(
+                    move |new: Option<(Vec<DiffLines>, Option<[Moved; 2]>)>| {
+                        let Some((mut changes, lines_moved)) = new else {
+                            return;
+                        };
+                        if latest.get() != request
+                            || left_atomic.load(atomic::Ordering::Acquire)
+                                != left_rev
+                            || right_atomic.load(atomic::Ordering::Acquire)
+                                != right_rev
+                        {
+                            return;
+                        }
 
-                    if left_atomic_rev.load(atomic::Ordering::Acquire) != left_rev {
-                        return;
-                    }
-
-                    if right_atomic_rev.load(atomic::Ordering::Acquire) != right_rev
-                    {
-                        return;
-                    }
-
-                    left_editor_view.set(EditorViewKind::Diff(DiffInfo {
-                        is_right: false,
-                        changes: changes.clone(),
-                    }));
-                    right_editor_view.set(EditorViewKind::Diff(DiffInfo {
-                        is_right: true,
-                        changes,
-                    }));
-                })
+                        let opens = both_loaded && lines_moved.is_none();
+                        if let Some(lines_moved) = lines_moved {
+                            changes = shown.with_untracked(|old| {
+                                hide_what_was_hidden(old, &lines_moved, &changes)
+                            });
+                            scroll.moved.replace(lines_moved);
+                        }
+                        if both_loaded {
+                            shown_of.replace(Some(texts));
+                        }
+                        if opens {
+                            scroll.leaves_view.set(true);
+                        }
+                        let mut opens_at_difference = false;
+                        Effect::batch(|| {
+                            shown.set(changes);
+                            show_as_diff(&sides, shown, rows);
+                            if opens {
+                                let rows = rows.get_untracked();
+                                let sides = sides.iter().zip(Side::BOTH);
+                                if sides
+                                    .clone()
+                                    .all(|(side, _)| is_at_the_start(side))
+                                {
+                                    opens_at_difference = true;
+                                }
+                                sides.for_each(|(editor, side)| {
+                                    go_to_first_change(editor, &rows, side)
+                                });
+                            }
+                        });
+                        scroll.changes_have_come();
+                        if opens_at_difference {
+                            scroll.open_at_first_difference();
+                        }
+                    },
+                )
             };
 
             rayon::spawn(move || {
-                let changes = rope_diff(
-                    left_rope,
-                    right_rope,
-                    right_rev,
-                    right_atomic_rev.clone(),
-                    Some(3),
+                let diff =
+                    |texts: [&Rope; 2]| diff_lines(texts, right_rev, &right_atomic);
+                let new = diff([&texts[0].rope, &texts[1].rope]).and_then(
+                    |mut changes| {
+                        hide_far_lines(&mut changes);
+                        let Some(before) = before else {
+                            return Some((changes, None));
+                        };
+                        let mut moved = [None, None];
+                        for (i, moved) in moved.iter_mut().enumerate() {
+                            if before[i].of != texts[i].of {
+                                let texts = [&before[i].rope, &texts[i].rope];
+                                *moved = Some(diff(texts)?);
+                            }
+                        }
+                        Some((changes, Some(moved)))
+                    },
                 );
-                send(changes);
+                send(new);
             });
+        });
+    }
+
+    /// Shows the line of a caret that has gone to a hidden one.
+    fn keep_caret_shown(
+        &self,
+        shown_of: Rc<RefCell<Option<[Text; 2]>>>,
+        leaves_view: Rc<Cell<bool>>,
+    ) {
+        let changes = self.changes;
+        let rows = self.rows;
+        for (editor, side) in [&self.left, &self.right].into_iter().zip(Side::BOTH) {
+            let editor = editor.clone();
+            let shown_of = shown_of.clone();
+            let leaves_view = leaves_view.clone();
+            self.scope.create_effect(move |_| {
+                let cursor = editor.cursor().get();
+                changes.track();
+                // The blocks can be those of the text before an edit.
+                let is_current = shown_of.borrow().as_ref().is_some_and(|texts| {
+                    let doc = editor.doc();
+                    texts[side as usize].of == (doc.buffer_id, doc.rev())
+                });
+                if !is_current {
+                    return;
+                }
+                let carets = match &cursor.mode {
+                    CursorMode::Insert(selection) => selection
+                        .regions()
+                        .iter()
+                        .map(|region| region.end)
+                        .collect(),
+                    _ => vec![cursor.offset()],
+                };
+                for offset in carets {
+                    let line = editor.editor.line_of_offset(offset);
+                    if rows.with_untracked(|rows| rows.hides(side, line)) {
+                        leaves_view.set(true);
+                        let is_right = side == Side::Right;
+                        changes.update(|changes| {
+                            *changes = show_line(changes, is_right, line);
+                        });
+                    }
+                }
+            });
+        }
+    }
+}
+
+/// Has the two sides draw the rows of their diff, if they do not yet.
+fn show_as_diff(
+    sides: &[EditorData; 2],
+    changes: RwSignal<Vec<DiffLines>>,
+    rows: Memo<Rc<DiffRows>>,
+) {
+    for (side, is_right) in sides.iter().zip([false, true]) {
+        if side.kind.with_untracked(EditorViewKind::is_normal) {
+            side.kind.set(EditorViewKind::Diff(DiffInfo {
+                is_right,
+                changes: changes.read_only(),
+                rows,
+            }));
+        }
+    }
+}
+
+fn is_at_the_start(editor: &EditorData) -> bool {
+    let is_at_the_start =
+        |cursor: &Cursor| cursor.offset() == 0 && cursor.start_offset() == 0;
+    editor.cursor().with_untracked(is_at_the_start)
+}
+
+/// Puts the caret of a diff that has just opened on the first change, if it was not put anywhere.
+fn go_to_first_change(editor: &EditorData, rows: &DiffRows, side: Side) {
+    if !is_at_the_start(editor) {
+        return;
+    }
+    let Some(row) = rows.changes().next() else {
+        return;
+    };
+    let line = match rows.at(side, row) {
+        Place::Line { line, .. } => Some(line),
+        Place::Hatch { line } => line,
+        _ => None,
+    };
+    if let Some(line) = line.filter(|line| *line > 0) {
+        let offset = editor.editor.offset_of_line(line);
+        editor.cursor().update(|cursor| {
+            cursor.set_offset(offset, CursorAffinity::Backward, false, false)
         });
     }
 }
 
+/// Where the lines of a diff stand, counted from the layouts of the lines it shows.
+fn rows(
+    cx: Scope,
+    changes: ReadSignal<Vec<DiffLines>>,
+    sides: [&EditorData; 2],
+) -> Memo<Rc<DiffRows>> {
+    let sides = sides.map(|side| {
+        let side = side.clone();
+        let editor = side.editor.clone();
+        let doc = side.doc_signal();
+        let config = side.common.config;
+        // The table does not change with the scroll offset.
+        let wrap = {
+            let editor = editor.clone();
+            cx.create_memo(move |_| Wrap(resolved_wrap(&editor)))
+        };
+        let counts = Rc::new(RefCell::new(Counts::default()));
+        move || {
+            doc.get().cache_rev().track();
+            config.track();
+            editor.floem_style_id.track();
+            // floem's own effect may come after this.
+            editor.lines().set_wrap(wrap.get().0);
+            let editor = editor.clone();
+            let counts = counts.clone();
+            counts.borrow_mut().begin(&editor, wrap.get().0);
+            side.lay_out_carets(&side.cursor().get_untracked(), 0);
+            let last_line = editor.last_line();
+            move |line: usize| {
+                // Until the changes of an edit are there, those before it can name lines that
+                // are gone.
+                if line > last_line {
+                    return 1;
+                }
+                counts.borrow_mut().rows(&editor, line)
+            }
+        }
+    });
+    cx.create_memo(move |_| {
+        let [left, right] = &sides;
+        let (left, right) = (left(), right());
+        Rc::new(changes.with(|changes| {
+            DiffRows::new(changes, |side, line| match side {
+                Side::Left => left(line),
+                Side::Right => right(line),
+            })
+        }))
+    })
+}
+
+#[derive(Clone, Copy)]
+struct Wrap(ResolvedWrap);
+
+impl PartialEq for Wrap {
+    fn eq(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+}
+
+/// The wrap floem gives `editor`'s lines, from what it is made of.
+pub(super) fn resolved_wrap(editor: &Editor) -> ResolvedWrap {
+    /// As in floem.
+    const MIN_WRAPPED_WIDTH: f32 = 100.0;
+
+    match editor.es.with(|es| es.wrap_method()) {
+        WrapMethod::WrapWidth { width } => ResolvedWrap::Width(width),
+        WrapMethod::EditorWidth => ResolvedWrap::Width(
+            (editor.viewport.with(|viewport| viewport.width()) as f32)
+                .max(MIN_WRAPPED_WIDTH),
+        ),
+        _ => ResolvedWrap::None,
+    }
+}
+
+/// Shows more of the lines hidden from the left side's line `hidden` on.
+fn expand(changes: &mut [DiffLines], hidden: usize, more: DiffExpand) {
+    let block = changes.iter().find_map(|change| match change {
+        DiffLines::Both(both) => {
+            let skip = both.skip.as_ref()?;
+            (both.left.start + skip.start == hidden).then_some(both.left.start)
+        }
+        _ => None,
+    });
+    if let Some(block) = block {
+        expand_diff_lines(changes, block, more, false);
+    }
+}
+
+/// The lines a bar stands for.
 #[derive(Clone, PartialEq)]
-struct DiffShowMoreSection {
-    left_actual_line: usize,
-    right_actual_line: usize,
-    skip_start: usize,
+struct HiddenLines {
+    left: usize,
+    right: usize,
     lines: usize,
 }
 
-pub fn diff_show_more_section_view(
-    left_editor: &EditorData,
-    right_editor: &EditorData,
-) -> impl View + use<> {
-    let left_editor_view = left_editor.kind;
-    let right_editor_view = right_editor.kind;
-    let right_screen_lines = right_editor.screen_lines();
+pub fn diff_show_more_section_view(diff: &DiffEditorData) -> impl View + use<> {
+    let (changes, rows) = (diff.changes, diff.rows);
+    let right_editor = &diff.right;
     let right_text = right_editor.editor.clone();
     let viewport = right_editor.viewport();
     let config = right_editor.common.config;
 
     let each_fn = move || {
-        let editor_view = right_editor_view.get();
-
-        if let EditorViewKind::Diff(diff_info) = editor_view {
-            diff_info
-                .changes
-                .iter()
-                .filter_map(|change| {
-                    let DiffLines::Both(info) = change else {
-                        return None;
-                    };
-
-                    let skip = info.skip.as_ref()?;
-
-                    Some(DiffShowMoreSection {
-                        left_actual_line: info.left.start,
-                        right_actual_line: info.right.start,
-                        skip_start: skip.start,
-                        lines: skip.len(),
-                    })
-                })
-                .collect()
-        } else {
-            Vec::new()
-        }
+        rows.with(|rows| {
+            rows.bars()
+                .map(|(_, [left, right], lines)| HiddenLines { left, right, lines })
+                .collect::<Vec<_>>()
+        })
     };
 
-    let key_fn = move |section: &DiffShowMoreSection| {
-        (
-            section.right_actual_line + section.skip_start,
-            section.lines,
-        )
-    };
+    let key_fn =
+        move |hidden: &HiddenLines| (hidden.left, hidden.right, hidden.lines);
 
-    let view_fn = move |section: DiffShowMoreSection| {
+    let view_fn = move |section: HiddenLines| {
         Stack::new()
             .children((
                 wave_box().style(move |s| {
@@ -380,25 +646,8 @@ pub fn diff_show_more_section_view(
                     ))
                     .on_event_stop(listener::PointerDown, move |_, _| {})
                     .on_event_stop(listener::Click, move |_event, _| {
-                        left_editor_view.update(|editor_view| {
-                            if let EditorViewKind::Diff(diff_info) = editor_view {
-                                expand_diff_lines(
-                                    &mut diff_info.changes,
-                                    section.left_actual_line,
-                                    DiffExpand::All,
-                                    false,
-                                );
-                            }
-                        });
-                        right_editor_view.update(|editor_view| {
-                            if let EditorViewKind::Diff(diff_info) = editor_view {
-                                expand_diff_lines(
-                                    &mut diff_info.changes,
-                                    section.right_actual_line,
-                                    DiffExpand::All,
-                                    true,
-                                );
-                            }
+                        changes.update(|changes| {
+                            expand(changes, section.left, DiffExpand::All)
                         });
                     })
                     .style(|s| {
@@ -423,25 +672,8 @@ pub fn diff_show_more_section_view(
                     ))
                     .on_event_stop(listener::PointerDown, move |_, _| {})
                     .on_event_stop(listener::Click, move |_event, _| {
-                        left_editor_view.update(|editor_view| {
-                            if let EditorViewKind::Diff(diff_info) = editor_view {
-                                expand_diff_lines(
-                                    &mut diff_info.changes,
-                                    section.left_actual_line,
-                                    DiffExpand::Up(10),
-                                    false,
-                                );
-                            }
-                        });
-                        right_editor_view.update(|editor_view| {
-                            if let EditorViewKind::Diff(diff_info) = editor_view {
-                                expand_diff_lines(
-                                    &mut diff_info.changes,
-                                    section.right_actual_line,
-                                    DiffExpand::Up(10),
-                                    true,
-                                );
-                            }
+                        changes.update(|changes| {
+                            expand(changes, section.left, DiffExpand::Up(10))
                         });
                     })
                     .style(move |s| {
@@ -466,25 +698,8 @@ pub fn diff_show_more_section_view(
                     ))
                     .on_event_stop(listener::PointerDown, move |_, _| {})
                     .on_event_stop(listener::Click, move |_event, _| {
-                        left_editor_view.update(|editor_view| {
-                            if let EditorViewKind::Diff(diff_info) = editor_view {
-                                expand_diff_lines(
-                                    &mut diff_info.changes,
-                                    section.left_actual_line,
-                                    DiffExpand::Down(10),
-                                    false,
-                                );
-                            }
-                        });
-                        right_editor_view.update(|editor_view| {
-                            if let EditorViewKind::Diff(diff_info) = editor_view {
-                                expand_diff_lines(
-                                    &mut diff_info.changes,
-                                    section.right_actual_line,
-                                    DiffExpand::Down(10),
-                                    true,
-                                );
-                            }
+                        changes.update(|changes| {
+                            expand(changes, section.left, DiffExpand::Down(10))
                         });
                     })
                     .style(move |s| {
@@ -499,32 +714,20 @@ pub fn diff_show_more_section_view(
                 move |cx, _| crate::pointer::wheel_to_text(cx, &right_text)
             })
             .style(move |s| {
-                let right_screen_lines = right_screen_lines.get();
-
-                let mut right_line = section.right_actual_line + section.skip_start;
-                let is_before_skip = if right_line > 0 {
-                    right_line -= 1;
-                    true
-                } else {
-                    right_line += section.lines;
-                    false
-                };
-
-                let Some(line_info) = right_screen_lines.info_for_line(right_line)
-                else {
+                let line_height = config.get().editor.line_height();
+                let row = rows.with(|rows| {
+                    let here =
+                        |bar: &(usize, [usize; 2], usize)| bar.1[1] == section.right;
+                    rows.bars().find(here).map(|bar| bar.0)
+                });
+                let viewport = viewport.get();
+                let y = row.map(|row| (row * line_height) as f64);
+                let Some(y) = y.filter(|y| {
+                    y + line_height as f64 > viewport.y0 && *y < viewport.y1
+                }) else {
                     return s.hide();
                 };
-
-                let config = config.get();
-                let line_height = config.editor.line_height();
-
-                let mut y = line_info.y - viewport.get().y0;
-
-                if is_before_skip {
-                    y += line_height as f64
-                } else {
-                    y -= line_height as f64
-                }
+                let y = y - viewport.y0;
 
                 s.absolute()
                     .width_full()

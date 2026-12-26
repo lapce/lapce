@@ -259,6 +259,10 @@ fn file_diffs_view(source_control: SourceControlData) -> impl View {
         let full_path = path.clone();
         let diff_for_menu = diff.clone();
         let path_for_click = full_path.clone();
+        let old_for_click = match &diff {
+            FileDiff::Renamed { old, .. } => old.clone(),
+            _ => full_path.clone(),
+        };
 
         let in_workspace = |path: &Path| {
             let workspace = workspace.path.as_deref();
@@ -284,13 +288,18 @@ fn file_diffs_view(source_control: SourceControlData) -> impl View {
             FileDiff::Modified(_) => "modified".to_string(),
             FileDiff::Added(_) => "added".to_string(),
             FileDiff::Deleted(_) => "deleted".to_string(),
-            FileDiff::Renamed { old, .. } => {
-                format!("renamed from {}", in_workspace(old).display())
+            FileDiff::Renamed { old, edited, .. } => {
+                let edited = if *edited { ", edited" } else { "" };
+                format!("renamed from {}{edited}", in_workspace(old).display())
             }
         };
         let tooltip = match &diff {
-            FileDiff::Renamed { old, .. } => {
-                Some(format!("Renamed from {}", in_workspace(old).display()))
+            FileDiff::Renamed { old, edited, .. } => {
+                let edited = if *edited { ", edited" } else { "" };
+                Some(format!(
+                    "Renamed from {}{edited}",
+                    in_workspace(old).display()
+                ))
             }
             _ => None,
         };
@@ -386,6 +395,7 @@ fn file_diffs_view(source_control: SourceControlData) -> impl View {
             ))
             .on_event_stop(listener::Click, move |_, _| {
                 internal_command.send(InternalCommand::OpenFileChanges {
+                    old: old_for_click.clone(),
                     path: path_for_click.clone(),
                 });
             })

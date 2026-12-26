@@ -1588,9 +1588,9 @@ fn editor_tab_content(
                     diff_editors.get(&diff_editor_id).cloned()
                 });
                 if let Some(diff_editor_data) = diff_editor_data {
+                    diff_editor_data.views_are_new();
                     let focus_right = diff_editor_data.focus_right;
                     let diff_editor_tab_id = diff_editor_data.editor_tab_id;
-                    let diff_editor_scope = diff_editor_data.scope;
                     let is_active = move |tracked: bool| {
                         let focus = if tracked {
                             focus.get()
@@ -1613,24 +1613,6 @@ fn editor_tab_content(
                             false
                         }
                     };
-                    let left_viewport = diff_editor_data.left.viewport();
-                    let left_scroll_to = diff_editor_data.left.scroll_to();
-                    let right_viewport = diff_editor_data.right.viewport();
-                    let right_scroll_to = diff_editor_data.right.scroll_to();
-                    Effect::new(move |_| {
-                        let left_viewport = left_viewport.get();
-                        if right_viewport.get_untracked() != left_viewport {
-                            right_scroll_to
-                                .set(Some(left_viewport.origin().to_vec2()));
-                        }
-                    });
-                    Effect::new(move |_| {
-                        let right_viewport = right_viewport.get();
-                        if left_viewport.get_untracked() != right_viewport {
-                            left_scroll_to
-                                .set(Some(right_viewport.origin().to_vec2()));
-                        }
-                    });
                     let left_editor = RwSignal::new(diff_editor_data.left.clone());
                     let right_editor = RwSignal::new(diff_editor_data.right.clone());
                     Stack::new()
@@ -1689,15 +1671,9 @@ fn editor_tab_content(
                                 .style(|s| {
                                     s.height_full().flex_grow(1.0f32).flex_basis(0.0)
                                 }),
-                            diff_show_more_section_view(
-                                &diff_editor_data.left,
-                                &diff_editor_data.right,
-                            ),
+                            diff_show_more_section_view(&diff_editor_data),
                         ))
                         .style(|s: Style| s.size_full())
-                        .on_cleanup(move || {
-                            dispose_after_update(diff_editor_scope);
-                        })
                         .into_any()
                 } else {
                     Label::new("empty diff editor").into_any()

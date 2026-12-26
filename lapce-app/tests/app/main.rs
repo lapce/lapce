@@ -7,7 +7,10 @@
 //! With `--features test-support,automation` and `LAPCE_TEST_BACKEND=window`, the same tests
 //! drive the Lapce binary in a real window instead; that needs a display.
 
+mod caret;
+mod diff;
 mod driver;
+mod first_line;
 mod language_server;
 mod terminal;
 mod tests;

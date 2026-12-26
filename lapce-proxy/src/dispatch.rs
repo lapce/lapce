@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     fs, io,
     path::{Component, Path, PathBuf},
     sync::{
@@ -14,8 +14,8 @@ use alacritty_terminal::{event::WindowSize, event_loop::Msg};
 use anyhow::{Context, Result, anyhow, bail};
 use crossbeam_channel::Sender;
 use git2::{
-    DiffOptions, ErrorCode::NotFound, FileMode, IndexEntry, IndexTime, Oid,
-    Repository, RepositoryOpenFlags, Status, build::CheckoutBuilder,
+    DiffFindOptions, DiffOptions, ErrorCode::NotFound, FileMode, IndexEntry,
+    IndexTime, Oid, Repository, RepositoryOpenFlags, Status, build::CheckoutBuilder,
 };
 use grep_matcher::Matcher;
 use grep_regex::RegexMatcherBuilder;
@@ -163,6 +163,13 @@ impl ProxyHandler for Dispatcher {
                     sender.send(Msg::Shutdown);
                 }
                 self.proxy_rpc.shutdown();
+            }
+            TookDiskText { path } => {
+                let path = self.current_path(path);
+                if let Some(buffer) = self.buffers.get(&path) {
+                    self.catalog_rpc
+                        .did_save_text_document(&path, buffer.rope.clone());
+                }
             }
             TextComesFrom { path, on_disk } => {
                 let path = self.current_path(path);
@@ -1869,8 +1876,8 @@ fn git_folders(repo: &Repository) -> (PathBuf, PathBuf) {
     (real(repo.path()), real(repo.commondir()))
 }
 
-/// The folders where git writes down a commit, a branch and what is staged, each with whether what
-/// is below it counts too, but for those the workspace's own watch covers.
+/// The folders where git has its commits, its branches, what is staged and what it ignores, each with
+/// whether what is below it counts too, but for those the workspace's own watch covers.
 fn git_folders_outside(workspace: &Path) -> Vec<(PathBuf, bool)> {
     let Ok(WorkspaceRepository { repo, .. }) = WorkspaceRepository::of(workspace)
     else {
@@ -1880,7 +1887,11 @@ fn git_folders_outside(workspace: &Path) -> Vec<(PathBuf, bool)> {
         .canonicalize()
         .unwrap_or_else(|_| workspace.into());
     let (own, common) = git_folders(&repo);
-    let mut folders = vec![(common.join("refs"), true), (own.clone(), false)];
+    let mut folders = vec![
+        (common.join("refs"), true),
+        (common.join("info"), false),
+        (own.clone(), false),
+    ];
     if common != own {
         folders.push((common, false));
     }
@@ -2219,6 +2230,31 @@ fn git_delta_format(
     }
 }
 
+/// The old and the new path of each staged rename that git finds among `paths` by what the texts
+/// have in common.
+fn similar_files<'a>(
+    repo: &Repository,
+    head: Option<&git2::Tree>,
+    paths: impl Iterator<Item = &'a Path>,
+) -> Result<Vec<(PathBuf, PathBuf)>, git2::Error> {
+    let mut options = DiffOptions::new();
+    options.disable_pathspec_match(true);
+    for path in paths {
+        options.pathspec(path);
+    }
+    let mut diff = repo.diff_tree_to_index(head, None, Some(&mut options))?;
+    diff.find_similar(Some(DiffFindOptions::new().renames(true)))?;
+    let renamed = diff
+        .deltas()
+        .filter(|delta| delta.status() == git2::Delta::Renamed);
+    Ok(renamed
+        .filter_map(|delta| {
+            let (old, new) = (delta.old_file().path()?, delta.new_file().path()?);
+            Some((old.to_path_buf(), new.to_path_buf()))
+        })
+        .collect())
+}
+
 fn git_diff_new(workspace_path: &Path) -> Option<DiffInfo> {
     let files = WorkspaceRepository::of(workspace_path).ok()?;
     let repo = &files.repo;
@@ -2260,45 +2296,84 @@ fn git_diff_new(workspace_path: &Path) -> Option<DiffInfo> {
         }
     }
 
-    let oid = match repo.revparse_single("HEAD^{tree}") {
-        Ok(obj) => obj.id(),
-        _ => Oid::ZERO_SHA1,
-    };
-
-    let cached_diff = repo
-        .diff_tree_to_index(repo.find_tree(oid).ok().as_ref(), None, None)
-        .ok();
-
-    if let Some(cached_diff) = cached_diff {
-        for delta in cached_diff.deltas() {
-            if let Some(delta) = git_delta_format(&files, &delta) {
-                deltas.push(delta);
+    let head = repo.head().and_then(|head| head.peel_to_tree()).ok();
+    // The new and the deleted ones in it, by git's names.
+    let (mut added, mut deleted) = (Vec::new(), Vec::new());
+    if let Ok(staged_diff) = repo.diff_tree_to_index(head.as_ref(), None, None) {
+        for delta in staged_diff.deltas() {
+            let of_its_kind = match delta.status() {
+                git2::Delta::Added => Some(&mut added),
+                git2::Delta::Deleted => Some(&mut deleted),
+                _ => None,
+            };
+            if let (Some(paths), Some(path)) = (of_its_kind, delta.new_file().path())
+            {
+                paths.push((deltas.len(), path.to_path_buf()));
             }
+            deltas.extend(git_delta_format(&files, &delta));
         }
     }
+
+    // Those with the same text first, of which there can be thousands.
+    let mut deleted_by_id: HashMap<Oid, VecDeque<usize>> = HashMap::new();
+    for (i, (kind, id, _)) in deltas.iter().enumerate() {
+        if *kind == git2::Delta::Deleted {
+            deleted_by_id.entry(*id).or_default().push_back(i);
+        }
+    }
+    // Each with whether it is edited too.
     let mut renames = Vec::new();
     let mut renamed_deltas = HashSet::new();
+    for (added_index, (kind, id, new)) in deltas.iter().enumerate() {
+        if *kind != git2::Delta::Added {
+            continue;
+        }
+        let Some(same) = deleted_by_id.get_mut(id) else {
+            continue;
+        };
+        // One that is in the index and gone from the disk is both, with one path.
+        let Some(at) = same.iter().position(|i| deltas[*i].2 != *new) else {
+            continue;
+        };
+        if let Some(deleted_index) = same.remove(at) {
+            renames.push(((deltas[deleted_index].2.clone(), new.clone()), false));
+            renamed_deltas.extend([added_index, deleted_index]);
+        }
+    }
 
-    for (added_index, delta) in deltas.iter().enumerate() {
-        if delta.0 == git2::Delta::Added {
-            for (deleted_index, d) in deltas.iter().enumerate() {
-                // One that is in the index and gone from the disk is both, with one path.
-                if d.0 == git2::Delta::Deleted && d.1 == delta.1 && d.2 != delta.2 {
-                    renames.push((added_index, deleted_index));
-                    renamed_deltas.insert(added_index);
-                    renamed_deltas.insert(deleted_index);
-                    break;
-                }
+    added.retain(|(i, _)| !renamed_deltas.contains(i));
+    deleted.retain(|(i, _)| !renamed_deltas.contains(i));
+    // Each is compared with each, and this runs after every save.
+    const COMPARED_AT_MOST: usize = 200 * 200;
+    if !added.is_empty()
+        && !deleted.is_empty()
+        && added.len() * deleted.len() <= COMPARED_AT_MOST
+    {
+        let paths = || added.iter().chain(&deleted).map(|(_, path)| path.as_path());
+        // It fails where git lacks an old text, as in a partial clone.
+        let pairs = similar_files(repo, head.as_ref(), paths()).unwrap_or_default();
+        let index_of = |all: &[(usize, PathBuf)], path: &Path| {
+            all.iter().find(|(_, p)| p == path).map(|(i, _)| *i)
+        };
+        for (old, new) in pairs {
+            if let Some(old) = index_of(&deleted, &old)
+                && let Some(new) = index_of(&added, &new)
+            {
+                renames.push(((deltas[old].2.clone(), deltas[new].2.clone()), true));
+                renamed_deltas.extend([old, new]);
             }
         }
     }
 
     let mut file_diffs = Vec::new();
-    for (added_index, deleted_index) in renames.iter() {
-        file_diffs.push(FileDiff::Renamed {
-            old: deltas[*deleted_index].2.clone(),
-            new: deltas[*added_index].2.clone(),
-        });
+    for ((old, new), mut edited) in renames {
+        for (i, delta) in deltas.iter().enumerate() {
+            if delta.0 == git2::Delta::Modified && delta.2 == new {
+                edited = true;
+                renamed_deltas.insert(i);
+            }
+        }
+        file_diffs.push(FileDiff::Renamed { old, new, edited });
     }
     for (i, delta) in deltas.iter().enumerate() {
         if renamed_deltas.contains(&i) {
@@ -2442,33 +2517,46 @@ fn search_in_path(
                         return Ok(false);
                     }
 
-                    let mymatch = matcher.find(line.as_bytes())?.unwrap();
+                    // `$` is before the line break, which the searcher leaves out too.
+                    let shown = line.trim_end_matches(['\n', '\r']);
+                    let found = match matcher.find(shown.as_bytes())? {
+                        Some(found) => Some(found),
+                        None => matcher.find(line.as_bytes())?,
+                    };
+                    let Some(found) = found else {
+                        return Ok(true);
+                    };
+                    // A regex can go by bytes.
+                    let is_edge = |at: &usize| line.is_char_boundary(*at);
+                    let start = (0..=found.start()).rev().find(is_edge);
+                    let end = (found.end()..=line.len()).find(is_edge);
+                    let mymatch = start.unwrap_or(0)..end.unwrap_or(line.len());
                     let line = if line.len() > 200 {
                         // Shorten the line to avoid sending over absurdly long-lines
                         // (such as in minified javascript)
                         // Note that the start/end are column based, not absolute from the
                         // start of the file.
-                        let left_keep = line[..mymatch.start()]
+                        let left_keep = line[..mymatch.start]
                             .chars()
                             .rev()
                             .take(100)
                             .map(|c| c.len_utf8())
                             .sum::<usize>();
-                        let right_keep = line[mymatch.end()..]
+                        let right_keep = line[mymatch.end..]
                             .chars()
                             .take(100)
                             .map(|c| c.len_utf8())
                             .sum::<usize>();
                         let display_range =
-                            mymatch.start() - left_keep..mymatch.end() + right_keep;
+                            mymatch.start - left_keep..mymatch.end + right_keep;
                         line[display_range].to_string()
                     } else {
                         line.to_string()
                     };
                     line_matches.push(SearchMatch {
                         line: lnum as usize,
-                        start: mymatch.start(),
-                        end: mymatch.end(),
+                        start: mymatch.start,
+                        end: mymatch.end,
                         line_content: line,
                     });
                     Ok(true)
@@ -2851,11 +2939,22 @@ mod tests {
 
     /// A repository with one commit of `files`, each with its name as its text.
     fn repository(files: &[&str]) -> (tempfile::TempDir, git2::Repository) {
+        // The settings of who runs the tests are not to count.
+        static ALONE: std::sync::Once = std::sync::Once::new();
+        ALONE.call_once(|| {
+            use git2::ConfigLevel::{Global, ProgramData, System, XDG};
+            for level in [ProgramData, System, XDG, Global] {
+                // SAFETY: a test comes here before it opens a repository, which reads them.
+                unsafe { git2::opts::set_search_path(level, "") }.unwrap();
+            }
+        });
         let folder = tempfile::tempdir().unwrap();
         let repo = git2::Repository::init(folder.path()).unwrap();
-        repo.config()
-            .unwrap()
-            .set_bool("core.autocrlf", false)
+        let mut config = repo.config().unwrap();
+        config.set_bool("core.autocrlf", false).unwrap();
+        config.set_str("user.name", "Fixture").unwrap();
+        config
+            .set_str("user.email", "fixture@example.invalid")
             .unwrap();
         let mut index = repo.index().unwrap();
         for name in files {
@@ -3130,6 +3229,7 @@ mod tests {
                     [FileDiff::Renamed {
                         old: old_path.clone(),
                         new: new_path.clone(),
+                        edited: false,
                     }],
                     "{old}, {both}"
                 );
@@ -3148,6 +3248,165 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_file_renamed_and_edited_is_one_change() {
+        let text = "one line of the text\n".repeat(20);
+        let edited = format!("{text}and another\n");
+        for (what, both, staged_text, on_disk) in [
+            ("edited after it", true, &text, &edited),
+            (
+                "edited after it, the old file's loss not staged",
+                false,
+                &text,
+                &edited,
+            ),
+            ("staged with its edit", true, &edited, &edited),
+            ("edited again", true, &edited, &text),
+        ] {
+            let (folder, repo) = repository(&["old.txt"]);
+            let root = folder.path();
+            let (old, new) = (root.join("old.txt"), root.join("new.txt"));
+            fs::write(&old, &text).unwrap();
+            let diffs = vec![FileDiff::Modified(old.clone())];
+            git_commit(root, "Text", diffs).unwrap();
+            repo.index().unwrap().read(true).unwrap();
+            fs::write(&old, staged_text).unwrap();
+            rename(&repo, "old.txt", "new.txt", both);
+            fs::write(&new, on_disk).unwrap();
+            assert_eq!(
+                git_diff_new(root).unwrap().diffs,
+                [FileDiff::Renamed {
+                    old,
+                    new,
+                    edited: true
+                }],
+                "{what}"
+            );
+        }
+    }
+
+    /// A repository with `count` files of 20 lines in `old`, moved to `new` and staged there, those
+    /// that `edited` picks with another line.
+    fn moved_folder(
+        count: usize,
+        edited: impl Fn(usize) -> bool,
+    ) -> (tempfile::TempDir, git2::Repository) {
+        let (folder, repo) = repository(&["kept.txt"]);
+        let root = folder.path();
+        let text = |i: usize| format!("a line of file {i}\n").repeat(20);
+        fs::create_dir(root.join("old")).unwrap();
+        let mut diffs = Vec::new();
+        for i in 0..count {
+            let path = root.join(format!("old/{i}.txt"));
+            fs::write(&path, text(i)).unwrap();
+            diffs.push(FileDiff::Added(path));
+        }
+        git_commit(root, "Files", diffs).unwrap();
+        fs::rename(root.join("old"), root.join("new")).unwrap();
+        for i in (0..count).filter(|i| edited(*i)) {
+            let path = root.join(format!("new/{i}.txt"));
+            fs::write(path, text(i) + "and another\n").unwrap();
+        }
+        let mut index = repo.index().unwrap();
+        index.read(true).unwrap();
+        index.remove_dir(Path::new("old"), 0).unwrap();
+        for i in 0..count {
+            index.add_path(Path::new(&format!("new/{i}.txt"))).unwrap();
+        }
+        index.write().unwrap();
+        drop(index);
+        (folder, repo)
+    }
+
+    #[test]
+    fn an_edited_file_is_found_in_a_large_folder_that_was_moved() {
+        // libgit2 gives up at 1,000 old files a new one.
+        let (folder, _repo) = moved_folder(1_100, |i| i == 999);
+        let diffs = git_diff_new(folder.path()).unwrap().diffs;
+        assert_eq!(diffs.len(), 1_100);
+        for diff in diffs {
+            let name = diff.path().file_name().unwrap().to_owned();
+            assert_eq!(
+                diff,
+                FileDiff::Renamed {
+                    old: folder.path().join("old").join(&name),
+                    new: folder.path().join("new").join(&name),
+                    edited: name == "999.txt",
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn too_many_new_and_deleted_files_are_not_compared() {
+        let (folder, _repo) = moved_folder(250, |_| true);
+        let diffs = git_diff_new(folder.path()).unwrap().diffs;
+        assert_eq!(diffs.len(), 500);
+    }
+
+    #[test]
+    fn two_new_files_are_not_both_the_one_that_was_renamed() {
+        let (folder, repo) = repository(&["old.txt"]);
+        let root = folder.path();
+        fs::copy(root.join("old.txt"), root.join("copy.txt")).unwrap();
+        rename(&repo, "old.txt", "new.txt", true);
+        let mut index = repo.index().unwrap();
+        index.add_path(Path::new("copy.txt")).unwrap();
+        index.write().unwrap();
+        assert_eq!(
+            git_diff_new(root).unwrap().diffs,
+            [
+                FileDiff::Renamed {
+                    old: root.join("old.txt"),
+                    new: root.join("copy.txt"),
+                    edited: false,
+                },
+                FileDiff::Added(root.join("new.txt")),
+            ]
+        );
+    }
+
+    #[test]
+    fn staged_changes_stay_listed_where_git_lacks_an_old_text() {
+        let (folder, repo) = repository(&["old.txt", "staged.txt"]);
+        let root = folder.path();
+        let blob = repo.index().unwrap().get_path(Path::new("old.txt"), 0);
+        let id = blob.unwrap().id.to_string();
+        fs::write(root.join("old.txt"), "old.txt and more").unwrap();
+        fs::write(root.join("staged.txt"), "staged").unwrap();
+        rename(&repo, "old.txt", "new.txt", true);
+        let mut index = repo.index().unwrap();
+        index.add_path(Path::new("staged.txt")).unwrap();
+        index.write().unwrap();
+        let object = repo.path().join("objects").join(&id[..2]).join(&id[2..]);
+        fs::rename(object, root.join("kept")).unwrap();
+        fs::remove_file(root.join("kept")).unwrap();
+        assert_eq!(
+            git_diff_new(root).unwrap().diffs,
+            [
+                FileDiff::Added(root.join("new.txt")),
+                FileDiff::Deleted(root.join("old.txt")),
+                FileDiff::Modified(root.join("staged.txt")),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_new_file_unlike_the_deleted_one_is_not_that_renamed() {
+        let (folder, repo) = repository(&["old.txt"]);
+        let root = folder.path();
+        fs::write(root.join("old.txt"), "another text altogether\n".repeat(9))
+            .unwrap();
+        rename(&repo, "old.txt", "new.txt", true);
+        assert_eq!(
+            git_diff_new(root).unwrap().diffs,
+            [
+                FileDiff::Added(root.join("new.txt")),
+                FileDiff::Deleted(root.join("old.txt")),
+            ]
+        );
     }
 
     #[test]
@@ -3657,6 +3916,7 @@ mod tests {
                 (repo.path().to_path_buf(), false),
                 (repo.commondir().to_path_buf(), false),
                 (repo.commondir().join("refs"), true),
+                (repo.commondir().join("info"), false),
             ] {
                 let is_watched = watched.contains(&(real(path), below));
                 assert_eq!(is_watched, !is_inside, "{what}: {watched:?}");
@@ -3871,5 +4131,75 @@ mod tests {
         assert!(is_silent, "each look is told of: {told:#?}");
         fs::write(repo.path().join("written"), "").unwrap();
         assert!(heard.recv_timeout(Duration::from_secs(10)).is_ok());
+    }
+
+    /// Each line on which `pattern` is found, with where and what is shown of it.
+    fn found_in(
+        text: &str,
+        pattern: &str,
+        whole_word: bool,
+        is_regex: bool,
+    ) -> Vec<(usize, String)> {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("a.txt");
+        fs::write(&file, text).unwrap();
+        let answer = super::search_in_path(
+            1,
+            &std::sync::atomic::AtomicU64::new(1),
+            [file.clone()].into_iter(),
+            pattern,
+            true,
+            whole_word,
+            is_regex,
+        );
+        let Ok(lapce_rpc::proxy::ProxyResponse::GlobalSearchResponse { matches }) =
+            answer
+        else {
+            panic!("{pattern:?}: no answer");
+        };
+        let lines: Vec<&str> = text.split_inclusive('\n').collect();
+        let found = matches.into_iter().flat_map(|(_, found)| found);
+        found
+            .map(|found| {
+                let line = lines[found.line - 1];
+                (found.line, line[found.start..found.end].to_string())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_search_of_the_files_ends_with_any_pattern() {
+        let long = format!("{}é{}", "中".repeat(90), "文".repeat(90));
+        let text = format!("a café b\ncafés\nx中文\n\nfoo\n{long}\nend");
+        for whole in [false, true] {
+            for pattern in [
+                "x*",
+                "a|",
+                "|a",
+                "foo$",
+                "^",
+                "$",
+                "^$",
+                "é$",
+                "[^a]",
+                "\\b",
+                "\\s",
+                "é",
+                "\\W",
+                "(?m)$",
+                "中*",
+                "\\n",
+                "(?s).",
+                "(?-u:.)",
+                "(?-u:\\xc3)",
+            ] {
+                found_in(&text, pattern, whole, true);
+            }
+        }
+        let found =
+            |pattern, whole, is_regex| found_in(&text, pattern, whole, is_regex);
+        assert_eq!(found("café", true, false), [(1, "café".to_string())]);
+        assert_eq!(found("foo$", false, true), [(5, "foo".to_string())]);
+        assert_eq!(found("é", false, false).len(), 3);
     }
 }

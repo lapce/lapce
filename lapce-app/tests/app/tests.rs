@@ -4,12 +4,12 @@ use lapce_rpc::terminal::TermId;
 use serde_json::json;
 
 use crate::{
-    Test,
+    Test, caret, diff,
     driver::{
         CountingListener, Fixture, Lapce, bounds, count_nodes, find_node, has_node,
         logged, node_id, nodes, subtree,
     },
-    terminal,
+    first_line, terminal,
 };
 
 pub const ALL: &[Test] = &[
@@ -306,6 +306,18 @@ pub const ALL: &[Test] = &[
         a_plugin_off_for_a_workspace_is_off_there_alone_after_a_restart,
     ),
     Test::headless_only(
+        "what_a_server_gave_goes_when_its_plugin_is_turned_off",
+        what_a_server_gave_goes_when_its_plugin_is_turned_off,
+    ),
+    Test::headless_only(
+        "what_a_server_gave_goes_when_it_dies",
+        what_a_server_gave_goes_when_it_dies,
+    ),
+    Test::headless_only(
+        "what_a_server_gives_comes_back_when_its_plugin_is_reloaded",
+        what_a_server_gives_comes_back_when_its_plugin_is_reloaded,
+    ),
+    Test::headless_only(
         "floem_focus_moved_into_find_or_replace_gives_find_focus",
         floem_focus_moved_into_find_or_replace_gives_find_focus,
     ),
@@ -562,6 +574,10 @@ pub const ALL: &[Test] = &[
         without_the_flags_a_matching_plugin_is_activated,
     ),
     Test::both(
+        "a_plugins_calls_are_not_in_the_log",
+        a_plugins_calls_are_not_in_the_log,
+    ),
+    Test::both(
         "two_tests_in_parallel_each_see_their_own_settings",
         two_tests_in_parallel_each_see_their_own_settings,
     ),
@@ -751,6 +767,14 @@ pub const ALL: &[Test] = &[
         "an_undo_keeps_which_caret_was_made_last",
         an_undo_keeps_which_caret_was_made_last,
     ),
+    Test::headless_only("an_edit_during_a_search_is_searched_too", an_edit_during_a_search_is_searched_too),
+    Test::headless_only("replace_all_goes_by_the_text_as_it_is", replace_all_goes_by_the_text_as_it_is),
+    Test::headless_only("a_match_of_nothing_is_replaced_and_gone_past", a_match_of_nothing_is_replaced_and_gone_past),
+    Test::headless_only("the_on_screen_find_goes_to_a_word_after_letters_beyond_ascii", the_on_screen_find_goes_to_a_word_after_letters_beyond_ascii),
+    Test::headless_only(
+        "each_match_of_nothing_is_replaced",
+        each_match_of_nothing_is_replaced,
+    ),
     Test::headless_only(
         "a_letter_typed_in_the_find_field_is_painted_with_its_matches",
         a_letter_typed_in_the_find_field_is_painted_with_its_matches,
@@ -806,6 +830,18 @@ pub const ALL: &[Test] = &[
     Test::both(
         "a_scripted_servers_diagnostics_reach_the_status_bar_and_a_change_clears_them",
         a_scripted_servers_diagnostics_reach_the_status_bar_and_a_change_clears_them,
+    ),
+    Test::headless_only(
+        "another_programs_text_is_told_to_a_server_as_saved",
+        another_programs_text_is_told_to_a_server_as_saved,
+    ),
+    Test::headless_only(
+        "a_server_that_asks_for_saves_while_it_runs_is_told_of_them",
+        a_server_that_asks_for_saves_while_it_runs_is_told_of_them,
+    ),
+    Test::headless_only(
+        "a_server_that_wants_no_saves_is_told_of_none",
+        a_server_that_wants_no_saves_is_told_of_none,
     ),
     Test::both(
         "a_scripted_servers_completion_opens_on_typing_and_inserts_the_accepted_item",
@@ -943,6 +979,111 @@ pub const ALL: &[Test] = &[
         "a_diff_scrolls_as_far_as_the_lines_it_shows",
         a_diff_scrolls_as_far_as_the_lines_it_shows,
     ),
+    Test::headless_only("a_diff_goes_to_a_caret_put_somewhere_while_it_was_not_in_front", diff::a_diff_goes_to_a_caret_put_somewhere_while_it_was_not_in_front),
+    Test::headless_only("a_diff_keeps_its_place_in_new_views", diff::a_diff_keeps_its_place_in_new_views),
+    Test::headless_only("a_diff_with_its_left_side_in_front_keeps_its_place_in_new_views", diff::a_diff_with_its_left_side_in_front_keeps_its_place_in_new_views),
+    Test::headless_only("a_wrapped_diff_keeps_its_place_in_new_views", diff::a_wrapped_diff_keeps_its_place_in_new_views),
+    Test::headless_only("another_file_in_an_editor_holds_its_own_first_line", first_line::another_file_in_an_editor_holds_its_own_first_line),
+    Test::headless_only("a_view_at_the_top_stays_there_when_it_is_split", first_line::a_view_at_the_top_stays_there_when_it_is_split),
+    Test::headless_only("the_first_line_stays_in_a_view_made_anew", first_line::the_first_line_stays_in_a_view_made_anew),
+    Test::headless_only("the_first_line_stays_in_a_view_made_anew_where_lines_wrap", first_line::the_first_line_stays_in_a_view_made_anew_where_lines_wrap),
+    Test::headless_only("the_first_line_stays_over_letters_typed_in_view", first_line::the_first_line_stays_over_letters_typed_in_view),
+    Test::headless_only("the_first_line_stays_over_letters_typed_in_view_where_lines_wrap", first_line::the_first_line_stays_over_letters_typed_in_view_where_lines_wrap),
+    Test::headless_only("the_first_line_stays_over_a_change_above_it", first_line::the_first_line_stays_over_a_change_above_it),
+    Test::headless_only("the_first_line_stays_over_a_change_above_it_where_lines_wrap", first_line::the_first_line_stays_over_a_change_above_it_where_lines_wrap),
+    Test::headless_only("an_edit_in_one_pane_leaves_the_other_where_it_is", caret::an_edit_in_one_pane_leaves_the_other_where_it_is),
+    Test::headless_only("an_edit_in_a_pane_goes_to_its_caret_after_one_in_the_other", caret::an_edit_in_a_pane_goes_to_its_caret_after_one_in_the_other),
+    Test::headless_only("another_programs_text_leaves_the_views_where_they_are", caret::another_programs_text_leaves_the_views_where_they_are),
+    Test::headless_only("a_save_that_formats_leaves_the_view_where_it_is", caret::a_save_that_formats_leaves_the_view_where_it_is),
+    Test::headless_only("an_autosave_that_formats_leaves_the_view_where_it_is", caret::an_autosave_that_formats_leaves_the_view_where_it_is),
+    Test::headless_only("an_edit_in_a_split_diff_leaves_the_other_copy_where_it_is", caret::an_edit_in_a_split_diff_leaves_the_other_copy_where_it_is),
+    Test::headless_only("an_edit_beside_a_diff_leaves_the_diff_where_it_is", caret::an_edit_beside_a_diff_leaves_the_diff_where_it_is),
+    Test::headless_only("a_diffs_sides_stand_level_where_lines_wrap", diff::a_diffs_sides_stand_level_where_lines_wrap),
+    Test::headless_only("a_wrapped_diff_scrolls_to_its_last_row", diff::a_wrapped_diff_scrolls_to_its_last_row),
+    Test::headless_only("a_click_on_a_diffs_hatched_area_goes_to_the_line_above_it", diff::a_click_on_a_diffs_hatched_area_goes_to_the_line_above_it),
+    Test::headless_only("a_letter_typed_into_a_wrapped_diff_leaves_its_sides_level", diff::a_letter_typed_into_a_wrapped_diff_leaves_its_sides_level),
+    Test::headless_only("a_view_that_the_end_holds_short_keeps_the_line_it_got", diff::a_view_that_the_end_holds_short_keeps_the_line_it_got),
+    Test::headless_only("a_view_back_at_the_end_keeps_the_line_it_got", diff::a_view_back_at_the_end_keeps_the_line_it_got),
+    Test::headless_only("a_view_held_short_goes_back_with_the_width", diff::a_view_held_short_goes_back_with_the_width),
+    Test::headless_only("a_view_held_short_stays_as_a_bar_opens", diff::a_view_held_short_stays_as_a_bar_opens),
+    Test::headless_only("a_higher_window_keeps_an_editors_first_line", diff::a_higher_window_keeps_an_editors_first_line),
+    Test::headless_only("a_higher_window_keeps_the_first_line_of_a_diff_that_wraps_at_a_width", diff::a_higher_window_keeps_the_first_line_of_a_diff_that_wraps_at_a_width),
+    Test::headless_only("a_view_at_the_end_stays_as_lines_above_go", diff::a_view_at_the_end_stays_as_lines_above_go),
+    Test::headless_only("a_jump_above_the_first_line_in_view_leaves_the_sides_level", diff::a_jump_above_the_first_line_in_view_leaves_the_sides_level),
+    Test::headless_only("an_editor_scrolls_to_its_end_after_the_bottom_panel_goes", diff::an_editor_scrolls_to_its_end_after_the_bottom_panel_goes),
+    Test::headless_only("a_view_within_a_row_stays_within_it", diff::a_view_within_a_row_stays_within_it),
+    Test::headless_only("hidden_lines_shown_above_the_view_give_it_another_first_line", diff::hidden_lines_shown_above_the_view_give_it_another_first_line),
+    Test::headless_only("a_diff_opens_three_rows_above_a_difference_that_is_far_down", diff::a_diff_opens_three_rows_above_a_difference_that_is_far_down),
+    Test::headless_only("a_diff_first_seen_after_its_changes_came_opens_at_the_difference", diff::a_diff_first_seen_after_its_changes_came_opens_at_the_difference),
+    Test::headless_only("a_caret_put_before_the_changes_come_is_left_there", diff::a_caret_put_before_the_changes_come_is_left_there),
+    Test::headless_only("a_drag_over_a_bar_selects_what_the_pointer_has_passed", diff::a_drag_over_a_bar_selects_what_the_pointer_has_passed),
+    Test::headless_only("a_diff_has_a_row_for_the_empty_line_at_its_end", diff::a_diff_has_a_row_for_the_empty_line_at_its_end),
+    Test::headless_only("the_next_and_the_previous_difference_go_from_block_to_block", diff::the_next_and_the_previous_difference_go_from_block_to_block),
+    Test::headless_only("a_difference_out_of_view_has_three_rows_above_it", diff::a_difference_out_of_view_has_three_rows_above_it),
+    Test::headless_only("a_difference_that_does_not_fit_begins_at_the_top", diff::a_difference_that_does_not_fit_begins_at_the_top),
+    Test::headless_only("a_difference_in_view_leaves_the_view", diff::a_difference_in_view_leaves_the_view),
+    Test::headless_only("a_difference_of_lines_gone_from_the_top_is_gone_to", diff::a_difference_of_lines_gone_from_the_top_is_gone_to),
+    Test::headless_only("a_key_with_shift_goes_to_a_difference_and_selects_nothing", diff::a_key_with_shift_goes_to_a_difference_and_selects_nothing),
+    Test::headless_only("a_gap_that_does_not_fit_begins_under_the_line_above_it", diff::a_gap_that_does_not_fit_begins_under_the_line_above_it),
+    Test::headless_only("a_difference_that_fits_is_in_view_whole", diff::a_difference_that_fits_is_in_view_whole),
+    Test::headless_only("a_plugins_page_moves_to_a_new_group", diff::a_plugins_page_moves_to_a_new_group),
+    Test::headless_only("a_tab_of_another_kind_moves_to_a_new_group", diff::a_tab_of_another_kind_moves_to_a_new_group),
+    Test::headless_only("a_diff_whose_split_goes_moves_up_with_its_group", diff::a_diff_whose_split_goes_moves_up_with_its_group),
+    Test::headless_only("a_diffs_tab_dropped_in_another_group_goes_there", diff::a_diffs_tab_dropped_in_another_group_goes_there),
+    Test::headless_only("a_diffs_tab_dropped_at_the_edge_makes_a_group_of_it", diff::a_diffs_tab_dropped_at_the_edge_makes_a_group_of_it),
+    Test::headless_only("a_diff_moved_to_another_group_stays_whole", diff::a_diff_moved_to_another_group_stays_whole),
+    Test::headless_only("a_heads_text_that_comes_after_the_close_finds_nobody", diff::a_heads_text_that_comes_after_the_close_finds_nobody),
+    Test::headless_only("a_split_diff_keeps_the_head_until_both_are_closed", diff::a_split_diff_keeps_the_head_until_both_are_closed),
+    Test::headless_only("a_diff_asked_for_again_keeps_its_head", diff::a_diff_asked_for_again_keeps_its_head),
+    Test::headless_only("another_file_in_a_diffs_tab_lets_go_of_the_firsts_head", diff::another_file_in_a_diffs_tab_lets_go_of_the_firsts_head),
+    Test::headless_only("a_closed_diff_lets_go_of_the_heads_text", diff::a_closed_diff_lets_go_of_the_heads_text),
+    Test::headless_only("a_diff_that_wraps_at_a_fixed_width_stands_level", diff::a_diff_that_wraps_at_a_fixed_width_stands_level),
+    Test::headless_only("a_diff_that_does_not_wrap_has_the_rows_of_line_separators", diff::a_diff_that_does_not_wrap_has_the_rows_of_line_separators),
+    Test::headless_only("a_diff_stays_level_over_lines_that_come_into_view", diff::a_diff_stays_level_over_lines_that_come_into_view),
+    Test::headless_only("a_letter_in_a_diff_lays_out_no_line_far_away", diff::a_letter_in_a_diff_lays_out_no_line_far_away),
+    Test::headless_only("a_file_that_the_head_does_not_have_keeps_it_when_that_is_told_late", diff::a_file_that_the_head_does_not_have_keeps_it_when_that_is_told_late),
+    Test::headless_only("an_edit_that_leaves_the_rows_as_they_are_moves_the_first_line_too", diff::an_edit_that_leaves_the_rows_as_they_are_moves_the_first_line_too),
+    Test::headless_only("a_zoomed_diff_keeps_its_first_line_at_another_width", diff::a_zoomed_diff_keeps_its_first_line_at_another_width),
+    Test::headless_only("a_zoomed_diff_does_not_drift_over_many_widths", diff::a_zoomed_diff_does_not_drift_over_many_widths),
+    Test::headless_only("a_diff_goes_back_to_the_row_it_was_at_within_a_line", diff::a_diff_goes_back_to_the_row_it_was_at_within_a_line),
+    Test::headless_only("a_view_a_hair_off_a_rows_top_keeps_its_first_line", diff::a_view_a_hair_off_a_rows_top_keeps_its_first_line),
+    Test::headless_only("a_file_that_the_head_does_not_have_keeps_its_first_line", diff::a_file_that_the_head_does_not_have_keeps_its_first_line),
+    Test::headless_only("a_file_that_the_head_does_not_have_keeps_it_after_another_file", diff::a_file_that_the_head_does_not_have_keeps_it_after_another_file),
+    Test::headless_only("a_file_whose_first_lines_are_gone_opens_at_the_top", diff::a_file_whose_first_lines_are_gone_opens_at_the_top),
+    Test::headless_only("a_file_whose_first_lines_are_gone_opens_at_the_top_after_another", diff::a_file_whose_first_lines_are_gone_opens_at_the_top_after_another),
+    Test::headless_only("a_deleted_file_opens_at_the_top_after_another", diff::a_deleted_file_opens_at_the_top_after_another),
+    Test::headless_only("the_last_rows_are_reached_after_a_change_of_the_windows_height", diff::the_last_rows_are_reached_after_a_change_of_the_windows_height),
+    Test::headless_only("a_diff_stays_level_over_changes_and_a_far_undo", diff::a_diff_stays_level_over_changes_and_a_far_undo),
+    Test::headless_only("an_edit_above_the_view_leaves_its_first_line", diff::an_edit_above_the_view_leaves_its_first_line),
+    Test::headless_only("a_step_over_hidden_lines_moves_the_whole_cursor", diff::a_step_over_hidden_lines_moves_the_whole_cursor),
+    Test::headless_only("up_over_a_bar_goes_to_the_last_row_of_a_wrapped_line", diff::up_over_a_bar_goes_to_the_last_row_of_a_wrapped_line),
+    Test::headless_only("a_click_far_down_a_hatched_area_goes_to_the_line_above_it", diff::a_click_far_down_a_hatched_area_goes_to_the_line_above_it),
+    Test::headless_only("a_click_below_the_last_row_goes_to_the_last_shown_line", diff::a_click_below_the_last_row_goes_to_the_last_shown_line),
+    Test::headless_only("a_caret_far_down_a_wrapped_line_comes_into_view", diff::a_caret_far_down_a_wrapped_line_comes_into_view),
+    Test::headless_only("up_at_a_bar_with_wrapped_lines_above_scrolls_nothing", diff::up_at_a_bar_with_wrapped_lines_above_scrolls_nothing),
+    Test::headless_only("an_undo_far_away_takes_both_sides_to_its_caret", diff::an_undo_far_away_takes_both_sides_to_its_caret),
+    Test::headless_only("an_undo_far_away_on_the_left_takes_both_sides_to_its_caret", diff::an_undo_far_away_on_the_left_takes_both_sides_to_its_caret),
+    Test::headless_only("the_changes_of_another_open_file_do_not_have_the_caret_of_the_first", diff::the_changes_of_another_open_file_do_not_have_the_caret_of_the_first),
+    Test::headless_only("a_diff_has_its_bars_when_the_heads_text_comes_late", diff::a_diff_has_its_bars_when_the_heads_text_comes_late),
+    Test::headless_only("a_second_file_in_a_diffs_tab_opens_as_the_first_did", diff::a_second_file_in_a_diffs_tab_opens_as_the_first_did),
+    Test::headless_only("the_changes_of_a_file_that_is_open_already_have_their_bars", diff::the_changes_of_a_file_that_is_open_already_have_their_bars),
+    Test::headless_only("a_bar_expands_after_an_edit_on_the_left_side_alone", diff::a_bar_expands_after_an_edit_on_the_left_side_alone),
+    Test::headless_only("a_find_in_hidden_lines_shows_them", diff::a_find_in_hidden_lines_shows_them),
+    Test::headless_only("a_selection_over_a_wrapped_diff_is_what_the_pointer_has_passed", diff::a_selection_over_a_wrapped_diff_is_what_the_pointer_has_passed),
+    Test::headless_only("a_click_on_a_row_of_a_wrapped_diff_goes_to_that_row", diff::a_click_on_a_row_of_a_wrapped_diff_goes_to_that_row),
+    Test::headless_only("up_and_down_go_through_every_row_of_a_wrapped_diff", diff::up_and_down_go_through_every_row_of_a_wrapped_diff),
+    Test::headless_only("the_colour_of_a_changed_line_covers_all_its_rows", diff::the_colour_of_a_changed_line_covers_all_its_rows),
+    Test::headless_only("a_bar_stands_under_the_last_row_of_a_wrapped_line", diff::a_bar_stands_under_the_last_row_of_a_wrapped_line),
+    Test::headless_only("a_diff_without_wrapped_lines_has_a_row_for_each", diff::a_diff_without_wrapped_lines_has_a_row_for_each),
+    Test::headless_only("a_jump_into_hidden_lines_out_of_view_goes_there", diff::a_jump_into_hidden_lines_out_of_view_goes_there),
+    Test::headless_only("a_diff_stays_level_over_other_changes", diff::a_diff_stays_level_over_other_changes),
+    Test::headless_only("a_diff_stays_level_over_any_change", diff::a_diff_stays_level_over_any_change),
+    Test::headless_only("a_diff_has_a_row_for_an_empty_last_line_on_the_right", diff::a_diff_has_a_row_for_an_empty_last_line_on_the_right),
+    Test::headless_only("a_diff_has_a_row_for_an_empty_last_line_on_the_left", diff::a_diff_has_a_row_for_an_empty_last_line_on_the_left),
+    Test::headless_only("what_a_diff_shows_stays_shown_over_an_edit", diff::what_a_diff_shows_stays_shown_over_an_edit),
+    Test::headless_only("a_jump_into_hidden_lines_shows_them", diff::a_jump_into_hidden_lines_shows_them),
+    Test::headless_only("a_step_of_the_caret_goes_over_hidden_lines", diff::a_step_of_the_caret_goes_over_hidden_lines),
+    Test::headless_only("a_diff_opens_with_the_caret_on_its_first_difference", diff::a_diff_opens_with_the_caret_on_its_first_difference),
     Test::headless_only(
         "a_narrow_settings_list_does_not_scroll_sideways",
         a_narrow_settings_list_does_not_scroll_sideways,
@@ -1268,6 +1409,10 @@ pub const ALL: &[Test] = &[
         "a_renamed_file_goes_by_its_new_name_and_tells_the_old",
         a_renamed_file_goes_by_its_new_name_and_tells_the_old,
     ),
+    Test::both(
+        "a_renamed_files_changes_are_those_since_the_old_file",
+        a_renamed_files_changes_are_those_since_the_old_file,
+    ),
     Test::headless_only(
         "a_renamed_files_tooltip_tells_the_old_name",
         a_renamed_files_tooltip_tells_the_old_name,
@@ -1334,6 +1479,22 @@ pub const ALL: &[Test] = &[
     Test::headless_only(
         "uninstall_leaves_a_theme_plugin_outside_the_plugins_folder",
         uninstall_leaves_a_theme_plugin_outside_the_plugins_folder,
+    ),
+    Test::headless_only(
+        "a_plugin_off_for_a_workspace_starts_when_it_is_on_and_can_be_uninstalled",
+        a_plugin_off_for_a_workspace_starts_when_it_is_on_and_can_be_uninstalled,
+    ),
+    Test::headless_only(
+        "a_plugin_that_stops_is_told_once",
+        a_plugin_that_stops_is_told_once,
+    ),
+    Test::headless_only(
+        "a_plugin_that_does_not_start_is_told_once",
+        a_plugin_that_does_not_start_is_told_once,
+    ),
+    Test::headless_only(
+        "a_plugin_that_cannot_be_downloaded_is_told_and_can_be_installed_again",
+        a_plugin_that_cannot_be_downloaded_is_told_and_can_be_installed_again,
     ),
     Test::headless_only(
         "a_git_stash_and_its_pop_keep_the_tabs_and_their_text",
@@ -1513,6 +1674,53 @@ pub const ALL: &[Test] = &[
         an_error_of_no_width_has_a_mark_and_is_listed,
     ),
     Test::headless_only(
+        "previous_error_goes_from_each_to_the_one_before",
+        previous_error_goes_from_each_to_the_one_before,
+    ),
+    Test::headless_only(
+        "a_workspace_symbol_is_found_and_gone_to",
+        a_workspace_symbol_is_found_and_gone_to,
+    ),
+    Test::headless_only(
+        "toggle_inlay_hints_writes_the_setting",
+        toggle_inlay_hints_writes_the_setting,
+    ),
+    Test::headless_only(
+        "the_remote_url_of_the_active_file_is_copied",
+        the_remote_url_of_the_active_file_is_copied,
+    ),
+    Test::headless_only(
+        "discard_file_changes_restores_the_active_file",
+        discard_file_changes_restores_the_active_file,
+    ),
+    Test::headless_only(
+        "discard_file_changes_asks_for_unsaved_text_first",
+        discard_file_changes_asks_for_unsaved_text_first,
+    ),
+    Test::headless_only(
+        "the_old_text_of_a_diff_is_of_the_active_file_too",
+        the_old_text_of_a_diff_is_of_the_active_file_too,
+    ),
+    #[cfg(target_os = "linux")]
+    Test::headless_only(
+        "discard_file_changes_of_a_new_name_keeps_its_unsaved_text_in_the_tab",
+        discard_file_changes_of_a_new_name_keeps_its_unsaved_text_in_the_tab,
+    ),
+    #[cfg(target_os = "linux")]
+    Test::inner(
+        "inner_discards_an_active_new_file",
+        inner_discards_an_active_new_file,
+    ),
+    #[cfg(target_os = "linux")]
+    Test::inner(
+        "inner_discards_an_active_renamed_file",
+        inner_discards_an_active_renamed_file,
+    ),
+    Test::headless_only(
+        "discard_file_changes_tells_of_a_file_without_a_change",
+        discard_file_changes_tells_of_a_file_without_a_change,
+    ),
+    Test::headless_only(
         "next_error_goes_from_each_to_the_next",
         next_error_goes_from_each_to_the_next,
     ),
@@ -1592,6 +1800,10 @@ pub const ALL: &[Test] = &[
     Test::headless_only(
         "an_untitled_file_deleted_after_its_first_save_is_marked",
         an_untitled_file_deleted_after_its_first_save_is_marked,
+    ),
+    Test::headless_only(
+        "a_group_that_moves_up_two_splits_can_still_be_resized",
+        a_group_that_moves_up_two_splits_can_still_be_resized,
     ),
     Test::headless_only(
         "each_split_of_a_file_keeps_its_caret_over_a_restart",
@@ -2074,7 +2286,7 @@ fn open_an_untitled_file(lapce: &mut Lapce) {
     lapce.run_command("New File");
 }
 
-fn open_a_diff_editor(lapce: &mut Lapce) {
+pub fn open_a_diff_editor(lapce: &mut Lapce) {
     lapce.wait_for("the explorer lists changed.txt", |o| {
         has_node(o, "Label value=\"changed.txt\"")
     });
@@ -2700,6 +2912,17 @@ fn without_the_flags_a_matching_plugin_is_activated() {
     let profile = lapce.fixture.profile().to_path_buf();
     lapce.wait_until("the plugin's activation", move || {
         activated(&logged(&profile))
+    });
+}
+
+fn a_plugins_calls_are_not_in_the_log() {
+    let script = crate::language_server::Script::new();
+    let mut lapce = Lapce::start(two_files().language_server(script));
+    let profile = lapce.fixture.profile().to_path_buf();
+    let received = profile.join("scripted-language-server/received.jsonl");
+    lapce.wait_until("the plugin's server is started", || received.exists());
+    lapce.never(QUIET, "a call was logged", move || {
+        logged(&profile).contains("wasmtime")
     });
 }
 
@@ -3709,7 +3932,7 @@ fn assert_nothing_focused(lapce: &mut Lapce) {
 }
 
 /// The active editor's text.
-fn active_editor_text(lapce: &Lapce) -> String {
+pub fn active_editor_text(lapce: &Lapce) -> String {
     use floem::reactive::SignalGet;
     tab_editor_text(lapce, |tab| {
         tab.main_split
@@ -4088,6 +4311,156 @@ fn a_plugin_off_for_a_workspace_is_off_there_alone_after_a_restart() {
     with_first_tab(&mut lapce, move |tab| tab.plugin.enable_volt_for_ws(here));
     let lapce = restart(lapce);
     assert_eq!(off(&lapce), [vec!["everywhere"], vec![]]);
+}
+
+/// The names that servers have marked a.txt with: by errors, an inlay hint, a code lens and a
+/// symbol. Then whether it has semantic colours, and what is being worked on.
+type Marks = (Vec<String>, [Option<String>; 3], bool, Vec<String>);
+
+fn marks(tab: &lapce_app::window_tab::WindowTabData) -> Marks {
+    use floem::reactive::SignalGet;
+    let docs = tab.main_split.docs.get_untracked();
+    let (_, doc) = docs
+        .iter()
+        .find(|(path, _)| path.ends_with("a.txt"))
+        .unwrap();
+    let errors = doc.diagnostics().diagnostics.get_untracked();
+    let hints = doc.inlay_hints.get_untracked();
+    let hint = hints.and_then(|hints| {
+        hints.iter().next().map(|(_, hint)| match &hint.label {
+            lsp_types::InlayHintLabel::String(label) => label.clone(),
+            label => panic!("{label:?}"),
+        })
+    });
+    let lenses = doc.code_lens.get_untracked();
+    let lens = lenses.values().next().map(|(_, _, lenses)| {
+        let names = lenses.iter().map(|lens| lens.command.as_ref().unwrap());
+        names.map(|command| command.title.as_str()).collect()
+    });
+    let symbols = doc.document_symbol_data.get_untracked();
+    let symbol = symbols.map(|symbols| {
+        symbols.file.get_untracked().children[0]
+            .get_untracked()
+            .name
+    });
+    let progresses = tab.progresses.get_untracked();
+    let mut errors: Vec<_> = errors
+        .into_iter()
+        .map(|error| error.diagnostic.message)
+        .collect();
+    errors.sort();
+    (
+        errors,
+        [hint, lens, symbol],
+        !doc.line_style(0).is_empty(),
+        progresses
+            .values()
+            .map(|progress| progress.title.clone())
+            .collect(),
+    )
+}
+
+/// Opens a.txt with two servers, `one`'s and another that marks it "two", and waits until both
+/// have marked it. After `end` only the marks of "two" are left.
+fn what_one_server_gave_goes(
+    one: crate::language_server::Script,
+    end: impl FnOnce(&mut Lapce),
+) {
+    use crate::language_server::Script;
+    let names = |names: &[&str]| -> Vec<String> {
+        names.iter().map(|name| name.to_string()).collect()
+    };
+    let mut lapce = Lapce::start(
+        Fixture::new()
+            .file("a.txt", "alpha\n")
+            .language_server(one)
+            .language_server_named("other", Script::new().marks("two")),
+    );
+    open_confirmed(&mut lapce, "a.txt");
+    let both = names(&["one", "two"]);
+    wait_for_marks(&lapce, |(errors, marks, colours, progress)| {
+        let mut progress = progress.clone();
+        progress.sort();
+        *errors == both
+            && marks.iter().all(Option::is_some)
+            && *colours
+            && progress == both
+    });
+    end(&mut lapce);
+    let two = names(&["two"]);
+    let all = [(); 3].map(|()| Some("two".to_string()));
+    wait_for_marks(&lapce, |marks| {
+        *marks == (two.clone(), all.clone(), true, two.clone())
+    });
+    // The last one's go too, with no server left to ask.
+    turn_off(&mut lapce, "other");
+    wait_for_marks(&lapce, |marks| {
+        *marks == (vec![], [None, None, None], false, vec![])
+    });
+}
+
+fn wait_for_marks(lapce: &Lapce, is_as_it_should_be: impl Fn(&Marks) -> bool) {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        let marks = read_first_tab(lapce, marks);
+        if is_as_it_should_be(&marks) {
+            return;
+        }
+        assert!(std::time::Instant::now() < end, "{marks:?}");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+fn turn_off(lapce: &mut Lapce, name: &str) {
+    let volt = lapce_rpc::plugin::VoltInfo {
+        name: name.to_string(),
+        version: "0.1.0".to_string(),
+        display_name: name.to_string(),
+        author: "test".to_string(),
+        description: String::new(),
+        repository: None,
+        wasm: true,
+        updated_at_ts: 0,
+    };
+    with_first_tab(lapce, move |tab| tab.plugin.disable_volt(volt));
+}
+
+fn what_a_server_gave_goes_when_its_plugin_is_turned_off() {
+    let one = crate::language_server::Script::new().marks("one");
+    what_one_server_gave_goes(one, |lapce| {
+        turn_off(lapce, "scripted-language-server")
+    });
+}
+
+fn what_a_server_gave_goes_when_it_dies() {
+    let one = crate::language_server::Script::new().marks("one");
+    what_one_server_gave_goes(one.exit_on_signal(), |lapce| {
+        lapce.fixture.signal_server()
+    });
+}
+
+fn what_a_server_gives_comes_back_when_its_plugin_is_reloaded() {
+    let fixture = Fixture::new()
+        .file("a.txt", "alpha\n")
+        .language_server(crate::language_server::Script::new().marks("one"));
+    let mut lapce = Lapce::start(fixture);
+    open_confirmed(&mut lapce, "a.txt");
+    let one = Some("one".to_string());
+    let name = || vec!["one".to_string()];
+    let all = (name(), [one.clone(), one.clone(), one], true, name());
+    wait_for_marks(&lapce, |marks| *marks == all);
+    with_first_tab(&mut lapce, |tab| {
+        use floem::reactive::SignalGet;
+        let installed = tab.plugin.installed.get_untracked();
+        tab.plugin.reload_volt(installed[0].meta.get_untracked());
+    });
+    let fixture = lapce.fixture.clone();
+    lapce.wait_until("the server runs again", move || {
+        let received = fixture.server_received();
+        let runs = received.iter().filter(|m| m["method"] == "initialized");
+        runs.count() == 2
+    });
+    wait_for_marks(&lapce, |marks| *marks == all);
 }
 
 fn floem_focus_moved_into_find_or_replace_gives_find_focus() {
@@ -7266,6 +7639,126 @@ fn a_letter_typed_in_the_find_field_is_painted_with_its_matches() {
     assert_eq!(matches, 1, "matches of be");
 }
 
+/// a.txt of `text`, with the find of `pattern` open and done.
+fn searched(text: &str, pattern: &'static str, is_regex: bool) -> Lapce {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", text));
+    open_confirmed(&mut lapce, "a.txt");
+    with_first_tab(&mut lapce, move |tab| {
+        use floem::reactive::SignalUpdate;
+        let find = &tab.common.find;
+        find.is_regex.set(is_regex);
+        find.set_find(pattern);
+    });
+    lapce
+}
+
+fn put_in_at_the_start(editor: &lapce_app::editor::EditorData, text: &str) {
+    use lapce_core::{
+        cursor::CursorAffinity, editor::EditType, selection::Selection,
+    };
+    let start = Selection::caret(0, CursorAffinity::Backward);
+    editor
+        .doc()
+        .do_raw_edit(&[(start, text)], EditType::InsertChars);
+}
+
+fn an_edit_during_a_search_is_searched_too() {
+    use floem::reactive::{SignalGet, SignalWith};
+    let mut lapce = searched("a cat, a dog\n", "cat", false);
+    for _ in 0..5 {
+        with_first_tab(&mut lapce, |tab| {
+            let editor = tab.main_split.active_editor.get_untracked().unwrap();
+            let doc = editor.doc();
+            doc.find_result.reset();
+            doc.update_find();
+            put_in_at_the_start(&editor, "cat, ");
+        });
+    }
+    let (found, text) = read_first_tab(&lapce, |tab| {
+        let editor = tab.main_split.active_editor.get_untracked().unwrap();
+        let doc = editor.doc();
+        let found = doc
+            .find_result
+            .occurrences
+            .with_untracked(|found| found.regions().len());
+        (found, doc.buffer.with_untracked(|b| b.to_string()))
+    });
+    assert_eq!(found, 6, "{text}");
+}
+
+fn replace_all_goes_by_the_text_as_it_is() {
+    use floem::reactive::SignalGet;
+    let mut lapce = searched("a cat, a dog, a cat\n", "cat", false);
+    with_first_tab(&mut lapce, |tab| {
+        let editor = tab.main_split.active_editor.get_untracked().unwrap();
+        put_in_at_the_start(&editor, "cat, ");
+        editor.replace_all("cow");
+    });
+    assert_eq!(active_editor_text(&lapce), "cow, a cow, a dog, a cow\n");
+}
+
+fn a_match_of_nothing_is_replaced_and_gone_past() {
+    use floem::reactive::{SignalGet, SignalUpdate};
+    use lapce_core::cursor::CursorAffinity;
+    let mut lapce = searched("aéx", "x*", true);
+    with_first_tab(&mut lapce, |tab| {
+        let editor = tab.main_split.active_editor.get_untracked().unwrap();
+        editor.cursor().update(|cursor| {
+            cursor.set_offset(0, CursorAffinity::Backward, false, false)
+        });
+    });
+    for expected in ["a-éx", "a-é-"] {
+        with_first_tab(&mut lapce, |tab| {
+            let editor = tab.main_split.active_editor.get_untracked().unwrap();
+            editor.replace_next("-");
+        });
+        assert_eq!(active_editor_text(&lapce), expected);
+    }
+}
+
+fn the_on_screen_find_goes_to_a_word_after_letters_beyond_ascii() {
+    use floem::reactive::{SignalGet, SignalWith};
+    use lapce_app::{
+        command::{CommandKind, LapceCommand},
+        keypress::KeyPressFocus,
+    };
+    use lapce_core::command::FocusCommand;
+    let text = "中文 e\u{301}t é cat, 👨\u{200d}👩\u{200d}👧\n";
+    let fixture = Fixture::new().settings("[core]\nmodal = true\n");
+    let mut lapce = Lapce::start(fixture.file("a.txt", text));
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.focus_editor();
+    with_first_tab(&mut lapce, |tab| {
+        let editor = tab.main_split.active_editor.get_untracked().unwrap();
+        let kind = CommandKind::Focus(FocusCommand::OnScreenFind);
+        let command = LapceCommand { kind, data: None };
+        editor.run_command(&command, None, Default::default());
+    });
+    lapce.type_text("cat");
+    lapce.settle();
+    let (caret, found) = read_first_tab(&lapce, |tab| {
+        let editor = tab.main_split.active_editor.get_untracked().unwrap();
+        let caret = editor.cursor().with_untracked(|cursor| cursor.offset());
+        let found = editor.on_screen_find.with_untracked(|find| {
+            let regions = find.regions.iter();
+            regions.map(|r| (r.min(), r.max())).collect::<Vec<_>>()
+        });
+        (caret, found)
+    });
+    let at = text.find("cat").unwrap();
+    assert_eq!((caret, found), (at, vec![(at, at + 3)]));
+}
+
+fn each_match_of_nothing_is_replaced() {
+    use floem::reactive::SignalGet;
+    let mut lapce = searched("aéx中", "x*", true);
+    with_first_tab(&mut lapce, |tab| {
+        let editor = tab.main_split.active_editor.get_untracked().unwrap();
+        editor.replace_all("-");
+    });
+    assert_eq!(active_editor_text(&lapce), "-a-é-中-");
+}
+
 fn a_letter_that_leaves_the_palette_empty_is_painted() {
     let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
     lapce.settle();
@@ -7593,6 +8086,104 @@ fn a_scripted_servers_diagnostics_reach_the_status_bar_and_a_change_clears_them(
     lapce.wait_for("the change clears both", |o| {
         status_counts(o) == (Some("0"), Some("0"))
     });
+}
+
+/// What the scripted server has been told of a.txt since it was opened: each change with the text
+/// then, and each save with the text if it was sent.
+fn told_of_changes(fixture: &Fixture) -> Vec<(&'static str, Option<String>)> {
+    let of = |m: &serde_json::Value| {
+        let params = &m["params"];
+        let (what, text) = match m["method"].as_str()? {
+            "textDocument/didChange" => {
+                ("change", &params["contentChanges"][0]["text"])
+            }
+            "textDocument/didSave" => ("save", &params["text"]),
+            _ => return None,
+        };
+        Some((what, text.as_str().map(str::to_string)))
+    };
+    fixture.server_received().iter().filter_map(of).collect()
+}
+
+fn wait_told(lapce: &mut Lapce, expected: &[(&'static str, Option<&str>)]) {
+    let expected: Vec<_> = expected
+        .iter()
+        .map(|(what, text)| (*what, text.map(str::to_string)))
+        .collect();
+    let fixture = lapce.fixture.clone();
+    let count = expected.len();
+    lapce.wait_until("the server is told", move || {
+        told_of_changes(&fixture).len() >= count
+    });
+    assert_eq!(told_of_changes(&lapce.fixture), expected);
+}
+
+fn another_programs_text_is_told_to_a_server_as_saved() {
+    use crate::language_server::Script;
+    let mut lapce = with_a_server(
+        Fixture::new().file("a.txt", "alpha\n"),
+        Script::new().wants_saves(true),
+    );
+    open_confirmed(&mut lapce, "a.txt");
+    write_from_outside(&mut lapce, "a.txt", "one\n");
+    let mut told = vec![("change", Some("one\n")), ("save", Some("one\n"))];
+    wait_told(&mut lapce, &told);
+    // The same text once more is no change.
+    write_on_disk(&lapce, "a.txt", "one\n");
+    write_from_outside(&mut lapce, "a.txt", "two\n");
+    told.extend([("change", Some("two\n")), ("save", Some("two\n"))]);
+    wait_told(&mut lapce, &told);
+    // A file with unsaved text keeps it.
+    type_unsaved(&mut lapce, "x");
+    write_on_disk(&lapce, "a.txt", "three\n");
+    wait_marked(&mut lapce, "a.txt");
+    type_unsaved(&mut lapce, "y");
+    told.extend([("change", Some("xtwo\n")), ("change", Some("yxtwo\n"))]);
+    wait_told(&mut lapce, &told);
+    save_and_answer(&mut lapce, "a.txt", "Use the disk's text");
+    told.extend([("change", Some("three\n")), ("save", Some("three\n"))]);
+    wait_told(&mut lapce, &told);
+}
+
+fn a_server_that_asks_for_saves_while_it_runs_is_told_of_them() {
+    let mut lapce = with_a_server(
+        Fixture::new().file("a.txt", "alpha\n"),
+        crate::language_server::Script::new().registers_saves(),
+    );
+    let fixture = lapce.fixture.clone();
+    lapce.wait_until("Lapce has answered the server", move || {
+        let received = fixture.server_received();
+        received
+            .iter()
+            .any(|m| m["id"] == 1 && m["method"].is_null())
+    });
+    open_confirmed(&mut lapce, "a.txt");
+    let wait_saves = |lapce: &mut Lapce, count| {
+        let fixture = lapce.fixture.clone();
+        lapce.wait_until("the server is told of the save", move || {
+            let told = told_of_changes(&fixture);
+            let saves = told.iter().filter(|(what, _)| *what == "save");
+            saves.count() == count
+        });
+    };
+    type_and_save(&mut lapce, "a.txt", "x");
+    wait_saves(&mut lapce, 1);
+    write_from_outside(&mut lapce, "a.txt", "one\n");
+    wait_saves(&mut lapce, 2);
+}
+
+fn a_server_that_wants_no_saves_is_told_of_none() {
+    let mut lapce = with_a_server(
+        Fixture::new().file("a.txt", "alpha\n"),
+        crate::language_server::Script::new(),
+    );
+    open_confirmed(&mut lapce, "a.txt");
+    write_from_outside(&mut lapce, "a.txt", "one\n");
+    write_from_outside(&mut lapce, "a.txt", "two\n");
+    wait_told(
+        &mut lapce,
+        &[("change", Some("one\n")), ("change", Some("two\n"))],
+    );
 }
 
 /// Types `z` and waits until the scripted server has been asked for completion and Lapce has
@@ -8172,7 +8763,7 @@ fn a_scrolled_problem_section_keeps_its_offset_when_the_panel_is_hidden_and_show
 
 /// The window's size in layout units, the resize drag areas in window coordinates with their
 /// directions, and the panel available size less the room the title and status bars take.
-struct WindowLayout {
+pub struct WindowLayout {
     window: floem::kurbo::Size,
     drag_areas_hidden: bool,
     drag_areas: Vec<floem::kurbo::Rect>,
@@ -8180,7 +8771,7 @@ struct WindowLayout {
 }
 
 /// Resizes Lapce's window to `width` by `height` physical pixels and reads its layout.
-fn resized_window_layout(
+pub fn resized_window_layout(
     lapce: &mut Lapce,
     width: u32,
     height: u32,
@@ -8627,7 +9218,7 @@ fn settings_controls_fit_a_narrow_settings_list() {
     );
 }
 
-fn move_pointer(lapce: &Lapce, x: f64, y: f64) {
+pub fn move_pointer(lapce: &Lapce, x: f64, y: f64) {
     lapce.with_headless(move |lapce| {
         let window = lapce.app.windows()[0];
         lapce.app.send_window_event(
@@ -8643,7 +9234,7 @@ fn move_pointer(lapce: &Lapce, x: f64, y: f64) {
 }
 
 /// Turns the wheel by these lines with the pointer at `x`, `y`.
-fn turn_wheel(lapce: &Lapce, x: f64, y: f64, across: f32, down: f32) {
+pub fn turn_wheel(lapce: &Lapce, x: f64, y: f64, across: f32, down: f32) {
     move_pointer(lapce, x, y);
     lapce.with_headless(move |lapce| {
         let window = lapce.app.windows()[0];
@@ -9156,7 +9747,7 @@ fn type_unsaved(lapce: &mut Lapce, text: &str) {
     lapce.settle();
 }
 
-fn save(lapce: &mut Lapce) {
+pub fn save(lapce: &mut Lapce) {
     lapce.focus_editor();
     lapce.press_command_key("s", &[]);
     lapce.settle();
@@ -10336,7 +10927,7 @@ fn fifty_saves_with_autosave_and_format_on_save_ask_nothing() {
 }
 
 /// Lets the time of several autosaves pass on the headless clock.
-fn pass_autosaves(lapce: &mut Lapce) {
+pub fn pass_autosaves(lapce: &mut Lapce) {
     for _ in 0..3 {
         lapce.with_headless(|lapce| {
             lapce.app.advance_clock(Duration::from_millis(150))
@@ -10746,6 +11337,163 @@ fn uninstall_leaves_a_theme_plugin_outside_the_plugins_folder() {
     lapce.wait_until("the installed one is gone", || !installed.exists());
 }
 
+/// Two files, and a plugin named Volt that is of this text and starts at once.
+fn two_files_and_plugin(wat: &str) -> Fixture {
+    let about = "name = \"volt\"\nversion = \"0.1.0\"\nauthor = \"test\"\n\
+                 display-name = \"Volt\"\ndescription = \"\"\nwasm = \"volt.wat\"\n\
+                 [activation]\nworkspace-contains = [\"**/*.txt\"]\n";
+    let files = [
+        ("volt.toml", about.as_bytes()),
+        ("volt.wat", wat.as_bytes()),
+    ];
+    two_files().with_plugins().plugin("test.volt", &files)
+}
+
+fn a_plugin_off_for_a_workspace_starts_when_it_is_on_and_can_be_uninstalled() {
+    let started = serde_json::json!({
+        "jsonrpc": "2.0",
+        "method": "window/showMessage",
+        "params": { "type": 3, "message": "started" },
+    });
+    let wat = crate::language_server::plugin_text(&started.to_string());
+    let mut lapce = Lapce::start(two_files_and_plugin(&wat));
+    let starts = |lapce: &mut Lapce, times: usize| {
+        lapce.wait_for("the plugin's start", |o| {
+            o.matches("value=\"started\"").count() == times
+        });
+    };
+    starts(&mut lapce, 1);
+    let volt = read_first_tab(&lapce, |tab| {
+        use floem::reactive::SignalGet;
+        let installed = tab.plugin.installed.get_untracked();
+        installed.values().next().unwrap().meta.get_untracked()
+    });
+    let folder = volt.dir.clone().unwrap();
+    let info = volt.info();
+    with_first_tab(&mut lapce, move |tab| {
+        tab.plugin.disable_volt_for_ws(info.clone());
+        tab.plugin.enable_volt_for_ws(info);
+    });
+    starts(&mut lapce, 2);
+    with_first_tab(&mut lapce, move |tab| {
+        tab.plugin.disable_volt_for_ws(volt.info());
+        tab.plugin.uninstall_volt(volt);
+    });
+    lapce.wait_until("its folder is gone", || !folder.exists());
+    lapce.settle();
+    let left = read_first_tab(&lapce, |tab| {
+        use floem::reactive::SignalGet;
+        let plugin = &tab.plugin;
+        let off = plugin.workspace_disabled.get_untracked();
+        (plugin.installed.get_untracked().len(), off.len())
+    });
+    assert_eq!(left, (0, 0));
+    starts(&mut lapce, 2);
+}
+
+/// What a plugin of this text has told in all once Lapce has started.
+fn told_of_plugin(wat: &str) -> Vec<String> {
+    let mut lapce = Lapce::start(two_files_and_plugin(wat));
+    lapce.wait_for("the message", |o| o.contains("Plugin: Volt"));
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    lapce.settle();
+    let mut told = messages(&lapce);
+    // The list of plugins cannot be fetched either, as a test runs offline.
+    told.retain(|text| text.starts_with("Volt"));
+    told
+}
+
+fn a_plugin_that_stops_is_told_once() {
+    let wat = r#"(module
+      (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
+      (memory (export "memory") 1)
+      (func (export "handle_rpc") (call $exit (i32.const 1))))"#;
+    let told =
+        "Volt has stopped: it exited with code 1. Reload Plugin starts it again.";
+    assert_eq!(told_of_plugin(wat), [told]);
+}
+
+fn a_plugin_that_does_not_start_is_told_once() {
+    let told = told_of_plugin("(module (memory (export \"memory\") 1))");
+    assert!(told[0].starts_with("Volt did not start: "), "{told:?}");
+    assert_eq!(told.len(), 1, "{told:?}");
+}
+
+fn a_plugin_that_cannot_be_downloaded_is_told_and_can_be_installed_again() {
+    use floem::reactive::{RwSignal, SignalGet, SignalUpdate};
+    let mut lapce = Lapce::start(two_files().file(
+        "own/volt.toml",
+        "name = \"volt\"\nversion = \"0.1.0\"\nauthor = \"test\"\n\
+         display-name = \"Volt\"\ndescription = \"\"\n",
+    ));
+    // A theme is downloaded by Lapce itself, any other by the proxy.
+    for wasm in [true, false] {
+        let info = lapce_rpc::plugin::VoltInfo {
+            name: "volt".to_string(),
+            version: "0.1.0".to_string(),
+            display_name: format!("Volt {wasm}"),
+            author: "test".to_string(),
+            description: String::new(),
+            repository: None,
+            wasm,
+            updated_at_ts: 0,
+        };
+        let id = info.id();
+        let told = format!("Could not install Volt {wasm}: Lapce runs offline");
+        with_first_tab(&mut lapce, move |tab| {
+            let listed = lapce_app::plugin::AvailableVoltData {
+                info: RwSignal::new(info.clone()),
+                icon: RwSignal::new(None),
+                installing: RwSignal::new(false),
+            };
+            let plugin = &tab.plugin;
+            plugin.all.update(|all| {
+                all.insert(info.id(), listed.clone());
+            });
+            plugin.available.volts.update(|volts| {
+                volts.insert(info.id(), listed);
+            });
+            plugin.install_volt(info);
+        });
+        lapce.wait_for("the message", |o| o.contains(&told));
+        let installing = read_first_tab(&lapce, move |tab| {
+            let all = tab.plugin.all.get_untracked();
+            all[&id].installing.get_untracked()
+        });
+        assert!(!installing, "Install can be pressed again");
+    }
+    // Nor does it say so once it has been installed, for when it is uninstalled.
+    let own = lapce.fixture.workspace().join("own");
+    let volt = lapce_proxy::plugin::wasi::load_volt(&own).unwrap();
+    let id = volt.id();
+    let installing = read_first_tab(&lapce, move |tab| {
+        let installing = tab.plugin.all.get_untracked()[&id].installing;
+        installing.set(true);
+        tab.plugin.volt_installed(&volt, &None);
+        installing.get_untracked()
+    });
+    assert!(!installing, "it is installed");
+
+    // From now on it is an update that fails, and the plugin stays installed.
+    with_first_tab(&mut lapce, |tab| {
+        let installed = tab.plugin.installed.get_untracked();
+        let volt = installed.values().next().unwrap().meta.get_untracked();
+        tab.plugin.install_volt(volt.info());
+    });
+    lapce.wait_for("the message", |o| {
+        o.contains("Could not update Volt: Lapce runs offline")
+    });
+    let left = read_first_tab(&lapce, |tab| {
+        let installed = tab.plugin.installed.get_untracked();
+        let (id, volt) = installed.first().unwrap();
+        let installing = tab.plugin.all.get_untracked()[id].installing;
+        installing.set(true);
+        tab.plugin.volt_removed(&volt.meta.get_untracked().info());
+        installing.get_untracked()
+    });
+    assert!(!left, "one that is uninstalled can be installed again");
+}
+
 /// A repository with a.txt and sub/b.txt changed, of which Lapce opens sub.
 fn a_folder_of_a_repository() -> Fixture {
     Fixture::new()
@@ -11140,6 +11888,28 @@ fn a_renamed_file_goes_by_its_new_name_and_tells_the_old() {
         !has_node(&outline, "ListBoxOption \"old.txt\""),
         "{outline}"
     );
+}
+
+fn a_renamed_files_changes_are_those_since_the_old_file() {
+    let fixture = renamed_file().file("new.txt", "text\nand more\n");
+    let mut lapce = Lapce::start(fixture);
+    lapce.open_source_control();
+    let row = "ListBoxOption \"new.txt\"";
+    let outline = lapce.wait_for("Source Control's new.txt", |o| has_node(o, row));
+    let old = std::path::Path::new("dir").join("old.txt");
+    let from = format!("{:?}", format!("renamed from {}, edited", old.display()));
+    let node = node_line(&outline, row);
+    assert!(node.contains(&format!(" description={from}")), "{node}");
+    lapce.click_node(row);
+    let sides = |o: &str| {
+        has_node(o, "MultilineTextInput value=\"text\\n\"")
+            && has_node(o, "MultilineTextInput value=\"text\\nand more\\n\"")
+    };
+    lapce.wait_for("the old file's text beside the new one's", sides);
+    let fixture = lapce.fixture.clone();
+    drop(lapce);
+    let mut lapce = Lapce::start(fixture);
+    lapce.wait_for("both after a restart", sides);
 }
 
 fn a_renamed_files_tooltip_tells_the_old_name() {
@@ -11629,7 +12399,7 @@ fn type_and_save(lapce: &mut Lapce, name: &str, text: &str) {
 }
 
 /// Writes `name` as another program does, and waits until its editor shows it.
-fn write_from_outside(lapce: &mut Lapce, name: &str, text: &str) {
+pub fn write_from_outside(lapce: &mut Lapce, name: &str, text: &str) {
     std::fs::write(lapce.fixture.workspace().join(name), text).unwrap();
     lapce.wait_until_app(&format!("{name} shows {text:?}"), |lapce| {
         editors_on(lapce, name).iter().all(|e| e.text == text)
@@ -12189,6 +12959,295 @@ fn next_error_goes_from_each_to_the_next() {
     assert_eq!(carets, [4, 7, 8, 13, 4, 7]);
 }
 
+fn previous_error_goes_from_each_to_the_one_before() {
+    let errors = vec![
+        error_over((0, 4), (0, 4), "between"),
+        error_over((0, 90), (0, 95), "past the line's end"),
+        error_over((1, 0), (1, 0), "empty line"),
+        error_over((70, 3), (80, 1), "past the text's end"),
+    ];
+    let mut lapce = open_with_errors("one two\n\nend\n", errors, "4");
+    with_first_tab(&mut lapce, |tab| {
+        use floem::reactive::{SignalGet, SignalUpdate};
+        use lapce_core::cursor::CursorAffinity;
+        let editor = tab.main_split.active_editor.get_untracked().unwrap();
+        editor
+            .cursor()
+            .update(|c| c.set_offset(0, CursorAffinity::Backward, false, false));
+    });
+    lapce.settle();
+    let mut carets = Vec::new();
+    for _ in 0..6 {
+        lapce.run_command("Previous Error");
+        lapce.settle();
+        carets.push(editors_on(&lapce, "a.txt")[0].caret);
+    }
+    assert_eq!(carets, [13, 8, 7, 4, 13, 8]);
+}
+
+fn a_workspace_symbol_is_found_and_gone_to() {
+    let mut lapce = heard_of_by_a_server("a\nb\nc\nd\n");
+    lapce.run_command("Go To Symbol In Workspace");
+    lapce.wait_for("the symbol", |o| o.contains("a_symbol"));
+    lapce.press_key("Enter", &[]);
+    lapce.settle();
+    lapce.wait_until_app("the caret at the symbol", |lapce| {
+        editors_on(lapce, "a.txt")[0].caret == 4
+    });
+}
+
+/// Lapce with a.txt open and heard of by a language server.
+fn heard_of_by_a_server(text: &str) -> Lapce {
+    use crate::language_server::Script;
+    let fixture = Fixture::new().file("a.txt", text);
+    let mut lapce = Lapce::start(fixture.language_server(Script::new()));
+    open_confirmed(&mut lapce, "a.txt");
+    let fixture = lapce.fixture.clone();
+    lapce.wait_until("the server has the file", || {
+        let all = fixture.server_received();
+        all.iter().any(|m| m["method"] == "textDocument/didOpen")
+    });
+    lapce
+}
+
+fn toggle_inlay_hints_writes_the_setting() {
+    let mut fixture = Fixture::new().file("a.txt", "alpha\n");
+    // Headless, Lapce reads its settings at the start alone.
+    for on in [false, true] {
+        let mut lapce = Lapce::start(fixture);
+        editor_on_a_txt(&mut lapce);
+        lapce.run_command("Toggle Inlay Hints");
+        fixture = lapce.fixture.clone();
+        let settings = fixture.profile().join("config/settings.toml");
+        let settings = std::fs::read_to_string(settings).unwrap();
+        let line = format!("enable-inlay-hints = {on}");
+        assert!(settings.contains(&line), "{settings}");
+    }
+}
+
+fn add_a_remote(folder: &std::path::Path) {
+    let remote = "https://example.invalid/someone/project.git";
+    for (key, value) in [
+        ("remote.origin.url", remote),
+        ("remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"),
+        ("branch.main.remote", "origin"),
+        ("branch.main.merge", "refs/heads/main"),
+    ] {
+        git_in(folder, &["config", key, value]);
+    }
+}
+
+fn the_remote_url_of_the_active_file_is_copied() {
+    let fixture = Fixture::new()
+        .file("dir/a.txt", "one\ntwo\nthree\nfour\n")
+        .git("main", &[])
+        .file("dir/b.txt", "not in git yet\n");
+    let folder = fixture.workspace().to_path_buf();
+    add_a_remote(&folder);
+    let commit = git_in(&folder, &["rev-parse", "HEAD"]);
+    let mut lapce = Lapce::start(fixture);
+    lapce.settle();
+    lapce.click_node("Label value=\"dir\"");
+    lapce.settle();
+    open_confirmed(&mut lapce, "a.txt");
+    let shift: &[&str] = &["shift"];
+    for (keys, lines) in [
+        (&[("ArrowUp", &[][..]); 5][..], "L1"),
+        (&[("ArrowDown", &[][..])], "L2"),
+        (&[("ArrowRight", shift)], "L2"),
+        (&[("ArrowDown", shift)], "L2-L3"),
+        // Up to the start of line 4, with nothing of it.
+        (&[("ArrowDown", shift), ("Home", shift)], "L2-L3"),
+        (&[("ArrowRight", shift)], "L2-L4"),
+        (&[("Home", &[]), ("ArrowUp", shift)], "L3"),
+        (&[("ArrowUp", shift)], "L2-L3"),
+    ] {
+        for (key, held) in keys {
+            lapce.press_key(key, held);
+        }
+        read_first_tab(&mut lapce, |_| {
+            floem::Clipboard::set_contents("before".to_string()).unwrap()
+        });
+        lapce.run_command("Copy Remote File Url");
+        let url = format!(
+            "https://example.invalid/someone/project/blob/{}/dir/a.txt#{lines}",
+            commit.trim()
+        );
+        let what = format!("{lines} in the clipboard after {keys:?}");
+        lapce.wait_until_app(&what, move |lapce| {
+            let copied = read_first_tab(lapce, |_| floem::Clipboard::get_contents());
+            copied.is_ok_and(|copied| copied == url)
+        });
+    }
+}
+
+fn a_changed_file() -> Lapce {
+    let fixture = Fixture::new()
+        .file("a.txt", "alpha\n")
+        .file("b.txt", "beta\n")
+        .git("main", &[("a.txt", "changed\n"), ("b.txt", "changed\n")]);
+    let mut lapce = Lapce::start(fixture);
+    lapce.wait_for("the change mark", |o| {
+        has_node(o, "Button \"Source Control\" value=\"main*\"")
+    });
+    open_confirmed(&mut lapce, "a.txt");
+    lapce
+}
+
+const DISCARD: &str = "Label value=\"Discard Changes\"";
+
+fn discard_file_changes_restores_the_active_file() {
+    let mut lapce = a_changed_file();
+    lapce.run_command("Discard File Changes");
+    assert!(!has_node(&lapce.snapshot(), DISCARD), "nothing to ask");
+    lapce.wait_until_app("a.txt as committed", |lapce| {
+        active_editor_text(lapce) == "alpha\n"
+    });
+    assert_eq!(on_disk(&lapce, "a.txt").as_deref(), Some("alpha\n"));
+    assert_eq!(on_disk(&lapce, "b.txt").as_deref(), Some("changed\n"));
+}
+
+fn discard_file_changes_asks_for_unsaved_text_first() {
+    let mut lapce = a_changed_file();
+    type_unsaved(&mut lapce, "NEW ");
+    lapce.run_command("Discard File Changes");
+    lapce.wait_for("the question", |o| has_node(o, DISCARD));
+    assert_eq!(on_disk(&lapce, "a.txt").as_deref(), Some("changed\n"));
+    lapce.click_node("Label value=\"Cancel\"");
+    lapce.settle();
+    assert_eq!(active_editor_text(&lapce), "NEW changed\n");
+    assert_eq!(on_disk(&lapce, "a.txt").as_deref(), Some("changed\n"));
+
+    lapce.run_command("Discard File Changes");
+    lapce.click_node(DISCARD);
+    lapce.wait_until_app("a.txt as committed", |lapce| {
+        active_editor_text(lapce) == "alpha\n"
+    });
+    assert_eq!(on_disk(&lapce, "a.txt").as_deref(), Some("alpha\n"));
+    assert!(!editors_on(&lapce, "a.txt")[0].changed);
+    lapce.focus_editor();
+    lapce.press_command_key("z", &[]);
+    lapce.settle();
+    assert_eq!(active_editor_text(&lapce), "NEW changed\n");
+}
+
+fn the_old_text_of_a_diff_is_of_the_active_file_too() {
+    let fixture = Fixture::new()
+        .file("dir/old.txt", "one\ntwo\nthree\n")
+        .git("main", &[]);
+    let folder = fixture.workspace().to_path_buf();
+    add_a_remote(&folder);
+    git_in(&folder, &["mv", "dir/old.txt", "changed.txt"]);
+    let commit = git_in(&folder, &["rev-parse", "HEAD"]);
+    let mut lapce = Lapce::start(fixture);
+    open_a_diff_editor(&mut lapce);
+    with_first_tab(&mut lapce, |tab| {
+        use floem::reactive::{SignalGet, SignalUpdate, SignalWith};
+        use lapce_core::cursor::CursorAffinity;
+        let diffs = tab.main_split.diff_editors.get_untracked();
+        let diff = diffs.values().next().expect("a diff editor");
+        diff.focus_right.set(false);
+        diff.left.cursor().update(|cursor| {
+            let second = "one\n".len();
+            cursor.set_offset(second, CursorAffinity::Backward, false, false)
+        });
+        assert!(
+            diff.left
+                .doc()
+                .content
+                .with_untracked(|c| c.path().is_none())
+        );
+    });
+    // The last commit has the file by its old name alone.
+    lapce.run_command("Copy Remote File Url");
+    let url = format!(
+        "https://example.invalid/someone/project/blob/{}/dir/old.txt#L2",
+        commit.trim()
+    );
+    lapce.wait_until_app("the url in the clipboard", move |lapce| {
+        let copied = read_first_tab(lapce, |_| floem::Clipboard::get_contents());
+        copied.is_ok_and(|copied| copied == url)
+    });
+
+    std::fs::write(folder.join("changed.txt"), "one\ntwo\nfour\n").unwrap();
+    git_in(&folder, &["add", "."]);
+    git_in(
+        &folder,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "-qm",
+            "Rename",
+        ],
+    );
+    std::fs::write(folder.join("changed.txt"), "one\ntwo\nfive\n").unwrap();
+    lapce.wait_until_app("a change of the file by its new name", |lapce| {
+        read_first_tab(lapce, |tab| {
+            use floem::reactive::SignalWith;
+            use lapce_rpc::source_control::FileDiffKind::Modified;
+            tab.source_control
+                .file_diffs
+                .with_untracked(|d| d.values().any(|(d, _)| d.kind() == Modified))
+        })
+    });
+    lapce.run_command("Discard File Changes");
+    let file = folder.join("changed.txt");
+    lapce.wait_until_app("the file as committed", move |_| {
+        std::fs::read_to_string(&file).is_ok_and(|text| text == "one\ntwo\nfour\n")
+    });
+}
+
+#[cfg(target_os = "linux")]
+fn discard_file_changes_of_a_new_name_keeps_its_unsaved_text_in_the_tab() {
+    let trashed = trashed_by("inner_discards_an_active_new_file");
+    assert_eq!(trashed, ["new\n"]);
+    let trashed = trashed_by("inner_discards_an_active_renamed_file");
+    assert_eq!(trashed, ["text\n"]);
+}
+
+#[cfg(target_os = "linux")]
+fn inner_discards_an_active_new_file() {
+    let fixture = Fixture::new()
+        .file("kept.txt", "kept\n")
+        .git("main", &[("new.txt", "new\n")]);
+    discard_the_active_new_txt(fixture, "NEW new\n");
+}
+
+#[cfg(target_os = "linux")]
+fn inner_discards_an_active_renamed_file() {
+    let lapce = discard_the_active_new_txt(renamed_file(), "NEW text\n");
+    assert_eq!(on_disk(&lapce, "dir/old.txt").as_deref(), Some("text\n"));
+}
+
+#[cfg(target_os = "linux")]
+fn discard_the_active_new_txt(fixture: Fixture, unsaved: &str) -> Lapce {
+    let mut lapce = Lapce::start(fixture);
+    lapce.wait_for("the change mark", |o| {
+        has_node(o, "Button \"Source Control\" value=\"main*\"")
+    });
+    open_confirmed(&mut lapce, "new.txt");
+    type_unsaved(&mut lapce, "NEW ");
+    lapce.run_command("Discard File Changes");
+    lapce.wait_for("no change mark", |o| {
+        assert!(!has_node(o, DISCARD), "nothing to ask");
+        has_node(o, "Button \"Source Control\" value=\"main\"")
+    });
+    assert_eq!(on_disk(&lapce, "new.txt"), None);
+    assert_eq!(active_editor_text(&lapce), unsaved);
+    lapce
+}
+
+fn discard_file_changes_tells_of_a_file_without_a_change() {
+    let mut lapce =
+        Lapce::start(Fixture::new().file("a.txt", "alpha\n").git("main", &[]));
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.run_command("Discard File Changes");
+    lapce.wait_for("the message", |o| o.contains("a.txt has no changes"));
+}
+
 fn next_error_goes_by_the_place_after_an_edit() {
     let errors = vec![
         error_over((3, 0), (3, 1), "first"),
@@ -12198,9 +13257,7 @@ fn next_error_goes_by_the_place_after_an_edit() {
     // The first three lines go, and the server has said nothing yet.
     with_first_tab(&mut lapce, |tab| {
         use floem::reactive::SignalGet;
-        use lapce_core::{
-            cursor::CursorAffinity, editor::EditType, selection::Selection,
-        };
+        use lapce_core::{editor::EditType, selection::Selection};
         let editor = tab.main_split.active_editor.get_untracked().unwrap();
         editor.doc().do_raw_edit(
             &[(
@@ -12672,6 +13729,98 @@ fn two_carets_over_a_restart(unsaved: bool) {
     let mut lapce = Lapce::start(fixture);
     lapce.settle();
     assert_eq!(carets(&lapce), before);
+}
+
+/// A session can have a split with one group in it, inside another. The group's end leaves the split
+/// around it with one group, which goes up in its place.
+fn a_group_that_moves_up_two_splits_can_still_be_resized() {
+    use floem::reactive::{SignalGet, SignalUpdate, SignalWith};
+    use lapce_app::main_split::{MainSplitData, SplitContent};
+
+    let fixture = two_files();
+    let mut lapce = Lapce::start(fixture.clone());
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.run_command("Split Vertical");
+    lapce.close_the_last_window_by_request();
+    drop(lapce);
+
+    let sessions = std::fs::read_dir(find_folder(fixture.profile(), "workspaces"));
+    let sessions = sessions.unwrap().map(|entry| entry.unwrap().path());
+    let session = sessions
+        .map(|folder| folder.join("workspace_info"))
+        .find(|file| file.exists())
+        .expect("a session is saved");
+    let text = std::fs::read_to_string(&session).unwrap();
+    let mut info: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let group = info["split"]["children"][0].clone();
+    let split = |direction: &str, children: &[&serde_json::Value]| serde_json::json!({ "Split": { "direction": direction, "children": children } });
+    let inner = split("Vertical", &[&group]);
+    let outer = split("Horizontal", &[&inner, &group]);
+    info["split"]["children"] = serde_json::json!([outer, group]);
+    std::fs::write(&session, info.to_string()).unwrap();
+
+    let mut lapce = Lapce::start(fixture);
+    lapce.settle();
+    let root = |split: &MainSplitData| {
+        let splits = split.splits.get_untracked();
+        splits[&split.root_split].get_untracked().children
+    };
+    read_first_tab(&lapce, move |tab| {
+        let main_split = &tab.main_split;
+        let splits = main_split.splits.get_untracked();
+        let first = |content: SplitContent| match content {
+            SplitContent::Split(id) => splits[&id].get_untracked().children[0].1,
+            SplitContent::EditorTab(_) => panic!("a split"),
+        };
+        match first(first(root(main_split)[0].1)) {
+            SplitContent::EditorTab(id) => {
+                main_split.active_editor_tab.set(Some(id));
+            }
+            SplitContent::Split(_) => panic!("a group"),
+        };
+    });
+    lapce.settle();
+    lapce.run_command("Split Close");
+    lapce.settle();
+    let widths = |lapce: &Lapce| {
+        read_first_tab(lapce, move |tab| {
+            let groups = tab.main_split.editor_tabs.get_untracked();
+            let width = |(_, content): (_, SplitContent)| match content {
+                SplitContent::EditorTab(id) => {
+                    groups[&id].with_untracked(|group| group.layout_rect.width())
+                }
+                SplitContent::Split(_) => panic!("only groups are left"),
+            };
+            root(&tab.main_split)
+                .into_iter()
+                .map(width)
+                .collect::<Vec<_>>()
+        })
+    };
+    let before = widths(&lapce);
+    assert_eq!(before.len(), 2);
+    assert!((before[0] - before[1]).abs() < 2.0, "{before:?}");
+    read_first_tab(&lapce, move |tab| {
+        for ((size, _), to) in root(&tab.main_split).iter().zip([0.75, 0.25]) {
+            size.set(to);
+        }
+    });
+    lapce.settle();
+    let after = widths(&lapce);
+    assert!(after[0] > 2.5 * after[1], "{before:?}, then {after:?}");
+}
+
+fn find_folder(under: &std::path::Path, name: &str) -> std::path::PathBuf {
+    let mut folders = vec![under.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        if folder.file_name().is_some_and(|it| it == name) {
+            return folder;
+        }
+        let entries = std::fs::read_dir(&folder).unwrap();
+        let paths = entries.map(|entry| entry.unwrap().path());
+        folders.extend(paths.filter(|path| path.is_dir()));
+    }
+    panic!("no folder {name} under {under:?}");
 }
 
 /// Opens the theme's colours, whose view leaves editors behind that have ended, and closes them.
