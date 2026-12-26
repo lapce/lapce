@@ -1,7 +1,7 @@
 //! How an editor that is no diff keeps the first line in view when the rows above it change, and
 //! when its view is made anew. A diff does so for its two sides at once: see [`super::diff_scroll`].
 
-use std::{cell::Cell, collections::HashMap};
+use std::cell::Cell;
 
 use floem::{
     kurbo::Vec2,
@@ -16,10 +16,8 @@ use lapce_core::{
     cursor::CursorAffinity,
 };
 use lapce_rpc::buffer::BufferId;
-use lapce_xi_rope::Rope;
 
 use super::{EditorData, view::after_layout};
-use crate::doc::offset_within;
 
 /// How far a view can be from where it was sent: the scroll view takes the nearest pixel of the
 /// screen, which with Lapce's zoom can be half a pixel off and more.
@@ -193,35 +191,6 @@ impl EditorData {
             self.first_line.is_going.set(false);
         }
     }
-}
-
-/// The place in `after` of what is at `offset` in `before`, where the one text took the place of
-/// the other: in the same line, or as far as there from the nearest line that is in each text
-/// once. With no such line it is the line of the same number.
-pub fn offset_in_other_text(before: &Rope, after: &Rope, offset: usize) -> usize {
-    let line = before.line_of_offset(offset);
-    let col = offset - before.offset_of_line(line);
-    let (old, new) = (lines_there_once(before), lines_there_once(after));
-    let nearest = old
-        .iter()
-        .filter_map(|(text, old)| Some(((*old)?, (*new.get(text)?)?)))
-        .min_by_key(|(old, _)| (old.abs_diff(line), *old < line));
-    let to = nearest.map_or(line, |(old, new)| (new + line).saturating_sub(old));
-    let to = to.min(after.last_line());
-    let start = after.offset_of_line(to);
-    offset_within(after, (start + col).min(after.line_end_offset(to, true)))
-}
-
-/// The number of each line that `text` has once, `None` for one it has more often.
-fn lines_there_once(text: &Rope) -> HashMap<String, Option<usize>> {
-    let mut lines = HashMap::new();
-    for (n, line) in text.lines(..).enumerate() {
-        lines
-            .entry(line.into_owned())
-            .and_modify(|at| *at = None)
-            .or_insert(Some(n));
-    }
-    lines
 }
 
 /// Has the view of `editor` keep its first line, from when it is made.
