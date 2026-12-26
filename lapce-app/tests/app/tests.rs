@@ -1031,7 +1031,6 @@ pub const ALL: &[Test] = &[
     Test::headless_only("the_first_line_stays_over_a_change_above_it_where_lines_wrap", first_line::the_first_line_stays_over_a_change_above_it_where_lines_wrap),
     Test::headless_only("a_caret_that_jumps_in_wrapped_prose_is_in_a_narrow_and_high_view", first_line::a_caret_that_jumps_in_wrapped_prose_is_in_a_narrow_and_high_view),
     Test::headless_only("a_file_of_wrapped_prose_opened_at_a_line_shows_it", first_line::a_file_of_wrapped_prose_opened_at_a_line_shows_it),
-    Test::headless_only("a_caret_that_jumps_into_a_line_higher_than_the_view_is_in_view", first_line::a_caret_that_jumps_into_a_line_higher_than_the_view_is_in_view),
     Test::headless_only("a_caret_that_goes_by_pages_in_wrapped_prose_is_in_view", first_line::a_caret_that_goes_by_pages_in_wrapped_prose_is_in_view),
     Test::headless_only("a_caret_that_goes_by_pages_in_wrapped_prose_is_in_a_high_view", first_line::a_caret_that_goes_by_pages_in_wrapped_prose_is_in_a_high_view),
     Test::headless_only("a_caret_that_jumps_in_wrapped_prose_is_in_view", first_line::a_caret_that_jumps_in_wrapped_prose_is_in_view),

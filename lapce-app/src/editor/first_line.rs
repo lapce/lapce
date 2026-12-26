@@ -236,13 +236,17 @@ impl EditorData {
     fn follow_caret(&self) {
         let first = &self.first_line;
         first.caret_turn.set(first.caret_turn.get() + 1);
-        let tries = match self.diff_rows() {
-            None if !self.row_is_in_view(self.caret_row()) => TRIES,
-            _ => 0,
-        };
         first.caret_moved.set(true);
-        first.follows_caret.set(tries > 0);
-        self.look_at_caret(first.caret_turn.get(), None, tries, 0);
+        first.follows_caret.set(false);
+        let (tries, wait) = match self.diff_rows() {
+            Some(_) => (0, 0),
+            None if self.row_is_in_view(self.caret_row()) => (TRIES, TOLD_WITHIN),
+            None => {
+                first.follows_caret.set(true);
+                (TRIES, 0)
+            }
+        };
+        self.look_at_caret(first.caret_turn.get(), None, tries, wait);
     }
 
     fn caret_row(&self) -> usize {
@@ -263,12 +267,17 @@ impl EditorData {
     fn lay_out_to_caret(&self) {
         let height = self.viewport().with_untracked(|view| view.height());
         let mut rows = (height / self.line_height()).ceil() as usize;
-        let offset = self.cursor().with_untracked(|cursor| cursor.offset());
-        for line in (0..=self.editor.line_of_offset(offset)).rev() {
-            rows = rows.saturating_sub(self.editor.text_layout(line).line_count());
+        let (offset, affinity) =
+            self.cursor().with_untracked(|c| (c.offset(), c.affinity()));
+        let line = self.editor.line_of_offset(offset);
+        self.editor.text_layout(line);
+        let caret = self.editor.rvline_of_offset(offset, affinity);
+        rows = rows.saturating_sub(caret.line_index + 1);
+        for line in (0..line).rev() {
             if rows == 0 {
                 break;
             }
+            rows = rows.saturating_sub(self.editor.text_layout(line).line_count());
         }
     }
 
@@ -295,7 +304,14 @@ impl EditorData {
             if wait > 0 {
                 return editor.look_at_caret(turn, shown, tries, wait - 1);
             }
-            if tries > 0 {
+            if tries > 0 && !first.follows_caret.get() {
+                // A scroll that came with the move, as by a page, can have led to lines that push
+                // the caret out once they are laid out.
+                editor.screen_lines().with_untracked(|_| ());
+                let is_in_view = editor.row_is_in_view(editor.caret_row());
+                first.follows_caret.set(!is_in_view);
+            }
+            if tries > 0 && first.follows_caret.get() {
                 editor.lay_out_to_caret();
                 let row = editor.caret_row();
                 if shown != Some(row) || !editor.row_is_in_view(row) {
