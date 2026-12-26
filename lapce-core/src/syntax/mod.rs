@@ -1280,6 +1280,9 @@ fn pair_in(
     let mut closed = [0usize; 3];
     for n in backwards {
         let bracket = child(n)?;
+        if bracket.is_missing() {
+            continue;
+        }
         let kind = bracket.kind();
         let Some(pair) = PAIRS.iter().position(|(a, b)| kind == *a || kind == *b)
         else {
@@ -1300,6 +1303,9 @@ fn pair_in(
         let mut opened = 0;
         for n in forwards {
             let other = child(n)?;
+            if other.is_missing() {
+                continue;
+            }
             if other.kind() == open {
                 opened += 1;
             } else if other.kind() == close {
@@ -1599,6 +1605,13 @@ mod tests {
         let at = |what: &str| text.find(what).unwrap();
         let found = syntax.find_enclosing_pair(at("3"));
         assert_eq!(found, Some((at("{\"c"), text.len() - 2)));
+    }
+
+    /// The parser puts a bracket that it misses into the tree, where the text has none.
+    #[test]
+    fn a_missing_bracket_is_half_of_no_pair() {
+        let text = "{\"a\": [1, 2}";
+        assert_eq!(json(text).find_enclosing_pair(9), Some((0, text.len() - 1)));
     }
 
     #[test]

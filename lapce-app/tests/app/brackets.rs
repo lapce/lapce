@@ -6,7 +6,7 @@ use lapce_core::cursor::CursorAffinity;
 
 use crate::{
     driver::{Fixture, Lapce},
-    tests::{open_confirmed, read_first_tab, turn_wheel},
+    tests::{open_confirmed, read_first_tab, set_tree, turn_wheel},
 };
 
 fn open(name: &str, text: &str) -> Lapce {
@@ -62,7 +62,6 @@ pub fn a_blink_and_a_scroll_look_for_no_brackets() {
     assert_eq!(blink, 0, "searches for a blink");
 }
 
-/// A file with a parse, where a letter is followed by the parse of the text with it.
 pub fn the_brackets_around_the_caret_go_along_with_it() {
     let mut lapce = open("a.rs", "fn main() { a(1); b[2]; }\n");
     put_caret_at(&mut lapce, 14);
@@ -77,6 +76,19 @@ pub fn the_brackets_around_the_caret_go_along_with_it() {
     lapce.press_command_key("z", &[]);
     lapce.settle();
     assert_eq!(painted_brackets(), Some((19, 21)));
+}
+
+/// A parse that comes in knows that a bracket is in a string.
+pub fn the_brackets_around_the_caret_are_those_of_a_new_parse() {
+    let mut lapce = open("a.json", "[ \"(x)\", 1 ]\n");
+    put_caret_at(&mut lapce, 4);
+    assert_eq!(painted_brackets(), Some((3, 5)));
+    read_first_tab(&lapce, |tab| {
+        let editor = tab.main_split.active_editor.get_untracked().unwrap();
+        set_tree(&editor.doc());
+    });
+    lapce.settle();
+    assert_eq!(painted_brackets(), Some((0, 11)));
 }
 
 /// With no parse the search is through the text, and goes no further than 100,000 bytes.

@@ -1089,6 +1089,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_caret_that_jumps_in_wrapped_prose_is_in_view", first_line::a_caret_that_jumps_in_wrapped_prose_is_in_view),
     Test::headless_only("a_blink_and_a_scroll_look_for_no_brackets", brackets::a_blink_and_a_scroll_look_for_no_brackets),
     Test::headless_only("the_brackets_around_the_caret_go_along_with_it", brackets::the_brackets_around_the_caret_go_along_with_it),
+    Test::headless_only("the_brackets_around_the_caret_are_those_of_a_new_parse", brackets::the_brackets_around_the_caret_are_those_of_a_new_parse),
     Test::headless_only("brackets_far_away_are_not_looked_for_in_plain_text", brackets::brackets_far_away_are_not_looked_for_in_plain_text),
     Test::headless_only("the_first_line_stays_whenever_the_rows_above_it_change", first_line::the_first_line_stays_whenever_the_rows_above_it_change),
     Test::headless_only("an_edit_in_one_pane_leaves_the_other_where_it_is", caret::an_edit_in_one_pane_leaves_the_other_where_it_is),
@@ -8922,7 +8923,7 @@ fn the_completion_lens_loses_a_letter_for_each_one_typed() {
 }
 
 /// Gives a JSON file the syntax tree of its text, which no installed grammar makes here.
-fn set_tree(doc: &lapce_app::doc::Doc) {
+pub fn set_tree(doc: &lapce_app::doc::Doc) {
     use std::sync::Arc;
 
     use floem::reactive::SignalWith;
