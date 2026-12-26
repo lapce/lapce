@@ -56,6 +56,9 @@ struct Held {
     into_row: f64,
     /// Where the view was sent, or was found.
     at: f64,
+    /// Whether the end keeps the view from going down to the line. It gets there once the end lets
+    /// it, if till then only the size of the view has changed.
+    is_short: bool,
 }
 
 /// What the sides are doing. A scroll that is asked for is carried out later, one side can be there
@@ -113,8 +116,8 @@ impl DiffScroll {
             is_to_open: Rc::default(),
         };
         scroll.scroll_as_one(cx);
-        scroll.watch_carets(cx, rows_are_current);
-        scroll.keep_first_line(cx);
+        scroll.watch_carets(cx, rows_are_current.clone());
+        scroll.keep_first_line(cx, rows_are_current);
         scroll
     }
 
@@ -236,6 +239,7 @@ impl DiffScroll {
                     && Side::BOTH.into_iter().any(has_moved) =>
                 {
                     let leader = Side::right(has_moved(Side::Right));
+                    scroll.held.set(None);
                     scroll.go(Going::After {
                         leader,
                         to_caret: false,
@@ -313,7 +317,11 @@ impl DiffScroll {
 
     /// Scrolls so that the first line in view stays the first when lines above it get other rows,
     /// or other lines come into the rows as they are.
-    fn keep_first_line(&self, cx: Scope) {
+    fn keep_first_line(
+        &self,
+        cx: Scope,
+        rows_are_current: impl Fn() -> bool + 'static,
+    ) {
         let scroll = self.clone();
         cx.create_effect(move |before: Option<Rc<DiffRows>>| {
             let now = scroll.rows.get();
@@ -323,6 +331,14 @@ impl DiffScroll {
             if let Some(before) = before
                 && (before != now || moved.iter().any(Option::is_some))
             {
+                // An edit changes the rows once before its changes have come, too.
+                let is_same_text =
+                    rows_are_current() && moved.iter().all(Option::is_none);
+                if (!is_same_text || !now.has_the_lines_of(&before))
+                    && scroll.held.get().is_some_and(|held| held.is_short)
+                {
+                    scroll.held.set(None);
+                }
                 scroll.follow_change(&before, &now, &moved, leaves_view);
             }
             now
@@ -397,12 +413,12 @@ impl DiffScroll {
             index,
             into_row,
             at: top,
+            is_short: false,
         })
     }
 
     /// `held` after a change to `rows`, and to the text as `moved` says, with the height at which
-    /// it is the first line again. For a line that is gone it is the next one that is shown, and for
-    /// one further down than the view can go the one that is at the top at the end.
+    /// it is the first line again. For a line that is gone it is the next one that is shown.
     fn moved_first_line(
         &self,
         held: Held,
@@ -421,10 +437,13 @@ impl DiffScroll {
         let row = at.start + index.min(at.len() - 1);
         let wanted = row as f64 * self.sides[1].line_height() + held.into_row;
         let at = wanted.min(self.end(rows)).max(0.0);
-        if wanted - at >= ROUNDING {
-            return self.first_line(rows, at);
-        }
-        Some(Held { line, at, ..held })
+        let is_short = wanted - at >= ROUNDING;
+        Some(Held {
+            line,
+            at,
+            is_short,
+            ..held
+        })
     }
 
     /// How far a side that shows `rows` can be scrolled down.
