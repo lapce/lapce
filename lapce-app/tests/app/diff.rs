@@ -1826,6 +1826,127 @@ pub fn a_difference_that_fits_is_in_view_whole() {
     );
 }
 
+/// Goes to the next or the previous difference from `line` on the right.
+fn go_from(lapce: &mut Lapce, line: usize, command: FocusCommand) {
+    put_caret(lapce, line, 0);
+    run(lapce, CommandKind::Focus(command));
+}
+
+/// The row of the right side's `line`.
+fn row_of(lapce: &Lapce, line: usize) -> usize {
+    diff_editor(lapce, move |diff| {
+        let (rows, side) = diff.right.diff_rows().unwrap();
+        rows.with_untracked(|rows| rows.row_of_line(side, line).unwrap())
+    })
+}
+
+#[track_caller]
+fn assert_first_row(lapce: &Lapce, row: usize, when: &str) {
+    let sides = sides(lapce);
+    assert_at_one_height(&sides, when);
+    let first = sides.view[1].y0 / sides.line_height;
+    assert_eq!(first, row as f64, "{when}: the first row in view");
+}
+
+/// The view has 20 rows or so.
+pub fn a_difference_out_of_view_has_three_rows_above_it() {
+    use FocusCommand::{NextDiff, PreviousDiff};
+    let mut lapce = open(diff_of_four_blocks(), 1500, 600);
+    go_from(&mut lapce, 77, NextDiff);
+    assert_eq!(caret(&lapce).0, 187);
+    let row = row_of(&lapce, 187);
+    assert_first_row(&lapce, row - 3, "further down");
+    go_from(&mut lapce, 77, PreviousDiff);
+    assert_eq!(caret(&lapce).0, 39);
+    go_from(&mut lapce, 187, NextDiff);
+    go_from(&mut lapce, 39, PreviousDiff);
+    assert_eq!(caret(&lapce).0, 10);
+    let row = row_of(&lapce, 10);
+    assert_first_row(&lapce, row - 3, "further up");
+}
+
+pub fn a_difference_that_does_not_fit_begins_at_the_top() {
+    let mut lapce = open(diff_of_four_blocks(), 1500, 600);
+    let row = row_of(&lapce, 77);
+    for (from, command) in [
+        (39, FocusCommand::NextDiff),
+        (187, FocusCommand::PreviousDiff),
+    ] {
+        go_from(&mut lapce, from, command);
+        assert_eq!(caret(&lapce).0, 77);
+        assert_first_row(&lapce, row, "new lines");
+    }
+}
+
+/// On the right the caret goes to the line above the lines that are gone, which is the first then.
+pub fn a_gap_that_does_not_fit_begins_under_the_line_above_it() {
+    let line = |n: usize| format!("line {n}\n");
+    let left: String = (0..100).map(line).collect();
+    let right: String = (0..100)
+        .filter(|n| !(30..80).contains(n))
+        .map(line)
+        .collect();
+    let mut lapce = open_two_files(&left, &right, 1500, 600);
+    go_from(&mut lapce, 0, FocusCommand::NextDiff);
+    assert_eq!(caret(&lapce).0, 29);
+    let row = row_of(&lapce, 29);
+    assert_first_row(&lapce, row, "gone lines");
+}
+
+pub fn a_difference_in_view_leaves_the_view() {
+    let mut lapce = open(diff_of_four_blocks(), 1500, 600);
+    put_at_top(&mut lapce, 187, 0);
+    let first = row_of(&lapce, 187) - 6;
+    diff_editor(&lapce, move |diff| {
+        let config = diff.right.common.config.get_untracked();
+        let top = first * config.editor.line_height();
+        diff.right
+            .scroll_to()
+            .set(Some(Vec2::new(-1.0, top as f64)));
+    });
+    lapce.settle();
+    assert_first_row(&lapce, first, "before");
+    go_from(&mut lapce, 186, FocusCommand::NextDiff);
+    assert_eq!(caret(&lapce).0, 187);
+    assert_first_row(&lapce, first, "after");
+}
+
+pub fn a_difference_of_lines_gone_from_the_top_is_gone_to() {
+    let line = |n: usize| format!("line {n}\n");
+    let left: String = (0..60).map(line).collect();
+    let right: String = (4..60).map(line).collect();
+    let right = right.replace("line 40\n", "now 40\n");
+    let mut lapce = open_two_files(&left, &right, 1500, 1100);
+    go_from(&mut lapce, 36, FocusCommand::PreviousDiff);
+    assert_eq!(caret(&lapce).0, 0);
+    assert_first_row(&lapce, 0, "gone from the top");
+}
+
+/// As when Shift and the key of the next difference go to the previous one.
+pub fn a_key_with_shift_goes_to_a_difference_and_selects_nothing() {
+    let mut lapce = open(diff_of_four_blocks(), 1500, 1100);
+    put_caret(&mut lapce, 90, 0);
+    for (command, to) in [
+        (FocusCommand::PreviousDiff, 39),
+        (FocusCommand::NextDiff, 77),
+    ] {
+        diff_editor(&lapce, move |diff| {
+            let kind = CommandKind::Focus(command);
+            let command = LapceCommand { kind, data: None };
+            diff.right.run_command(&command, None, Modifiers::SHIFT);
+        });
+        lapce.settle();
+        let (start, end) = diff_editor(&lapce, |diff| {
+            let editor = &diff.right.editor;
+            let cursor = editor.cursor.get_untracked();
+            [cursor.start_offset(), cursor.offset()]
+                .map(|offset| editor.line_of_offset(offset))
+                .into()
+        });
+        assert_eq!((start, end), (to, to));
+    }
+}
+
 /// Sets the offset by hand that a view can have where its text ends, since layouts are of 32 bits.
 pub fn a_view_a_hair_off_a_rows_top_keeps_its_first_line() {
     let [left, right] = ["was", "now"].map(long_and_short);
