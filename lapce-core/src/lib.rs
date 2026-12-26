@@ -1,5 +1,6 @@
 #![allow(clippy::manual_clamp)]
 
+pub mod diff;
 pub mod directory;
 pub mod encoding;
 pub mod language;
