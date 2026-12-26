@@ -2198,6 +2198,17 @@ fn editor_content(
 
     let current_scroll = RwSignal::new(Rect::ZERO);
 
+    // floem moves the viewport for a line laid out above it, and nothing is scrolled then.
+    let scrolled_to = RwSignal::new(None);
+    Effect::new(move |_| {
+        let viewport_now = viewport.get();
+        if let Some(scrolled_to) = scrolled_to.get_untracked()
+            && viewport_now != scrolled_to
+        {
+            viewport.set(scrolled_to);
+        }
+    });
+
     Scroll::new({
         let editor_content_view =
             editor_view(e_data.get_untracked(), debug_breakline, is_active).style(
@@ -2242,6 +2253,7 @@ fn editor_content(
                 )
             })
             .unwrap_or(rect);
+        scrolled_to.set(Some(editor_viewport));
         if viewport.get_untracked() != editor_viewport {
             viewport.set(editor_viewport);
         }
