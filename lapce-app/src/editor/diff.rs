@@ -368,7 +368,7 @@ impl DiffEditorData {
                                 });
                             }
                         });
-                        scroll.carets_have_their_rows();
+                        scroll.changes_have_come();
                         if let Some(row) = opens_at {
                             scroll.open_at(row);
                         }
