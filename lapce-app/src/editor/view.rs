@@ -177,9 +177,17 @@ pub fn editor_view(
     let sized = e_data.clone();
     // The content is made as high as the view is, and told of the view after its layout.
     let view_size = Memo::new(move |_| viewport.with(|viewport| viewport.size()));
+    let config = e_data.common.config;
+    let row_height = Memo::new(move |_| {
+        config.with(|config| {
+            let editor = &config.editor;
+            (editor.line_height(), editor.scroll_beyond_last_line)
+        })
+    });
     Effect::new(move |_| {
         doc.track();
         view_size.track();
+        row_height.track();
         sized.track_diff_rows();
         id.request_mark_view_layout_dirty();
         id.request_layout();
