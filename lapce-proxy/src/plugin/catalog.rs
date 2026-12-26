@@ -220,7 +220,7 @@ impl PluginCatalog {
         );
         plugin.shutdown();
         self.plugin_rpc.given.lock().take_back(plugin.plugin_id);
-        self.plugin_rpc.core_rpc.server_ended();
+        self.plugin_rpc.core_rpc.servers_changed();
     }
 
     fn start_unactivated_volts(&mut self, to_be_activated: Vec<VoltID>) {
@@ -576,6 +576,7 @@ impl PluginCatalog {
                 let spawned_by = plugin.spawned_by;
 
                 self.plugins.insert(plugin.plugin_id, plugin);
+                self.plugin_rpc.core_rpc.servers_changed();
 
                 if let Some(spawned_by) = spawned_by {
                     if let Some(plugin) = self.plugins.get(&spawned_by) {

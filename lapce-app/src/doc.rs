@@ -1234,7 +1234,7 @@ impl Doc {
         self.line_styles.borrow().get(&line).cloned().unwrap()
     }
 
-    /// Asks the servers that are left for all that one of them can have given. What none of them
+    /// Asks the servers that run now for all that a server gives when asked. What none of them
     /// gives goes.
     pub fn renew_what_servers_gave(&self) {
         self.ask_semantic_styles(true);

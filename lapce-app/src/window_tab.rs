@@ -2244,7 +2244,7 @@ impl WindowTabData {
                     });
                 }
             }
-            CoreNotification::ServerEnded {} => {
+            CoreNotification::ServersChanged {} => {
                 let docs = self.main_split.docs.get_untracked();
                 for doc in docs.values() {
                     doc.renew_what_servers_gave();

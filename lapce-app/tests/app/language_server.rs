@@ -22,9 +22,9 @@ pub struct Script {
     on_change: Option<Vec<Value>>,
     on_signal: Vec<(Option<String>, Vec<Value>)>,
     completion: Vec<(String, String)>,
+    marks: Option<String>,
     hover: Option<String>,
     exit_on: Option<String>,
-    marks: Option<String>,
 }
 
 impl Script {
@@ -66,6 +66,14 @@ impl Script {
         self
     }
 
+    /// Marks the first word of a file in each way there is, named `name`: an error, an inlay
+    /// hint, a code lens, a symbol and a semantic colour. It also begins to work on something
+    /// that it never ends.
+    pub fn marks(mut self, name: &str) -> Script {
+        self.marks = Some(name.to_string());
+        self.on_open(vec![diagnostic(0, 5, 1, name)])
+    }
+
     /// Answers a hover with `text`, wherever it is.
     pub fn hover(mut self, text: &str) -> Script {
         self.hover = Some(text.to_string());
@@ -81,14 +89,6 @@ impl Script {
     pub fn exit_on(mut self, method: &str) -> Script {
         self.exit_on = Some(method.to_string());
         self
-    }
-
-    /// Marks the first word of a file in each way there is, named `name`: an error, an inlay
-    /// hint, a code lens, a symbol and a semantic colour. It also begins to work on something
-    /// that it never ends.
-    pub fn marks(mut self, name: &str) -> Script {
-        self.marks = Some(name.to_string());
-        self.on_open(vec![diagnostic(0, 5, 1, name)])
     }
 }
 
@@ -144,10 +144,10 @@ impl Fixture {
                 "record": folder.join("received.jsonl"),
                 "on_open": script.on_open,
                 "on_change": script.on_change,
+                "marks": script.marks,
                 "completion": completion,
                 "hover": script.hover.map(|text| json!({ "contents": text })),
                 "exit_on": script.exit_on,
-                "marks": script.marks,
                 "on_signal": script
                     .on_signal
                     .iter()

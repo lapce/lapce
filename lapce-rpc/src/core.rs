@@ -78,8 +78,9 @@ pub enum CoreNotification {
     ServerStatus {
         params: ServerStatusParams,
     },
-    /// A plugin or a language server has ended, and what it gave when it was asked is not renewed.
-    ServerEnded {},
+    /// A plugin or a language server has started or ended, so what is asked of them has other
+    /// answers now.
+    ServersChanged {},
     WorkDoneProgress {
         progress: ProgressParams,
     },
@@ -338,8 +339,8 @@ impl CoreRpcHandler {
         self.notification(CoreNotification::ServerStatus { params });
     }
 
-    pub fn server_ended(&self) {
-        self.notification(CoreNotification::ServerEnded {});
+    pub fn servers_changed(&self) {
+        self.notification(CoreNotification::ServersChanged {});
     }
 
     pub fn work_done_progress(&self, progress: ProgressParams) {
