@@ -27,6 +27,7 @@
 - Fix a workspace tab staying in its place at every other try to drag it beside another
 - Fix a hairline between boxes that touch
 - Fix incorrect syntax property lookup for Fish, Fluent, Forth, Fortran and F#
+- Fix typing after disabling modal editing in Normal mode (<https://github.com/lapce/lapce/issues/3811>)
 - Fix Run and Debug opening `run.toml` in place of its list, and a restarted run using its old configuration, while `run.toml` is still loading
 - Fix a preview going to the place of the file shown before it
 - Close the hover box when its file is closed or another tab comes to the front

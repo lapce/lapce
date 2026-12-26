@@ -324,8 +324,27 @@ impl EditorData {
         common: Rc<CommonData>,
     ) -> Self {
         let cx = cx.create_child();
+        let config = common.config;
         let editor = doc.create_editor(cx, EditorId::next(), false);
-        Self::new(cx, editor, editor_tab_id, diff_editor_id, confirmed, common)
+        let editor =
+            Self::new(cx, editor, editor_tab_id, diff_editor_id, confirmed, common);
+        let cursor = editor.cursor();
+        editor.scope.create_effect(move |previous_modal| {
+            let modal = config.with(|config| config.core.modal);
+            if previous_modal == Some(true)
+                && !modal
+                && cursor.with_untracked(|cursor| !cursor.is_insert())
+            {
+                cursor.update(|cursor| {
+                    cursor.set_insert(Selection::caret(
+                        cursor.offset(),
+                        cursor.affinity(),
+                    ));
+                });
+            }
+            modal
+        });
+        editor
     }
 
     /// Swap out the document this editor is for
@@ -480,6 +499,13 @@ impl EditorData {
         let deltas = Effect::batch(|| {
             doc.do_edit(&mut cursor, cmd, modal, &mut register, smart_tab)
         });
+
+        if !modal
+            && matches!(cmd, EditCommand::Undo | EditCommand::Redo)
+            && !cursor.is_insert()
+        {
+            cursor.set_insert(Selection::caret(cursor.offset(), cursor.affinity()));
+        }
 
         if !deltas.is_empty() {
             if let Some(data) = yank_data {
