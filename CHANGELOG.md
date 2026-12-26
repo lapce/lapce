@@ -57,6 +57,9 @@
 - Fix a crash on typing after another program made an open file shorter, and keep the caret, selections and snippet placeholders of every editor on a file in place as its text changes
 - Start without `stderr.log` and `stdout.log` when they cannot be opened, and name a plugin that does not fit in the log instead of panicking
 - Fix typed letters showing late in the find field, the palette and other inputs
+- Fix an inline completion taken right after typing on: the letters typed since stood behind it a second time. One that comes for an older text is no longer shown, and one that is shown goes along with its text, or away with it. Alt+] and Alt+[ show the next and the previous one, and Tab takes only what is shown
+- Fix a crash on typing with the completion lens on and letters beyond ASCII
+- Fix the jump to a matching or an enclosing bracket going to a wrong place right after an edit, and the same for the indent of a closing bracket. In a file without colours the jump to the closing one that encloses the caret stopped behind it
 - Fix the text of a question or a message running out of its box: it wraps, and a long name or path is broken
 - Fix a diff that stops before its end after its hidden lines are shown, or does not scroll at all
 - Fix errors that the status line counted but that had no mark and were not in the Problems panel, such as Rust's syntax errors

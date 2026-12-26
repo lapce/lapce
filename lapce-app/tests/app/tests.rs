@@ -767,6 +767,38 @@ pub const ALL: &[Test] = &[
         a_scripted_servers_completion_opens_on_typing_and_inserts_the_accepted_item,
     ),
     Test::headless_only(
+        "an_inline_completion_asked_for_an_older_text_is_not_shown",
+        an_inline_completion_asked_for_an_older_text_is_not_shown,
+    ),
+    Test::headless_only(
+        "an_inline_completion_goes_along_with_the_text_it_is_for",
+        an_inline_completion_goes_along_with_the_text_it_is_for,
+    ),
+    Test::headless_only(
+        "an_accepted_inline_completion_takes_the_place_of_what_was_typed_of_it",
+        an_accepted_inline_completion_takes_the_place_of_what_was_typed_of_it,
+    ),
+    Test::headless_only(
+        "an_inline_completion_ends_with_the_text_it_is_for",
+        an_inline_completion_ends_with_the_text_it_is_for,
+    ),
+    Test::headless_only(
+        "an_inline_completion_that_no_longer_fits_is_not_accepted",
+        an_inline_completion_that_no_longer_fits_is_not_accepted,
+    ),
+    Test::headless_only(
+        "the_next_inline_completion_is_the_one_shown",
+        the_next_inline_completion_is_the_one_shown,
+    ),
+    Test::headless_only(
+        "the_completion_lens_loses_a_letter_for_each_one_typed",
+        the_completion_lens_loses_a_letter_for_each_one_typed,
+    ),
+    Test::headless_only(
+        "a_bracket_is_looked_for_in_the_text_that_is_there",
+        a_bracket_is_looked_for_in_the_text_that_is_there,
+    ),
+    Test::headless_only(
         "the_scripted_server_receives_initialize_initialized_did_open_then_completion",
         the_scripted_server_receives_initialize_initialized_did_open_then_completion,
     ),
@@ -7596,6 +7628,253 @@ fn a_scripted_servers_completion_opens_on_typing_and_inserts_the_accepted_item()
         has_node(&outline, both),
         "ArrowDown then Enter accepts the second item, zebra; outline:\n{outline}"
     );
+}
+
+/// `a.txt`, which reads "alpha" and an empty line, with the caret on that line.
+fn with_inline_completions(script: crate::language_server::Script) -> Lapce {
+    let fixture = Fixture::new().file("a.txt", "alpha\n");
+    let mut lapce = Lapce::start(fixture.language_server(script));
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.focus_editor();
+    lapce
+}
+
+/// Types `letter` and waits until the server is asked for an inline completion there.
+fn type_for_inline_completion(lapce: &mut Lapce, letter: &str) {
+    let asked = |fixture: &Fixture| {
+        let received = fixture.server_received();
+        let of_inline =
+            |m: &&serde_json::Value| m["method"] == "textDocument/inlineCompletion";
+        received.iter().filter(of_inline).count()
+    };
+    let before = asked(&lapce.fixture);
+    lapce.type_keys(letter);
+    // Lapce does not settle while the server holds an answer back.
+    poll("the server is asked for an inline completion", || {
+        asked(&lapce.fixture) > before
+    });
+}
+
+#[track_caller]
+fn poll(what: &str, done: impl Fn() -> bool) {
+    let until = std::time::Instant::now() + Duration::from_secs(20);
+    while !done() {
+        assert!(std::time::Instant::now() < until, "{what}: it did not");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Runs `job` with the active editor.
+fn with_active_editor<T: Send + 'static>(
+    lapce: &Lapce,
+    job: impl FnOnce(&lapce_app::editor::EditorData) -> T + Send + 'static,
+) -> T {
+    use floem::reactive::SignalGet;
+    lapce.with_app(|app| {
+        let tab = app.active_window_tab().unwrap();
+        job(&tab.main_split.active_editor.get_untracked().unwrap())
+    })
+}
+
+/// The inline completion that the active editor shows, with its line and column.
+fn inline_completion(lapce: &Lapce) -> Option<(String, (usize, usize))> {
+    use floem::reactive::SignalGet;
+    with_active_editor(lapce, |editor| {
+        let doc = editor.doc();
+        let text = doc.inline_completion.get_untracked()?;
+        Some((text, doc.inline_completion_pos.get_untracked()))
+    })
+}
+
+#[track_caller]
+fn wait_for_inline_completion(lapce: &Lapce, text: &str, at: (usize, usize)) {
+    let shown = Some((text.to_string(), at));
+    poll(&format!("{text:?} is shown at {at:?}"), || {
+        inline_completion(lapce) == shown
+    });
+}
+
+/// Puts `text` in the place of `range` in the active editor's file, as an edit nobody typed.
+fn replace_in_file(
+    doc: &lapce_app::doc::Doc,
+    range: std::ops::Range<usize>,
+    text: &str,
+) {
+    use lapce_core::{
+        cursor::CursorAffinity, editor::EditType, selection::Selection,
+    };
+    let place = Selection::region(range.start, range.end, CursorAffinity::Backward);
+    doc.do_raw_edit(&[(place, text)], EditType::Other).unwrap();
+}
+
+fn an_inline_completion_asked_for_an_older_text_is_not_shown() {
+    use crate::language_server::Script;
+    let script = Script::new()
+        .inline_completion_after_a_change("old")
+        .inline_completion("new");
+    let mut lapce = with_inline_completions(script);
+    type_for_inline_completion(&mut lapce, "p");
+    with_active_editor(&lapce, |editor| {
+        replace_in_file(&editor.doc(), 0..0, "\u{f6}\u{f6}\n")
+    });
+    // The answer is there once Lapce settles.
+    lapce.settle();
+    assert_eq!(inline_completion(&lapce), None);
+    type_for_inline_completion(&mut lapce, "r");
+    wait_for_inline_completion(&lapce, "new", (2, 2));
+}
+
+fn an_inline_completion_goes_along_with_the_text_it_is_for() {
+    use crate::language_server::Script;
+    let mut lapce =
+        with_inline_completions(Script::new().inline_completion("rintln"));
+    type_for_inline_completion(&mut lapce, "p");
+    wait_for_inline_completion(&lapce, "rintln", (1, 1));
+    with_active_editor(&lapce, |editor| {
+        replace_in_file(&editor.doc(), 0..0, "\u{f6}\u{f6}\n")
+    });
+    lapce.settle();
+    assert_eq!(
+        inline_completion(&lapce),
+        Some(("rintln".to_string(), (2, 1))),
+        "it is still behind the p"
+    );
+    lapce.press_key("Tab", &[]);
+    lapce.settle();
+    assert_eq!(
+        lapce.document_text("a.txt").as_deref(),
+        Some("\u{f6}\u{f6}\nalpha\nprintln")
+    );
+}
+
+fn an_accepted_inline_completion_takes_the_place_of_what_was_typed_of_it() {
+    use crate::language_server::Script;
+    let script = Script::new()
+        .inline_completion("rintln")
+        .inline_completion_after_a_change("late");
+    let mut lapce = with_inline_completions(script);
+    type_for_inline_completion(&mut lapce, "p");
+    wait_for_inline_completion(&lapce, "rintln", (1, 1));
+    type_for_inline_completion(&mut lapce, "r");
+    wait_for_inline_completion(&lapce, "intln", (1, 2));
+    lapce.press_key("Tab", &[]);
+    lapce.settle();
+    assert_eq!(
+        lapce.document_text("a.txt").as_deref(),
+        Some("alpha\nprintln")
+    );
+}
+
+fn an_inline_completion_ends_with_the_text_it_is_for() {
+    use crate::language_server::Script;
+    let mut lapce =
+        with_inline_completions(Script::new().inline_completion("rintln"));
+    type_for_inline_completion(&mut lapce, "p");
+    wait_for_inline_completion(&lapce, "rintln", (1, 1));
+    with_active_editor(&lapce, |editor| {
+        let doc = editor.doc();
+        doc.reload(lapce_xi_rope::Rope::from("\u{f6}"), true);
+    });
+    lapce.settle();
+    assert_eq!(inline_completion(&lapce), None, "its text is gone");
+    type_for_inline_completion(&mut lapce, "x");
+    lapce.settle();
+    let text = lapce.document_text("a.txt").unwrap();
+    assert!(text.contains('x') && text.contains('\u{f6}'), "{text:?}");
+}
+
+fn an_inline_completion_that_no_longer_fits_is_not_accepted() {
+    use crate::language_server::Script;
+    let script = Script::new()
+        .inline_completion("rintln")
+        .inline_completion_after_a_change("late");
+    let mut lapce = with_inline_completions(script);
+    type_for_inline_completion(&mut lapce, "p");
+    wait_for_inline_completion(&lapce, "rintln", (1, 1));
+    type_for_inline_completion(&mut lapce, "x");
+    assert_eq!(inline_completion(&lapce), None);
+    lapce.press_key("Tab", &[]);
+    lapce.settle();
+    let text = lapce.document_text("a.txt").unwrap();
+    assert!(
+        !text.contains("rintln") && text.trim_end() == "alpha\npx",
+        "Tab puts in what no one sees: {text:?}"
+    );
+}
+
+fn the_next_inline_completion_is_the_one_shown() {
+    use crate::language_server::Script;
+    use floem::reactive::SignalUpdate;
+    let mut lapce =
+        with_inline_completions(Script::new().inline_completion("rintln"));
+    type_for_inline_completion(&mut lapce, "p");
+    wait_for_inline_completion(&lapce, "rintln", (1, 1));
+    with_active_editor(&lapce, |editor| {
+        editor.common.inline_completion.update(|completion| {
+            let mut second = completion.items[0].clone();
+            second.insert_text = "anic".to_string();
+            completion.items.push_back(second);
+        })
+    });
+    for shown in ["anic", "rintln"] {
+        lapce.press_key("]", &["alt"]);
+        wait_for_inline_completion(&lapce, shown, (1, 1));
+    }
+    lapce.press_key("[", &["alt"]);
+    wait_for_inline_completion(&lapce, "anic", (1, 1));
+}
+
+fn the_completion_lens_loses_a_letter_for_each_one_typed() {
+    use floem::reactive::SignalGet;
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "one\ntwo\n"));
+    open_confirmed(&mut lapce, "a.txt");
+    let lens = with_active_editor(&lapce, |editor| {
+        let doc = editor.doc();
+        doc.set_completion_lens("\u{f6}\u{df}e".to_string(), 1, 3);
+        replace_in_file(&doc, 7..7, "o");
+        replace_in_file(&doc, 0..0, "zero\n");
+        (doc.completion_lens(), doc.completion_pos.get_untracked())
+    });
+    assert_eq!(lens, (Some("\u{df}e".to_string()), (2, 4)));
+}
+
+fn a_bracket_is_looked_for_in_the_text_that_is_there() {
+    use std::sync::Arc;
+
+    use floem::{reactive::SignalWith, views::editor::text::Document};
+    use lapce_core::{
+        language::LapceLanguage,
+        syntax::{Syntax, SyntaxLayers, highlight::HighlightConfiguration},
+    };
+    let mut lapce = Lapce::start(Fixture::new().file("a.json", "[ [1], 2 ]\n"));
+    open_confirmed(&mut lapce, "a.json");
+    // One job, so that the tree stays that of the text before the edit.
+    let found = with_active_editor(&lapce, |editor| {
+        let doc = editor.doc();
+        let config =
+            HighlightConfiguration::new(tree_sitter_json::language(), "", "", "")
+                .unwrap();
+        let text = doc
+            .buffer
+            .with_untracked(|b| lapce_xi_rope::Rope::from(b.to_string()));
+        let mut syntax = Syntax::from_language(LapceLanguage::Json);
+        syntax.layers = Some(SyntaxLayers::new(Some(&text), Arc::new(config)));
+        syntax.rev = doc.rev();
+        syntax.text = text;
+        doc.set_syntax(syntax);
+        let look = |open, close| {
+            (
+                doc.find_matching_pair(open),
+                doc.find_matching_pair(close),
+                doc.find_unmatched(open + 1, true, '['),
+                doc.find_unmatched(open + 1, false, ']'),
+            )
+        };
+        let before = look(2, 4);
+        replace_in_file(&doc, 0..0, "\u{f6}\n");
+        (before, look(5, 7))
+    });
+    assert_eq!(found, ((4, 2, 2, 4), (7, 5, 5, 7)));
 }
 
 fn the_scripted_server_receives_initialize_initialized_did_open_then_completion() {

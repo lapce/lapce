@@ -19,6 +19,7 @@ pub const SERVE: &str = "--scripted-language-server";
 #[derive(Default)]
 pub struct Script {
     on_open: Option<Vec<Value>>,
+    inline_completion: Vec<(String, bool)>,
     on_change: Option<Vec<Value>>,
     on_signal: Vec<(Option<String>, Vec<Value>)>,
     completion: Vec<(String, String)>,
@@ -34,6 +35,18 @@ impl Script {
     /// Publishes `diagnostics` for a file when it opens.
     pub fn on_open(mut self, diagnostics: Vec<Value>) -> Script {
         self.on_open = Some(diagnostics);
+        self
+    }
+
+    /// Answers one request for an inline completion with `insert`, the first with the first.
+    pub fn inline_completion(mut self, insert: &str) -> Script {
+        self.inline_completion.push((insert.to_string(), false));
+        self
+    }
+
+    /// As [`Script::inline_completion`], but answers only once the file has changed again.
+    pub fn inline_completion_after_a_change(mut self, insert: &str) -> Script {
+        self.inline_completion.push((insert.to_string(), true));
         self
     }
 
@@ -123,6 +136,7 @@ impl Fixture {
                 "on_open": script.on_open,
                 "on_change": script.on_change,
                 "completion": completion,
+                "inline_completion": script.inline_completion,
                 "hover": script.hover.map(|text| json!({ "contents": text })),
                 "exit_on": script.exit_on,
                 "on_signal": script
@@ -231,6 +245,9 @@ fn plugin_text(message: &str) -> String {
 pub fn serve(script: &Path) -> ! {
     let script: Value =
         serde_json::from_str(&std::fs::read_to_string(script).unwrap()).unwrap();
+    let mut inline_completions =
+        script["inline_completion"].as_array().unwrap().iter();
+    let mut held = Vec::new();
     let mut record = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -276,6 +293,7 @@ pub fn serve(script: &Path) -> ! {
             "initialize" => {
                 let capabilities = json!({
                     "capabilities": {
+                        "inlineCompletionProvider": inline_completions.len() > 0,
                         "codeActionProvider": true,
                         "textDocumentSync": 1,
                         "completionProvider": {},
@@ -296,6 +314,17 @@ pub fn serve(script: &Path) -> ! {
                         "method": "textDocument/publishDiagnostics",
                         "params": { "uri": uri, "diagnostics": diagnostics },
                     }));
+                }
+                held.drain(..).for_each(send);
+            }
+            "textDocument/inlineCompletion" => {
+                let next = inline_completions.next();
+                let items = next.map(|next| json!([{ "insertText": next[0] }]));
+                let answer = json!({ "id": message["id"], "result": items });
+                if next.is_some_and(|next| next[1] == true) {
+                    held.push(answer);
+                } else {
+                    send(answer);
                 }
             }
             "textDocument/completion" => {
