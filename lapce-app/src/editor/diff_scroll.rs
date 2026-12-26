@@ -336,7 +336,7 @@ impl DiffScroll {
         self.caret_waits.set(None);
         let top = first as f64 * line_height;
         // The change to these rows can still be on its way to `follow_change`.
-        self.held.set(self.first_line(&rows, top));
+        self.held.set(self.first_line(&rows, top, line_height));
         self.scroll_both(top);
         self.go(Going::To(top));
     }
@@ -357,13 +357,19 @@ impl DiffScroll {
         rows_are_current: impl Fn() -> bool + 'static,
     ) {
         let scroll = self.clone();
-        cx.create_effect(move |before: Option<Rc<DiffRows>>| {
+        let config = self.sides[1].common.config;
+        let line_height = cx
+            .create_memo(move |_| config.with(|config| config.editor.line_height()));
+        cx.create_effect(move |before: Option<(Rc<DiffRows>, f64)>| {
             let now = scroll.rows.get();
+            let line_height = line_height.get() as f64;
             scroll.changes_came.track();
             let moved = scroll.moved.take();
             let leaves_view = scroll.leaves_view.take();
-            if let Some(before) = before
-                && (before != now || moved.iter().any(Option::is_some))
+            if let Some((before, height_before)) = before
+                && (before != now
+                    || height_before != line_height
+                    || moved.iter().any(Option::is_some))
             {
                 // An edit changes the rows once before its changes have come, too.
                 let is_same_text =
@@ -373,7 +379,12 @@ impl DiffScroll {
                 {
                     scroll.held.set(None);
                 }
-                scroll.follow_change(&before, &now, &moved, leaves_view);
+                scroll.follow_change(
+                    (&before, height_before),
+                    &now,
+                    &moved,
+                    leaves_view,
+                );
                 // Till the changes have come the end can be nearer than it will be.
                 if !rows_are_current()
                     && let Some(held) = scroll.held.get()
@@ -383,7 +394,7 @@ impl DiffScroll {
                 }
             }
             scroll.held_in.replace(now.clone());
-            now
+            (now, line_height)
         });
     }
 
@@ -410,7 +421,9 @@ impl DiffScroll {
         let top = self.view_origin(Side::Right).y;
         let is_there = |held: Held| (held.at - top).abs() < ROUNDING;
         if !self.held.get().is_some_and(is_there) {
-            self.held.set(self.first_line(&self.held_in.borrow(), top));
+            let line_height = self.sides[1].line_height();
+            let rows = self.held_in.borrow();
+            self.held.set(self.first_line(&rows, top, line_height));
         }
     }
 
@@ -428,15 +441,20 @@ impl DiffScroll {
 
     fn follow_change(
         &self,
-        before: &DiffRows,
+        (before, height_before): (&DiffRows, f64),
         now: &DiffRows,
         moved: &[Moved; 2],
         leaves_view: bool,
     ) {
+        let scale = self.sides[1].line_height() / height_before;
+        let scaled = |held: Held| Held {
+            into_row: held.into_row * scale,
+            ..held
+        };
         if leaves_view {
             self.held.set(None);
         } else if self.is_to_go.get() || self.view_height() <= 0.0 {
-            let line = self.held.take();
+            let line = self.held.take().map(scaled);
             let line = line.and_then(|line| self.moved_first_line(line, now, moved));
             self.held.set(line);
             self.is_to_go.set(line.is_some());
@@ -451,7 +469,8 @@ impl DiffScroll {
                 .held
                 .take()
                 .filter(|held| (held.at - top).abs() < ROUNDING)
-                .or_else(|| self.first_line(before, top))
+                .or_else(|| self.first_line(before, top, height_before))
+                .map(scaled)
                 .and_then(|line| self.moved_first_line(line, now, moved));
             if let Some(line) = line {
                 self.held.set(Some(line));
@@ -470,8 +489,12 @@ impl DiffScroll {
     }
 
     /// The first line of a view at `top`.
-    fn first_line(&self, rows: &DiffRows, top: f64) -> Option<Held> {
-        let line_height = self.sides[1].line_height();
+    fn first_line(
+        &self,
+        rows: &DiffRows,
+        top: f64,
+        line_height: f64,
+    ) -> Option<Held> {
         // Of a row above no more is in view than can be from rounding.
         let row = ((top + ROUNDING) / line_height).max(0.0) as usize;
         let into_row = (top - row as f64 * line_height).max(0.0);

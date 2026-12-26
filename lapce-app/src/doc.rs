@@ -69,8 +69,8 @@ use lapce_rpc::{
     style::{LineStyle, LineStyles, Style},
 };
 use lsp_types::{
-    CodeActionOrCommand, CodeLens, Diagnostic, DiagnosticSeverity,
-    DocumentSymbolResponse, InlayHint, InlayHintLabel, TextEdit,
+    CodeActionOrCommand, CodeLens, DiagnosticSeverity, DocumentSymbolResponse,
+    InlayHint, InlayHintLabel, TextEdit,
 };
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
@@ -80,6 +80,7 @@ use crate::{
     command::{CommandKind, InternalCommand, LapceCommand},
     completion::{CompletionData, CompletionStatus},
     config::{LapceConfig, color::LapceColor},
+    diagnostics::{DiagnosticData, Diagnostics, EditorDiagnostic},
     editor::{EditorData, compute_screen_lines, gutter::FoldingRanges},
     find::{Find, FindProgress, FindResult},
     history::DocumentHistory,
@@ -92,57 +93,6 @@ use crate::{
     window_tab::{CommonData, Focus},
     workspace::LapceWorkspace,
 };
-
-#[derive(Clone, Debug)]
-pub struct DiagnosticData {
-    pub expanded: RwSignal<bool>,
-    /// All that the servers have told of the file, in the order of their places.
-    pub diagnostics: RwSignal<im::Vector<EditorDiagnostic>>,
-}
-
-impl DiagnosticData {
-    pub fn of_severity(
-        &self,
-        severity: DiagnosticSeverity,
-    ) -> Vec<EditorDiagnostic> {
-        self.diagnostics.with(|all| {
-            let of_it =
-                |d: &&EditorDiagnostic| d.diagnostic.severity == Some(severity);
-            all.iter().filter(of_it).cloned().collect()
-        })
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct EditorDiagnostic {
-    /// Where it is in the text of an open file, after the edits since. Start and end can be the same
-    /// place.
-    pub range: Option<(usize, usize)>,
-    pub diagnostic: Diagnostic,
-}
-
-impl From<Diagnostic> for EditorDiagnostic {
-    fn from(diagnostic: Diagnostic) -> Self {
-        EditorDiagnostic {
-            range: None,
-            diagnostic,
-        }
-    }
-}
-
-impl EditorDiagnostic {
-    /// Its place, if any of it is on the line of these offsets.
-    fn on_line(&self, line: &Range<usize>) -> Option<(usize, usize)> {
-        let (start, end) = self.range?;
-        let is_on = start < line.end && line.start <= last_offset(start, end);
-        is_on.then_some((start, end))
-    }
-}
-
-/// That of the last character. A range up to a line's start is not on that line.
-fn last_offset(start: usize, end: usize) -> usize {
-    if end > start { end - 1 } else { end }
-}
 
 /// The offsets on `line`, to compare the many places of a file with. The end of the text is on the
 /// last one.
@@ -486,7 +436,7 @@ impl Doc {
             inlay_hints: cx.create_rw_signal(None),
             diagnostics: DiagnosticData {
                 expanded: cx.create_rw_signal(true),
-                diagnostics: cx.create_rw_signal(im::Vector::new()),
+                diagnostics: cx.create_rw_signal(Diagnostics::default()),
             },
             completion_lens: cx.create_rw_signal(None),
             completion_pos: cx.create_rw_signal((0, 0)),
@@ -575,7 +525,7 @@ impl Doc {
             inlay_hints: cx.create_rw_signal(None),
             diagnostics: DiagnosticData {
                 expanded: cx.create_rw_signal(true),
-                diagnostics: cx.create_rw_signal(im::Vector::new()),
+                diagnostics: cx.create_rw_signal(Diagnostics::default()),
             },
             completion_lens: cx.create_rw_signal(None),
             completion_pos: cx.create_rw_signal((0, 0)),
@@ -1539,7 +1489,8 @@ impl Doc {
 
     /// Update the diagnostics' positions after an edit so that they appear in the correct place.
     fn update_diagnostics(&self, delta: &RopeDelta) {
-        let mut diagnostics = self.diagnostics.diagnostics.get_untracked();
+        let told = self.diagnostics.diagnostics.get_untracked();
+        let mut diagnostics = im::Vector::clone(&told);
         let mut transformer = Transformer::new(delta);
         let mut moved = false;
         for n in 0..diagnostics.len() {
@@ -1553,14 +1504,14 @@ impl Doc {
             }
         }
         if moved {
-            self.diagnostics.diagnostics.set(diagnostics);
+            self.diagnostics.diagnostics.set(diagnostics.into());
         }
     }
 
     /// init diagnostics offset ranges from lsp positions
     pub fn init_diagnostics(&self) {
         let diagnostics = self.diagnostics.diagnostics.get_untracked();
-        let mut diagnostics: Vec<_> = diagnostics.into_iter().collect();
+        let mut diagnostics: Vec<_> = diagnostics.iter().cloned().collect();
         self.buffer.with_untracked(|buffer| {
             for diagnostic in &mut diagnostics {
                 let range = diagnostic.diagnostic.range;
@@ -1571,6 +1522,7 @@ impl Doc {
             }
         });
         diagnostics.sort_by_key(|diagnostic| diagnostic.range);
+        let diagnostics = im::Vector::from(diagnostics);
         self.diagnostics.diagnostics.set(diagnostics.into());
 
         self.clear_text_cache();
@@ -2464,11 +2416,10 @@ impl DocumentPhantom for Doc {
                     .map(|diags| {
                         let offsets = offsets_of_line(buffer, line);
                         diags
-                            .iter()
+                            .on_line(&offsets)
                             .filter_map(|diagnostic| {
-                                let (start, end) = diagnostic.range?;
                                 let diag = &diagnostic.diagnostic;
-                                if offsets.contains(&last_offset(start, end))
+                                if offsets.contains(&diagnostic.last_offset()?)
                                     && diag.severity < Some(DiagnosticSeverity::HINT)
                                 {
                                     let fg = {
@@ -2803,14 +2754,14 @@ impl Styling for DocStyling {
         let on_line: Vec<_> = doc.buffer.with_untracked(|buffer| {
             let offsets = offsets_of_line(buffer, line);
             let of_line = |diagnostic: &EditorDiagnostic| {
-                let (start, end) = diagnostic.on_line(&offsets)?;
+                let (start, end) = diagnostic.range?;
                 let (start, end) = underlined(buffer, line, start, end);
                 let col = |offset: usize| offset.saturating_sub(offsets.start);
                 Some((col(start), col(end), diagnostic.diagnostic.severity))
             };
-            doc.diagnostics
-                .diagnostics
-                .with_untracked(|all| all.iter().filter_map(of_line).collect())
+            doc.diagnostics.diagnostics.with_untracked(|all| {
+                all.on_line(&offsets).filter_map(of_line).collect()
+            })
         });
 
         let mut max_severity: Option<DiagnosticSeverity> = None;
