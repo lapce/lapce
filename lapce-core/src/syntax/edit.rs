@@ -58,7 +58,7 @@ impl SyntaxEdit {
 fn point_at_offset(text: &Rope, offset: usize) -> Point {
     let text = RopeTextRef::new(text);
     let line = text.line_of_offset(offset);
-    let col = text.offset_of_line(line + 1).saturating_sub(offset);
+    let col = offset - text.offset_of_line(line);
     Point::new(line, col)
 }
 
@@ -73,7 +73,7 @@ fn traverse(point: Point, text: &str) -> Point {
             row += 1;
             column = 0;
         } else {
-            column += 1;
+            column += ch.len_utf8();
         }
     }
     Point { row, column }
@@ -115,5 +115,42 @@ pub fn create_delete_edit(
         start_position,
         old_end_position: end_position,
         new_end_position: start_position,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use lapce_xi_rope::{Delta, Interval, Rope};
+    use tree_sitter::Point;
+
+    use super::SyntaxEdit;
+
+    /// A column counts the bytes from the start of its line.
+    #[test]
+    fn an_edit_has_the_places_of_its_ends() {
+        let text = Rope::from("one\ntwo \u{5b57} three\nfour");
+        let in_two = text.offset_of_line(1) + 4;
+        let point = Point::new;
+        for (from, to, new, places) in [
+            (in_two, in_two, "a\u{f6}", [(1, 4), (1, 4), (1, 7)]),
+            (in_two, in_two, "a\n\u{5b57}b", [(1, 4), (1, 4), (2, 4)]),
+            (in_two, in_two + 3, "", [(1, 4), (1, 7), (1, 4)]),
+            (2, in_two, "", [(0, 2), (1, 4), (0, 2)]),
+            (text.len(), text.len(), "x", [(2, 4), (2, 4), (2, 5)]),
+        ] {
+            let interval = Interval::new(from, to);
+            let delta = Delta::simple_edit(interval, Rope::from(new), text.len());
+            let SyntaxEdit(edits) = SyntaxEdit::from_delta(&text, delta);
+            let [edit] = edits.as_slice() else {
+                panic!("{} edits", edits.len());
+            };
+            let found = [
+                edit.start_position,
+                edit.old_end_position,
+                edit.new_end_position,
+            ];
+            let places = places.map(|(row, column)| point(row, column));
+            assert_eq!(found, places, "{from}..{to} for {new:?}");
+        }
     }
 }
