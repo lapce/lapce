@@ -566,7 +566,7 @@ impl SyntaxLayers {
             if b.row > 0 {
                 Point::new(a.row.saturating_add(b.row), b.column)
             } else {
-                Point::new(0, a.column.saturating_add(b.column))
+                Point::new(a.row, a.column.saturating_add(b.column))
             }
         }
         fn point_sub(a: Point, b: Point) -> Point {
@@ -586,7 +586,8 @@ impl SyntaxLayers {
             if !edits.is_empty() {
                 for range in &mut layer.ranges {
                     // Roughly based on https://github.com/tree-sitter/tree-sitter/blob/ddeaa0c7f534268b35b4f6cb39b52df082754413/lib/src/subtree.c#L691-L720
-                    for edit in edits.iter().rev() {
+                    // Each is an edit of the text that the one before it made.
+                    for edit in &edits {
                         let is_pure_insertion = edit.old_end_byte == edit.start_byte;
 
                         // if edit is after range, skip
@@ -1272,6 +1273,8 @@ impl Syntax {
 
 #[cfg(test)]
 mod tests {
+    use lapce_xi_rope::DeltaBuilder;
+
     use super::*;
 
     #[test]
@@ -1402,6 +1405,41 @@ mod tests {
         let mut next = syntax.clone();
         next.parse(3, Rope::from(&text), Some(&[edit])).unwrap();
         assert_eq!(coloured(&next, "string"), coloured(&json(&text), "string"));
+    }
+
+    /// Its tree is only gone on with if the place of its text is found again.
+    #[test]
+    fn an_embedded_language_goes_along_with_edits() {
+        let text = Rope::from("[\n1, \"[2, 3]\", 4]");
+        let syntax = json(&text.to_string());
+        let layers = |syntax: &Syntax| {
+            let layers = &syntax.layers.as_ref().unwrap().layers;
+            layers.keys().collect::<HashSet<_>>()
+        };
+        assert_eq!(layers(&syntax).len(), 2);
+        let (before, inside, after) = (2, 8, text.len() - 1);
+        for edits in [
+            vec![(before, "\u{5b57}")],
+            vec![(before, "5,\n")],
+            vec![(inside, "6")],
+            vec![(before, "5, "), (inside, "\u{f6}"), (after, "7")],
+        ] {
+            let mut delta = DeltaBuilder::new(text.len());
+            for (at, new) in &edits {
+                delta.replace(Interval::new(*at, *at), Rope::from(*new));
+            }
+            let delta = delta.build();
+            let edit = SyntaxEdit::from_delta(&text, delta.clone());
+            let mut next = syntax.clone();
+            let new_text = delta.apply(&text);
+            next.parse(2, new_text.clone(), Some(&[edit])).unwrap();
+            assert_eq!(layers(&next), layers(&syntax), "{edits:?}");
+            let anew = json(&new_text.to_string());
+            for colour in ["string", "constant"] {
+                let found = coloured(&next, colour);
+                assert_eq!(found, coloured(&anew, colour), "{edits:?}");
+            }
+        }
     }
 
     /// The file is one string to its own language, which is soon parsed.
