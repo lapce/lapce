@@ -1647,7 +1647,11 @@ impl Doc {
             .set(FindProgress::InProgress(Selection::new()));
 
         let find_result = self.find_result.clone();
+        let turn = find_result.turn.get_untracked();
         let send = self.scope.create_sender(move |occurrences: Selection| {
+            if find_result.turn.get_untracked() != turn {
+                return;
+            }
             find_result.occurrences.set(occurrences);
             find_result.progress.set(FindProgress::Ready);
         });
@@ -1657,18 +1661,7 @@ impl Doc {
         let whole_words = self.common.find.whole_words.get_untracked();
         let pending = PendingWork::current().guard("find");
         rayon::spawn(move || {
-            let mut occurrences = Selection::new();
-            Find::find(
-                &text,
-                &search,
-                0,
-                text.len(),
-                case_matching,
-                whole_words,
-                true,
-                &mut occurrences,
-            );
-            send(occurrences);
+            send(Find::find(&text, &search, case_matching, whole_words));
             drop(pending);
         });
     }

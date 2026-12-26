@@ -706,6 +706,14 @@ pub const ALL: &[Test] = &[
         "an_undo_keeps_which_caret_was_made_last",
         an_undo_keeps_which_caret_was_made_last,
     ),
+    Test::headless_only("an_edit_during_a_search_is_searched_too", an_edit_during_a_search_is_searched_too),
+    Test::headless_only("replace_all_goes_by_the_text_as_it_is", replace_all_goes_by_the_text_as_it_is),
+    Test::headless_only("a_match_of_nothing_is_replaced_and_gone_past", a_match_of_nothing_is_replaced_and_gone_past),
+    Test::headless_only("the_on_screen_find_goes_to_a_word_after_letters_beyond_ascii", the_on_screen_find_goes_to_a_word_after_letters_beyond_ascii),
+    Test::headless_only(
+        "each_match_of_nothing_is_replaced",
+        each_match_of_nothing_is_replaced,
+    ),
     Test::headless_only(
         "a_letter_typed_in_the_find_field_is_painted_with_its_matches",
         a_letter_typed_in_the_find_field_is_painted_with_its_matches,
@@ -7215,6 +7223,126 @@ fn a_letter_typed_in_the_find_field_is_painted_with_its_matches() {
         find.with_untracked(|found| found.regions().len())
     });
     assert_eq!(matches, 1, "matches of be");
+}
+
+/// a.txt of `text`, with the find of `pattern` open and done.
+fn searched(text: &str, pattern: &'static str, is_regex: bool) -> Lapce {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", text));
+    open_confirmed(&mut lapce, "a.txt");
+    with_first_tab(&mut lapce, move |tab| {
+        use floem::reactive::SignalUpdate;
+        let find = &tab.common.find;
+        find.is_regex.set(is_regex);
+        find.set_find(pattern);
+    });
+    lapce
+}
+
+fn put_in_at_the_start(editor: &lapce_app::editor::EditorData, text: &str) {
+    use lapce_core::{
+        cursor::CursorAffinity, editor::EditType, selection::Selection,
+    };
+    let start = Selection::caret(0, CursorAffinity::Backward);
+    editor
+        .doc()
+        .do_raw_edit(&[(start, text)], EditType::InsertChars);
+}
+
+fn an_edit_during_a_search_is_searched_too() {
+    use floem::reactive::{SignalGet, SignalWith};
+    let mut lapce = searched("a cat, a dog\n", "cat", false);
+    for _ in 0..5 {
+        with_first_tab(&mut lapce, |tab| {
+            let editor = tab.main_split.active_editor.get_untracked().unwrap();
+            let doc = editor.doc();
+            doc.find_result.reset();
+            doc.update_find();
+            put_in_at_the_start(&editor, "cat, ");
+        });
+    }
+    let (found, text) = read_first_tab(&lapce, |tab| {
+        let editor = tab.main_split.active_editor.get_untracked().unwrap();
+        let doc = editor.doc();
+        let found = doc
+            .find_result
+            .occurrences
+            .with_untracked(|found| found.regions().len());
+        (found, doc.buffer.with_untracked(|b| b.to_string()))
+    });
+    assert_eq!(found, 6, "{text}");
+}
+
+fn replace_all_goes_by_the_text_as_it_is() {
+    use floem::reactive::SignalGet;
+    let mut lapce = searched("a cat, a dog, a cat\n", "cat", false);
+    with_first_tab(&mut lapce, |tab| {
+        let editor = tab.main_split.active_editor.get_untracked().unwrap();
+        put_in_at_the_start(&editor, "cat, ");
+        editor.replace_all("cow");
+    });
+    assert_eq!(active_editor_text(&lapce), "cow, a cow, a dog, a cow\n");
+}
+
+fn a_match_of_nothing_is_replaced_and_gone_past() {
+    use floem::reactive::{SignalGet, SignalUpdate};
+    use lapce_core::cursor::CursorAffinity;
+    let mut lapce = searched("aéx", "x*", true);
+    with_first_tab(&mut lapce, |tab| {
+        let editor = tab.main_split.active_editor.get_untracked().unwrap();
+        editor.cursor().update(|cursor| {
+            cursor.set_offset(0, CursorAffinity::Backward, false, false)
+        });
+    });
+    for expected in ["a-éx", "a-é-"] {
+        with_first_tab(&mut lapce, |tab| {
+            let editor = tab.main_split.active_editor.get_untracked().unwrap();
+            editor.replace_next("-");
+        });
+        assert_eq!(active_editor_text(&lapce), expected);
+    }
+}
+
+fn the_on_screen_find_goes_to_a_word_after_letters_beyond_ascii() {
+    use floem::reactive::{SignalGet, SignalWith};
+    use lapce_app::{
+        command::{CommandKind, LapceCommand},
+        keypress::KeyPressFocus,
+    };
+    use lapce_core::command::FocusCommand;
+    let text = "中文 e\u{301}t é cat, 👨\u{200d}👩\u{200d}👧\n";
+    let fixture = Fixture::new().settings("[core]\nmodal = true\n");
+    let mut lapce = Lapce::start(fixture.file("a.txt", text));
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.focus_editor();
+    with_first_tab(&mut lapce, |tab| {
+        let editor = tab.main_split.active_editor.get_untracked().unwrap();
+        let kind = CommandKind::Focus(FocusCommand::OnScreenFind);
+        let command = LapceCommand { kind, data: None };
+        editor.run_command(&command, None, Default::default());
+    });
+    lapce.type_text("cat");
+    lapce.settle();
+    let (caret, found) = read_first_tab(&lapce, |tab| {
+        let editor = tab.main_split.active_editor.get_untracked().unwrap();
+        let caret = editor.cursor().with_untracked(|cursor| cursor.offset());
+        let found = editor.on_screen_find.with_untracked(|find| {
+            let regions = find.regions.iter();
+            regions.map(|r| (r.min(), r.max())).collect::<Vec<_>>()
+        });
+        (caret, found)
+    });
+    let at = text.find("cat").unwrap();
+    assert_eq!((caret, found), (at, vec![(at, at + 3)]));
+}
+
+fn each_match_of_nothing_is_replaced() {
+    use floem::reactive::SignalGet;
+    let mut lapce = searched("aéx中", "x*", true);
+    with_first_tab(&mut lapce, |tab| {
+        let editor = tab.main_split.active_editor.get_untracked().unwrap();
+        editor.replace_all("-");
+    });
+    assert_eq!(active_editor_text(&lapce), "-a-é-中-");
 }
 
 fn a_letter_that_leaves_the_palette_empty_is_painted() {

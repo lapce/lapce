@@ -2442,33 +2442,46 @@ fn search_in_path(
                         return Ok(false);
                     }
 
-                    let mymatch = matcher.find(line.as_bytes())?.unwrap();
+                    // `$` is before the line break, which the searcher leaves out too.
+                    let shown = line.trim_end_matches(['\n', '\r']);
+                    let found = match matcher.find(shown.as_bytes())? {
+                        Some(found) => Some(found),
+                        None => matcher.find(line.as_bytes())?,
+                    };
+                    let Some(found) = found else {
+                        return Ok(true);
+                    };
+                    // A regex can go by bytes.
+                    let is_edge = |at: &usize| line.is_char_boundary(*at);
+                    let start = (0..=found.start()).rev().find(is_edge);
+                    let end = (found.end()..=line.len()).find(is_edge);
+                    let mymatch = start.unwrap_or(0)..end.unwrap_or(line.len());
                     let line = if line.len() > 200 {
                         // Shorten the line to avoid sending over absurdly long-lines
                         // (such as in minified javascript)
                         // Note that the start/end are column based, not absolute from the
                         // start of the file.
-                        let left_keep = line[..mymatch.start()]
+                        let left_keep = line[..mymatch.start]
                             .chars()
                             .rev()
                             .take(100)
                             .map(|c| c.len_utf8())
                             .sum::<usize>();
-                        let right_keep = line[mymatch.end()..]
+                        let right_keep = line[mymatch.end..]
                             .chars()
                             .take(100)
                             .map(|c| c.len_utf8())
                             .sum::<usize>();
                         let display_range =
-                            mymatch.start() - left_keep..mymatch.end() + right_keep;
+                            mymatch.start - left_keep..mymatch.end + right_keep;
                         line[display_range].to_string()
                     } else {
                         line.to_string()
                     };
                     line_matches.push(SearchMatch {
                         line: lnum as usize,
-                        start: mymatch.start(),
-                        end: mymatch.end(),
+                        start: mymatch.start,
+                        end: mymatch.end,
                         line_content: line,
                     });
                     Ok(true)
@@ -3871,5 +3884,75 @@ mod tests {
         assert!(is_silent, "each look is told of: {told:#?}");
         fs::write(repo.path().join("written"), "").unwrap();
         assert!(heard.recv_timeout(Duration::from_secs(10)).is_ok());
+    }
+
+    /// Each line on which `pattern` is found, with where and what is shown of it.
+    fn found_in(
+        text: &str,
+        pattern: &str,
+        whole_word: bool,
+        is_regex: bool,
+    ) -> Vec<(usize, String)> {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("a.txt");
+        fs::write(&file, text).unwrap();
+        let answer = super::search_in_path(
+            1,
+            &std::sync::atomic::AtomicU64::new(1),
+            [file.clone()].into_iter(),
+            pattern,
+            true,
+            whole_word,
+            is_regex,
+        );
+        let Ok(lapce_rpc::proxy::ProxyResponse::GlobalSearchResponse { matches }) =
+            answer
+        else {
+            panic!("{pattern:?}: no answer");
+        };
+        let lines: Vec<&str> = text.split_inclusive('\n').collect();
+        let found = matches.into_iter().flat_map(|(_, found)| found);
+        found
+            .map(|found| {
+                let line = lines[found.line - 1];
+                (found.line, line[found.start..found.end].to_string())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_search_of_the_files_ends_with_any_pattern() {
+        let long = format!("{}é{}", "中".repeat(90), "文".repeat(90));
+        let text = format!("a café b\ncafés\nx中文\n\nfoo\n{long}\nend");
+        for whole in [false, true] {
+            for pattern in [
+                "x*",
+                "a|",
+                "|a",
+                "foo$",
+                "^",
+                "$",
+                "^$",
+                "é$",
+                "[^a]",
+                "\\b",
+                "\\s",
+                "é",
+                "\\W",
+                "(?m)$",
+                "中*",
+                "\\n",
+                "(?s).",
+                "(?-u:.)",
+                "(?-u:\\xc3)",
+            ] {
+                found_in(&text, pattern, whole, true);
+            }
+        }
+        let found =
+            |pattern, whole, is_regex| found_in(&text, pattern, whole, is_regex);
+        assert_eq!(found("café", true, false), [(1, "café".to_string())]);
+        assert_eq!(found("foo$", false, true), [(5, "foo".to_string())]);
+        assert_eq!(found("é", false, false).len(), 3);
     }
 }

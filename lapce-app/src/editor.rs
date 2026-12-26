@@ -78,6 +78,7 @@ use crate::{
     db::LapceDb,
     doc::{AfterSave, Doc, DocContent, DocumentHighlight, SaveBy, hold_within},
     editor_tab::EditorTabChild,
+    find::Find,
     id::{DiffEditorId, EditorTabId},
     inline_completion::{InlineCompletionItem, InlineCompletionStatus},
     keypress::{KeyPressFocus, condition::Condition},
@@ -1254,31 +1255,37 @@ impl EditorData {
             nucleo::pattern::Normalization::Smart,
         );
         let mut indices = Vec::new();
-        let mut filter_text_buf = Vec::new();
+        let mut letters = Vec::new();
         let mut items = Vec::new();
 
         let buffer = self.doc().buffer;
 
         for line in lines {
-            filter_text_buf.clear();
             indices.clear();
 
             buffer.with_untracked(|buffer| {
                 let start = buffer.offset_of_line(line);
                 let end = buffer.offset_of_line(line + 1);
                 let text = buffer.text().slice_to_cow(start..end);
-                let filter_text = Utf32Str::new(&text, &mut filter_text_buf);
+                // Its own way counts a letter and what is joined to it as one.
+                let filter_text = if text.is_ascii() {
+                    Utf32Str::Ascii(text.as_bytes())
+                } else {
+                    letters.clear();
+                    letters.extend(text.chars());
+                    Utf32Str::Unicode(&letters)
+                };
 
                 if let Some(score) =
                     pattern.indices(filter_text, &mut matcher, &mut indices)
                 {
-                    indices.sort();
-                    let left =
-                        start + indices.first().copied().unwrap_or(0) as usize;
-                    let right =
-                        start + indices.last().copied().unwrap_or(0) as usize + 1;
-                    let right = if right == left { left + 1 } else { right };
-                    items.push((score, left, right));
+                    let place = |letter: usize| {
+                        let place = text.char_indices().nth(letter);
+                        start + place.map_or(text.len(), |(at, _)| at)
+                    };
+                    let first = indices.iter().min().copied().unwrap_or(0) as usize;
+                    let last = indices.iter().max().copied().unwrap_or(0) as usize;
+                    items.push((score, place(first), place(last + 1)));
                 }
             });
         }
@@ -2585,7 +2592,7 @@ impl EditorData {
         }
     }
 
-    fn replace_next(&self, text: &str) {
+    pub fn replace_next(&self, text: &str) {
         let offset = self.cursor().with_untracked(|c| c.offset());
         let buffer = self.doc().buffer.with_untracked(|buffer| buffer.clone());
         let next = self.common.find.next(buffer.text(), offset, false, true);
@@ -2596,16 +2603,21 @@ impl EditorData {
         }
     }
 
-    fn replace_all(&self, text: &str) {
+    pub fn replace_all(&self, text: &str) {
         let offset = self.cursor().with_untracked(|c| c.offset());
 
-        self.doc().update_find();
-
-        let edits: Vec<(Selection, &str)> = self
-            .doc()
-            .find_result
-            .occurrences
-            .get_untracked()
+        let find = &self.common.find;
+        let Some(search) = find.search_string.get_untracked() else {
+            return;
+        };
+        // What the document has found can be of the text before an edit.
+        let found = Find::find(
+            &self.doc().buffer.with_untracked(|b| b.text().clone()),
+            &search,
+            find.case_matching.get_untracked(),
+            find.whole_words.get_untracked(),
+        );
+        let edits: Vec<(Selection, &str)> = found
             .regions()
             .iter()
             .map(|region| {
