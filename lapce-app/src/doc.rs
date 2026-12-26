@@ -1201,6 +1201,9 @@ impl Doc {
 
         let doc = self.clone();
         let send = self.scope.create_sender(move |syntax| {
+            let Some(syntax) = syntax else {
+                return;
+            };
             if doc.buffer.with_untracked(|b| b.rev()) == rev {
                 doc.syntax.set(syntax);
                 doc.do_bracket_colorization();
@@ -1215,8 +1218,16 @@ impl Doc {
         });
         let mut syntax = self.syntax.get_untracked();
         rayon::spawn(move || {
-            syntax.parse(rev, text, edits.as_deref());
-            send(syntax);
+            let parsed = syntax.parse(rev, text, edits.as_deref());
+            // After a cancel the parse of the newer text makes the colours, and after another
+            // failure they stay until the next edit's.
+            if let Err(err) = &parsed
+                && *err != lapce_core::syntax::Error::Cancelled
+            {
+                tracing::error!("{:?}", err);
+            }
+            // A sender that sends nothing keeps the document for as long as its scope lives.
+            send(parsed.is_ok().then_some(syntax));
         });
     }
 

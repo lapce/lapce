@@ -12,7 +12,11 @@ use std::{
     hash::{Hash, Hasher},
     mem,
     path::Path,
-    sync::{Arc, atomic::AtomicUsize},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
 };
 
 use ahash::RandomState;
@@ -64,11 +68,17 @@ thread_local! {
     });
 }
 
+fn is_cancelled(flag: &AtomicUsize) -> bool {
+    flag.load(Ordering::Relaxed) != 0
+}
+
 /// Represents the reason why syntax highlighting failed.
-#[derive(Debug, Error, PartialEq, Eq)]
+#[derive(Clone, Debug, Error, PartialEq, Eq)]
 pub enum Error {
     #[error("Cancelled")]
     Cancelled,
+    #[error("The parse took too long")]
+    TimedOut,
     #[error("Invalid ranges")]
     InvalidRanges,
     #[error("Invalid language")]
@@ -440,7 +450,10 @@ impl LanguageLayer {
                 &mut |byte, _| util::bytes_from(source, byte),
                 had_edits.then_some(()).and(self.tree.as_ref()),
             )
-            .ok_or(Error::Cancelled)?;
+            .ok_or_else(|| match is_cancelled(cancellation_flag) {
+                true => Error::Cancelled,
+                false => Error::TimedOut,
+            })?;
         self.tree = Some(tree);
         Ok(())
     }
@@ -450,6 +463,8 @@ impl LanguageLayer {
 pub struct SyntaxLayers {
     layers: HopSlotMap<LayerId, LanguageLayer>,
     root: LayerId,
+    /// How long the parse of one layer can take.
+    limit: Duration,
 }
 impl SyntaxLayers {
     pub fn new_empty(config: Arc<HighlightConfiguration>) -> SyntaxLayers {
@@ -477,7 +492,11 @@ impl SyntaxLayers {
         let mut layers = HopSlotMap::default();
         let root = layers.insert(root_layer);
 
-        let mut syntax = SyntaxLayers { root, layers };
+        let mut syntax = SyntaxLayers {
+            root,
+            layers,
+            limit: Duration::from_millis(500),
+        };
 
         let cancel_flag = AtomicUsize::new(0);
         if let Some(source) = source {
@@ -626,7 +645,8 @@ impl SyntaxLayers {
 
         PARSER.with(|ts_parser| {
             let ts_parser = &mut ts_parser.borrow_mut();
-            ts_parser.parser.set_timeout_micros(1000 * 500); // half a second is pretty generours
+            let limit = self.limit.as_micros() as u64;
+            ts_parser.parser.set_timeout_micros(limit);
             let mut cursor = ts_parser.cursors.pop().unwrap_or_default();
             // TODO: might need to set cursor range
             cursor.set_byte_range(0..usize::MAX);
@@ -651,13 +671,26 @@ impl SyntaxLayers {
                 }
 
                 // Re-parse the tree.
-                layer.parse(
+                let parsed = layer.parse(
                     &mut ts_parser.parser,
                     source,
                     had_edits,
                     cancellation_flag,
-                )?;
+                );
                 layer.rev = new_rev;
+                match parsed {
+                    Ok(()) => {}
+                    Err(err) if err == Error::Cancelled || layer_id == self.root => {
+                        return Err(err);
+                    }
+                    Err(err) => {
+                        // Its tree is of the old text, whose offsets can be inside of a letter
+                        // of the new one.
+                        layer.tree = None;
+                        tracing::error!("{:?}", err);
+                        continue;
+                    }
+                }
 
                 // Switch to an immutable borrow.
                 let layer = &self.layers[layer_id];
@@ -939,22 +972,21 @@ impl Syntax {
         }
     }
 
+    /// Parses `new_text` and makes its colours. After an error, as when it is cancelled, the
+    /// colours and the revision are those of the text before, and the trees are of neither: go on
+    /// with the `Syntax` that this one is a clone of.
     pub fn parse(
         &mut self,
         new_rev: u64,
         new_text: Rope,
         edits: Option<&[SyntaxEdit]>,
-    ) {
+    ) -> Result<(), Error> {
         let layers = match &mut self.layers {
             Some(layers) => layers,
-            None => return,
+            None => return Ok(()),
         };
         let edits = edits.filter(|edits| new_rev == self.rev + edits.len() as u64);
-        if let Err(err) =
-            layers.update(self.rev, new_rev, &new_text, edits, &self.cancel_flag)
-        {
-            tracing::error!("{:?}", err);
-        }
+        layers.update(self.rev, new_rev, &new_text, edits, &self.cancel_flag)?;
         let tree = layers.try_tree();
 
         let styles = if tree.is_some() {
@@ -962,16 +994,12 @@ impl Syntax {
             let mut highlights: SpansBuilder<Style> =
                 SpansBuilder::new(new_text.len());
 
-            // TODO: Should we be ignoring highlight errors via flattening them?
-            for highlight in layers
-                .highlight_iter(
-                    &new_text,
-                    Some(0..new_text.len()),
-                    Some(&self.cancel_flag),
-                )
-                .flatten()
-            {
-                match highlight {
+            for highlight in layers.highlight_iter(
+                &new_text,
+                Some(0..new_text.len()),
+                Some(&self.cancel_flag),
+            ) {
+                match highlight? {
                     HighlightEvent::Source { start, end } => {
                         if let Some(hl) = current_hl {
                             if let Some(hl) = SCOPES.get(hl.0) {
@@ -1016,7 +1044,8 @@ impl Syntax {
         self.lens = lens;
         self.normal_lines = normal_lines;
         self.styles = styles;
-        self.text = new_text
+        self.text = new_text;
+        Ok(())
     }
 
     pub fn update_lens_height(&mut self, line_height: usize, lens_height: usize) {
@@ -1266,5 +1295,136 @@ mod tests {
         assert_eq!(Some((89, 2)), iter.next());
         assert_eq!(Some((90, 25)), iter.next());
         assert_eq!(None, iter.next());
+    }
+
+    /// The predicates have the text of each string and number read. The text in a string is JSON
+    /// too.
+    const QUERY: &str = r#"
+        ((string) @string (#match? @string "."))
+        ((number) @constant (#match? @constant "."))
+    "#;
+    const EMBEDDED: &str = r#"
+        ((string_content) @injection.content (#set! injection.language "json"))
+    "#;
+
+    /// The parser looks at its limits after some steps alone, for which a text has to be long.
+    const MANY: usize = 1000;
+
+    fn json(text: &str) -> Syntax {
+        let language = tree_sitter_json::language();
+        let config =
+            HighlightConfiguration::new(language, QUERY, EMBEDDED, "").unwrap();
+        let config = Arc::new(config);
+        highlight::set_highlight_config(LapceLanguage::Json, config.clone());
+        let mut syntax = Syntax::from_language(LapceLanguage::Json);
+        syntax.parse(1, Rope::from(text), None).unwrap();
+        syntax
+    }
+
+    /// The parts of the text that have the colour, in one.
+    fn coloured(syntax: &Syntax, colour: &str) -> String {
+        let styles = syntax.styles.as_ref().expect("colours");
+        styles
+            .iter()
+            .filter(|(_, style)| style.fg_color.as_deref() == Some(colour))
+            .map(|(range, _)| syntax.text.slice_to_cow(range.start()..range.end()))
+            .collect()
+    }
+
+    fn strings(word: &str) -> String {
+        format!("[{}1]", format!("\"{word}\", ").repeat(MANY))
+    }
+
+    /// Claims that `parse` of another text gives `err`, and leaves the colours as they are, whatever
+    /// is at the places of the old text in the new one, and that they are made by the next parse.
+    #[track_caller]
+    fn assert_colours_stay(fail: impl Fn(&mut Syntax), err: Error) {
+        let syntax = json(&strings("a.b"));
+        let old = "\"a.b\"".repeat(MANY);
+        assert_eq!(coloured(&syntax, "string"), old);
+        for text in [strings("\u{5b57}\u{2192}"), strings("a"), strings("a.b.c")] {
+            let mut failed = syntax.clone();
+            fail(&mut failed);
+            let parsed = failed.parse(2, Rope::from(&text), None);
+            assert_eq!(parsed, Err(err.clone()));
+            assert_eq!(failed.rev, 1);
+            assert_eq!(coloured(&failed, "string"), old);
+
+            let mut next = syntax.clone();
+            next.parse(3, Rope::from(&text), None).unwrap();
+            let word = text.split(',').next().unwrap().trim_start_matches('[');
+            assert_eq!(coloured(&next, "string"), word.repeat(MANY));
+        }
+    }
+
+    #[test]
+    fn a_cancelled_parse_leaves_the_colours() {
+        let cancel = |syntax: &mut Syntax| {
+            syntax.cancel_flag = Arc::new(AtomicUsize::new(1));
+        };
+        assert_colours_stay(cancel, Error::Cancelled);
+    }
+
+    #[test]
+    fn a_parse_that_takes_too_long_leaves_the_colours() {
+        let hurry = |syntax: &mut Syntax| {
+            syntax.layers.as_mut().unwrap().limit = Duration::from_micros(1);
+        };
+        assert_colours_stay(hurry, Error::TimedOut);
+    }
+
+    /// The letters of a cancelled parse are in none of the edits that the next one is given.
+    #[test]
+    fn a_parse_after_a_cancelled_one_makes_the_colours_of_the_whole_text() {
+        let syntax = json(&strings("a.b"));
+        let cancelled = strings("a.b").replacen("a.b", "a\u{5b57}\u{2192}.b", 1);
+        let end = cancelled.len() - 1;
+        let text = format!("{}, \"c\"]", &cancelled[..end]);
+        let at = |offset| Point::new(0, offset);
+        let edit = SyntaxEdit::new(vec![tree_sitter::InputEdit {
+            start_byte: end,
+            old_end_byte: end,
+            new_end_byte: text.len() - 1,
+            start_position: at(end),
+            old_end_position: at(end),
+            new_end_position: at(text.len() - 1),
+        }]);
+        let mut next = syntax.clone();
+        next.parse(3, Rope::from(&text), Some(&[edit])).unwrap();
+        assert_eq!(coloured(&next, "string"), coloured(&json(&text), "string"));
+    }
+
+    /// The file is one string to its own language, which is soon parsed.
+    #[test]
+    fn an_embedded_language_that_takes_too_long_has_no_colours() {
+        let numbers = |before: &str| {
+            let numbers = "123, ".repeat(MANY);
+            format!("\"{before}[{numbers}1]\"")
+        };
+        let old = numbers("");
+        let syntax = json(&old);
+        assert_eq!(coloured(&syntax, "constant"), "123".repeat(MANY) + "1");
+        for text in [numbers("\u{5b57}\u{2192}"), "\"[1]\"".to_string()] {
+            let mut slow = syntax.clone();
+            slow.layers.as_mut().unwrap().limit = Duration::from_micros(1);
+            let parsed = slow.parse(2, Rope::from(&text), None);
+            assert_eq!(parsed, Ok(()));
+            assert!(coloured(&slow, "string").starts_with('"'));
+
+            slow.layers.as_mut().unwrap().limit = Duration::from_secs(5);
+            slow.parse(3, Rope::from(&text), None).unwrap();
+            assert!(coloured(&slow, "constant").ends_with('1'));
+        }
+        // As long as the old text, so that it is in the layer of the old one.
+        let as_long = old.replacen(
+            "123, 123, 123, ",
+            "a\u{5b57}\u{5b57}\u{5b57}\u{5b57}, ",
+            1,
+        );
+        assert_eq!(as_long.len(), old.len());
+        let mut slow = syntax.clone();
+        slow.layers.as_mut().unwrap().limit = Duration::from_micros(1);
+        slow.parse(2, Rope::from(&as_long), None).unwrap();
+        assert_eq!(coloured(&slow, "constant"), "");
     }
 }

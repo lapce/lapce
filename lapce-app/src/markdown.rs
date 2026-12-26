@@ -288,7 +288,9 @@ pub fn highlight_as_code(
 
     let styles = syntax
         .map(|mut syntax| {
-            syntax.parse(0, Rope::from(text), None);
+            if let Err(err) = syntax.parse(0, Rope::from(text), None) {
+                tracing::error!("{:?}", err);
+            }
             syntax.styles
         })
         .unwrap_or(None);

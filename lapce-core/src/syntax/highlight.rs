@@ -50,6 +50,15 @@ pub(crate) fn get_highlight_config(
     })
 }
 
+/// Gives this thread a configuration for `lang` whose grammar is in no folder.
+#[cfg(test)]
+pub(crate) fn set_highlight_config(
+    lang: LapceLanguage,
+    config: Arc<HighlightConfiguration>,
+) {
+    HIGHLIGHT_CONFIGS.with(|configs| configs.borrow_mut().insert(lang, Ok(config)));
+}
+
 /// Indicates which highlight should be applied to a region of source code.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Highlight(pub usize);

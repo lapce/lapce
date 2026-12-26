@@ -1481,6 +1481,10 @@ pub const ALL: &[Test] = &[
         a_panic_of_a_normally_started_lapce_leaves_its_backtrace,
     ),
     Test::headless_only(
+        "a_job_that_panics_leaves_a_crash_file_and_lapce_goes_on",
+        a_job_that_panics_leaves_a_crash_file_and_lapce_goes_on,
+    ),
+    Test::headless_only(
         "a_crash_file_has_the_message_whatever_its_type",
         a_crash_file_has_the_message_whatever_its_type,
     ),
@@ -14214,6 +14218,19 @@ fn a_crash_file_has_the_message_whatever_its_type() {
         let report = lapce.report();
         assert!(report.contains(message), "{how}: {report}");
     }
+}
+
+/// One on rayon's threads, as the parse of a file is.
+fn a_job_that_panics_leaves_a_crash_file_and_lapce_goes_on() {
+    let lapce = Crashing::new();
+    let ended = lapce.run("a job");
+    assert!(ended.status.success(), "{ended:?}");
+    let report = lapce.report();
+    assert!(
+        report.contains("Message: a test's panic, number 1.\n"),
+        "{report}"
+    );
+    assert!(lapce.notices().contains("number 1."), "{}", lapce.notices());
 }
 
 fn a_later_run_names_the_function_at_an_address_in_a_crash_file() {
