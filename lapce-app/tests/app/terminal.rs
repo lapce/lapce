@@ -233,7 +233,14 @@ pub fn a_key_in_an_empty_terminal_panel_starts_the_default_profile() {
     lapce.settle();
     with_first_tab(&mut lapce, |tab| tab.terminal.close_tab(None));
     assert!(terminals(&lapce).0.is_empty());
+    // As the last shell has ended, which Windows is slow to tell, the panel goes, and the
+    // keyboard to the editors.
+    lapce.wait_until_app("the shell's end", |lapce| {
+        let terminal = PanelKind::Terminal;
+        !read_first_tab(lapce, move |tab| tab.panel.is_panel_visible(&terminal))
+    });
     with_first_tab(&mut lapce, |tab| {
+        tab.panel.show_panel(&PanelKind::Terminal);
         tab.common.focus.set(Focus::Panel(PanelKind::Terminal));
     });
     lapce.press_key("a", &[]);
