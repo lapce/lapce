@@ -196,6 +196,42 @@ pub fn a_letter_in_a_long_commit_message_lays_out_what_is_near_it() {
     }
 }
 
+pub fn a_letter_in_a_scrolled_commit_message_leaves_its_place() {
+    let fixture = Fixture::new().file("a.txt", "alpha\n").settings(WRAPPED);
+    let mut lapce = Lapce::start(fixture);
+    lapce.open_source_control();
+    lapce.settle();
+    let outline = lapce.snapshot();
+    let of_message = |node: &&str| node.starts_with("MultilineTextInput");
+    let (x, y, w, h) = nodes(&outline).find(of_message).and_then(bounds).unwrap();
+    let (x, y) = (x + w / 2.0, y + h / 2.0);
+    lapce.click_at(x, y);
+    lapce.settle();
+    let line = format!("{}\n", "some words of it ".repeat(12));
+    read_first_tab(&lapce, move |tab| {
+        let editor = &tab.source_control.editor;
+        editor.doc().reload(line.repeat(60).into(), true);
+        let offset = editor.doc().buffer.with_untracked(|b| b.offset_of_line(30));
+        editor.cursor().update(|cursor| {
+            cursor.set_offset(offset, CursorAffinity::Forward, false, false)
+        });
+    });
+    lapce.settle();
+    let below_the_edge = |lapce: &Lapce| {
+        let (top, _, y0, _) = row_in_the_box(lapce);
+        top - y0
+    };
+    let before = below_the_edge(&lapce);
+    turn_wheel(&lapce, x, y, 0.0, -1.0);
+    lapce.settle();
+    let turned = below_the_edge(&lapce);
+    assert!(turned > 0.0 && turned < before, "{before}, then {turned}");
+    lapce.type_text("a");
+    lapce.settle();
+    let after = below_the_edge(&lapce);
+    assert!((after - turned).abs() < 1.5, "{turned}, then {after}");
+}
+
 /// How high the content is, and how high it is with the rows that are known.
 fn heights(lapce: &Lapce) -> (f64, f64) {
     in_editor(lapce, |editor| {
@@ -299,64 +335,100 @@ pub fn the_end_of_the_scroll_goes_along_with_its_setting() {
     }
 }
 
-/// The layouts that each of six letters makes at the end of prose, and how far each leaves the
-/// caret below the view.
-fn letters_at_the_end(beyond: bool) -> Vec<(u64, f64)> {
+/// How far the caret is out of the view, sideways and by its row.
+fn caret_out_of_view(editor: &EditorData) -> (f64, f64) {
+    let cursor = editor.cursor().get_untracked();
+    let caret =
+        cursor_caret(&editor.editor, cursor.offset(), false, cursor.affinity());
+    let config = editor.common.config.get_untracked();
+    let line_height = config.editor.line_height() as f64;
+    let top = editor.drawn_row(caret.rvline).unwrap() as f64 * line_height;
+    let view = editor.viewport().get_untracked();
+    let out = |from: f64, to: f64, first: f64, last: f64| {
+        (first - from).max(to - last).max(0.0)
+    };
+    (
+        out(caret.x, caret.x + caret.width, view.x0, view.x1 + 1.0),
+        out(top, top + line_height, view.y0, view.y1),
+    )
+}
+
+/// Letters and breaks at the end and in the middle of prose, in three windows and with room below
+/// the last line and without. The last is narrower than the text is wrapped at.
+fn type_in_prose(wrap_style: &str) {
     let text: String = (0..300)
-        .map(|n| format!("line {n} {}\n", "and more words ".repeat(n * 7 % 120)))
+        .map(|n| format!("line {n} {}\n", "and more words ".repeat(n * 7 % 60)))
         .collect();
     let settings = format!(
-        "{WRAPPED}scroll-beyond-last-line = {beyond}\nsticky-header = false\n"
+        "[editor]\nwrap-style = \"{wrap_style}\"\nwrap-width = 600\nsticky-header = false\n"
     );
     let mut lapce =
         Lapce::start(Fixture::new().file("a.txt", &text).settings(&settings));
-    resized_window_layout(&mut lapce, 1300, 1600);
     open_confirmed(&mut lapce, "a.txt");
-    lapce.focus_editor();
-    lapce.settle();
-    in_editor(&lapce, |editor| {
-        let end = editor.doc().buffer.with_untracked(|buffer| buffer.len());
-        editor.cursor().update(|cursor| {
-            cursor.set_offset(end, CursorAffinity::Forward, false, false)
-        });
-    });
-    lapce.settle();
-    let mut letter = |_| {
-        lapce.counts();
-        lapce.type_text("a");
-        lapce.settle();
-        let layouts = lapce.counts()["layouts"].as_u64().unwrap();
-        let below = in_editor(&lapce, |editor| {
-            let cursor = editor.cursor().get_untracked();
-            let caret = cursor_caret(
-                &editor.editor,
-                cursor.offset(),
-                false,
-                cursor.affinity(),
-            );
-            let row = editor.drawn_row(caret.rvline).unwrap();
-            let config = editor.common.config.get_untracked();
-            let bottom = (row + 1) as f64 * config.editor.line_height() as f64;
-            bottom - editor.viewport().get_untracked().y1
-        });
-        (layouts, below)
-    };
-    (0..6).map(&mut letter).collect()
-}
-
-/// `first` is for the first letter, which also marks the file as changed.
-fn check_letters_at_the_end(beyond: bool, first: u64, next: u64) {
-    let letters = letters_at_the_end(beyond);
-    let most = std::iter::once(first).chain(std::iter::repeat(next));
-    for ((layouts, below), most) in letters.iter().zip(most) {
-        assert!(*layouts <= most && *below < 0.5, "{letters:?}");
+    let file = lapce.fixture.profile().join("config/settings.toml");
+    let base = std::fs::read_to_string(&file).unwrap();
+    let mut wrong = Vec::new();
+    for beyond in [false, true] {
+        let set = format!("[editor]\nscroll-beyond-last-line = {beyond}\n");
+        std::fs::write(&file, base.replacen("[editor]\n", &set, 1)).unwrap();
+        read_first_tab(&lapce, |tab| tab.reload_config());
+        for (width, height) in [(1300, 1600), (1300, 800), (340, 700)] {
+            resized_window_layout(&mut lapce, width, height);
+            for place in ["end", "middle"] {
+                in_editor(&lapce, move |editor| {
+                    let doc = editor.doc();
+                    let offset = doc.buffer.with_untracked(|buffer| match place {
+                        "end" => buffer.len(),
+                        _ => buffer.offset_of_line(155) - 1,
+                    });
+                    editor.cursor().update(|cursor| {
+                        cursor.set_offset(
+                            offset,
+                            CursorAffinity::Forward,
+                            false,
+                            false,
+                        )
+                    });
+                });
+                lapce.focus_editor();
+                lapce.settle();
+                let mut told = Vec::new();
+                for key in ["a", "b", "c", "Enter", "Enter", "d"] {
+                    lapce.counts();
+                    match key {
+                        "Enter" => lapce.press_key(key, &[]),
+                        letter => lapce.type_text(letter),
+                    };
+                    lapce.settle();
+                    let layouts = lapce.counts()["layouts"].as_u64().unwrap();
+                    let out = in_editor(&lapce, caret_out_of_view);
+                    told.push((layouts, out.0.round(), out.1.round()));
+                }
+                let of =
+                    format!("{wrap_style} beyond {beyond} {width}x{height} {place}");
+                eprintln!("TABLE {of}: {told:?}");
+                // The first letter drops the rows of the lines that the jump passed.
+                let most = [7, 2, 2, 6, 5, 2];
+                let is_right = |((layouts, x, y), most): (&(u64, f64, f64), u64)| {
+                    *layouts <= most && *x == 0.0 && *y == 0.0
+                };
+                if !told.iter().zip(most).all(is_right) {
+                    wrong.push(format!("{of}: {told:?}"));
+                }
+            }
+        }
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-pub fn a_letter_at_the_end_of_wrapped_text_is_laid_out_once() {
-    check_letters_at_the_end(false, 6, 4);
+pub fn typing_in_prose_that_is_not_wrapped_is_laid_out_once() {
+    type_in_prose("none");
 }
 
-pub fn a_letter_at_the_end_of_wrapped_text_with_room_below_is_laid_out_once() {
-    check_letters_at_the_end(true, 6, 3);
+pub fn typing_in_prose_wrapped_at_the_editor_is_laid_out_once() {
+    type_in_prose("editor-width");
+}
+
+pub fn typing_in_prose_wrapped_at_a_width_is_laid_out_once() {
+    type_in_prose("wrap-width");
 }

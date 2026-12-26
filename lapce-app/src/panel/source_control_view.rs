@@ -34,11 +34,7 @@ use crate::{
     app::tooltip_label,
     command::{CommandKind, InternalCommand, LapceCommand, LapceWorkbenchCommand},
     config::{color::LapceColor, icon::LapceIcons},
-    editor::{
-        EditorData,
-        first_line::keep_first_line,
-        view::{NOWHERE, editor_view},
-    },
+    editor::{EditorData, first_line::keep_first_line, view::editor_view},
     keyed_stack::keyed_stack,
     settings::checkbox,
     source_control::SourceControlData,
@@ -197,16 +193,11 @@ pub fn source_control_panel(
                                 let line_height = config.editor.line_height();
                                 // TODO: is there a way to avoid the calculation of the vline here?
                                 let vline = e_data.editor.vline_of_rvline(rvline);
-                                let rect = Rect::from_origin_size(
+                                Rect::from_origin_size(
                                     (x, (vline.get() * line_height) as f64),
                                     (width, line_height as f64),
                                 )
-                                .inflate(30.0, 10.0);
-                                if e_data.is_in_view_at_first_line(rect) {
-                                    NOWHERE
-                                } else {
-                                    rect
-                                }
+                                .inflate(30.0, 10.0)
                             })
                             .style(|s| s.absolute().size_full())
                         })

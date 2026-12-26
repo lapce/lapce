@@ -16,8 +16,7 @@ use floem::{
     },
     prelude::SignalTrack,
     reactive::{
-        Effect, Memo, ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate,
-        SignalWith,
+        Effect, Memo, ReadSignal, RwSignal, SignalGet, SignalUpdate, SignalWith,
     },
     style::{CursorColor, CursorStyle, PropExtractorExt, Style, TextColor},
     taffy,
@@ -309,28 +308,19 @@ pub fn editor_view(
         // The height given in the layout being made.
         let given = Rc::new(Cell::new(0.0_f32));
         let made = given.clone();
-        // The rows the content is as high as. None till a layout that is asked for is made.
-        let rows = Rc::new(Cell::new(None));
+        // The rows the content is as high as.
+        let rows = Rc::new(Cell::new(0));
         let laid_out = rows.clone();
         let of = e_data.clone();
-        let look = move || {
-            if rows.get().is_some_and(|rows| rows != of.drawn_rows()) {
-                rows.set(None);
-                id.request_mark_view_layout_dirty();
-                id.request_layout();
-            }
-        };
-        let look = Rc::new(look);
-        // Lines that come into view are laid out with the screen lines, which tells no event. When
-        // all layouts are dropped the lines in view can come out as they were.
-        let look_too = look.clone();
+        // Lines that come into view are laid out with the screen lines, after the layout.
         Effect::new(move |_| {
             doc.with(|doc| doc.cache_rev).track();
             screen_lines.track();
-            look_too();
+            if rows.get() != of.drawn_rows() {
+                id.request_mark_view_layout_dirty();
+                id.request_layout();
+            }
         });
-        let layouts = e_data.editor.lines().layout_event;
-        layouts.listen_with(Scope::current(), move |_| look());
         crate::measure::set_measure(
             id,
             move |known, available| {
@@ -342,13 +332,11 @@ pub fn editor_view(
                     .filter(|height| *height != given.get())
                     .unwrap_or(view_height.get());
                 view_height.set(height);
-                // It lays lines out itself, and counts their rows.
-                laid_out.set(None);
                 let (width, height) = editor_content_size(
                     &e_data,
                     Size::new(viewport.get_untracked().width(), height as f64),
                 );
-                laid_out.set(Some(e_data.drawn_rows()));
+                laid_out.set(e_data.drawn_rows());
                 given.set(height as f32);
                 taffy::Size {
                     width: known.width.unwrap_or(width as f32),
@@ -2216,7 +2204,7 @@ fn editor_breadcrumbs(
 
 /// A part of the content that is in view wherever the view is, so that a scroll view stays, or goes
 /// on with its glide.
-pub const NOWHERE: Rect = Rect::new(
+const NOWHERE: Rect = Rect::new(
     f64::INFINITY,
     f64::INFINITY,
     f64::NEG_INFINITY,
@@ -2343,8 +2331,7 @@ fn editor_content(
         e_data.kind.track();
         e_data.show_caret.track();
 
-        let height = viewport.with_untracked(|viewport| viewport.height());
-        e_data.lay_out_from_first_line(height);
+        let at_first_line = e_data.view_at_first_line();
         let LineRegion { x, width, rvline } = cursor_caret(
             &e_data.editor,
             offset,
@@ -2368,7 +2355,7 @@ fn editor_content(
         )
         .inflate(10.0, 0.0);
 
-        let viewport = viewport.get_untracked();
+        let viewport = at_first_line;
         let smallest_distance = (viewport.y0 - rect.y0)
             .abs()
             .min((viewport.y1 - rect.y0).abs())
@@ -2396,11 +2383,7 @@ fn editor_content(
             rect
         };
         // Worked out all the same, so that the effect tracks the same signals after each run.
-        if has_moved_along || e_data.is_in_view_at_first_line(rect) {
-            NOWHERE
-        } else {
-            rect
-        }
+        if has_moved_along { NOWHERE } else { rect }
     })
     .style(|s| s.size_full().set(PropagatePointerWheel, false))
     .debug_name("Editor Content")
