@@ -517,6 +517,14 @@ fn assert_caret_in_view(lapce: &Lapce, right: bool, when: &str) {
     );
 }
 
+fn is_at_the_end(lapce: &Lapce) -> bool {
+    diff_editor(lapce, |diff| {
+        let config = diff.right.common.config.get_untracked();
+        let last_row = (diff.right.drawn_rows() - 1) * config.editor.line_height();
+        diff.right.viewport().get_untracked().y0 > last_row as f64 - 1.0
+    })
+}
+
 /// The text of the first line in view on each side, the right one first. A bar and a hatched area
 /// are none.
 fn first_lines_in_view(lapce: &Lapce) -> [Option<String>; 2] {
@@ -613,6 +621,16 @@ fn stays_level_over_any_change(seed: u64) {
         let first = [0, 1]
             .into_iter()
             .find_map(|i| Some((i, first[i].clone()?)));
+        // Two lines can be alike, and one of them go.
+        let copies_before = first.clone().map_or(0, |(i, text)| {
+            diff_editor(&lapce, move |diff| {
+                let side = [&diff.right, &diff.left][i];
+                let whole = side.editor.rope_text().text().to_string();
+                whole.matches(&text).count()
+            })
+        });
+        // A view that the end of the text holds short of its line goes back to that line.
+        let was_at_the_end = is_at_the_end(&lapce);
         let caret_before = whole_cursors(&lapce);
         let row_before = [false, true].map(|right| caret_row(&lapce, right));
         let at = random.below(last);
@@ -698,7 +716,7 @@ fn stays_level_over_any_change(seed: u64) {
                 let still_there = first.is_some_and(|(i, text)| {
                     let side = [&diff.right, &diff.left][i];
                     let whole = side.editor.rope_text().text().to_string();
-                    whole.contains(&text)
+                    whole.matches(&text).count() == copies_before
                 });
                 (
                     fresh == *info.rows.get_untracked(),
@@ -717,6 +735,7 @@ fn stays_level_over_any_change(seed: u64) {
         scrolls |= whole_cursors(&lapce) != caret_before;
         if let Some((i, line)) = first
             && !scrolls
+            && !was_at_the_end
             && still_there
         {
             let now = &first_lines_in_view(&lapce)[i];
@@ -1117,6 +1136,50 @@ pub fn a_file_that_the_head_does_not_have_keeps_it_after_another_file() {
     assert_keeps_its_first_line(true);
 }
 
+/// The changes against no text yet and those against an empty one stand in the same rows.
+pub fn a_file_that_the_head_does_not_have_keeps_it_when_that_is_told_late() {
+    let mut lapce = open_after_a("added.txt", false);
+    read_first_tab(&lapce, |tab| {
+        let editors = tab.main_split.editors;
+        let diffs = tab.main_split.diff_editors.get_untracked();
+        let diff = diffs.values().next().expect("a diff editor");
+        let content = diff.left.doc().content.get_untracked();
+        let common = diff.left.common.clone();
+        let left = Doc::new_history(diff.scope, content, editors, common);
+        diff.left.update_doc(left.into());
+    });
+    lapce.settle();
+    diff_editor(&lapce, |diff| diff.left.doc().init_content(Rope::from("")));
+    lapce.settle();
+    let origin = sides(&lapce).origin[1];
+    turn_wheel(&lapce, origin.x + 50.0, origin.y + 60.0, 0.0, -20.0);
+    lapce.settle();
+    let first = first_lines_in_view(&lapce)[0].clone();
+    assert!(first.is_some() && sides(&lapce).view[1].y0 > 0.0);
+    resized_window_layout(&mut lapce, 900, 1100);
+    assert_eq!(first_lines_in_view(&lapce)[0], first);
+}
+
+/// A line goes above the view and another comes below it, and each row has a line as before.
+pub fn an_edit_that_leaves_the_rows_as_they_are_moves_the_first_line_too() {
+    let text: String = (0..150).map(|n| format!("line {n}\n")).collect();
+    let mut lapce = open_two_files("", &text, 1100, 1100);
+    put_at_top(&mut lapce, 60, 0);
+    let first = first_lines_in_view(&lapce)[0].clone();
+    assert_eq!(first.as_deref(), Some("line 60\n"));
+    diff_editor(&lapce, |diff| {
+        let editor = &diff.right.editor;
+        let at = |line| editor.offset_of_line(line);
+        let region =
+            |from, to| Selection::region(at(from), at(to), CursorAffinity::Backward);
+        let edits = [(region(5, 6), ""), (region(120, 120), "one more\n")];
+        diff.right.doc().do_raw_edit(&edits, EditType::InsertChars);
+    });
+    lapce.settle();
+    assert_eq!(first_lines_in_view(&lapce)[0], first);
+    assert_scrolled_as_told(&mut lapce, "after the edit");
+}
+
 pub fn a_file_whose_first_lines_are_gone_opens_at_the_top() {
     let mut lapce = open_after_a("top.txt", false);
     assert_scrolled_as_told(&mut lapce, "by itself");
@@ -1225,7 +1288,18 @@ pub fn a_diff_has_its_bars_when_the_heads_text_comes_late() {
 
 /// A diff of two files, so that both sides can be edited.
 fn open_two_files(left: &str, right: &str, width: u32, height: u32) -> Lapce {
+    open_two_files_with("", left, right, width, height)
+}
+
+fn open_two_files_with(
+    settings: &str,
+    left: &str,
+    right: &str,
+    width: u32,
+    height: u32,
+) -> Lapce {
     let fixture = Fixture::new().file("a.txt", left).file("b.txt", right);
+    let fixture = fixture.settings(settings);
     let mut lapce = Lapce::start(fixture);
     resized_window_layout(&mut lapce, width, height);
     let label = "Label value=\"b.txt\"";
@@ -1622,8 +1696,7 @@ pub fn a_caret_far_down_a_wrapped_line_comes_into_view() {
     );
 }
 
-/// Layouts are of 32 bits, so that a view at the end of its text can be a hair to either side of
-/// a row's top. The scroll view gives such an offset at its end alone, so it is set here.
+/// Sets the offset by hand that a view can have where its text ends, since layouts are of 32 bits.
 pub fn a_view_a_hair_off_a_rows_top_keeps_its_first_line() {
     let [left, right] = ["was", "now"].map(long_and_short);
     let mut lapce = open_two_files(&left, &right, 1100, 1100);
@@ -1666,4 +1739,79 @@ pub fn a_view_a_hair_off_a_rows_top_keeps_its_first_line() {
         assert_scrolled_as_told(&mut lapce, &when);
         row += 20;
     }
+}
+
+/// How far the view's top is from the top of row `index` of the right side's `line`.
+fn into_line(lapce: &Lapce, line: usize, index: usize) -> f64 {
+    diff_editor(lapce, move |diff| {
+        let (rows, side) = diff.right.diff_rows().unwrap();
+        let row = rows
+            .with_untracked(|rows| rows.row_of_line(side, line))
+            .unwrap();
+        let config = diff.right.common.config.get_untracked();
+        let top = (row + index) * config.editor.line_height();
+        diff.right.viewport().get_untracked().y0 - top as f64
+    })
+}
+
+fn put_at_top(lapce: &mut Lapce, line: usize, index: usize) {
+    let off = into_line(lapce, line, index);
+    diff_editor(lapce, move |diff| {
+        let at = diff.right.viewport().get_untracked().origin().to_vec2();
+        let to = Vec2::new(at.x, at.y - off);
+        diff.right.scroll_to().set(Some(to));
+    });
+    lapce.settle();
+}
+
+/// With rows of 21 at this zoom few of them begin on a pixel of the screen, and the scroll view
+/// takes the pixel nearest to where it is sent.
+fn zoomed() -> Lapce {
+    let [left, right] = ["was", "now"].map(long_and_short);
+    let settings = "[ui]\nscale = 1.2\n[editor]\nfont-size = 14\n";
+    open_two_files_with(settings, &left, &right, 1300, 1100)
+}
+
+pub fn a_zoomed_diff_keeps_its_first_line_at_another_width() {
+    let mut lapce = zoomed();
+    for line in 60..100 {
+        put_at_top(&mut lapce, line, 0);
+        let before = into_line(&lapce, line, 0);
+        assert!(before.abs() <= 0.5, "line {line} is at the top, {before}");
+        for width in [1000, 1300] {
+            resized_window_layout(&mut lapce, width, 1100);
+            let off = into_line(&lapce, line, 0);
+            assert!(off.abs() < 1.0, "line {line}, {width} wide: {off} px off");
+        }
+    }
+}
+
+pub fn a_zoomed_diff_does_not_drift_over_many_widths() {
+    let mut lapce = zoomed();
+    for (line, index) in [(61, 0), (74, 0), (88, 0), (74, 2)] {
+        resized_window_layout(&mut lapce, 1300, 1100);
+        put_at_top(&mut lapce, line, index);
+        let there_and_back = (0..10).chain((0..10).rev());
+        for step in there_and_back.cycle().take(60) {
+            let width = 1300 - 31 * step;
+            resized_window_layout(&mut lapce, width, 1100);
+            // A line has as many rows or more in a narrower window.
+            let off = into_line(&lapce, line, index);
+            assert!(off.abs() < 1.0, "line {line}, {width} wide: {off} px off");
+        }
+        assert_scrolled_as_told(&mut lapce, "after many widths");
+    }
+}
+
+/// The view is within a line that has fewer rows for a while.
+pub fn a_diff_goes_back_to_the_row_it_was_at_within_a_line() {
+    let [left, right] = ["was", "now"].map(long_and_short);
+    let mut lapce = open_two_files(&left, &right, 900, 1100);
+    put_at_top(&mut lapce, 74, 4);
+    assert_eq!(into_line(&lapce, 74, 4), 0.0);
+    resized_window_layout(&mut lapce, 1500, 1100);
+    let first = first_lines_in_view(&lapce)[0].clone();
+    assert!(first.is_some_and(|line| line.starts_with("line 74 ")));
+    resized_window_layout(&mut lapce, 900, 1100);
+    assert_eq!(into_line(&lapce, 74, 4), 0.0);
 }
