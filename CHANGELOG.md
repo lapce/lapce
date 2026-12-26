@@ -18,6 +18,7 @@
 - The wheel over the line numbers and over the hidden lines of a diff scrolls as over the text
 - The caret goes over the hidden lines of a diff in one step, and a jump or a find into them shows them. A diff opens with the caret on its first difference, and has a row for the empty line after a file's last line break
 - Typing in a large diff and changing its width are several times quicker
+- "Go to Next Difference" and "Go to Previous Difference" work again, in a diff
 - When Lapce hits an internal error (a panic), it writes a `crash-*.log` file with a backtrace to its logs folder and shows a notice with the file's path
 
 ### Bug Fixes
