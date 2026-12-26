@@ -10979,6 +10979,25 @@ fn a_plugin_that_cannot_be_downloaded_is_told_and_can_be_installed_again() {
         installing.get_untracked()
     });
     assert!(!installing, "it is installed");
+
+    // From now on it is an update that fails, and the plugin stays installed.
+    with_first_tab(&mut lapce, |tab| {
+        let installed = tab.plugin.installed.get_untracked();
+        let volt = installed.values().next().unwrap().meta.get_untracked();
+        tab.plugin.install_volt(volt.info());
+    });
+    lapce.wait_for("the message", |o| {
+        o.contains("Could not update Volt: Lapce runs offline")
+    });
+    let left = read_first_tab(&lapce, |tab| {
+        let installed = tab.plugin.installed.get_untracked();
+        let (id, volt) = installed.first().unwrap();
+        let installing = tab.plugin.all.get_untracked()[id].installing;
+        installing.set(true);
+        tab.plugin.volt_removed(&volt.meta.get_untracked().info());
+        installing.get_untracked()
+    });
+    assert!(!left, "one that is uninstalled can be installed again");
 }
 
 /// A repository with a.txt and sub/b.txt changed, of which Lapce opens sub.

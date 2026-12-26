@@ -25,6 +25,7 @@ serde              = { workspace = true }
 serde_json         = { workspace = true }
 sha2               = { version = "0.10.8" }
 tar                = { workspace = true }
+tempfile           = { workspace = true }
 toml               = { workspace = true }
 tracing            = { workspace = true }
 tracing-log        = { workspace = true }
@@ -83,5 +84,3 @@ rev = "167e0f002b4e90656d855ad87eb060344848116c"
 git    = "https://github.com/lapce/locale_config.git"
 branch = "lapce"
 
-[dev-dependencies]
-tempfile = { workspace = true }

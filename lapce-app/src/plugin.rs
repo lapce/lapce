@@ -15,7 +15,7 @@ use floem::{
 use indexmap::IndexMap;
 use lapce_core::{command::EditCommand, directory::Directory, mode::Mode};
 use lapce_proxy::plugin::{
-    download_volt, remove_volt_folder, volt_icon,
+    install_theme, uninstall_theme, volt_icon,
     wasi::{find_all_volts, reason},
 };
 use lapce_rpc::{
@@ -307,6 +307,8 @@ impl PluginData {
 
     pub fn volt_removed(&self, volt: &VoltInfo) {
         let id = volt.id();
+        // An update that it was removed during tells of no end.
+        self.set_installing(&id, false);
         self.installed.update(|installed| {
             installed.swap_remove(&id);
         });
@@ -509,28 +511,32 @@ impl PluginData {
             let plugin = self.clone();
             let volt = info.clone();
             let send = self.common.scope.create_sender(move |result| match result {
-                Ok((meta, icon)) => plugin.volt_installed(&meta, &icon),
+                Ok(Some((meta, icon))) => plugin.volt_installed(&meta, &icon),
+                Ok(None) => {}
                 Err(err) => plugin.volt_not_installed(&volt, &reason(&err)),
             });
+            let install = install_theme(info);
             std::thread::spawn(move || {
-                let download = || -> Result<(VoltMetadata, Option<Vec<u8>>)> {
-                    let download_volt_result = download_volt(&info);
-                    let meta = download_volt_result?;
+                let with_icon = |meta: VoltMetadata| {
                     let icon = volt_icon(&meta);
-                    Ok((meta, icon))
+                    (meta, icon)
                 };
-                send(download());
+                send(install().map(|installed| installed.map(with_icon)));
             });
         }
     }
 
     /// Tells that `volt` could not be installed, and why.
     pub fn volt_not_installed(&self, volt: &VoltInfo, why: &str) {
-        self.set_installing(&volt.id(), false);
-        self.common.show_error(
-            "Install Plugin",
-            format!("Could not install {}: {why}", volt.display_name),
-        );
+        let id = volt.id();
+        self.set_installing(&id, false);
+        let is_update = self.installed.with_untracked(|all| all.contains_key(&id));
+        let (title, what) = match is_update {
+            true => ("Upgrade Plugin", "update"),
+            false => ("Install Plugin", "install"),
+        };
+        let message = format!("Could not {what} {}: {why}", volt.display_name);
+        self.common.show_error(title, message);
     }
 
     fn set_installing(&self, id: &VoltID, installing: bool) {
@@ -617,7 +623,8 @@ impl PluginData {
                     ),
                 }
             });
-            std::thread::spawn(move || send(remove_volt_folder(&volt)));
+            let uninstall = uninstall_theme(volt);
+            std::thread::spawn(move || send(uninstall()));
         }
     }
 
