@@ -745,6 +745,14 @@ pub const ALL: &[Test] = &[
         "the_next_match_is_gone_to_past_letters_that_are_one",
         the_next_match_is_gone_to_past_letters_that_are_one,
     ),
+    Test::headless_only(
+        "next_stays_at_an_emoji_with_the_last_match",
+        next_stays_at_an_emoji_with_the_last_match,
+    ),
+    Test::headless_only(
+        "next_stays_at_a_letter_whose_accent_is_the_last_match",
+        next_stays_at_a_letter_whose_accent_is_the_last_match,
+    ),
     Test::headless_only("a_match_of_nothing_is_replaced_and_gone_past", a_match_of_nothing_is_replaced_and_gone_past),
     Test::headless_only("the_on_screen_find_goes_to_a_word_after_letters_beyond_ascii", the_on_screen_find_goes_to_a_word_after_letters_beyond_ascii),
     Test::headless_only(
@@ -7750,6 +7758,23 @@ fn the_next_match_is_gone_to_past_letters_that_are_one() {
     let places = places_searched(&mut lapce, &[true, true, true, false, false]);
     let b = 1 + family.len();
     assert_eq!(places, [1, b, 0, b, 1]);
+}
+
+fn next_stays(text: &str, find: &'static str) {
+    let mut lapce = searched(text, find, false);
+    let places = places_searched(&mut lapce, &[true, true, true]);
+    let letter = text.find(find).unwrap();
+    assert!(0 < places[0] && places[0] <= letter, "{places:?}");
+    assert_eq!(places, [places[0]; 3]);
+}
+
+fn next_stays_at_an_emoji_with_the_last_match() {
+    let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}";
+    next_stays(&format!("a {family} b\n"), "\u{1f469}");
+}
+
+fn next_stays_at_a_letter_whose_accent_is_the_last_match() {
+    next_stays("a cafe\u{301}\n", "\u{301}");
 }
 
 fn each_end_of_a_line_is_gone_to() {
