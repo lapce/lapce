@@ -1004,16 +1004,12 @@ impl Syntax {
             let mut highlights: SpansBuilder<Style> =
                 SpansBuilder::new(new_text.len());
 
-            // TODO: Should we be ignoring highlight errors via flattening them?
-            for highlight in layers
-                .highlight_iter(
-                    &new_text,
-                    Some(0..new_text.len()),
-                    Some(&self.cancel_flag),
-                )
-                .flatten()
-            {
-                match highlight {
+            for highlight in layers.highlight_iter(
+                &new_text,
+                Some(0..new_text.len()),
+                Some(&self.cancel_flag),
+            ) {
+                match highlight? {
                     HighlightEvent::Source { start, end } => {
                         if let Some(hl) = current_hl {
                             if let Some(hl) = SCOPES.get(hl.0) {
@@ -1037,11 +1033,6 @@ impl Syntax {
         } else {
             None
         };
-
-        // The highlight stops where it is when it is cancelled.
-        if is_cancelled(&self.cancel_flag) {
-            return Err(Error::Cancelled);
-        }
 
         let normal_lines = if let Some(tree) = tree {
             let mut cursor = tree.walk();
