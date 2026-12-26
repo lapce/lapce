@@ -105,6 +105,9 @@ impl<Resp, Error, F: Send + FnOnce(Result<Resp, Error>)> RpcCallback<Resp, Error
     }
 }
 
+/// Why a server that has started did not get to its answer to `initialize`.
+pub const STOPPED_EARLY: &str = "it stopped before it was ready";
+
 #[allow(clippy::large_enum_variant)]
 pub enum PluginHandlerNotification {
     Initialize,
@@ -112,6 +115,7 @@ pub enum PluginHandlerNotification {
     Shutdown,
 
     SpawnedPluginLoaded { plugin_id: PluginId },
+    SpawnedPluginFailed { plugin_id: PluginId, why: String },
 }
 
 #[allow(clippy::large_enum_variant)]
@@ -322,6 +326,10 @@ impl PluginServerRpcHandler {
         if self.io_ended.load(Ordering::SeqCst) {
             self.end_pending();
         }
+    }
+
+    pub fn has_io_ended(&self) -> bool {
+        self.io_ended.load(Ordering::SeqCst)
     }
 
     /// Tells that the plugin takes no more messages. Whoever waits for its answer to a request,
@@ -673,6 +681,9 @@ pub struct PluginHostHandler {
     /// Language servers that this plugin has spawned.  
     /// Note that these plugin ids could be 'dead' if the LSP died/exited.  
     spawned_lsp: HashMap<PluginId, SpawnedLspInfo>,
+    /// Nothing is sent. The receiver's end tells the servers on their way to start that this
+    /// handler is gone.
+    ended: (Sender<()>, Receiver<()>),
 }
 
 impl PluginHostHandler {
@@ -703,6 +714,7 @@ impl PluginHostHandler {
             server_capabilities: ServerCapabilities::default(),
             server_registrations: ServerRegistrations::default(),
             spawned_lsp: HashMap::new(),
+            ended: crossbeam_channel::bounded(0),
         }
     }
 
@@ -1040,33 +1052,7 @@ impl PluginHostHandler {
             StartLspServer::METHOD => {
                 let params: StartLspServerParams =
                     serde_json::from_value(serde_json::to_value(params)?)?;
-                let workspace = self.workspace.clone();
-                let pwd = self.pwd.clone();
-                let catalog_rpc = self.catalog_rpc.clone();
-                let volt_id = self.volt_id.clone();
-                let volt_display_name = self.volt_display_name.clone();
-
-                let spawned_by = self.server_rpc.plugin_id;
-                let plugin_id = PluginId::next();
-                self.spawned_lsp
-                    .insert(plugin_id, SpawnedLspInfo { resp: Some(resp) });
-                thread::spawn(move || {
-                    if let Err(err) = LspClient::start(
-                        catalog_rpc,
-                        params.document_selector,
-                        workspace,
-                        volt_id,
-                        volt_display_name,
-                        Some(spawned_by),
-                        Some(plugin_id),
-                        pwd,
-                        params.server_uri,
-                        params.server_args,
-                        params.options,
-                    ) {
-                        tracing::error!("{:?}", err);
-                    }
-                });
+                self.start_server(params, Some(resp));
             }
             SendLspNotification::METHOD => {
                 let params: SendLspNotificationParams =
@@ -1154,29 +1140,7 @@ impl PluginHostHandler {
 
                 let params: StartLspServerParams =
                     serde_json::from_value(serde_json::to_value(params)?)?;
-                let workspace = self.workspace.clone();
-                let pwd = self.pwd.clone();
-                let catalog_rpc = self.catalog_rpc.clone();
-                let plugin_id = self.server_rpc.plugin_id;
-                let volt_id = self.volt_id.clone();
-                let volt_display_name = self.volt_display_name.clone();
-                thread::spawn(move || {
-                    if let Err(err) = LspClient::start(
-                        catalog_rpc,
-                        params.document_selector,
-                        workspace,
-                        volt_id,
-                        volt_display_name,
-                        Some(plugin_id),
-                        None,
-                        pwd,
-                        params.server_uri,
-                        params.server_args,
-                        params.options,
-                    ) {
-                        tracing::error!("{:?}", err);
-                    }
-                });
+                self.start_server(params, None);
             }
             PublishDiagnostics::METHOD => {
                 let diagnostics: PublishDiagnosticsParams =
@@ -1366,28 +1330,79 @@ impl PluginHostHandler {
         f.call(result);
     }
 
-    pub fn handle_spawned_plugin_loaded(&mut self, plugin_id: PluginId) {
-        if let Some(info) = self.spawned_lsp.get_mut(&plugin_id) {
-            let Some(resp) = info.resp.take() else {
-                self.core_rpc.log(
-                    lapce_rpc::core::LogLevel::Warn,
-                    "Spawned lsp initialized twice?".to_string(),
-                    Some(format!(
-                        "{}::{}::handle_spawned_plugin_loaded",
-                        self.volt_id.author, self.volt_id.name
-                    )),
-                );
-                return;
-            };
+    /// Starts a server for the plugin, and answers `resp` once it has started or could not.
+    fn start_server(
+        &mut self,
+        params: StartLspServerParams,
+        resp: Option<ResponseSender>,
+    ) {
+        let uri = &params.server_uri;
+        let program = match uri.scheme() {
+            "file" => uri.to_file_path().ok().map(|p| p.display().to_string()),
+            "urn" => Some(uri.path().to_string()),
+            _ => None,
+        };
+        let program = program.unwrap_or_else(|| uri.to_string());
+        let plugin_id = PluginId::next();
+        self.spawned_lsp
+            .insert(plugin_id, SpawnedLspInfo { program, resp });
+        let workspace = self.workspace.clone();
+        let pwd = self.pwd.clone();
+        let catalog_rpc = self.catalog_rpc.clone();
+        let volt_id = self.volt_id.clone();
+        let volt_display_name = self.volt_display_name.clone();
+        let spawner = self.server_rpc.clone();
+        let spawner_ended = self.ended.1.clone();
+        thread::spawn(move || {
+            if let Err(err) = LspClient::start(
+                catalog_rpc,
+                params.document_selector,
+                workspace,
+                volt_id,
+                volt_display_name,
+                Some(spawner.plugin_id),
+                Some(plugin_id),
+                pwd,
+                params.server_uri,
+                params.server_args,
+                params.options,
+                spawner_ended,
+            ) {
+                tracing::error!("{:?}", err);
+                spawner.handle_rpc(PluginServerRpc::Handler(
+                    PluginHandlerNotification::SpawnedPluginFailed {
+                        plugin_id,
+                        why: err.to_string(),
+                    },
+                ));
+            }
+        });
+    }
 
+    pub fn handle_spawned_plugin_loaded(&mut self, plugin_id: PluginId) {
+        let info = self.spawned_lsp.get_mut(&plugin_id);
+        if let Some(resp) = info.and_then(|info| info.resp.take()) {
             resp.send(StartLspServerResult { id: plugin_id.0 });
+        }
+    }
+
+    pub fn handle_spawned_plugin_failed(&mut self, plugin_id: PluginId, why: &str) {
+        let Some(info) = self.spawned_lsp.remove(&plugin_id) else {
+            return;
+        };
+        let message = format!("{} could not be started: {why}", info.program);
+        let title = format!("Plugin: {}", self.volt_display_name);
+        self.core_rpc.show_error(&title, message.clone());
+        if let Some(resp) = info.resp {
+            resp.send_err(0, message);
         }
     }
 }
 
 /// Information that a plugin associates with a spawned language server.
 struct SpawnedLspInfo {
-    /// The response sender to use when the lsp is initialized.
+    program: String,
+    /// The response sender to use when the lsp is initialized, if the plugin waits for it.
     resp: Option<ResponseSender>,
 }
 

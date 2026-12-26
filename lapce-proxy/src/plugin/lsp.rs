@@ -9,6 +9,7 @@ use std::{
 };
 
 use anyhow::{Result, anyhow};
+use crossbeam_channel::{Receiver, Sender, select};
 use jsonrpc_lite::{Id, Params};
 use lapce_core::meta;
 use lapce_rpc::{
@@ -29,7 +30,7 @@ use super::{
     client_capabilities,
     psp::{
         PluginHandlerNotification, PluginHostHandler, PluginServerHandler,
-        PluginServerRpcHandler, ResponseSender, RpcCallback,
+        PluginServerRpcHandler, ResponseSender, RpcCallback, STOPPED_EARLY,
         handle_plugin_server_message,
     },
 };
@@ -65,6 +66,8 @@ pub struct LspClient {
     workspace: Option<PathBuf>,
     host: PluginHostHandler,
     options: Option<Value>,
+    /// Takes whether the server has answered `initialize`, or why not.
+    started: Sender<Result<()>>,
 }
 
 impl PluginServerHandler for LspClient {
@@ -95,7 +98,7 @@ impl PluginServerHandler for LspClient {
             Shutdown => {
                 self.shutdown();
             }
-            SpawnedPluginLoaded { .. } => {}
+            SpawnedPluginLoaded { .. } | SpawnedPluginFailed { .. } => {}
         }
     }
 
@@ -183,10 +186,13 @@ impl LspClient {
         server_uri: Url,
         args: Vec<String>,
         options: Option<Value>,
+        started: Sender<Result<()>>,
     ) -> Result<Self> {
         let server = match server_uri.scheme() {
             "file" => {
-                let path = server_uri.to_file_path().map_err(|_| anyhow!(""))?;
+                let path = server_uri
+                    .to_file_path()
+                    .map_err(|_| anyhow!("not a path of this computer"))?;
                 #[cfg(unix)]
                 if let Err(err) = std::process::Command::new("chmod")
                     .arg("+x")
@@ -195,7 +201,9 @@ impl LspClient {
                 {
                     tracing::error!("{:?}", err);
                 }
-                path.to_str().ok_or_else(|| anyhow!(""))?.to_string()
+                path.to_str()
+                    .ok_or_else(|| anyhow!("its path is not text"))?
+                    .to_string()
             }
             "urn" => server_uri.path().to_string(),
             _ => return Err(anyhow!("uri not supported")),
@@ -325,9 +333,12 @@ impl LspClient {
             workspace,
             host,
             options,
+            started,
         })
     }
 
+    /// Returns once the server has started or could not. One that is still starting when
+    /// `spawner_ended` disconnects is ended.
     #[allow(clippy::too_many_arguments)]
     pub fn start(
         plugin_rpc: PluginCatalogRpcHandler,
@@ -341,7 +352,9 @@ impl LspClient {
         server_uri: Url,
         args: Vec<String>,
         options: Option<Value>,
-    ) -> Result<PluginId> {
+        spawner_ended: Receiver<()>,
+    ) -> Result<()> {
+        let (started_tx, started) = crossbeam_channel::bounded(1);
         let mut lsp = Self::new(
             plugin_rpc,
             document_selector,
@@ -354,14 +367,23 @@ impl LspClient {
             server_uri,
             args,
             options,
+            started_tx,
         )?;
-        let plugin_id = lsp.server_rpc.plugin_id;
 
-        let rpc = lsp.server_rpc.clone();
+        let server_rpc = lsp.server_rpc.clone();
+        let rpc = server_rpc.clone();
         thread::spawn(move || {
             rpc.mainloop(&mut lsp);
         });
-        Ok(plugin_id)
+        select! {
+            recv(started) -> result => result?,
+            recv(spawner_ended) -> _ => {
+                // The main loop waits for the answer to `initialize`, and ends the server for
+                // the error it is given.
+                server_rpc.end_io();
+                Err(anyhow!("the plugin has ended"))
+            }
+        }
     }
 
     fn initialize(&mut self) {
@@ -391,16 +413,21 @@ impl LspClient {
             root_path: None,
             work_done_progress_params: WorkDoneProgressParams::default(),
         };
-        match self.server_rpc.server_request(
+        let answer = self.server_rpc.server_request(
             Initialize::METHOD,
             params,
             None,
             None,
             false,
-        ) {
-            Ok(value) => {
-                let result: InitializeResult =
-                    serde_json::from_value(value).unwrap();
+        );
+        let result = match answer {
+            Ok(value) => serde_json::from_value::<InitializeResult>(value)
+                .map_err(|err| anyhow!("its first answer is wrong: {err}")),
+            Err(_) if self.server_rpc.has_io_ended() => Err(anyhow!(STOPPED_EARLY)),
+            Err(err) => Err(anyhow!(err.message)),
+        };
+        match result {
+            Ok(result) => {
                 self.host.server_capabilities = result.capabilities;
                 self.server_rpc.server_notification(
                     Initialized::METHOD,
@@ -417,11 +444,12 @@ impl LspClient {
                     self.server_rpc.shutdown();
                     self.shutdown();
                 }
+                let _ = self.started.send(Ok(()));
             }
             Err(err) => {
-                tracing::error!("{:?}", err);
                 self.server_rpc.shutdown();
                 self.shutdown();
+                let _ = self.started.send(Err(err));
             }
         }
         //     move |result| {
