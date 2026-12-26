@@ -24,6 +24,7 @@ pub struct Script {
     completion: Vec<(String, String)>,
     hover: Option<String>,
     exit_on: Option<String>,
+    marks: Option<String>,
 }
 
 impl Script {
@@ -71,10 +72,23 @@ impl Script {
         self
     }
 
+    /// Exits at the first call of [`Fixture::signal_server`].
+    pub fn exit_on_signal(self) -> Script {
+        self.exit_on("signal")
+    }
+
     /// Exits as soon as it receives `method`, answering nothing.
     pub fn exit_on(mut self, method: &str) -> Script {
         self.exit_on = Some(method.to_string());
         self
+    }
+
+    /// Marks the first word of a file in each way there is, named `name`: an error, an inlay
+    /// hint, a code lens, a symbol and a semantic colour. It also begins to work on something
+    /// that it never ends.
+    pub fn marks(mut self, name: &str) -> Script {
+        self.marks = Some(name.to_string());
+        self.on_open(vec![diagnostic(0, 5, 1, name)])
     }
 }
 
@@ -100,15 +114,23 @@ pub fn error_at(line: u32, character: u32, message: &str) -> Value {
     })
 }
 
+const NAME: &str = "scripted-language-server";
+
 fn folder(fixture: &Fixture) -> PathBuf {
-    fixture.profile().join("scripted-language-server")
+    fixture.profile().join(NAME)
 }
 
 impl Fixture {
     /// Installs the test plugin and lets Lapce load plugins, still offline, so the scripted
     /// server starts for the workspace's `.txt` files and answers as `script` says.
     pub fn language_server(self, script: Script) -> Fixture {
-        let folder = folder(&self);
+        self.language_server_named(NAME, script)
+    }
+
+    /// The same in a plugin called `name`, beside others. What it receives and its signals are
+    /// not those that the functions below are about.
+    pub fn language_server_named(self, name: &str, script: Script) -> Fixture {
+        let folder = self.profile().join(name);
         std::fs::create_dir_all(&folder).unwrap();
         let script_path = folder.join("script.json");
         let completion: Vec<Value> = script
@@ -125,6 +147,7 @@ impl Fixture {
                 "completion": completion,
                 "hover": script.hover.map(|text| json!({ "contents": text })),
                 "exit_on": script.exit_on,
+                "marks": script.marks,
                 "on_signal": script
                     .on_signal
                     .iter()
@@ -152,12 +175,14 @@ impl Fixture {
             },
         })
         .to_string();
-        let volt = "name = \"scripted-language-server\"\nversion = \"0.1.0\"\n\
-                    display-name = \"Scripted language server\"\nauthor = \"test\"\n\
-                    description = \"test\"\nwasm = \"lapce.wasm\"\n\
-                    [activation]\nworkspace-contains = [\"**/*.txt\"]\n";
+        let volt = format!(
+            "name = \"{name}\"\nversion = \"0.1.0\"\n\
+             display-name = \"Scripted language server\"\nauthor = \"test\"\n\
+             description = \"test\"\nwasm = \"lapce.wasm\"\n\
+             [activation]\nworkspace-contains = [\"**/*.txt\"]\n"
+        );
         self.with_plugins().plugin(
-            "test.scripted-language-server",
+            &format!("test.{name}"),
             &[
                 ("volt.toml", volt.as_bytes()),
                 ("lapce.wasm", plugin_text(&start).as_bytes()),
@@ -262,6 +287,15 @@ pub fn serve(script: &Path) -> ! {
             }
         });
     }
+    if script["exit_on"].as_str() == Some("signal") {
+        let signal = PathBuf::from(script["signals"].as_str().unwrap());
+        std::thread::spawn(move || {
+            while !signal.join("signal-0").exists() {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            std::process::exit(0);
+        });
+    }
     while let Some(message) = read_message(&mut input) {
         writeln!(record, "{message}").unwrap();
         let method = message["method"].as_str().unwrap_or_default();
@@ -274,7 +308,7 @@ pub fn serve(script: &Path) -> ! {
         }
         match method {
             "initialize" => {
-                let capabilities = json!({
+                let mut result = json!({
                     "capabilities": {
                         "codeActionProvider": true,
                         "textDocumentSync": 1,
@@ -283,7 +317,31 @@ pub fn serve(script: &Path) -> ! {
                         "hoverProvider": true,
                     },
                 });
-                send(json!({ "id": message["id"], "result": capabilities }));
+                if script["marks"].is_string() {
+                    let capabilities = &mut result["capabilities"];
+                    capabilities["inlayHintProvider"] = json!(true);
+                    capabilities["codeLensProvider"] = json!({});
+                    capabilities["documentSymbolProvider"] = json!(true);
+                    capabilities["semanticTokensProvider"] = json!({
+                        "legend": { "tokenTypes": ["keyword"], "tokenModifiers": [] },
+                        "full": true,
+                    });
+                }
+                send(json!({ "id": message["id"], "result": result }));
+            }
+            "initialized" if script["marks"].is_string() => {
+                send(json!({
+                    "method": "$/progress",
+                    "params": {
+                        "token": script["marks"],
+                        "value": { "kind": "begin", "title": script["marks"] },
+                    },
+                }));
+            }
+            _ if script["marks"].is_string()
+                && let Some(result) = mark(method, &script["marks"]) =>
+            {
+                send(json!({ "id": message["id"], "result": result }));
             }
             "textDocument/didOpen" | "textDocument/didChange" => {
                 let key = if method == "textDocument/didOpen" {
@@ -321,6 +379,30 @@ pub fn serve(script: &Path) -> ! {
         }
     }
     std::process::exit(0)
+}
+
+/// The answer to `method` that marks the first five letters with `name`.
+fn mark(method: &str, name: &Value) -> Option<Value> {
+    let start = json!({ "line": 0, "character": 0 });
+    let range = json!({
+        "start": start,
+        "end": { "line": 0, "character": 5 },
+    });
+    Some(match method {
+        "textDocument/inlayHint" => json!([{ "position": start, "label": name }]),
+        "textDocument/codeLens" => json!([{
+            "range": range,
+            "command": { "title": name, "command": "mark" },
+        }]),
+        "textDocument/documentSymbol" => json!([{
+            "name": name,
+            "kind": 13,
+            "range": range,
+            "selectionRange": range,
+        }]),
+        "textDocument/semanticTokens/full" => json!({ "data": [0, 0, 5, 0, 0] }),
+        _ => return None,
+    })
 }
 
 fn read_message(input: &mut impl BufRead) -> Option<Value> {

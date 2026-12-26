@@ -762,6 +762,14 @@ pub const ALL: &[Test] = &[
         "a_scripted_servers_diagnostics_reach_the_status_bar_and_a_change_clears_them",
         a_scripted_servers_diagnostics_reach_the_status_bar_and_a_change_clears_them,
     ),
+    Test::headless_only(
+        "what_a_server_gave_goes_when_its_plugin_is_turned_off",
+        what_a_server_gave_goes_when_its_plugin_is_turned_off,
+    ),
+    Test::headless_only(
+        "what_a_server_gave_goes_when_it_dies",
+        what_a_server_gave_goes_when_it_dies,
+    ),
     Test::both(
         "a_scripted_servers_completion_opens_on_typing_and_inserts_the_accepted_item",
         a_scripted_servers_completion_opens_on_typing_and_inserts_the_accepted_item,
@@ -7543,6 +7551,132 @@ fn a_scripted_servers_diagnostics_reach_the_status_bar_and_a_change_clears_them(
     lapce.type_text("x");
     lapce.wait_for("the change clears both", |o| {
         status_counts(o) == (Some("0"), Some("0"))
+    });
+}
+
+/// The names that servers have marked a.txt with: by errors, an inlay hint, a code lens and a
+/// symbol. Then whether it has semantic colours, and what is being worked on.
+type Marks = (Vec<String>, [Option<String>; 3], bool, Vec<String>);
+
+fn marks(tab: &lapce_app::window_tab::WindowTabData) -> Marks {
+    use floem::reactive::SignalGet;
+    let docs = tab.main_split.docs.get_untracked();
+    let (_, doc) = docs
+        .iter()
+        .find(|(path, _)| path.ends_with("a.txt"))
+        .unwrap();
+    let errors = doc.diagnostics().diagnostics.get_untracked();
+    let hints = doc.inlay_hints.get_untracked();
+    let hint = hints.and_then(|hints| {
+        hints.iter().next().map(|(_, hint)| match &hint.label {
+            lsp_types::InlayHintLabel::String(label) => label.clone(),
+            label => panic!("{label:?}"),
+        })
+    });
+    let lenses = doc.code_lens.get_untracked();
+    let lens = lenses.values().next().map(|(_, _, lenses)| {
+        let names = lenses.iter().map(|lens| lens.command.as_ref().unwrap());
+        names.map(|command| command.title.as_str()).collect()
+    });
+    let symbols = doc.document_symbol_data.get_untracked();
+    let symbol = symbols.map(|symbols| {
+        symbols.file.get_untracked().children[0]
+            .get_untracked()
+            .name
+    });
+    let progresses = tab.progresses.get_untracked();
+    let mut errors: Vec<_> = errors
+        .into_iter()
+        .map(|error| error.diagnostic.message)
+        .collect();
+    errors.sort();
+    (
+        errors,
+        [hint, lens, symbol],
+        !doc.line_style(0).is_empty(),
+        progresses
+            .values()
+            .map(|progress| progress.title.clone())
+            .collect(),
+    )
+}
+
+/// Opens a.txt with two servers, `one`'s and another that marks it "two", and waits until both
+/// have marked it. After `end` only the marks of "two" are left.
+fn what_one_server_gave_goes(
+    one: crate::language_server::Script,
+    end: impl FnOnce(&mut Lapce),
+) {
+    use crate::language_server::Script;
+    let names = |names: &[&str]| -> Vec<String> {
+        names.iter().map(|name| name.to_string()).collect()
+    };
+    let mut lapce = Lapce::start(
+        Fixture::new()
+            .file("a.txt", "alpha\n")
+            .language_server(one)
+            .language_server_named("other", Script::new().marks("two")),
+    );
+    open_confirmed(&mut lapce, "a.txt");
+    let both = names(&["one", "two"]);
+    wait_for_marks(&lapce, |(errors, marks, colours, progress)| {
+        let mut progress = progress.clone();
+        progress.sort();
+        *errors == both
+            && marks.iter().all(Option::is_some)
+            && *colours
+            && progress == both
+    });
+    end(&mut lapce);
+    let two = names(&["two"]);
+    let all = [(); 3].map(|()| Some("two".to_string()));
+    wait_for_marks(&lapce, |marks| {
+        *marks == (two.clone(), all.clone(), true, two.clone())
+    });
+    // The last one's go too, with no server left to ask.
+    turn_off(&mut lapce, "other");
+    wait_for_marks(&lapce, |marks| {
+        *marks == (vec![], [None, None, None], false, vec![])
+    });
+}
+
+fn wait_for_marks(lapce: &Lapce, is_as_it_should_be: impl Fn(&Marks) -> bool) {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        let marks = read_first_tab(lapce, marks);
+        if is_as_it_should_be(&marks) {
+            return;
+        }
+        assert!(std::time::Instant::now() < end, "{marks:?}");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+fn turn_off(lapce: &mut Lapce, name: &str) {
+    let volt = lapce_rpc::plugin::VoltInfo {
+        name: name.to_string(),
+        version: "0.1.0".to_string(),
+        display_name: name.to_string(),
+        author: "test".to_string(),
+        description: String::new(),
+        repository: None,
+        wasm: true,
+        updated_at_ts: 0,
+    };
+    with_first_tab(lapce, move |tab| tab.plugin.disable_volt(volt));
+}
+
+fn what_a_server_gave_goes_when_its_plugin_is_turned_off() {
+    let one = crate::language_server::Script::new().marks("one");
+    what_one_server_gave_goes(one, |lapce| {
+        turn_off(lapce, "scripted-language-server")
+    });
+}
+
+fn what_a_server_gave_goes_when_it_dies() {
+    let one = crate::language_server::Script::new().marks("one");
+    what_one_server_gave_goes(one.exit_on_signal(), |lapce| {
+        lapce.fixture.signal_server()
     });
 }
 

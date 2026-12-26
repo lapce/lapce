@@ -2244,6 +2244,12 @@ impl WindowTabData {
                     });
                 }
             }
+            CoreNotification::ServerEnded {} => {
+                let docs = self.main_split.docs.get_untracked();
+                for doc in docs.values() {
+                    doc.renew_what_servers_gave();
+                }
+            }
             CoreNotification::TerminalProcessStopped { term_id, exit_code } => {
                 debug!("TerminalProcessStopped {:?}, {:?}", term_id, exit_code);
                 if let Err(err) = self

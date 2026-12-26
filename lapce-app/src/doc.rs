@@ -1234,8 +1234,22 @@ impl Doc {
         self.line_styles.borrow().get(&line).cloned().unwrap()
     }
 
+    /// Asks the servers that are left for all that one of them can have given. What none of them
+    /// gives goes.
+    pub fn renew_what_servers_gave(&self) {
+        self.ask_semantic_styles(true);
+        self.ask_inlay_hints(true);
+        self.ask_document_symbol(true);
+        self.get_code_lens();
+        self.clear_code_actions();
+    }
+
     /// Request semantic styles for the buffer from the LSP through the proxy.
     pub fn get_semantic_styles(&self) {
+        self.ask_semantic_styles(false);
+    }
+
+    fn ask_semantic_styles(&self, or_none: bool) {
         if !self.loaded() {
             return;
         }
@@ -1252,14 +1266,16 @@ impl Doc {
             .with_untracked(|b| (b.atomic_rev(), b.rev(), b.len()));
 
         let doc = self.clone();
-        let send = self.scope.create_sender(move |styles| {
-            if let Some(styles) = styles {
-                if doc.buffer.with_untracked(|b| b.rev()) == rev {
-                    doc.semantic_styles.set(Some(styles));
+        let send = self
+            .scope
+            .create_sender(move |styles: Option<Spans<Style>>| {
+                if (styles.is_some() || or_none)
+                    && doc.buffer.with_untracked(|b| b.rev()) == rev
+                {
+                    doc.semantic_styles.set(styles);
                     doc.clear_style_cache();
                 }
-            }
-        });
+            });
 
         self.common.proxy.get_semantic_tokens(path, move |result| {
             if let Ok(ProxyResponse::GetSemanticTokens { styles }) = result {
@@ -1312,6 +1328,8 @@ impl Doc {
                         return;
                     };
                     doc.code_lens.update(|code_lens| {
+                        // It can have been asked for twice.
+                        code_lens.clear();
                         for codelens in codelens {
                             if codelens.command.is_none() {
                                 continue;
@@ -1341,6 +1359,10 @@ impl Doc {
     }
 
     pub fn get_document_symbol(&self) {
+        self.ask_document_symbol(false);
+    }
+
+    fn ask_document_symbol(&self, or_none: bool) {
         let cx = self.scope;
         let doc = self.clone();
         let rev = self.rev();
@@ -1370,6 +1392,8 @@ impl Doc {
                         doc.document_symbol_data.update(|symbol| {
                             *symbol = symbol_new;
                         });
+                    } else if or_none {
+                        doc.document_symbol_data.set(None);
                     }
                 }
             });
@@ -1382,6 +1406,10 @@ impl Doc {
 
     /// Request inlay hints for the buffer from the LSP through the proxy.
     pub fn get_inlay_hints(&self) {
+        self.ask_inlay_hints(false);
+    }
+
+    fn ask_inlay_hints(&self, or_none: bool) {
         if !self.loaded() {
             return;
         }
@@ -1400,7 +1428,7 @@ impl Doc {
         let doc = self.clone();
         let send = self.scope.create_sender(move |hints| {
             if doc.buffer.with_untracked(|b| b.rev()) == rev {
-                doc.inlay_hints.set(Some(hints));
+                doc.inlay_hints.set(hints);
                 doc.clear_text_cache();
             }
         });
@@ -1421,7 +1449,9 @@ impl Doc {
                     );
                 }
                 let hints = hints_span.build();
-                send(hints);
+                send(Some(hints));
+            } else if or_none {
+                send(None);
             }
         });
     }

@@ -219,6 +219,8 @@ impl PluginCatalog {
             |_| {},
         );
         plugin.shutdown();
+        self.plugin_rpc.given.lock().take_back(plugin.plugin_id);
+        self.plugin_rpc.core_rpc.server_ended();
     }
 
     fn start_unactivated_volts(&mut self, to_be_activated: Vec<VoltID>) {
@@ -537,7 +539,7 @@ impl PluginCatalog {
                     Some(spawned_by) => self.ended.contains(&spawned_by),
                     None => self.stopped.contains(&plugin.volt_id),
                 };
-                if is_ended {
+                if is_ended || self.ended.contains(&plugin.plugin_id) {
                     self.end(plugin);
                     return;
                 }
@@ -585,6 +587,13 @@ impl PluginCatalog {
                     }
                 }
             }
+            ServerStopped(server) => match self.plugins.remove(&server) {
+                Some(server) => self.end(server),
+                None => {
+                    // It can have died before the word that it runs is here.
+                    self.ended.insert(server);
+                }
+            },
             InstallVolt(volt) => {
                 tracing::debug!("InstallVolt {:?}", volt);
                 let workspace = self.workspace.clone();

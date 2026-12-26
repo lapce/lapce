@@ -40,6 +40,8 @@
 - Fix an open file that never takes another program's changes when it was opened through a linked folder or a link
 - Fix a crash that lost unsaved text after another program deleted an open file: its tabs now stay with their text, marked as deleted, and a save writes the file again
 - Show a message when a file can't be saved
+- Fix errors, inlay hints, code lenses, semantic colours, symbols and progress that stayed after the language server that gave them had ended or its plugin was turned off
+- Fix errors of one language server that vanished when another told of the same file
 - Fix a crash, or a message closed that nobody had read, on closing messages with quick clicks on their X
 - Fix the terminal panel growing to its full height, or back, on two quick clicks on its + or on a tab's X
 - Fix a save writing over what another program or window had written to the file: Lapce now marks a file that has changed on disk and asks before it overwrites it

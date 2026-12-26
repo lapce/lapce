@@ -1,5 +1,6 @@
 pub mod catalog;
 pub mod dap;
+mod given;
 pub mod lsp;
 pub mod psp;
 pub mod wasi;
@@ -82,6 +83,7 @@ use tar::Archive;
 use self::{
     catalog::PluginCatalog,
     dap::DapRpcHandler,
+    given::Given,
     psp::{CloneableCallback, PluginServerRpcHandler, RpcCallback},
     wasi::{load_volt, start_volt},
 };
@@ -159,6 +161,8 @@ pub enum PluginCatalogNotification {
     UpdatePluginConfigs(HashMap<String, HashMap<String, serde_json::Value>>),
     UnactivatedVolts(Vec<VoltMetadata>),
     PluginServerLoaded(PluginServerRpcHandler),
+    /// The process of a language server has ended, by itself or as it was told to.
+    ServerStopped(PluginId),
     InstallVolt(VoltInfo),
     StopVolt(VoltInfo),
     EnableVolt(VoltInfo),
@@ -224,6 +228,7 @@ pub struct PluginCatalogRpcHandler {
     proxy_rpc: ProxyRpcHandler,
     plugin_tx: Sender<PluginCatalogRpc>,
     plugin_rx: Arc<Mutex<Option<Receiver<PluginCatalogRpc>>>>,
+    given: Arc<Mutex<Given>>,
     #[allow(dead_code)]
     id: Arc<AtomicU64>,
     #[allow(dead_code, clippy::type_complexity)]
@@ -234,6 +239,7 @@ impl PluginCatalogRpcHandler {
     pub fn new(core_rpc: CoreRpcHandler, proxy_rpc: ProxyRpcHandler) -> Self {
         let (plugin_tx, plugin_rx) = crossbeam_channel::unbounded();
         Self {
+            given: Arc::new(Mutex::new(Given::new(core_rpc.clone()))),
             core_rpc,
             proxy_rpc,
             plugin_tx,
@@ -1359,6 +1365,10 @@ impl PluginCatalogRpcHandler {
         self.catalog_notification(PluginCatalogNotification::PluginServerLoaded(
             plugin,
         ))
+    }
+
+    pub fn server_stopped(&self, server: PluginId) -> Result<()> {
+        self.catalog_notification(PluginCatalogNotification::ServerStopped(server))
     }
 
     pub fn update_plugin_configs(
