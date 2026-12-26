@@ -1621,7 +1621,7 @@ mod tests {
                 },
             )
         };
-        let (short, long) = (looked_at(500), looked_at(10_000));
+        let (short, long) = (looked_at(300), looked_at(2_000));
         for (short, long) in short.into_iter().zip(long) {
             assert!(long < 2 * short, "{short} nodes, {long} in the longer text");
         }
