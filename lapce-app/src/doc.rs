@@ -77,6 +77,7 @@ use smallvec::SmallVec;
 use crate::{
     alert::AlertButton,
     command::{CommandKind, InternalCommand, LapceCommand},
+    completion::{CompletionData, CompletionStatus},
     config::{LapceConfig, color::LapceColor},
     editor::{EditorData, compute_screen_lines, gutter::FoldingRanges},
     find::{Find, FindProgress, FindResult},
@@ -927,6 +928,7 @@ impl Doc {
                     );
                 }
             }
+            self.update_completion(deltas.iter().map(|(_, delta, _)| delta));
             self.update_inline_completion(deltas.iter().map(|(_, delta, _)| delta));
         });
 
@@ -1976,6 +1978,26 @@ impl Doc {
         if self.inline_completion.with_untracked(Option::is_some) {
             self.inline_completion.set(None);
             self.clear_text_cache();
+        }
+    }
+
+    /// Closes the completion if edits of this file put it out of place.
+    fn update_completion<'a>(&self, deltas: impl Iterator<Item = &'a RopeDelta>) {
+        let completion = self.common.completion;
+        let is_here = |completion: &CompletionData| {
+            completion.status != CompletionStatus::Inactive
+                && self
+                    .content
+                    .with_untracked(|c| c.path() == Some(&completion.path))
+        };
+        if !completion.with_untracked(is_here) {
+            return;
+        }
+        completion.update(|completion| {
+            deltas.for_each(|delta| completion.apply_delta(delta));
+        });
+        if !completion.with_untracked(is_here) {
+            self.clear_completion_lens();
         }
     }
 

@@ -791,6 +791,10 @@ pub const ALL: &[Test] = &[
         the_next_inline_completion_is_the_one_shown,
     ),
     Test::headless_only(
+        "an_edit_before_the_word_closes_its_completion",
+        an_edit_before_the_word_closes_its_completion,
+    ),
+    Test::headless_only(
         "the_completion_lens_loses_a_letter_for_each_one_typed",
         the_completion_lens_loses_a_letter_for_each_one_typed,
     ),
@@ -7822,6 +7826,55 @@ fn the_next_inline_completion_is_the_one_shown() {
     }
     lapce.press_key("[", &["alt"]);
     wait_for_inline_completion(&lapce, "anic", (1, 1));
+}
+
+/// The places in its items are those of the text before the edit.
+fn an_edit_before_the_word_closes_its_completion() {
+    use floem::reactive::SignalWith;
+    use lapce_app::completion::CompletionStatus;
+
+    use crate::language_server::Script;
+    let is_open = |lapce: &Lapce| {
+        with_active_editor(lapce, |editor| {
+            editor.common.completion.with_untracked(|completion| {
+                completion.status != CompletionStatus::Inactive
+                    && !completion.filtered_items.is_empty()
+            })
+        })
+    };
+    let script = Script::new().completion("zebra", "zebra");
+    let fixture = Fixture::new().file("a.txt", "\nalpha\n");
+    let mut lapce = Lapce::start(fixture.language_server(script));
+    open_confirmed(&mut lapce, "a.txt");
+    with_active_editor(&lapce, |editor| {
+        use floem::reactive::SignalUpdate;
+        use lapce_core::{cursor::CursorAffinity, selection::Selection};
+        editor.cursor().update(|cursor| {
+            cursor.set_insert(Selection::caret(0, CursorAffinity::Backward))
+        });
+    });
+    lapce.settle();
+    type_z_for_completion(&mut lapce);
+    lapce.wait_until_app("the completion opens", is_open);
+    with_active_editor(&lapce, |editor| {
+        let end = editor.doc().buffer.with_untracked(|b| b.to_string()).len();
+        replace_in_file(&editor.doc(), end..end, "x")
+    });
+    lapce.settle();
+    assert!(is_open(&lapce), "an edit after the word leaves it");
+    with_active_editor(&lapce, |editor| {
+        replace_in_file(&editor.doc(), 0..0, "\u{f6}\n")
+    });
+    lapce.settle();
+    assert!(!is_open(&lapce), "an edit before the word closes it");
+    lapce.type_keys("e");
+    lapce.wait_until_app("the next letter asks anew", is_open);
+    lapce.press_key("Enter", &[]);
+    lapce.settle();
+    assert_eq!(
+        lapce.document_text("a.txt").as_deref(),
+        Some("\u{f6}\nzebra\nalpha\nx")
+    );
 }
 
 fn the_completion_lens_loses_a_letter_for_each_one_typed() {
