@@ -904,6 +904,21 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_letter_typed_into_a_wrapped_diff_leaves_its_sides_level", diff::a_letter_typed_into_a_wrapped_diff_leaves_its_sides_level),
     Test::headless_only("a_drag_over_a_bar_selects_what_the_pointer_has_passed", diff::a_drag_over_a_bar_selects_what_the_pointer_has_passed),
     Test::headless_only("a_diff_has_a_row_for_the_empty_line_at_its_end", diff::a_diff_has_a_row_for_the_empty_line_at_its_end),
+    Test::headless_only("a_plugins_page_moves_to_a_new_group", diff::a_plugins_page_moves_to_a_new_group),
+    Test::headless_only("a_tab_of_another_kind_moves_to_a_new_group", diff::a_tab_of_another_kind_moves_to_a_new_group),
+    Test::headless_only("a_diff_whose_split_goes_moves_up_with_its_group", diff::a_diff_whose_split_goes_moves_up_with_its_group),
+    Test::headless_only("a_diffs_tab_dropped_in_another_group_goes_there", diff::a_diffs_tab_dropped_in_another_group_goes_there),
+    Test::headless_only("a_diffs_tab_dropped_at_the_edge_makes_a_group_of_it", diff::a_diffs_tab_dropped_at_the_edge_makes_a_group_of_it),
+    Test::headless_only("a_diff_moved_to_another_group_stays_whole", diff::a_diff_moved_to_another_group_stays_whole),
+    Test::headless_only("a_heads_text_that_comes_after_the_close_finds_nobody", diff::a_heads_text_that_comes_after_the_close_finds_nobody),
+    Test::headless_only("a_split_diff_keeps_the_head_until_both_are_closed", diff::a_split_diff_keeps_the_head_until_both_are_closed),
+    Test::headless_only("a_diff_asked_for_again_keeps_its_head", diff::a_diff_asked_for_again_keeps_its_head),
+    Test::headless_only("another_file_in_a_diffs_tab_lets_go_of_the_firsts_head", diff::another_file_in_a_diffs_tab_lets_go_of_the_firsts_head),
+    Test::headless_only("a_closed_diff_lets_go_of_the_heads_text", diff::a_closed_diff_lets_go_of_the_heads_text),
+    Test::headless_only("a_diff_that_wraps_at_a_fixed_width_stands_level", diff::a_diff_that_wraps_at_a_fixed_width_stands_level),
+    Test::headless_only("a_diff_that_does_not_wrap_has_the_rows_of_line_separators", diff::a_diff_that_does_not_wrap_has_the_rows_of_line_separators),
+    Test::headless_only("a_diff_stays_level_over_lines_that_come_into_view", diff::a_diff_stays_level_over_lines_that_come_into_view),
+    Test::headless_only("a_letter_in_a_diff_lays_out_no_line_far_away", diff::a_letter_in_a_diff_lays_out_no_line_far_away),
     Test::headless_only("a_file_that_the_head_does_not_have_keeps_it_when_that_is_told_late", diff::a_file_that_the_head_does_not_have_keeps_it_when_that_is_told_late),
     Test::headless_only("an_edit_that_leaves_the_rows_as_they_are_moves_the_first_line_too", diff::an_edit_that_leaves_the_rows_as_they_are_moves_the_first_line_too),
     Test::headless_only("a_zoomed_diff_keeps_its_first_line_at_another_width", diff::a_zoomed_diff_keeps_its_first_line_at_another_width),
@@ -2048,7 +2063,7 @@ fn without_the_flags_lapce_reaches_the_proxy() {
 }
 
 /// Opens `name` from the explorer and confirms its tab, so another file opens beside it.
-fn open_confirmed(lapce: &mut Lapce, name: &str) {
+pub fn open_confirmed(lapce: &mut Lapce, name: &str) {
     lapce.settle();
     lapce.click_node(&format!("Label value=\"{name}\""));
     lapce.settle();
@@ -3269,7 +3284,7 @@ fn lapce_focus(lapce: &Lapce) -> lapce_app::window_tab::Focus {
 }
 
 /// Runs `change` on the first window tab, on the main thread. Headless only.
-fn with_first_tab(
+pub fn with_first_tab(
     lapce: &mut Lapce,
     change: impl FnOnce(&lapce_app::window_tab::WindowTabData) + Send + 'static,
 ) {
@@ -11395,7 +11410,7 @@ fn a_search_builds_the_files_that_show() {
 }
 
 /// Drags from the middle of one box to `part` of the width of another.
-fn drag(
+pub fn drag(
     lapce: &mut Lapce,
     from: (f64, f64, f64, f64),
     to: (f64, f64, f64, f64),

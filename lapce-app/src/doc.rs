@@ -512,13 +512,15 @@ impl Doc {
     }
 
     /// The file at `path` as the head has it, whose text comes later. For one that the head does
-    /// not have the text is empty.
+    /// not have the text is empty. The document has a scope of its own in `cx`, which ends
+    /// when the last editor on it has gone.
     pub fn of_the_head(
         cx: Scope,
         path: PathBuf,
         editors: Editors,
         common: Rc<CommonData>,
     ) -> Rc<Doc> {
+        let cx = cx.create_child();
         let history = DocHistory {
             path: path.clone(),
             version: "head".to_string(),
@@ -2663,6 +2665,8 @@ impl Styling for DocStyling {
         self.apply_colorization(edid, style, line, &default, attrs_list);
 
         let phantom_text = self.doc.phantom_text(edid, style, line);
+        // A style that changes how wide a letter is, such as bold, has to be in the key of a line
+        // in diff_counts.rs too: a diff keeps the number of a line's rows over a change of styles.
         for line_style in self.doc.line_style(line).iter() {
             if let Some(fg_color) = line_style.style.fg_color.as_ref() {
                 if let Some(fg_color) = config.style_color(fg_color) {
