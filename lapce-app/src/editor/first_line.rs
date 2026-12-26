@@ -302,7 +302,8 @@ impl EditorData {
             return;
         };
         let mut rows = (height / self.line_height()).ceil() as usize + 1;
-        for line in first..=self.editor.last_line() {
+        // At the end of the text the view shows lines above the first one too.
+        for line in (first..=self.editor.last_line()).chain((0..first).rev()) {
             if rows == 0 {
                 break;
             }
