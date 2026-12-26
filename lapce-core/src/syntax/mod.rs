@@ -16,6 +16,7 @@ use std::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     },
+    time::Duration,
 };
 
 use ahash::RandomState;
@@ -72,7 +73,7 @@ fn is_cancelled(flag: &AtomicUsize) -> bool {
 }
 
 /// Represents the reason why syntax highlighting failed.
-#[derive(Debug, Error, PartialEq, Eq)]
+#[derive(Clone, Debug, Error, PartialEq, Eq)]
 pub enum Error {
     #[error("Cancelled")]
     Cancelled,
@@ -472,6 +473,8 @@ impl LanguageLayer {
 pub struct SyntaxLayers {
     layers: HopSlotMap<LayerId, LanguageLayer>,
     root: LayerId,
+    /// How long the parse of one layer can take.
+    limit: Duration,
 }
 impl SyntaxLayers {
     pub fn new_empty(config: Arc<HighlightConfiguration>) -> SyntaxLayers {
@@ -499,7 +502,11 @@ impl SyntaxLayers {
         let mut layers = HopSlotMap::default();
         let root = layers.insert(root_layer);
 
-        let mut syntax = SyntaxLayers { root, layers };
+        let mut syntax = SyntaxLayers {
+            root,
+            layers,
+            limit: Duration::from_millis(500),
+        };
 
         let cancel_flag = AtomicUsize::new(0);
         if let Some(source) = source {
@@ -648,7 +655,8 @@ impl SyntaxLayers {
 
         PARSER.with(|ts_parser| {
             let ts_parser = &mut ts_parser.borrow_mut();
-            ts_parser.parser.set_timeout_micros(1000 * 500); // half a second is pretty generours
+            let limit = self.limit.as_micros() as u64;
+            ts_parser.parser.set_timeout_micros(limit);
             let mut cursor = ts_parser.cursors.pop().unwrap_or_default();
             // TODO: might need to set cursor range
             cursor.set_byte_range(0..usize::MAX);
@@ -1308,65 +1316,107 @@ mod tests {
         assert_eq!(None, iter.next());
     }
 
-    /// The predicate has the text of each string read.
-    const QUERY: &str = r#"((string) @string (#match? @string "."))"#;
+    /// The predicates have the text of each string and number read. The text in a string is JSON
+    /// too.
+    const QUERY: &str = r#"
+        ((string) @string (#match? @string "."))
+        ((number) @constant (#match? @constant "."))
+    "#;
+    const EMBEDDED: &str = r#"
+        ((string_content) @injection.content (#set! injection.language "json"))
+    "#;
+
+    /// The parser looks at its limits after some steps alone, for which a text has to be long.
+    const MANY: usize = 1000;
 
     fn json(text: &str) -> Syntax {
         let language = tree_sitter_json::language();
-        let config = HighlightConfiguration::new(language, QUERY, "", "").unwrap();
+        let config =
+            HighlightConfiguration::new(language, QUERY, EMBEDDED, "").unwrap();
+        let config = Arc::new(config);
+        highlight::set_highlight_config(LapceLanguage::Json, config.clone());
         let mut syntax = Syntax::from_language(LapceLanguage::Json);
-        syntax.layers = Some(SyntaxLayers::new_empty(Arc::new(config)));
         syntax.parse(1, Rope::from(text), None).unwrap();
         syntax
     }
 
-    /// The parts of the text that have a colour, in one.
-    fn coloured(syntax: &Syntax) -> String {
+    /// The parts of the text that have the colour, in one.
+    fn coloured(syntax: &Syntax, colour: &str) -> String {
         let styles = syntax.styles.as_ref().expect("colours");
         styles
             .iter()
+            .filter(|(_, style)| style.fg_color.as_deref() == Some(colour))
             .map(|(range, _)| syntax.text.slice_to_cow(range.start()..range.end()))
             .collect()
     }
 
-    fn list(word: &str) -> String {
-        format!("[{}1]", format!("\"{word}\", ").repeat(1000))
+    fn strings(word: &str) -> String {
+        format!("[{}1]", format!("\"{word}\", ").repeat(MANY))
     }
 
-    /// In the new text the strings are elsewhere, and where they were is inside of a letter.
-    #[test]
-    fn a_cancelled_parse_leaves_the_colours_and_the_next_one_makes_them() {
-        let mut syntax = json(&list("abc"));
-        assert_eq!(coloured(&syntax), "\"abc\"".repeat(1000));
+    /// Claims that `parse` of another text gives `err`, and leaves the colours as they are, whatever
+    /// is at the places of the old text in the new one, and that they are made by the next parse.
+    #[track_caller]
+    fn assert_colours_stay(fail: impl Fn(&mut Syntax), err: Error) {
+        let syntax = json(&strings("a.b"));
+        let old = "\"a.b\"".repeat(MANY);
+        assert_eq!(coloured(&syntax, "string"), old);
+        for text in [strings("\u{5b57}\u{2192}"), strings("a"), strings("a.b.c")] {
+            let mut failed = syntax.clone();
+            fail(&mut failed);
+            let parsed = failed.parse(2, Rope::from(&text), None);
+            assert_eq!(parsed, Err(err.clone()));
+            assert_eq!(failed.rev, 1);
+            assert_eq!(coloured(&failed, "string"), old);
 
-        let wide = list("\u{5b57}\u{2192}");
-        let mut cancelled = syntax.clone();
-        cancelled.cancel_flag.store(1, Ordering::Relaxed);
-        let parsed = cancelled.parse(2, Rope::from(&wide), None);
-        assert_eq!(parsed, Err(Error::Cancelled));
-        assert_eq!(cancelled.rev, 1);
-        assert_eq!(coloured(&cancelled), "\"abc\"".repeat(1000));
-
-        syntax.cancel_flag = Default::default();
-        syntax.parse(3, Rope::from(&wide), None).unwrap();
-        assert_eq!(coloured(&syntax), "\"\u{5b57}\u{2192}\"".repeat(1000));
+            let mut next = syntax.clone();
+            next.parse(3, Rope::from(&text), None).unwrap();
+            let word = text.split(',').next().unwrap().trim_start_matches('[');
+            assert_eq!(coloured(&next, "string"), word.repeat(MANY));
+        }
     }
 
-    /// As one that takes too long does.
     #[test]
-    fn a_parse_that_fails_leaves_the_colours_and_the_next_one_makes_them() {
-        let mut syntax = json(&list("abc"));
-        let wide = list("\u{5b57}\u{2192}");
-        let mut failed = syntax.clone();
-        let layers = failed.layers.as_mut().unwrap();
-        let root = &mut layers.layers[layers.root];
-        // Ranges have to be in order.
-        root.ranges.push(root.ranges[0]);
-        let parsed = failed.parse(2, Rope::from(&wide), None);
-        assert_eq!(parsed, Err(Error::InvalidRanges));
-        assert_eq!(coloured(&failed), "\"abc\"".repeat(1000));
+    fn a_cancelled_parse_leaves_the_colours() {
+        let cancel = |syntax: &mut Syntax| {
+            syntax.cancel_flag = Arc::new(AtomicUsize::new(1));
+        };
+        assert_colours_stay(cancel, Error::Cancelled);
+    }
 
-        syntax.parse(3, Rope::from(&wide), None).unwrap();
-        assert_eq!(coloured(&syntax), "\"\u{5b57}\u{2192}\"".repeat(1000));
+    #[test]
+    fn a_parse_that_takes_too_long_leaves_the_colours() {
+        let hurry = |syntax: &mut Syntax| {
+            syntax.layers.as_mut().unwrap().limit = Duration::from_micros(1);
+        };
+        assert_colours_stay(hurry, Error::TimedOut);
+    }
+
+    /// The file is one string to its own language, which is soon parsed.
+    #[test]
+    fn an_embedded_language_that_takes_too_long_has_no_colours() {
+        let numbers = |before: &str| {
+            let numbers = "123, ".repeat(MANY);
+            format!("\"{before}[{numbers}1]\"")
+        };
+        let old = numbers("");
+        let syntax = json(&old);
+        assert_eq!(coloured(&syntax, "constant"), "123".repeat(MANY) + "1");
+        for text in [numbers("\u{5b57}\u{2192}"), "\"[1]\"".to_string()] {
+            let mut slow = syntax.clone();
+            slow.layers.as_mut().unwrap().limit = Duration::from_micros(1);
+            let parsed = slow.parse(2, Rope::from(&text), None);
+            assert_eq!(parsed, Ok(()));
+            assert!(coloured(&slow, "string").starts_with('"'));
+
+            slow.layers.as_mut().unwrap().limit = Duration::from_secs(5);
+            slow.parse(3, Rope::from(&text), None).unwrap();
+            assert!(coloured(&slow, "constant").ends_with('1'));
+        }
+        let mut slow = syntax.clone();
+        slow.layers.as_mut().unwrap().limit = Duration::from_micros(1);
+        slow.parse(2, Rope::from(numbers("\u{5b57}")), None)
+            .unwrap();
+        assert_eq!(coloured(&slow, "constant"), "");
     }
 }
