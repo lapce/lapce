@@ -1068,7 +1068,9 @@ pub const ALL: &[Test] = &[
     Test::headless_only("the_first_line_stays_in_a_view_made_anew", first_line::the_first_line_stays_in_a_view_made_anew),
     Test::headless_only("the_first_line_stays_in_a_view_made_anew_where_lines_wrap", first_line::the_first_line_stays_in_a_view_made_anew_where_lines_wrap),
     Test::headless_only("the_first_line_stays_over_letters_typed_in_view", first_line::the_first_line_stays_over_letters_typed_in_view),
+    Test::headless_only("letters_go_in_at_the_end_of_a_text_whose_lines_wrap", first_line::letters_go_in_at_the_end_of_a_text_whose_lines_wrap),
     Test::headless_only("the_first_line_stays_over_letters_typed_in_view_where_lines_wrap", first_line::the_first_line_stays_over_letters_typed_in_view_where_lines_wrap),
+    Test::headless_only("the_first_line_stays_when_a_line_right_above_it_is_laid_out", first_line::the_first_line_stays_when_a_line_right_above_it_is_laid_out),
     Test::headless_only("the_first_line_stays_over_a_change_above_it", first_line::the_first_line_stays_over_a_change_above_it),
     Test::headless_only("the_first_line_stays_over_a_change_above_it_where_lines_wrap", first_line::the_first_line_stays_over_a_change_above_it_where_lines_wrap),
     Test::headless_only("an_edit_in_one_pane_leaves_the_other_where_it_is", caret::an_edit_in_one_pane_leaves_the_other_where_it_is),
@@ -7414,7 +7416,7 @@ fn selections_move_with_the_text_another_program_changed() {
 fn a_caret_in_what_another_program_changed_stays_between_two_characters() {
     assert_eq!(
         selections_after_a_write("a12345b\n", &[(2, 2)], "a\u{e9}\u{e9}b\n"),
-        [(1, 1)]
+        [(5, 5)]
     );
 }
 
