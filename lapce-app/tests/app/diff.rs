@@ -1349,7 +1349,6 @@ pub fn a_bar_expands_after_an_edit_on_the_left_side_alone() {
     let [left, right] =
         ["was", "now"].map(|text| lines_with(text, &[10, 30, 50], 60));
     let mut lapce = open_two_files(&left, &right, 1500, 1800);
-    let expand = "Label value=\"Expand All\"";
     let before = hidden_lines(&lapce);
     assert_eq!(before.len(), 4);
     diff_editor(&lapce, |diff| {
@@ -1361,7 +1360,14 @@ pub fn a_bar_expands_after_an_edit_on_the_left_side_alone() {
     });
     lapce.settle();
     assert_eq!(hidden_lines(&lapce), before);
+    expand_the_last_bar(&mut lapce);
+    assert_eq!(hidden_lines(&lapce), before[..3], "the last bar has gone");
+}
+
+/// By a click on its button.
+fn expand_the_last_bar(lapce: &mut Lapce) {
     let outline = lapce.snapshot();
+    let expand = "Label value=\"Expand All\"";
     let buttons = outline.lines().filter(|line| line.contains(expand));
     let last = buttons
         .filter_map(bounds)
@@ -1369,7 +1375,6 @@ pub fn a_bar_expands_after_an_edit_on_the_left_side_alone() {
     let (x, y, width, height) = last.expect("a bar with bounds");
     lapce.click_at(x + width / 2.0, y + height / 2.0);
     lapce.settle();
-    assert_eq!(hidden_lines(&lapce), before[..3], "the last bar has gone");
 }
 
 /// Claims that each side's text stands where its editor takes it to be, and both at one height.
@@ -2074,17 +2079,18 @@ fn first_line(lapce: &Lapce) -> String {
     first.expect("a line of the right side at the top")
 }
 
+const NO_ROOM_BELOW: &str = "[editor]\nscroll-beyond-last-line = false\n";
+
 /// A diff in a wide window, whose view was at the end in a narrow one. There are fewer rows,
 /// and the view cannot go as far down as the line that was at its top.
-fn held_short_by_the_end() -> Lapce {
+fn held_short_by_the_end() -> (Lapce, String) {
     let [left, right] = ["was", "now"].map(long_and_short);
-    let settings = "[editor]\nscroll-beyond-last-line = false\n";
-    let mut lapce = open_two_files_with(settings, &left, &right, 900, 1100);
+    let mut lapce = open_two_files_with(NO_ROOM_BELOW, &left, &right, 900, 1100);
     turn_the_wheel(&mut lapce, -1000.0);
     let narrow = first_line(&lapce);
     resized_window_layout(&mut lapce, 1500, 1100);
     assert_ne!(first_line(&lapce), narrow, "the end holds it short");
-    lapce
+    (lapce, narrow)
 }
 
 fn turn_the_wheel(lapce: &mut Lapce, down: f32) {
@@ -2095,7 +2101,7 @@ fn turn_the_wheel(lapce: &mut Lapce, down: f32) {
 }
 
 pub fn a_view_that_the_end_holds_short_keeps_the_line_it_got() {
-    let mut lapce = held_short_by_the_end();
+    let (mut lapce, _) = held_short_by_the_end();
     let first = first_line(&lapce);
     for n in 0..4 {
         edit_lines(&mut lapce, true, 140..140, "put in\n".to_string());
@@ -2105,14 +2111,41 @@ pub fn a_view_that_the_end_holds_short_keeps_the_line_it_got() {
 }
 
 pub fn a_view_back_at_the_end_keeps_the_line_it_got() {
-    let mut lapce = held_short_by_the_end();
+    let (mut lapce, _) = held_short_by_the_end();
     let first = first_line(&lapce);
     turn_the_wheel(&mut lapce, 10.0);
     assert_ne!(first_line(&lapce), first);
     turn_the_wheel(&mut lapce, -1000.0);
     assert_eq!(first_line(&lapce), first, "at the end again");
-    edit_lines(&mut lapce, true, 140..140, "put in\n".to_string());
-    assert_eq!(first_line(&lapce), first, "a line put in");
+    resized_window_layout(&mut lapce, 900, 1100);
+    assert_eq!(first_line(&lapce), first, "narrow again");
+}
+
+/// As a panel that opens and closes makes it.
+pub fn a_view_held_short_goes_back_with_the_width() {
+    let (mut lapce, narrow) = held_short_by_the_end();
+    resized_window_layout(&mut lapce, 900, 1100);
+    assert_eq!(first_line(&lapce), narrow);
+}
+
+pub fn a_view_held_short_stays_as_a_bar_opens() {
+    let changed: Vec<usize> = (0..18).map(|n| 10 + n * 20).collect();
+    let [left, right] = ["was", "now"].map(|to| {
+        let lines = lines_with(to, &changed, 370);
+        lines.replace("here", &"words that go on ".repeat(5))
+    });
+    let mut lapce = open_two_files_with(NO_ROOM_BELOW, &left, &right, 900, 1100);
+    turn_the_wheel(&mut lapce, -1000.0);
+    let narrow = first_line(&lapce);
+    resized_window_layout(&mut lapce, 1500, 1100);
+    let (first, top) = (first_line(&lapce), sides(&lapce).view[1].y0);
+    assert_ne!(first, narrow, "the end holds it short");
+    let bars = hidden_lines(&lapce).len();
+    expand_the_last_bar(&mut lapce);
+    assert_eq!(hidden_lines(&lapce).len(), bars - 1);
+    assert_eq!(first_line(&lapce), first);
+    let off = sides(&lapce).view[1].y0 - top;
+    assert!(off.abs() < 1.0, "{off} px off");
 }
 
 pub fn a_view_within_a_row_stays_within_it() {

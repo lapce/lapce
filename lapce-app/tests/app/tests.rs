@@ -904,6 +904,8 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_letter_typed_into_a_wrapped_diff_leaves_its_sides_level", diff::a_letter_typed_into_a_wrapped_diff_leaves_its_sides_level),
     Test::headless_only("a_view_that_the_end_holds_short_keeps_the_line_it_got", diff::a_view_that_the_end_holds_short_keeps_the_line_it_got),
     Test::headless_only("a_view_back_at_the_end_keeps_the_line_it_got", diff::a_view_back_at_the_end_keeps_the_line_it_got),
+    Test::headless_only("a_view_held_short_goes_back_with_the_width", diff::a_view_held_short_goes_back_with_the_width),
+    Test::headless_only("a_view_held_short_stays_as_a_bar_opens", diff::a_view_held_short_stays_as_a_bar_opens),
     Test::headless_only("a_view_within_a_row_stays_within_it", diff::a_view_within_a_row_stays_within_it),
     Test::headless_only("hidden_lines_shown_above_the_view_give_it_another_first_line", diff::hidden_lines_shown_above_the_view_give_it_another_first_line),
     Test::headless_only("a_diff_opens_three_rows_above_a_difference_that_is_far_down", diff::a_diff_opens_three_rows_above_a_difference_that_is_far_down),
