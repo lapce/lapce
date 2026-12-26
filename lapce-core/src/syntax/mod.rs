@@ -1413,10 +1413,16 @@ mod tests {
             slow.parse(3, Rope::from(&text), None).unwrap();
             assert!(coloured(&slow, "constant").ends_with('1'));
         }
+        // As long as the old text, so that it is in the layer of the old one.
+        let as_long = old.replacen(
+            "123, 123, 123, ",
+            "a\u{5b57}\u{5b57}\u{5b57}\u{5b57}, ",
+            1,
+        );
+        assert_eq!(as_long.len(), old.len());
         let mut slow = syntax.clone();
         slow.layers.as_mut().unwrap().limit = Duration::from_micros(1);
-        slow.parse(2, Rope::from(numbers("\u{5b57}")), None)
-            .unwrap();
+        slow.parse(2, Rope::from(&as_long), None).unwrap();
         assert_eq!(coloured(&slow, "constant"), "");
     }
 }
