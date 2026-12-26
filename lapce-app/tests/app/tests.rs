@@ -1104,6 +1104,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("typing_in_prose_wrapped_at_the_editor_is_laid_out_once", wrapped::typing_in_prose_wrapped_at_the_editor_is_laid_out_once),
     Test::headless_only("typing_in_prose_wrapped_at_a_width_is_laid_out_once", wrapped::typing_in_prose_wrapped_at_a_width_is_laid_out_once),
     Test::headless_only("the_first_line_stays_whenever_the_rows_above_it_change", first_line::the_first_line_stays_whenever_the_rows_above_it_change),
+    Test::headless_only("a_file_that_is_open_and_is_opened_again_keeps_its_place", first_line::a_file_that_is_open_and_is_opened_again_keeps_its_place),
     Test::headless_only("an_edit_in_one_pane_leaves_the_other_where_it_is", caret::an_edit_in_one_pane_leaves_the_other_where_it_is),
     Test::headless_only("an_edit_in_a_pane_goes_to_its_caret_after_one_in_the_other", caret::an_edit_in_a_pane_goes_to_its_caret_after_one_in_the_other),
     Test::headless_only("another_programs_text_leaves_the_views_where_they_are", caret::another_programs_text_leaves_the_views_where_they_are),

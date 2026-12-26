@@ -11,7 +11,7 @@ use lapce_app::{
         location::{EditorLocation, EditorPosition},
         view::after_layout,
     },
-    window_tab::WindowTabData,
+    window_tab::{Focus, WindowTabData},
 };
 use lapce_core::{
     buffer::rope_text::RopeText, cursor::CursorAffinity, editor::EditType,
@@ -19,7 +19,7 @@ use lapce_core::{
 };
 
 use crate::{
-    driver::{Fixture, Lapce},
+    driver::{Fixture, Lapce, bounds, find_node},
     tests::{
         drag, open_confirmed, read_first_tab, resized_window_layout, save,
         turn_wheel, with_first_tab, write_from_outside,
@@ -824,4 +824,54 @@ pub fn a_view_at_the_end_of_wrapped_text_is_split() {
         let shown = read_first_tab(&lapce, |tab| editors(tab).len());
         assert_eq!(shown, panes);
     }
+}
+
+/// The caret and the view's place of each editor of `a.txt`, from the left.
+fn places(lapce: &Lapce) -> Vec<(usize, f64)> {
+    read_first_tab(lapce, |tab| {
+        let place = |editor: &EditorData| {
+            let caret = editor.cursor().with_untracked(|c| c.offset());
+            (caret, editor.viewport().get_untracked().y0)
+        };
+        editors(tab).iter().map(place).collect()
+    })
+}
+
+/// The place kept from when a file was closed is for an editor that is made anew.
+pub fn a_file_that_is_open_and_is_opened_again_keeps_its_place() {
+    let mut lapce = start(false);
+    // The list of open editors has the name as well.
+    let click = |lapce: &mut Lapce| {
+        let outline = lapce.snapshot();
+        let item = find_node(&outline, "TreeItem \"a.txt\"").and_then(bounds);
+        let (x, y, _, height) = item.unwrap();
+        lapce.click_at(x + 80.0, y + height / 2.0);
+        lapce.settle();
+    };
+    jump(&lapce, 20, 0);
+    lapce.settle();
+    let kept = places(&lapce);
+    lapce.press_command_key("w", &[]);
+    lapce.settle();
+    assert_eq!(places(&lapce), []);
+    click(&mut lapce);
+    assert_eq!(places(&lapce), kept, "opened anew");
+
+    jump(&lapce, 150, 3);
+    lapce.settle();
+    let place = places(&lapce);
+    assert!(place[0].1 > kept[0].1 + 1000.0, "{place:?}, {kept:?}");
+    click(&mut lapce);
+    assert_eq!(places(&lapce), place, "from the explorer");
+    lapce.run_command("Go To File");
+    lapce.type_text("a.txt");
+    lapce.wait_for("the file", |o| o.contains("a.txt"));
+    lapce.settle();
+    lapce.press_key("Enter", &[]);
+    lapce.settle();
+    assert_eq!(places(&lapce), place, "from the palette");
+    let is_focused = read_first_tab(&lapce, |tab| {
+        tab.common.focus.get_untracked() == Focus::Workbench
+    });
+    assert!(is_focused, "the editor has the focus");
 }
