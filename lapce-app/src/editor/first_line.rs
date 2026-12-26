@@ -403,6 +403,12 @@ impl EditorData {
                 first.follows_caret.set(false);
                 return;
             }
+            // Begun before the changes came. A diff goes to its difference by its own means.
+            if tries > 0 && editor.diff_rows().is_some() {
+                first.caret_moved.set(false);
+                first.follows_caret.set(false);
+                return;
+            }
             if wait > 0 {
                 return editor.look_at_caret(turn, shown, tries, wait - 1);
             }

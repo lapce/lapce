@@ -2381,10 +2381,10 @@ pub fn a_diff_opens_three_rows_above_a_difference_that_is_far_down() {
 
 /// Two texts with their first difference under lines that wrap onto more rows as soon as the line
 /// numbers have a digit more, whatever the font: a row of them has a digit less then.
-fn first_difference_under_digits() -> [String; 2] {
+fn first_difference_under_digits(digits: usize) -> [String; 2] {
     ["was", "now"].map(|changed| {
         let line = |n: usize| match n {
-            0..3 => "1".repeat(6000) + "\n",
+            0..3 => "1".repeat(digits) + "\n",
             3 => format!("{changed}\n"),
             n => format!("line {n}\n"),
         };
@@ -2439,7 +2439,7 @@ fn wait_for_changes(_: &EditorData) {
 /// A diff of long rows in the views of one of short texts, whose line numbers have room for one
 /// digit when the changes come.
 fn assert_opens_at_the_difference(when_open: fn(&EditorData)) {
-    let [left, right] = first_difference_under_digits();
+    let [left, right] = first_difference_under_digits(6000);
     let fixture = Fixture::new().file("a.txt", "was\n").file("b.txt", "now\n");
     let fixture = fixture.file("c.txt", &left).file("d.txt", &right);
     let mut lapce = Lapce::start(fixture);
@@ -2461,6 +2461,20 @@ pub fn a_diff_whose_view_goes_to_its_first_line_opens_at_the_difference() {
         editor.doc().cache_rev.update(|rev| *rev += 1);
         wait_for_changes(editor);
     });
+}
+
+/// The texts of the second diff put the caret at the start, out of the view of the first one, and
+/// the view still follows it there when the changes come.
+pub fn a_diff_after_another_one_opens_at_the_difference() {
+    let [a, b] = first_difference_under_digits(6000);
+    let [c, d] = first_difference_under_digits(1500);
+    let fixture = Fixture::new().file("a.txt", &a).file("b.txt", &b);
+    let mut lapce = Lapce::start(fixture.file("c.txt", &c).file("d.txt", &d));
+    resized_window_layout(&mut lapce, 1100, 700);
+    open_loaded_files(&mut lapce, ["a.txt", "b.txt"], |_| {});
+    assert_three_rows_above_the_first_difference(&lapce);
+    open_loaded_files(&mut lapce, ["c.txt", "d.txt"], |_| {});
+    assert_three_rows_above_the_first_difference(&lapce);
 }
 
 /// The changes come while another tab is in front, and the diff has no views yet.

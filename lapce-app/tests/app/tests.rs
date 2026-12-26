@@ -1144,6 +1144,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_diff_opens_three_rows_above_a_difference_that_is_far_down", diff::a_diff_opens_three_rows_above_a_difference_that_is_far_down),
     Test::headless_only("a_diff_whose_rows_change_as_it_opens_shows_three_rows_above_the_difference", diff::a_diff_whose_rows_change_as_it_opens_shows_three_rows_above_the_difference),
     Test::headless_only("a_diff_whose_view_goes_to_its_first_line_opens_at_the_difference", diff::a_diff_whose_view_goes_to_its_first_line_opens_at_the_difference),
+    Test::headless_only("a_diff_after_another_one_opens_at_the_difference", diff::a_diff_after_another_one_opens_at_the_difference),
     Test::headless_only("a_diff_first_seen_after_its_changes_came_opens_at_the_difference", diff::a_diff_first_seen_after_its_changes_came_opens_at_the_difference),
     Test::headless_only("a_caret_put_before_the_changes_come_is_left_there", diff::a_caret_put_before_the_changes_come_is_left_there),
     Test::headless_only("a_drag_over_a_bar_selects_what_the_pointer_has_passed", diff::a_drag_over_a_bar_selects_what_the_pointer_has_passed),
