@@ -2477,6 +2477,25 @@ pub fn a_diff_after_another_one_opens_at_the_difference() {
     assert_three_rows_above_the_first_difference(&lapce);
 }
 
+/// The view is on its way to the caret when the changes come, in rows that are not laid out yet.
+pub fn a_caret_put_before_the_changes_come_is_in_view_after_them() {
+    let [left, right] = first_difference_under_digits(1500);
+    let fixture = Fixture::new().file("a.txt", "was\n").file("b.txt", "now\n");
+    let fixture = fixture.file("c.txt", &left).file("d.txt", &right);
+    let mut lapce = Lapce::start(fixture);
+    resized_window_layout(&mut lapce, 1100, 700);
+    open_loaded_files(&mut lapce, ["a.txt", "b.txt"], |_| {});
+    open_loaded_files(&mut lapce, ["c.txt", "d.txt"], |editor| {
+        let offset = editor.editor.offset_of_line(50);
+        let mut cursor = editor.cursor().get_untracked();
+        cursor.set_offset(offset, CursorAffinity::Backward, false, false);
+        editor.cursor().set(cursor);
+        wait_for_changes(editor);
+    });
+    assert_eq!(caret(&lapce).0, 50);
+    assert_caret_in_view(&lapce, true, "after the changes");
+}
+
 /// The changes come while another tab is in front, and the diff has no views yet.
 pub fn a_diff_first_seen_after_its_changes_came_opens_at_the_difference() {
     let [left, right] = first_difference_far_down();
