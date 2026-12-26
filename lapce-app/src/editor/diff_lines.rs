@@ -5,11 +5,11 @@ use std::{
     sync::{Arc, atomic::AtomicU64},
 };
 
+use floem_rope::Rope;
 use lapce_core::buffer::{
     diff::{DiffBothInfo, DiffLines, rope_diff},
     rope_text::RopeText,
 };
-use lapce_xi_rope::Rope;
 
 /// The lines shown on each side of a change.
 const CONTEXT: usize = 3;

@@ -10,6 +10,7 @@ use std::{
 
 use anyhow::{Result, anyhow};
 use crossbeam_channel::{Receiver, Sender, select};
+use floem_rope::Rope;
 use jsonrpc_lite::{Id, Params};
 use lapce_core::meta;
 use lapce_rpc::{
@@ -17,7 +18,6 @@ use lapce_rpc::{
     plugin::{PluginId, VoltID},
     style::LineStyle,
 };
-use lapce_xi_rope::Rope;
 use lsp_types::{
     notification::{Initialized, Notification},
     request::{Initialize, Request},
@@ -128,7 +128,7 @@ impl PluginServerHandler for LspClient {
         language_id: String,
         path: PathBuf,
         text_document: TextDocumentIdentifier,
-        text: lapce_xi_rope::Rope,
+        text: floem_rope::Rope,
     ) {
         self.host.handle_did_save_text_document(
             language_id,
@@ -142,9 +142,9 @@ impl PluginServerHandler for LspClient {
         &mut self,
         language_id: String,
         document: lsp_types::VersionedTextDocumentIdentifier,
-        delta: lapce_xi_rope::RopeDelta,
-        text: lapce_xi_rope::Rope,
-        new_text: lapce_xi_rope::Rope,
+        delta: floem_rope::RopeDelta,
+        text: floem_rope::Rope,
+        new_text: floem_rope::Rope,
         change: Arc<
             Mutex<(
                 Option<TextDocumentContentChangeEvent>,

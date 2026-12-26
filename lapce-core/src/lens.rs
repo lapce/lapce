@@ -1,6 +1,6 @@
 use std::mem;
 
-use lapce_xi_rope::{
+use floem_rope::{
     Cursor, Delta, Interval, Metric,
     interval::IntervalBounds,
     tree::{DefaultMetric, Leaf, Node, NodeInfo, TreeBuilder},

@@ -12,12 +12,12 @@ use floem::{
     text::FontStyle,
     views::{Decorators, Label, Scroll, Stack, Svg, VirtualStack},
 };
+use floem_rope::Rope;
 use lapce_core::selection::Selection;
 use lapce_rpc::{
     file::{FileNodeViewData, FileNodeViewKind, Naming},
     source_control::FileDiffKind,
 };
-use lapce_xi_rope::Rope;
 
 use super::{data::FileExplorerData, node::FileNodeVirtualList};
 use crate::{

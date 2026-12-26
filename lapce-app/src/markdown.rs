@@ -1,8 +1,8 @@
 use floem::text::{
     Attrs, AttrsList, FamilyOwned, FontStyle, FontWeight, LineHeightValue,
 };
+use floem_rope::Rope;
 use lapce_core::{language::LapceLanguage, syntax::Syntax};
-use lapce_xi_rope::Rope;
 use lsp_types::MarkedString;
 use pulldown_cmark::{CodeBlockKind, CowStr, Event, Options, Parser, Tag};
 use smallvec::SmallVec;

@@ -7,8 +7,8 @@ use floem::{
     style::{CursorStyle, Style},
     views::{Decorators, Label, Scroll, Stack, Svg, VirtualStack},
 };
+use floem_rope::find::CaseMatching;
 use lapce_rpc::proxy::SearchMatch;
-use lapce_xi_rope::find::CaseMatching;
 
 use super::{kind::PanelKind, position::PanelPosition};
 use crate::{

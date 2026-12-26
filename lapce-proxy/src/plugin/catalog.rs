@@ -9,6 +9,7 @@ use std::{
     thread,
 };
 
+use floem_rope::{Rope, RopeDelta};
 use lapce_core::directory::Directory;
 use lapce_rpc::{
     RpcError,
@@ -17,7 +18,6 @@ use lapce_rpc::{
     proxy::ProxyResponse,
     style::LineStyle,
 };
-use lapce_xi_rope::{Rope, RopeDelta};
 use lsp_types::{
     DidCloseTextDocumentParams, DidOpenTextDocumentParams, MessageType,
     SemanticTokens, ShowMessageParams, TextDocumentIdentifier, TextDocumentItem,
