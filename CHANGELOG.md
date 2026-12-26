@@ -23,6 +23,7 @@
 
 ### Bug Fixes
 
+- Fix a crash with "RefCell already borrowed" on typing at the end of a long file whose lines are wrapped
 - Fix the two sides of a diff, its line numbers and its colours coming apart where a line wraps, and its last lines being out of reach
 - Fix lines of a diff being hidden again at every edit after they were expanded
 - Fix a crash on Windows when a workspace is closed while a plugin still waits for its language server to start
@@ -55,6 +56,7 @@
 - Fix an update of a plugin that fails and leaves the plugin stopped, with its folder empty or half written: the old version runs on until the new one is whole. A plugin that is off stays off when it is updated
 - Fix a plugin whose uninstall failed during its update staying at "Installing": it says that the update has ended too
 - Show a message, with the reason, when a plugin stops, does not start or cannot be downloaded. Its button in the list no longer says "Installing" after a failed download, or after an install and an uninstall
+- Show a message, with the program and the reason, when a language server that a plugin starts can't be started. The plugin is told as well: it waited for good, and so did one that was turned off, reloaded or updated while its server started
 - Show a message when a file can't be saved
 - Fix errors, inlay hints, code lenses, semantic colours, symbols and progress that stayed after the language server that gave them had ended or its plugin was turned off
 - Fix errors of one language server that vanished when another told of the same file
@@ -65,6 +67,7 @@
 - Fix a renamed open file whose saves were lost or that did not take another program's changes: it is now the same open file under its new name, with its breakpoints, problems and places to go back to
 - Tell language servers of a renamed file
 - Fix every language server being sent the changes to files of every language: each hears of its own now
+- Fix what waits for a language server going on for ever when the server dies, and the errors that a plugin reported itself staying after it has stopped
 - Fix a file open in two splits losing the caret of one of them on a restart
 - Fix a view that jumped to its caret on a save, on an edit in another split and on a change by another program: it goes to the caret only when that has moved in the view itself
 - Fix an editor or a diff that showed other lines after a split, after its tab was moved or came back to the front, at another width, or after lines came in above by another split or another program: the first line in view stays the first
@@ -74,6 +77,7 @@
 - Fix wrapped text in view moving by some lines, now and then, on a change of the text above it
 - Fix a jump in a file with long wrapped lines leaving the caret out of view, as to a line, a find result or a definition
 - Fix Vim's line commands, such as `dd`, taking lines out of a read-only file's view
+- Fix a breakpoint going to the new line when one is put in right above its own
 - Fix Disable For Workspace being forgotten at a restart, with the plugins disabled everywhere taken as the workspace's own
 - Fix crash on Save All after closing settings (<https://github.com/lapce/lapce/issues/3867>)
 - Fix a crash that lost all unsaved text, or wrong colours, on an undo that brings back lines around one deleted before, in a file with colours, and on replacing selections that touch each other
@@ -84,6 +88,10 @@
 - Lapce goes on after a panic in one of its background jobs, such as a find or the colours of a file, and says so. It ended
 - Start without `stderr.log` and `stdout.log` when they cannot be opened, and name a plugin that does not fit in the log instead of panicking
 - Fix typed letters showing late in the find field, the palette and other inputs
+- Fix an inline completion taken right after typing on: the letters typed since stood behind it a second time. One that comes for an older text is no longer shown, and one that is shown goes along with its text, or away with it. Alt+] and Alt+[ show the next and the previous one, and Tab takes only what is shown
+- Close the completion list when an edit by another program or in another place moves the word it is for: what an item adds elsewhere, such as an import, went to a wrong place
+- Fix a crash on typing with the completion lens on and letters beyond ASCII
+- Fix the jump to a matching or an enclosing bracket going to a wrong place right after an edit, and the same for the indent of a closing bracket. In a file without colours the jump to the closing one that encloses the caret stopped behind it
 - Fix the text of a question or a message running out of its box: it wraps, and a long name or path is broken
 - Fix a diff that stops before its end after its hidden lines are shown, or does not scroll at all
 - Fix an editor near its end scrolling up when its window gets higher

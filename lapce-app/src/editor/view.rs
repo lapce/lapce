@@ -78,10 +78,10 @@ pub struct StickyHeaderInfo {
     pub y_diff: f64,
 }
 
-fn editor_wrap(config: &LapceConfig) -> WrapMethod {
-    /// Minimum width that we'll allow the view to be wrapped at.
-    const MIN_WRAPPED_WIDTH: f32 = 100.0;
+/// The least width that text is wrapped at, by a setting here and by floem in a narrower view.
+pub(super) const MIN_WRAPPED_WIDTH: f32 = 100.0;
 
+fn editor_wrap(config: &LapceConfig) -> WrapMethod {
     match config.editor.wrap_style {
         WrapStyle::None => WrapMethod::None,
         WrapStyle::EditorWidth => WrapMethod::EditorWidth,
@@ -2214,17 +2214,6 @@ fn editor_content(
     let current_scroll = RwSignal::new(Rect::ZERO);
     let moves_seen = Cell::new(None);
 
-    // floem moves the viewport for a line laid out above it, and nothing is scrolled then.
-    let scrolled_to = RwSignal::new(None);
-    Effect::new(move |_| {
-        let viewport_now = viewport.get();
-        if let Some(scrolled_to) = scrolled_to.get_untracked()
-            && viewport_now != scrolled_to
-        {
-            viewport.set(scrolled_to);
-        }
-    });
-
     Scroll::new({
         let editor_content_view =
             editor_view(e_data.get_untracked(), debug_breakline, is_active).style(
@@ -2270,7 +2259,6 @@ fn editor_content(
                 )
             })
             .unwrap_or(rect);
-        scrolled_to.set(Some(editor_viewport));
         if viewport.get_untracked() != editor_viewport {
             viewport.set(editor_viewport);
         }
