@@ -1353,6 +1353,23 @@ mod tests {
         }
     }
 
+    /// Makes the removal of the folder of a plugin that runs fail, on Windows as long as the file is
+    /// held.
+    #[cfg(windows)]
+    fn keep_from_removal(folder: &Path) -> fs::File {
+        use std::os::windows::fs::OpenOptionsExt;
+        let mut open = fs::OpenOptions::new();
+        // FILE_SHARE_READ | FILE_SHARE_WRITE, without FILE_SHARE_DELETE
+        open.read(true).share_mode(0x1 | 0x2);
+        open.open(folder.join("volt.toml")).unwrap()
+    }
+
+    #[cfg(not(windows))]
+    fn keep_from_removal(folder: &Path) {
+        fs::remove_dir_all(folder).unwrap();
+        fs::write(folder, "").unwrap();
+    }
+
     #[test]
     fn an_update_that_a_failed_uninstall_has_dropped_is_told() {
         if !is_alone(
@@ -1361,9 +1378,7 @@ mod tests {
             return;
         }
         let proxy = update_and(|proxy| {
-            let dir = proxy.volt.dir.as_ref().unwrap();
-            fs::remove_dir_all(dir).unwrap();
-            fs::write(dir, "").unwrap();
+            let _held = keep_from_removal(proxy.volt.dir.as_ref().unwrap());
             proxy.proxy.remove_volt(proxy.volt.clone());
             let told = proxy.told();
             assert!(told.starts_with("Could not uninstall Volt"), "{told}");
