@@ -1122,6 +1122,12 @@ impl EditorData {
             FocusCommand::GotoDefinition => {
                 self.go_to_definition();
             }
+            FocusCommand::NextDiff => {
+                self.go_to_difference(true, mods);
+            }
+            FocusCommand::PreviousDiff => {
+                self.go_to_difference(false, mods);
+            }
             FocusCommand::ShowCodeActions => {
                 self.show_code_actions(false);
             }
@@ -2555,6 +2561,55 @@ impl EditorData {
 
             self.request_formatting(path, send);
         }
+    }
+
+    /// Puts the caret on the next or the previous difference of a diff, and brings it into view, the
+    /// whole of it if it fits. Without one further on the caret stays.
+    fn go_to_difference(&self, next: bool, mods: Modifiers) {
+        /// The rows shown above a difference that fits with them.
+        const ABOVE: usize = 3;
+
+        let Some((rows, side)) = self.diff_rows() else {
+            return;
+        };
+        let rows = rows.get_untracked();
+        let offset = self.cursor().with_untracked(|cursor| cursor.offset());
+        let caret = self.editor.line_of_offset(offset);
+        let mut differences = rows.differences(side);
+        let difference = match next {
+            true => differences.find(|difference| difference.lines.0 > caret),
+            false => differences
+                .take_while(|difference| difference.lines.1 < caret)
+                .last(),
+        };
+        let Some(difference) = difference else {
+            return;
+        };
+
+        let line = difference.lines.0.min(self.editor.last_line());
+        let movement = Movement::Offset(self.editor.offset_of_line(line));
+        self.run_move_command(&movement, None, mods);
+
+        let caret_row = rows
+            .row_of_line(side, line)
+            .unwrap_or(difference.rows.start);
+        let first = difference.rows.start.min(caret_row);
+        let line_height = self.line_height();
+        let header = self.sticky_header_height.get_untracked();
+        let view = self.viewport().get_untracked();
+        let top = |row: usize| row as f64 * line_height - header;
+        let end = difference.rows.end as f64 * line_height;
+        // The view can be off a row's top by what the scroll view rounds.
+        if top(first) > view.y0 - 1.0 && end < view.y1 + 1.0 {
+            return;
+        }
+        let above = first.saturating_sub(ABOVE);
+        let above = match end - top(above) <= view.height() {
+            true => above,
+            false => first,
+        };
+        self.scroll_to()
+            .set(Some(Vec2::new(view.x0, top(above).max(0.0))));
     }
 
     fn search_whole_word_forward(&self, mods: Modifiers) {

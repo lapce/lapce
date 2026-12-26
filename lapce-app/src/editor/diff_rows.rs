@@ -343,6 +343,38 @@ impl DiffRows {
     }
 }
 
+/// A changed block as one side has it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Difference {
+    /// Its first and its last line on the side. For a block without lines of the side both are the
+    /// line above it, or the one below if there is none above.
+    pub lines: (usize, usize),
+    pub rows: Range<usize>,
+}
+
+impl DiffRows {
+    /// The changed blocks of a side that shows any line, from the top.
+    pub fn differences(&self, side: Side) -> impl Iterator<Item = Difference> + '_ {
+        let changed = |block: &&Block| matches!(block.kind, Kind::Changed { .. });
+        self.blocks.iter().filter(changed).filter_map(move |block| {
+            let lines = side.of(&block.lines);
+            let lines = match lines.is_empty() {
+                false => (lines.start, lines.end - 1),
+                true if lines.start == 0 => {
+                    let below = self.shown(side, 0, true)?;
+                    (below, below)
+                }
+                true => {
+                    let above = self.shown(side, lines.start - 1, false)?;
+                    (above, above)
+                }
+            };
+            let rows = block.top..block.top + block.height;
+            Some(Difference { lines, rows })
+        })
+    }
+}
+
 impl Block {
     /// `None` for hidden lines.
     fn tops(&self, side: Side) -> Option<&[usize]> {
