@@ -1,7 +1,8 @@
 use crate::viewport::OnViewport;
 use floem::style::CustomStylable;
 use std::{
-    cmp, collections::BTreeMap, ops::DerefMut, path::PathBuf, rc::Rc, sync::Arc,
+    cell::Cell, cmp, collections::BTreeMap, ops::DerefMut, path::PathBuf, rc::Rc,
+    sync::Arc,
 };
 
 use floem::{
@@ -290,16 +291,33 @@ pub fn editor_view(
 
     {
         let e_data = e_data.clone();
+        let view_height = Cell::new(0.0_f32);
+        // The height given in the layout being made.
+        let given = Rc::new(Cell::new(0.0_f32));
+        let made = given.clone();
         crate::measure::set_measure(
             id,
-            move |known, _| {
-                let (width, height) = editor_content_size(&e_data, viewport);
+            move |known, available| {
+                // The first time it is the view's height, and then, for the content's place in
+                // it, the height given then.
+                let height = available
+                    .height
+                    .into_option()
+                    .filter(|height| *height != given.get())
+                    .unwrap_or(view_height.get());
+                view_height.set(height);
+                let (width, height) = editor_content_size(
+                    &e_data,
+                    Size::new(viewport.get_untracked().width(), height as f64),
+                );
+                given.set(height as f32);
                 taffy::Size {
                     width: known.width.unwrap_or(width as f32),
                     height: known.height.unwrap_or(height as f32),
                 }
             },
-            |_, _| {},
+            // The next view can be as high as this content is.
+            move |_, _| made.set(0.0),
         );
     }
 
@@ -1075,10 +1093,10 @@ impl EditorView {
 }
 
 /// The size of the editor's content: its widest line and its visual lines, with
-/// room to scroll past the last line when the style asks for it.
-fn editor_content_size(e_data: &EditorData, viewport: RwSignal<Rect>) -> (f64, f64) {
+/// room to scroll past the last line when the style asks for it. `viewport_size` is that of the
+/// layout being made: with the one before a view that gets higher would be scrolled up.
+fn editor_content_size(e_data: &EditorData, viewport_size: Size) -> (f64, f64) {
     let editor = &e_data.editor;
-    let viewport_size = viewport.get_untracked().size();
 
     let screen_lines = e_data.screen_lines().get_untracked();
     for (line, _) in screen_lines.iter_lines_y() {
