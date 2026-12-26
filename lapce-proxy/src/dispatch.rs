@@ -1876,8 +1876,8 @@ fn git_folders(repo: &Repository) -> (PathBuf, PathBuf) {
     (real(repo.path()), real(repo.commondir()))
 }
 
-/// The folders where git writes down a commit, a branch and what is staged, each with whether what
-/// is below it counts too, but for those the workspace's own watch covers.
+/// The folders where git has its commits, its branches, what is staged and what it ignores, each with
+/// whether what is below it counts too, but for those the workspace's own watch covers.
 fn git_folders_outside(workspace: &Path) -> Vec<(PathBuf, bool)> {
     let Ok(WorkspaceRepository { repo, .. }) = WorkspaceRepository::of(workspace)
     else {
@@ -1887,7 +1887,11 @@ fn git_folders_outside(workspace: &Path) -> Vec<(PathBuf, bool)> {
         .canonicalize()
         .unwrap_or_else(|_| workspace.into());
     let (own, common) = git_folders(&repo);
-    let mut folders = vec![(common.join("refs"), true), (own.clone(), false)];
+    let mut folders = vec![
+        (common.join("refs"), true),
+        (common.join("info"), false),
+        (own.clone(), false),
+    ];
     if common != own {
         folders.push((common, false));
     }
@@ -3899,6 +3903,7 @@ mod tests {
                 (repo.path().to_path_buf(), false),
                 (repo.commondir().to_path_buf(), false),
                 (repo.commondir().join("refs"), true),
+                (repo.commondir().join("info"), false),
             ] {
                 let is_watched = watched.contains(&(real(path), below));
                 assert_eq!(is_watched, !is_inside, "{what}: {watched:?}");
