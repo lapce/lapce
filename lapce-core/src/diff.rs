@@ -36,16 +36,27 @@ fn diff(
     largest_table: usize,
     is_old: &dyn Fn() -> bool,
 ) -> Option<Vec<DiffLines>> {
-    let mut numbers: HashMap<Cow<str>, u32> = HashMap::new();
-    let [left, right] = [left, right].map(|text| {
-        text.lines(..)
+    let [left, right] =
+        [left, right].map(|text| text.lines(..).collect::<Vec<Cow<str>>>());
+    if is_old() {
+        return None;
+    }
+    let alike = left.iter().zip(&right);
+    let head = alike.take_while(|(l, r)| l == r).count();
+    let alike = left[head..].iter().rev().zip(right[head..].iter().rev());
+    let tail = alike.take_while(|(l, r)| l == r).count();
+    let counts = [left.len(), right.len()];
+
+    let mut numbers: HashMap<&str, u32> = HashMap::new();
+    let [left, right] = [&left, &right].map(|lines| {
+        lines[head..lines.len() - tail]
+            .iter()
             .map(|line| {
                 let next = numbers.len() as u32;
                 *numbers.entry(line).or_insert(next)
             })
             .collect::<Vec<u32>>()
     });
-
     let mut comparison = Comparison {
         is_old,
         largest_table,
@@ -53,7 +64,28 @@ fn diff(
         same: Vec::new(),
     };
     comparison.compare(0..left.len(), 0..right.len(), &left, &right, SPLITS)?;
-    Some(changes(&comparison.same, left.len(), right.len()))
+
+    let at_the_start = Same {
+        left: 0,
+        right: 0,
+        lines: head,
+    };
+    let at_the_end = Same {
+        left: counts[0] - tail,
+        right: counts[1] - tail,
+        lines: tail,
+    };
+    let between = comparison.same.into_iter().map(|same| Same {
+        left: same.left + head,
+        right: same.right + head,
+        ..same
+    });
+    let same: Vec<Same> = [at_the_start]
+        .into_iter()
+        .chain(between)
+        .chain([at_the_end])
+        .collect();
+    Some(changes(&same, counts[0], counts[1]))
 }
 
 /// Lines that are the same on both sides.
@@ -446,6 +478,29 @@ mod tests {
             vec![DiffLines::Left(0..60_000), DiffLines::Right(0..60_000)],
             compare(&text("old"), &text("new"))
         );
+    }
+
+    #[test]
+    fn a_diff_ends_wherever_the_text_becomes_an_older_one() {
+        let text = |word: &str| -> Rope {
+            let lines = (0..300).map(|i| match i % 3 {
+                0 => format!("{word} {i}\n"),
+                _ => format!("{}\n", i % 7),
+            });
+            lines.collect::<String>().into()
+        };
+        let (left, right) = (text("old"), text("new"));
+        let diff_till = |turn: usize| {
+            let looks = std::cell::Cell::new(0);
+            let is_old = || looks.replace(looks.get() + 1) >= turn;
+            let changes = diff(&left, &right, LARGEST_TABLE, &is_old);
+            (changes.is_some(), looks.get())
+        };
+        let (is_whole, looks) = diff_till(usize::MAX);
+        assert!(is_whole && looks >= 300, "{looks} looks at 300 lines");
+        for turn in 0..looks {
+            assert_eq!((false, turn + 1), diff_till(turn));
+        }
     }
 
     #[test]
