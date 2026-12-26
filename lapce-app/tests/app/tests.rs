@@ -38,6 +38,10 @@ pub const ALL: &[Test] = &[
         terminal::ctrl_w_in_a_panel_closes_no_file,
     ),
     Test::headless_only(
+        "a_key_in_an_empty_terminal_panel_starts_the_default_profile",
+        terminal::a_key_in_an_empty_terminal_panel_starts_the_default_profile,
+    ),
+    Test::headless_only(
         "a_split_terminal_starts_the_default_profile",
         terminal::a_split_terminal_starts_the_default_profile,
     ),

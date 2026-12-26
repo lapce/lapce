@@ -8,6 +8,7 @@ use lapce_app::{
     debug::{DapData, RunDebugConfigs, RunDebugMode, RunDebugProcess},
     panel::{kind::PanelKind, position::PanelPosition},
     terminal::data::TerminalData,
+    window_tab::Focus,
 };
 use lapce_rpc::{
     dap_types::{StackFrame, Stopped, ThreadId},
@@ -210,18 +211,36 @@ pub fn ctrl_w_in_a_panel_closes_no_file() {
     assert!(!has_a_txt(&mut lapce), "after the editor's");
 }
 
+/// The titles tell nothing: they are the shells' to set.
+fn wait_for_the_default_profile(lapce: &mut Lapce, id: TermId) {
+    lapce.wait_until_app("the default profile's word", move |lapce| {
+        text(lapce, id).contains("ofthedefault")
+    });
+}
+
 pub fn a_split_terminal_starts_the_default_profile() {
-    let mut lapce = Lapce::start(two_files());
+    let mut lapce = Lapce::start(two_files().shell_says("ofthedefault"));
     lapce.settle();
     let first = terminals(&lapce).0[0][0];
-    let title = |lapce: &Lapce, id| {
-        read_terminal(lapce, id, |terminal| terminal.title.get_untracked())
-    };
-    let profile = title(&lapce, first);
-    assert_ne!(profile, "Default");
-    with_first_tab(&mut lapce, move |tab| tab.terminal.split(first));
+    wait_for_the_default_profile(&mut lapce, first);
+    split(&mut lapce);
     let second = terminals(&lapce).0[0][1];
-    assert_eq!(title(&lapce, second), profile);
+    wait_for_the_default_profile(&mut lapce, second);
+}
+
+pub fn a_key_in_an_empty_terminal_panel_starts_the_default_profile() {
+    let mut lapce = Lapce::start(two_files().shell_says("ofthedefault"));
+    lapce.settle();
+    with_first_tab(&mut lapce, |tab| tab.terminal.close_tab(None));
+    assert!(terminals(&lapce).0.is_empty());
+    with_first_tab(&mut lapce, |tab| {
+        tab.common.focus.set(Focus::Panel(PanelKind::Terminal));
+    });
+    lapce.press_key("a", &[]);
+    lapce.settle();
+    let ids = terminals(&lapce).0;
+    assert_eq!(ids.concat().len(), 1, "{ids:?}");
+    wait_for_the_default_profile(&mut lapce, ids[0][0]);
 }
 
 /// Starts a program that waits for its input, as a run or before a debug session.
