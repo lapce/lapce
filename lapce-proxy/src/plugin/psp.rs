@@ -336,7 +336,7 @@ impl PluginServerRpcHandler {
         for handler in pending.into_values() {
             handler.invoke(Err(RpcError {
                 code: 0,
-                message: "the plugin has stopped".to_string(),
+                message: "the plugin or language server has stopped".to_string(),
             }));
         }
     }

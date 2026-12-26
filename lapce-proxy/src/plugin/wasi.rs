@@ -469,12 +469,17 @@ fn panic_text(stderr: &str) -> Option<String> {
     (!lines.is_empty()).then(|| one_line(&lines.join(" ")))
 }
 
-/// Ends what waits for a volt once its thread ends.
-struct EndsIo(PluginServerRpcHandler);
+/// Ends what waits for a volt, and what it has given itself, once its thread ends.
+struct EndsIo {
+    volt: PluginServerRpcHandler,
+    catalog: PluginCatalogRpcHandler,
+}
 
 impl Drop for EndsIo {
     fn drop(&mut self) {
-        self.0.end_io();
+        self.volt.end_io();
+        self.catalog.given.lock().take_back(self.volt.plugin_id);
+        self.catalog.core_rpc.servers_changed();
     }
 }
 
@@ -582,13 +587,16 @@ pub fn start_volt(
         to_log();
     })?;
     linker.module(&mut store, "", &module)?;
-    let local_rpc = rpc.clone();
+    let (local_rpc, catalog) = (rpc.clone(), plugin_rpc.clone());
     let (fits_tx, fits_rx) = std::sync::mpsc::channel();
     let volt_id = meta.id();
     let name = meta.display_name.clone();
     thread::spawn(move || {
         // Also when a function of the host panics, which goes on through the volt.
-        let volt = EndsIo(local_rpc);
+        let ends = EndsIo {
+            volt: local_rpc,
+            catalog,
+        };
         let handle_rpc =
             linker
                 .instantiate(&mut store, &module)
@@ -624,7 +632,7 @@ pub fn start_volt(
                     ),
                 };
                 // After what it has still sent itself.
-                volt.0.handle_rpc(PluginServerRpc::HostNotification {
+                ends.volt.handle_rpc(PluginServerRpc::HostNotification {
                     method: ShowMessage::METHOD.to_string(),
                     params: Params::from(serde_json::to_value(message).unwrap()),
                     from: String::new(),

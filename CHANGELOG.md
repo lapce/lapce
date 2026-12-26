@@ -65,6 +65,7 @@
 - Fix a renamed open file whose saves were lost or that did not take another program's changes: it is now the same open file under its new name, with its breakpoints, problems and places to go back to
 - Tell language servers of a renamed file
 - Fix every language server being sent the changes to files of every language: each hears of its own now
+- Fix what waits for a language server going on for ever when the server dies, and the errors that a plugin reported itself staying after it has stopped
 - Fix a file open in two splits losing the caret of one of them on a restart
 - Fix a view that jumped to its caret on a save, on an edit in another split and on a change by another program: it goes to the caret only when that has moved in the view itself
 - Fix an editor or a diff that showed other lines after a split, after its tab was moved or came back to the front, at another width, or after lines came in above by another split or another program: the first line in view stays the first

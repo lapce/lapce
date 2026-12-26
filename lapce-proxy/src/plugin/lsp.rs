@@ -269,6 +269,7 @@ impl LspClient {
                                 volt_id_closure.author, volt_id_closure.name
                             )),
                         );
+                        local_server_rpc.end_io();
                         let server = local_server_rpc.plugin_id;
                         if let Err(err) = catalog_rpc.server_stopped(server) {
                             tracing::error!("{:?}", err);
@@ -419,6 +420,8 @@ impl LspClient {
             }
             Err(err) => {
                 tracing::error!("{:?}", err);
+                self.server_rpc.shutdown();
+                self.shutdown();
             }
         }
         //     move |result| {
