@@ -679,6 +679,15 @@ impl PluginCatalog {
                     }
                 }
             }
+            InstallDropped(volt) => {
+                // One that was asked for since goes on.
+                if !self.installing.contains_key(&volt.id()) {
+                    self.tell_not_installed(
+                        volt,
+                        &anyhow::anyhow!("it was being uninstalled"),
+                    );
+                }
+            }
             ReloadVolt(volt) => {
                 tracing::debug!("ReloadVolt {:?}", volt);
                 let volt_id = volt.id();
@@ -699,9 +708,12 @@ impl PluginCatalog {
                     Ok(installed) => {
                         self.stop_volt(&volt.id());
                         self.removed.insert(volt.id());
-                        self.installing.remove(&volt.id());
+                        let dropped = self.installing.remove(&volt.id()).is_some();
+                        let plugin_rpc = self.plugin_rpc.clone();
                         thread::spawn(move || {
-                            remove_volt(&core_rpc, volt, installed)
+                            if !remove_volt(&core_rpc, &volt, installed) && dropped {
+                                plugin_rpc.tell(InstallDropped(volt.info()));
+                            }
                         });
                     }
                     Err(err) => tell_not_uninstalled(&core_rpc, &volt, &err),
@@ -1351,6 +1363,41 @@ mod tests {
         }
     }
 
+    /// Makes the removal of the folder of a plugin that runs fail, on Windows as long as the file is
+    /// held.
+    #[cfg(windows)]
+    fn keep_from_removal(folder: &Path) -> fs::File {
+        use std::os::windows::fs::OpenOptionsExt;
+        let mut open = fs::OpenOptions::new();
+        // FILE_SHARE_READ | FILE_SHARE_WRITE, without FILE_SHARE_DELETE
+        open.read(true).share_mode(0x1 | 0x2);
+        open.open(folder.join("volt.toml")).unwrap()
+    }
+
+    #[cfg(not(windows))]
+    fn keep_from_removal(folder: &Path) {
+        fs::remove_dir_all(folder).unwrap();
+        fs::write(folder, "").unwrap();
+    }
+
+    #[test]
+    fn an_update_that_a_failed_uninstall_has_dropped_is_told() {
+        if !is_alone(
+            "plugin::catalog::tests::an_update_that_a_failed_uninstall_has_dropped_is_told",
+        ) {
+            return;
+        }
+        let proxy = update_and(|proxy| {
+            let _held = keep_from_removal(proxy.volt.dir.as_ref().unwrap());
+            proxy.proxy.remove_volt(proxy.volt.clone());
+            let told = proxy.told();
+            assert!(told.starts_with("Could not uninstall Volt"), "{told}");
+            let told = proxy.told_within(5).expect("the update's end");
+            assert!(told.starts_with("not installed: "), "{told}");
+        });
+        assert_eq!(proxy.told_within(2), None);
+    }
+
     #[test]
     fn an_update_that_cannot_take_the_place_leaves_the_old_version_running() {
         if !is_alone(
@@ -1828,6 +1875,30 @@ done
             thread::sleep(Duration::from_millis(50));
         }
         assert!(!place.exists());
+        proxy_rpc.shutdown();
+    }
+
+    #[test]
+    fn a_dropped_update_is_not_told_once_another_goes_on() {
+        if !is_alone(
+            "plugin::catalog::tests::a_dropped_update_is_not_told_once_another_goes_on",
+        ) {
+            return;
+        }
+        let folder = tempfile::tempdir().unwrap();
+        assert!(Directory::set_profile_dir(folder.path().join("profile")));
+        let (mut catalog, proxy_rpc) = catalog();
+        let info = installed_volt("0.1.0").info();
+        let mut told = |installing: Option<u64>| {
+            catalog.installing = installing
+                .map(|install| (info.id(), install))
+                .into_iter()
+                .collect();
+            let dropped = PluginCatalogNotification::InstallDropped(info.clone());
+            catalog.handle_notification(dropped);
+            catalog.plugin_rpc.core_rpc.rx().try_iter().count()
+        };
+        assert_eq!([told(Some(2)), told(None)], [0, 1]);
         proxy_rpc.shutdown();
     }
 

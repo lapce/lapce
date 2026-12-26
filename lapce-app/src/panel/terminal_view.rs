@@ -23,7 +23,6 @@ use crate::{
     debug::RunDebugMode,
     keyed_stack::keyed_stack,
     listener::Listener,
-    main_split::dispose_after_update,
     terminal::{
         panel::TerminalPanelData, tab::TerminalTabData, view::terminal_view,
     },
@@ -332,7 +331,6 @@ fn terminal_tab_split(
     let internal_command = terminal_panel_data.common.internal_command;
     let workspace = terminal_panel_data.workspace.clone();
     let active = terminal_tab_data.active;
-    let terminal_tab_scope = terminal_tab_data.scope;
     keyed_stack(
         move || {
             let terminals = terminal_tab_data.terminals.get();
@@ -346,7 +344,6 @@ fn terminal_tab_split(
         |(_, terminal)| terminal.term_id,
         move |(index, terminal)| {
             let terminal_panel_data = terminal_panel_data.clone();
-            let terminal_scope = terminal.scope;
             Stack::new()
                 .children({
                     let terminal_view = terminal_view(
@@ -379,9 +376,6 @@ fn terminal_tab_split(
                         .on_event_stop(listener::PointerWheel, move |_, event| {
                             terminal.wheel_scroll(event);
                         })
-                        .on_cleanup(move || {
-                            dispose_after_update(terminal_scope);
-                        })
                         .style(|s| s.size_full())
                 })
                 .style(move |s| {
@@ -396,9 +390,6 @@ fn terminal_tab_split(
                 })
         },
     )
-    .on_cleanup(move || {
-        dispose_after_update(terminal_tab_scope);
-    })
     .style(|s| s.size_full())
 }
 

@@ -99,16 +99,14 @@ impl Find {
         {
             let find = find.clone();
             cx.create_effect(move |_| {
-                find.is_regex.with(|_| ());
-                let s = find.search_string.with_untracked(|s| {
-                    if let Some(s) = s.as_ref() {
-                        s.content.clone()
-                    } else {
-                        "".to_string()
-                    }
-                });
-                if !s.is_empty() {
-                    find.set_find(&s);
+                find.is_regex.track();
+                // A regex is made for one kind of case.
+                find.case_matching.track();
+                let search = find.search_string.get_untracked();
+                if let Some(search) = search
+                    && (search.regex.is_some() || find.is_regex.get_untracked())
+                {
+                    find.search_for(&search.content);
                 }
             });
         }
@@ -178,8 +176,12 @@ impl Find {
             return;
         }
 
+        self.search_for(search_string);
+    }
+
+    fn search_for(&self, search_string: &str) {
         // create regex from untrusted input
-        let regex = match is_regex {
+        let regex = match self.is_regex.get_untracked() {
             false => None,
             true => RegexBuilder::new(search_string)
                 .size_limit(REGEX_SIZE_LIMIT)
@@ -322,7 +324,6 @@ fn each_match(
         return;
     }
     let mut start = from;
-    let mut last_end = None;
     // The last line can be empty, and is none of the raw ones then.
     let lines = text.lines_raw(from..text.len()).chain([Cow::from("")]);
     for line in lines {
@@ -332,16 +333,13 @@ fn each_match(
         if is_last && start > 0 && !ends_a_line(text) {
             return;
         }
-        for found in regex.find_iter(&line) {
-            let at = (start + found.start(), start + found.end());
-            let is_of_next_line =
-                found.start() == line.len() && line.ends_with('\n');
-            let follows = found.is_empty() && last_end == Some(at.0);
-            if is_of_next_line || follows {
-                continue;
-            }
-            last_end = Some(at.1);
-            if !on_match(at.0, at.1) {
+        let content = line.strip_suffix('\n').unwrap_or(&line);
+        let content = match content.len() < line.len() {
+            true => content.strip_suffix('\r').unwrap_or(content),
+            false => content,
+        };
+        for found in regex.find_iter(content) {
+            if !on_match(start + found.start(), start + found.end()) {
                 return;
             }
         }
@@ -490,6 +488,40 @@ mod tests {
     }
 
     #[test]
+    fn a_line_is_searched_without_its_break() {
+        let find = |text, pattern| all(text, &search(pattern, true), false);
+        for (text, second) in [("foo\na foo\n", 4), ("foo\r\na foo\r\n", 5)] {
+            let ends = [(0, 3), (second + 2, second + 5)];
+            assert_eq!(find(text, "foo$"), ends, "{text:?}");
+            assert_eq!(find(text, "\\s"), [(second + 1, second + 2)], "{text:?}");
+            let letters = find(text, "[^a]");
+            assert_eq!(letters.len(), 7, "{text:?}: {letters:?}");
+        }
+        assert_eq!(find("ab\ncd", "^"), [(0, 0), (3, 3)]);
+        assert_eq!(find("ab\ncd\n", "$"), [(2, 2), (5, 5), (6, 6)]);
+        assert_eq!(find("a\nb", "\\s*"), [0, 1, 2, 3].map(|at| (at, at)));
+        // A break is of the text where nothing ends a line with it.
+        assert_eq!(find("a\rb\n", "\\s"), [(1, 2)]);
+        assert_eq!(find("foo\nbar\n", "o\\nb"), [(2, 5)], "a named break");
+    }
+
+    /// What a regex that names no line break finds in each line alone.
+    fn in_each_line(regex: &Regex, text: &str) -> Vec<(usize, usize)> {
+        let mut start = 0;
+        let mut found = Vec::new();
+        for line in text.split_inclusive('\n').chain(
+            // The line after the last break.
+            (text.is_empty() || text.ends_with('\n')).then_some(""),
+        ) {
+            let content = line.strip_suffix("\r\n").or(line.strip_suffix('\n'));
+            let matches = regex.find_iter(content.unwrap_or(line));
+            found.extend(matches.map(|m| (start + m.start(), start + m.end())));
+            start += line.len();
+        }
+        found
+    }
+
+    #[test]
     fn a_first_letter_beyond_ascii_is_found_in_any_case() {
         let (text, search) = ("école École ÉCOLE", search("École", false));
         let found =
@@ -537,6 +569,7 @@ mod tests {
             "(",
             ".",
             "\n",
+            "\r\n",
             "é",
             "e\u{301}",
             "中",
@@ -556,6 +589,13 @@ mod tests {
             "b?",
             "\\w+",
             "\\b",
+            "\\B",
+            "^",
+            "$",
+            "^$",
+            "b$",
+            "\\s",
+            "\\s*",
             "x*\\n",
             "\\n*",
         ];
@@ -573,6 +613,9 @@ mod tests {
             let search = search(&pattern, is_regex);
             for whole in [false, true] {
                 let mut expected: Vec<_> = match &search.regex {
+                    Some(regex) if !is_multiline_regex(&pattern) => {
+                        in_each_line(regex, &text)
+                    }
                     Some(regex) => regex
                         .find_iter(&text)
                         .map(|m| (m.start(), m.end()))

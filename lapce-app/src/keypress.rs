@@ -45,6 +45,11 @@ const DEFAULT_KEYMAPS_NONMACOS: &str =
 pub trait KeyPressFocus: std::fmt::Debug {
     fn get_mode(&self) -> Mode;
 
+    /// Whether keys bound for `modes` alone are for this focus.
+    fn is_in_modes(&self, modes: Modes) -> bool {
+        modes.contains(self.get_mode().into())
+    }
+
     fn check_condition(&self, condition: Condition) -> bool;
 
     fn run_command(
@@ -104,6 +109,10 @@ impl KeyPressFocus for () {
 impl KeyPressFocus for Box<dyn KeyPressFocus> {
     fn get_mode(&self) -> Mode {
         (**self).get_mode()
+    }
+
+    fn is_in_modes(&self, modes: Modes) -> bool {
+        (**self).is_in_modes(modes)
     }
 
     fn check_condition(&self, condition: Condition) -> bool {
@@ -562,9 +571,7 @@ impl KeyPressData {
             })
             .flatten()
             .filter(|(_, keymap)| {
-                if !keymap.modes.is_empty()
-                    && !keymap.modes.contains(check.get_mode().into())
-                {
+                if !keymap.modes.is_empty() && !check.is_in_modes(keymap.modes) {
                     return false;
                 }
                 if let Some(condition) = &keymap.when {

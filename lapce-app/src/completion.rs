@@ -14,9 +14,10 @@ use lsp_types::{
     CompletionItem, CompletionResponse, CompletionTextEdit, InsertTextFormat,
     Position,
 };
-use nucleo::Utf32Str;
 
-use crate::{config::LapceConfig, editor::EditorData, snippet::Snippet};
+use crate::{
+    config::LapceConfig, editor::EditorData, fuzzy::Letters, snippet::Snippet,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum CompletionStatus {
@@ -32,6 +33,22 @@ pub struct ScoredCompletionItem {
     pub score: u32,
     pub label_score: u32,
     pub indices: Vec<usize>,
+}
+
+impl ScoredCompletionItem {
+    /// What the list shows of it, and the places of the letters found, which are of the label.
+    pub fn shown(&self, with_detail: bool) -> (String, Vec<usize>) {
+        let label = &self.item.label;
+        let detail = self.item.detail.as_ref().filter(|_| with_detail);
+        let Some(detail) = detail else {
+            return (label.clone(), self.indices.clone());
+        };
+        let marked = match detail.find(label.as_str()) {
+            Some(start) => self.indices.iter().map(|at| at + start).collect(),
+            None => Vec::new(),
+        };
+        (detail.clone(), marked)
+    }
 }
 
 #[derive(Clone)]
@@ -196,46 +213,39 @@ impl CompletionData {
                     nucleo::pattern::CaseMatching::Ignore,
                     nucleo::pattern::Normalization::Smart,
                 );
+                let mut letters = Letters::default();
+                let mut indices = Vec::new();
                 self.all_items()
                     .iter()
                     .filter_map(|i| {
-                        let filter_text =
-                            i.item.filter_text.as_ref().unwrap_or(&i.item.label);
-                        let shift = i
-                            .item
-                            .label
-                            .match_indices(filter_text)
-                            .next()
-                            .map(|(shift, _)| shift)
-                            .unwrap_or(0);
-                        let mut indices = Vec::new();
-                        let mut filter_text_buf = Vec::new();
-                        let filter_text =
-                            Utf32Str::new(filter_text, &mut filter_text_buf);
-                        if let Some(score) =
-                            pattern.indices(filter_text, matcher, &mut indices)
-                        {
-                            if shift > 0 {
-                                for idx in indices.iter_mut() {
-                                    *idx += shift as u32;
-                                }
-                            }
-                            let mut item = i.clone();
-                            item.score = score;
-                            item.label_score = score;
-                            item.indices =
-                                indices.into_iter().map(|i| i as usize).collect();
-
-                            let mut label_buf = Vec::new();
-                            let label_text =
-                                Utf32Str::new(&i.item.label, &mut label_buf);
-                            if let Some(score) = pattern.score(label_text, matcher) {
-                                item.label_score = score;
-                            }
-                            Some(item)
+                        let label = &i.item.label;
+                        let filter_text = i.item.filter_text.as_ref();
+                        let filter_text = filter_text.unwrap_or(label);
+                        indices.clear();
+                        let score = pattern.indices(
+                            letters.of(filter_text),
+                            matcher,
+                            &mut indices,
+                        )?;
+                        let mut item = i.clone();
+                        item.score = score;
+                        item.indices = letters.places(&indices);
+                        indices.clear();
+                        let label_score = pattern.indices(
+                            letters.of(label),
+                            matcher,
+                            &mut indices,
+                        );
+                        item.label_score = label_score.unwrap_or(score);
+                        // The label is what is shown.
+                        if let Some(start) = label.find(filter_text.as_str()) {
+                            item.indices.iter_mut().for_each(|at| *at += start);
+                        } else if label_score.is_some() {
+                            item.indices = letters.places(&indices);
                         } else {
-                            None
+                            item.indices.clear();
                         }
+                        Some(item)
                     })
                     .collect()
             })

@@ -37,12 +37,13 @@ use itertools::Itertools;
 use lapce_core::{
     buffer::{
         Buffer, InvalLines,
-        diff::{DiffLines, rope_diff},
+        diff::DiffLines,
         rope_text::{RopeText, RopeTextRef},
     },
     char_buffer::CharBuffer,
     command::EditCommand,
     cursor::{Cursor, CursorAffinity, CursorMode},
+    diff::rope_diff,
     editor::{Action, EditConf, EditType},
     indent::IndentStyle,
     language::LapceLanguage,
@@ -1484,6 +1485,9 @@ impl Doc {
 
         let doc = self.clone();
         let send = self.scope.create_sender(move |hints| {
+            let Some(hints) = hints else {
+                return;
+            };
             if doc.buffer.with_untracked(|b| b.rev()) == rev {
                 doc.inlay_hints.set(hints);
                 doc.clear_text_cache();
@@ -1491,7 +1495,9 @@ impl Doc {
         });
 
         self.common.proxy.get_inlay_hints(path, move |result| {
-            if let Ok(ProxyResponse::GetInlayHints { mut hints }) = result {
+            let hints = if let Ok(ProxyResponse::GetInlayHints { mut hints }) =
+                result
+            {
                 // Sort the inlay hints by their position, as the LSP does not guarantee that it will
                 // provide them in the order that they are in within the file
                 // as well, Spans does not iterate in the order that they appear
@@ -1505,11 +1511,11 @@ impl Doc {
                         hint,
                     );
                 }
-                let hints = hints_span.build();
-                send(Some(hints));
-            } else if or_none {
-                send(None);
-            }
+                Some(Some(hints_span.build()))
+            } else {
+                or_none.then_some(None)
+            };
+            send(hints);
         });
     }
 
@@ -1852,8 +1858,7 @@ impl Doc {
         };
 
         rayon::spawn(move || {
-            let changes =
-                rope_diff(left_rope, right_rope, rev, atomic_rev.clone(), None);
+            let changes = rope_diff(&left_rope, &right_rope, rev, &atomic_rev);
             send(changes.map(im::Vector::from));
         });
     }

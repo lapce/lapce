@@ -9,10 +9,54 @@ use crate::{
         CountingListener, Fixture, Lapce, bounds, count_nodes, find_node, has_node,
         logged, node_id, nodes, subtree,
     },
-    first_line,
+    first_line, terminal,
 };
 
 pub const ALL: &[Test] = &[
+    Test::headless_only(
+        "a_terminal_goes_on_where_its_panel_is_moved_to",
+        terminal::a_terminal_goes_on_where_its_panel_is_moved_to,
+    ),
+    Test::headless_only(
+        "two_split_terminals_go_on_where_their_panel_is_moved_to",
+        terminal::two_split_terminals_go_on_where_their_panel_is_moved_to,
+    ),
+    Test::headless_only(
+        "a_run_and_a_debug_go_on_where_the_terminal_panel_is_moved_to",
+        terminal::a_run_and_a_debug_go_on_where_the_terminal_panel_is_moved_to,
+    ),
+    Test::headless_only(
+        "a_closed_terminal_ends_its_state_and_its_shell",
+        terminal::a_closed_terminal_ends_its_state_and_its_shell,
+    ),
+    Test::headless_only(
+        "a_terminal_closed_after_a_move_ends_its_state_and_its_shell",
+        terminal::a_terminal_closed_after_a_move_ends_its_state_and_its_shell,
+    ),
+    Test::headless_only(
+        "ctrl_w_in_a_panel_closes_no_file",
+        terminal::ctrl_w_in_a_panel_closes_no_file,
+    ),
+    Test::headless_only(
+        "a_key_in_an_empty_terminal_panel_starts_the_default_profile",
+        terminal::a_key_in_an_empty_terminal_panel_starts_the_default_profile,
+    ),
+    Test::headless_only(
+        "a_split_terminal_starts_the_default_profile",
+        terminal::a_split_terminal_starts_the_default_profile,
+    ),
+    Test::headless_only(
+        "a_closed_debug_terminal_of_a_split_ends_its_session",
+        terminal::a_closed_debug_terminal_of_a_split_ends_its_session,
+    ),
+    Test::headless_only(
+        "a_restarted_run_ends_the_state_of_the_one_before",
+        terminal::a_restarted_run_ends_the_state_of_the_one_before,
+    ),
+    Test::headless_only(
+        "every_panel_can_be_moved",
+        terminal::every_panel_can_be_moved,
+    ),
     Test::headless_only(
         "a_plain_text_file_opened_and_edited_never_writes_the_sticky_header_height",
         a_plain_text_file_opened_and_edited_never_writes_the_sticky_header_height,
@@ -316,6 +360,10 @@ pub const ALL: &[Test] = &[
     Test::headless_only(
         "the_targets_keyboard_focus_state_is_as_at_master",
         the_targets_keyboard_focus_state_is_as_at_master,
+    ),
+    Test::headless_only(
+        "a_search_result_is_not_shown_in_the_place_of_another",
+        a_search_result_is_not_shown_in_the_place_of_another,
     ),
     Test::headless_only(
         "typing_reaches_the_rename_global_search_and_commit_inputs",
@@ -725,11 +773,43 @@ pub const ALL: &[Test] = &[
     ),
     Test::headless_only("an_edit_during_a_search_is_searched_too", an_edit_during_a_search_is_searched_too),
     Test::headless_only("replace_all_goes_by_the_text_as_it_is", replace_all_goes_by_the_text_as_it_is),
+    Test::headless_only(
+        "replace_all_of_spaces_joins_no_lines",
+        replace_all_of_spaces_joins_no_lines,
+    ),
+    Test::headless_only(
+        "a_switch_of_the_find_acts_on_the_search_that_stands",
+        a_switch_of_the_find_acts_on_the_search_that_stands,
+    ),
+    Test::headless_only(
+        "a_switch_of_the_find_acts_on_a_regex_that_stands",
+        a_switch_of_the_find_acts_on_a_regex_that_stands,
+    ),
+    Test::headless_only(
+        "each_end_of_a_line_is_gone_to",
+        each_end_of_a_line_is_gone_to,
+    ),
+    Test::headless_only(
+        "the_next_match_is_gone_to_past_letters_that_are_one",
+        the_next_match_is_gone_to_past_letters_that_are_one,
+    ),
+    Test::headless_only(
+        "next_stays_at_an_emoji_with_the_last_match",
+        next_stays_at_an_emoji_with_the_last_match,
+    ),
+    Test::headless_only(
+        "next_stays_at_a_letter_whose_accent_is_the_last_match",
+        next_stays_at_a_letter_whose_accent_is_the_last_match,
+    ),
     Test::headless_only("a_match_of_nothing_is_replaced_and_gone_past", a_match_of_nothing_is_replaced_and_gone_past),
     Test::headless_only("the_on_screen_find_goes_to_a_word_after_letters_beyond_ascii", the_on_screen_find_goes_to_a_word_after_letters_beyond_ascii),
     Test::headless_only(
         "each_match_of_nothing_is_replaced",
         each_match_of_nothing_is_replaced,
+    ),
+    Test::headless_only(
+        "a_completion_marks_the_letters_of_its_label_that_match",
+        a_completion_marks_the_letters_of_its_label_that_match,
     ),
     Test::headless_only(
         "a_letter_typed_in_the_find_field_is_painted_with_its_matches",
@@ -1476,6 +1556,7 @@ pub const ALL: &[Test] = &[
         "the_palettes_preview_of_a_deleted_file_goes_on",
         the_palettes_preview_of_a_deleted_file_goes_on,
     ),
+    Test::headless_only("a_theme_whose_uninstall_fails_during_its_update_can_be_updated_again", a_theme_whose_uninstall_fails_during_its_update_can_be_updated_again),
     Test::headless_only(
         "uninstall_leaves_a_theme_plugin_outside_the_plugins_folder",
         uninstall_leaves_a_theme_plugin_outside_the_plugins_folder,
@@ -1509,8 +1590,16 @@ pub const ALL: &[Test] = &[
         an_autosave_that_keeps_failing_says_so_once,
     ),
     Test::headless_only(
+        "the_keys_that_close_a_file_close_tabs_without_an_editor",
+        the_keys_that_close_a_file_close_tabs_without_an_editor,
+    ),
+    Test::headless_only(
         "typing_goes_on_after_the_theme_color_settings_are_closed",
         typing_goes_on_after_the_theme_color_settings_are_closed,
+    ),
+    Test::headless_only(
+        "twenty_letters_leave_nobody_behind_who_holds_the_document",
+        twenty_letters_leave_nobody_behind_who_holds_the_document,
     ),
     Test::headless_only(
         "a_file_deleted_outside_is_marked_with_the_theme_color_settings_closed_before",
@@ -2464,7 +2553,7 @@ fn a_busy_window_tab(lapce: &mut Lapce) {
     lapce.settle();
 }
 
-fn two_files() -> Fixture {
+pub fn two_files() -> Fixture {
     Fixture::new()
         .file("a.txt", "alpha\n")
         .file("b.txt", "beta\n")
@@ -2604,7 +2693,7 @@ thread_local! {
 
 /// Keeps a handle to `signal` under `name`, to check later whether it was disposed. Runs on
 /// Lapce's thread.
-fn hold<T: 'static>(name: &'static str, signal: floem::reactive::RwSignal<T>) {
+pub fn hold<T: 'static>(name: &'static str, signal: floem::reactive::RwSignal<T>) {
     use floem::reactive::SignalWith;
     HELD.with_borrow_mut(|held| {
         held.push((
@@ -2615,7 +2704,7 @@ fn hold<T: 'static>(name: &'static str, signal: floem::reactive::RwSignal<T>) {
 }
 
 /// The held handles whose state still lives.
-fn still_alive(lapce: &Lapce) -> Vec<&'static str> {
+pub fn still_alive(lapce: &Lapce) -> Vec<&'static str> {
     lapce.with_headless(|_| {
         HELD.with_borrow(|held| {
             held.iter()
@@ -4625,7 +4714,7 @@ fn floem_focus_moved_into_a_panel_sets_lapces_focus_to_it() {
 
 /// The terminal ids of the first window tab, by terminal tab, and the active tab and terminal.
 /// Headless only.
-fn terminals(
+pub fn terminals(
     lapce: &Lapce,
 ) -> (Vec<Vec<lapce_rpc::terminal::TermId>>, usize, usize) {
     read_first_tab(lapce, |tab| {
@@ -5856,6 +5945,52 @@ fn the_targets_keyboard_focus_state_is_as_at_master() {
     lapce.press_command_key("f", &[]);
     lapce.settle();
     assert!(!keyboard_focus(&lapce), "none with find focused");
+}
+
+fn a_search_result_is_not_shown_in_the_place_of_another() {
+    use floem::reactive::SignalWith;
+    let line = ["a", "b", "c"].map(|letter| letter.repeat(300));
+    let line = format!("{}needle{}beetle{}\n", line[0], line[1], line[2]);
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", &line));
+    lapce.run_command("Toggle Search Focus");
+    let mut picture_of = |pattern: &'static str| {
+        with_first_tab(&mut lapce, move |tab| {
+            tab.global_search.set_pattern(pattern.to_string())
+        });
+        lapce.wait_until_app("the line is found", |lapce| {
+            read_first_tab(lapce, move |tab| {
+                tab.global_search.search_result.with_untracked(|result| {
+                    let found = result.values().next();
+                    found.is_some_and(|found| {
+                        found.matches.with_untracked(|found| {
+                            found[0].line_content.contains(pattern)
+                        })
+                    }) || (pattern.is_empty() && result.is_empty())
+                })
+            })
+        });
+        lapce.settle();
+        if pattern.is_empty() {
+            return Vec::new();
+        }
+        // The explorer has one too, before it.
+        let outline = lapce.snapshot();
+        let file = nodes(&outline)
+            .filter(|node| node.starts_with("Label value=\"a.txt\""))
+            .last();
+        let (x, y, _, h) = file.and_then(bounds).unwrap();
+        let picture = Screenshot::take(&mut lapce);
+        let rows = (0..h as usize).map(|row| y + h + row as f64);
+        rows.flat_map(|y| (0..100).map(move |column| (x + column as f64, y)))
+            .map(|(x, y)| picture.at(x, y))
+            .collect::<Vec<_>>()
+    };
+    let needle = picture_of("needle");
+    let in_its_place = picture_of("beetle");
+    picture_of("");
+    let anew = picture_of("beetle");
+    assert!(needle != anew, "the two lines look alike");
+    assert!(in_its_place == anew, "the line of before is shown");
 }
 
 fn typing_reaches_the_rename_global_search_and_commit_inputs() {
@@ -7620,6 +7755,59 @@ fn paints_for_key(lapce: &mut Lapce, key: &str) -> u64 {
     lapce.counts()["paints"].as_u64().unwrap()
 }
 
+fn a_completion_marks_the_letters_of_its_label_that_match() {
+    use floem::reactive::SignalUpdate;
+    use lapce_app::completion::CompletionStatus;
+    let lapce = Lapce::start(two_files());
+    for (label, filter, marked) in [
+        ("(\u{f6}) print", None, vec!["p", "r", "t"]),
+        ("(\u{f6}) print", Some("print"), vec!["p", "r", "t"]),
+        // What it is found by is not what is shown.
+        (" <part.h>", Some("include<part.h>"), vec!["p", "r", "t"]),
+        (" shown", Some("part"), vec![]),
+    ] {
+        let indices = read_first_tab(&lapce, move |tab| {
+            let answer = serde_json::from_value(json!([{
+                "label": label,
+                "filterText": filter,
+            }]));
+            let completion = tab.common.completion;
+            completion.update(|completion| {
+                completion.status = CompletionStatus::Started;
+                completion.input = "prt".to_string();
+                let id = completion.request_id;
+                completion.receive(
+                    id,
+                    "prt",
+                    &answer.unwrap(),
+                    lapce_rpc::plugin::PluginId::next(),
+                );
+            });
+            let items = completion.try_update(|completion| {
+                std::mem::take(&mut completion.filtered_items)
+            });
+            items.unwrap()[0].indices.clone()
+        });
+        let letters: Vec<_> =
+            indices.iter().map(|&at| label.get(at..at + 1)).collect();
+        let marked: Vec<_> = marked.into_iter().map(Some).collect();
+        assert_eq!(letters, marked, "{label:?} by {filter:?}");
+    }
+    // In the place of the label the list can show what a server tells of it.
+    let item = |detail: &str| lapce_app::completion::ScoredCompletionItem {
+        item: serde_json::from_value(json!({ "label": "add", "detail": detail }))
+            .unwrap(),
+        plugin_id: lapce_rpc::plugin::PluginId::next(),
+        score: 0,
+        label_score: 0,
+        indices: vec![0, 2],
+    };
+    let detail = "\u{f6} add()".to_string();
+    assert_eq!(item(&detail).shown(true), (detail.clone(), vec![3, 5]));
+    assert_eq!(item(&detail).shown(false), ("add".to_string(), vec![0, 2]));
+    assert_eq!(item("a sum").shown(true), ("a sum".to_string(), vec![]));
+}
+
 fn a_letter_typed_in_the_find_field_is_painted_with_its_matches() {
     let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\nbeta\n"));
     open_confirmed(&mut lapce, "a.txt");
@@ -7695,6 +7883,113 @@ fn replace_all_goes_by_the_text_as_it_is() {
         editor.replace_all("cow");
     });
     assert_eq!(active_editor_text(&lapce), "cow, a cow, a dog, a cow\n");
+}
+
+fn replace_all_of_spaces_joins_no_lines() {
+    use floem::reactive::SignalGet;
+    let mut lapce = searched("a b\n\tc \n", "\\s", true);
+    with_first_tab(&mut lapce, |tab| {
+        let editor = tab.main_split.active_editor.get_untracked().unwrap();
+        editor.replace_all("-");
+    });
+    assert_eq!(active_editor_text(&lapce), "a-b\n-c-\n");
+}
+
+fn switched_find(is_regex: bool) {
+    use floem::reactive::{SignalGet, SignalUpdate, SignalWith};
+    use lapce_xi_rope::find::CaseMatching;
+    let mut lapce = searched("cat Cat cats Cats\n", "Cat", is_regex);
+    let mut found = Vec::new();
+    for (case, whole) in [
+        (CaseMatching::CaseInsensitive, false),
+        (CaseMatching::Exact, false),
+        (CaseMatching::Exact, true),
+        (CaseMatching::CaseInsensitive, true),
+    ] {
+        with_first_tab(&mut lapce, move |tab| {
+            tab.common.find.case_matching.set(case);
+            tab.common.find.whole_words.set(whole);
+        });
+        found.push(read_first_tab(&lapce, |tab| {
+            let editor = tab.main_split.active_editor.get_untracked().unwrap();
+            let found = editor.doc().find_result.occurrences;
+            found.with_untracked(|found| found.regions().len())
+        }));
+    }
+    assert_eq!(found, [4, 2, 1, 2], "regex {is_regex}");
+}
+
+fn a_switch_of_the_find_acts_on_the_search_that_stands() {
+    switched_find(false);
+}
+
+fn a_switch_of_the_find_acts_on_a_regex_that_stands() {
+    switched_find(true);
+}
+
+/// Where the caret is, from the start of the text, after Next (`true`) and Previous.
+fn places_searched(lapce: &mut Lapce, goes: &[bool]) -> Vec<usize> {
+    use floem::reactive::{SignalGet, SignalUpdate, SignalWith};
+    use lapce_app::{
+        command::{CommandKind, LapceCommand},
+        keypress::KeyPressFocus,
+    };
+    use lapce_core::{command::FocusCommand, cursor::CursorAffinity};
+    with_first_tab(lapce, |tab| {
+        let editor = tab.main_split.active_editor.get_untracked().unwrap();
+        editor.cursor().update(|cursor| {
+            cursor.set_offset(0, CursorAffinity::Backward, false, false)
+        });
+    });
+    let mut places = Vec::new();
+    for forward in goes.iter().copied() {
+        with_first_tab(lapce, move |tab| {
+            let editor = tab.main_split.active_editor.get_untracked().unwrap();
+            let kind = CommandKind::Focus(match forward {
+                true => FocusCommand::SearchForward,
+                false => FocusCommand::SearchBackward,
+            });
+            let command = LapceCommand { kind, data: None };
+            editor.run_command(&command, None, Default::default());
+        });
+        places.push(read_first_tab(lapce, |tab| {
+            let editor = tab.main_split.active_editor.get_untracked().unwrap();
+            editor.cursor().with_untracked(|cursor| cursor.offset())
+        }));
+    }
+    places
+}
+
+fn the_next_match_is_gone_to_past_letters_that_are_one() {
+    let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}";
+    let mut lapce = searched(&format!("a{family}b\n"), ".", true);
+    let places = places_searched(&mut lapce, &[true, true, true, false, false]);
+    let b = 1 + family.len();
+    assert_eq!(places, [1, b, 0, b, 1]);
+}
+
+fn next_stays(text: &str, find: &'static str) {
+    let mut lapce = searched(text, find, false);
+    let places = places_searched(&mut lapce, &[true, true, true]);
+    let letter = text.find(find).unwrap();
+    assert!(0 < places[0] && places[0] <= letter, "{places:?}");
+    assert_eq!(places, [places[0]; 3]);
+}
+
+fn next_stays_at_an_emoji_with_the_last_match() {
+    let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}";
+    next_stays(&format!("a {family} b\n"), "\u{1f469}");
+}
+
+fn next_stays_at_a_letter_whose_accent_is_the_last_match() {
+    next_stays("a cafe\u{301}\n", "\u{301}");
+}
+
+fn each_end_of_a_line_is_gone_to() {
+    let mut lapce = searched("ab\n\ncd\nef", "$", true);
+    let goes = [true, true, true, true, true, false, false];
+    let places = places_searched(&mut lapce, &goes);
+    assert_eq!(places, [2, 3, 6, 9, 2, 9, 6]);
 }
 
 fn a_match_of_nothing_is_replaced_and_gone_past() {
@@ -11340,7 +11635,7 @@ fn an_autosave_due_as_the_file_is_deleted_does_not_write_it() {
 }
 
 /// The middle of each of the terminal panel's buttons called `name`, from left to right.
-fn terminal_buttons(lapce: &mut Lapce, name: &str) -> Vec<(f64, f64)> {
+pub fn terminal_buttons(lapce: &mut Lapce, name: &str) -> Vec<(f64, f64)> {
     let outline = lapce.snapshot();
     let plus = find_node(&outline, "Button \"New Terminal\"").and_then(bounds);
     let (_, top, _, height) = plus.expect("the terminal panel's +");
@@ -11688,6 +11983,42 @@ fn uninstall_leaves_a_theme_plugin_outside_the_plugins_folder() {
     assert!(folder.join("volt.toml").exists());
     uninstall(&mut lapce, &installed);
     lapce.wait_until("the installed one is gone", || !installed.exists());
+}
+
+fn a_theme_whose_uninstall_fails_during_its_update_can_be_updated_again() {
+    use floem::reactive::{SignalGet, SignalUpdate, SignalWith};
+    let about = "name = \"own\"\nversion = \"0.1.0\"\nauthor = \"test\"\n\
+                 display-name = \"Own Theme\"\ndescription = \"\"\n";
+    let fixture = Fixture::new().file("own/volt.toml", about);
+    let folder = fixture.workspace().join("own");
+    let mut lapce = Lapce::start(fixture);
+    let volt = lapce_proxy::plugin::wasi::load_volt(&folder).unwrap();
+    let id = volt.id();
+    with_first_tab(&mut lapce, move |tab| {
+        let plugin = &tab.plugin;
+        let info = volt.info();
+        let listed = lapce_app::plugin::AvailableVoltData {
+            info: tab.common.scope.create_rw_signal(info.clone()),
+            icon: tab.common.scope.create_rw_signal(None),
+            installing: tab.common.scope.create_rw_signal(false),
+        };
+        plugin.all.update(|all| {
+            all.insert(info.id(), listed);
+        });
+        plugin.install_volt(info);
+        plugin.uninstall_volt(volt);
+    });
+    lapce.wait_for("the message", |o| {
+        o.contains("Could not uninstall Own Theme")
+    });
+    lapce.settle();
+    let is_installing = read_first_tab(&lapce, move |tab| {
+        tab.plugin
+            .all
+            .with_untracked(|all| all[&id].installing.get_untracked())
+    });
+    assert!(!is_installing);
+    assert!(lapce.snapshot().contains("it was being uninstalled"));
 }
 
 /// Two files, and a plugin named Volt that is of this text and starts at once.
@@ -14185,6 +14516,35 @@ fn open_and_close_theme_colors(lapce: &mut Lapce) {
     lapce.settle();
 }
 
+/// The key of this system, and one for insert mode, as Ctrl+W is off macOS.
+fn the_keys_that_close_a_file_close_tabs_without_an_editor() {
+    let keymaps = "[[keymaps]]\nkey = \"ctrl+alt+j\"\ncommand = \"split_close\"\nmode = \"i\"\n";
+    let fixture = Fixture::new().file("a.txt", "alpha\n").keymaps(keymaps);
+    let mut lapce = Lapce::start(fixture);
+    for (command, tab) in [
+        ("Open Settings", "Tab \"Settings\""),
+        ("Open Theme Color Settings", "Tab \"Theme Colors\""),
+        ("Open Keyboard Shortcuts", "Tab \"Keyboard Shortcuts\""),
+    ] {
+        for by_insert_key in [false, true] {
+            lapce.run_command(command);
+            lapce.settle();
+            assert!(has_node(&lapce.snapshot(), tab), "{command}");
+            if by_insert_key {
+                lapce.press_key("j", &["ctrl", "alt"]);
+            } else {
+                lapce.press_command_key("w", &[]);
+            }
+            lapce.settle();
+            let outline = lapce.snapshot();
+            assert!(
+                !has_node(&outline, tab),
+                "{tab}, insert key {by_insert_key}"
+            );
+        }
+    }
+}
+
 fn typing_goes_on_after_the_theme_color_settings_are_closed() {
     let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
     open_confirmed(&mut lapce, "a.txt");
@@ -14193,6 +14553,34 @@ fn typing_goes_on_after_the_theme_color_settings_are_closed() {
     lapce.type_text("x");
     lapce.settle();
     assert_eq!(lapce.document_text("a.txt").as_deref(), Some("alpha\nx"));
+}
+
+/// Each asks the proxy for hints, code actions and more, and gets errors, as nobody serves the file.
+fn twenty_letters_leave_nobody_behind_who_holds_the_document() {
+    let mut lapce = Lapce::start(two_files());
+    editor_on_a_txt(&mut lapce);
+    lapce.focus_editor();
+    let holders = |lapce: &Lapce| {
+        use floem::reactive::SignalGet;
+        read_first_tab(lapce, |tab| {
+            let editor = tab.main_split.active_editor.get_untracked().unwrap();
+            // A copy of the document has the one, a handle to it the other.
+            let doc = std::rc::Rc::strong_count(&editor.doc());
+            (std::rc::Rc::strong_count(&tab.common), doc)
+        })
+    };
+    let type_a_letter = |lapce: &mut Lapce| {
+        lapce.press_key("x", &[]);
+        lapce.settle();
+        std::thread::sleep(Duration::from_millis(20));
+        lapce.settle();
+    };
+    type_a_letter(&mut lapce);
+    let before = holders(&lapce);
+    for _ in 0..20 {
+        type_a_letter(&mut lapce);
+    }
+    assert_eq!(holders(&lapce), before);
 }
 
 fn a_file_deleted_outside_is_marked_with_the_theme_color_settings_closed_before() {

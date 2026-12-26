@@ -66,7 +66,6 @@ use lsp_types::{
     HoverContents, InlayHint, InlayHintLabel, InlineCompletionTriggerKind, Location,
     MarkedString, MarkupKind, Range, TextEdit,
 };
-use nucleo::Utf32Str;
 use serde::{Deserialize, Serialize};
 use view::StickyHeaderInfo;
 
@@ -83,6 +82,7 @@ use crate::{
     doc::{AfterSave, Doc, DocContent, DocumentHighlight, SaveBy, hold_within},
     editor_tab::EditorTabChild,
     find::Find,
+    fuzzy::Letters,
     id::{DiffEditorId, EditorTabId},
     inline_completion::{InlineCompletionItem, InlineCompletionStatus},
     keypress::{KeyPressFocus, condition::Condition},
@@ -1334,7 +1334,7 @@ impl EditorData {
             nucleo::pattern::Normalization::Smart,
         );
         let mut indices = Vec::new();
-        let mut letters = Vec::new();
+        let mut letters = Letters::default();
         let mut items = Vec::new();
 
         let buffer = self.doc().buffer;
@@ -1346,25 +1346,15 @@ impl EditorData {
                 let start = buffer.offset_of_line(line);
                 let end = buffer.offset_of_line(line + 1);
                 let text = buffer.text().slice_to_cow(start..end);
-                // Its own way counts a letter and what is joined to it as one.
-                let filter_text = if text.is_ascii() {
-                    Utf32Str::Ascii(text.as_bytes())
-                } else {
-                    letters.clear();
-                    letters.extend(text.chars());
-                    Utf32Str::Unicode(&letters)
-                };
-
                 if let Some(score) =
-                    pattern.indices(filter_text, &mut matcher, &mut indices)
+                    pattern.indices(letters.of(&text), &mut matcher, &mut indices)
                 {
-                    let place = |letter: usize| {
-                        let place = text.char_indices().nth(letter);
-                        start + place.map_or(text.len(), |(at, _)| at)
-                    };
-                    let first = indices.iter().min().copied().unwrap_or(0) as usize;
-                    let last = indices.iter().max().copied().unwrap_or(0) as usize;
-                    items.push((score, place(first), place(last + 1)));
+                    let places = letters.places(&indices);
+                    let first = places.iter().min().copied().unwrap_or(0);
+                    let last = places.iter().max().copied().unwrap_or(0);
+                    let letter = text[last..].chars().next();
+                    let end = last + letter.map_or(0, char::len_utf8);
+                    items.push((score, start + first, start + end));
                 }
             });
         }
@@ -1802,7 +1792,10 @@ impl EditorData {
 
         let path2 = path.clone();
         let send = self.scope.create_sender(
-            move |items: Vec<lsp_types::InlineCompletionItem>| {
+            move |items: Option<Vec<lsp_types::InlineCompletionItem>>| {
+                let Some(items) = items else {
+                    return;
+                };
                 // Its positions are those of the text it was asked for.
                 if doc.rev() != rev
                     || !inline_completion.with_untracked(|c| c.waits_for(request_id))
@@ -1829,19 +1822,20 @@ impl EditorData {
             position,
             trigger_kind,
             move |res| {
-                if let Ok(ProxyResponse::GetInlineCompletions {
-                    completions: items,
-                }) = res
-                {
-                    let items = match items {
-                        lsp_types::InlineCompletionResponse::Array(items) => items,
-                        // Currently does not have any relevant extra fields
-                        lsp_types::InlineCompletionResponse::List(items) => {
-                            items.items
-                        }
-                    };
-                    send(items);
-                }
+                send(match res {
+                    Ok(ProxyResponse::GetInlineCompletions { completions }) => {
+                        Some(match completions {
+                            lsp_types::InlineCompletionResponse::Array(items) => {
+                                items
+                            }
+                            // Currently does not have any relevant extra fields
+                            lsp_types::InlineCompletionResponse::List(items) => {
+                                items.items
+                            }
+                        })
+                    }
+                    _ => None,
+                });
             },
         );
     }
@@ -2406,28 +2400,30 @@ impl EditorData {
             (position, rev, diagnostics)
         });
 
-        let send =
-            self.scope
-                .create_sender(move |resp: (PluginId, CodeActionResponse)| {
-                    if doc.rev() == rev {
-                        doc.code_actions().update(|c| {
-                            c.insert(offset, (resp.0, resp.1.into()));
-                        });
-                    }
-                });
+        let send = self.scope.create_sender(
+            move |answer: Option<(PluginId, CodeActionResponse)>| {
+                if let Some((plugin_id, resp)) = answer
+                    && doc.rev() == rev
+                {
+                    doc.code_actions().update(|c| {
+                        c.insert(offset, (plugin_id, resp.into()));
+                    });
+                }
+            },
+        );
 
         self.common.proxy.get_code_actions(
             path,
             position,
             diagnostics,
             move |result| {
-                if let Ok(ProxyResponse::GetCodeActionsResponse {
-                    plugin_id,
-                    resp,
-                }) = result
-                {
-                    send((plugin_id, resp))
-                }
+                send(match result {
+                    Ok(ProxyResponse::GetCodeActionsResponse {
+                        plugin_id,
+                        resp,
+                    }) => Some((plugin_id, resp)),
+                    _ => None,
+                });
             },
         );
     }
@@ -2685,7 +2681,21 @@ impl EditorData {
             .doc()
             .buffer
             .with_untracked(|buffer| buffer.text().clone());
-        let next = self.common.find.next(&text, offset, false, true);
+        let find = &self.common.find;
+        let mut next = find.next(&text, offset, false, true);
+        let mut last = offset;
+        // The caret does not stand within letters that are drawn as one, such as an emoji of a
+        // family, and would never get past a match in there.
+        let caret_at = |start: usize| {
+            RopeTextVal::new(text.clone()).prev_grapheme_offset(start + 1, 1, 0)
+        };
+        while let Some((start, _)) = next
+            && start > last
+            && caret_at(start) <= offset
+        {
+            last = start;
+            next = find.next(&text, start, false, true);
+        }
 
         if let Some((start, _end)) = next {
             self.run_move_command(
