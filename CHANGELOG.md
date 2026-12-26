@@ -87,6 +87,7 @@
 - Fix wrapped text in view moving by some lines, now and then, on a change of the text above it
 - Fix a jump in a file with long wrapped lines leaving the caret out of view, as to a line, a find result or a definition
 - Fix Vim's line commands, such as `dd`, taking lines out of a read-only file's view
+- Fix the caret staying at its old place when Vim's `<` and `>` move its line, which could crash Lapce at the next letter
 - Fix a breakpoint going to the new line when one is put in right above its own
 - Fix Disable For Workspace being forgotten at a restart, with the plugins disabled everywhere taken as the workspace's own
 - Fix crash on Save All after closing settings (<https://github.com/lapce/lapce/issues/3867>)
