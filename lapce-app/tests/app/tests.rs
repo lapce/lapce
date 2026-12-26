@@ -13814,7 +13814,7 @@ fn the_colours_keep_up_with_typing() {
         syntax::{Syntax, SyntaxLayers, highlight::HighlightConfiguration},
     };
     const MANY: usize = 4000;
-    let text = format!("[\n{}1]", "\"\u{5b57}b\", 23,\n".repeat(MANY));
+    let text = format!("[\n{}[\n5,\n\n6]]", "\"\u{5b57}b\", 23,\n".repeat(MANY));
     let mut lapce = Lapce::start(Fixture::new().file("a.json", &text));
     open_confirmed(&mut lapce, "a.json");
     lapce.focus_editor();
@@ -13845,14 +13845,17 @@ fn the_colours_keep_up_with_typing() {
         })
     };
     lapce.wait_until_app("the first parse", is_parsed);
+    let type_a_letter = |lapce: &mut lapce_app::test_support::HeadlessLapce| {
+        let window = lapce.app.windows()[0];
+        let letter = winit::event::Ime::Commit("4".to_string());
+        let event = winit::event::WindowEvent::Ime(letter);
+        lapce.app.send_window_event(window, event);
+    };
     lapce.with_headless(move |lapce| {
         let doc = doc(lapce);
-        let window = lapce.app.windows()[0];
         let mut parsed = std::collections::HashSet::new();
         for _ in 0..200 {
-            let letter = winit::event::Ime::Commit("4".to_string());
-            let event = winit::event::WindowEvent::Ime(letter);
-            lapce.app.send_window_event(window, event);
+            type_a_letter(lapce);
             let _ = lapce.app.settle_within(Duration::ZERO);
             std::thread::sleep(Duration::from_millis(3));
             doc.syntax().with_untracked(|syntax| {
@@ -13867,6 +13870,11 @@ fn the_colours_keep_up_with_typing() {
         }
         // The first is that of the text before.
         assert!(parsed.len() > 2, "{parsed:?} while typing");
+        // The second finds the parse of the first.
+        type_a_letter(lapce);
+        type_a_letter(lapce);
+        // What is painted till the parse has ended.
+        doc.line_style(0);
     });
     lapce.wait_until_app("the last parse", is_parsed);
     lapce.with_headless(move |lapce| {
@@ -13883,6 +13891,41 @@ fn the_colours_keep_up_with_typing() {
         doc.syntax().with_untracked(|syntax| {
             assert_eq!(syntax.rev, doc.rev());
             assert_eq!(colours(syntax), colours(&anew));
+        });
+        let typed = doc.buffer.with_untracked(|b| b.line_content(0).to_string());
+        let typed = typed.find('[').unwrap();
+        let painted = doc.line_style(0);
+        let painted: Vec<_> = painted.iter().map(|s| (s.start, s.end)).collect();
+        assert_eq!(painted, [(0, typed)], "{typed} digits before the list");
+
+        // The empty line is in the last list, also in a text that has no parse yet.
+        let empty = doc.buffer.with_untracked(|b| b.last_line()) - 1;
+        let list = |doc: &lapce_app::doc::Doc, line| {
+            let editor = floem::views::editor::id::EditorId::next();
+            doc.styling().indent_line(editor, line, "\n")
+        };
+        assert_eq!(list(&doc, empty), empty - 2);
+        let start = lapce_core::selection::Selection::caret(
+            0,
+            lapce_core::cursor::CursorAffinity::Backward,
+        );
+        let edit_type = lapce_core::editor::EditType::InsertChars;
+        doc.do_raw_edit(&[(start, "1\n2\n3\n")], edit_type);
+        assert_eq!(list(&doc, empty + 3), empty + 1);
+
+        // A parse of the text in the old language runs now.
+        doc.set_syntax(Syntax::from_language(LapceLanguage::PlainText));
+        doc.parse_anew();
+    });
+    lapce.never(
+        Duration::from_secs(1),
+        "the answer in the old language",
+        || false,
+    );
+    lapce.with_headless(move |lapce| {
+        doc(lapce).syntax().with_untracked(|syntax| {
+            assert_eq!(syntax.language, LapceLanguage::PlainText);
+            assert!(syntax.styles.is_none());
         });
     });
 }

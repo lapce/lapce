@@ -195,7 +195,9 @@ impl Parsed {
 
 #[cfg(test)]
 mod tests {
-    use lapce_xi_rope::{Delta, Interval, Rope, spans::Spans};
+    use lapce_xi_rope::{
+        Delta, DeltaBuilder, Interval, Rope, RopeDelta, spans::Spans,
+    };
 
     use super::{MOST_EDITS, Parse, Parses};
     use crate::syntax::{Syntax, edit::SyntaxEdit, tests::json};
@@ -231,8 +233,20 @@ mod tests {
 
         fn edit(&mut self, from: usize, to: usize, new: &str) {
             let interval = Interval::new(from, to);
-            let delta =
-                Delta::simple_edit(interval, Rope::from(new), self.text.len());
+            let new = Rope::from(new);
+            self.change(Delta::simple_edit(interval, new, self.text.len()));
+        }
+
+        /// Types at each of the places at once.
+        fn type_at(&mut self, places: &[usize], new: &str) {
+            let mut delta = DeltaBuilder::new(self.text.len());
+            for at in places {
+                delta.replace(Interval::new(*at, *at), Rope::from(new));
+            }
+            self.change(delta.build());
+        }
+
+        fn change(&mut self, delta: RopeDelta) {
             let edit = SyntaxEdit::from_delta(&self.text, delta.clone());
             self.text = delta.apply(&self.text);
             self.rev += 1;
@@ -306,12 +320,13 @@ mod tests {
     }
 
     /// What a list can have, each with a comma. The text in a string is JSON of its own.
-    const ITEMS: [&str; 7] = [
+    const ITEMS: [&str; 8] = [
         "1, ",
         "[2, 3], ",
         "\"\u{5b57}\u{2192}\", ",
         "\"a\u{f6}\",\n",
         "\"[7, 8]\", ",
+        "\"12\", ",
         "\"\u{5b57}[4, 5]\",\n",
         "\n",
     ];
@@ -322,8 +337,9 @@ mod tests {
     fn edits_while_a_parse_runs_leave_the_colours_of_the_text() {
         for seed in 1..=150 {
             let mut random = Random(0x9e37_79b9_7f4a_7c15_u64.wrapping_mul(seed));
-            let mut items: Vec<&str> =
-                (0..20).map(|_| ITEMS[random.below(ITEMS.len())]).collect();
+            let mut items: Vec<String> = (0..20)
+                .map(|_| ITEMS[random.below(ITEMS.len())].to_string())
+                .collect();
             let mut edited = Edited::new(&format!("[{}0]", items.concat()));
             let mut broken: Option<(usize, usize)> = None;
             for step in 0..80 {
@@ -340,6 +356,34 @@ mod tests {
                     let new = BREAKS[random.below(BREAKS.len())];
                     edited.edit(from, from, new);
                     broken = Some((from, from + new.len()));
+                } else if choice < 4 {
+                    let digit = "6";
+                    let mut places = Vec::new();
+                    for _ in 0..1 + random.below(3) {
+                        let item = random.below(items.len().max(1));
+                        let beside: Vec<_> = items
+                            .get(item)
+                            .into_iter()
+                            .flat_map(|text| text.match_indices(char::is_numeric))
+                            .flat_map(|(at, _)| [at, at + 1])
+                            .collect();
+                        if !beside.is_empty() {
+                            places.push((item, beside[random.below(beside.len())]));
+                        }
+                    }
+                    places.sort();
+                    places.dedup();
+                    if places.is_empty() {
+                        continue;
+                    }
+                    let offsets: Vec<_> = places
+                        .iter()
+                        .map(|(item, at)| 1 + items[..*item].concat().len() + at)
+                        .collect();
+                    edited.type_at(&offsets, digit);
+                    for (item, at) in places.into_iter().rev() {
+                        items[item].insert_str(at, digit);
+                    }
                 } else {
                     let first = random.below(items.len() + 1);
                     let gone = random.below(3).min(items.len() - first);
@@ -347,7 +391,7 @@ mod tests {
                     let to = from + items[first..first + gone].concat().len();
                     let new = ITEMS[random.below(ITEMS.len())];
                     edited.edit(from, to, new);
-                    items.splice(first..first + gone, [new]);
+                    items.splice(first..first + gone, [new.to_string()]);
                 }
                 edited.assert_colours_fit(&when);
             }
@@ -384,6 +428,7 @@ mod tests {
         };
         for (from, gone, new) in [
             ("1,", 0, "\u{2192}\u{2192}, "),
+            ("[2,", 0, "\u{f6}"),
             ("2,", 0, "5,\n6,"),
             ("5,", 3, ""),
             ("3,", 1, "77"),
@@ -395,7 +440,8 @@ mod tests {
             let text = edited.text.to_string();
             let mut anew = Edited::new(&text);
             anew.end();
-            for (at, _) in text.match_indices(['1', '2', '3', '\u{5b57}', '7']) {
+            let places = text.match_indices(['1', '2', '3', '\u{5b57}', '7']);
+            for at in places.map(|(at, _)| at).chain([text.len()]) {
                 assert_eq!(list(&edited, at), list(&anew, at), "{at} in {text:?}");
             }
         }
@@ -437,6 +483,18 @@ mod tests {
         assert!(edited.running.as_ref().unwrap().edits.is_empty());
         edited.end();
         edited.assert_as_parsed_anew("after a failure");
+    }
+
+    #[test]
+    fn a_parse_that_panics_is_followed_by_another() {
+        let mut edited = Edited::new("[1, 2]");
+        let running = &mut edited.running.as_mut().unwrap().syntax;
+        running.layers.as_mut().unwrap().layers.clear();
+        edited.edit(1, 1, "\"a\", ");
+        edited.end();
+        assert!(edited.running.is_some());
+        edited.end();
+        edited.assert_as_parsed_anew("after a panic");
     }
 
     #[test]

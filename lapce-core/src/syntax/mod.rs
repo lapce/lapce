@@ -579,8 +579,6 @@ impl SyntaxLayers {
                     // Roughly based on https://github.com/tree-sitter/tree-sitter/blob/ddeaa0c7f534268b35b4f6cb39b52df082754413/lib/src/subtree.c#L691-L720
                     // Each is an edit of the text that the one before it made.
                     for edit in &edits {
-                        let is_pure_insertion = edit.old_end_byte == edit.start_byte;
-
                         // if edit is after range, skip
                         if edit.start_byte > range.end_byte {
                             // TODO: || (is_noop && edit.start_byte == range.end_byte)
@@ -617,13 +615,6 @@ impl SyntaxLayers {
                                 edit.new_end_position,
                                 point_sub(range.end_point, edit.old_end_position),
                             );
-                        }
-                        // If the edit is an insertion at the start of the tree, shift
-                        else if edit.start_byte == range.start_byte
-                            && is_pure_insertion
-                        {
-                            range.start_byte = edit.new_end_byte;
-                            range.start_point = edit.new_end_position;
                         } else {
                             range.end_byte = range
                                 .end_byte
@@ -1264,7 +1255,7 @@ impl Syntax {
 
 #[cfg(test)]
 mod tests {
-    use lapce_xi_rope::DeltaBuilder;
+    use lapce_xi_rope::{Delta, DeltaBuilder};
 
     use super::*;
 
@@ -1408,11 +1399,12 @@ mod tests {
             layers.keys().collect::<HashSet<_>>()
         };
         assert_eq!(layers(&syntax).len(), 2);
-        let (before, inside, after) = (2, 8, text.len() - 1);
+        let (before, start, inside, after) = (2, 6, 8, text.len() - 1);
         for edits in [
             vec![(before, "\u{5b57}")],
             vec![(before, "5,\n")],
             vec![(inside, "6")],
+            vec![(start, "[1], ")],
             vec![(before, "5, "), (inside, "\u{f6}"), (after, "7")],
         ] {
             let mut delta = DeltaBuilder::new(text.len());
@@ -1430,6 +1422,25 @@ mod tests {
                 let found = coloured(&next, colour);
                 assert_eq!(found, coloured(&anew, colour), "{edits:?}");
             }
+        }
+    }
+
+    /// A parse is given all the edits that came while the one before it ran.
+    #[test]
+    fn an_embedded_language_goes_along_with_an_edit_of_another_edits_text() {
+        let mut text = Rope::from("[\n1, \"[2, 3]\", 4]");
+        let mut syntax = json(&text.to_string());
+        let mut edits = Vec::new();
+        for (from, to, new) in [(6, 6, "[7, 8], 9"), (11, 14, "")] {
+            let interval = Interval::new(from, to);
+            let delta = Delta::simple_edit(interval, Rope::from(new), text.len());
+            edits.push(SyntaxEdit::from_delta(&text, delta.clone()));
+            text = delta.apply(&text);
+        }
+        syntax.parse(3, text.clone(), Some(&edits)).unwrap();
+        let anew = json(&text.to_string());
+        for colour in ["string", "constant"] {
+            assert_eq!(coloured(&syntax, colour), coloured(&anew, colour));
         }
     }
 
