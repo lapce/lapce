@@ -910,6 +910,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_higher_window_keeps_the_first_line_of_a_diff_that_wraps_at_a_width", diff::a_higher_window_keeps_the_first_line_of_a_diff_that_wraps_at_a_width),
     Test::headless_only("a_view_at_the_end_stays_as_lines_above_go", diff::a_view_at_the_end_stays_as_lines_above_go),
     Test::headless_only("a_jump_above_the_first_line_in_view_leaves_the_sides_level", diff::a_jump_above_the_first_line_in_view_leaves_the_sides_level),
+    Test::headless_only("an_editor_scrolls_to_its_end_after_the_bottom_panel_goes", diff::an_editor_scrolls_to_its_end_after_the_bottom_panel_goes),
     Test::headless_only("a_view_within_a_row_stays_within_it", diff::a_view_within_a_row_stays_within_it),
     Test::headless_only("hidden_lines_shown_above_the_view_give_it_another_first_line", diff::hidden_lines_shown_above_the_view_give_it_another_first_line),
     Test::headless_only("a_diff_opens_three_rows_above_a_difference_that_is_far_down", diff::a_diff_opens_three_rows_above_a_difference_that_is_far_down),

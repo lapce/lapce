@@ -291,7 +291,10 @@ pub fn editor_view(
 
     {
         let e_data = e_data.clone();
-        let (view_height, given) = (Cell::new(0.0_f32), Cell::new(0.0_f32));
+        let view_height = Cell::new(0.0_f32);
+        // The height given in the layout being made.
+        let given = Rc::new(Cell::new(0.0_f32));
+        let made = given.clone();
         crate::measure::set_measure(
             id,
             move |known, available| {
@@ -313,7 +316,8 @@ pub fn editor_view(
                     height: known.height.unwrap_or(height as f32),
                 }
             },
-            |_, _| {},
+            // The next view can be as high as this content is.
+            move |_, _| made.set(0.0),
         );
     }
 
