@@ -295,6 +295,37 @@ pub fn the_first_line_stays_over_letters_typed_in_view_where_lines_wrap() {
     over_letters(true);
 }
 
+/// The scroll after the one letter is not yet told when the lines are laid out for it.
+pub fn the_first_line_stays_over_each_letter_above_it_at_many_places() {
+    let line = |n: usize| match n % 3 {
+        0 => format!("line {n}\n"),
+        _ => format!("line {n} {}\n", "and more words ".repeat(12 + n % 7 * 8)),
+    };
+    let text: String = (0..200).map(line).collect();
+    let settings =
+        "[editor]\nwrap-style = \"editor-width\"\nsticky-header = false\n";
+    let fixture = Fixture::new().file("a.txt", &text).settings(settings);
+    let mut lapce = Lapce::start(fixture);
+    resized_window_layout(&mut lapce, 1300, 800);
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.settle();
+    let origin = read_first_tab(&lapce, |tab| {
+        editors(tab)[0].window_origin().get_untracked()
+    });
+    let mut wrong = Wrong::default();
+    for step in 0..80 {
+        let by = if step % 4 == 3 { 2.3 } else { -1.7 };
+        turn_wheel(&lapce, origin.x + 60.0, origin.y + 60.0, 0.0, by);
+        lapce.settle();
+        let before = top(&lapce);
+        for n in 0..2 {
+            edit(&mut lapce, 0, "x");
+            wrong.check(&lapce, &before, 1, &format!("step {step}, letter {n}"));
+        }
+    }
+    wrong.assert_none();
+}
+
 /// Runs `f` after so many layouts, or looks at what is laid out.
 fn after_layouts(
     editor: EditorData,
