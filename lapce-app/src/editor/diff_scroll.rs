@@ -340,6 +340,13 @@ impl DiffScroll {
                     scroll.held.set(None);
                 }
                 scroll.follow_change(&before, &now, &moved, leaves_view);
+                // Till the changes have come the end can be nearer than it will be.
+                if !rows_are_current()
+                    && let Some(held) = scroll.held.get()
+                {
+                    let is_short = false;
+                    scroll.held.set(Some(Held { is_short, ..held }));
+                }
             }
             now
         });
