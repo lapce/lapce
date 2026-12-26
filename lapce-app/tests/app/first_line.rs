@@ -5,7 +5,10 @@ use floem::{
     kurbo::Vec2,
     reactive::{SignalGet, SignalUpdate, SignalWith},
 };
-use lapce_app::{editor::EditorData, window_tab::WindowTabData};
+use lapce_app::{
+    editor::{EditorData, view::after_layout},
+    window_tab::WindowTabData,
+};
 use lapce_core::{
     buffer::rope_text::RopeText, cursor::CursorAffinity, editor::EditType,
     selection::Selection,
@@ -290,6 +293,53 @@ pub fn the_first_line_stays_over_letters_typed_in_view() {
 
 pub fn the_first_line_stays_over_letters_typed_in_view_where_lines_wrap() {
     over_letters(true);
+}
+
+/// Runs `f` after so many layouts, or looks at what is laid out.
+fn after_layouts(
+    editor: EditorData,
+    count: usize,
+    f: impl FnOnce(&EditorData) + 'static,
+) {
+    let of = editor.clone();
+    after_layout(&editor, move || match count {
+        0 => f(&of),
+        _ => after_layouts(of, count - 1, f),
+    });
+}
+
+/// Something lays a wrapped line above the view out, or has all lines laid out anew, at any time
+/// while the view goes back to its line after an edit.
+pub fn the_first_line_stays_whenever_the_rows_above_it_change() {
+    let mut wrong = Wrong::default();
+    let mut lapce = start(true);
+    scroll_down(&mut lapce);
+    let before = top(&lapce);
+    for lays_out in [true, false] {
+        for count in 0..12 {
+            read_first_tab(&lapce, move |tab| {
+                let editor = editors(tab).remove(0);
+                let doc = editor.doc();
+                let offset = doc.buffer.with_untracked(|b| b.offset_of_line(3));
+                let at = Selection::caret(offset, CursorAffinity::Backward);
+                doc.do_raw_edit(&[(at, "x")], EditType::InsertChars);
+                after_layouts(editor, count, move |editor| {
+                    if lays_out {
+                        let first = editor.screen_lines().get_untracked().lines[0];
+                        for line in first.line - 4..first.line {
+                            editor.editor.text_layout(line);
+                        }
+                    } else {
+                        editor.doc().init_diagnostics();
+                    }
+                });
+            });
+            lapce.settle();
+            let what = if lays_out { "laid out" } else { "all anew" };
+            wrong.check(&lapce, &before, 1, &format!("{what} after {count}"));
+        }
+    }
+    wrong.assert_none();
 }
 
 /// A click on another file has the editor show that one, from its start, and hold its lines.
