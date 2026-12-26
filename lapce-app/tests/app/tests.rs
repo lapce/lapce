@@ -14654,7 +14654,7 @@ fn the_colours_keep_up_with_typing() {
         syntax::{Syntax, SyntaxLayers, highlight::HighlightConfiguration},
     };
     const MANY: usize = 4000;
-    let text = format!("[\n{}[\n5,\n\n6]]", "\"\u{5b57}b\", 23,\n".repeat(MANY));
+    let text = format!("[\n{}[\n[\n5,\n\n6]]]", "\"\u{5b57}b\", 23,\n".repeat(MANY));
     let mut lapce = Lapce::start(Fixture::new().file("a.json", &text));
     open_confirmed(&mut lapce, "a.json");
     lapce.focus_editor();
@@ -14755,20 +14755,21 @@ fn the_colours_keep_up_with_typing() {
             .collect();
         assert_eq!(painted, of_the_line);
 
-        // The empty line is in the last list, also in a text that has no parse yet.
+        // The empty line is as deep as the list around its own, also in a text that has no parse
+        // yet.
         let empty = doc.buffer.with_untracked(|b| b.last_line()) - 1;
         let list = |doc: &std::rc::Rc<lapce_app::doc::Doc>, line| {
             let editor = floem::views::editor::id::EditorId::next();
             doc.styling().indent_line(editor, line, "\n")
         };
-        assert_eq!(list(&doc, empty), empty - 2);
+        assert_eq!(list(&doc, empty), empty - 3);
         let start = lapce_core::selection::Selection::caret(
             0,
             lapce_core::cursor::CursorAffinity::Backward,
         );
         let edit_type = lapce_core::editor::EditType::InsertChars;
         doc.do_raw_edit(&[(start, "1\n2\n3\n")], edit_type);
-        assert_eq!(list(&doc, empty + 3), empty + 1);
+        assert_eq!(list(&doc, empty + 3), empty);
 
         // A parse of the text in the old language runs now.
         doc.set_syntax(Syntax::from_language(LapceLanguage::PlainText));
