@@ -12656,7 +12656,7 @@ fn twenty_letters_leave_nobody_behind_who_holds_the_document() {
             (std::rc::Rc::strong_count(&tab.common), doc)
         })
     };
-    let mut type_a_letter = |lapce: &mut Lapce| {
+    let type_a_letter = |lapce: &mut Lapce| {
         lapce.press_key("x", &[]);
         lapce.settle();
         std::thread::sleep(Duration::from_millis(20));
