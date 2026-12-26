@@ -87,6 +87,9 @@
 - Fix Next, Previous and Replace that never end with a regular expression that can match nothing, and "^" found at each letter that repeats the first
 - Fix Replace All and the marks of a search going by the text before the last edit
 - Fix the global search never ending for a regular expression with "$" in the middle of a file
+- A regular expression no longer takes the line break for a part of the line, in the find and in the search of the files, unless it names one: "foo$" finds each line that ends so, with Windows line breaks too, and Replace All of "\s" no longer joins lines
+- Fix Match Case having no effect on a regular expression until it was typed anew
+- Fix Next staying at an emoji of several parts when the find matches each part
 - Fix a plugin that was turned off: it starts when it is turned on again, stays off when a file of its language is opened, and can be uninstalled. An uninstall that fails says so
 - Fix Uninstall Plugin deleting the source folder of a plugin under development, as did an update of one linked into the plugins folder: only what is in the plugins folder goes
 - Fix a line of the search results sitting too high when it is too long for the panel

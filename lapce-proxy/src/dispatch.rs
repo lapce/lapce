@@ -17,8 +17,8 @@ use git2::{
     DiffFindOptions, DiffOptions, ErrorCode::NotFound, FileMode, IndexEntry,
     IndexTime, Oid, Repository, RepositoryOpenFlags, Status, build::CheckoutBuilder,
 };
-use grep_matcher::Matcher;
-use grep_regex::RegexMatcherBuilder;
+use grep_matcher::{Match, Matcher, NoCaptures, NoError};
+use grep_regex::{RegexMatcher, RegexMatcherBuilder};
 use grep_searcher::{SearcherBuilder, sinks::UTF8};
 use indexmap::IndexMap;
 use lapce_rpc::{
@@ -36,7 +36,7 @@ use lapce_rpc::{
     style::{LineStyle, SemanticStyles},
     terminal::TermId,
 };
-use lapce_xi_rope::Rope;
+use lapce_xi_rope::{Rope, find::is_multiline_regex};
 use lsp_types::{
     CancelParams, MessageType, NumberOrString, Position, Range, ShowMessageParams,
     TextDocumentItem, Url,
@@ -2476,6 +2476,30 @@ fn git_get_remote_file_url(workspace_path: &Path, file: &Path) -> Result<String>
     Ok(url)
 }
 
+/// Matches in a line without the `\r` that ends it.
+struct LineMatcher {
+    matcher: RegexMatcher,
+    /// The pattern names a line break.
+    with_cr: bool,
+}
+
+impl Matcher for LineMatcher {
+    type Captures = NoCaptures;
+    type Error = NoError;
+
+    fn find_at(&self, line: &[u8], at: usize) -> Result<Option<Match>, NoError> {
+        let content = match line.strip_suffix(b"\r") {
+            Some(content) if !self.with_cr => content,
+            _ => line,
+        };
+        self.matcher.find_at(content, at.min(content.len()))
+    }
+
+    fn new_captures(&self) -> Result<NoCaptures, NoError> {
+        Ok(NoCaptures::new())
+    }
+}
+
 fn search_in_path(
     id: u64,
     current_id: &AtomicU64,
@@ -2497,6 +2521,10 @@ fn search_in_path(
         code: 0,
         message: "can't build matcher".to_string(),
     })?;
+    let matcher = LineMatcher {
+        matcher,
+        with_cr: is_regex && is_multiline_regex(pattern),
+    };
     let mut searcher = SearcherBuilder::new().build();
 
     for path in paths {
@@ -2517,13 +2545,9 @@ fn search_in_path(
                         return Ok(false);
                     }
 
-                    // `$` is before the line break, which the searcher leaves out too.
-                    let shown = line.trim_end_matches(['\n', '\r']);
-                    let found = match matcher.find(shown.as_bytes())? {
-                        Some(found) => Some(found),
-                        None => matcher.find(line.as_bytes())?,
-                    };
-                    let Some(found) = found else {
+                    // The searcher looks at the line without its `\n`.
+                    let content = line.strip_suffix('\n').unwrap_or(line);
+                    let Some(found) = matcher.find(content.as_bytes())? else {
                         return Ok(true);
                     };
                     // A regex can go by bytes.
@@ -4201,5 +4225,16 @@ mod tests {
         assert_eq!(found("café", true, false), [(1, "café".to_string())]);
         assert_eq!(found("foo$", false, true), [(5, "foo".to_string())]);
         assert_eq!(found("é", false, false).len(), 3);
+    }
+
+    #[test]
+    fn a_line_of_a_file_is_searched_without_its_break() {
+        for text in ["foo\na foo\n", "foo\r\na foo\r\n"] {
+            let found = |pattern| found_in(text, pattern, false, true);
+            let both = [1, 2].map(|line| (line, "foo".to_string()));
+            assert_eq!(found("foo$"), both, "{text:?}");
+            assert_eq!(found("\\s"), [(2, " ".to_string())], "{text:?}");
+            assert_eq!(found("[^ao]$"), [], "{text:?}");
+        }
     }
 }
