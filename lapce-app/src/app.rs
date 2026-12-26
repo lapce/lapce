@@ -4497,6 +4497,8 @@ pub fn launch() {
         return;
     }
 
+    crash::go_on_after_a_jobs_panic();
+
     #[cfg(any(feature = "test-support", feature = "automation"))]
     if crash::testing::panic_on_request() {
         return;

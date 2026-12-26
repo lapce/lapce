@@ -43,6 +43,15 @@ pub fn install(logs: Option<PathBuf>, notice: bool) {
     }));
 }
 
+/// Has Lapce go on after a panic of one of its jobs on rayon's threads, which would abort it. The
+/// panic's own report is made by then. Call it before the first job.
+pub fn go_on_after_a_jobs_panic() {
+    let pool = rayon::ThreadPoolBuilder::new().panic_handler(|_| {});
+    if let Err(err) = pool.build_global() {
+        trace!(TraceLevel::ERROR, "a job's panic will end Lapce: {err}");
+    }
+}
+
 struct Crashes {
     logs: Option<PathBuf>,
     /// This run's crash file, named at its first panic.
