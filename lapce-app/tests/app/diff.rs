@@ -1,10 +1,14 @@
 //! A diff's two sides, where lines are wrapped.
 
-use std::ops::Range;
+use std::{
+    cell::RefCell,
+    ops::Range,
+    rc::{Rc, Weak},
+};
 
 use floem::{
     kurbo::{Point, Rect, Vec2},
-    reactive::{SignalGet, SignalUpdate, SignalWith},
+    reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith},
     ui_events::keyboard::Modifiers,
     views::editor::{
         view::DiffSectionKind,
@@ -19,11 +23,13 @@ use lapce_app::{
         diff::DiffEditorData,
         diff_rows::{DiffRows, Place, Side},
     },
+    editor_tab::EditorTabChild,
     id::{DiffEditorId, EditorTabId},
     keypress::KeyPressFocus,
+    main_split::SplitMoveDirection,
 };
 use lapce_core::{
-    buffer::{diff::DiffLines, rope_text::RopeText},
+    buffer::{Buffer, diff::DiffLines, rope_text::RopeText},
     command::{EditCommand, FocusCommand, MoveCommand, ScrollCommand},
     cursor::{Cursor, CursorAffinity, CursorMode},
     editor::EditType,
@@ -31,14 +37,15 @@ use lapce_core::{
     rope_text_pos::RopeTextPosition,
     selection::Selection,
 };
+use lapce_rpc::plugin::VoltID;
 use lapce_xi_rope::{Interval, Rope, spans::SpansBuilder};
 use lsp_types::{InlayHint, InlayHintLabel};
 
 use crate::{
     driver::{Fixture, Lapce, bounds, has_node},
     tests::{
-        move_pointer, open_a_diff_editor, read_first_tab, resized_window_layout,
-        turn_wheel,
+        drag, move_pointer, open_a_diff_editor, open_confirmed, read_first_tab,
+        resized_window_layout, turn_wheel, with_first_tab,
     },
 };
 
@@ -1856,6 +1863,306 @@ pub fn a_diff_goes_back_to_the_row_it_was_at_within_a_line() {
     assert!(first.is_some_and(|line| line.starts_with("line 74 ")));
     resized_window_layout(&mut lapce, 900, 1100);
     assert_eq!(into_line(&lapce, 74, 4), 0.0);
+}
+
+thread_local! {
+    /// The head's documents that were seen, on the app's thread, with a signal of each: a signal
+    /// lives as long as its scope, whoever holds the document.
+    static HEADS: RefCell<Vec<(Weak<Doc>, RwSignal<Buffer>)>> =
+        const { RefCell::new(Vec::new()) };
+}
+
+/// Notes the head's documents of the diffs that are open.
+fn note_heads(lapce: &Lapce) {
+    read_first_tab(lapce, |tab| {
+        for diff in tab.main_split.diff_editors.get_untracked().values() {
+            let doc = diff.left.doc();
+            let head = Rc::downgrade(&doc);
+            HEADS.with_borrow_mut(|heads| {
+                if !heads.iter().any(|(known, _)| known.ptr_eq(&head)) {
+                    heads.push((head, doc.buffer));
+                }
+            });
+        }
+    })
+}
+
+/// Which of the noted ones are there, or their text.
+fn heads_alive(lapce: &Lapce) -> Vec<bool> {
+    read_first_tab(lapce, |_| {
+        let alive = |(head, text): &(Weak<Doc>, RwSignal<Buffer>)| {
+            head.upgrade().is_some() || text.try_get_untracked().is_some()
+        };
+        HEADS.with_borrow(|heads| heads.iter().map(alive).collect())
+    })
+}
+
+/// Closes one of the diffs that are open.
+fn close_a_diff(lapce: &mut Lapce) {
+    diff_editor(lapce, |diff| {
+        let close = InternalCommand::EditorTabChildClose {
+            editor_tab_id: diff.editor_tab_id.get_untracked(),
+            child: EditorTabChild::DiffEditor(diff.id),
+        };
+        diff.left.common.internal_command.send(close);
+    });
+    lapce.settle();
+}
+
+/// a.txt's changes, opened and noted.
+fn a_is_noted() -> Lapce {
+    let mut lapce = b_is_open();
+    open_changes(&mut lapce, "a.txt");
+    lapce.wait_until_app("a.txt's changes come", |lapce| {
+        !hidden_lines(lapce).is_empty()
+    });
+    lapce.settle();
+    note_heads(&lapce);
+    assert_eq!(heads_alive(&lapce), [true]);
+    lapce
+}
+
+pub fn a_closed_diff_lets_go_of_the_heads_text() {
+    let mut lapce = a_is_noted();
+    close_a_diff(&mut lapce);
+    assert_eq!(heads_alive(&lapce), [false]);
+}
+
+pub fn another_file_in_a_diffs_tab_lets_go_of_the_firsts_head() {
+    let mut lapce = a_is_noted();
+    open_changes(&mut lapce, "b.txt");
+    assert_b_has_just_opened(&mut lapce);
+    note_heads(&lapce);
+    assert_eq!(heads_alive(&lapce), [false, true]);
+    close_a_diff(&mut lapce);
+    assert_eq!(heads_alive(&lapce), [false, false]);
+}
+
+/// Asked for once more, the diff that is open stays.
+pub fn a_diff_asked_for_again_keeps_its_head() {
+    let mut lapce = a_is_noted();
+    let text = |lapce: &Lapce| {
+        diff_editor(lapce, |diff| diff.left.editor.text().to_string())
+    };
+    let before = text(&lapce);
+    open_changes(&mut lapce, "a.txt");
+    assert_eq!(heads_alive(&lapce), [true]);
+    assert_eq!(text(&lapce), before);
+    assert_level(&sides(&lapce), "asked for again");
+}
+
+pub fn a_split_diff_keeps_the_head_until_both_are_closed() {
+    let mut lapce = a_is_noted();
+    run(&mut lapce, CommandKind::Focus(FocusCommand::SplitVertical));
+    let texts = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| {
+            let diffs = tab.main_split.diff_editors.get_untracked();
+            let text = |diff: &DiffEditorData| diff.left.editor.text().to_string();
+            diffs.values().map(text).collect::<Vec<_>>()
+        })
+    };
+    let two = texts(&lapce);
+    assert!(two.len() == 2 && two[0].contains("was 50") && two[0] == two[1]);
+    close_a_diff(&mut lapce);
+    assert_eq!(heads_alive(&lapce), [true]);
+    assert_eq!(texts(&lapce), two[1..], "one is left");
+    resized_window_layout(&mut lapce, 1200, 1800);
+    assert_level(&sides(&lapce), "the one that is left");
+    close_a_diff(&mut lapce);
+    assert_eq!(heads_alive(&lapce), [false]);
+}
+
+pub fn a_heads_text_that_comes_after_the_close_finds_nobody() {
+    let mut lapce = b_is_open();
+    let path = lapce.fixture.workspace().join("a.txt");
+    read_first_tab(&lapce, |tab| {
+        let send = |command| tab.common.internal_command.send(command);
+        send(InternalCommand::OpenFileChanges { path });
+        let diffs = tab.main_split.diff_editors.get_untracked();
+        let diff = diffs.values().next().expect("a diff editor");
+        let head = diff.left.doc();
+        assert!(!head.loaded(), "its text has not come yet");
+        HEADS.with_borrow_mut(|heads| {
+            heads.push((Rc::downgrade(&head), head.buffer));
+        });
+        send(InternalCommand::EditorTabChildClose {
+            editor_tab_id: diff.editor_tab_id.get_untracked(),
+            child: EditorTabChild::DiffEditor(diff.id),
+        });
+    });
+    lapce.settle();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    lapce.settle();
+    assert_eq!(heads_alive(&lapce), [false]);
+}
+
+/// Its view in the first group goes, and another is made in the new one.
+pub fn a_diff_moved_to_another_group_stays_whole() {
+    let mut lapce = a_is_noted();
+    read_first_tab(&lapce, |tab| {
+        let main_split = &tab.main_split;
+        let diffs = main_split.diff_editors.get_untracked();
+        let diff = diffs.values().next().expect("a diff editor");
+        let group = diff.editor_tab_id.get_untracked();
+        main_split.move_editor_tab_child_to_new_split(
+            &EditorTabChild::DiffEditor(diff.id),
+            group,
+            group,
+            SplitMoveDirection::Right,
+        );
+    });
+    lapce.settle();
+    assert_eq!(heads_alive(&lapce), [true]);
+    put_caret(&mut lapce, 30, 0);
+    let shown_before = shown(&lapce, true);
+    edit_lines(&mut lapce, true, 30..30, "one more\n".to_string());
+    assert_eq!(shown(&lapce, true).len(), shown_before.len() + 1);
+    resized_window_layout(&mut lapce, 1200, 1800);
+    assert_level(&sides(&lapce), "in its new group");
+    close_a_diff(&mut lapce);
+    assert_eq!(heads_alive(&lapce), [false]);
+}
+
+/// Claims that a.txt's diff takes an edit and another width, and closes with its head.
+#[track_caller]
+fn assert_a_works_and_closes(lapce: &mut Lapce, when: &str) {
+    assert_eq!(heads_alive(lapce), [true], "{when}");
+    let before = shown(lapce, true).len();
+    edit_lines(lapce, true, 30..30, "one more\n".to_string());
+    assert_eq!(shown(lapce, true).len(), before + 1, "{when}: a line more");
+    resized_window_layout(lapce, 1200, 1800);
+    level_lines(&sides(lapce), when);
+    close_a_diff(lapce);
+    assert_eq!(heads_alive(lapce), [false], "{when}: closed");
+}
+
+/// b.txt and beside its tab that of a.txt's changes, which are noted.
+fn a_beside_b() -> Lapce {
+    let mut lapce = Lapce::start(two_changed_files());
+    resized_window_layout(&mut lapce, 1500, 1800);
+    open_confirmed(&mut lapce, "b.txt");
+    lapce.settle();
+    open_changes(&mut lapce, "a.txt");
+    lapce.wait_until_app("a.txt's changes come", |lapce| {
+        read_first_tab(lapce, |tab| {
+            let diffs = tab.main_split.diff_editors.get_untracked();
+            diffs
+                .values()
+                .any(|diff| !diff.right.kind.get_untracked().is_normal())
+        })
+    });
+    lapce.settle();
+    note_heads(&lapce);
+    lapce
+}
+
+/// How many groups of tabs there are.
+fn groups(lapce: &Lapce) -> usize {
+    read_first_tab(lapce, |tab| {
+        tab.main_split.editor_tabs.with_untracked(|tabs| tabs.len())
+    })
+}
+
+/// Drags the tab `name` onto the node whose bounds these are, `part` of its width in.
+fn drag_tab(lapce: &mut Lapce, name: &str, to: (f64, f64, f64, f64), part: f64) {
+    let from = lapce.node_bounds(&format!("Tab {name:?}"));
+    drag(lapce, from, to, part);
+}
+
+fn right_text(lapce: &Lapce) -> (f64, f64, f64, f64) {
+    let sides = sides(lapce);
+    let Point { x, y } = sides.origin[1];
+    (x, y, sides.view[1].width(), 200.0)
+}
+
+pub fn a_diffs_tab_dropped_at_the_edge_makes_a_group_of_it() {
+    let mut lapce = a_beside_b();
+    let text = right_text(&lapce);
+    drag_tab(&mut lapce, "a.txt (Diff)", text, 0.95);
+    assert_eq!(groups(&lapce), 2);
+    assert_a_works_and_closes(&mut lapce, "dropped at the right edge");
+}
+
+pub fn a_diffs_tab_dropped_in_another_group_goes_there() {
+    let mut lapce = a_beside_b();
+    let text = right_text(&lapce);
+    drag_tab(&mut lapce, "b.txt", text, 0.95);
+    assert_eq!(groups(&lapce), 2);
+    let to = lapce.node_bounds("Tab \"b.txt\"");
+    drag_tab(&mut lapce, "a.txt (Diff)", to, 0.75);
+    assert_eq!(groups(&lapce), 1, "the first group is empty and goes");
+    assert_a_works_and_closes(&mut lapce, "dropped beside b.txt");
+}
+
+/// b.txt | (a.txt's diff over c.txt): with c.txt closed the diff's group takes the place of the
+/// split it is in.
+pub fn a_diff_whose_split_goes_moves_up_with_its_group() {
+    let mut lapce = a_beside_b();
+    let text = right_text(&lapce);
+    drag_tab(&mut lapce, "a.txt (Diff)", text, 0.95);
+    run(
+        &mut lapce,
+        CommandKind::Focus(FocusCommand::SplitHorizontal),
+    );
+    assert_eq!(groups(&lapce), 3);
+    close_a_diff(&mut lapce);
+    assert_eq!(groups(&lapce), 2);
+    assert_a_works_and_closes(&mut lapce, "moved up");
+}
+
+/// The other tabs that are no editors: each is moved to a group of its own and drawn there.
+pub fn a_tab_of_another_kind_moves_to_a_new_group() {
+    let mut lapce = Lapce::start(two_changed_files());
+    resized_window_layout(&mut lapce, 1500, 1800);
+    open_confirmed(&mut lapce, "b.txt");
+    for (command, name) in [
+        ("Open Settings", "Settings"),
+        ("Open Theme Color Settings", "Theme Colors"),
+        ("Open Keyboard Shortcuts", "Keyboard Shortcuts"),
+    ] {
+        lapce.run_command(command);
+        lapce.settle();
+        let (x, y, width, _) = lapce.node_bounds(&format!("Group {name:?}"));
+        drag_tab(&mut lapce, name, (x, y + 100.0, width, 200.0), 0.95);
+        assert_eq!(groups(&lapce), 2, "{name}");
+        lapce.node_bounds(&format!("Group {name:?}"));
+        resized_window_layout(&mut lapce, 1400, 1700);
+        resized_window_layout(&mut lapce, 1500, 1800);
+        with_first_tab(&mut lapce, |tab| {
+            tab.main_split.editor_tab_child_close_active();
+        });
+        assert_eq!(groups(&lapce), 1, "{name} is closed");
+    }
+}
+
+pub fn a_plugins_page_moves_to_a_new_group() {
+    let volt = "name = \"volt\"\nversion = \"0.1.0\"\nauthor = \"test\"\n\
+                display-name = \"Volt\"\ndescription = \"\"\n";
+    let fixture =
+        two_changed_files().plugin("test.volt", &[("volt.toml", volt.as_bytes())]);
+    let mut lapce = Lapce::start(fixture.with_plugins());
+    resized_window_layout(&mut lapce, 1500, 1800);
+    open_confirmed(&mut lapce, "b.txt");
+    lapce.settle();
+    read_first_tab(&lapce, |tab| {
+        let volt_id = VoltID {
+            author: "test".to_string(),
+            name: "volt".to_string(),
+        };
+        let open = InternalCommand::OpenVoltView { volt_id };
+        tab.common.internal_command.send(open);
+    });
+    lapce.settle();
+    let (x, y, width, _) = lapce.node_bounds("Group \"volt\"");
+    let outline = lapce.snapshot();
+    let tab = outline
+        .lines()
+        .rfind(|line| line.trim_start().starts_with("Tab "));
+    let from = tab.and_then(bounds).expect("the page's tab");
+    drag(&mut lapce, from, (x, y + 100.0, width, 200.0), 0.95);
+    assert_eq!(groups(&lapce), 2);
+    lapce.node_bounds("Group \"volt\"");
+    resized_window_layout(&mut lapce, 1400, 1700);
 }
 
 /// How many rows the right side's `line` is drawn on.

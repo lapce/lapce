@@ -78,7 +78,7 @@ impl DiffEditorInfo {
         data: MainSplitData,
         editor_tab_id: EditorTabId,
     ) -> DiffEditorData {
-        let cx = data.scope.create_child();
+        let cx = data.scope;
 
         let diff_editor_id = DiffEditorId::next();
 
