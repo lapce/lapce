@@ -511,6 +511,34 @@ impl Doc {
         }
     }
 
+    /// The file at `path` as the head has it, whose text comes later. For one that the head does
+    /// not have the text is empty.
+    pub fn of_the_head(
+        cx: Scope,
+        path: PathBuf,
+        editors: Editors,
+        common: Rc<CommonData>,
+    ) -> Rc<Doc> {
+        let history = DocHistory {
+            path: path.clone(),
+            version: "head".to_string(),
+        };
+        let content = DocContent::History(history);
+        let doc = Rc::new(Doc::new_history(cx, content, editors, common.clone()));
+        let send = {
+            let doc = doc.clone();
+            cx.create_sender(move |result| {
+                let content = match result {
+                    Ok(ProxyResponse::BufferHeadResponse { content, .. }) => content,
+                    _ => String::new(),
+                };
+                doc.init_content(Rope::from(content));
+            })
+        };
+        common.proxy.get_buffer_head(path, send);
+        doc
+    }
+
     pub fn new_history(
         cx: Scope,
         content: DocContent,
@@ -547,7 +575,7 @@ impl Doc {
             cache_rev: cx.create_rw_signal(0),
             content: cx.create_rw_signal(content),
             sticky_headers: Rc::new(RefCell::new(HashMap::new())),
-            loaded: cx.create_rw_signal(true),
+            loaded: cx.create_rw_signal(false),
             deleted: cx.create_rw_signal(false),
             was_on_disk: Default::default(),
             changed_on_disk: cx.create_rw_signal(false),
