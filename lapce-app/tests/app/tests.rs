@@ -1176,6 +1176,8 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_bar_stands_under_the_last_row_of_a_wrapped_line", diff::a_bar_stands_under_the_last_row_of_a_wrapped_line),
     Test::headless_only("a_diff_without_wrapped_lines_has_a_row_for_each", diff::a_diff_without_wrapped_lines_has_a_row_for_each),
     Test::headless_only("a_jump_into_hidden_lines_out_of_view_goes_there", diff::a_jump_into_hidden_lines_out_of_view_goes_there),
+    Test::headless_only("a_diff_keeps_its_first_line_at_other_line_heights", diff::a_diff_keeps_its_first_line_at_other_line_heights),
+    Test::headless_only("a_diff_with_its_left_side_in_front_keeps_its_first_line_at_other_line_heights", diff::a_diff_with_its_left_side_in_front_keeps_its_first_line_at_other_line_heights),
     Test::headless_only("a_diff_stays_level_over_other_changes", diff::a_diff_stays_level_over_other_changes),
     Test::headless_only("a_diff_stays_level_over_any_change", diff::a_diff_stays_level_over_any_change),
     Test::headless_only("a_diff_has_a_row_for_an_empty_last_line_on_the_right", diff::a_diff_has_a_row_for_an_empty_last_line_on_the_right),

@@ -2746,6 +2746,49 @@ pub fn a_plugins_page_moves_to_a_new_group() {
     resized_window_layout(&mut lapce, 1400, 1700);
 }
 
+/// Settings that change the height of a row and leave each line the rows it had.
+fn keeps_its_first_line_at_other_line_heights(right: bool) {
+    let line = |n: usize| format!("line {n}\n");
+    let before: String = (0..600).map(line).collect();
+    let after: String = (0..600).filter(|n| n % 7 != 3).map(line).collect();
+    let mut lapce = open_two_files_with("", &before, &after, 1500, 950);
+    put_caret_on(&mut lapce, right, 400, 0);
+    // Further into a row than the least height is.
+    diff_editor(&lapce, |diff| {
+        let to = 340.8
+            * diff
+                .right
+                .common
+                .config
+                .get_untracked()
+                .editor
+                .line_height() as f64;
+        diff.right.scroll_to().set(Some(Vec2::new(0.0, to)));
+    });
+    lapce.settle();
+    let first = first_lines_in_view(&lapce);
+    let settings = lapce.fixture.profile().join("config/settings.toml");
+    let base = std::fs::read_to_string(&settings).unwrap_or_default();
+    for height in ["1.0", "3.0", "1.3", "20.0", "1.8"] {
+        let text = format!("{base}\n[editor]\nline-height = {height}\n");
+        std::fs::write(&settings, text).unwrap();
+        read_first_tab(&lapce, |tab| tab.reload_config());
+        lapce.settle();
+        let when = format!("a line height of {height}");
+        assert_eq!(first_lines_in_view(&lapce), first, "{when}");
+        assert_scrolled_as_told(&mut lapce, &when);
+    }
+}
+
+pub fn a_diff_keeps_its_first_line_at_other_line_heights() {
+    keeps_its_first_line_at_other_line_heights(true);
+}
+
+pub fn a_diff_with_its_left_side_in_front_keeps_its_first_line_at_other_line_heights()
+ {
+    keeps_its_first_line_at_other_line_heights(false);
+}
+
 /// How many rows the right side's `line` is drawn on.
 fn rows_drawn(sides: &Sides, line: usize) -> usize {
     sides.drawn[1].iter().filter(|row| row.0 == line).count()
