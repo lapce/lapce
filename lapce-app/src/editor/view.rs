@@ -1143,7 +1143,6 @@ fn editor_content_size(e_data: &EditorData, viewport_size: Size) -> (f64, f64) {
     let wrapped = editor.es.with_untracked(|style| style.wrap_method())
         == WrapMethod::EditorWidth;
     let is_local = e_data.doc().content.with_untracked(|c| c.is_local());
-    e_data.lay_out_from_first_line(viewport_size.height);
     let screen_lines = e_data.screen_lines().get_untracked();
     for (line, _) in screen_lines.iter_lines_y() {
         // fill in text layout cache so that max width is correct.
