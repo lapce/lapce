@@ -836,6 +836,10 @@ pub const ALL: &[Test] = &[
         a_rename_edits_every_file_it_opens,
     ),
     Test::headless_only(
+        "a_rename_edits_the_file_that_one_is_in",
+        a_rename_edits_the_file_that_one_is_in,
+    ),
+    Test::headless_only(
         "a_rename_edits_every_file_it_opens_with_tabs_off",
         a_rename_edits_every_file_it_opens_with_tabs_off,
     ),
@@ -8234,15 +8238,21 @@ fn an_editor_given_another_file_ignores_the_place_in_the_one_before() {
 }
 
 fn a_rename_edits_every_file_it_opens() {
-    rename_in_three_files(Fixture::new());
+    rename_in_three_files(Fixture::new(), None);
+}
+
+/// Its edits come with no position, as to a file that is there already.
+fn a_rename_edits_the_file_that_one_is_in() {
+    rename_in_three_files(Fixture::new(), Some("a.txt"));
 }
 
 fn a_rename_edits_every_file_it_opens_with_tabs_off() {
-    rename_in_three_files(Fixture::new().settings("[editor]\nshow-tab = false\n"));
+    let fixture = Fixture::new().settings("[editor]\nshow-tab = false\n");
+    rename_in_three_files(fixture, None);
 }
 
-/// None of the files is open when the language server's edit comes.
-fn rename_in_three_files(fixture: Fixture) {
+/// None of the files but `open` is open when the language server's edit comes.
+fn rename_in_three_files(fixture: Fixture, open: Option<&str>) {
     use floem::reactive::{SignalGet, SignalWith};
     let mut lapce = Lapce::start(
         fixture
@@ -8250,6 +8260,9 @@ fn rename_in_three_files(fixture: Fixture) {
             .file("b.txt", "old b\n")
             .file("c.txt", "old c\n"),
     );
+    if let Some(name) = open {
+        open_confirmed(&mut lapce, name);
+    }
     lapce.settle();
     let workspace = lapce.fixture.workspace().to_path_buf();
     lapce.with_app(move |app| {
