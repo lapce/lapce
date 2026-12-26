@@ -26,6 +26,7 @@
 - Fix a crash, or another tab being moved, when a tab closed while dragged is dropped. Clicks into the editor went nowhere after that
 - Fix a workspace tab staying in its place at every other try to drag it beside another
 - Fix a hairline between boxes that touch
+- Fix Source Control not following a change of `.git/info/exclude` when a folder inside the repository is open
 - Fix incorrect syntax property lookup for Fish, Fluent, Forth, Fortran and F#
 - Fix Run and Debug opening `run.toml` in place of its list, and a restarted run using its old configuration, while `run.toml` is still loading
 - Fix a preview going to the place of the file shown before it
