@@ -358,7 +358,8 @@ impl EditorData {
         Self::new(cx, editor, editor_tab_id, diff_editor_id, confirmed, common)
     }
 
-    /// Moves the caret along with the text, for an edit that this editor did not make.
+    /// Moves the caret along with the text, for an edit that this editor did not make. The view does
+    /// not go to it.
     pub fn move_caret_along(&self, cursor: Cursor) {
         let moves = &self.moved_along.moves;
         moves.set(moves.get() + 1);
