@@ -779,6 +779,10 @@ pub const ALL: &[Test] = &[
         an_accepted_inline_completion_takes_the_place_of_what_was_typed_of_it,
     ),
     Test::headless_only(
+        "an_edit_of_another_file_leaves_an_inline_completion",
+        an_edit_of_another_file_leaves_an_inline_completion,
+    ),
+    Test::headless_only(
         "an_inline_completion_ends_with_the_text_it_is_for",
         an_inline_completion_ends_with_the_text_it_is_for,
     ),
@@ -797,6 +801,10 @@ pub const ALL: &[Test] = &[
     Test::headless_only(
         "the_completion_lens_loses_a_letter_for_each_one_typed",
         the_completion_lens_loses_a_letter_for_each_one_typed,
+    ),
+    Test::headless_only(
+        "a_closing_bracket_is_indented_by_the_text_that_is_there",
+        a_closing_bracket_is_indented_by_the_text_that_is_there,
     ),
     Test::headless_only(
         "a_bracket_is_looked_for_in_the_text_that_is_there",
@@ -7769,6 +7777,37 @@ fn an_accepted_inline_completion_takes_the_place_of_what_was_typed_of_it() {
     );
 }
 
+fn an_edit_of_another_file_leaves_an_inline_completion() {
+    use floem::reactive::SignalGet;
+
+    use crate::language_server::Script;
+    let script = Script::new().inline_completion("rintln");
+    let fixture = Fixture::new()
+        .file("a.txt", "alpha\n")
+        .file("b.txt", "beta\n");
+    let mut lapce = Lapce::start(fixture.language_server(script));
+    open_confirmed(&mut lapce, "b.txt");
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.focus_editor();
+    type_for_inline_completion(&mut lapce, "p");
+    wait_for_inline_completion(&lapce, "rintln", (1, 1));
+    with_first_tab(&mut lapce, |tab| {
+        let docs = tab.main_split.docs.get_untracked();
+        let other = docs.iter().find(|(path, _)| path.ends_with("b.txt"));
+        replace_in_file(other.unwrap().1, 0..5, "");
+    });
+    assert_eq!(
+        inline_completion(&lapce),
+        Some(("rintln".to_string(), (1, 1)))
+    );
+    lapce.press_key("Tab", &[]);
+    lapce.settle();
+    assert_eq!(
+        lapce.document_text("a.txt").as_deref(),
+        Some("alpha\nprintln")
+    );
+}
+
 fn an_inline_completion_ends_with_the_text_it_is_for() {
     use crate::language_server::Script;
     let mut lapce =
@@ -7891,30 +7930,36 @@ fn the_completion_lens_loses_a_letter_for_each_one_typed() {
     assert_eq!(lens, (Some("\u{df}e".to_string()), (2, 4)));
 }
 
-fn a_bracket_is_looked_for_in_the_text_that_is_there() {
+/// Gives a JSON file the syntax tree of its text, which no installed grammar makes here.
+fn set_tree(doc: &lapce_app::doc::Doc) {
     use std::sync::Arc;
 
-    use floem::{reactive::SignalWith, views::editor::text::Document};
+    use floem::reactive::SignalWith;
     use lapce_core::{
         language::LapceLanguage,
         syntax::{Syntax, SyntaxLayers, highlight::HighlightConfiguration},
     };
+    let config =
+        HighlightConfiguration::new(tree_sitter_json::language(), "", "", "")
+            .unwrap();
+    let text = doc
+        .buffer
+        .with_untracked(|b| lapce_xi_rope::Rope::from(b.to_string()));
+    let mut syntax = Syntax::from_language(LapceLanguage::Json);
+    syntax.layers = Some(SyntaxLayers::new(Some(&text), Arc::new(config)));
+    syntax.rev = doc.rev();
+    syntax.text = text;
+    doc.set_syntax(syntax);
+}
+
+fn a_bracket_is_looked_for_in_the_text_that_is_there() {
+    use floem::views::editor::text::Document;
     let mut lapce = Lapce::start(Fixture::new().file("a.json", "[ [1], 2 ]\n"));
     open_confirmed(&mut lapce, "a.json");
     // One job, so that the tree stays that of the text before the edit.
     let found = with_active_editor(&lapce, |editor| {
         let doc = editor.doc();
-        let config =
-            HighlightConfiguration::new(tree_sitter_json::language(), "", "", "")
-                .unwrap();
-        let text = doc
-            .buffer
-            .with_untracked(|b| lapce_xi_rope::Rope::from(b.to_string()));
-        let mut syntax = Syntax::from_language(LapceLanguage::Json);
-        syntax.layers = Some(SyntaxLayers::new(Some(&text), Arc::new(config)));
-        syntax.rev = doc.rev();
-        syntax.text = text;
-        doc.set_syntax(syntax);
+        set_tree(&doc);
         let look = |open, close| {
             (
                 doc.find_matching_pair(open),
@@ -7928,6 +7973,26 @@ fn a_bracket_is_looked_for_in_the_text_that_is_there() {
         (before, look(5, 7))
     });
     assert_eq!(found, ((4, 2, 2, 4), (7, 5, 5, 7)));
+}
+
+fn a_closing_bracket_is_indented_by_the_text_that_is_there() {
+    use floem::reactive::{SignalUpdate, SignalWith};
+    use lapce_app::keypress::KeyPressFocus;
+    use lapce_core::{cursor::CursorAffinity, selection::Selection};
+    let text = "[\n    [\n        1\n        ";
+    let mut lapce = Lapce::start(Fixture::new().file("a.json", text));
+    open_confirmed(&mut lapce, "a.json");
+    let typed = with_active_editor(&lapce, |editor| {
+        let doc = editor.doc();
+        set_tree(&doc);
+        replace_in_file(&doc, 0..0, "[1,\n");
+        let text = || doc.buffer.with_untracked(|b| b.to_string());
+        let end = Selection::caret(text().len(), CursorAffinity::Backward);
+        editor.cursor().update(|cursor| cursor.set_insert(end));
+        editor.receive_char("]");
+        text()
+    });
+    assert_eq!(typed, "[1,\n[\n    [\n        1\n    ]");
 }
 
 fn the_scripted_server_receives_initialize_initialized_did_open_then_completion() {
