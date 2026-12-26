@@ -258,10 +258,12 @@ impl DiffScroll {
         for side in Side::BOTH {
             let scroll = self.clone();
             let rows_are_current = rows_are_current.clone();
-            let cursor = self.sides[side as usize].cursor();
+            let editor = self.sides[side as usize].clone();
+            let moves_seen = Cell::new(None);
             cx.create_effect(move |before: Option<()>| {
-                cursor.track();
-                if before.is_none() {
+                let cursor = editor.cursor().get();
+                let has_moved_along = editor.has_moved_along(&moves_seen, &cursor);
+                if before.is_none() || has_moved_along {
                     return;
                 }
                 scroll.caret_moved.set(Some(side));

@@ -320,7 +320,7 @@ fn put_caret_on(lapce: &mut Lapce, right: bool, line: usize, col: usize) {
 }
 
 /// Runs a command in the right side.
-fn run(lapce: &mut Lapce, kind: CommandKind) {
+pub fn run(lapce: &mut Lapce, kind: CommandKind) {
     run_on(lapce, true, kind);
 }
 
@@ -1036,7 +1036,7 @@ pub fn a_second_file_in_a_diffs_tab_opens_as_the_first_did() {
 }
 
 /// b.txt open in an editor, with its text there.
-fn b_is_open() -> Lapce {
+pub fn b_is_open() -> Lapce {
     let mut lapce = Lapce::start(two_changed_files());
     resized_window_layout(&mut lapce, 1500, 1800);
     let label = "Label value=\"b.txt\"";
@@ -1051,7 +1051,7 @@ fn b_is_open() -> Lapce {
     lapce
 }
 
-fn open_changes(lapce: &mut Lapce, file: &str) {
+pub fn open_changes(lapce: &mut Lapce, file: &str) {
     let path = lapce.fixture.workspace().join(file);
     read_first_tab(lapce, move |tab| {
         let command = InternalCommand::OpenFileChanges { path };
