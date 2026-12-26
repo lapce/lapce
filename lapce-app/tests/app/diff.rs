@@ -42,7 +42,7 @@ use crate::{
     driver::{Fixture, Lapce, bounds, has_node},
     tests::{
         drag, move_pointer, open_a_diff_editor, open_confirmed, read_first_tab,
-        resized_window_layout, turn_wheel,
+        resized_window_layout, turn_wheel, with_first_tab,
     },
 };
 
@@ -2086,8 +2086,9 @@ pub fn a_tab_of_another_kind_moves_to_a_new_group() {
         lapce.node_bounds(&format!("Group {name:?}"));
         resized_window_layout(&mut lapce, 1400, 1700);
         resized_window_layout(&mut lapce, 1500, 1800);
-        lapce.press_command_key("w", &[]);
-        lapce.settle();
+        with_first_tab(&mut lapce, |tab| {
+            tab.main_split.editor_tab_child_close_active();
+        });
         assert_eq!(groups(&lapce), 1, "{name} is closed");
     }
 }

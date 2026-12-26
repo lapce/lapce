@@ -3276,7 +3276,7 @@ fn lapce_focus(lapce: &Lapce) -> lapce_app::window_tab::Focus {
 }
 
 /// Runs `change` on the first window tab, on the main thread. Headless only.
-fn with_first_tab(
+pub fn with_first_tab(
     lapce: &mut Lapce,
     change: impl FnOnce(&lapce_app::window_tab::WindowTabData) + Send + 'static,
 ) {
