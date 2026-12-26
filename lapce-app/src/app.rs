@@ -1588,6 +1588,7 @@ fn editor_tab_content(
                     diff_editors.get(&diff_editor_id).cloned()
                 });
                 if let Some(diff_editor_data) = diff_editor_data {
+                    diff_editor_data.views_are_new();
                     let focus_right = diff_editor_data.focus_right;
                     let diff_editor_tab_id = diff_editor_data.editor_tab_id;
                     let is_active = move |tracked: bool| {

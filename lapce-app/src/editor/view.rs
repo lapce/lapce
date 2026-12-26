@@ -53,7 +53,9 @@ use lapce_rpc::{
 use lapce_xi_rope::find::CaseMatching;
 use lsp_types::CodeLens;
 
-use super::{DocSignal, EditorData, gutter::editor_gutter_view};
+use super::{
+    DocSignal, EditorData, first_line::keep_first_line, gutter::editor_gutter_view,
+};
 use crate::{
     app::clickable_icon,
     command::InternalCommand,
@@ -2220,6 +2222,7 @@ fn editor_content(
             && viewport_now != scrolled_to
         {
             viewport.set(scrolled_to);
+            e_data.get_untracked().lines_were_laid_out_above();
         }
     });
 
@@ -2236,6 +2239,7 @@ fn editor_content(
 
         let id = editor_content_view.id();
         editor.editor_view_id.set(Some(id));
+        keep_first_line(e_data);
 
         editor_content_view
             .on_event_cont(listener::PointerDown, move |cx, event| {
@@ -2271,6 +2275,7 @@ fn editor_content(
         if viewport.get_untracked() != editor_viewport {
             viewport.set(editor_viewport);
         }
+        e_data.with_untracked(EditorData::note_first_line);
         if rect.y0 != current_scroll.get_untracked().y0 {
             // only cancel completion if scrolled vertically
             let e_data = e_data.get_untracked();
@@ -2330,8 +2335,10 @@ fn editor_content(
         let rect = if jump_to_middle {
             rect.inflate(0.0, viewport.height() / 2.0)
         } else {
-            let cursor_surrounding_lines =
-                e_data.editor.es.with(|s| s.cursor_surrounding_lines());
+            let cursor_surrounding_lines = e_data
+                .editor
+                .es
+                .with_untracked(|s| s.cursor_surrounding_lines());
             let mut rect = rect;
             rect.y0 -= (cursor_surrounding_lines * line_height) as f64
                 + sticky_header_height.get_untracked();

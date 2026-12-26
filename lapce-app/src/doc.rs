@@ -78,7 +78,7 @@ use crate::{
     alert::AlertButton,
     command::{CommandKind, InternalCommand, LapceCommand},
     config::{LapceConfig, color::LapceColor},
-    editor::{EditorData, compute_screen_lines, gutter::FoldingRanges},
+    editor::{EditorData, compute_screen_lines, first_line, gutter::FoldingRanges},
     find::{Find, FindProgress, FindResult},
     history::DocumentHistory,
     keypress::KeyPressFocus,
@@ -998,6 +998,10 @@ impl Doc {
                     .collect()
             });
         for editor in editors {
+            editor.first_line.move_along(|offset| match &kept {
+                Some(kept) => kept.new_first_line(before, offset),
+                None => new_offset(offset, true),
+            });
             let old = editor.cursor().get_untracked();
             let mut cursor = old.clone();
             move_cursor(&mut cursor, |offset| new_offset(offset, true));
@@ -2978,6 +2982,19 @@ impl KeptEnds {
             offset_within(&self.after, offset.min(self.after.len() - self.end))
         }
     }
+
+    /// Where the first line in view is now, of which `offset` is a place. Lines that came in
+    /// right above it stay above it.
+    fn new_first_line(&self, before: &Rope, offset: usize) -> usize {
+        let from_end = self.before_len.saturating_sub(offset);
+        if from_end <= self.end {
+            self.after.len() - from_end
+        } else if offset < self.start {
+            offset
+        } else {
+            first_line::offset_in_other_text(before, &self.after, offset)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2991,6 +3008,7 @@ mod tests {
     };
 
     use lapce_core::{
+        buffer::rope_text::RopeText,
         cursor::{Cursor, CursorAffinity, CursorMode},
         mode::VisualMode,
         selection::Selection,
@@ -3051,6 +3069,42 @@ mod tests {
         assert_eq!(moved("a\u{e9}b", "a\u{e8}b", &[0, 1, 3, 4]), [0, 1, 3, 4]);
         // And these two end with the same byte.
         assert_eq!(moved("axx\u{e9}b", "a\u{129}b", &[3, 5]), [3, 3]);
+    }
+
+    #[test]
+    fn the_first_line_is_found_in_another_programs_text() {
+        let before = "a\nb\n}\nheld line\n}\nc\nd\n";
+        let at = |offset, after: &str| {
+            let after = Rope::from(after);
+            let kept = KeptEnds::new(&Rope::from(before), after.clone());
+            let to = kept.new_first_line(&Rope::from(before), offset);
+            let line = after.line_of_offset(to);
+            (
+                after.line_content(line).trim_end().to_string(),
+                to - after.offset_of_line(line),
+            )
+        };
+        let held = before.find("held").unwrap();
+        let found = |line: &str, col| (line.to_string(), col);
+        let moved = "new\na\nb\n}\nnew\nheld line\n}\nc\nD\n";
+        assert_eq!(at(held, moved), found("held line", 0));
+        assert_eq!(at(held + 5, moved), found("held line", 5));
+        // The line right above is new, and the start of the text is not.
+        let above = "a\nb\n}\nnew\nheld line\n}\nc\nD\n";
+        assert_eq!(at(held, above), found("held line", 0));
+        assert_eq!(at(held, &above.replace('D', "d")), found("held line", 0));
+        // It is another one: `c`, two below, tells where.
+        let changed = "new\na\nb\n}\nother\n}\nc\nD\n";
+        assert_eq!(at(held + 8, changed), found("other", 5));
+        // A brace is there twice.
+        assert_eq!(
+            at(held - 2, "new\na\nb\n}\nheld line\n}\nD\n"),
+            found("}", 0)
+        );
+        // Nothing of it is kept.
+        assert_eq!(at(held, "1\n2\n3\n4\n5"), found("4", 0));
+        assert_eq!(at(held, "1"), found("1", 0));
+        assert_eq!(at(held, ""), found("", 0));
     }
 
     #[test]

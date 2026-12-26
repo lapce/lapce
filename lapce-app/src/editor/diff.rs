@@ -151,6 +151,9 @@ pub struct DiffEditorData {
     pub focus_right: RwSignal<bool>,
     changes: RwSignal<Vec<DiffLines>>,
     rows: Memo<Rc<DiffRows>>,
+    /// The texts that `changes` is of, once both have been loaded.
+    shown_of: Rc<RefCell<Option<[Text; 2]>>>,
+    scroll: DiffScroll,
 }
 
 /// A text, and the document and the revision it is of.
@@ -184,22 +187,63 @@ impl DiffEditorData {
             )
         });
 
-        let changes = cx.create_rw_signal(Vec::new());
+        Self::make(cx, id, editor_tab_id, [left, right], confirmed, None)
+    }
+
+    /// `of` is the diff that this one is a copy of, which goes on showing what that one shows.
+    fn make(
+        cx: Scope,
+        id: DiffEditorId,
+        editor_tab_id: EditorTabId,
+        sides: [EditorData; 2],
+        confirmed: RwSignal<bool>,
+        of: Option<&DiffEditorData>,
+    ) -> Self {
+        let changes = of.map(|of| of.changes.get_untracked());
+        let changes = cx.create_rw_signal(changes.unwrap_or_default());
+        let shown_of = of.and_then(|of| of.shown_of.borrow().clone());
+        let shown_of = Rc::new(RefCell::new(shown_of));
+        let right_in_front = of.is_none_or(|of| of.focus_right.get_untracked());
+        let rows = rows(cx, changes.read_only(), [&sides[0], &sides[1]]);
+        if shown_of.borrow().is_some() {
+            show_as_diff(&sides, changes, rows);
+        }
+        let scroll = {
+            let shown_of = shown_of.clone();
+            let docs = sides.clone();
+            DiffScroll::new(cx, sides.clone(), rows, move || {
+                shown_of.borrow().as_ref().is_none_or(|texts| {
+                    texts.iter().zip(&docs).all(|(text, side)| {
+                        let doc = side.doc();
+                        text.of == (doc.buffer_id, doc.rev())
+                    })
+                })
+            })
+        };
+        if let Some(of) = of {
+            scroll.copy_place(&of.scroll);
+        }
+        let [left, right] = sides;
         let data = Self {
             id,
             editor_tab_id: cx.create_rw_signal(editor_tab_id),
             scope: cx,
             changes,
-            rows: rows(cx, changes.read_only(), [&left, &right]),
+            rows,
+            shown_of,
+            scroll,
             left,
             right,
             confirmed,
-            focus_right: cx.create_rw_signal(true),
+            focus_right: cx.create_rw_signal(right_in_front),
         };
-
         data.listen_diff_changes();
-
         data
+    }
+
+    /// The views of the two sides are about to be made, for the first time or again.
+    pub fn views_are_new(&self) {
+        self.scroll.views_are_new();
     }
 
     pub fn diff_editor_info(&self) -> DiffEditorInfo {
@@ -219,7 +263,7 @@ impl DiffEditorData {
         let cx = cx.create_child();
         let confirmed = cx.create_rw_signal(true);
 
-        let [left, right] = [&self.left, &self.right].map(|editor_data| {
+        let sides = [&self.left, &self.right].map(|editor_data| {
             editors
                 .make_copy(
                     editor_data.id(),
@@ -231,21 +275,14 @@ impl DiffEditorData {
                 .unwrap()
         });
 
-        let changes = cx.create_rw_signal(Vec::new());
-        let diff_editor = DiffEditorData {
-            scope: cx,
-            changes,
-            rows: rows(cx, changes.read_only(), [&left, &right]),
-            id: diff_editor_id,
-            editor_tab_id: cx.create_rw_signal(editor_tab_id),
-            focus_right: cx.create_rw_signal(true),
-            left,
-            right,
+        Self::make(
+            cx,
+            diff_editor_id,
+            editor_tab_id,
+            sides,
             confirmed,
-        };
-
-        diff_editor.listen_diff_changes();
-        diff_editor
+            Some(self),
+        )
     }
 
     fn listen_diff_changes(&self) {
@@ -265,21 +302,9 @@ impl DiffEditorData {
             })
         });
 
-        // The texts that `shown` is of, once both have been loaded.
-        let shown_of: Rc<RefCell<Option<[Text; 2]>>> = Rc::default();
+        let shown_of = self.shown_of.clone();
         let latest = Rc::new(Cell::new(0_u64));
-        let scroll = {
-            let shown_of = shown_of.clone();
-            let docs = sides.clone();
-            DiffScroll::new(cx, sides.clone(), rows, move || {
-                shown_of.borrow().as_ref().is_none_or(|texts| {
-                    texts.iter().zip(&docs).all(|(text, side)| {
-                        let doc = side.doc();
-                        text.of == (doc.buffer_id, doc.rev())
-                    })
-                })
-            })
-        };
+        let scroll = self.scroll.clone();
         self.keep_caret_shown(shown_of.clone(), scroll.leaves_view.clone());
 
         cx.create_effect(move |_| {
@@ -308,7 +333,6 @@ impl DiffEditorData {
             let before = shown_of.borrow().clone().filter(same_docs);
 
             let send = {
-                let kinds = sides.each_ref().map(|side| side.kind);
                 let (left_atomic, right_atomic) =
                     (left_atomic.clone(), right_atomic.clone());
                 let latest = latest.clone();
@@ -346,15 +370,7 @@ impl DiffEditorData {
                         let mut opens_at_difference = false;
                         Effect::batch(|| {
                             shown.set(changes);
-                            for (kind, is_right) in kinds.iter().zip([false, true]) {
-                                if kind.with_untracked(EditorViewKind::is_normal) {
-                                    kind.set(EditorViewKind::Diff(DiffInfo {
-                                        is_right,
-                                        changes: shown.read_only(),
-                                        rows,
-                                    }));
-                                }
-                            }
+                            show_as_diff(&sides, shown, rows);
                             if opens {
                                 let rows = rows.get_untracked();
                                 let sides = sides.iter().zip(Side::BOTH);
@@ -443,6 +459,23 @@ impl DiffEditorData {
                     }
                 }
             });
+        }
+    }
+}
+
+/// Has the two sides draw the rows of their diff, if they do not yet.
+fn show_as_diff(
+    sides: &[EditorData; 2],
+    changes: RwSignal<Vec<DiffLines>>,
+    rows: Memo<Rc<DiffRows>>,
+) {
+    for (side, is_right) in sides.iter().zip([false, true]) {
+        if side.kind.with_untracked(EditorViewKind::is_normal) {
+            side.kind.set(EditorViewKind::Diff(DiffInfo {
+                is_right,
+                changes: changes.read_only(),
+                rows,
+            }));
         }
     }
 }

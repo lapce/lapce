@@ -101,12 +101,14 @@ use crate::{
     tracing::*,
     window_tab::{CommonData, Focus, WindowTabData},
 };
+use first_line::FirstLine;
 
 pub mod diff;
 pub mod diff_counts;
 pub mod diff_lines;
 pub mod diff_rows;
 pub mod diff_scroll;
+pub mod first_line;
 pub mod gutter;
 pub mod location;
 pub mod view;
@@ -264,6 +266,7 @@ pub struct EditorData {
     /// Set to have the view go to the caret, if it is not in view.
     pub show_caret: RwSignal<()>,
     moved_along: Rc<MovedAlong>,
+    pub first_line: Rc<FirstLine>,
     pub common: Rc<CommonData>,
     pub sticky_header_info: RwSignal<StickyHeaderInfo>,
 }
@@ -292,6 +295,7 @@ impl EditorData {
             diff_editor_id: cx.create_rw_signal(diff_editor_id),
             confirmed,
             moved_along: Rc::default(),
+            first_line: Rc::default(),
             snippet: cx.create_rw_signal(None),
             inline_find: cx.create_rw_signal(None),
             on_screen_find: cx.create_rw_signal(OnScreenFind {
@@ -405,6 +409,7 @@ impl EditorData {
         if confirmed.is_none() {
             editor.confirmed.set(true);
         }
+        editor.first_line.copy_from(&self.first_line);
         editor.editor.cursor.set(self.editor.cursor.get_untracked());
         editor
             .editor
@@ -2351,6 +2356,7 @@ impl EditorData {
             )
         });
         if let Some(scroll_offset) = scroll_offset {
+            self.first_line.let_go();
             self.editor.scroll_to.set(Some(scroll_offset));
         }
         if let Some(edits) = edits.as_ref() {

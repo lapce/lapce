@@ -10,6 +10,7 @@
 mod caret;
 mod diff;
 mod driver;
+mod first_line;
 mod language_server;
 mod tests;
 

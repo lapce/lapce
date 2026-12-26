@@ -43,6 +43,7 @@ use lsp_types::{InlayHint, InlayHintLabel};
 
 use crate::{
     driver::{Fixture, Lapce, bounds, has_node, nodes},
+    first_line::{Top, Wrong, top_of},
     tests::{
         drag, move_pointer, open_a_diff_editor, open_confirmed, read_first_tab,
         resized_window_layout, turn_wheel, with_first_tab,
@@ -2786,4 +2787,136 @@ pub fn a_diff_that_wraps_at_a_fixed_width_stands_level() {
     let after = sides(&lapce);
     assert_level(&after, "900 wide");
     assert_eq!(rows_drawn(&after, line), rows, "the width is the setting's");
+}
+
+/// What a diff shows: the first line in view of each side, which lines are hidden, where the
+/// carets are and which side is in front.
+#[derive(Clone, Debug, PartialEq)]
+struct Shows {
+    tops: [Top; 2],
+    /// The first line of each bar on both sides, and how many it stands for.
+    bars: Vec<([usize; 2], usize)>,
+    carets: [usize; 2],
+    right_in_front: bool,
+}
+
+/// What each diff shows, from left to right and from top to bottom.
+fn diffs_show(lapce: &Lapce) -> Vec<Shows> {
+    read_first_tab(lapce, |tab| {
+        let mut diffs: Vec<_> = tab
+            .main_split
+            .diff_editors
+            .with_untracked(|diffs| diffs.values().cloned().collect());
+        let place = |diff: &DiffEditorData| {
+            let Point { x, y } = diff.left.window_origin().get_untracked();
+            (x as i64, y as i64)
+        };
+        diffs.sort_by_key(place);
+        let shows = |diff: &DiffEditorData| {
+            let sides = [&diff.left, &diff.right];
+            let [left, right] = sides.map(|side| side.viewport().get_untracked().y0);
+            assert!((left - right).abs() < 0.1, "{left} and {right}");
+            let caret = |side: &EditorData| {
+                side.cursor().with_untracked(|cursor| cursor.offset())
+            };
+            let (rows, _) = diff.right.diff_rows().expect("the changes have come");
+            let rows = rows.get_untracked();
+            Shows {
+                tops: sides.map(top_of),
+                bars: rows.bars().map(|bar| (bar.1, bar.2)).collect(),
+                carets: sides.map(caret),
+                right_in_front: diff.focus_right.get_untracked(),
+            }
+        };
+        diffs.iter().map(shows).collect()
+    })
+}
+
+fn keeps_its_place_in_new_views(wrapped: bool, right_in_front: bool) {
+    let text = |changed: &str| {
+        let text = lines_with(changed, &[20, 60, 100, 140, 180], 200);
+        match wrapped {
+            true => text.replace("here", &"and so on ".repeat(12)),
+            false => text,
+        }
+    };
+    let mut lapce = open_two_files(&text("was"), &text("now"), 1500, 900);
+    diff_editor(&lapce, move |diff| {
+        diff.confirmed.set(true);
+        diff.focus_right.set(right_in_front);
+    });
+    lapce.settle();
+    turn_the_wheel(&mut lapce, -5000.0);
+    expand_the_last_bar(&mut lapce);
+    turn_the_wheel(&mut lapce, 210.0);
+    let before = diffs_show(&lapce)[0].clone();
+    assert_eq!(before.right_in_front, right_in_front);
+    let mut wrong = Wrong::default();
+    let mut check = |lapce: &Lapce, count: usize, what: &str| {
+        let now = diffs_show(lapce);
+        // A line has other rows in a view of another width.
+        let is_as_before = |now: &Shows| {
+            let lines = |shows: &Shows| shows.tops.clone().map(|top| top.line);
+            let tops = match wrapped {
+                true => before.tops.clone(),
+                false => now.tops.clone(),
+            };
+            let now_with = Shows {
+                tops,
+                ..now.clone()
+            };
+            now_with == before && lines(now) == lines(&before)
+        };
+        if now.len() != count || !now.iter().all(is_as_before) {
+            wrong.0.push(format!("{what}: {now:#?}\nfor {before:#?}"));
+        }
+    };
+    let name = "a.txt - b.txt (Diff)";
+    for split in [FocusCommand::SplitVertical, FocusCommand::SplitHorizontal] {
+        let what = format!("{split:?}");
+        run_on(&mut lapce, right_in_front, CommandKind::Focus(split));
+        check(&lapce, 2, &what);
+        close_a_diff(&mut lapce);
+        check(&lapce, 1, &format!("{what} closed"));
+    }
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.run_command("Previous Editor Tab");
+    lapce.settle();
+    check(&lapce, 1, "back in front");
+    let to = right_text(&lapce);
+    drag_tab(&mut lapce, name, to, 0.95);
+    assert_eq!(groups(&lapce), 2);
+    check(&lapce, 1, "dropped at the edge");
+    let to = lapce.node_bounds("Tab \"a.txt\"");
+    drag_tab(&mut lapce, name, to, 0.75);
+    assert_eq!(groups(&lapce), 1);
+    check(&lapce, 1, "dropped in another group");
+    wrong.assert_none();
+}
+
+/// As a click on a search result does for a file that is open already.
+pub fn a_diff_goes_to_a_caret_put_somewhere_while_it_was_not_in_front() {
+    let text = |changed: &str| lines_with(changed, &[20, 60, 100, 140, 180], 200);
+    let mut lapce = open_two_files(&text("was"), &text("now"), 1500, 900);
+    diff_editor(&lapce, |diff| diff.confirmed.set(true));
+    turn_the_wheel(&mut lapce, 210.0);
+    open_confirmed(&mut lapce, "a.txt");
+    put_caret_on(&mut lapce, true, 181, 0);
+    lapce.run_command("Previous Editor Tab");
+    lapce.settle();
+    assert_caret_in_view(&lapce, true, "back in front");
+    let sides = sides(&lapce);
+    assert_eq!(sides.view[0].y0, sides.view[1].y0);
+}
+
+pub fn a_diff_keeps_its_place_in_new_views() {
+    keeps_its_place_in_new_views(false, true);
+}
+
+pub fn a_diff_with_its_left_side_in_front_keeps_its_place_in_new_views() {
+    keeps_its_place_in_new_views(false, false);
+}
+
+pub fn a_wrapped_diff_keeps_its_place_in_new_views() {
+    keeps_its_place_in_new_views(true, true);
 }

@@ -162,9 +162,10 @@ pub fn another_programs_text_leaves_the_views_where_they_are() {
     ] {
         write_from_outside(&mut lapce, "a.txt", &changed);
         lapce.settle();
-        for editor in [0, 1] {
-            assert_away(&lapce, editor, &changed[..10]);
-        }
+        // The line that came in first is above them.
+        let height = read_first_tab(&lapce, |tab| line_height(&editors(tab)[0]));
+        let tops = views(&lapce).iter().map(|view| view.y0).collect::<Vec<_>>();
+        assert_eq!(tops, [AWAY + height; 2], "{}", &changed[..10]);
     }
     // Of a text that is shorter the views show the end.
     write_from_outside(&mut lapce, "a.txt", &lines(60));
