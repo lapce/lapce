@@ -11,15 +11,11 @@ use std::{
     sync::Arc,
 };
 
-use floem::{
-    reactive::{SignalGet, SignalWith},
-    views::editor::{
-        Editor,
-        layout::TextLayoutLine,
-        phantom_text::PhantomTextLine,
-        text::WrapMethod,
-        visual_line::{ConfigId, ResolvedWrap},
-    },
+use floem::views::editor::{
+    Editor,
+    layout::TextLayoutLine,
+    phantom_text::PhantomTextLine,
+    visual_line::{ConfigId, ResolvedWrap},
 };
 use lapce_core::buffer::rope_text::RopeText;
 
@@ -48,9 +44,9 @@ struct Line {
 impl Counts {
     /// Begins to count lines wrapped at `wrap`. What the last pass did not ask for goes.
     pub fn begin(&mut self, editor: &Editor, wrap: ResolvedWrap) {
-        self.width = match editor.es.with_untracked(|style| style.wrap_method()) {
-            WrapMethod::WrapWidth { width } => width,
-            _ => editor.viewport.get_untracked().width() as f32,
+        self.width = match wrap {
+            ResolvedWrap::Width(width) => width,
+            _ => 0.0,
         };
         let of = Some((editor.config_id(), wrap != ResolvedWrap::None));
         self.before = std::mem::take(&mut self.now);
@@ -130,7 +126,7 @@ mod tests {
         views::editor::{text::SimpleStyling, text_document::TextDocument},
     };
 
-    use super::*;
+    use super::{super::diff::resolved_wrap, *};
 
     const LINES: usize = 60;
 
@@ -148,7 +144,7 @@ mod tests {
 
     fn set_width(editor: &Editor, width: f64) -> ResolvedWrap {
         editor.viewport.set(Rect::new(0.0, 0.0, width, 400.0));
-        let wrap = ResolvedWrap::Width(width as f32);
+        let wrap = resolved_wrap(editor);
         editor.lines().set_wrap(wrap);
         wrap
     }
@@ -160,7 +156,9 @@ mod tests {
         let (kept, anew) = (editor(cx), editor(cx));
         let mut counts = Counts::default();
         let mut most = 0;
-        for width in [600.0, 300.0, 299.5, 150.0, 1200.0, 300.0, 640.0, 600.0] {
+        for width in [
+            600.0, 300.0, 299.5, 150.0, 60.0, 1200.0, 300.0, 640.0, 600.0,
+        ] {
             let wrap = set_width(&kept, width);
             set_width(&anew, width);
             anew.lines().clear_unchanged();

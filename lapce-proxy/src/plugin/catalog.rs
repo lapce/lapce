@@ -37,8 +37,10 @@ use super::{
     wasi::{load_all_volts, reason, start_or_tell, tell_not_started},
 };
 use crate::plugin::{
-    CHANGES_PLUGINS, FetchedVolt, installed_folder, psp::PluginHandlerNotification,
-    remove_volt, tell_not_uninstalled, wasi::enable_volt,
+    CHANGES_PLUGINS, FetchedVolt, installed_folder,
+    psp::{PluginHandlerNotification, STOPPED_EARLY},
+    remove_volt, tell_not_uninstalled,
+    wasi::enable_volt,
 };
 
 pub struct PluginCatalog {
@@ -555,6 +557,16 @@ impl PluginCatalog {
                     None => self.stopped.contains(&plugin.volt_id),
                 };
                 if is_ended || self.ended.contains(&plugin.plugin_id) {
+                    let spawner =
+                        plugin.spawned_by.and_then(|id| self.plugins.get(&id));
+                    if let Some(spawner) = spawner {
+                        spawner.handle_rpc(PluginServerRpc::Handler(
+                            PluginHandlerNotification::SpawnedPluginFailed {
+                                plugin_id: plugin.plugin_id,
+                                why: STOPPED_EARLY.to_string(),
+                            },
+                        ));
+                    }
                     self.end(plugin);
                     return;
                 }
@@ -941,7 +953,9 @@ mod tests {
         plugin::{
             PluginCatalogNotification, PluginCatalogRpcHandler, PluginId,
             install_theme,
-            psp::PluginServerRpcHandler,
+            psp::{
+                PluginHandlerNotification, PluginServerRpc, PluginServerRpcHandler,
+            },
             remove_left_installs, uninstall_theme,
             wasi::{
                 load_volt, reason,
@@ -1027,20 +1041,28 @@ mod tests {
 
         /// The next thing the person is told of the volt, if it comes within `seconds`.
         fn told_within(&self, seconds: u64) -> Option<String> {
+            self.titled_within(seconds).map(|(_, text)| text)
+        }
+
+        /// The same, with the title of a message.
+        fn titled_within(&self, seconds: u64) -> Option<(String, String)> {
             let end = std::time::Instant::now() + Duration::from_secs(seconds);
             while let Ok(rpc) = self.core.rx().recv_deadline(end) {
                 let CoreRpc::Notification(rpc) = rpc else {
                     continue;
                 };
                 match *rpc {
-                    CoreNotification::ShowMessage { message, .. } => {
-                        return Some(message.message);
+                    CoreNotification::ShowMessage { title, message } => {
+                        return Some((title, message.message));
                     }
                     CoreNotification::VoltRemoved { .. } => {
-                        return Some("removed".to_string());
+                        return Some((String::new(), "removed".to_string()));
                     }
                     CoreNotification::VoltInstalling { error, .. } => {
-                        return Some(format!("not installed: {error}"));
+                        return Some((
+                            String::new(),
+                            format!("not installed: {error}"),
+                        ));
                     }
                     _ => {}
                 }
@@ -1074,6 +1096,18 @@ mod tests {
         fn running(&self) -> Vec<&'static str> {
             let runs = |name: &&str| runs(&self.pid(name));
             ["one", "two"].into_iter().filter(runs).collect()
+        }
+
+        #[cfg(unix)]
+        fn hover(&self) -> Result<ProxyResponse, lapce_rpc::RpcError> {
+            let (sender, answers) = std::sync::mpsc::channel();
+            let position = lsp_types::Position::new(0, 0);
+            self.proxy
+                .get_hover(1, self.file.clone(), position, move |answer| {
+                    sender.send(answer).unwrap();
+                });
+            let answer = answers.recv_timeout(Duration::from_secs(20));
+            answer.expect("the hover is answered")
         }
 
         #[cfg(unix)]
@@ -1625,14 +1659,30 @@ while read -r header; do
   length=$(printf %s "$header" | tr -dc 0-9)
   read -r blank
   message=$(dd bs=1 count="$length" 2> /dev/null)
+  method=$(printf %s "$message" | sed -n 's/.*"method":"\([^"]*\)".*/\1/p')
+  if [ "$method" = "$(cat "$(dirname "$0")/dies-at" 2> /dev/null)" ]; then
+    exit 1
+  fi
+  if [ "$method" = "$(cat "$(dirname "$0")/hangs-at" 2> /dev/null)" ]; then
+    exec sleep 600
+  fi
   id=$(printf %s "$message" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
   if [ -z "$id" ]; then
     touch "$file.initialized"
     continue
   fi
+  refusal="$(dirname "$0")/refusal"
+  if [ -e "$refusal" ]; then
+    answer="{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":$(cat "$refusal")}"
+    printf 'Content-Length: %s\r\n\r\n%s' "${#answer}" "$answer"
+    exit 1
+  fi
   result='{"capabilities":{"hoverProvider":true},"contents":"from the server"}'
   answer="{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$result}"
   printf 'Content-Length: %s\r\n\r\n%s' "${#answer}" "$answer"
+  if [ "$method" = "$(cat "$(dirname "$0")/dies-after" 2> /dev/null)" ]; then
+    exit 1
+  fi
 done
 "#;
 
@@ -1640,9 +1690,29 @@ done
     /// by a notification, does what `then` says, and waits for them.
     #[cfg(unix)]
     fn with_two_servers(by_request: bool, then: &str) -> Proxy {
+        let proxy = starting_two_servers(by_request, then, |_| {});
+        assert_eq!(proxy.told(), "started");
+        proxy.wait_until("both are initialized", || {
+            ["one", "two"].iter().all(|name| {
+                let file = format!("{name}.initialized");
+                proxy.volt.dir.as_ref().unwrap().join(file).exists()
+            })
+        });
+        proxy
+    }
+
+    /// The same, where `prepare` is given the folder with the program "server" before the start.
+    /// The volt writes what it is answered to "answer-one" and "answer-two".
+    #[cfg(unix)]
+    fn starting_two_servers(
+        by_request: bool,
+        then: &str,
+        prepare: impl FnOnce(&Path),
+    ) -> Proxy {
         let proxy = Proxy::start_volt(Place::Installed, AT_ONCE, false, |folder| {
             let path = folder.join("server");
             fs::write(&path, SERVER).unwrap();
+            prepare(folder);
             let start = |name: &str| {
                 let mut start = serde_json::json!({
                     "jsonrpc": "2.0",
@@ -1663,8 +1733,12 @@ done
             let then = format!(
                 "(call $write (i32.const 1) (i32.const 5000) (i32.const {}))
                 (call $host_handle_rpc)
+                (call $write_file (i32.const 6600) (i32.const 10) (i32.const 2097152)
+                  (call $read_all (i32.const 0) (i32.const 2097152)))
                 (call $write (i32.const 1) (i32.const 7000) (i32.const {}))
                 (call $host_handle_rpc)
+                (call $write_file (i32.const 6700) (i32.const 10) (i32.const 2097152)
+                  (call $read_all (i32.const 0) (i32.const 2097152)))
                 (call $tell (i32.const 6500) (i32.const 7))
                 {then}",
                 one.len(),
@@ -1674,6 +1748,8 @@ done
                 (5000, one.as_str()),
                 (7000, two.as_str()),
                 (6500, "started"),
+                (6600, "answer-one"),
+                (6700, "answer-two"),
             ];
             crate::plugin::wasi::tests::volt_that(
                 "wasi_snapshot_preview1",
@@ -1681,13 +1757,6 @@ done
                 &texts,
                 &then,
             )
-        });
-        assert_eq!(proxy.told(), "started");
-        proxy.wait_until("both are initialized", || {
-            ["one", "two"].iter().all(|name| {
-                let file = format!("{name}.initialized");
-                proxy.volt.dir.as_ref().unwrap().join(file).exists()
-            })
         });
         proxy
     }
@@ -1730,16 +1799,7 @@ done
             return;
         }
         let proxy = with_two_servers(true, "unreachable");
-        let hover = || {
-            let (sender, answers) = std::sync::mpsc::channel();
-            let position = lsp_types::Position::new(0, 0);
-            proxy
-                .proxy
-                .get_hover(1, proxy.file.clone(), position, move |answer| {
-                    sender.send(answer).unwrap();
-                });
-            answers.recv_timeout(Duration::from_secs(20)).unwrap()
-        };
+        let hover = || proxy.hover();
         for _ in 0..2 {
             let Ok(ProxyResponse::HoverResponse { hover, .. }) = hover() else {
                 panic!("a server answers");
@@ -1751,6 +1811,291 @@ done
         proxy.proxy.disable_volt(proxy.volt.info());
         assert!(hover().is_err(), "nothing is there to answer");
         proxy.wait_until("both are ended", || proxy.running().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_request_is_answered_when_the_servers_die_of_it() {
+        if !is_alone(
+            "plugin::catalog::tests::a_request_is_answered_when_the_servers_die_of_it",
+        ) {
+            return;
+        }
+        let proxy = with_two_servers(true, "");
+        let folder = proxy.volt.dir.as_ref().unwrap();
+        fs::write(folder.join("dies-at"), "textDocument/hover").unwrap();
+        assert!(proxy.hover().is_err());
+        proxy.wait_until("both are ended", || proxy.running().is_empty());
+        assert!(proxy.hover().is_err(), "of servers that are gone");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_server_that_dies_before_it_has_started_is_done_with() {
+        if !is_alone(
+            "plugin::catalog::tests::a_server_that_dies_before_it_has_started_is_done_with",
+        ) {
+            return;
+        }
+        let proxy = starting_two_servers(false, "", |folder| {
+            fs::write(folder.join("dies-at"), "initialize").unwrap();
+        });
+        // One that nobody has waited for counts as running still.
+        proxy.wait_until("both are done with", || {
+            let folder = proxy.volt.dir.as_ref().unwrap();
+            let has_started = |name| folder.join(name).exists();
+            ["one", "two"].into_iter().all(has_started) && proxy.running().is_empty()
+        });
+        assert!(proxy.hover().is_err());
+    }
+
+    /// The person is told once of each server that did not start, and a volt that has asked for
+    /// them by a request is answered with the same reason and goes on.
+    #[cfg(unix)]
+    fn servers_that_do_not_start_are_told(
+        by_request: bool,
+        why: &str,
+        prepare: impl FnOnce(&Path),
+    ) {
+        // As the volt asks for it: the folder that the proxy has can be spelled in another way.
+        let mut program = PathBuf::new();
+        let proxy = starting_two_servers(by_request, "", |folder| {
+            program = folder.join("server");
+            prepare(folder);
+        });
+        let folder = proxy.volt.dir.as_ref().unwrap();
+        let not_started =
+            format!("{} could not be started: {why}", program.display());
+        let mut told: Vec<_> =
+            (0..3).filter_map(|_| proxy.titled_within(60)).collect();
+        if !by_request {
+            told.sort_by_key(|(_, text)| text == "started");
+        }
+        let expected = [&not_started, &not_started, "started"];
+        assert_eq!(
+            told,
+            expected.map(|text| ("Plugin: Volt".to_string(), text.to_string()))
+        );
+        assert_eq!(proxy.told_within(1), None, "once");
+        for name in ["answer-one", "answer-two"] {
+            let answer = fs::read_to_string(folder.join(name)).unwrap();
+            if !by_request {
+                assert_eq!(answer, "");
+                continue;
+            }
+            let answer: serde_json::Value = serde_json::from_str(&answer).unwrap();
+            assert_eq!(answer["id"], 7);
+            assert_eq!(answer["error"]["message"], *not_started);
+        }
+    }
+
+    #[cfg(unix)]
+    const NO_PROGRAM: &str = "No such file or directory (os error 2)";
+
+    #[cfg(unix)]
+    fn without_a_program(folder: &Path) {
+        fs::remove_file(folder.join("server")).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_server_whose_program_is_missing_is_told() {
+        if is_alone(
+            "plugin::catalog::tests::a_server_whose_program_is_missing_is_told",
+        ) {
+            servers_that_do_not_start_are_told(true, NO_PROGRAM, without_a_program);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn so_is_one_that_was_to_start_by_a_notification() {
+        if is_alone(
+            "plugin::catalog::tests::so_is_one_that_was_to_start_by_a_notification",
+        ) {
+            servers_that_do_not_start_are_told(false, NO_PROGRAM, without_a_program);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn so_is_one_that_stops_before_it_is_ready() {
+        if is_alone(
+            "plugin::catalog::tests::so_is_one_that_stops_before_it_is_ready",
+        ) {
+            let why = "it stopped before it was ready";
+            servers_that_do_not_start_are_told(true, why, |folder| {
+                fs::write(folder.join("dies-at"), "initialize").unwrap();
+            });
+        }
+    }
+
+    /// It stops right after its answer, and that is no reason in place of its own.
+    #[cfg(unix)]
+    #[test]
+    fn a_server_that_refuses_to_start_is_told_in_its_own_words() {
+        if is_alone(
+            "plugin::catalog::tests::a_server_that_refuses_to_start_is_told_in_its_own_words",
+        ) {
+            let words = "no licence\n".repeat(40);
+            let refusal = serde_json::json!({ "code": -32600, "message": words });
+            let line = words.split_whitespace().collect::<Vec<_>>().join(" ");
+            let why = format!("{}...", &line[..200]);
+            servers_that_do_not_start_are_told(true, &why, |folder| {
+                fs::write(folder.join("refusal"), refusal.to_string()).unwrap();
+            });
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_plugin_goes_on_when_its_server_stops_as_soon_as_it_is_ready() {
+        if !is_alone(
+            "plugin::catalog::tests::a_plugin_goes_on_when_its_server_stops_as_soon_as_it_is_ready",
+        ) {
+            return;
+        }
+        let proxy = starting_two_servers(true, "", |folder| {
+            fs::write(folder.join("dies-after"), "initialize").unwrap();
+        });
+        let folder = proxy.volt.dir.as_ref().unwrap();
+        proxy.wait_until("the volt has gone on with two answers", || {
+            ["answer-one", "answer-two"].iter().all(|name| {
+                fs::read_to_string(folder.join(name))
+                    .is_ok_and(|text| !text.is_empty())
+            })
+        });
+    }
+
+    /// A volt that waits for a server that does not answer `initialize` goes on when `end` ends it,
+    /// and the server ends too. Nobody is told of either.
+    #[cfg(unix)]
+    fn a_volt_that_waits_ends(end: impl FnOnce(&Proxy)) -> Proxy {
+        let proxy = starting_two_servers(true, "", |folder| {
+            fs::write(folder.join("hangs-at"), "initialize").unwrap();
+        });
+        let folder = proxy.volt.dir.as_ref().unwrap();
+        let has_pid = || {
+            fs::read_to_string(folder.join("one"))
+                .is_ok_and(|pid| pid.ends_with('\n'))
+        };
+        proxy.wait_until("the first is on its way", has_pid);
+        let pid = proxy.pid("one");
+        assert_eq!(proxy.told_within(1), None);
+        assert!(runs(&pid) && !folder.join("answer-one").exists());
+        end(&proxy);
+        proxy.wait_until("the server is ended", || !runs(&pid));
+        proxy
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_plugin_that_waits_for_its_server_can_be_turned_off() {
+        if !is_alone(
+            "plugin::catalog::tests::a_plugin_that_waits_for_its_server_can_be_turned_off",
+        ) {
+            return;
+        }
+        let proxy = a_volt_that_waits_ends(|proxy| {
+            proxy.proxy.disable_volt(proxy.volt.info())
+        });
+        let answer = proxy.volt.dir.as_ref().unwrap().join("answer-one");
+        proxy.wait_until("the volt has gone on", || answer.exists());
+        assert_eq!(proxy.told_within(1), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_plugin_that_waits_for_its_server_can_be_reloaded() {
+        if !is_alone(
+            "plugin::catalog::tests::a_plugin_that_waits_for_its_server_can_be_reloaded",
+        ) {
+            return;
+        }
+        let proxy = a_volt_that_waits_ends(|proxy| {
+            let folder = proxy.volt.dir.as_ref().unwrap();
+            fs::remove_file(folder.join("hangs-at")).unwrap();
+            proxy.proxy.reload_volt(proxy.volt.clone());
+        });
+        assert_eq!(proxy.told(), "started");
+        assert_eq!(proxy.told_within(1), None);
+        assert_eq!(proxy.running(), ["one", "two"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_plugin_that_waits_for_its_server_can_be_updated() {
+        if !is_alone(
+            "plugin::catalog::tests::a_plugin_that_waits_for_its_server_can_be_updated",
+        ) {
+            return;
+        }
+        let proxy = a_volt_that_waits_ends(|proxy| {
+            serve(next_version(&proxy.volt), || {});
+            proxy.proxy.install_volt(proxy.volt.info());
+        });
+        // The new version comes without the program.
+        for _ in 0..2 {
+            assert!(proxy.told().ends_with(NO_PROGRAM));
+        }
+        assert_eq!(proxy.told(), "started");
+        assert_eq!(proxy.told_within(1), None);
+        only_plugin_is(&proxy, Some("0.2.0"));
+    }
+
+    #[test]
+    fn the_errors_of_a_plugin_go_when_it_stops() {
+        if !is_alone(
+            "plugin::catalog::tests::the_errors_of_a_plugin_go_when_it_stops",
+        ) {
+            return;
+        }
+        let errors = serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/publishDiagnostics",
+            "params": {
+                "uri": "file:///C:/a.rs",
+                "diagnostics": [{
+                    "range": {
+                        "start": { "line": 0, "character": 0 },
+                        "end": { "line": 0, "character": 1 },
+                    },
+                    "message": "an error",
+                }],
+            },
+        })
+        .to_string();
+        let proxy = Proxy::start_volt(Place::Installed, AT_ONCE, false, |_| {
+            let then = format!(
+                "(call $write (i32.const 1) (i32.const 5000) (i32.const {}))
+                (call $host_handle_rpc)
+                unreachable",
+                errors.len()
+            );
+            let texts = [(5000, errors.as_str())];
+            let wasi = "wasi_snapshot_preview1";
+            crate::plugin::wasi::tests::volt_that(wasi, 1, &texts, &then)
+        });
+        let mut left = 0;
+        let mut has_stopped = false;
+        while let Ok(rpc) = proxy
+            .core
+            .rx()
+            .recv_timeout(Duration::from_secs(if has_stopped { 2 } else { 60 }))
+        {
+            let CoreRpc::Notification(rpc) = rpc else {
+                continue;
+            };
+            match *rpc {
+                CoreNotification::PublishDiagnostics { diagnostics } => {
+                    left = diagnostics.diagnostics.len();
+                }
+                CoreNotification::ShowMessage { .. } => has_stopped = true,
+                _ => {}
+            }
+        }
+        assert!(has_stopped);
+        assert_eq!(left, 0, "errors of a plugin that has stopped");
     }
 
     #[test]
@@ -2119,6 +2464,21 @@ done
             catalog.plugins.keys().copied().collect::<HashSet<_>>(),
             ids.into()
         );
+
+        // The same of a server that the plugin waits for.
+        let (dead, _dead_messages) = started(Some(ids[0]));
+        let dead_id = dead.plugin_id;
+        let died = PluginCatalogNotification::ServerStopped(dead_id);
+        catalog.handle_notification(died);
+        catalog.handle_notification(loaded(dead));
+        let is_told = |rpc| {
+            let PluginServerRpc::Handler(rpc) = rpc else {
+                return false;
+            };
+            matches!(rpc, PluginHandlerNotification::SpawnedPluginFailed { plugin_id, .. }
+                if plugin_id == dead_id)
+        };
+        assert!(catalog.plugins[&ids[0]].queued().into_iter().any(is_told));
         proxy_rpc.shutdown();
     }
 }

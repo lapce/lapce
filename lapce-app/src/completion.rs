@@ -9,6 +9,7 @@ use lapce_core::{
     buffer::rope_text::RopeText, movement::Movement, rope_text_pos::RopeTextPosition,
 };
 use lapce_rpc::{plugin::PluginId, proxy::ProxyRpcHandler};
+use lapce_xi_rope::{DeltaElement, LinesMetric, RopeDelta};
 use lsp_types::{
     CompletionItem, CompletionResponse, CompletionTextEdit, InsertTextFormat,
     Position,
@@ -163,6 +164,14 @@ impl CompletionData {
         self.input.clear();
         self.input_items.clear();
         self.filtered_items.clear();
+    }
+
+    /// Closes the completion if an edit of its file changes what is before the word: the places in
+    /// the items are those of the text they were asked for.
+    pub fn apply_delta(&mut self, delta: &RopeDelta) {
+        if !leaves_what_is_before(delta, self.offset) {
+            self.cancel();
+        }
     }
 
     pub fn update_input(&mut self, input: String) {
@@ -423,5 +432,51 @@ fn completion_lens_text(
         Some(None)
     } else {
         Some(Some(item.to_string()))
+    }
+}
+
+/// Whether an edit changes nothing before `offset`, where a word starts. What it puts in right
+/// there is typed at the word, but for a line.
+fn leaves_what_is_before(delta: &RopeDelta, offset: usize) -> bool {
+    let swaps_the_text = delta.base_len > 0
+        && !delta
+            .els
+            .iter()
+            .any(|el| matches!(el, DeltaElement::Copy(..)));
+    let leaves = match delta.els.first() {
+        Some(DeltaElement::Copy(0, to)) => offset <= *to,
+        _ => offset == 0 && !swaps_the_text,
+    };
+    let puts_a_line_there = delta.as_simple_insert().is_some_and(|text| {
+        delta.summary().0.start() == offset && text.measure::<LinesMetric>() > 0
+    });
+    leaves && !puts_a_line_there
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ops::Range;
+
+    use lapce_xi_rope::{Rope, RopeDelta};
+
+    use super::leaves_what_is_before;
+
+    #[test]
+    fn a_completion_stays_while_nothing_before_its_word_changes() {
+        let stays = |text: &str, offset, edited: Range<usize>, new: &str| {
+            let delta = RopeDelta::simple_edit(edited, Rope::from(new), text.len());
+            leaves_what_is_before(&delta, offset)
+        };
+        assert!(stays("a b", 2, 3..3, "x"), "typed behind the word");
+        assert!(stays("a b", 2, 2..2, "x"), "typed at its start");
+        assert!(stays("a b", 2, 2..3, ""), "the word goes");
+        assert!(stays("b", 0, 0..0, "x"), "typed at the first word's start");
+        assert!(stays("b c", 0, 0..1, ""), "the first word goes");
+        assert!(stays("", 0, 0..0, "x"), "typed in an empty file");
+        assert!(!stays("a b", 2, 0..0, "x"), "put in before");
+        assert!(!stays("a b", 2, 1..2, ""), "the letter before it goes");
+        assert!(!stays("a b", 2, 2..2, "x\n"), "a line before it");
+        assert!(!stays("b", 0, 0..0, "x\n"), "a line before the first word");
+        assert!(!stays("a b", 0, 0..3, "x"), "the whole text");
     }
 }

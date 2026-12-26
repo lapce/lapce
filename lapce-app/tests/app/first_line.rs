@@ -477,3 +477,32 @@ pub fn a_view_at_the_top_stays_there_when_it_is_split() {
     }
     wrong.assert_none();
 }
+
+/// Such a letter took the layouts, the view then began inside of a wrapped line, and the line after
+/// that one got its layout while the window was being laid out, where no view can be made.
+pub fn letters_go_in_at_the_end_of_a_text_whose_lines_wrap() {
+    let line = |n: usize| format!("line {n} {}\n", "and more words ".repeat(24));
+    let text: String = (0..100).map(line).collect();
+    let settings = "[editor]\nwrap-style = \"editor-width\"\n";
+    let fixture = Fixture::new().file("a.txt", &text).settings(settings);
+    let mut lapce = Lapce::start(fixture);
+    for (width, height) in [(1300, 800), (900, 700), (1100, 700)] {
+        resized_window_layout(&mut lapce, width, height);
+        open_confirmed(&mut lapce, "a.txt");
+        read_first_tab(&lapce, |tab| {
+            let editor = &editors(tab)[0];
+            let end = editor.doc().buffer.with_untracked(|buffer| buffer.len());
+            editor.cursor().update(|cursor| {
+                cursor.set_offset(end, CursorAffinity::Backward, false, false)
+            });
+        });
+        lapce.settle();
+        for _ in 0..5 {
+            lapce.type_text("a");
+            lapce.settle();
+        }
+    }
+    let typed =
+        read_first_tab(&lapce, |tab| editors(tab)[0].editor.text().to_string());
+    assert_eq!(typed, format!("{text}{}", "a".repeat(15)));
+}
