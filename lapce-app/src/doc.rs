@@ -2987,9 +2987,11 @@ impl KeptEnds {
     /// right above it stay above it.
     fn new_first_line(&self, before: &Rope, offset: usize) -> usize {
         let from_end = self.before_len.saturating_sub(offset);
+        // The line that the common start ends in can be another one that begins alike.
+        let kept_lines = before.offset_of_line(before.line_of_offset(self.start));
         if from_end <= self.end {
             self.after.len() - from_end
-        } else if offset < self.start {
+        } else if offset < kept_lines {
             offset
         } else {
             first_line::offset_in_other_text(before, &self.after, offset)
@@ -3105,6 +3107,28 @@ mod tests {
         assert_eq!(at(held, "1\n2\n3\n4\n5"), found("4", 0));
         assert_eq!(at(held, "1"), found("1", 0));
         assert_eq!(at(held, ""), found("", 0));
+    }
+
+    #[test]
+    fn a_first_line_is_found_beside_one_that_begins_like_it() {
+        let first_line = |before: &str, after: &str| {
+            let (before, held) = (Rope::from(before), before.find("line 1020"));
+            let kept = KeptEnds::new(&before, Rope::from(after));
+            let to = kept.new_first_line(&before, held.unwrap());
+            let line = kept.after.line_of_offset(to);
+            let start = kept.after.offset_of_line(line);
+            (kept.after.line_content(line).to_string(), to - start)
+        };
+        let held = ("line 1020\n".to_string(), 0);
+        let (one, two) = (
+            "a\nline 1020\nline 1030\n",
+            "a\nline 1012\nline 1020\nline 1030\n",
+        );
+        assert_eq!(first_line(one, two), held, "put in above it");
+        assert_eq!(first_line(two, one), held, "taken out above it");
+        // It is changed itself, and stays the first.
+        let changed = "a\nline 1012\nline 102x\nline 1030\n";
+        assert_eq!(first_line(two, changed), ("line 102x\n".to_string(), 0));
     }
 
     #[test]

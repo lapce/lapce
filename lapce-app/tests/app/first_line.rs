@@ -327,3 +327,36 @@ pub fn another_file_in_an_editor_holds_its_own_first_line() {
     lapce.settle();
     assert_eq!(active(&lapce).1, first);
 }
+
+/// The caret is in view all the time, but not while a new view still gets its size.
+pub fn a_view_at_the_top_stays_there_when_it_is_split() {
+    let mut lapce = start(false);
+    read_first_tab(&lapce, |tab| {
+        let editor = &editors(tab)[0];
+        let offset = editor
+            .doc()
+            .buffer
+            .with_untracked(|buffer| buffer.offset_of_line(4));
+        editor.cursor().update(|cursor| {
+            cursor.set_offset(offset, CursorAffinity::Forward, false, false)
+        });
+    });
+    lapce.settle();
+    let first = top(&lapce);
+    assert_eq!(first.line, "line 0 and");
+    let mut wrong = Wrong::default();
+    for height in [800, 700, 600, 500] {
+        resized_window_layout(&mut lapce, 1300, height);
+        wrong.check(&lapce, &first, 1, &format!("{height} high"));
+        for direction in ["Horizontal", "Vertical"] {
+            lapce.run_command(&format!("Split {direction}"));
+            lapce.settle();
+            let what = format!("{height} high, split {direction}");
+            wrong.check(&lapce, &first, 2, &what);
+            lapce.run_command("Split Close");
+            lapce.settle();
+            wrong.check(&lapce, &first, 1, &format!("{what} and closed"));
+        }
+    }
+    wrong.assert_none();
+}

@@ -46,6 +46,9 @@ pub struct FirstLine {
     /// Set while the rows are new and the view is not yet at its line. What it does then is no
     /// scroll of a person.
     is_going: Cell<bool>,
+    /// Set until a new view has been at its line for two looks: it can have gone to the caret and
+    /// not have told yet.
+    is_new: Cell<bool>,
     /// Counts the changes of the rows, so that nobody looks after one that has been followed.
     turn: Cell<u64>,
     /// Whether the caret has moved in this editor, until the view has gone to it.
@@ -104,8 +107,11 @@ impl EditorData {
     fn first_line_top(&self) -> Option<f64> {
         let held = self.first_line.held.get()?;
         let doc = self.doc();
-        if held.doc != doc.buffer_id || held.at <= 0.0 || !doc.loaded() {
+        if held.doc != doc.buffer_id || !doc.loaded() {
             return None;
+        }
+        if held.at <= 0.0 {
+            return Some(0.0);
         }
         let offset = held
             .offset
@@ -159,6 +165,9 @@ impl EditorData {
                 editor.scroll_to().set(Some(Vec2::new(view.x0, top)));
                 return editor.look_at_first_line(turn, tries - 1, true);
             }
+            if first.is_new.take() {
+                return editor.look_at_first_line(turn, tries, has_scrolled);
+            }
             first.is_going.set(false);
             if let Some(held) = first.held.get() {
                 first.held.set(Some(Held { at: y0, ..held }));
@@ -208,6 +217,7 @@ pub fn keep_first_line(editor: RwSignal<EditorData>) {
     // The scroll view is new, and the editor can have been in another one.
     let first = editor.with_untracked(|editor| editor.first_line.clone());
     first.scrolled_to.set(0.0);
+    first.is_new.set(true);
     let room = Memo::new(move |_| {
         let viewport = editor.with(EditorData::viewport);
         viewport.with(|viewport| (viewport.width(), viewport.is_zero_area()))
