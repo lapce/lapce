@@ -83,6 +83,10 @@
 - Fix the two sides of a diff standing rows apart after a jump to a hidden line above them
 - Fix errors that the status line counted but that had no mark and were not in the Problems panel, such as Rust's syntax errors
 - Fix the global search building every file it found, not only those in view (<https://github.com/lapce/lapce/issues/4044>)
+- Fix a crash on a search for whole words, on a search for a regular expression that can match nothing, and on the on-screen find, in a text with letters beyond ASCII
+- Fix Next, Previous and Replace that never end with a regular expression that can match nothing, and "^" found at each letter that repeats the first
+- Fix Replace All and the marks of a search going by the text before the last edit
+- Fix the global search never ending for a regular expression with "$" in the middle of a file
 - Fix a plugin that was turned off: it starts when it is turned on again, stays off when a file of its language is opened, and can be uninstalled. An uninstall that fails says so
 - Fix Uninstall Plugin deleting the source folder of a plugin under development, as did an update of one linked into the plugins folder: only what is in the plugins folder goes
 - Fix a line of the search results sitting too high when it is too long for the panel
