@@ -4,11 +4,12 @@ use lapce_rpc::terminal::TermId;
 use serde_json::json;
 
 use crate::{
-    Test, diff,
+    Test, caret, diff,
     driver::{
         CountingListener, Fixture, Lapce, bounds, count_nodes, find_node, has_node,
         logged, node_id, nodes, subtree,
     },
+    first_line,
 };
 
 pub const ALL: &[Test] = &[
@@ -926,6 +927,25 @@ pub const ALL: &[Test] = &[
         "a_diff_scrolls_as_far_as_the_lines_it_shows",
         a_diff_scrolls_as_far_as_the_lines_it_shows,
     ),
+    Test::headless_only("a_diff_goes_to_a_caret_put_somewhere_while_it_was_not_in_front", diff::a_diff_goes_to_a_caret_put_somewhere_while_it_was_not_in_front),
+    Test::headless_only("a_diff_keeps_its_place_in_new_views", diff::a_diff_keeps_its_place_in_new_views),
+    Test::headless_only("a_diff_with_its_left_side_in_front_keeps_its_place_in_new_views", diff::a_diff_with_its_left_side_in_front_keeps_its_place_in_new_views),
+    Test::headless_only("a_wrapped_diff_keeps_its_place_in_new_views", diff::a_wrapped_diff_keeps_its_place_in_new_views),
+    Test::headless_only("another_file_in_an_editor_holds_its_own_first_line", first_line::another_file_in_an_editor_holds_its_own_first_line),
+    Test::headless_only("a_view_at_the_top_stays_there_when_it_is_split", first_line::a_view_at_the_top_stays_there_when_it_is_split),
+    Test::headless_only("the_first_line_stays_in_a_view_made_anew", first_line::the_first_line_stays_in_a_view_made_anew),
+    Test::headless_only("the_first_line_stays_in_a_view_made_anew_where_lines_wrap", first_line::the_first_line_stays_in_a_view_made_anew_where_lines_wrap),
+    Test::headless_only("the_first_line_stays_over_letters_typed_in_view", first_line::the_first_line_stays_over_letters_typed_in_view),
+    Test::headless_only("the_first_line_stays_over_letters_typed_in_view_where_lines_wrap", first_line::the_first_line_stays_over_letters_typed_in_view_where_lines_wrap),
+    Test::headless_only("the_first_line_stays_over_a_change_above_it", first_line::the_first_line_stays_over_a_change_above_it),
+    Test::headless_only("the_first_line_stays_over_a_change_above_it_where_lines_wrap", first_line::the_first_line_stays_over_a_change_above_it_where_lines_wrap),
+    Test::headless_only("an_edit_in_one_pane_leaves_the_other_where_it_is", caret::an_edit_in_one_pane_leaves_the_other_where_it_is),
+    Test::headless_only("an_edit_in_a_pane_goes_to_its_caret_after_one_in_the_other", caret::an_edit_in_a_pane_goes_to_its_caret_after_one_in_the_other),
+    Test::headless_only("another_programs_text_leaves_the_views_where_they_are", caret::another_programs_text_leaves_the_views_where_they_are),
+    Test::headless_only("a_save_that_formats_leaves_the_view_where_it_is", caret::a_save_that_formats_leaves_the_view_where_it_is),
+    Test::headless_only("an_autosave_that_formats_leaves_the_view_where_it_is", caret::an_autosave_that_formats_leaves_the_view_where_it_is),
+    Test::headless_only("an_edit_in_a_split_diff_leaves_the_other_copy_where_it_is", caret::an_edit_in_a_split_diff_leaves_the_other_copy_where_it_is),
+    Test::headless_only("an_edit_beside_a_diff_leaves_the_diff_where_it_is", caret::an_edit_beside_a_diff_leaves_the_diff_where_it_is),
     Test::headless_only("a_diffs_sides_stand_level_where_lines_wrap", diff::a_diffs_sides_stand_level_where_lines_wrap),
     Test::headless_only("a_wrapped_diff_scrolls_to_its_last_row", diff::a_wrapped_diff_scrolls_to_its_last_row),
     Test::headless_only("a_click_on_a_diffs_hatched_area_goes_to_the_line_above_it", diff::a_click_on_a_diffs_hatched_area_goes_to_the_line_above_it),
@@ -3852,7 +3872,7 @@ fn assert_nothing_focused(lapce: &mut Lapce) {
 }
 
 /// The active editor's text.
-fn active_editor_text(lapce: &Lapce) -> String {
+pub fn active_editor_text(lapce: &Lapce) -> String {
     use floem::reactive::SignalGet;
     tab_editor_text(lapce, |tab| {
         tab.main_split
@@ -9547,7 +9567,7 @@ fn type_unsaved(lapce: &mut Lapce, text: &str) {
     lapce.settle();
 }
 
-fn save(lapce: &mut Lapce) {
+pub fn save(lapce: &mut Lapce) {
     lapce.focus_editor();
     lapce.press_command_key("s", &[]);
     lapce.settle();
@@ -10727,7 +10747,7 @@ fn fifty_saves_with_autosave_and_format_on_save_ask_nothing() {
 }
 
 /// Lets the time of several autosaves pass on the headless clock.
-fn pass_autosaves(lapce: &mut Lapce) {
+pub fn pass_autosaves(lapce: &mut Lapce) {
     for _ in 0..3 {
         lapce.with_headless(|lapce| {
             lapce.app.advance_clock(Duration::from_millis(150))
@@ -12199,7 +12219,7 @@ fn type_and_save(lapce: &mut Lapce, name: &str, text: &str) {
 }
 
 /// Writes `name` as another program does, and waits until its editor shows it.
-fn write_from_outside(lapce: &mut Lapce, name: &str, text: &str) {
+pub fn write_from_outside(lapce: &mut Lapce, name: &str, text: &str) {
     std::fs::write(lapce.fixture.workspace().join(name), text).unwrap();
     lapce.wait_until_app(&format!("{name} shows {text:?}"), |lapce| {
         editors_on(lapce, name).iter().all(|e| e.text == text)
@@ -13057,9 +13077,7 @@ fn next_error_goes_by_the_place_after_an_edit() {
     // The first three lines go, and the server has said nothing yet.
     with_first_tab(&mut lapce, |tab| {
         use floem::reactive::SignalGet;
-        use lapce_core::{
-            cursor::CursorAffinity, editor::EditType, selection::Selection,
-        };
+        use lapce_core::{editor::EditType, selection::Selection};
         let editor = tab.main_split.active_editor.get_untracked().unwrap();
         editor.doc().do_raw_edit(
             &[(

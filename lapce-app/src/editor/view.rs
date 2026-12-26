@@ -53,7 +53,9 @@ use lapce_rpc::{
 use lapce_xi_rope::find::CaseMatching;
 use lsp_types::CodeLens;
 
-use super::{DocSignal, EditorData, gutter::editor_gutter_view};
+use super::{
+    DocSignal, EditorData, first_line::keep_first_line, gutter::editor_gutter_view,
+};
 use crate::{
     app::clickable_icon,
     command::InternalCommand,
@@ -2164,6 +2166,15 @@ fn editor_breadcrumbs(
         .debug_name("Editor BreadCrumbs")
 }
 
+/// A part of the content that is in view wherever the view is, so that a scroll view stays, or goes
+/// on with its glide.
+const NOWHERE: Rect = Rect::new(
+    f64::INFINITY,
+    f64::INFINITY,
+    f64::NEG_INFINITY,
+    f64::NEG_INFINITY,
+);
+
 fn editor_content(
     e_data: RwSignal<EditorData>,
     debug_breakline: Memo<Option<(usize, PathBuf)>>,
@@ -2201,6 +2212,7 @@ fn editor_content(
     );
 
     let current_scroll = RwSignal::new(Rect::ZERO);
+    let moves_seen = Cell::new(None);
 
     // floem moves the viewport for a line laid out above it, and nothing is scrolled then.
     let scrolled_to = RwSignal::new(None);
@@ -2210,6 +2222,7 @@ fn editor_content(
             && viewport_now != scrolled_to
         {
             viewport.set(scrolled_to);
+            e_data.get_untracked().lines_were_laid_out_above();
         }
     });
 
@@ -2226,6 +2239,7 @@ fn editor_content(
 
         let id = editor_content_view.id();
         editor.editor_view_id.set(Some(id));
+        keep_first_line(e_data);
 
         editor_content_view
             .on_event_cont(listener::PointerDown, move |cx, event| {
@@ -2261,6 +2275,7 @@ fn editor_content(
         if viewport.get_untracked() != editor_viewport {
             viewport.set(editor_viewport);
         }
+        e_data.with_untracked(EditorData::note_first_line);
         if rect.y0 != current_scroll.get_untracked().y0 {
             // only cancel completion if scrolled vertically
             let e_data = e_data.get_untracked();
@@ -2274,6 +2289,7 @@ fn editor_content(
     .ensure_visible(move || {
         let e_data = e_data.get_untracked();
         let cursor = cursor.get();
+        let has_moved_along = e_data.has_moved_along(&moves_seen, &cursor);
         let offset = cursor.offset();
         e_data.doc_signal().track();
         e_data.kind.track();
@@ -2289,6 +2305,9 @@ fn editor_content(
         let line_height = config.editor.line_height();
         // TODO: is there a good way to avoid the calculation of the vline here?
         let Some(vline) = e_data.drawn_row(rvline) else {
+            if has_moved_along {
+                return NOWHERE;
+            }
             // The line is hidden, and about to be shown.
             e_data.track_diff_rows();
             return viewport.get_untracked();
@@ -2313,17 +2332,21 @@ fn editor_content(
         let jump_to_middle = biggest_distance > viewport.height()
             && smallest_distance > viewport.height() / 2.0;
 
-        if jump_to_middle {
+        let rect = if jump_to_middle {
             rect.inflate(0.0, viewport.height() / 2.0)
         } else {
-            let cursor_surrounding_lines =
-                e_data.editor.es.with(|s| s.cursor_surrounding_lines());
+            let cursor_surrounding_lines = e_data
+                .editor
+                .es
+                .with_untracked(|s| s.cursor_surrounding_lines());
             let mut rect = rect;
             rect.y0 -= (cursor_surrounding_lines * line_height) as f64
                 + sticky_header_height.get_untracked();
             rect.y1 += (cursor_surrounding_lines * line_height) as f64;
             rect
-        }
+        };
+        // Worked out all the same, so that the effect tracks the same signals after each run.
+        if has_moved_along { NOWHERE } else { rect }
     })
     .style(|s| s.size_full().set(PropagatePointerWheel, false))
     .debug_name("Editor Content")

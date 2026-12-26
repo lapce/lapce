@@ -85,6 +85,12 @@ pub struct DiffScroll {
     /// of that side goes to the caret.
     caret_moved: Rc<Cell<Option<Side>>>,
     held: Rc<Cell<Option<Held>>>,
+    /// The rows that `held` is of.
+    held_in: Rc<RefCell<Rc<DiffRows>>>,
+    /// Set while the views are new or not on screen: they go to `held` once they are there.
+    is_to_go: Rc<Cell<bool>>,
+    /// The side whose caret was put somewhere in that time: they go there instead.
+    caret_waits: Rc<Cell<Option<Side>>>,
     /// Set when changes have come, after which the rows can be as before.
     changes_came: RwSignal<()>,
     /// Where the lines went, for a change of the rows to those of another text.
@@ -110,6 +116,9 @@ impl DiffScroll {
             quiet: Rc::default(),
             caret_moved: Rc::default(),
             held: Rc::default(),
+            held_in: Rc::default(),
+            is_to_go: Rc::default(),
+            caret_waits: Rc::default(),
             changes_came: cx.create_rw_signal(()),
             moved: Rc::default(),
             leaves_view: Rc::default(),
@@ -222,8 +231,25 @@ impl DiffScroll {
                 .each_ref()
                 .map(|side| side.viewport().get().origin());
             let before = before.unwrap_or_default();
-            if scroll.view_height() > 0.0 && scroll.is_to_open.take() {
+            if scroll.view_height() <= 0.0 {
+                if scroll.held.get().is_some() {
+                    scroll.is_to_go.set(true);
+                }
+                return now;
+            }
+            if scroll.is_to_open.take() {
                 scroll.open_at_first_difference();
+                return now;
+            }
+            if let Some(leader) = scroll.caret_waits.take() {
+                scroll.go(Going::After {
+                    leader,
+                    to_caret: true,
+                });
+                return now;
+            }
+            if scroll.is_to_go.take() {
+                scroll.go_to_first_line();
                 return now;
             }
             let has_moved =
@@ -246,7 +272,7 @@ impl DiffScroll {
                     });
                     scroll.scroll(leader.other(), now[leader as usize]);
                 }
-                None => {}
+                None => scroll.note_first_line(),
             }
             now
         });
@@ -260,11 +286,17 @@ impl DiffScroll {
         for side in Side::BOTH {
             let scroll = self.clone();
             let rows_are_current = rows_are_current.clone();
-            let cursor = self.sides[side as usize].cursor();
+            let editor = self.sides[side as usize].clone();
+            let moves_seen = Cell::new(None);
             cx.create_effect(move |before: Option<()>| {
-                cursor.track();
-                if before.is_none() {
+                let cursor = editor.cursor().get();
+                let has_moved_along = editor.has_moved_along(&moves_seen, &cursor);
+                if before.is_none() || has_moved_along {
                     return;
+                }
+                if scroll.is_to_go.take() || scroll.view_height() <= 0.0 {
+                    scroll.held.set(None);
+                    scroll.caret_waits.set(Some(side));
                 }
                 scroll.caret_moved.set(Some(side));
                 if scroll.going.with_untracked(|going| going.is_some()) {
@@ -300,6 +332,8 @@ impl DiffScroll {
         let fits = (row + ABOVE) as f64 * line_height <= height;
         let first = if fits { 0 } else { row.saturating_sub(ABOVE) };
         self.caret_moved.set(None);
+        self.is_to_go.set(false);
+        self.caret_waits.set(None);
         let top = first as f64 * line_height;
         // The change to these rows can still be on its way to `follow_change`.
         self.held.set(self.first_line(&rows, top));
@@ -348,6 +382,7 @@ impl DiffScroll {
                     scroll.held.set(Some(Held { is_short, ..held }));
                 }
             }
+            scroll.held_in.replace(now.clone());
             now
         });
     }
@@ -356,6 +391,39 @@ impl DiffScroll {
     pub fn changes_have_come(&self) {
         self.changes_came.set(());
         self.carets_have_their_rows();
+    }
+
+    /// The views of the sides are made anew, and are to show what they showed.
+    pub fn views_are_new(&self) {
+        self.is_to_go.set(self.held.get().is_some());
+    }
+
+    /// The place of `other`, for views beside its own.
+    pub fn copy_place(&self, other: &DiffScroll) {
+        self.held.set(other.held.get());
+        self.held_in.replace(other.held_in.borrow().clone());
+        self.views_are_new();
+    }
+
+    /// Both views stand still.
+    fn note_first_line(&self) {
+        let top = self.view_origin(Side::Right).y;
+        let is_there = |held: Held| (held.at - top).abs() < ROUNDING;
+        if !self.held.get().is_some_and(is_there) {
+            self.held.set(self.first_line(&self.held_in.borrow(), top));
+        }
+    }
+
+    fn go_to_first_line(&self) {
+        let rows = self.held_in.borrow().clone();
+        let line = self.held.take().and_then(|held| {
+            self.moved_first_line(held, &rows, &Default::default())
+        });
+        self.held.set(line);
+        if let Some(line) = line {
+            self.scroll_both(line.at);
+            self.go(Going::To(line.at));
+        }
     }
 
     fn follow_change(
@@ -367,6 +435,11 @@ impl DiffScroll {
     ) {
         if leaves_view {
             self.held.set(None);
+        } else if self.is_to_go.get() || self.view_height() <= 0.0 {
+            let line = self.held.take();
+            let line = line.and_then(|line| self.moved_first_line(line, now, moved));
+            self.held.set(line);
+            self.is_to_go.set(line.is_some());
         } else {
             // The rows can change more than once before the view is where it was sent.
             let top = match self.going.get_untracked() {

@@ -1,4 +1,5 @@
 use std::{
+    cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
     path::PathBuf,
     rc::Rc,
@@ -100,12 +101,14 @@ use crate::{
     tracing::*,
     window_tab::{CommonData, Focus, WindowTabData},
 };
+use first_line::FirstLine;
 
 pub mod diff;
 pub mod diff_counts;
 pub mod diff_lines;
 pub mod diff_rows;
 pub mod diff_scroll;
+pub mod first_line;
 pub mod gutter;
 pub mod location;
 pub mod view;
@@ -236,6 +239,15 @@ pub struct OnScreenFind {
 
 pub type SnippetIndex = Vec<(usize, (usize, usize))>;
 
+/// Tells the moves that an edit made elsewhere gives an editor's caret, along with the text, from
+/// those made in the editor. The view goes to the caret after the latter alone.
+#[derive(Debug, Default)]
+struct MovedAlong {
+    moves: Cell<u64>,
+    /// Where the last move put the caret.
+    to: RefCell<Option<Cursor>>,
+}
+
 /// Shares data between cloned instances as long as the signals aren't swapped out.
 #[derive(Clone, Debug)]
 pub struct EditorData {
@@ -253,6 +265,8 @@ pub struct EditorData {
     pub sticky_header_height: RwSignal<f64>,
     /// Set to have the view go to the caret, if it is not in view.
     pub show_caret: RwSignal<()>,
+    moved_along: Rc<MovedAlong>,
+    pub first_line: Rc<FirstLine>,
     pub common: Rc<CommonData>,
     pub sticky_header_info: RwSignal<StickyHeaderInfo>,
 }
@@ -280,6 +294,8 @@ impl EditorData {
             editor_tab_id: cx.create_rw_signal(editor_tab_id),
             diff_editor_id: cx.create_rw_signal(diff_editor_id),
             confirmed,
+            moved_along: Rc::default(),
+            first_line: Rc::default(),
             snippet: cx.create_rw_signal(None),
             inline_find: cx.create_rw_signal(None),
             on_screen_find: cx.create_rw_signal(OnScreenFind {
@@ -338,6 +354,36 @@ impl EditorData {
         Self::new(cx, editor, editor_tab_id, diff_editor_id, confirmed, common)
     }
 
+    /// Moves the caret along with the text, for an edit that this editor did not make.
+    pub fn move_caret_along(&self, cursor: Cursor) {
+        let moves = &self.moved_along.moves;
+        moves.set(moves.get() + 1);
+        self.moved_along.to.replace(Some(cursor.clone()));
+        self.cursor().set(cursor);
+    }
+
+    /// Makes an edit here that nobody made with this caret, so that the view stays.
+    fn edit_without_caret(&self, edit: impl FnOnce()) {
+        Effect::batch(|| {
+            edit();
+            self.move_caret_along(self.cursor().get_untracked());
+        });
+    }
+
+    /// Puts the caret where an edit made here leaves it.
+    fn set_cursor_after_edit(&self, cursor: Cursor) {
+        self.moved_along.to.take();
+        self.cursor().set(cursor);
+    }
+
+    /// Whether `cursor` is where an edit made elsewhere has moved it since `seen` was last given
+    /// here.
+    fn has_moved_along(&self, seen: &Cell<Option<u64>>, cursor: &Cursor) -> bool {
+        let moves = self.moved_along.moves.get();
+        seen.replace(Some(moves)).is_some_and(|seen| seen != moves)
+            && self.moved_along.to.borrow().as_ref() == Some(cursor)
+    }
+
     /// Swap out the document this editor is for
     pub fn update_doc(&self, doc: Rc<Doc>) {
         let style = doc.styling();
@@ -363,6 +409,7 @@ impl EditorData {
         if confirmed.is_none() {
             editor.confirmed.set(true);
         }
+        editor.first_line.copy_from(&self.first_line);
         editor.editor.cursor.set(self.editor.cursor.get_untracked());
         editor
             .editor
@@ -497,7 +544,7 @@ impl EditorData {
             }
         }
 
-        self.editor.cursor.set(cursor);
+        self.set_cursor_after_edit(cursor);
         self.editor.register.set(register);
 
         if show_completion(cmd, &doc_before_edit, &deltas) {
@@ -549,7 +596,7 @@ impl EditorData {
             &mut register,
         );
 
-        self.editor.cursor.set(cursor);
+        self.set_cursor_after_edit(cursor);
         self.common.register.set(register);
 
         CommandExecuted::Yes
@@ -2120,7 +2167,7 @@ impl EditorData {
                 buffer.set_cursor_before(old_cursor);
                 buffer.set_cursor_after(cursor.mode.clone());
             });
-            self.cursor().set(cursor);
+            self.set_cursor_after_edit(cursor);
             self.apply_deltas(&[(b_text, delta, inval_lines)]);
             return Ok(());
         }
@@ -2140,7 +2187,7 @@ impl EditorData {
             buffer.set_cursor_before(old_cursor);
             buffer.set_cursor_after(cursor.mode.clone());
         });
-        self.cursor().set(cursor);
+        self.set_cursor_after_edit(cursor);
         self.apply_deltas(&[(b_text, delta, inval_lines)]);
         self.add_snippet_placeholders(snippet_tabs);
         Ok(())
@@ -2194,7 +2241,7 @@ impl EditorData {
             buffer.set_cursor_before(old_cursor);
             buffer.set_cursor_after(cursor.mode.clone());
         });
-        self.cursor().set(cursor);
+        self.set_cursor_after_edit(cursor);
 
         self.apply_deltas(&[(text, delta, inval_lines)]);
     }
@@ -2309,6 +2356,7 @@ impl EditorData {
             )
         });
         if let Some(scroll_offset) = scroll_offset {
+            self.first_line.let_go();
             self.editor.scroll_to.set(Some(scroll_offset));
         }
         if let Some(edits) = edits.as_ref() {
@@ -2485,7 +2533,9 @@ impl EditorData {
                 return;
             }
             if normalize {
-                editor.run_edit_command(&EditCommand::NormalizeLineEndings);
+                editor.edit_without_caret(|| {
+                    editor.run_edit_command(&EditCommand::NormalizeLineEndings);
+                });
             }
             if format_on_save {
                 editor.format_and_write(path, by, over, after);
@@ -2508,7 +2558,7 @@ impl EditorData {
             if let Ok(Ok(ProxyResponse::GetDocumentFormatting { edits })) = result {
                 let current_rev = editor.doc().rev();
                 if current_rev == rev {
-                    editor.do_text_edit(&edits);
+                    editor.edit_without_caret(|| editor.do_text_edit(&edits));
                 }
             }
             editor.doc().write(by, over, after);
@@ -3776,7 +3826,7 @@ impl KeyPressFocus for EditorData {
                     c,
                     &self.common.config.get_untracked(),
                 );
-                self.cursor().set(cursor);
+                self.set_cursor_after_edit(cursor);
 
                 if !c
                     .chars()
