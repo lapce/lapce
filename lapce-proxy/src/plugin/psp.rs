@@ -649,7 +649,8 @@ pub fn handle_plugin_server_message(
 
 struct SaveRegistration {
     include_text: bool,
-    filters: Vec<DocumentFilter>,
+    /// `None` for the files that the server serves.
+    filters: Option<Vec<DocumentFilter>>,
 }
 
 #[derive(Default)]
@@ -904,7 +905,8 @@ impl PluginHostHandler {
     }
 
     fn check_save_capability(&self, language_id: &str, path: &Path) -> (bool, bool) {
-        if self.document_supported(Some(language_id), Some(path)) {
+        let is_served = self.document_supported(Some(language_id), Some(path));
+        if is_served {
             let (should_send, include_text) = self
                 .server_capabilities
                 .text_document_sync
@@ -929,7 +931,10 @@ impl PluginHostHandler {
         }
 
         if let Some(options) = self.server_registrations.save.as_ref() {
-            for filter in options.filters.iter() {
+            let Some(filters) = &options.filters else {
+                return (is_served, options.include_text && is_served);
+            };
+            for filter in filters {
                 if (filter.language_id.is_none()
                     || filter.language_id.as_deref() == Some(language_id))
                     && (filter.pattern.is_none()
@@ -968,8 +973,7 @@ impl PluginHostHandler {
                             s.iter()
                                 .map(DocumentFilter::from_lsp_filter_loose)
                                 .collect()
-                        })
-                        .unwrap_or_default(),
+                        }),
                 });
             }
             _ => {
@@ -1496,19 +1500,24 @@ mod tests {
     use std::{path::Path, sync::Arc, thread, time::Duration};
 
     use jsonrpc_lite::{Id, JsonRpc, Params};
-    use lapce_rpc::{plugin::VoltID, style::LineStyle};
+    use lapce_rpc::{
+        core::CoreRpcHandler, plugin::VoltID, proxy::ProxyRpcHandler,
+        style::LineStyle,
+    };
     use lapce_xi_rope::{Rope, RopeDelta};
     use lsp_types::{
         SemanticTokens, TextDocumentContentChangeEvent, TextDocumentIdentifier,
         VersionedTextDocumentIdentifier,
     };
     use parking_lot::Mutex;
+    use serde_json::{Value, json};
 
     use super::{
-        PathBuf, PluginHandlerNotification, PluginServerHandler,
+        PathBuf, PluginHandlerNotification, PluginHostHandler, PluginServerHandler,
         PluginServerRpcHandler, ResponseSender, RpcCallback, RpcError,
         handle_plugin_server_message,
     };
+    use crate::plugin::PluginCatalogRpcHandler;
 
     /// Keeps each request's answer to itself, as a plugin host does while a language server
     /// starts, and tells `asked` of it.
@@ -1666,5 +1675,49 @@ mod tests {
         host.mainloop(&mut handler);
         let answer = answer.recv_timeout(BOUND).expect("the request ends");
         assert!(matches!(answer, Ok(None)), "{answer:?}");
+    }
+
+    /// The files are the server's own by the protocol, when it names none.
+    #[test]
+    fn a_server_that_names_no_files_for_its_saves_is_told_of_its_own() {
+        let volt = || VoltID {
+            author: "test".to_string(),
+            name: "volt".to_string(),
+        };
+        let (core_rpc, proxy_rpc) = (CoreRpcHandler::new(), ProxyRpcHandler::new());
+        let (io_tx, _) = crossbeam_channel::unbounded();
+        let mut host = PluginHostHandler::new(
+            None,
+            None,
+            volt(),
+            "Volt".to_string(),
+            vec![lsp_types::DocumentFilter {
+                language: None,
+                scheme: None,
+                pattern: Some("**/*.txt".to_string()),
+            }],
+            core_rpc.clone(),
+            PluginServerRpcHandler::new(volt(), None, None, io_tx),
+            PluginCatalogRpcHandler::new(core_rpc, proxy_rpc),
+        );
+        let register = |host: &mut PluginHostHandler, selector: Value| {
+            let options =
+                json!({ "includeText": true, "documentSelector": selector });
+            host.register_capability(lsp_types::Registration {
+                id: "saves".to_string(),
+                method: "textDocument/didSave".to_string(),
+                register_options: Some(options),
+            })
+            .unwrap();
+        };
+        let told = |host: &PluginHostHandler| {
+            ["/a.txt", "/b.md"]
+                .map(|path| host.check_save_capability("", Path::new(path)))
+        };
+        assert_eq!(told(&host), [(false, false); 2]);
+        register(&mut host, Value::Null);
+        assert_eq!(told(&host), [(true, true), (false, false)]);
+        register(&mut host, json!([{ "pattern": "**/*.md" }]));
+        assert_eq!(told(&host), [(false, false), (true, true)]);
     }
 }
