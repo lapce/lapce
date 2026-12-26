@@ -230,6 +230,8 @@ impl PluginCatalog {
             |_| {},
         );
         plugin.shutdown();
+        self.plugin_rpc.given.lock().take_back(plugin.plugin_id);
+        self.plugin_rpc.core_rpc.servers_changed();
     }
 
     fn start_unactivated_volts(&mut self, to_be_activated: Vec<VoltID>) {
@@ -552,7 +554,7 @@ impl PluginCatalog {
                     Some(spawned_by) => self.ended.contains(&spawned_by),
                     None => self.stopped.contains(&plugin.volt_id),
                 };
-                if is_ended {
+                if is_ended || self.ended.contains(&plugin.plugin_id) {
                     self.end(plugin);
                     return;
                 }
@@ -589,6 +591,7 @@ impl PluginCatalog {
                 let spawned_by = plugin.spawned_by;
 
                 self.plugins.insert(plugin.plugin_id, plugin);
+                self.plugin_rpc.core_rpc.servers_changed();
 
                 if let Some(spawned_by) = spawned_by {
                     if let Some(plugin) = self.plugins.get(&spawned_by) {
@@ -600,6 +603,13 @@ impl PluginCatalog {
                     }
                 }
             }
+            ServerStopped(server) => match self.plugins.remove(&server) {
+                Some(server) => self.end(server),
+                None => {
+                    // It can have died before the word that it runs is here.
+                    self.ended.insert(server);
+                }
+            },
             InstallVolt(volt) => {
                 tracing::debug!("InstallVolt {:?}", volt);
                 let volt_id = volt.id();
@@ -2014,6 +2024,13 @@ done
         catalog.handle_notification(enable());
         catalog.handle_notification(loaded(server));
         assert!(catalog.plugins.is_empty() && is_told_to_end(&server_messages));
+
+        // A server that dies before the word that it runs is here.
+        let (dead, dead_messages) = started(None);
+        let died = PluginCatalogNotification::ServerStopped(dead.plugin_id);
+        catalog.handle_notification(died);
+        catalog.handle_notification(loaded(dead));
+        assert!(catalog.plugins.is_empty() && is_told_to_end(&dead_messages));
 
         // Both starts of a plugin turned off and on while it started.
         let (earlier, earlier_messages) = started(None);

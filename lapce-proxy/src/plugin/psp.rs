@@ -1177,12 +1177,17 @@ impl PluginHostHandler {
             PublishDiagnostics::METHOD => {
                 let diagnostics: PublishDiagnosticsParams =
                     serde_json::from_value(serde_json::to_value(params)?)?;
-                self.catalog_rpc.core_rpc.publish_diagnostics(diagnostics);
+                let plugin_id = self.server_rpc.plugin_id;
+                self.catalog_rpc
+                    .given
+                    .lock()
+                    .publish(plugin_id, diagnostics);
             }
             Progress::METHOD => {
                 let progress: ProgressParams =
                     serde_json::from_value(serde_json::to_value(params)?)?;
-                self.catalog_rpc.core_rpc.work_done_progress(progress);
+                let plugin_id = self.server_rpc.plugin_id;
+                self.catalog_rpc.given.lock().progress(plugin_id, progress);
             }
             ShowMessage::METHOD => {
                 let message: ShowMessageParams =

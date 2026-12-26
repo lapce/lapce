@@ -53,6 +53,8 @@
 - Fix an update of a plugin that fails and leaves the plugin stopped, with its folder empty or half written: the old version runs on until the new one is whole. A plugin that is off stays off when it is updated
 - Show a message, with the reason, when a plugin stops, does not start or cannot be downloaded. Its button in the list no longer says "Installing" after a failed download, or after an install and an uninstall
 - Show a message when a file can't be saved
+- Fix errors, inlay hints, code lenses, semantic colours, symbols and progress that stayed after the language server that gave them had ended or its plugin was turned off
+- Fix errors of one language server that vanished when another told of the same file
 - Fix a crash, or a message closed that nobody had read, on closing messages with quick clicks on their X
 - Fix the terminal panel growing to its full height, or back, on two quick clicks on its + or on a tab's X
 - Fix a save writing over what another program or window had written to the file: Lapce now marks a file that has changed on disk and asks before it overwrites it
