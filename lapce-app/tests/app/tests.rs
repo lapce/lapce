@@ -1287,6 +1287,10 @@ pub const ALL: &[Test] = &[
         "a_renamed_file_goes_by_its_new_name_and_tells_the_old",
         a_renamed_file_goes_by_its_new_name_and_tells_the_old,
     ),
+    Test::both(
+        "a_renamed_files_changes_are_those_since_the_old_file",
+        a_renamed_files_changes_are_those_since_the_old_file,
+    ),
     Test::headless_only(
         "a_renamed_files_tooltip_tells_the_old_name",
         a_renamed_files_tooltip_tells_the_old_name,
@@ -11155,6 +11159,28 @@ fn a_renamed_file_goes_by_its_new_name_and_tells_the_old() {
         !has_node(&outline, "ListBoxOption \"old.txt\""),
         "{outline}"
     );
+}
+
+fn a_renamed_files_changes_are_those_since_the_old_file() {
+    let fixture = renamed_file().file("new.txt", "text\nand more\n");
+    let mut lapce = Lapce::start(fixture);
+    lapce.open_source_control();
+    let row = "ListBoxOption \"new.txt\"";
+    let outline = lapce.wait_for("Source Control's new.txt", |o| has_node(o, row));
+    let old = std::path::Path::new("dir").join("old.txt");
+    let from = format!("{:?}", format!("renamed from {}, edited", old.display()));
+    let node = node_line(&outline, row);
+    assert!(node.contains(&format!(" description={from}")), "{node}");
+    lapce.click_node(row);
+    let sides = |o: &str| {
+        has_node(o, "MultilineTextInput value=\"text\\n\"")
+            && has_node(o, "MultilineTextInput value=\"text\\nand more\\n\"")
+    };
+    lapce.wait_for("the old file's text beside the new one's", sides);
+    let fixture = lapce.fixture.clone();
+    drop(lapce);
+    let mut lapce = Lapce::start(fixture);
+    lapce.wait_for("both after a restart", sides);
 }
 
 fn a_renamed_files_tooltip_tells_the_old_name() {

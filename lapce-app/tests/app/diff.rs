@@ -1054,7 +1054,10 @@ fn b_is_open() -> Lapce {
 fn open_changes(lapce: &mut Lapce, file: &str) {
     let path = lapce.fixture.workspace().join(file);
     read_first_tab(lapce, move |tab| {
-        let command = InternalCommand::OpenFileChanges { path };
+        let command = InternalCommand::OpenFileChanges {
+            old: path.clone(),
+            path,
+        };
         tab.common.internal_command.send(command);
     });
     lapce.settle();
@@ -1977,7 +1980,10 @@ pub fn a_heads_text_that_comes_after_the_close_finds_nobody() {
     let path = lapce.fixture.workspace().join("a.txt");
     read_first_tab(&lapce, |tab| {
         let send = |command| tab.common.internal_command.send(command);
-        send(InternalCommand::OpenFileChanges { path });
+        send(InternalCommand::OpenFileChanges {
+            old: path.clone(),
+            path,
+        });
         let diffs = tab.main_split.diff_editors.get_untracked();
         let diff = diffs.values().next().expect("a diff editor");
         let head = diff.left.doc();

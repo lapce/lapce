@@ -874,10 +874,10 @@ impl MainSplitData {
         }
     }
 
-    pub fn open_file_changes(&self, path: PathBuf) {
-        let (right, _) = self.get_doc(path.clone(), None);
+    pub fn open_file_changes(&self, old: PathBuf, path: PathBuf) {
+        let (right, _) = self.get_doc(path, None);
         let left =
-            Doc::of_the_head(self.scope, path, self.editors, self.common.clone());
+            Doc::of_the_head(self.scope, old, self.editors, self.common.clone());
 
         self.get_editor_tab_child(
             EditorTabChildSource::DiffEditor {
