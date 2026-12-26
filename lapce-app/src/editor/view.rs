@@ -40,6 +40,7 @@ use floem::{
     },
     window::Window,
 };
+use floem_rope::find::CaseMatching;
 use itertools::Itertools;
 use lapce_core::{
     buffer::{Buffer, diff::DiffLines, rope_text::RopeText},
@@ -50,7 +51,6 @@ use lapce_rpc::{
     dap_types::{DapId, SourceBreakpoint},
     plugin::PluginId,
 };
-use lapce_xi_rope::find::CaseMatching;
 use lsp_types::CodeLens;
 
 use super::{

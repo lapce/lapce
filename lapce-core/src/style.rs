@@ -1,7 +1,7 @@
 use std::str;
 
+use floem_rope::{LinesMetric, Rope, spans::Spans};
 use lapce_rpc::style::{LineStyle, Style};
-use lapce_xi_rope::{LinesMetric, Rope, spans::Spans};
 
 pub const SCOPES: &[&str] = &[
     "constant",

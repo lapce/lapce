@@ -22,6 +22,7 @@ use floem::{
         },
     },
 };
+use floem_rope::Rope;
 use lapce_core::{
     buffer::{
         diff::{DiffExpand, DiffLines, expand_diff_lines},
@@ -30,7 +31,6 @@ use lapce_core::{
     cursor::{Cursor, CursorAffinity, CursorMode},
 };
 use lapce_rpc::buffer::BufferId;
-use lapce_xi_rope::Rope;
 use serde::{Deserialize, Serialize};
 
 use super::{

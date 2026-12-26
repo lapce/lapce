@@ -21,13 +21,13 @@ use std::{
 
 use ahash::RandomState;
 use floem_editor_core::util::{matching_bracket_general, matching_pair_direction};
-use hashbrown::raw::RawTable;
-use itertools::Itertools;
-use lapce_rpc::style::{LineStyle, Style};
-use lapce_xi_rope::{
+use floem_rope::{
     Interval, Rope,
     spans::{Spans, SpansBuilder},
 };
+use hashbrown::raw::RawTable;
+use itertools::Itertools;
+use lapce_rpc::style::{LineStyle, Style};
 use slotmap::{DefaultKey as LayerId, HopSlotMap};
 use thiserror::Error;
 use tree_sitter::{Node, Parser, Point, QueryCursor, Tree};
@@ -1255,7 +1255,7 @@ impl Syntax {
 
 #[cfg(test)]
 mod tests {
-    use lapce_xi_rope::{Delta, DeltaBuilder};
+    use floem_rope::{Delta, DeltaBuilder};
 
     use super::*;
 

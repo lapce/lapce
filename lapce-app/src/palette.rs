@@ -18,6 +18,7 @@ use floem::{
     settle::{PendingGuard, PendingWork},
     ui_events::keyboard::Modifiers,
 };
+use floem_rope::Rope;
 use im::Vector;
 use itertools::Itertools;
 use lapce_core::{
@@ -26,7 +27,6 @@ use lapce_core::{
     syntax::Syntax,
 };
 use lapce_rpc::proxy::{PathRequest, ProxyResponse};
-use lapce_xi_rope::Rope;
 use lsp_types::{DocumentSymbol, DocumentSymbolResponse};
 use strum::{EnumMessage, IntoEnumIterator};
 use tracing::error;

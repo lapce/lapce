@@ -726,3 +726,17 @@ pub fn letters_go_in_at_the_end_of_a_text_whose_lines_wrap() {
         read_first_tab(&lapce, |tab| editors(tab)[0].editor.text().to_string());
     assert_eq!(typed, format!("{text}{}", "a".repeat(15)));
 }
+
+/// The lines a new view shows can be laid out for the first time while the window is laid out, and
+/// their rows then change what is in view.
+pub fn a_view_at_the_end_of_wrapped_text_is_split() {
+    let mut lapce = start(true);
+    turn_wheel(&lapce, 600.0, 180.0, 0.0, -400.0);
+    lapce.settle();
+    for panes in 2..6 {
+        lapce.press_command_key("\\", &[]);
+        lapce.settle();
+        let shown = read_first_tab(&lapce, |tab| editors(tab).len());
+        assert_eq!(shown, panes);
+    }
+}

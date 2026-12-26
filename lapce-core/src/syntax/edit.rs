@@ -1,5 +1,5 @@
 use floem_editor_core::buffer::rope_text::{RopeText, RopeTextRef};
-use lapce_xi_rope::{
+use floem_rope::{
     Rope, RopeDelta, RopeInfo,
     delta::{DeltaElement, InsertDelta},
     multiset::{CountMatcher, Subset},
@@ -123,7 +123,7 @@ pub fn create_delete_edit(
 mod tests {
     use std::sync::{Arc, atomic::AtomicUsize};
 
-    use lapce_xi_rope::{Delta, Interval, Rope, RopeDelta};
+    use floem_rope::{Delta, Interval, Rope, RopeDelta};
     use tree_sitter::{InputEdit, Point};
 
     use super::SyntaxEdit;

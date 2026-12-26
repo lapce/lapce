@@ -4,14 +4,14 @@ use floem::{
     prelude::SignalTrack,
     reactive::{RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
 };
+use floem_rope::{
+    Cursor, Rope,
+    find::{CaseMatching, find, is_multiline_regex},
+};
 use lapce_core::{
     cursor::CursorAffinity,
     selection::{SelRegion, Selection},
     word::{CharClassification, get_char_property},
-};
-use lapce_xi_rope::{
-    Cursor, Rope,
-    find::{CaseMatching, find, is_multiline_regex},
 };
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};

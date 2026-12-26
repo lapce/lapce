@@ -19,11 +19,11 @@ use floem::{
     },
     window::Window,
 };
+use floem_rope::Rope;
 use indexmap::IndexMap;
 use inflector::Inflector;
 use lapce_core::{buffer::rope_text::RopeText, mode::Mode};
 use lapce_rpc::plugin::VoltID;
-use lapce_xi_rope::Rope;
 use serde::Serialize;
 use serde_json::Value;
 

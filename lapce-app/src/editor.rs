@@ -36,6 +36,7 @@ use floem::{
     },
     window::Window,
 };
+use floem_rope::{Rope, RopeDelta, Transformer};
 use itertools::Itertools;
 use lapce_core::{
     buffer::{
@@ -60,7 +61,6 @@ use lapce_rpc::{
     plugin::PluginId,
     proxy::ProxyResponse,
 };
-use lapce_xi_rope::{Rope, RopeDelta, Transformer};
 use lsp_types::{
     CodeActionResponse, CompletionItem, CompletionTextEdit, GotoDefinitionResponse,
     HoverContents, InlayHint, InlayHintLabel, InlineCompletionTriggerKind, Location,
@@ -3965,12 +3965,12 @@ fn show_completion(
         | EditCommand::DeleteWordForward
         | EditCommand::DeleteForwardAndInsert => {
             let start = match deltas.first().and_then(|delta| delta.1.els.first()) {
-                Some(lapce_xi_rope::DeltaElement::Copy(_, start)) => *start,
+                Some(floem_rope::DeltaElement::Copy(_, start)) => *start,
                 _ => 0,
             };
 
             let end = match deltas.first().and_then(|delta| delta.1.els.get(1)) {
-                Some(lapce_xi_rope::DeltaElement::Copy(end, _)) => *end,
+                Some(floem_rope::DeltaElement::Copy(end, _)) => *end,
                 _ => 0,
             };
 

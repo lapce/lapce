@@ -5,9 +5,9 @@ use floem::{
     reactive::{RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
     ui_events::keyboard::Modifiers,
 };
+use floem_rope::Rope;
 use lapce_core::{command::FocusCommand, mode::Mode, selection::Selection};
 use lapce_rpc::proxy::ProxyResponse;
-use lapce_xi_rope::Rope;
 use lsp_types::Position;
 
 use crate::{
