@@ -9,6 +9,7 @@
 
 mod driver;
 mod language_server;
+mod terminal;
 mod tests;
 
 use std::{
