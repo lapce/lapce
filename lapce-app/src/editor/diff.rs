@@ -382,7 +382,13 @@ impl DiffEditorData {
                                     opens_at_difference = true;
                                 }
                                 sides.for_each(|(editor, side)| {
-                                    go_to_first_change(editor, &rows, side)
+                                    let shows_caret = !opens_at_difference;
+                                    go_to_first_change(
+                                        editor,
+                                        &rows,
+                                        side,
+                                        shows_caret,
+                                    )
                                 });
                             }
                         });
@@ -488,7 +494,13 @@ fn is_at_the_start(editor: &EditorData) -> bool {
 }
 
 /// Puts the caret of a diff that has just opened on the first change, if it was not put anywhere.
-fn go_to_first_change(editor: &EditorData, rows: &DiffRows, side: Side) {
+/// With `shows_caret` the view goes there.
+fn go_to_first_change(
+    editor: &EditorData,
+    rows: &DiffRows,
+    side: Side,
+    shows_caret: bool,
+) {
     if !is_at_the_start(editor) {
         return;
     }
@@ -502,9 +514,13 @@ fn go_to_first_change(editor: &EditorData, rows: &DiffRows, side: Side) {
     };
     if let Some(line) = line.filter(|line| *line > 0) {
         let offset = editor.editor.offset_of_line(line);
-        editor.cursor().update(|cursor| {
-            cursor.set_offset(offset, CursorAffinity::Backward, false, false)
-        });
+        let mut cursor = editor.cursor().get_untracked();
+        cursor.set_offset(offset, CursorAffinity::Backward, false, false);
+        if shows_caret {
+            editor.cursor().set(cursor);
+        } else {
+            editor.move_caret_along(cursor);
+        }
     }
 }
 
