@@ -569,6 +569,11 @@ fn edit_lines(lapce: &mut Lapce, right: bool, out: Range<usize>, text: String) {
 }
 
 fn give_hints(lapce: &mut Lapce, right: bool, lines: Vec<usize>) {
+    let label = ": a hint as long as can be ".repeat(3);
+    give_hints_of(lapce, right, lines, label);
+}
+
+fn give_hints_of(lapce: &mut Lapce, right: bool, lines: Vec<usize>, label: String) {
     diff_editor(lapce, move |diff| {
         let doc = if right { &diff.right } else { &diff.left }.doc();
         let text = doc.buffer.get_untracked();
@@ -577,9 +582,7 @@ fn give_hints(lapce: &mut Lapce, right: bool, lines: Vec<usize>) {
             let start = text.offset_of_line(line);
             let hint = InlayHint {
                 position: text.offset_to_position(start),
-                label: InlayHintLabel::String(
-                    ": a hint as long as can be ".repeat(3),
-                ),
+                label: InlayHintLabel::String(label.clone()),
                 kind: None,
                 text_edits: None,
                 tooltip: None,
@@ -707,7 +710,9 @@ fn stays_level_over_any_change(seed: u64) {
                         Side::Left => &diff.left.editor,
                         Side::Right => &diff.right.editor,
                     };
-                    editor.text_layout_trigger(line, false).line_count()
+                    // Kept nowhere: floem would not lay the line out itself any more.
+                    let wrap = editor.lines().wrap();
+                    editor.new_text_layout(line, 0, wrap).line_count()
                 });
                 let hides_caret = |editor: &EditorData, side: Side| {
                     let editor = &editor.editor;
@@ -1851,4 +1856,53 @@ pub fn a_diff_goes_back_to_the_row_it_was_at_within_a_line() {
     assert!(first.is_some_and(|line| line.starts_with("line 74 ")));
     resized_window_layout(&mut lapce, 900, 1100);
     assert_eq!(into_line(&lapce, 74, 4), 0.0);
+}
+
+/// How many rows the right side's `line` is drawn on.
+fn rows_drawn(sides: &Sides, line: usize) -> usize {
+    sides.drawn[1].iter().filter(|row| row.0 == line).count()
+}
+
+/// The layout breaks a line at these for all that it does not wrap.
+pub fn a_diff_that_does_not_wrap_has_the_rows_of_line_separators() {
+    let text = |changed: &str| {
+        let line = |n: usize| match n {
+            2 => "two\u{2028}rows\n".to_string(),
+            4 => "three\u{2029}rows\u{2028}here\n".to_string(),
+            6 => format!("{changed}\n"),
+            n => format!("line {n} {}\n", "that is long ".repeat(20)),
+        };
+        (0..9).map(line).collect::<String>()
+    };
+    let settings = "[editor]\nwrap-style = \"none\"\n";
+    let [left, right] = ["was", "now"].map(text);
+    let mut lapce = open_two_files_with(settings, &left, &right, 1100, 1800);
+    put_caret(&mut lapce, 0, 0);
+    let drawn = sides(&lapce);
+    assert_level(&drawn, "with separators");
+    assert_eq!([2, 3, 4].map(|line| rows_drawn(&drawn, line)), [2, 1, 3]);
+    give_hints_of(&mut lapce, true, vec![3], ": of\ntwo rows".to_string());
+    let drawn = sides(&lapce);
+    assert_level(&drawn, "with a hint of two rows");
+    assert_eq!([2, 3, 4].map(|line| rows_drawn(&drawn, line)), [2, 2, 3]);
+}
+
+pub fn a_diff_that_wraps_at_a_fixed_width_stands_level() {
+    let settings = "[editor]\nwrap-style = \"wrap-width\"\nwrap-width = 300\n";
+    let [left, right] = ["was", "now"].map(long_and_short);
+    let mut lapce = open_two_files_with(settings, &left, &right, 1500, 1800);
+    let before = sides(&lapce);
+    assert_level(&before, "1500 wide");
+    let line = before.drawn[1]
+        .iter()
+        .find(|row| row.1 > 1)
+        .expect("wrapped")
+        .0;
+    let rows = rows_drawn(&before, line);
+    lapce.type_text("a");
+    lapce.settle();
+    resized_window_layout(&mut lapce, 900, 1800);
+    let after = sides(&lapce);
+    assert_level(&after, "900 wide");
+    assert_eq!(rows_drawn(&after, line), rows, "the width is the setting's");
 }
