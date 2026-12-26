@@ -73,6 +73,7 @@
 - Fix Vim's line commands, such as `dd`, taking lines out of a read-only file's view
 - Fix Disable For Workspace being forgotten at a restart, with the plugins disabled everywhere taken as the workspace's own
 - Fix crash on Save All after closing settings (<https://github.com/lapce/lapce/issues/3867>)
+- Fix a crash that lost all unsaved text, or wrong colours, on an undo that brings back lines around one deleted before, in a file with colours, and on replacing selections that touch each other
 - Fix a crash on opening the theme colour settings, and on closing, renaming or deleting a file after they were open
 - Fix a crash on typing after another program made an open file shorter, and keep the caret, selections and snippet placeholders of every editor on a file in place as its text changes
 - Start without `stderr.log` and `stdout.log` when they cannot be opened, and name a plugin that does not fit in the log instead of panicking
