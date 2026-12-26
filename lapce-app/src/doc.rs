@@ -1410,6 +1410,9 @@ impl Doc {
 
         let doc = self.clone();
         let send = self.scope.create_sender(move |hints| {
+            let Some(hints) = hints else {
+                return;
+            };
             if doc.buffer.with_untracked(|b| b.rev()) == rev {
                 doc.inlay_hints.set(Some(hints));
                 doc.clear_text_cache();
@@ -1417,7 +1420,9 @@ impl Doc {
         });
 
         self.common.proxy.get_inlay_hints(path, move |result| {
-            if let Ok(ProxyResponse::GetInlayHints { mut hints }) = result {
+            let hints = if let Ok(ProxyResponse::GetInlayHints { mut hints }) =
+                result
+            {
                 // Sort the inlay hints by their position, as the LSP does not guarantee that it will
                 // provide them in the order that they are in within the file
                 // as well, Spans does not iterate in the order that they appear
@@ -1431,9 +1436,11 @@ impl Doc {
                         hint,
                     );
                 }
-                let hints = hints_span.build();
-                send(hints);
-            }
+                Some(hints_span.build())
+            } else {
+                None
+            };
+            send(hints);
         });
     }
 
