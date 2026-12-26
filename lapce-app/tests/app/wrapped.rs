@@ -292,6 +292,39 @@ pub fn wrapped_text_is_as_high_as_the_rows_that_are_known() {
     }
 }
 
+/// Another width drops all rows, and the caret's line is laid out for the input method's place.
+pub fn a_caret_line_below_the_view_counts_with_all_its_rows() {
+    let line = |n| match n {
+        45 => format!("line 45 {}\n", "and more words ".repeat(40)),
+        n => format!("line {n}\n"),
+    };
+    let text: String = (0..300).map(line).collect();
+    let settings = format!("{WRAPPED}scroll-beyond-last-line = false\n");
+    let fixture = Fixture::new().file("a.txt", &text).settings(&settings);
+    let mut lapce = Lapce::start(fixture);
+    resized_window_layout(&mut lapce, 1300, 800);
+    open_confirmed(&mut lapce, "a.txt");
+    in_editor(&lapce, |editor| {
+        let doc = editor.doc();
+        let offset = doc.buffer.with_untracked(|b| b.offset_of_line(45));
+        editor.cursor().update(|cursor| {
+            cursor.set_offset(offset, CursorAffinity::Forward, false, false)
+        });
+    });
+    lapce.settle();
+    in_editor(&lapce, |editor| editor.scroll_to().set(Some(Vec2::ZERO)));
+    lapce.settle();
+    for width in [1200, 1000, 1400] {
+        resized_window_layout(&mut lapce, width, 800);
+        lapce.settle();
+        let (height, rows) = heights(&lapce);
+        assert!(
+            (height - rows).abs() < 1.5,
+            "{width}: {height}, rows {rows}"
+        );
+    }
+}
+
 pub fn a_scroll_through_rows_that_are_known_lays_nothing_out() {
     let mut lapce = long_wrapped();
     let mut layouts = |down: f32| {

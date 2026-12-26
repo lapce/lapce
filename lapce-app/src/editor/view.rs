@@ -16,7 +16,8 @@ use floem::{
     },
     prelude::SignalTrack,
     reactive::{
-        Effect, Memo, ReadSignal, RwSignal, SignalGet, SignalUpdate, SignalWith,
+        Effect, Memo, ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate,
+        SignalWith,
     },
     style::{CursorColor, CursorStyle, PropExtractorExt, Style, TextColor},
     taffy,
@@ -312,15 +313,22 @@ pub fn editor_view(
         let rows = Rc::new(Cell::new(0));
         let laid_out = rows.clone();
         let of = e_data.clone();
-        // Lines that come into view are laid out with the screen lines, after the layout.
-        Effect::new(move |_| {
-            doc.with(|doc| doc.cache_rev).track();
-            screen_lines.track();
+        let look = move || {
             if rows.get() != of.drawn_rows() {
                 id.request_mark_view_layout_dirty();
                 id.request_layout();
             }
+        };
+        let look = Rc::new(look);
+        // Lines that come into view are laid out with the screen lines, which tells no event.
+        let look_too = look.clone();
+        Effect::new(move |_| {
+            doc.with(|doc| doc.cache_rev).track();
+            screen_lines.track();
+            look_too();
         });
+        let layouts = e_data.editor.lines().layout_event;
+        layouts.listen_with(Scope::current(), move |_| look());
         crate::measure::set_measure(
             id,
             move |known, available| {
