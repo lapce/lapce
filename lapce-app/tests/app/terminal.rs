@@ -193,7 +193,10 @@ pub fn ctrl_w_in_a_panel_closes_no_file() {
     lapce.wait_until_app("the shell's answer", move |lapce| {
         text(lapce, id).matches("kept").count() == 2
     });
-    assert!(!text(&lapce, id).contains("gone"), "{}", text(&lapce, id));
+    // The shell of Windows takes the key as a letter.
+    if cfg!(unix) {
+        assert!(!text(&lapce, id).contains("gone"), "{}", text(&lapce, id));
+    }
     assert_eq!(terminals(&lapce).0, [[id]]);
     let has_a_txt = |lapce: &mut Lapce| has_node(&lapce.snapshot(), "Tab \"a.txt\"");
     assert!(has_a_txt(&mut lapce), "after the terminal's");
