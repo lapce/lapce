@@ -10,7 +10,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, LazyLock,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     thread,
@@ -1594,9 +1594,41 @@ fn registry() -> String {
     "https://plugins.lapce.dev".to_string()
 }
 
-/// Puts `volt` into the folder of plugins, in place of a version that is there.
-pub fn download_volt(volt: &VoltInfo) -> Result<VoltMetadata> {
-    FetchedVolt::fetch(volt)?.put_in_place()
+/// Gives what installs or updates the theme `volt`, for a thread of its own. That gives `None` if
+/// the theme was uninstalled since, or is being installed once more.
+pub fn install_theme(
+    volt: VoltInfo,
+) -> impl FnOnce() -> Result<Option<VoltMetadata>> + Send {
+    let id = volt.id();
+    let word = say_of_theme(&id);
+    move || {
+        let fetched = FetchedVolt::fetch(&volt);
+        let _alone = CHANGES_PLUGINS.lock();
+        if LAST_WORDS.lock().get(&id) != Some(&word) {
+            return Ok(None);
+        }
+        fetched?.put_in_place().map(Some)
+    }
+}
+
+/// Gives what uninstalls the theme `volt`, for a thread of its own.
+pub fn uninstall_theme(volt: VoltMetadata) -> impl FnOnce() -> Result<()> + Send {
+    say_of_theme(&volt.id());
+    move || {
+        let _alone = CHANGES_PLUGINS.lock();
+        remove_volt_folder(&volt)
+    }
+}
+
+/// The number of the last install or uninstall of each theme, which do not go through the catalog.
+static LAST_WORDS: LazyLock<Mutex<HashMap<VoltID, u64>>> =
+    LazyLock::new(Default::default);
+
+fn say_of_theme(id: &VoltID) -> u64 {
+    let mut words = LAST_WORDS.lock();
+    let word = words.entry(id.clone()).or_default();
+    *word += 1;
+    *word
 }
 
 /// A plugin from the registry that is whole, but not in its place yet. Dropped, it is gone.
@@ -1661,9 +1693,8 @@ impl FetchedVolt {
     }
 
     /// Takes the place of the version that is there, which has been stopped. If it cannot, that
-    /// one stays as it is.
+    /// one stays as it is. The caller holds `CHANGES_PLUGINS`.
     fn put_in_place(self) -> Result<VoltMetadata> {
-        let _alone = CHANGES_PLUGINS.lock();
         let place = Directory::plugins_directory()
             .ok_or_else(|| anyhow!("can't get plugin directory"))?
             .join(self.id.to_string());
@@ -1673,9 +1704,16 @@ impl FetchedVolt {
         if is_there {
             try_for_five_seconds(|| fs::rename(&place, &old))?;
         }
-        if let Err(err) = fs::rename(self.new_folder(), &place) {
-            if is_there {
-                fs::rename(&old, &place)?;
+        // Windows refuses it too while a virus scanner reads what has just been written.
+        let new = self.new_folder();
+        if let Err(err) = try_for_five_seconds(|| fs::rename(&new, &place)) {
+            if is_there && try_for_five_seconds(|| fs::rename(&old, &place)).is_err()
+            {
+                let kept = self.folder.into_path().join("old");
+                return Err(anyhow!(
+                    "{err}. The version from before is in {}",
+                    kept.display()
+                ));
             }
             return Err(err.into());
         }
@@ -1697,7 +1735,12 @@ fn remove_left_installs(plugins: &Path) {
             let changed = entry.metadata().ok()?.modified().ok()?;
             Some(changed.elapsed().ok()? > DAY)
         };
+        // The version from before, which could not be put back, is nowhere else.
+        let has_both = ["old", "new"]
+            .iter()
+            .all(|name| entry.path().join(name).symlink_metadata().is_ok());
         if entry.file_name().to_string_lossy().starts_with(FETCHED)
+            && !has_both
             && is_old() == Some(true)
             && let Err(err) = fs::remove_dir_all(entry.path())
         {
@@ -1734,7 +1777,7 @@ fn tell_not_uninstalled(
 }
 
 /// Removes what Lapce has installed of `volt`, and nothing outside the folder of plugins.
-pub fn remove_volt_folder(volt: &VoltMetadata) -> Result<()> {
+fn remove_volt_folder(volt: &VoltMetadata) -> Result<()> {
     if let Some(installed) = installed_folder(volt)? {
         remove_installed(&installed)?;
     }

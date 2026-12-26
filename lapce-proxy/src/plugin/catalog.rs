@@ -37,8 +37,8 @@ use super::{
     wasi::{load_all_volts, reason, start_or_tell, tell_not_started},
 };
 use crate::plugin::{
-    FetchedVolt, installed_folder, psp::PluginHandlerNotification, remove_volt,
-    tell_not_uninstalled, wasi::enable_volt,
+    CHANGES_PLUGINS, FetchedVolt, installed_folder, psp::PluginHandlerNotification,
+    remove_volt, tell_not_uninstalled, wasi::enable_volt,
 };
 
 pub struct PluginCatalog {
@@ -633,6 +633,7 @@ impl PluginCatalog {
                 self.end_plugins(&volt_id, None);
                 let plugin_rpc = self.plugin_rpc.clone();
                 thread::spawn(move || {
+                    let _alone = CHANGES_PLUGINS.lock();
                     let in_place = fetched.put_in_place();
                     plugin_rpc.tell(VoltInPlace(volt, install, in_place));
                 });
@@ -917,10 +918,12 @@ mod tests {
         dispatch::Dispatcher,
         plugin::{
             PluginCatalogNotification, PluginCatalogRpcHandler, PluginId,
+            install_theme,
             psp::PluginServerRpcHandler,
+            remove_left_installs, uninstall_theme,
             wasi::{
                 load_volt,
-                tests::{is_alone, volt, volt_that},
+                tests::{is_alone, volt},
             },
         },
     };
@@ -1148,7 +1151,9 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         for name in ["volt.toml", "volt.wat"] {
             let text = fs::read_to_string(volt.dir.as_ref().unwrap().join(name));
-            let text = text.unwrap().replace("0.1.0", "0.2.0");
+            // A theme has no code.
+            let Ok(text) = text else { continue };
+            let text = text.replace("0.1.0", "0.2.0");
             fs::write(folder.path().join(name), text).unwrap();
         }
         let archive = archive(folder.path());
@@ -1270,7 +1275,7 @@ mod tests {
         panic!(
             "{:?} {:?}",
             installed(proxy),
-            files(&std::env::temp_dir()).1
+            list(&Directory::plugins_directory().unwrap())
         );
     }
 
@@ -1356,6 +1361,21 @@ mod tests {
         only_plugin_is(&proxy, Some("0.1.0"));
     }
 
+    fn make_old(folder: &Path, days: u64) {
+        let age = Duration::from_secs(days * 25 * 60 * 60);
+        let then = std::time::SystemTime::now() - age;
+        #[cfg(unix)]
+        fs::File::open(folder).unwrap().set_modified(then).unwrap();
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            // FILE_WRITE_ATTRIBUTES, FILE_FLAG_BACKUP_SEMANTICS
+            let mut open = fs::OpenOptions::new();
+            open.access_mode(0x100).custom_flags(0x0200_0000);
+            open.open(folder).unwrap().set_modified(then).unwrap();
+        }
+    }
+
     #[test]
     fn what_an_install_left_that_was_cut_short_goes_a_day_later() {
         let plugins = tempfile::tempdir().unwrap();
@@ -1363,23 +1383,12 @@ mod tests {
             let folder = plugins.path().join(name);
             fs::create_dir(&folder).unwrap();
             fs::write(folder.join("file"), "").unwrap();
-            let age = Duration::from_secs(days * 25 * 60 * 60);
-            let then = std::time::SystemTime::now() - age;
-            #[cfg(unix)]
-            fs::File::open(&folder).unwrap().set_modified(then).unwrap();
-            #[cfg(windows)]
-            {
-                use std::os::windows::fs::OpenOptionsExt;
-                // FILE_WRITE_ATTRIBUTES, FILE_FLAG_BACKUP_SEMANTICS
-                let mut open = fs::OpenOptions::new();
-                open.access_mode(0x100).custom_flags(0x0200_0000);
-                open.open(&folder).unwrap().set_modified(then).unwrap();
-            }
+            make_old(&folder, days);
             folder
         };
         let (left, young) = (of(".install-a", 1), of(".install-b", 0));
         let plugin = of("test.volt", 1);
-        crate::plugin::remove_left_installs(plugins.path());
+        remove_left_installs(plugins.path());
         assert!(!left.exists() && young.exists() && plugin.exists());
     }
 
@@ -1609,7 +1618,12 @@ done
                 (7000, two.as_str()),
                 (6500, "started"),
             ];
-            volt_that("wasi_snapshot_preview1", 1, &texts, &then)
+            crate::plugin::wasi::tests::volt_that(
+                "wasi_snapshot_preview1",
+                1,
+                &texts,
+                &then,
+            )
         });
         assert_eq!(proxy.told(), "started");
         proxy.wait_until("both are initialized", || {
@@ -1723,7 +1737,7 @@ done
         let place = Directory::plugins_directory().unwrap().join("test.volt");
         link(&own, &place);
         serve(next_version(&proxy.volt), || {});
-        crate::plugin::download_volt(&proxy.volt.info()).unwrap();
+        install_theme(proxy.volt.info())().unwrap().unwrap();
         assert!(place.symlink_metadata().unwrap().is_dir());
         assert_eq!(load_volt(&place).unwrap().version, "0.2.0");
         assert_eq!(load_volt(&own).unwrap().version, "0.1.0");
@@ -1824,6 +1838,110 @@ done
         };
         assert!(fetched.put_in_place().is_err());
         assert_eq!(load_volt(volt.dir.as_ref().unwrap()).unwrap(), volt);
+    }
+
+    /// Swaps 0.1.0 for a version that cannot take its place yet, and does `meanwhile` with the
+    /// place and the folder of the new one once the old one has left. Gives the place too.
+    fn swap_and(
+        folder: &Path,
+        meanwhile: impl FnOnce(&Path, &Path),
+    ) -> (PathBuf, anyhow::Result<VoltMetadata>) {
+        assert!(Directory::set_profile_dir(folder.join("profile")));
+        let volt = installed_volt("0.1.0");
+        let place = volt.dir.clone().unwrap();
+        let plugins = Directory::plugins_directory().unwrap();
+        let mut builder = tempfile::Builder::new();
+        let fetched = FetchedVolt {
+            id: volt.id(),
+            folder: builder.prefix(".install-").tempdir_in(plugins).unwrap(),
+        };
+        let new = fetched.new_folder();
+        let swap = thread::spawn(move || fetched.put_in_place());
+        for _ in 0..100 {
+            if !place.exists() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        meanwhile(&place, &new);
+        (place, swap.join().unwrap())
+    }
+
+    #[test]
+    fn a_new_version_that_is_held_for_a_moment_is_tried_again() {
+        if !is_alone(
+            "plugin::catalog::tests::a_new_version_that_is_held_for_a_moment_is_tried_again",
+        ) {
+            return;
+        }
+        let folder = tempfile::tempdir().unwrap();
+        let (place, swapped) = swap_and(folder.path(), |_, new| {
+            fs::create_dir(new).unwrap();
+            let about = "name = \"volt\"\nversion = \"0.2.0\"\nauthor = \"test\"\n\
+                         display-name = \"Volt\"\ndescription = \"\"\n";
+            let written = new.with_file_name("written");
+            fs::create_dir(&written).unwrap();
+            fs::write(written.join("volt.toml"), about).unwrap();
+            fs::rename(written, new).unwrap();
+        });
+        assert_eq!(swapped.unwrap().version, "0.2.0");
+        let left = list(&Directory::plugins_directory().unwrap());
+        assert_eq!(left.len(), 1, "{left:?} and not only {place:?}");
+    }
+
+    #[test]
+    fn an_old_version_that_cannot_be_put_back_is_kept() {
+        if !is_alone(
+            "plugin::catalog::tests::an_old_version_that_cannot_be_put_back_is_kept",
+        ) {
+            return;
+        }
+        let folder = tempfile::tempdir().unwrap();
+        let (_, swapped) = swap_and(folder.path(), |place, new| {
+            fs::create_dir(place).unwrap();
+            fs::write(place.join("other"), "").unwrap();
+            fs::create_dir(new).unwrap();
+        });
+        let told = swapped.unwrap_err().to_string();
+        let kept = told.split("The version from before is in ").nth(1);
+        let kept = Path::new(kept.expect(&told));
+        assert_eq!(load_volt(kept).unwrap().version, "0.1.0");
+
+        // Nor does a later install remove it, as it does with others of that age.
+        let plugins = Directory::plugins_directory().unwrap();
+        let other = plugins.join(".install-other");
+        fs::create_dir_all(other.join("new")).unwrap();
+        for folder in [&other, kept.parent().unwrap()] {
+            make_old(folder, 1);
+        }
+        remove_left_installs(&plugins);
+        assert!(!other.exists());
+        assert!(kept.join("volt.toml").exists());
+    }
+
+    #[test]
+    fn a_theme_uninstalled_during_its_update_stays_away() {
+        if !is_alone(
+            "plugin::catalog::tests::a_theme_uninstalled_during_its_update_stays_away",
+        ) {
+            return;
+        }
+        let folder = tempfile::tempdir().unwrap();
+        assert!(Directory::set_profile_dir(folder.path().join("profile")));
+        let volt = installed_volt("0.1.0");
+        let (half, is_half) = std::sync::mpsc::channel();
+        let (go_on, goes_on) = std::sync::mpsc::channel();
+        serve(next_version(&volt), move || {
+            half.send(()).unwrap();
+            goes_on.recv().unwrap();
+        });
+        let update = thread::spawn(install_theme(volt.info()));
+        is_half.recv_timeout(Duration::from_secs(60)).unwrap();
+        uninstall_theme(volt)().unwrap();
+        go_on.send(()).unwrap();
+        assert_eq!(update.join().unwrap().unwrap(), None);
+        let left = list(&Directory::plugins_directory().unwrap());
+        assert_eq!(left, [PathBuf::new(); 0]);
     }
 
     /// The catalog hears of a plugin when it has started, which can be after it was turned off.

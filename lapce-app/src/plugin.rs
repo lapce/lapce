@@ -15,7 +15,7 @@ use floem::{
 use indexmap::IndexMap;
 use lapce_core::{command::EditCommand, directory::Directory, mode::Mode};
 use lapce_proxy::plugin::{
-    download_volt, remove_volt_folder, volt_icon,
+    install_theme, uninstall_theme, volt_icon,
     wasi::{find_all_volts, reason},
 };
 use lapce_rpc::{
@@ -511,17 +511,17 @@ impl PluginData {
             let plugin = self.clone();
             let volt = info.clone();
             let send = self.common.scope.create_sender(move |result| match result {
-                Ok((meta, icon)) => plugin.volt_installed(&meta, &icon),
+                Ok(Some((meta, icon))) => plugin.volt_installed(&meta, &icon),
+                Ok(None) => {}
                 Err(err) => plugin.volt_not_installed(&volt, &reason(&err)),
             });
+            let install = install_theme(info);
             std::thread::spawn(move || {
-                let download = || -> Result<(VoltMetadata, Option<Vec<u8>>)> {
-                    let download_volt_result = download_volt(&info);
-                    let meta = download_volt_result?;
+                let with_icon = |meta: VoltMetadata| {
                     let icon = volt_icon(&meta);
-                    Ok((meta, icon))
+                    (meta, icon)
                 };
-                send(download());
+                send(install().map(|installed| installed.map(with_icon)));
             });
         }
     }
@@ -623,7 +623,8 @@ impl PluginData {
                     ),
                 }
             });
-            std::thread::spawn(move || send(remove_volt_folder(&volt)));
+            let uninstall = uninstall_theme(volt);
+            std::thread::spawn(move || send(uninstall()));
         }
     }
 
