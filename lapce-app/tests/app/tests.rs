@@ -1303,16 +1303,16 @@ pub const ALL: &[Test] = &[
         an_autosave_that_keeps_failing_says_so_once,
     ),
     Test::headless_only(
+        "typing_goes_on_after_the_theme_color_settings_are_closed",
+        typing_goes_on_after_the_theme_color_settings_are_closed,
+    ),
+    Test::headless_only(
         "the_colours_keep_up_with_typing",
         the_colours_keep_up_with_typing,
     ),
     Test::headless_only(
         "twenty_letters_leave_nobody_behind_who_holds_the_document",
         twenty_letters_leave_nobody_behind_who_holds_the_document,
-    ),
-    Test::headless_only(
-        "typing_goes_on_after_the_theme_color_settings_are_closed",
-        typing_goes_on_after_the_theme_color_settings_are_closed,
     ),
     Test::headless_only(
         "a_file_deleted_outside_is_marked_with_the_theme_color_settings_closed_before",
@@ -12646,6 +12646,16 @@ fn open_and_close_theme_colors(lapce: &mut Lapce) {
     lapce.settle();
 }
 
+fn typing_goes_on_after_the_theme_color_settings_are_closed() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    open_confirmed(&mut lapce, "a.txt");
+    open_and_close_theme_colors(&mut lapce);
+    lapce.focus_editor();
+    lapce.type_text("x");
+    lapce.settle();
+    assert_eq!(lapce.document_text("a.txt").as_deref(), Some("alpha\nx"));
+}
+
 /// The letters come without a rest, so that a parse runs at each.
 fn the_colours_keep_up_with_typing() {
     use floem::reactive::{SignalGet, SignalWith};
@@ -12753,16 +12763,6 @@ fn twenty_letters_leave_nobody_behind_who_holds_the_document() {
         type_a_letter(&mut lapce);
     }
     assert_eq!(holders(&lapce), before);
-}
-
-fn typing_goes_on_after_the_theme_color_settings_are_closed() {
-    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
-    open_confirmed(&mut lapce, "a.txt");
-    open_and_close_theme_colors(&mut lapce);
-    lapce.focus_editor();
-    lapce.type_text("x");
-    lapce.settle();
-    assert_eq!(lapce.document_text("a.txt").as_deref(), Some("alpha\nx"));
 }
 
 fn a_file_deleted_outside_is_marked_with_the_theme_color_settings_closed_before() {
