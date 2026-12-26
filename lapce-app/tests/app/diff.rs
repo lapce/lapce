@@ -1255,6 +1255,50 @@ pub fn the_last_rows_are_reached_after_a_change_of_the_windows_height() {
     }
 }
 
+/// Near the end, with room to scroll beyond the last line.
+pub fn a_higher_window_keeps_an_editors_first_line() {
+    let text: String = (0..100).map(|n| format!("line {n}\n")).collect();
+    let mut lapce = Lapce::start(Fixture::new().file("b.txt", &text));
+    resized_window_layout(&mut lapce, 1100, 700);
+    open_confirmed(&mut lapce, "b.txt");
+    lapce.wait_until_app("b.txt has its text", |lapce| {
+        lapce.document_text("b.txt").is_some_and(|t| !t.is_empty())
+    });
+    lapce.settle();
+    let top = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| {
+            let editor = tab.main_split.active_editor.get_untracked().unwrap();
+            let line_height = editor.editor.line_height(0) as f64;
+            editor.viewport().get_untracked().y0 / line_height
+        })
+    };
+    read_first_tab(&lapce, |tab| {
+        let editor = tab.main_split.active_editor.get_untracked().unwrap();
+        let line_height = editor.editor.line_height(0) as f64;
+        editor
+            .scroll_to()
+            .set(Some(Vec2::new(-1.0, 90.0 * line_height)));
+    });
+    lapce.settle();
+    assert_eq!(top(&lapce), 90.0);
+    for (width, height) in [(1100, 1500), (1500, 700), (1100, 900), (1500, 1500)] {
+        resized_window_layout(&mut lapce, width, height);
+        assert_eq!(top(&lapce), 90.0, "{width} x {height}");
+    }
+}
+
+/// The rows stay as they are, so nothing tells the diff of the change.
+pub fn a_higher_window_keeps_the_first_line_of_a_diff_that_wraps_at_a_width() {
+    let [left, right] = ["was", "now"].map(long_and_short);
+    let settings = "[editor]\nwrap-style = \"wrap-width\"\nwrap-width = 400\n";
+    let mut lapce = open_two_files_with(settings, &left, &right, 1100, 700);
+    put_at_top(&mut lapce, 147, 0);
+    assert_eq!(into_line(&lapce, 147, 0), 0.0);
+    resized_window_layout(&mut lapce, 1500, 1500);
+    assert_eq!(into_line(&lapce, 147, 0), 0.0);
+    assert_scrolled_as_told(&mut lapce, "in a higher window");
+}
+
 /// The head's text comes after the changes against none have been made.
 pub fn a_diff_has_its_bars_when_the_heads_text_comes_late() {
     let mut lapce = b_is_open();
