@@ -4,7 +4,7 @@
 use std::cell::Cell;
 
 use floem::{
-    kurbo::Vec2,
+    kurbo::{Rect, Vec2},
     reactive::{
         Effect, Memo, RwSignal, Scope, SignalGet, SignalTrack, SignalUpdate,
         SignalWith,
@@ -160,6 +160,18 @@ impl EditorData {
         Some(row as f64 * self.line_height() + held.into_row)
     }
 
+    /// The view as it is once it is back at its first line. An edit drops the rows that were known
+    /// of wrapped lines, and the view goes to where that line is then.
+    pub fn view_at_first_line(&self) -> Rect {
+        let view = self.viewport().get_untracked();
+        if self.diff_rows().is_some() {
+            return view;
+        }
+        self.lay_out_from_first_line(view.height());
+        let top = self.first_line_top().unwrap_or(view.y0);
+        view + Vec2::new(0.0, top - view.y0)
+    }
+
     fn held_line(&self) -> Option<usize> {
         let held = self.first_line.held.get()?;
         let doc = self.doc();
@@ -298,6 +310,27 @@ impl EditorData {
                 break;
             }
             rows = rows.saturating_sub(self.editor.text_layout(line).line_count());
+        }
+    }
+
+    /// Lays out the lines that a view of `height` shows from the first line on. An edit drops all
+    /// rows, and with less of them the content would hold the view above its first line.
+    pub fn lay_out_from_first_line(&self, height: f64) {
+        // A diff keeps its place by its own means.
+        if self.diff_rows().is_some() {
+            return;
+        }
+        let Some(first) = self.held_line() else {
+            return;
+        };
+        let mut rows = (height / self.line_height()).ceil() as usize + 1;
+        for line in first..=self.editor.last_line() {
+            if rows == 0 {
+                break;
+            }
+            // Told to nobody, or the lines on screen are worked out again for each.
+            let layout = self.editor.text_layout_trigger(line, false);
+            rows = rows.saturating_sub(layout.line_count());
         }
     }
 

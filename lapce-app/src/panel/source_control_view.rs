@@ -34,7 +34,7 @@ use crate::{
     app::tooltip_label,
     command::{CommandKind, InternalCommand, LapceCommand, LapceWorkbenchCommand},
     config::{color::LapceColor, icon::LapceIcons},
-    editor::view::editor_view,
+    editor::{EditorData, first_line::keep_first_line, view::editor_view},
     keyed_stack::keyed_stack,
     settings::checkbox,
     source_control::SourceControlData,
@@ -53,6 +53,7 @@ pub fn source_control_panel(
     let cursor = editor.cursor();
     let viewport = editor.viewport();
     let window_origin = editor.window_origin();
+    let scroll_to = editor.scroll_to();
     let editor = RwSignal::new(editor);
     let is_active = move |tracked| {
         let focus = if tracked {
@@ -75,13 +76,21 @@ pub fn source_control_panel(
                     Stack::new()
                         .children({
                             Scroll::new({
+                                let message = editor_view(
+                                    editor.get_untracked(),
+                                    debug_breakline,
+                                    is_active,
+                                )
+                                .style(|s| s.flex_grow(1.0));
+                                editor
+                                    .get_untracked()
+                                    .editor
+                                    .editor_view_id
+                                    .set(Some(message.id()));
+                                keep_first_line(editor);
                                 let view = Stack::new()
                                     .children((
-                                        editor_view(
-                                            editor.get_untracked(),
-                                            debug_breakline,
-                                            is_active,
-                                        ),
+                                        message,
                                         Label::new(|| "Commit Message".to_string())
                                             .style(move |s| {
                                                 let config = config.get();
@@ -103,7 +112,7 @@ pub fn source_control_panel(
                                     .style(|s| {
                                         s.absolute()
                                             .min_size_full()
-                                            .padding_left(10.0)
+                                            .padding_horiz(10.0)
                                             .padding_vert(6.0)
                                             .hover(|s| s.cursor(CursorStyle::Text))
                                     });
@@ -156,7 +165,13 @@ pub fn source_control_panel(
                                 },
                             )
                             .on_viewport(move |rect| {
-                                viewport.set(rect);
+                                // Text is wrapped at its width, and has room on both sides.
+                                let x1 = rect.x1 - 20.0;
+                                viewport.set(Rect { x1, ..rect });
+                                editor.with_untracked(EditorData::note_first_line);
+                            })
+                            .scroll_to(move || {
+                                scroll_to.get().map(|to| to.to_point())
                             })
                             .ensure_visible(move || {
                                 let cursor = cursor.get();
@@ -164,6 +179,10 @@ pub fn source_control_panel(
                                 let e_data = editor.get_untracked();
                                 e_data.doc_signal().track();
                                 e_data.kind.track();
+                                e_data.show_caret.track();
+                                let height = viewport
+                                    .with_untracked(|viewport| viewport.height());
+                                e_data.lay_out_from_first_line(height);
                                 let LineRegion { x, width, rvline } = cursor_caret(
                                     &e_data.editor,
                                     offset,
