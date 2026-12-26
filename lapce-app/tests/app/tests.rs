@@ -4,7 +4,7 @@ use lapce_rpc::terminal::TermId;
 use serde_json::json;
 
 use crate::{
-    Test, caret, diff,
+    Test, brackets, caret, diff,
     driver::{
         CountingListener, Fixture, Lapce, bounds, count_nodes, find_node, has_node,
         logged, node_id, nodes, subtree,
@@ -1087,6 +1087,9 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_caret_that_goes_by_pages_in_wrapped_prose_is_in_view", first_line::a_caret_that_goes_by_pages_in_wrapped_prose_is_in_view),
     Test::headless_only("a_caret_that_goes_by_pages_in_wrapped_prose_is_in_a_high_view", first_line::a_caret_that_goes_by_pages_in_wrapped_prose_is_in_a_high_view),
     Test::headless_only("a_caret_that_jumps_in_wrapped_prose_is_in_view", first_line::a_caret_that_jumps_in_wrapped_prose_is_in_view),
+    Test::headless_only("a_blink_and_a_scroll_look_for_no_brackets", brackets::a_blink_and_a_scroll_look_for_no_brackets),
+    Test::headless_only("the_brackets_around_the_caret_go_along_with_it", brackets::the_brackets_around_the_caret_go_along_with_it),
+    Test::headless_only("brackets_far_away_are_not_looked_for_in_plain_text", brackets::brackets_far_away_are_not_looked_for_in_plain_text),
     Test::headless_only("the_first_line_stays_whenever_the_rows_above_it_change", first_line::the_first_line_stays_whenever_the_rows_above_it_change),
     Test::headless_only("an_edit_in_one_pane_leaves_the_other_where_it_is", caret::an_edit_in_one_pane_leaves_the_other_where_it_is),
     Test::headless_only("an_edit_in_a_pane_goes_to_its_caret_after_one_in_the_other", caret::an_edit_in_a_pane_goes_to_its_caret_after_one_in_the_other),

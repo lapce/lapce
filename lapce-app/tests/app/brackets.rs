@@ -1,0 +1,91 @@
+//! The brackets around the caret.
+
+use floem::reactive::{SignalGet, SignalUpdate};
+use lapce_app::test_support::{bracket_searches, painted_brackets};
+use lapce_core::cursor::CursorAffinity;
+
+use crate::{
+    driver::{Fixture, Lapce},
+    tests::{open_confirmed, read_first_tab, turn_wheel},
+};
+
+fn open(name: &str, text: &str) -> Lapce {
+    let mut lapce = Lapce::start(Fixture::new().file(name, text));
+    open_confirmed(&mut lapce, name);
+    lapce.focus_editor();
+    lapce.settle();
+    lapce
+}
+
+fn put_caret_at(lapce: &mut Lapce, offset: usize) {
+    read_first_tab(lapce, move |tab| {
+        let editor = tab.main_split.active_editor.get_untracked().unwrap();
+        editor.cursor().update(|cursor| {
+            cursor.set_offset(offset, CursorAffinity::Forward, false, false)
+        });
+    });
+    lapce.settle();
+}
+
+pub fn a_blink_and_a_scroll_look_for_no_brackets() {
+    let text = format!("(\n{})\n", "some words\n".repeat(2_000));
+    let mut lapce = open("a.txt", &text);
+    let searches = |lapce: &mut Lapce, act: &mut dyn FnMut(&mut Lapce)| {
+        let before = bracket_searches();
+        act(lapce);
+        lapce.settle();
+        bracket_searches() - before
+    };
+    let letter = searches(&mut lapce, &mut |lapce| lapce.type_text("x"));
+    assert!((1..=2).contains(&letter), "{letter} searches for a letter");
+    let step = searches(&mut lapce, &mut |lapce| {
+        lapce.press_key("ArrowDown", &[]);
+    });
+    assert_eq!(step, 1, "searches for a step of the caret");
+    let scroll = searches(&mut lapce, &mut |lapce| {
+        for _ in 0..5 {
+            turn_wheel(lapce, 600.0, 180.0, 0.0, -2.0);
+            lapce.settle();
+        }
+    });
+    assert_eq!(scroll, 0, "searches for a scroll");
+    let blink = searches(&mut lapce, &mut |lapce| {
+        read_first_tab(lapce, |tab| {
+            let editor = tab.main_split.active_editor.get_untracked().unwrap();
+            for hidden in [true, false] {
+                editor.editor.cursor_info.hidden.set(hidden);
+            }
+            let view = editor.editor.editor_view_id.get_untracked().unwrap();
+            view.request_paint();
+        });
+    });
+    assert_eq!(blink, 0, "searches for a blink");
+}
+
+/// A file with a parse, where a letter is followed by the parse of the text with it.
+pub fn the_brackets_around_the_caret_go_along_with_it() {
+    let mut lapce = open("a.rs", "fn main() { a(1); b[2]; }\n");
+    put_caret_at(&mut lapce, 14);
+    assert_eq!(painted_brackets(), Some((13, 15)));
+    put_caret_at(&mut lapce, 21);
+    assert_eq!(painted_brackets(), Some((19, 21)));
+    lapce.type_text("3");
+    lapce.settle();
+    assert_eq!(painted_brackets(), Some((19, 22)));
+    put_caret_at(&mut lapce, 3);
+    assert_eq!(painted_brackets(), None);
+    lapce.press_command_key("z", &[]);
+    lapce.settle();
+    assert_eq!(painted_brackets(), Some((19, 21)));
+}
+
+/// With no parse the search is through the text, and goes no further than 100,000 bytes.
+pub fn brackets_far_away_are_not_looked_for_in_plain_text() {
+    let words = "some words\n".repeat(9_100);
+    let mut lapce = open("a.txt", &format!("({words})\n"));
+    assert!(words.len() > 100_000);
+    put_caret_at(&mut lapce, 99_990);
+    assert_eq!(painted_brackets(), Some((0, words.len() + 1)));
+    put_caret_at(&mut lapce, words.len());
+    assert_eq!(painted_brackets(), None);
+}

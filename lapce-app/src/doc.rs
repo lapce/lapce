@@ -2094,6 +2094,8 @@ impl Doc {
     /// Uses a language aware algorithm if syntax support is available for the current language,
     /// else falls back to a language unaware algorithm.
     pub fn find_enclosing_brackets(&self, offset: usize) -> Option<(usize, usize)> {
+        #[cfg(feature = "test-support")]
+        crate::test_support::count_a_bracket_search();
         let rev = self.rev();
         self.syntax
             .with_untracked(|syntax| {
@@ -2105,7 +2107,8 @@ impl Doc {
             // Try a language unaware search for enclosing brackets in case it is the latter.
             .unwrap_or_else(|| {
                 self.buffer.with_untracked(|buffer| {
-                    WordCursor::new(buffer.text(), offset).find_enclosing_pair()
+                    WordCursor::new(buffer.text(), offset)
+                        .find_enclosing_pair_within(BRACKETS_WITHIN)
                 })
             })
     }
@@ -2847,6 +2850,9 @@ impl std::fmt::Debug for Doc {
         f.write_str(&format!("Document {:?}", self.buffer_id))
     }
 }
+
+/// How many bytes to each side of the caret are searched for its brackets where there is no parse.
+const BRACKETS_WITHIN: usize = 100_000;
 
 /// Whether the offsets in the tree are those of the text at `rev`. After an edit they are of an
 /// older one until the parse is done.
