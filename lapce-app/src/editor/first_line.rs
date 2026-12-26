@@ -11,7 +11,10 @@ use floem::{
     },
     views::editor::visual_line::{LayoutEvent, VLine},
 };
-use lapce_core::{buffer::rope_text::RopeText, cursor::CursorAffinity};
+use lapce_core::{
+    buffer::{Buffer, rope_text::RopeText},
+    cursor::CursorAffinity,
+};
 use lapce_rpc::buffer::BufferId;
 use lapce_xi_rope::Rope;
 
@@ -124,6 +127,14 @@ impl EditorData {
             .vline_of_offset(offset, CursorAffinity::Forward)
             .get();
         Some(row as f64 * self.line_height() + held.into_row)
+    }
+
+    fn held_line(&self) -> Option<usize> {
+        let held = self.first_line.held.get()?;
+        let doc = self.doc();
+        let line =
+            |buffer: &Buffer| buffer.line_of_offset(held.offset.min(buffer.len()));
+        (held.doc == doc.buffer_id).then(|| doc.buffer.with_untracked(line))
     }
 
     /// Lines above the view have more rows than was known, or fewer.
@@ -245,11 +256,8 @@ pub fn keep_first_line(editor: RwSignal<EditorData>) {
         layouts.listen_with(
             cx,
             move |LayoutEvent::CreatedLayout { line, .. }| {
-                let first = editor
-                    .screen_lines()
-                    .with_untracked(|lines| lines.lines.first().copied());
                 let layout = |line| editor.editor.text_layout_trigger(line, false);
-                if first.is_some_and(|first| line < first.line)
+                if editor.held_line().is_some_and(|held| line < held)
                     && layout(line).line_count() > 1
                 {
                     editor.lines_were_laid_out_above();

@@ -292,6 +292,42 @@ pub fn the_first_line_stays_over_letters_typed_in_view_where_lines_wrap() {
     over_letters(true);
 }
 
+/// As the sticky header does, for the lines it paints.
+pub fn the_first_line_stays_when_a_line_right_above_it_is_laid_out() {
+    let line = |n: usize| match n % 3 {
+        0 => format!("line {n}\n"),
+        _ => format!("line {n} {}\n", "and more words ".repeat(60)),
+    };
+    let text: String = (0..200).map(line).collect();
+    let settings =
+        "[editor]\nwrap-style = \"editor-width\"\nsticky-header = false\n";
+    let fixture = Fixture::new().file("a.txt", &text).settings(settings);
+    let mut lapce = Lapce::start(fixture);
+    resized_window_layout(&mut lapce, 1300, 800);
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.settle();
+    let mut wrong = Wrong::default();
+    let origin = read_first_tab(&lapce, |tab| {
+        editors(tab)[0].window_origin().get_untracked()
+    });
+    for step in 0..48 {
+        let above = 1 + step % 4;
+        turn_wheel(&mut lapce, origin.x + 60.0, origin.y + 60.0, 0.0, -1.3);
+        lapce.settle();
+        // The layouts go, so that all lines above are of one row again.
+        edit(&mut lapce, 3, "x");
+        let before = top(&lapce);
+        read_first_tab(&lapce, move |tab| {
+            let editor = &editors(tab)[0];
+            let first = editor.screen_lines().get_untracked().lines[0].line;
+            editor.editor.text_layout(first.saturating_sub(above));
+        });
+        lapce.settle();
+        wrong.check(&lapce, &before, 1, &format!("{above} above, step {step}"));
+    }
+    wrong.assert_none();
+}
+
 /// A click on another file has the editor show that one, from its start, and hold its lines.
 pub fn another_file_in_an_editor_holds_its_own_first_line() {
     let text = |name: &str| text().replace("line", name);
