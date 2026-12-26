@@ -167,6 +167,8 @@ pub fn source_control_panel(
                                 let e_data = editor.get_untracked();
                                 e_data.doc_signal().track();
                                 e_data.kind.track();
+                                // The rows above the caret are counted for its place.
+                                e_data.lay_out_message();
                                 let LineRegion { x, width, rvline } = cursor_caret(
                                     &e_data.editor,
                                     offset,

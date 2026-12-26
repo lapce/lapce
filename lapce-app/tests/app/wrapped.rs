@@ -3,6 +3,7 @@
 use floem::{
     kurbo::Vec2,
     reactive::{SignalGet, SignalUpdate, SignalWith},
+    views::editor::view::cursor_caret,
 };
 use lapce_app::{editor::EditorData, window_tab::WindowTabData};
 use lapce_core::{buffer::rope_text::RopeText, cursor::CursorAffinity};
@@ -46,11 +47,23 @@ pub fn wrapped_text_does_not_scroll_sideways() {
     lapce.settle();
     in_editor(&lapce, |editor| {
         let view = editor.viewport().get_untracked();
-        let caret = caret_x(editor);
         assert_eq!(view.x0, -1.0, "not scrolled");
-        // The text begins a pixel right of the view's edge, and ends as far beyond the other.
-        let is_in_view = caret > 0.0 && caret <= view.x1 + 1.01;
-        assert!(is_in_view, "{caret} in {view:?}");
+        let scroll = editor
+            .editor
+            .editor_view_id
+            .get_untracked()
+            .unwrap()
+            .parent();
+        let edge = view.x0 + scroll.unwrap().layout_rect_in_parent().width();
+        let cursor = editor.cursor().get_untracked();
+        let caret =
+            cursor_caret(&editor.editor, cursor.offset(), false, cursor.affinity());
+        let is_whole = caret.x >= view.x0 && caret.x + caret.width <= edge;
+        assert!(
+            is_whole,
+            "{caret:?}, the view is from {} to {edge}",
+            view.x0
+        );
     });
 }
 
@@ -95,6 +108,47 @@ pub fn a_wrapped_commit_message_stays_in_its_box() {
     }
     let rows = read_first_tab(&lapce, |tab| tab.source_control.editor.drawn_rows());
     assert!(rows > 2, "the message is wrapped");
+}
+
+/// The caret's row in the commit message's editor, and the part of the rows that is in view.
+fn row_in_the_box(lapce: &Lapce) -> (f64, f64, f64, f64) {
+    read_first_tab(lapce, |tab| {
+        let editor = &tab.source_control.editor;
+        let cursor = editor.cursor().get_untracked();
+        let row = editor
+            .editor
+            .vline_of_offset(cursor.offset(), cursor.affinity());
+        let config = editor.common.config.get_untracked();
+        let line_height = config.editor.line_height() as f64;
+        let view = editor.viewport().get_untracked();
+        // The text begins 6 px down.
+        let top = 6.0 + row.get() as f64 * line_height;
+        (top, top + line_height, view.y0, view.y1)
+    })
+}
+
+pub fn a_commit_message_higher_than_its_box_shows_its_caret() {
+    let fixture = Fixture::new().file("a.txt", "alpha\n").settings(WRAPPED);
+    let mut lapce = Lapce::start(fixture);
+    lapce.open_source_control();
+    lapce.settle();
+    let outline = lapce.snapshot();
+    let of_message = |node: &&str| node.starts_with("MultilineTextInput");
+    let (x, y, w, h) = nodes(&outline).find(of_message).and_then(bounds).unwrap();
+    lapce.click_at(x + w / 2.0, y + h / 2.0);
+    lapce.settle();
+    let mut out_of_sight = Vec::new();
+    for (n, letter) in "some words of it ".repeat(24).chars().enumerate() {
+        lapce.type_text(&letter.to_string());
+        lapce.settle();
+        let (top, bottom, y0, y1) = row_in_the_box(&lapce);
+        if top < y0 - 0.5 || bottom > y1 + 0.5 {
+            out_of_sight.push((n, top, y0));
+        }
+    }
+    assert!(out_of_sight.is_empty(), "{out_of_sight:?}");
+    let (_, bottom, ..) = row_in_the_box(&lapce);
+    assert!(bottom > 120.0, "higher than the box");
 }
 
 /// How high the content is, and how high it is with the rows that are known.

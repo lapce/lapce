@@ -82,6 +82,9 @@ pub struct StickyHeaderInfo {
 /// The least width that text is wrapped at, by a setting here and by floem in a narrower view.
 pub(super) const MIN_WRAPPED_WIDTH: f32 = 100.0;
 
+/// How far right of the view's edge the text begins: a caret at its start needs that much.
+const TEXT_FROM: f64 = 1.0;
+
 fn editor_wrap(config: &LapceConfig) -> WrapMethod {
     match config.editor.wrap_style {
         WrapStyle::None => WrapMethod::None,
@@ -374,6 +377,13 @@ pub fn editor_view(
 }
 
 impl EditorView {
+    /// The part of the content that the view shows, up to its right edge.
+    fn painted(&self) -> Rect {
+        let viewport = self.viewport.get_untracked();
+        let x1 = viewport.x1 + TEXT_FROM;
+        Rect { x1, ..viewport }
+    }
+
     fn paint_diff_sections(
         &self,
         cx: &mut PaintCx,
@@ -495,7 +505,7 @@ impl EditorView {
 
         let config = config.get_untracked();
         let line_height = config.editor.line_height() as f64;
-        let viewport = self.viewport.get_untracked();
+        let viewport = self.painted();
 
         let current_line_color = ed.es.with_untracked(EditorStyle::current_line);
 
@@ -1134,6 +1144,11 @@ impl EditorView {
 fn editor_content_size(e_data: &EditorData, viewport_size: Size) -> (f64, f64) {
     let editor = &e_data.editor;
 
+    let is_local = e_data.doc().content.with_untracked(|c| c.is_local());
+    if is_local {
+        // Nothing keeps its caret in view when rows come to be known after a layout.
+        e_data.lay_out_message();
+    }
     let screen_lines = e_data.screen_lines().get_untracked();
     for (line, _) in screen_lines.iter_lines_y() {
         // fill in text layout cache so that max width is correct.
@@ -1142,8 +1157,6 @@ fn editor_content_size(e_data: &EditorData, viewport_size: Size) -> (f64, f64) {
 
     let config = e_data.common.config.get_untracked();
     let line_height = config.editor.line_height() as f64;
-
-    let is_local = e_data.doc().content.with_untracked(|c| c.is_local());
 
     let wrapped = editor.es.with_untracked(|style| style.wrap_method())
         == WrapMethod::EditorWidth;
@@ -1215,7 +1228,7 @@ impl View for EditorView {
     }
 
     fn paint(&mut self, cx: &mut PaintCx) {
-        let viewport = self.viewport.get_untracked();
+        let viewport = self.painted();
         let e_data = &self.editor;
         let ed = &e_data.editor;
         let config = e_data.common.config.get_untracked();
@@ -2259,13 +2272,12 @@ fn editor_content(
                     let wrapped =
                         editor_wrap(&config.get()) == WrapMethod::EditorWidth;
                     let s = s.absolute().cursor(CursorStyle::Text).min_height_full();
-                    // A caret at the start of the text needs the pixel left of it.
                     if wrapped {
-                        s.inset_left(1.0)
+                        s.inset_left(TEXT_FROM)
                             .inset_right(0.0)
                             .min_width(MIN_WRAPPED_WIDTH)
                     } else {
-                        s.margin_left(1.0).min_width_full()
+                        s.margin_left(TEXT_FROM).min_width_full()
                     }
                 },
             );
@@ -2304,6 +2316,13 @@ fn editor_content(
                 )
             })
             .unwrap_or(rect);
+        // Text is wrapped at its width, and begins a pixel within the view. The caret at the end
+        // of a full row is in the view then.
+        let x1 = editor_viewport.x1 - TEXT_FROM;
+        let editor_viewport = Rect {
+            x1,
+            ..editor_viewport
+        };
         if viewport.get_untracked() != editor_viewport {
             viewport.set(editor_viewport);
         }
