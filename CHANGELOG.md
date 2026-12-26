@@ -64,6 +64,7 @@
 - Fix a crash on a search for whole words, on a search for a regular expression that can match nothing, and on the on-screen find, in a text with letters beyond ASCII
 - Fix Next, Previous and Replace that never end with a regular expression that can match nothing, and "^" found at each letter that repeats the first
 - Fix Replace All and the marks of a search going by the text before the last edit
+- Fix the wrong letters marked in the palette, the completion list and the results of the global search, beside letters beyond ASCII, in long lines, and in the run configurations
 - Fix the global search never ending for a regular expression with "$" in the middle of a file
 - Fix a plugin that was turned off: it starts when it is turned on again, stays off when a file of its language is opened, and can be uninstalled. An uninstall that fails says so
 - Fix Uninstall Plugin deleting the source folder of a plugin under development, as did an update of one linked into the plugins folder: only what is in the plugins folder goes

@@ -2455,12 +2455,10 @@ fn search_in_path(
                     let is_edge = |at: &usize| line.is_char_boundary(*at);
                     let start = (0..=found.start()).rev().find(is_edge);
                     let end = (found.end()..=line.len()).find(is_edge);
-                    let mymatch = start.unwrap_or(0)..end.unwrap_or(line.len());
+                    let mut mymatch = start.unwrap_or(0)..end.unwrap_or(line.len());
                     let line = if line.len() > 200 {
                         // Shorten the line to avoid sending over absurdly long-lines
                         // (such as in minified javascript)
-                        // Note that the start/end are column based, not absolute from the
-                        // start of the file.
                         let left_keep = line[..mymatch.start]
                             .chars()
                             .rev()
@@ -2474,7 +2472,9 @@ fn search_in_path(
                             .sum::<usize>();
                         let display_range =
                             mymatch.start - left_keep..mymatch.end + right_keep;
-                        line[display_range].to_string()
+                        let shown = line[display_range].to_string();
+                        mymatch = left_keep..left_keep + mymatch.len();
+                        shown
                     } else {
                         line.to_string()
                     };
@@ -3918,6 +3918,42 @@ mod tests {
                 (found.line, line[found.start..found.end].to_string())
             })
             .collect()
+    }
+
+    #[test]
+    fn a_match_in_a_long_line_is_told_of_by_its_place_in_what_is_shown() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("a.txt");
+        let (before, after) = ("\u{4e2d}a".repeat(200), " \u{f6}".repeat(200));
+        for text in [
+            format!("{before}needle{after}"),
+            format!("needle{after}"),
+            format!("{before}needle"),
+            "\u{f6} needle".to_string(),
+        ] {
+            fs::write(&file, &text).unwrap();
+            let answer = super::search_in_path(
+                1,
+                &std::sync::atomic::AtomicU64::new(1),
+                [file.clone()].into_iter(),
+                "needle",
+                true,
+                false,
+                false,
+            );
+            let Ok(lapce_rpc::proxy::ProxyResponse::GlobalSearchResponse {
+                matches,
+            }) = answer
+            else {
+                panic!("no answer");
+            };
+            let found = &matches[&file][0];
+            assert_eq!(
+                found.line_content.get(found.start..found.end),
+                Some("needle"),
+                "{found:?}"
+            );
+        }
     }
 
     #[test]

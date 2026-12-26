@@ -53,8 +53,10 @@ pub enum ProxyStatus {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SearchMatch {
     pub line: usize,
+    /// Where the match starts in `line_content`, in bytes, and where it ends.
     pub start: usize,
     pub end: usize,
+    /// The line, or the part around the match of a long one.
     pub line_content: String,
 }
 

@@ -1,12 +1,13 @@
-use std::{path::PathBuf, rc::Rc, sync::Arc};
+use std::{ops::Range, path::PathBuf, rc::Rc, sync::Arc};
 
 use floem::{
     ParentView, View,
     event::listener,
-    reactive::{ReadSignal, SignalGet, SignalUpdate},
+    reactive::{Memo, ReadSignal, SignalGet, SignalUpdate},
     style::{CursorStyle, Style},
     views::{Decorators, Label, Scroll, Stack, Svg, VirtualStack},
 };
+use lapce_rpc::proxy::SearchMatch;
 use lapce_xi_rope::find::CaseMatching;
 
 use super::{kind::PanelKind, position::PanelPosition};
@@ -249,44 +250,17 @@ fn search_result(
                                     move |m| {
                                         let path = full_path.clone();
                                         let line_number = m.line;
-                                        let start = m.start;
-                                        let end = m.end;
-                                        let line_content = m.line_content.clone();
+                                        let trims = move || {
+                                            let config = config.get();
+                                            config.ui.trim_search_results_whitespace
+                                        };
+                                        let shown = Memo::new(move |_| {
+                                            line_shown(&m, trims())
+                                        });
 
                                         focus_text(
-                                            move || {
-                                                let config = config.get();
-                                                let content = if config
-                                                    .ui
-                                                    .trim_search_results_whitespace
-                                                {
-                                                    m.line_content.trim()
-                                                } else {
-                                                    &m.line_content
-                                                };
-                                                format!("{}: {content}", m.line,)
-                                            },
-                                            move || {
-                                                let config = config.get();
-                                                let mut offset = if config
-                                                    .ui
-                                                    .trim_search_results_whitespace
-                                                {
-                                                    line_content.trim_start().len()
-                                                        as i32
-                                                        - line_content.len() as i32
-                                                } else {
-                                                    0
-                                                };
-                                                offset +=
-                                                    line_number.to_string().len()
-                                                        as i32
-                                                        + 2;
-
-                                                ((start as i32 + offset) as usize
-                                                    ..(end as i32 + offset) as usize)
-                                                    .collect()
-                                            },
+                                            move || shown.get().0,
+                                            move || shown.get().1.collect(),
                                             move || {
                                                 config
                                                     .get()
@@ -344,4 +318,49 @@ fn search_result(
             .style(|s| s.absolute().size_full())
         })
         .style(|s| s.size_full())
+}
+
+/// A line of the results, and the place of the match in it.
+fn line_shown(found: &SearchMatch, trims: bool) -> (String, Range<usize>) {
+    let line = &found.line_content;
+    let (line, cut) = match trims {
+        true => (line.trim(), line.len() - line.trim_start().len()),
+        false => (line.as_str(), 0),
+    };
+    let number = format!("{}: ", found.line);
+    let place = |at: usize| number.len() + at.saturating_sub(cut).min(line.len());
+    let marked = place(found.start)..place(found.end);
+    (format!("{number}{line}"), marked)
+}
+
+#[cfg(test)]
+mod tests {
+    use lapce_rpc::proxy::SearchMatch;
+
+    use super::line_shown;
+
+    #[test]
+    fn a_match_is_marked_where_it_is_shown() {
+        let marked = |line: &str, found: &str, trims| {
+            let start = line.find(found).unwrap();
+            let found = SearchMatch {
+                line: 12,
+                start,
+                end: start + found.len(),
+                line_content: line.to_string(),
+            };
+            let (shown, marked) = line_shown(&found, trims);
+            (shown[marked].to_string(), shown)
+        };
+        let is = |marked: &str, shown: &str| (marked.to_string(), shown.to_string());
+        assert_eq!(
+            marked("  \u{f6} b \n", "b", false),
+            is("b", "12:   \u{f6} b \n")
+        );
+        assert_eq!(marked("  \u{f6} b \n", "b", true), is("b", "12: \u{f6} b"));
+        // What is cut away is not marked, nor is the number in its place.
+        assert_eq!(marked("   a", "   a", true), is("a", "12: a"));
+        assert_eq!(marked("   a", " ", true), is("", "12: a"));
+        assert_eq!(marked("a  ", "a  ", true), is("a", "12: a"));
+    }
 }

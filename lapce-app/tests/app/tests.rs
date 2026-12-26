@@ -715,6 +715,10 @@ pub const ALL: &[Test] = &[
         each_match_of_nothing_is_replaced,
     ),
     Test::headless_only(
+        "a_completion_marks_the_letters_of_its_label_that_match",
+        a_completion_marks_the_letters_of_its_label_that_match,
+    ),
+    Test::headless_only(
         "a_letter_typed_in_the_find_field_is_painted_with_its_matches",
         a_letter_typed_in_the_find_field_is_painted_with_its_matches,
     ),
@@ -7204,6 +7208,59 @@ fn paints_for_key(lapce: &mut Lapce, key: &str) -> u64 {
     lapce.press_key(key, &[]);
     lapce.settle();
     lapce.counts()["paints"].as_u64().unwrap()
+}
+
+fn a_completion_marks_the_letters_of_its_label_that_match() {
+    use floem::reactive::SignalUpdate;
+    use lapce_app::completion::CompletionStatus;
+    let lapce = Lapce::start(two_files());
+    for (label, filter, marked) in [
+        ("(\u{f6}) print", None, vec!["p", "r", "t"]),
+        ("(\u{f6}) print", Some("print"), vec!["p", "r", "t"]),
+        // What it is found by is not what is shown.
+        (" <part.h>", Some("include<part.h>"), vec!["p", "r", "t"]),
+        (" shown", Some("part"), vec![]),
+    ] {
+        let indices = read_first_tab(&lapce, move |tab| {
+            let answer = serde_json::from_value(json!([{
+                "label": label,
+                "filterText": filter,
+            }]));
+            let completion = tab.common.completion;
+            completion.update(|completion| {
+                completion.status = CompletionStatus::Started;
+                completion.input = "prt".to_string();
+                let id = completion.request_id;
+                completion.receive(
+                    id,
+                    "prt",
+                    &answer.unwrap(),
+                    lapce_rpc::plugin::PluginId::next(),
+                );
+            });
+            let items = completion.try_update(|completion| {
+                std::mem::take(&mut completion.filtered_items)
+            });
+            items.unwrap()[0].indices.clone()
+        });
+        let letters: Vec<_> =
+            indices.iter().map(|&at| label.get(at..at + 1)).collect();
+        let marked: Vec<_> = marked.into_iter().map(Some).collect();
+        assert_eq!(letters, marked, "{label:?} by {filter:?}");
+    }
+    // In the place of the label the list can show what a server tells of it.
+    let item = |detail: &str| lapce_app::completion::ScoredCompletionItem {
+        item: serde_json::from_value(json!({ "label": "add", "detail": detail }))
+            .unwrap(),
+        plugin_id: lapce_rpc::plugin::PluginId::next(),
+        score: 0,
+        label_score: 0,
+        indices: vec![0, 2],
+    };
+    let detail = "\u{f6} add()".to_string();
+    assert_eq!(item(&detail).shown(true), (detail.clone(), vec![3, 5]));
+    assert_eq!(item(&detail).shown(false), ("add".to_string(), vec![0, 2]));
+    assert_eq!(item("a sum").shown(true), ("a sum".to_string(), vec![]));
 }
 
 fn a_letter_typed_in_the_find_field_is_painted_with_its_matches() {
