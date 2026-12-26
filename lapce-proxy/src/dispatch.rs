@@ -17,7 +17,7 @@ use git2::{
     DiffFindOptions, DiffOptions, ErrorCode::NotFound, FileMode, IndexEntry,
     IndexTime, Oid, Repository, RepositoryOpenFlags, Status, build::CheckoutBuilder,
 };
-use grep_matcher::Matcher;
+use grep_matcher::{LineTerminator, Matcher};
 use grep_regex::RegexMatcherBuilder;
 use grep_searcher::{SearcherBuilder, sinks::UTF8};
 use indexmap::IndexMap;
@@ -36,7 +36,7 @@ use lapce_rpc::{
     style::{LineStyle, SemanticStyles},
     terminal::TermId,
 };
-use lapce_xi_rope::Rope;
+use lapce_xi_rope::{Rope, find::is_multiline_regex};
 use lsp_types::{
     CancelParams, MessageType, NumberOrString, Position, Range, ShowMessageParams,
     TextDocumentItem, Url,
@@ -2486,18 +2486,34 @@ fn search_in_path(
     is_regex: bool,
 ) -> Result<ProxyResponse, RpcError> {
     let mut matches = IndexMap::new();
-    let mut matcher = RegexMatcherBuilder::new();
-    let matcher = matcher.case_insensitive(!case_sensitive).word(whole_word);
-    let matcher = if is_regex {
-        matcher.build(pattern)
-    } else {
-        matcher.build_literals(&[&regex::escape(pattern)])
+    let build = |without_break: bool| {
+        let mut matcher = RegexMatcherBuilder::new();
+        matcher.case_insensitive(!case_sensitive).word(whole_word);
+        if without_break {
+            matcher.crlf(true).multi_line(true);
+        }
+        if is_regex {
+            matcher.build(pattern)
+        } else {
+            matcher.build_literals(&[&regex::escape(pattern)])
+        }
+    };
+    let names_a_break = is_regex && is_multiline_regex(pattern);
+    let matcher = match names_a_break {
+        true => build(false),
+        // Refused for a pattern that has a break in another way.
+        false => build(true).or_else(|_| build(false)),
     };
     let matcher = matcher.map_err(|_| RpcError {
         code: 0,
         message: "can't build matcher".to_string(),
     })?;
-    let mut searcher = SearcherBuilder::new().build();
+    let mut searcher = SearcherBuilder::new()
+        .line_terminator(match names_a_break {
+            true => LineTerminator::default(),
+            false => LineTerminator::crlf(),
+        })
+        .build();
 
     for path in paths {
         if current_id.load(Ordering::SeqCst) != id {
@@ -2517,13 +2533,12 @@ fn search_in_path(
                         return Ok(false);
                     }
 
-                    // `$` is before the line break, which the searcher leaves out too.
-                    let shown = line.trim_end_matches(['\n', '\r']);
-                    let found = match matcher.find(shown.as_bytes())? {
-                        Some(found) => Some(found),
-                        None => matcher.find(line.as_bytes())?,
+                    let content = line.strip_suffix('\n').unwrap_or(line);
+                    let content = match names_a_break {
+                        true => content,
+                        false => content.strip_suffix('\r').unwrap_or(content),
                     };
-                    let Some(found) = found else {
+                    let Some(found) = matcher.find(content.as_bytes())? else {
                         return Ok(true);
                     };
                     // A regex can go by bytes.
@@ -4201,5 +4216,61 @@ mod tests {
         assert_eq!(found("café", true, false), [(1, "café".to_string())]);
         assert_eq!(found("foo$", false, true), [(5, "foo".to_string())]);
         assert_eq!(found("é", false, false).len(), 3);
+    }
+
+    #[test]
+    fn a_line_of_a_file_is_searched_without_its_break() {
+        for text in ["foo\na foo\n", "foo\r\na foo\r\n"] {
+            let found = |pattern| found_in(text, pattern, false, true);
+            let both = [1, 2].map(|line| (line, "foo".to_string()));
+            assert_eq!(found("foo$"), both, "{text:?}");
+            assert_eq!(found("\\s"), [(2, " ".to_string())], "{text:?}");
+            assert_eq!(found("[^ao]$"), [], "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_search_of_the_files_finds_what_each_line_alone_has() {
+        let lines = ["", "foo", "a foo;", "\tb ", " ", "café {", "}", "foo"];
+        for (end, last) in [("\n", ""), ("\n", "\n"), ("\r\n", ""), ("\r\n", "\r\n")]
+        {
+            let text = lines.join(end) + last;
+            for pattern in [
+                "foo",
+                "foo$",
+                "^foo",
+                "^foo$",
+                "^$",
+                "^",
+                "$",
+                "x*",
+                ";$",
+                "\\s",
+                "\\s$",
+                "^\\s*$",
+                "\\s+",
+                "\\S$",
+                "[^a]$",
+                "[^o]",
+                "\\W$",
+                "\\{\\s*$",
+                ".",
+                "(?s).$",
+                "\\bfoo\\b",
+                "\\Bo",
+                "\\x{e9}",
+                "o|$",
+            ] {
+                let regex = regex::Regex::new(pattern).unwrap();
+                let expected: Vec<_> = (1..)
+                    .zip(lines)
+                    .filter_map(|(n, line)| {
+                        Some((n, regex.find(line)?.as_str().to_string()))
+                    })
+                    .collect();
+                let found = found_in(&text, pattern, false, true);
+                assert_eq!(found, expected, "{pattern:?} in {text:?}");
+            }
+        }
     }
 }

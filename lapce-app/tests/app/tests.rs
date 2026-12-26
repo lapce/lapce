@@ -725,6 +725,34 @@ pub const ALL: &[Test] = &[
     ),
     Test::headless_only("an_edit_during_a_search_is_searched_too", an_edit_during_a_search_is_searched_too),
     Test::headless_only("replace_all_goes_by_the_text_as_it_is", replace_all_goes_by_the_text_as_it_is),
+    Test::headless_only(
+        "replace_all_of_spaces_joins_no_lines",
+        replace_all_of_spaces_joins_no_lines,
+    ),
+    Test::headless_only(
+        "a_switch_of_the_find_acts_on_the_search_that_stands",
+        a_switch_of_the_find_acts_on_the_search_that_stands,
+    ),
+    Test::headless_only(
+        "a_switch_of_the_find_acts_on_a_regex_that_stands",
+        a_switch_of_the_find_acts_on_a_regex_that_stands,
+    ),
+    Test::headless_only(
+        "each_end_of_a_line_is_gone_to",
+        each_end_of_a_line_is_gone_to,
+    ),
+    Test::headless_only(
+        "the_next_match_is_gone_to_past_letters_that_are_one",
+        the_next_match_is_gone_to_past_letters_that_are_one,
+    ),
+    Test::headless_only(
+        "next_stays_at_an_emoji_with_the_last_match",
+        next_stays_at_an_emoji_with_the_last_match,
+    ),
+    Test::headless_only(
+        "next_stays_at_a_letter_whose_accent_is_the_last_match",
+        next_stays_at_a_letter_whose_accent_is_the_last_match,
+    ),
     Test::headless_only("a_match_of_nothing_is_replaced_and_gone_past", a_match_of_nothing_is_replaced_and_gone_past),
     Test::headless_only("the_on_screen_find_goes_to_a_word_after_letters_beyond_ascii", the_on_screen_find_goes_to_a_word_after_letters_beyond_ascii),
     Test::headless_only(
@@ -7651,6 +7679,113 @@ fn replace_all_goes_by_the_text_as_it_is() {
         editor.replace_all("cow");
     });
     assert_eq!(active_editor_text(&lapce), "cow, a cow, a dog, a cow\n");
+}
+
+fn replace_all_of_spaces_joins_no_lines() {
+    use floem::reactive::SignalGet;
+    let mut lapce = searched("a b\n\tc \n", "\\s", true);
+    with_first_tab(&mut lapce, |tab| {
+        let editor = tab.main_split.active_editor.get_untracked().unwrap();
+        editor.replace_all("-");
+    });
+    assert_eq!(active_editor_text(&lapce), "a-b\n-c-\n");
+}
+
+fn switched_find(is_regex: bool) {
+    use floem::reactive::{SignalGet, SignalUpdate, SignalWith};
+    use lapce_xi_rope::find::CaseMatching;
+    let mut lapce = searched("cat Cat cats Cats\n", "Cat", is_regex);
+    let mut found = Vec::new();
+    for (case, whole) in [
+        (CaseMatching::CaseInsensitive, false),
+        (CaseMatching::Exact, false),
+        (CaseMatching::Exact, true),
+        (CaseMatching::CaseInsensitive, true),
+    ] {
+        with_first_tab(&mut lapce, move |tab| {
+            tab.common.find.case_matching.set(case);
+            tab.common.find.whole_words.set(whole);
+        });
+        found.push(read_first_tab(&lapce, |tab| {
+            let editor = tab.main_split.active_editor.get_untracked().unwrap();
+            let found = editor.doc().find_result.occurrences;
+            found.with_untracked(|found| found.regions().len())
+        }));
+    }
+    assert_eq!(found, [4, 2, 1, 2], "regex {is_regex}");
+}
+
+fn a_switch_of_the_find_acts_on_the_search_that_stands() {
+    switched_find(false);
+}
+
+fn a_switch_of_the_find_acts_on_a_regex_that_stands() {
+    switched_find(true);
+}
+
+/// Where the caret is, from the start of the text, after Next (`true`) and Previous.
+fn places_searched(lapce: &mut Lapce, goes: &[bool]) -> Vec<usize> {
+    use floem::reactive::{SignalGet, SignalUpdate, SignalWith};
+    use lapce_app::{
+        command::{CommandKind, LapceCommand},
+        keypress::KeyPressFocus,
+    };
+    use lapce_core::{command::FocusCommand, cursor::CursorAffinity};
+    with_first_tab(lapce, |tab| {
+        let editor = tab.main_split.active_editor.get_untracked().unwrap();
+        editor.cursor().update(|cursor| {
+            cursor.set_offset(0, CursorAffinity::Backward, false, false)
+        });
+    });
+    let mut places = Vec::new();
+    for forward in goes.iter().copied() {
+        with_first_tab(lapce, move |tab| {
+            let editor = tab.main_split.active_editor.get_untracked().unwrap();
+            let kind = CommandKind::Focus(match forward {
+                true => FocusCommand::SearchForward,
+                false => FocusCommand::SearchBackward,
+            });
+            let command = LapceCommand { kind, data: None };
+            editor.run_command(&command, None, Default::default());
+        });
+        places.push(read_first_tab(lapce, |tab| {
+            let editor = tab.main_split.active_editor.get_untracked().unwrap();
+            editor.cursor().with_untracked(|cursor| cursor.offset())
+        }));
+    }
+    places
+}
+
+fn the_next_match_is_gone_to_past_letters_that_are_one() {
+    let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}";
+    let mut lapce = searched(&format!("a{family}b\n"), ".", true);
+    let places = places_searched(&mut lapce, &[true, true, true, false, false]);
+    let b = 1 + family.len();
+    assert_eq!(places, [1, b, 0, b, 1]);
+}
+
+fn next_stays(text: &str, find: &'static str) {
+    let mut lapce = searched(text, find, false);
+    let places = places_searched(&mut lapce, &[true, true, true]);
+    let letter = text.find(find).unwrap();
+    assert!(0 < places[0] && places[0] <= letter, "{places:?}");
+    assert_eq!(places, [places[0]; 3]);
+}
+
+fn next_stays_at_an_emoji_with_the_last_match() {
+    let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}";
+    next_stays(&format!("a {family} b\n"), "\u{1f469}");
+}
+
+fn next_stays_at_a_letter_whose_accent_is_the_last_match() {
+    next_stays("a cafe\u{301}\n", "\u{301}");
+}
+
+fn each_end_of_a_line_is_gone_to() {
+    let mut lapce = searched("ab\n\ncd\nef", "$", true);
+    let goes = [true, true, true, true, true, false, false];
+    let places = places_searched(&mut lapce, &goes);
+    assert_eq!(places, [2, 3, 6, 9, 2, 9, 6]);
 }
 
 fn a_match_of_nothing_is_replaced_and_gone_past() {

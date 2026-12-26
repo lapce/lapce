@@ -2696,7 +2696,21 @@ impl EditorData {
             .doc()
             .buffer
             .with_untracked(|buffer| buffer.text().clone());
-        let next = self.common.find.next(&text, offset, false, true);
+        let find = &self.common.find;
+        let mut next = find.next(&text, offset, false, true);
+        let mut last = offset;
+        // The caret does not stand within letters that are drawn as one, such as an emoji of a
+        // family, and would never get past a match in there.
+        let caret_at = |start: usize| {
+            RopeTextVal::new(text.clone()).prev_grapheme_offset(start + 1, 1, 0)
+        };
+        while let Some((start, _)) = next
+            && start > last
+            && caret_at(start) <= offset
+        {
+            last = start;
+            next = find.next(&text, start, false, true);
+        }
 
         if let Some((start, _end)) = next {
             self.run_move_command(
