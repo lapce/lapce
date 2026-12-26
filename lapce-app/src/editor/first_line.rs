@@ -6,9 +6,10 @@ use std::{cell::Cell, collections::HashMap};
 use floem::{
     kurbo::Vec2,
     reactive::{
-        Effect, Memo, RwSignal, SignalGet, SignalTrack, SignalUpdate, SignalWith,
+        Effect, Memo, RwSignal, Scope, SignalGet, SignalTrack, SignalUpdate,
+        SignalWith,
     },
-    views::editor::visual_line::VLine,
+    views::editor::visual_line::{LayoutEvent, VLine},
 };
 use lapce_core::{buffer::rope_text::RopeText, cursor::CursorAffinity};
 use lapce_rpc::buffer::BufferId;
@@ -126,7 +127,7 @@ impl EditorData {
     }
 
     /// Lines above the view have more rows than was known, or fewer.
-    pub fn lines_were_laid_out_above(&self) {
+    fn lines_were_laid_out_above(&self) {
         if !self.first_line.is_going.get() {
             self.go_to_first_line();
         }
@@ -230,6 +231,31 @@ pub fn keep_first_line(editor: RwSignal<EditorData>) {
         editor.common.config.track();
         room.track();
         editor.go_to_first_line();
+    });
+    let listens = Cell::new(None::<Scope>);
+    let cx = Scope::current();
+    Effect::new(move |_| {
+        let editor = editor.get();
+        if let Some(before) = listens.take() {
+            before.dispose();
+        }
+        let cx = cx.create_child();
+        listens.set(Some(cx));
+        let layouts = editor.editor.lines().layout_event;
+        layouts.listen_with(
+            cx,
+            move |LayoutEvent::CreatedLayout { line, .. }| {
+                let first = editor
+                    .screen_lines()
+                    .with_untracked(|lines| lines.lines.first().copied());
+                let layout = |line| editor.editor.text_layout_trigger(line, false);
+                if first.is_some_and(|first| line < first.line)
+                    && layout(line).line_count() > 1
+                {
+                    editor.lines_were_laid_out_above();
+                }
+            },
+        );
     });
     let moves_seen = Cell::new(None);
     Effect::new(move |before: Option<()>| {
