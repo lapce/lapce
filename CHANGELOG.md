@@ -72,6 +72,7 @@
 - Fix a diff left open whose old side could be empty after a restart
 - Fix a freeze after typing into a file before its text was there, as with a large file or a remote workspace
 - Fix Vim's line commands, such as `dd`, taking lines out of a read-only file's view
+- Fix a breakpoint going to the new line when one is put in right above its own
 - Fix Disable For Workspace being forgotten at a restart, with the plugins disabled everywhere taken as the workspace's own
 - Fix crash on Save All after closing settings (<https://github.com/lapce/lapce/issues/3867>)
 - Fix a crash that lost all unsaved text, or wrong colours, on an undo that brings back lines around one deleted before, in a file with colours, and on replacing selections that touch each other

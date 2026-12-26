@@ -1632,11 +1632,18 @@ impl Doc {
                             .clone()
                             .into_values()
                             .map(|mut b| {
-                                let offset = old_text.offset_of_line(b.line);
-                                let offset = transformer.transform(offset, false);
-                                let line = buffer.line_of_offset(offset);
-                                b.line = line;
-                                b.offset = offset;
+                                let start = old_text.offset_of_line(b.line);
+                                // Behind what is put in right before the line, but not behind
+                                // what the start of the line is replaced with.
+                                let behind = transformer.transform(start, true);
+                                let is_left =
+                                    transformer.transform(start + 1, false) > behind;
+                                let offset = match is_left {
+                                    true => behind,
+                                    false => transformer.transform(start, false),
+                                };
+                                b.line = buffer.line_of_offset(offset);
+                                b.offset = buffer.offset_of_line(b.line);
                                 (b.line, b)
                             })
                             .collect();

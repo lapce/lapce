@@ -1806,6 +1806,14 @@ pub const ALL: &[Test] = &[
         a_breakpoint_moves_with_its_file,
     ),
     Test::headless_only(
+        "a_breakpoint_stays_on_its_line_when_lines_come_in_above_it",
+        a_breakpoint_stays_on_its_line_when_lines_come_in_above_it,
+    ),
+    Test::headless_only(
+        "a_breakpoint_stays_on_a_line_that_is_written_anew",
+        a_breakpoint_stays_on_a_line_that_is_written_anew,
+    ),
+    Test::headless_only(
         "a_new_extension_gives_a_file_another_language",
         a_new_extension_gives_a_file_another_language,
     ),
@@ -13856,6 +13864,81 @@ fn a_breakpoint_moves_with_its_file() {
     assert_eq!(breakpoints(&lapce), std::slice::from_ref(&z));
     let lapce = restart(lapce);
     assert_eq!(breakpoints(&lapce), [z], "after a restart");
+}
+
+/// The lines of a.txt with a breakpoint, after each of `lines` is given one and `edits` are made.
+fn breakpoints_after(
+    text: &str,
+    lines: &[usize],
+    edits: &'static [(usize, usize, &str)],
+) -> Vec<String> {
+    use floem::reactive::{SignalUpdate, SignalWith};
+    use lapce_app::debug::LapceBreakpoint;
+    use lapce_core::{
+        buffer::rope_text::RopeText, cursor::CursorAffinity, editor::EditType,
+        selection::Selection,
+    };
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", text));
+    open_confirmed(&mut lapce, "a.txt");
+    let path = lapce.fixture.workspace().join("a.txt");
+    let breakpoints = lines.iter().map(|&line| {
+        let breakpoint = LapceBreakpoint {
+            id: None,
+            verified: false,
+            message: None,
+            line,
+            offset: 0,
+            dap_line: None,
+            active: true,
+        };
+        (line, breakpoint)
+    });
+    let (of, breakpoints) = (path.clone(), breakpoints.collect());
+    with_first_tab(&mut lapce, move |tab| {
+        tab.common.breakpoints.update(|all| {
+            all.insert(of, breakpoints);
+        });
+    });
+    lapce.with_app(move |app| {
+        let doc = a_txt_editors(app)[0].doc();
+        for (start, end, text) in edits {
+            let place = Selection::region(*start, *end, CursorAffinity::Backward);
+            doc.do_raw_edit(&[(place, text)], EditType::InsertChars);
+        }
+    });
+    lapce.settle();
+    lapce.with_app(move |app| {
+        let doc = a_txt_editors(app)[0].doc();
+        let all = doc.common.breakpoints;
+        all.with_untracked(|all| {
+            doc.buffer.with_untracked(|buffer| {
+                let of = all[&path].iter();
+                of.map(|(line, breakpoint)| {
+                    assert_eq!(*line, breakpoint.line);
+                    assert_eq!(buffer.offset_of_line(*line), breakpoint.offset);
+                    buffer.line_content(*line).trim_end().to_string()
+                })
+                .collect()
+            })
+        })
+    })
+}
+
+fn a_breakpoint_stays_on_its_line_when_lines_come_in_above_it() {
+    let edits = &[(2, 2, "new\nother\n"), (14, 14, "1\n2"), (0, 0, "\n")];
+    assert_eq!(
+        breakpoints_after("a\nb\nc\nd\n", &[0, 1, 2], edits),
+        ["a", "b", "2c"]
+    );
+}
+
+fn a_breakpoint_stays_on_a_line_that_is_written_anew() {
+    // The line with its break, its first word, and a letter at its start.
+    let edits = &[(2, 4, "B\n"), (4, 5, "C"), (6, 6, "x")];
+    assert_eq!(
+        breakpoints_after("a\nb\nc\nd\n", &[1, 2, 3], edits),
+        ["B", "C", "xd"]
+    );
 }
 
 fn a_new_extension_gives_a_file_another_language() {
