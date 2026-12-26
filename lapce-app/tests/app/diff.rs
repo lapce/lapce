@@ -1738,6 +1738,87 @@ pub fn a_letter_in_a_diff_lays_out_no_line_far_away() {
     assert_level(&sides(&lapce), "at another width");
 }
 
+/// Lines 10 changed, 40 to 42 gone on the right, 80 to 109 new there, and 160 changed.
+fn diff_of_four_blocks() -> Fixture {
+    let line = |n: usize| format!("line {n}\n");
+    let before: String = (0..200).map(line).collect();
+    let mut after: String = (0..80)
+        .filter(|n| !(40..43).contains(n))
+        .map(line)
+        .collect();
+    after.extend((0..30).map(|n| format!("new {n}\n")));
+    after.extend((80..200).map(line));
+    let after = after.replace("line 10\n", "now 10\n");
+    let after = after.replace("line 160\n", "now 160\n");
+    Fixture::new()
+        .file("changed.txt", &before)
+        .git("main", &[("changed.txt", &after)])
+}
+
+pub fn the_next_and_the_previous_difference_go_from_block_to_block() {
+    use FocusCommand::{NextDiff, PreviousDiff};
+    let mut lapce = open(diff_of_four_blocks(), 1500, 700);
+    let origin = sides(&lapce).origin[1];
+    lapce.click_at(origin.x + 5.0, origin.y + 5.0);
+    lapce.settle();
+    let mut go =
+        |command: &FocusCommand, from: usize, to: usize, rows: (usize, usize)| {
+            put_caret(&mut lapce, from, 2);
+            run(&mut lapce, CommandKind::Focus(command.clone()));
+            assert_eq!(caret(&lapce).0, to, "{command:?} from {from}");
+            let (top, bottom, view) = diff_editor(&lapce, move |diff| {
+                let (table, side) = diff.right.diff_rows().unwrap();
+                let table = table.get_untracked();
+                let row = |line| table.row_of_line(side, line).unwrap() as f64;
+                let height = diff
+                    .right
+                    .common
+                    .config
+                    .get_untracked()
+                    .editor
+                    .line_height();
+                let height = height as f64;
+                let view = diff.right.viewport().get_untracked();
+                (row(rows.0) * height, (row(rows.1) + 1.0) * height, view)
+            });
+            assert!(
+                top > view.y0 - 0.5 && bottom < view.y1 + 0.5,
+                "{command:?} from {from}: {top} to {bottom} in {view:?}"
+            );
+        };
+    // On the right the gone lines are between 39 and 40, the new ones are 77 to 106, and 160 is
+    // 187.
+    go(&NextDiff, 0, 10, (10, 10));
+    go(&NextDiff, 10, 39, (39, 40));
+    go(&NextDiff, 39, 77, (77, 77));
+    go(&NextDiff, 90, 187, (187, 187));
+    go(&NextDiff, 187, 187, (187, 187));
+    go(&NextDiff, 190, 190, (190, 190));
+    go(&PreviousDiff, 190, 187, (187, 187));
+    go(&PreviousDiff, 187, 77, (77, 77));
+    go(&PreviousDiff, 90, 39, (39, 40));
+    go(&PreviousDiff, 40, 39, (39, 40));
+    go(&PreviousDiff, 39, 10, (10, 10));
+    go(&PreviousDiff, 10, 10, (10, 10));
+}
+
+pub fn a_difference_that_fits_is_in_view_whole() {
+    let mut lapce = open(diff_of_four_blocks(), 1500, 1100);
+    let origin = sides(&lapce).origin[1];
+    lapce.click_at(origin.x + 5.0, origin.y + 5.0);
+    lapce.settle();
+    put_caret(&mut lapce, 39, 0);
+    run(&mut lapce, CommandKind::Focus(FocusCommand::NextDiff));
+    let sides = sides(&lapce);
+    let view = sides.view[1];
+    assert!(view.height() > 31.0 * sides.line_height, "the block fits");
+    let last = row_y(&sides, true, 106, 0) - sides.origin[1].y;
+    assert!(
+        last + sides.line_height < view.y1 + 0.5,
+        "{last} in {view:?}"
+    );
+}
+
 /// Sets the offset by hand that a view can have where its text ends, since layouts are of 32 bits.
 pub fn a_view_a_hair_off_a_rows_top_keeps_its_first_line() {
     let [left, right] = ["was", "now"].map(long_and_short);
