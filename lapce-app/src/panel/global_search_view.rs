@@ -246,7 +246,14 @@ fn search_result(
                                             floem::imbl::Vector::new()
                                         }
                                     },
-                                    |m| (m.line, m.start, m.end),
+                                    |m| {
+                                        (
+                                            m.line,
+                                            m.start,
+                                            m.end,
+                                            m.line_content.clone(),
+                                        )
+                                    },
                                     move |m| {
                                         let path = full_path.clone();
                                         let line_number = m.line;

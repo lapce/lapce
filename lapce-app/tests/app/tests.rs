@@ -305,6 +305,10 @@ pub const ALL: &[Test] = &[
         the_targets_keyboard_focus_state_is_as_at_master,
     ),
     Test::headless_only(
+        "a_search_result_is_not_shown_in_the_place_of_another",
+        a_search_result_is_not_shown_in_the_place_of_another,
+    ),
+    Test::headless_only(
         "typing_reaches_the_rename_global_search_and_commit_inputs",
         typing_reaches_the_rename_global_search_and_commit_inputs,
     ),
@@ -5446,6 +5450,52 @@ fn the_targets_keyboard_focus_state_is_as_at_master() {
     lapce.press_command_key("f", &[]);
     lapce.settle();
     assert!(!keyboard_focus(&lapce), "none with find focused");
+}
+
+fn a_search_result_is_not_shown_in_the_place_of_another() {
+    use floem::reactive::SignalWith;
+    let line = ["a", "b", "c"].map(|letter| letter.repeat(300));
+    let line = format!("{}needle{}beetle{}\n", line[0], line[1], line[2]);
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", &line));
+    lapce.run_command("Toggle Search Focus");
+    let mut picture_of = |pattern: &'static str| {
+        with_first_tab(&mut lapce, move |tab| {
+            tab.global_search.set_pattern(pattern.to_string())
+        });
+        lapce.wait_until_app("the line is found", |lapce| {
+            read_first_tab(lapce, move |tab| {
+                tab.global_search.search_result.with_untracked(|result| {
+                    let found = result.values().next();
+                    found.is_some_and(|found| {
+                        found.matches.with_untracked(|found| {
+                            found[0].line_content.contains(pattern)
+                        })
+                    }) || (pattern.is_empty() && result.is_empty())
+                })
+            })
+        });
+        lapce.settle();
+        if pattern.is_empty() {
+            return Vec::new();
+        }
+        // The explorer has one too, before it.
+        let outline = lapce.snapshot();
+        let file = nodes(&outline)
+            .filter(|node| node.starts_with("Label value=\"a.txt\""))
+            .last();
+        let (x, y, _, h) = file.and_then(bounds).unwrap();
+        let picture = Screenshot::take(&mut lapce);
+        let rows = (0..h as usize).map(|row| y + h + row as f64);
+        rows.flat_map(|y| (0..100).map(move |column| (x + column as f64, y)))
+            .map(|(x, y)| picture.at(x, y))
+            .collect::<Vec<_>>()
+    };
+    let needle = picture_of("needle");
+    let in_its_place = picture_of("beetle");
+    picture_of("");
+    let anew = picture_of("beetle");
+    assert!(needle != anew, "the two lines look alike");
+    assert!(in_its_place == anew, "the line of before is shown");
 }
 
 fn typing_reaches_the_rename_global_search_and_commit_inputs() {
