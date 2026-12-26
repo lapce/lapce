@@ -497,6 +497,44 @@ pub fn the_first_line_stays_over_each_letter_above_it_at_many_places() {
     wrong.assert_none();
 }
 
+/// All lines are laid out anew, and once more while the view goes back to its line.
+pub fn the_first_line_stays_when_all_lines_are_laid_out_anew_twice() {
+    let line = |n: usize| match n % 3 {
+        0 => format!("line {n}\n"),
+        _ => format!("line {n} {}\n", "and more words ".repeat(12 + n % 7 * 8)),
+    };
+    let text: String = (0..200).map(line).collect();
+    let settings =
+        "[editor]\nwrap-style = \"editor-width\"\nsticky-header = false\n";
+    let fixture = Fixture::new().file("a.txt", &text).settings(settings);
+    let mut lapce = Lapce::start(fixture);
+    resized_window_layout(&mut lapce, 1300, 800);
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.settle();
+    let origin = read_first_tab(&lapce, |tab| {
+        editors(tab)[0].window_origin().get_untracked()
+    });
+    let mut wrong = Wrong::default();
+    for step in 0..120 {
+        let by = if step % 4 == 3 { 2.3 } else { -1.7 };
+        turn_wheel(&lapce, origin.x + 60.0, origin.y + 60.0, 0.0, by);
+        lapce.settle();
+        let before = top(&lapce);
+        let count = step % 7;
+        for count in [count, 1] {
+            read_first_tab(&lapce, move |tab| {
+                let editor = editors(tab).remove(0);
+                after_layouts(editor, count, |editor| {
+                    editor.doc().init_diagnostics()
+                });
+            });
+        }
+        lapce.settle();
+        wrong.check(&lapce, &before, 1, &format!("step {step}, after {count}"));
+    }
+    wrong.assert_none();
+}
+
 /// Runs `f` after so many layouts, or looks at what is laid out.
 fn after_layouts(
     editor: EditorData,
