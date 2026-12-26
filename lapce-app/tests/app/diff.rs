@@ -1938,7 +1938,7 @@ pub fn another_file_in_a_diffs_tab_lets_go_of_the_firsts_head() {
     assert_eq!(heads_alive(&lapce), [false, false]);
 }
 
-/// Asked for once more, the diff that is open stays, and the text got for a new one goes.
+/// Asked for once more, the diff that is open stays.
 pub fn a_diff_asked_for_again_keeps_its_head() {
     let mut lapce = a_is_noted();
     let text = |lapce: &Lapce| {
