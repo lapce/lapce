@@ -66,7 +66,6 @@ use lsp_types::{
     HoverContents, InlayHint, InlayHintLabel, InlineCompletionTriggerKind, Location,
     MarkedString, MarkupKind, Range, TextEdit,
 };
-use nucleo::Utf32Str;
 use serde::{Deserialize, Serialize};
 use view::StickyHeaderInfo;
 
@@ -83,6 +82,7 @@ use crate::{
     doc::{AfterSave, Doc, DocContent, DocumentHighlight, SaveBy, hold_within},
     editor_tab::EditorTabChild,
     find::Find,
+    fuzzy::Letters,
     id::{DiffEditorId, EditorTabId},
     inline_completion::{InlineCompletionItem, InlineCompletionStatus},
     keypress::{KeyPressFocus, condition::Condition},
@@ -1334,7 +1334,7 @@ impl EditorData {
             nucleo::pattern::Normalization::Smart,
         );
         let mut indices = Vec::new();
-        let mut letters = Vec::new();
+        let mut letters = Letters::default();
         let mut items = Vec::new();
 
         let buffer = self.doc().buffer;
@@ -1346,25 +1346,15 @@ impl EditorData {
                 let start = buffer.offset_of_line(line);
                 let end = buffer.offset_of_line(line + 1);
                 let text = buffer.text().slice_to_cow(start..end);
-                // Its own way counts a letter and what is joined to it as one.
-                let filter_text = if text.is_ascii() {
-                    Utf32Str::Ascii(text.as_bytes())
-                } else {
-                    letters.clear();
-                    letters.extend(text.chars());
-                    Utf32Str::Unicode(&letters)
-                };
-
                 if let Some(score) =
-                    pattern.indices(filter_text, &mut matcher, &mut indices)
+                    pattern.indices(letters.of(&text), &mut matcher, &mut indices)
                 {
-                    let place = |letter: usize| {
-                        let place = text.char_indices().nth(letter);
-                        start + place.map_or(text.len(), |(at, _)| at)
-                    };
-                    let first = indices.iter().min().copied().unwrap_or(0) as usize;
-                    let last = indices.iter().max().copied().unwrap_or(0) as usize;
-                    items.push((score, place(first), place(last + 1)));
+                    let places = letters.places(&indices);
+                    let first = places.iter().min().copied().unwrap_or(0);
+                    let last = places.iter().max().copied().unwrap_or(0);
+                    let letter = text[last..].chars().next();
+                    let end = last + letter.map_or(0, char::len_utf8);
+                    items.push((score, start + first, start + end));
                 }
             });
         }

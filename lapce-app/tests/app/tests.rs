@@ -318,6 +318,10 @@ pub const ALL: &[Test] = &[
         the_targets_keyboard_focus_state_is_as_at_master,
     ),
     Test::headless_only(
+        "a_search_result_is_not_shown_in_the_place_of_another",
+        a_search_result_is_not_shown_in_the_place_of_another,
+    ),
+    Test::headless_only(
         "typing_reaches_the_rename_global_search_and_commit_inputs",
         typing_reaches_the_rename_global_search_and_commit_inputs,
     ),
@@ -758,6 +762,10 @@ pub const ALL: &[Test] = &[
     Test::headless_only(
         "each_match_of_nothing_is_replaced",
         each_match_of_nothing_is_replaced,
+    ),
+    Test::headless_only(
+        "a_completion_marks_the_letters_of_its_label_that_match",
+        a_completion_marks_the_letters_of_its_label_that_match,
     ),
     Test::headless_only(
         "a_letter_typed_in_the_find_field_is_painted_with_its_matches",
@@ -5842,6 +5850,52 @@ fn the_targets_keyboard_focus_state_is_as_at_master() {
     assert!(!keyboard_focus(&lapce), "none with find focused");
 }
 
+fn a_search_result_is_not_shown_in_the_place_of_another() {
+    use floem::reactive::SignalWith;
+    let line = ["a", "b", "c"].map(|letter| letter.repeat(300));
+    let line = format!("{}needle{}beetle{}\n", line[0], line[1], line[2]);
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", &line));
+    lapce.run_command("Toggle Search Focus");
+    let mut picture_of = |pattern: &'static str| {
+        with_first_tab(&mut lapce, move |tab| {
+            tab.global_search.set_pattern(pattern.to_string())
+        });
+        lapce.wait_until_app("the line is found", |lapce| {
+            read_first_tab(lapce, move |tab| {
+                tab.global_search.search_result.with_untracked(|result| {
+                    let found = result.values().next();
+                    found.is_some_and(|found| {
+                        found.matches.with_untracked(|found| {
+                            found[0].line_content.contains(pattern)
+                        })
+                    }) || (pattern.is_empty() && result.is_empty())
+                })
+            })
+        });
+        lapce.settle();
+        if pattern.is_empty() {
+            return Vec::new();
+        }
+        // The explorer has one too, before it.
+        let outline = lapce.snapshot();
+        let file = nodes(&outline)
+            .filter(|node| node.starts_with("Label value=\"a.txt\""))
+            .last();
+        let (x, y, _, h) = file.and_then(bounds).unwrap();
+        let picture = Screenshot::take(&mut lapce);
+        let rows = (0..h as usize).map(|row| y + h + row as f64);
+        rows.flat_map(|y| (0..100).map(move |column| (x + column as f64, y)))
+            .map(|(x, y)| picture.at(x, y))
+            .collect::<Vec<_>>()
+    };
+    let needle = picture_of("needle");
+    let in_its_place = picture_of("beetle");
+    picture_of("");
+    let anew = picture_of("beetle");
+    assert!(needle != anew, "the two lines look alike");
+    assert!(in_its_place == anew, "the line of before is shown");
+}
+
 fn typing_reaches_the_rename_global_search_and_commit_inputs() {
     use lapce_app::window_tab::Focus;
     let mut lapce = Lapce::start(repository(true));
@@ -7602,6 +7656,59 @@ fn paints_for_key(lapce: &mut Lapce, key: &str) -> u64 {
     lapce.press_key(key, &[]);
     lapce.settle();
     lapce.counts()["paints"].as_u64().unwrap()
+}
+
+fn a_completion_marks_the_letters_of_its_label_that_match() {
+    use floem::reactive::SignalUpdate;
+    use lapce_app::completion::CompletionStatus;
+    let lapce = Lapce::start(two_files());
+    for (label, filter, marked) in [
+        ("(\u{f6}) print", None, vec!["p", "r", "t"]),
+        ("(\u{f6}) print", Some("print"), vec!["p", "r", "t"]),
+        // What it is found by is not what is shown.
+        (" <part.h>", Some("include<part.h>"), vec!["p", "r", "t"]),
+        (" shown", Some("part"), vec![]),
+    ] {
+        let indices = read_first_tab(&lapce, move |tab| {
+            let answer = serde_json::from_value(json!([{
+                "label": label,
+                "filterText": filter,
+            }]));
+            let completion = tab.common.completion;
+            completion.update(|completion| {
+                completion.status = CompletionStatus::Started;
+                completion.input = "prt".to_string();
+                let id = completion.request_id;
+                completion.receive(
+                    id,
+                    "prt",
+                    &answer.unwrap(),
+                    lapce_rpc::plugin::PluginId::next(),
+                );
+            });
+            let items = completion.try_update(|completion| {
+                std::mem::take(&mut completion.filtered_items)
+            });
+            items.unwrap()[0].indices.clone()
+        });
+        let letters: Vec<_> =
+            indices.iter().map(|&at| label.get(at..at + 1)).collect();
+        let marked: Vec<_> = marked.into_iter().map(Some).collect();
+        assert_eq!(letters, marked, "{label:?} by {filter:?}");
+    }
+    // In the place of the label the list can show what a server tells of it.
+    let item = |detail: &str| lapce_app::completion::ScoredCompletionItem {
+        item: serde_json::from_value(json!({ "label": "add", "detail": detail }))
+            .unwrap(),
+        plugin_id: lapce_rpc::plugin::PluginId::next(),
+        score: 0,
+        label_score: 0,
+        indices: vec![0, 2],
+    };
+    let detail = "\u{f6} add()".to_string();
+    assert_eq!(item(&detail).shown(true), (detail.clone(), vec![3, 5]));
+    assert_eq!(item(&detail).shown(false), ("add".to_string(), vec![0, 2]));
+    assert_eq!(item("a sum").shown(true), ("a sum".to_string(), vec![]));
 }
 
 fn a_letter_typed_in_the_find_field_is_painted_with_its_matches() {
