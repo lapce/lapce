@@ -23,6 +23,10 @@ use floem::{
 };
 use lapce_core::buffer::rope_text::RopeText;
 
+/// Where a layout breaks a line that is not wrapped: a line break, which a hint can have, and
+/// Unicode's line and paragraph separators.
+const BREAKS: [char; 3] = ['\n', '\u{2028}', '\u{2029}'];
+
 /// The lines that were asked for in the last pass, and in the one under way.
 #[derive(Default)]
 pub struct Counts {
@@ -60,10 +64,18 @@ impl Counts {
     pub fn rows(&mut self, editor: &Editor, line: usize) -> usize {
         let hints = editor.phantom_text(line);
         let is_wrapped = self.of.is_some_and(|(_, is_wrapped)| is_wrapped);
-        if !is_wrapped && !hints.text.iter().any(|hint| hint.text.contains('\n')) {
+        let text = editor.rope_text();
+        let text = text.line_content(line);
+        let own_break =
+            |text: &str| text.trim_end_matches(['\r', '\n']).contains(BREAKS);
+        let breaks = || {
+            own_break(&text)
+                || hints.text.iter().any(|hint| hint.text.contains(BREAKS))
+        };
+        if !is_wrapped && !breaks() {
             return 1;
         }
-        let key = key(&editor.rope_text().line_content(line), &hints);
+        let key = key(&text, &hints);
         if let Some(line) = self.now.get(&key) {
             return line.rows;
         }
@@ -148,7 +160,7 @@ mod tests {
         let (kept, anew) = (editor(cx), editor(cx));
         let mut counts = Counts::default();
         let mut most = 0;
-        for width in [600.0, 300.0, 299.5, 150.0, 1200.0, 300.0, 640.0] {
+        for width in [600.0, 300.0, 299.5, 150.0, 1200.0, 300.0, 640.0, 600.0] {
             let wrap = set_width(&kept, width);
             set_width(&anew, width);
             anew.lines().clear_unchanged();
