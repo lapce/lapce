@@ -8248,21 +8248,23 @@ fn an_editor_given_another_file_ignores_the_place_in_the_one_before() {
 }
 
 fn a_rename_edits_every_file_it_opens() {
-    rename_in_three_files(Fixture::new(), None);
+    rename_in_three_files(Fixture::new());
 }
 
 /// Its edits come with no position, as to a file that is there already.
 fn a_rename_edits_the_file_that_one_is_in() {
-    rename_in_three_files(Fixture::new(), Some("a.txt"));
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "old a\n"));
+    open_confirmed(&mut lapce, "a.txt");
+    rename_in(&mut lapce, &["a.txt"]);
+    assert_eq!(lapce.document_text("a.txt").as_deref(), Some("new a\n"));
 }
 
 fn a_rename_edits_every_file_it_opens_with_tabs_off() {
-    let fixture = Fixture::new().settings("[editor]\nshow-tab = false\n");
-    rename_in_three_files(fixture, None);
+    rename_in_three_files(Fixture::new().settings("[editor]\nshow-tab = false\n"));
 }
 
-/// None of the files but `open` is open when the language server's edit comes.
-fn rename_in_three_files(fixture: Fixture, open: Option<&str>) {
+/// None of the files is open when the language server's edit comes.
+fn rename_in_three_files(fixture: Fixture) {
     use floem::reactive::{SignalGet, SignalWith};
     let mut lapce = Lapce::start(
         fixture
@@ -8270,9 +8272,20 @@ fn rename_in_three_files(fixture: Fixture, open: Option<&str>) {
             .file("b.txt", "old b\n")
             .file("c.txt", "old c\n"),
     );
-    if let Some(name) = open {
-        open_confirmed(&mut lapce, name);
-    }
+    rename_in(&mut lapce, &["a.txt", "b.txt", "c.txt"]);
+    let mut texts = lapce.with_app(|app| {
+        let docs = app.active_window_tab().unwrap().main_split.docs;
+        docs.get_untracked()
+            .values()
+            .map(|doc| doc.buffer.with_untracked(|b| b.to_string()))
+            .collect::<Vec<_>>()
+    });
+    texts.sort();
+    assert_eq!(texts, ["new a\n", "new b\n", "new c\n"]);
+}
+
+/// As the edit of a language server, all of it before anything else happens.
+fn rename_in(lapce: &mut Lapce, names: &'static [&'static str]) {
     lapce.settle();
     let workspace = lapce.fixture.workspace().to_path_buf();
     lapce.with_app(move |app| {
@@ -8284,26 +8297,15 @@ fn rename_in_three_files(fixture: Fixture, open: Option<&str>) {
         };
         let url =
             |name| lsp_types::Url::from_file_path(workspace.join(name)).unwrap();
-        let changes = ["a.txt", "b.txt", "c.txt"]
-            .map(|name| (url(name), vec![edit.clone()]))
-            .into();
+        let changes = names.iter().map(|name| (url(*name), vec![edit.clone()]));
         let edit = lsp_types::WorkspaceEdit {
-            changes: Some(changes),
+            changes: Some(changes.collect()),
             ..Default::default()
         };
         let main_split = &app.active_window_tab().unwrap().main_split;
         floem::reactive::Effect::batch(|| main_split.apply_workspace_edit(&edit));
     });
     lapce.settle();
-    let mut texts = lapce.with_app(|app| {
-        let docs = app.active_window_tab().unwrap().main_split.docs;
-        docs.get_untracked()
-            .values()
-            .map(|doc| doc.buffer.with_untracked(|b| b.to_string()))
-            .collect::<Vec<_>>()
-    });
-    texts.sort();
-    assert_eq!(texts, ["new a\n", "new b\n", "new c\n"]);
 }
 
 const RUN_TOML: &str = "[[configs]]\nname = \"git\"\nprogram = \"git\"\n\
