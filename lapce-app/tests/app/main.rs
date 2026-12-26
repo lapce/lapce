@@ -12,8 +12,10 @@ mod diff;
 mod driver;
 mod first_line;
 mod language_server;
+mod line_errors;
 mod terminal;
 mod tests;
+mod wrapped;
 
 use std::{
     io::Read,

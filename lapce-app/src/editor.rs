@@ -2408,12 +2408,12 @@ impl EditorData {
                 .diagnostics()
                 .diagnostics
                 .get_untracked()
-                .into_iter()
+                .iter()
                 .filter(|d| {
                     d.range
                         .is_some_and(|(start, end)| start <= offset && offset <= end)
                 })
-                .map(|d| d.diagnostic)
+                .map(|d| d.diagnostic.clone())
                 .collect();
 
             (position, rev, diagnostics)

@@ -81,7 +81,8 @@ pub fn source_control_panel(
                                             editor.get_untracked(),
                                             debug_breakline,
                                             is_active,
-                                        ),
+                                        )
+                                        .style(|s| s.flex_grow(1.0)),
                                         Label::new(|| "Commit Message".to_string())
                                             .style(move |s| {
                                                 let config = config.get();
@@ -103,7 +104,7 @@ pub fn source_control_panel(
                                     .style(|s| {
                                         s.absolute()
                                             .min_size_full()
-                                            .padding_left(10.0)
+                                            .padding_horiz(10.0)
                                             .padding_vert(6.0)
                                             .hover(|s| s.cursor(CursorStyle::Text))
                                     });
@@ -156,7 +157,9 @@ pub fn source_control_panel(
                                 },
                             )
                             .on_viewport(move |rect| {
-                                viewport.set(rect);
+                                // Text is wrapped at its width, and has room on both sides.
+                                let x1 = rect.x1 - 20.0;
+                                viewport.set(Rect { x1, ..rect });
                             })
                             .ensure_visible(move || {
                                 let cursor = cursor.get();

@@ -9,7 +9,7 @@ use crate::{
         CountingListener, Fixture, Lapce, bounds, count_nodes, find_node, has_node,
         logged, node_id, nodes, subtree,
     },
-    first_line, terminal,
+    first_line, line_errors, terminal, wrapped,
 };
 
 pub const ALL: &[Test] = &[
@@ -1080,12 +1080,19 @@ pub const ALL: &[Test] = &[
     Test::headless_only("the_first_line_stays_when_all_lines_are_laid_out_anew_twice", first_line::the_first_line_stays_when_all_lines_are_laid_out_anew_twice),
     Test::headless_only("the_first_line_stays_over_a_change_above_it", first_line::the_first_line_stays_over_a_change_above_it),
     Test::headless_only("the_first_line_stays_over_a_change_above_it_where_lines_wrap", first_line::the_first_line_stays_over_a_change_above_it_where_lines_wrap),
+    Test::headless_only("a_letter_looks_at_the_errors_of_the_lines_in_view_alone", line_errors::a_letter_looks_at_the_errors_of_the_lines_in_view_alone),
+    Test::headless_only("an_error_over_lines_has_its_message_on_the_last_one", line_errors::an_error_over_lines_has_its_message_on_the_last_one),
     Test::headless_only("a_caret_that_jumps_in_wrapped_prose_is_in_a_narrow_and_high_view", first_line::a_caret_that_jumps_in_wrapped_prose_is_in_a_narrow_and_high_view),
     Test::headless_only("a_file_of_wrapped_prose_opened_at_a_line_shows_it", first_line::a_file_of_wrapped_prose_opened_at_a_line_shows_it),
     Test::headless_only("a_caret_that_jumps_into_a_long_line_is_in_a_high_view", first_line::a_caret_that_jumps_into_a_long_line_is_in_a_high_view),
     Test::headless_only("a_caret_that_goes_by_pages_in_wrapped_prose_is_in_view", first_line::a_caret_that_goes_by_pages_in_wrapped_prose_is_in_view),
     Test::headless_only("a_caret_that_goes_by_pages_in_wrapped_prose_is_in_a_high_view", first_line::a_caret_that_goes_by_pages_in_wrapped_prose_is_in_a_high_view),
     Test::headless_only("a_caret_that_jumps_in_wrapped_prose_is_in_view", first_line::a_caret_that_jumps_in_wrapped_prose_is_in_view),
+    Test::headless_only("wrapped_text_does_not_scroll_sideways", wrapped::wrapped_text_does_not_scroll_sideways),
+    Test::headless_only("a_wrapped_commit_message_stays_in_its_box", wrapped::a_wrapped_commit_message_stays_in_its_box),
+    Test::headless_only("wrapped_text_is_as_high_as_the_rows_that_are_known", wrapped::wrapped_text_is_as_high_as_the_rows_that_are_known),
+    Test::headless_only("a_scroll_through_rows_that_are_known_lays_nothing_out", wrapped::a_scroll_through_rows_that_are_known_lays_nothing_out),
+    Test::headless_only("the_end_of_the_scroll_goes_along_with_its_setting", wrapped::the_end_of_the_scroll_goes_along_with_its_setting),
     Test::headless_only("the_first_line_stays_whenever_the_rows_above_it_change", first_line::the_first_line_stays_whenever_the_rows_above_it_change),
     Test::headless_only("an_edit_in_one_pane_leaves_the_other_where_it_is", caret::an_edit_in_one_pane_leaves_the_other_where_it_is),
     Test::headless_only("an_edit_in_a_pane_goes_to_its_caret_after_one_in_the_other", caret::an_edit_in_a_pane_goes_to_its_caret_after_one_in_the_other),
@@ -4464,8 +4471,8 @@ fn marks(tab: &lapce_app::window_tab::WindowTabData) -> Marks {
     });
     let progresses = tab.progresses.get_untracked();
     let mut errors: Vec<_> = errors
-        .into_iter()
-        .map(|error| error.diagnostic.message)
+        .iter()
+        .map(|error| error.diagnostic.message.clone())
         .collect();
     errors.sort();
     (
@@ -6774,11 +6781,14 @@ fn the_status_bar_counts_errors_and_warnings() {
             .main_split
             .get_diagnostic_data(&path)
             .diagnostics
-            .set(im::vector![
-                diagnostic(DiagnosticSeverity::ERROR).into(),
-                diagnostic(DiagnosticSeverity::WARNING).into(),
-                diagnostic(DiagnosticSeverity::WARNING).into(),
-            ]);
+            .set(
+                im::vector![
+                    diagnostic(DiagnosticSeverity::ERROR).into(),
+                    diagnostic(DiagnosticSeverity::WARNING).into(),
+                    diagnostic(DiagnosticSeverity::WARNING).into(),
+                ]
+                .into(),
+            );
     });
     lapce.settle();
     let outline = lapce.snapshot();
@@ -7053,16 +7063,16 @@ fn each_state_reaches_the_semantics_stream_without_a_frame() {
                 .is_some_and(|n| n.value() == Some("main*")),
         );
 
-        main_split
-            .get_diagnostic_data(&a)
-            .diagnostics
-            .set(im::vector![
+        main_split.get_diagnostic_data(&a).diagnostics.set(
+            im::vector![
                 lsp_types::Diagnostic {
                     severity: Some(lsp_types::DiagnosticSeverity::ERROR),
                     ..lsp_types::Diagnostic::default()
                 }
                 .into()
-            ]);
+            ]
+            .into(),
+        );
         let update = updates.next_update();
         check(
             "the error count",
@@ -7092,16 +7102,16 @@ fn each_state_reaches_the_semantics_stream_without_a_frame() {
             }),
         );
 
-        main_split
-            .get_diagnostic_data(&b)
-            .diagnostics
-            .set(im::vector![
+        main_split.get_diagnostic_data(&b).diagnostics.set(
+            im::vector![
                 lsp_types::Diagnostic {
                     severity: Some(lsp_types::DiagnosticSeverity::WARNING),
                     ..lsp_types::Diagnostic::default()
                 }
                 .into()
-            ]);
+            ]
+            .into(),
+        );
         let update = updates.next_update();
         check(
             "the warning count",
@@ -8513,17 +8523,23 @@ fn another_programs_text_is_told_to_a_server_as_saved() {
         Script::new().wants_saves(true),
     );
     open_confirmed(&mut lapce, "a.txt");
-    write_from_outside(&mut lapce, "a.txt", "one\n");
+    // A write in place has the file empty for a moment, and that can be told as well.
+    let replace = |lapce: &Lapce, text: &str| {
+        write_on_disk(lapce, "new.txt", text);
+        let folder = lapce.fixture.workspace();
+        std::fs::rename(folder.join("new.txt"), folder.join("a.txt")).unwrap();
+    };
+    replace(&lapce, "one\n");
     let mut told = vec![("change", Some("one\n")), ("save", Some("one\n"))];
     wait_told(&mut lapce, &told);
     // The same text once more is no change.
-    write_on_disk(&lapce, "a.txt", "one\n");
-    write_from_outside(&mut lapce, "a.txt", "two\n");
+    replace(&lapce, "one\n");
+    replace(&lapce, "two\n");
     told.extend([("change", Some("two\n")), ("save", Some("two\n"))]);
     wait_told(&mut lapce, &told);
     // A file with unsaved text keeps it.
     type_unsaved(&mut lapce, "x");
-    write_on_disk(&lapce, "a.txt", "three\n");
+    replace(&lapce, "three\n");
     wait_marked(&mut lapce, "a.txt");
     type_unsaved(&mut lapce, "y");
     told.extend([("change", Some("xtwo\n")), ("change", Some("yxtwo\n"))]);

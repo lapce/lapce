@@ -16,7 +16,8 @@ use floem::{
     },
     prelude::SignalTrack,
     reactive::{
-        Effect, Memo, ReadSignal, RwSignal, SignalGet, SignalUpdate, SignalWith,
+        Effect, Memo, ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate,
+        SignalWith,
     },
     style::{CursorColor, CursorStyle, PropExtractorExt, Style, TextColor},
     taffy,
@@ -305,6 +306,28 @@ pub fn editor_view(
         // The height given in the layout being made.
         let given = Rc::new(Cell::new(0.0_f32));
         let made = given.clone();
+        // The rows the content is as high as. None till a layout that is asked for is made.
+        let rows = Rc::new(Cell::new(None));
+        let laid_out = rows.clone();
+        let of = e_data.clone();
+        let look = move || {
+            if rows.get().is_some_and(|rows| rows != of.drawn_rows()) {
+                rows.set(None);
+                id.request_mark_view_layout_dirty();
+                id.request_layout();
+            }
+        };
+        let look = Rc::new(look);
+        // Lines that come into view are laid out with the screen lines, which tells no event. When
+        // all layouts are dropped the lines in view can come out as they were.
+        let look_too = look.clone();
+        Effect::new(move |_| {
+            doc.with(|doc| doc.cache_rev).track();
+            screen_lines.track();
+            look_too();
+        });
+        let layouts = e_data.editor.lines().layout_event;
+        layouts.listen_with(Scope::current(), move |_| look());
         crate::measure::set_measure(
             id,
             move |known, available| {
@@ -316,10 +339,13 @@ pub fn editor_view(
                     .filter(|height| *height != given.get())
                     .unwrap_or(view_height.get());
                 view_height.set(height);
+                // It lays lines out itself, and counts their rows.
+                laid_out.set(None);
                 let (width, height) = editor_content_size(
                     &e_data,
                     Size::new(viewport.get_untracked().width(), height as f64),
                 );
+                laid_out.set(Some(e_data.drawn_rows()));
                 given.set(height as f32);
                 taffy::Size {
                     width: known.width.unwrap_or(width as f32),
@@ -1119,11 +1145,15 @@ fn editor_content_size(e_data: &EditorData, viewport_size: Size) -> (f64, f64) {
 
     let is_local = e_data.doc().content.with_untracked(|c| c.is_local());
 
-    let width = editor.max_line_width() + 10.0;
-    let width = if !is_local {
-        width.max(viewport_size.width)
+    let wrapped = editor.es.with_untracked(|style| style.wrap_method())
+        == WrapMethod::EditorWidth;
+    let width = if wrapped {
+        // The text is as wide as its place, which the view's parent gives.
+        MIN_WRAPPED_WIDTH as f64
+    } else if is_local {
+        editor.max_line_width() + 10.0
     } else {
-        width
+        (editor.max_line_width() + 10.0).max(viewport_size.width)
     };
     let last_line_height = line_height * e_data.drawn_rows() as f64;
     let height = last_line_height.max(line_height);
@@ -2226,10 +2256,17 @@ fn editor_content(
         let editor_content_view =
             editor_view(e_data.get_untracked(), debug_breakline, is_active).style(
                 move |s| {
-                    s.absolute()
-                        .margin_left(1.0)
-                        .min_size_full()
-                        .cursor(CursorStyle::Text)
+                    let wrapped =
+                        editor_wrap(&config.get()) == WrapMethod::EditorWidth;
+                    let s = s.absolute().cursor(CursorStyle::Text).min_height_full();
+                    // A caret at the start of the text needs the pixel left of it.
+                    if wrapped {
+                        s.inset_left(1.0)
+                            .inset_right(0.0)
+                            .min_width(MIN_WRAPPED_WIDTH)
+                    } else {
+                        s.margin_left(1.0).min_width_full()
+                    }
                 },
             );
 

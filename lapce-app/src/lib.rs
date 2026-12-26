@@ -8,6 +8,7 @@ pub mod completion;
 pub mod config;
 pub mod db;
 pub mod debug;
+pub mod diagnostics;
 pub mod doc;
 pub mod editor;
 pub mod editor_tab;
