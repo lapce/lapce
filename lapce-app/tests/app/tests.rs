@@ -1358,6 +1358,7 @@ pub const ALL: &[Test] = &[
         "the_palettes_preview_of_a_deleted_file_goes_on",
         the_palettes_preview_of_a_deleted_file_goes_on,
     ),
+    Test::headless_only("a_theme_whose_uninstall_fails_during_its_update_can_be_updated_again", a_theme_whose_uninstall_fails_during_its_update_can_be_updated_again),
     Test::headless_only(
         "uninstall_leaves_a_theme_plugin_outside_the_plugins_folder",
         uninstall_leaves_a_theme_plugin_outside_the_plugins_folder,
@@ -10841,6 +10842,42 @@ fn uninstall_leaves_a_theme_plugin_outside_the_plugins_folder() {
     assert!(folder.join("volt.toml").exists());
     uninstall(&mut lapce, &installed);
     lapce.wait_until("the installed one is gone", || !installed.exists());
+}
+
+fn a_theme_whose_uninstall_fails_during_its_update_can_be_updated_again() {
+    use floem::reactive::{SignalGet, SignalUpdate, SignalWith};
+    let about = "name = \"own\"\nversion = \"0.1.0\"\nauthor = \"test\"\n\
+                 display-name = \"Own Theme\"\ndescription = \"\"\n";
+    let fixture = Fixture::new().file("own/volt.toml", about);
+    let folder = fixture.workspace().join("own");
+    let mut lapce = Lapce::start(fixture);
+    let volt = lapce_proxy::plugin::wasi::load_volt(&folder).unwrap();
+    let id = volt.id();
+    with_first_tab(&mut lapce, move |tab| {
+        let plugin = &tab.plugin;
+        let info = volt.info();
+        let listed = lapce_app::plugin::AvailableVoltData {
+            info: tab.common.scope.create_rw_signal(info.clone()),
+            icon: tab.common.scope.create_rw_signal(None),
+            installing: tab.common.scope.create_rw_signal(false),
+        };
+        plugin.all.update(|all| {
+            all.insert(info.id(), listed);
+        });
+        plugin.install_volt(info);
+        plugin.uninstall_volt(volt);
+    });
+    lapce.wait_for("the message", |o| {
+        o.contains("Could not uninstall Own Theme")
+    });
+    lapce.settle();
+    let is_installing = read_first_tab(&lapce, move |tab| {
+        tab.plugin
+            .all
+            .with_untracked(|all| all[&id].installing.get_untracked())
+    });
+    assert!(!is_installing);
+    assert!(lapce.snapshot().contains("it was being uninstalled"));
 }
 
 /// Two files, and a plugin named Volt that is of this text and starts at once.
