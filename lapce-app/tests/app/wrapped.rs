@@ -151,6 +151,51 @@ pub fn a_commit_message_higher_than_its_box_shows_its_caret() {
     assert!(bottom > 120.0, "higher than the box");
 }
 
+/// A letter drops all layouts. What it costs is not to grow with the message.
+pub fn a_letter_in_a_long_commit_message_lays_out_what_is_near_it() {
+    const LINES: usize = 600;
+    let fixture = Fixture::new().file("a.txt", "alpha\n").settings(WRAPPED);
+    let mut lapce = Lapce::start(fixture);
+    lapce.open_source_control();
+    lapce.settle();
+    let outline = lapce.snapshot();
+    let of_message = |node: &&str| node.starts_with("MultilineTextInput");
+    let (x, y, w, h) = nodes(&outline).find(of_message).and_then(bounds).unwrap();
+    lapce.click_at(x + w / 2.0, y + h / 2.0);
+    lapce.settle();
+    let line = format!("{}\n", "some words of it ".repeat(12));
+    read_first_tab(&lapce, move |tab| {
+        let doc = tab.source_control.editor.doc();
+        doc.reload(line.repeat(LINES).into(), true);
+    });
+    lapce.settle();
+    for line in [LINES, 300, 0, LINES] {
+        read_first_tab(&lapce, move |tab| {
+            let editor = &tab.source_control.editor;
+            let offset = editor
+                .doc()
+                .buffer
+                .with_untracked(|b| b.offset_of_line(line));
+            editor.cursor().update(|cursor| {
+                cursor.set_offset(offset, CursorAffinity::Forward, false, false)
+            });
+        });
+        lapce.settle();
+        lapce.type_text("a");
+        lapce.settle();
+        let (top, bottom, y0, y1) = row_in_the_box(&lapce);
+        assert!(
+            top >= y0 - 0.5 && bottom <= y1 + 0.5,
+            "line {line}: the caret is at {top}, the view from {y0} to {y1}"
+        );
+        // A line counts as one row till it is laid out, and has more than three then.
+        let rows =
+            read_first_tab(&lapce, |tab| tab.source_control.editor.drawn_rows());
+        let more = rows - (LINES + 1);
+        assert!(more > 0 && more < 60, "line {line}: {more} rows more");
+    }
+}
+
 /// How high the content is, and how high it is with the rows that are known.
 fn heights(lapce: &Lapce) -> (f64, f64) {
     in_editor(lapce, |editor| {
@@ -252,4 +297,66 @@ pub fn the_end_of_the_scroll_goes_along_with_its_setting() {
             "{set}: {height}, {expected}"
         );
     }
+}
+
+/// The layouts that each of six letters makes at the end of prose, and how far each leaves the
+/// caret below the view.
+fn letters_at_the_end(beyond: bool) -> Vec<(u64, f64)> {
+    let text: String = (0..300)
+        .map(|n| format!("line {n} {}\n", "and more words ".repeat(n * 7 % 120)))
+        .collect();
+    let settings = format!(
+        "{WRAPPED}scroll-beyond-last-line = {beyond}\nsticky-header = false\n"
+    );
+    let mut lapce =
+        Lapce::start(Fixture::new().file("a.txt", &text).settings(&settings));
+    resized_window_layout(&mut lapce, 1300, 1600);
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.focus_editor();
+    lapce.settle();
+    in_editor(&lapce, |editor| {
+        let end = editor.doc().buffer.with_untracked(|buffer| buffer.len());
+        editor.cursor().update(|cursor| {
+            cursor.set_offset(end, CursorAffinity::Forward, false, false)
+        });
+    });
+    lapce.settle();
+    let mut letter = |_| {
+        lapce.counts();
+        lapce.type_text("a");
+        lapce.settle();
+        let layouts = lapce.counts()["layouts"].as_u64().unwrap();
+        let below = in_editor(&lapce, |editor| {
+            let cursor = editor.cursor().get_untracked();
+            let caret = cursor_caret(
+                &editor.editor,
+                cursor.offset(),
+                false,
+                cursor.affinity(),
+            );
+            let row = editor.drawn_row(caret.rvline).unwrap();
+            let config = editor.common.config.get_untracked();
+            let bottom = (row + 1) as f64 * config.editor.line_height() as f64;
+            bottom - editor.viewport().get_untracked().y1
+        });
+        (layouts, below)
+    };
+    (0..6).map(&mut letter).collect()
+}
+
+/// `first` is for the first letter, which also marks the file as changed.
+fn check_letters_at_the_end(beyond: bool, first: u64, next: u64) {
+    let letters = letters_at_the_end(beyond);
+    let most = std::iter::once(first).chain(std::iter::repeat(next));
+    for ((layouts, below), most) in letters.iter().zip(most) {
+        assert!(*layouts <= most && *below < 0.5, "{letters:?}");
+    }
+}
+
+pub fn a_letter_at_the_end_of_wrapped_text_is_laid_out_once() {
+    check_letters_at_the_end(false, 6, 4);
+}
+
+pub fn a_letter_at_the_end_of_wrapped_text_with_room_below_is_laid_out_once() {
+    check_letters_at_the_end(true, 6, 3);
 }

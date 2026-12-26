@@ -34,7 +34,11 @@ use crate::{
     app::tooltip_label,
     command::{CommandKind, InternalCommand, LapceCommand, LapceWorkbenchCommand},
     config::{color::LapceColor, icon::LapceIcons},
-    editor::view::editor_view,
+    editor::{
+        EditorData,
+        first_line::keep_first_line,
+        view::{NOWHERE, editor_view},
+    },
     keyed_stack::keyed_stack,
     settings::checkbox,
     source_control::SourceControlData,
@@ -53,6 +57,7 @@ pub fn source_control_panel(
     let cursor = editor.cursor();
     let viewport = editor.viewport();
     let window_origin = editor.window_origin();
+    let scroll_to = editor.scroll_to();
     let editor = RwSignal::new(editor);
     let is_active = move |tracked| {
         let focus = if tracked {
@@ -75,14 +80,21 @@ pub fn source_control_panel(
                     Stack::new()
                         .children({
                             Scroll::new({
+                                let message = editor_view(
+                                    editor.get_untracked(),
+                                    debug_breakline,
+                                    is_active,
+                                )
+                                .style(|s| s.flex_grow(1.0));
+                                editor
+                                    .get_untracked()
+                                    .editor
+                                    .editor_view_id
+                                    .set(Some(message.id()));
+                                keep_first_line(editor);
                                 let view = Stack::new()
                                     .children((
-                                        editor_view(
-                                            editor.get_untracked(),
-                                            debug_breakline,
-                                            is_active,
-                                        )
-                                        .style(|s| s.flex_grow(1.0)),
+                                        message,
                                         Label::new(|| "Commit Message".to_string())
                                             .style(move |s| {
                                                 let config = config.get();
@@ -160,6 +172,10 @@ pub fn source_control_panel(
                                 // Text is wrapped at its width, and has room on both sides.
                                 let x1 = rect.x1 - 20.0;
                                 viewport.set(Rect { x1, ..rect });
+                                editor.with_untracked(EditorData::note_first_line);
+                            })
+                            .scroll_to(move || {
+                                scroll_to.get().map(|to| to.to_point())
                             })
                             .ensure_visible(move || {
                                 let cursor = cursor.get();
@@ -167,8 +183,10 @@ pub fn source_control_panel(
                                 let e_data = editor.get_untracked();
                                 e_data.doc_signal().track();
                                 e_data.kind.track();
-                                // The rows above the caret are counted for its place.
-                                e_data.lay_out_message();
+                                e_data.show_caret.track();
+                                let height = viewport
+                                    .with_untracked(|viewport| viewport.height());
+                                e_data.lay_out_from_first_line(height);
                                 let LineRegion { x, width, rvline } = cursor_caret(
                                     &e_data.editor,
                                     offset,
@@ -179,11 +197,16 @@ pub fn source_control_panel(
                                 let line_height = config.editor.line_height();
                                 // TODO: is there a way to avoid the calculation of the vline here?
                                 let vline = e_data.editor.vline_of_rvline(rvline);
-                                Rect::from_origin_size(
+                                let rect = Rect::from_origin_size(
                                     (x, (vline.get() * line_height) as f64),
                                     (width, line_height as f64),
                                 )
-                                .inflate(30.0, 10.0)
+                                .inflate(30.0, 10.0);
+                                if e_data.is_in_view_at_first_line(rect) {
+                                    NOWHERE
+                                } else {
+                                    rect
+                                }
                             })
                             .style(|s| s.absolute().size_full())
                         })

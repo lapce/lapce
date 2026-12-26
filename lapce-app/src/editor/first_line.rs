@@ -4,12 +4,15 @@
 use std::cell::Cell;
 
 use floem::{
-    kurbo::Vec2,
+    kurbo::{Rect, Vec2},
     reactive::{
         Effect, Memo, RwSignal, Scope, SignalGet, SignalTrack, SignalUpdate,
         SignalWith,
     },
-    views::editor::visual_line::{LayoutEvent, VLine},
+    views::editor::{
+        text::WrapMethod,
+        visual_line::{LayoutEvent, VLine},
+    },
 };
 use lapce_core::{
     buffer::{Buffer, rope_text::RopeText},
@@ -143,6 +146,17 @@ impl EditorData {
         Some(row as f64 * self.line_height() + held.into_row)
     }
 
+    /// Whether `rect` of wrapped text is in view once the view is back at its first line, for which
+    /// an edit is enough: the rows above are counted anew. A scroll to where `rect` is till then
+    /// would pass lines that are then laid out, and push the view on.
+    pub fn is_in_view_at_first_line(&self, rect: Rect) -> bool {
+        let height = self.viewport().with_untracked(|view| view.height());
+        self.is_wrapped()
+            && self
+                .first_line_top()
+                .is_some_and(|top| rect.y0 >= top && rect.y1 <= top + height)
+    }
+
     fn held_line(&self) -> Option<usize> {
         let held = self.first_line.held.get()?;
         let doc = self.doc();
@@ -272,6 +286,31 @@ impl EditorData {
         let caret = self.editor.rvline_of_offset(offset, affinity);
         rows = rows.saturating_sub(caret.line_index + 1);
         for line in (0..line).rev() {
+            if rows == 0 {
+                break;
+            }
+            rows = rows.saturating_sub(self.editor.text_layout(line).line_count());
+        }
+    }
+
+    /// Whether lines have rows that are known only once they are laid out. A diff keeps its place
+    /// by its own means.
+    fn is_wrapped(&self) -> bool {
+        let wraps = self.editor.es.with_untracked(|style| style.wrap_method());
+        wraps == WrapMethod::EditorWidth && self.diff_rows().is_none()
+    }
+
+    /// Lays out the lines that a view of `height` shows from the first line on. An edit drops all
+    /// rows, and with less of them the content would hold the view above its first line.
+    pub fn lay_out_from_first_line(&self, height: f64) {
+        if !self.is_wrapped() {
+            return;
+        }
+        let Some(first) = self.held_line() else {
+            return;
+        };
+        let mut rows = (height / self.line_height()).ceil() as usize + 1;
+        for line in first..=self.editor.last_line() {
             if rows == 0 {
                 break;
             }

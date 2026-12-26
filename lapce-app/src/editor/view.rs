@@ -1144,11 +1144,10 @@ impl EditorView {
 fn editor_content_size(e_data: &EditorData, viewport_size: Size) -> (f64, f64) {
     let editor = &e_data.editor;
 
+    let wrapped = editor.es.with_untracked(|style| style.wrap_method())
+        == WrapMethod::EditorWidth;
     let is_local = e_data.doc().content.with_untracked(|c| c.is_local());
-    if is_local {
-        // Nothing keeps its caret in view when rows come to be known after a layout.
-        e_data.lay_out_message();
-    }
+    e_data.lay_out_from_first_line(viewport_size.height);
     let screen_lines = e_data.screen_lines().get_untracked();
     for (line, _) in screen_lines.iter_lines_y() {
         // fill in text layout cache so that max width is correct.
@@ -1158,8 +1157,6 @@ fn editor_content_size(e_data: &EditorData, viewport_size: Size) -> (f64, f64) {
     let config = e_data.common.config.get_untracked();
     let line_height = config.editor.line_height() as f64;
 
-    let wrapped = editor.es.with_untracked(|style| style.wrap_method())
-        == WrapMethod::EditorWidth;
     let width = if wrapped {
         // The text is as wide as its place, which the view's parent gives.
         MIN_WRAPPED_WIDTH as f64
@@ -2219,7 +2216,7 @@ fn editor_breadcrumbs(
 
 /// A part of the content that is in view wherever the view is, so that a scroll view stays, or goes
 /// on with its glide.
-const NOWHERE: Rect = Rect::new(
+pub const NOWHERE: Rect = Rect::new(
     f64::INFINITY,
     f64::INFINITY,
     f64::NEG_INFINITY,
@@ -2346,6 +2343,8 @@ fn editor_content(
         e_data.kind.track();
         e_data.show_caret.track();
 
+        let height = viewport.with_untracked(|viewport| viewport.height());
+        e_data.lay_out_from_first_line(height);
         let LineRegion { x, width, rvline } = cursor_caret(
             &e_data.editor,
             offset,
@@ -2397,7 +2396,11 @@ fn editor_content(
             rect
         };
         // Worked out all the same, so that the effect tracks the same signals after each run.
-        if has_moved_along { NOWHERE } else { rect }
+        if has_moved_along || e_data.is_in_view_at_first_line(rect) {
+            NOWHERE
+        } else {
+            rect
+        }
     })
     .style(|s| s.size_full().set(PropagatePointerWheel, false))
     .debug_name("Editor Content")

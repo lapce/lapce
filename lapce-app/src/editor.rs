@@ -3479,14 +3479,6 @@ impl EditorData {
         self.lay_out_carets(cursor, 1);
     }
 
-    /// Lays out all lines of a text as short as a message is, so that all its rows are known.
-    pub fn lay_out_message(&self) {
-        const LONGEST: usize = 1000;
-        for line in 0..=self.editor.last_line().min(LONGEST) {
-            self.editor.text_layout(line);
-        }
-    }
-
     /// Lays out the lines of a diff's carets and selections with `around` more to each side. floem
     /// would do so when it needs them, take each for a line that is drawn, and with one above the
     /// view it would shift the view.
