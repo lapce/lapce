@@ -896,7 +896,9 @@ impl PluginHostHandler {
                     }
                 })
                 .unwrap_or((false, false));
-            return (should_send, include_text);
+            if should_send {
+                return (true, include_text);
+            }
         }
 
         if let Some(options) = self.server_registrations.save.as_ref() {

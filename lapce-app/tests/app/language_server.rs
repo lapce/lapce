@@ -25,6 +25,8 @@ pub struct Script {
     marks: Option<String>,
     hover: Option<String>,
     exit_on: Option<String>,
+    save: Option<Value>,
+    registers_saves: bool,
 }
 
 impl Script {
@@ -83,6 +85,18 @@ impl Script {
     /// Exits at the first call of [`Fixture::signal_server`].
     pub fn exit_on_signal(self) -> Script {
         self.exit_on("signal")
+    }
+
+    /// Asks to be told of each save, with the text if `with_text`.
+    pub fn wants_saves(mut self, with_text: bool) -> Script {
+        self.save = Some(json!({ "includeText": with_text }));
+        self
+    }
+
+    /// Asks to be told of each save once it runs, as rust-analyzer does.
+    pub fn registers_saves(mut self) -> Script {
+        self.registers_saves = true;
+        self
     }
 
     /// Exits as soon as it receives `method`, answering nothing.
@@ -148,6 +162,8 @@ impl Fixture {
                 "completion": completion,
                 "hover": script.hover.map(|text| json!({ "contents": text })),
                 "exit_on": script.exit_on,
+                "save": script.save,
+                "registers_saves": script.registers_saves,
                 "on_signal": script
                     .on_signal
                     .iter()
@@ -308,10 +324,14 @@ pub fn serve(script: &Path) -> ! {
         }
         match method {
             "initialize" => {
+                let sync = match &script["save"] {
+                    Value::Null => json!(1),
+                    save => json!({ "openClose": true, "change": 1, "save": save }),
+                };
                 let mut result = json!({
                     "capabilities": {
                         "codeActionProvider": true,
-                        "textDocumentSync": 1,
+                        "textDocumentSync": sync,
                         "completionProvider": {},
                         "documentFormattingProvider": true,
                         "hoverProvider": true,
@@ -342,6 +362,20 @@ pub fn serve(script: &Path) -> ! {
                 && let Some(result) = mark(method, &script["marks"]) =>
             {
                 send(json!({ "id": message["id"], "result": result }));
+            }
+            "initialized" if script["registers_saves"] == true => {
+                send(json!({
+                    "id": 1,
+                    "method": "client/registerCapability",
+                    "params": { "registrations": [{
+                        "id": "saves",
+                        "method": "textDocument/didSave",
+                        "registerOptions": {
+                            "includeText": false,
+                            "documentSelector": [{ "pattern": "**/*.txt" }],
+                        },
+                    }] },
+                }));
             }
             "textDocument/didOpen" | "textDocument/didChange" => {
                 let key = if method == "textDocument/didOpen" {

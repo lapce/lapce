@@ -774,6 +774,18 @@ pub const ALL: &[Test] = &[
         "a_scripted_servers_diagnostics_reach_the_status_bar_and_a_change_clears_them",
         a_scripted_servers_diagnostics_reach_the_status_bar_and_a_change_clears_them,
     ),
+    Test::headless_only(
+        "another_programs_text_is_told_to_a_server_as_saved",
+        another_programs_text_is_told_to_a_server_as_saved,
+    ),
+    Test::headless_only(
+        "a_server_that_asks_for_saves_while_it_runs_is_told_of_them",
+        a_server_that_asks_for_saves_while_it_runs_is_told_of_them,
+    ),
+    Test::headless_only(
+        "a_server_that_wants_no_saves_is_told_of_none",
+        a_server_that_wants_no_saves_is_told_of_none,
+    ),
     Test::both(
         "a_scripted_servers_completion_opens_on_typing_and_inserts_the_accepted_item",
         a_scripted_servers_completion_opens_on_typing_and_inserts_the_accepted_item,
@@ -7706,6 +7718,104 @@ fn a_scripted_servers_diagnostics_reach_the_status_bar_and_a_change_clears_them(
     lapce.wait_for("the change clears both", |o| {
         status_counts(o) == (Some("0"), Some("0"))
     });
+}
+
+/// What the scripted server has been told of a.txt since it was opened: each change with the text
+/// then, and each save with the text if it was sent.
+fn told_of_changes(fixture: &Fixture) -> Vec<(&'static str, Option<String>)> {
+    let of = |m: &serde_json::Value| {
+        let params = &m["params"];
+        let (what, text) = match m["method"].as_str()? {
+            "textDocument/didChange" => {
+                ("change", &params["contentChanges"][0]["text"])
+            }
+            "textDocument/didSave" => ("save", &params["text"]),
+            _ => return None,
+        };
+        Some((what, text.as_str().map(str::to_string)))
+    };
+    fixture.server_received().iter().filter_map(of).collect()
+}
+
+fn wait_told(lapce: &mut Lapce, expected: &[(&'static str, Option<&str>)]) {
+    let expected: Vec<_> = expected
+        .iter()
+        .map(|(what, text)| (*what, text.map(str::to_string)))
+        .collect();
+    let fixture = lapce.fixture.clone();
+    let count = expected.len();
+    lapce.wait_until("the server is told", move || {
+        told_of_changes(&fixture).len() >= count
+    });
+    assert_eq!(told_of_changes(&lapce.fixture), expected);
+}
+
+fn another_programs_text_is_told_to_a_server_as_saved() {
+    use crate::language_server::Script;
+    let mut lapce = with_a_server(
+        Fixture::new().file("a.txt", "alpha\n"),
+        Script::new().wants_saves(true),
+    );
+    open_confirmed(&mut lapce, "a.txt");
+    write_from_outside(&mut lapce, "a.txt", "one\n");
+    let mut told = vec![("change", Some("one\n")), ("save", Some("one\n"))];
+    wait_told(&mut lapce, &told);
+    // The same text once more is no change.
+    write_on_disk(&lapce, "a.txt", "one\n");
+    write_from_outside(&mut lapce, "a.txt", "two\n");
+    told.extend([("change", Some("two\n")), ("save", Some("two\n"))]);
+    wait_told(&mut lapce, &told);
+    // A file with unsaved text keeps it.
+    type_unsaved(&mut lapce, "x");
+    write_on_disk(&lapce, "a.txt", "three\n");
+    wait_marked(&mut lapce, "a.txt");
+    type_unsaved(&mut lapce, "y");
+    told.extend([("change", Some("xtwo\n")), ("change", Some("yxtwo\n"))]);
+    wait_told(&mut lapce, &told);
+    save_and_answer(&mut lapce, "a.txt", "Use the disk's text");
+    told.extend([("change", Some("three\n")), ("save", Some("three\n"))]);
+    wait_told(&mut lapce, &told);
+}
+
+fn a_server_that_asks_for_saves_while_it_runs_is_told_of_them() {
+    let mut lapce = with_a_server(
+        Fixture::new().file("a.txt", "alpha\n"),
+        crate::language_server::Script::new().registers_saves(),
+    );
+    let fixture = lapce.fixture.clone();
+    lapce.wait_until("Lapce has answered the server", move || {
+        let received = fixture.server_received();
+        received
+            .iter()
+            .any(|m| m["id"] == 1 && m["method"].is_null())
+    });
+    open_confirmed(&mut lapce, "a.txt");
+    let wait_saves = |lapce: &mut Lapce, count| {
+        let fixture = lapce.fixture.clone();
+        lapce.wait_until("the server is told of the save", move || {
+            let told = told_of_changes(&fixture);
+            let saves = told.iter().filter(|(what, _)| *what == "save");
+            saves.count() == count
+        });
+    };
+    type_and_save(&mut lapce, "a.txt", "x");
+    wait_saves(&mut lapce, 1);
+    write_from_outside(&mut lapce, "a.txt", "one\n");
+    wait_saves(&mut lapce, 2);
+}
+
+fn a_server_that_wants_no_saves_is_told_of_none() {
+    let mut lapce = with_a_server(
+        Fixture::new().file("a.txt", "alpha\n"),
+        crate::language_server::Script::new(),
+    );
+    open_confirmed(&mut lapce, "a.txt");
+    write_from_outside(&mut lapce, "a.txt", "one\n");
+    write_from_outside(&mut lapce, "a.txt", "two\n");
+    wait_told(
+        &mut lapce,
+        &[("change", Some("one\n")), ("change", Some("two\n"))],
+    );
 }
 
 /// Types `z` and waits until the scripted server has been asked for completion and Lapce has
