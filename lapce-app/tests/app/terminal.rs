@@ -87,7 +87,7 @@ fn answers(lapce: &mut Lapce, id: TermId, word: &str) {
 fn paints_what_comes_later(lapce: &mut Lapce, id: TermId, word: &str) {
     lapce.settle();
     lapce.counts();
-    let command = format!("echo {word}\n");
+    let command = format!("echo {word}\r");
     read_first_tab(lapce, move |tab| {
         tab.common.proxy.terminal_write(id, command)
     });
