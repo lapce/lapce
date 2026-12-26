@@ -34,6 +34,10 @@ pub const ALL: &[Test] = &[
         terminal::a_terminal_closed_after_a_move_ends_its_state_and_its_shell,
     ),
     Test::headless_only(
+        "ctrl_w_in_a_panel_closes_no_file",
+        terminal::ctrl_w_in_a_panel_closes_no_file,
+    ),
+    Test::headless_only(
         "a_split_terminal_starts_the_default_profile",
         terminal::a_split_terminal_starts_the_default_profile,
     ),
@@ -2036,7 +2040,7 @@ fn without_the_flags_lapce_reaches_the_proxy() {
 }
 
 /// Opens `name` from the explorer and confirms its tab, so another file opens beside it.
-fn open_confirmed(lapce: &mut Lapce, name: &str) {
+pub fn open_confirmed(lapce: &mut Lapce, name: &str) {
     lapce.settle();
     lapce.click_node(&format!("Label value=\"{name}\""));
     lapce.settle();

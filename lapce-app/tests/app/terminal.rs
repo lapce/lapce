@@ -16,10 +16,10 @@ use lapce_rpc::{
 };
 
 use crate::{
-    driver::{Fixture, Lapce, bounds, nodes},
+    driver::{Fixture, Lapce, bounds, has_node, nodes},
     tests::{
-        drag, hold, read_first_tab, still_alive, terminal_buttons, terminals,
-        two_files, with_first_tab,
+        drag, hold, open_confirmed, read_first_tab, still_alive, terminal_buttons,
+        terminals, two_files, with_first_tab,
     },
 };
 
@@ -175,6 +175,36 @@ pub fn two_split_terminals_go_on_where_their_panel_is_moved_to() {
     lapce.settle();
     wait_for_shells(&mut lapce, 1);
     answers(&mut lapce, first, "alone");
+}
+
+/// With a terminal in front Ctrl+W is the shell's, which takes a word away, and with the file
+/// explorer in front it is nobody's.
+pub fn ctrl_w_in_a_panel_closes_no_file() {
+    let keymaps =
+        "[[keymaps]]\nkey = \"ctrl+w\"\ncommand = \"split_close\"\nmode = \"i\"\n";
+    let mut lapce = Lapce::start(two_files().keymaps(keymaps));
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.settle();
+    let id = terminals(&lapce).0[0][0];
+    lapce.focus_terminal();
+    lapce.type_keys("echo kept gone");
+    lapce.press_key("w", &["ctrl"]);
+    lapce.press_key("Enter", &[]);
+    lapce.wait_until_app("the shell's answer", move |lapce| {
+        text(lapce, id).matches("kept").count() == 2
+    });
+    assert!(!text(&lapce, id).contains("gone"), "{}", text(&lapce, id));
+    assert_eq!(terminals(&lapce).0, [[id]]);
+    let has_a_txt = |lapce: &mut Lapce| has_node(&lapce.snapshot(), "Tab \"a.txt\"");
+    assert!(has_a_txt(&mut lapce), "after the terminal's");
+    lapce.run_command("Toggle File Explorer Focus");
+    lapce.press_key("w", &["ctrl"]);
+    lapce.settle();
+    assert!(has_a_txt(&mut lapce), "after the explorer's");
+    lapce.focus_editor();
+    lapce.press_key("w", &["ctrl"]);
+    lapce.settle();
+    assert!(!has_a_txt(&mut lapce), "after the editor's");
 }
 
 pub fn a_split_terminal_starts_the_default_profile() {

@@ -264,10 +264,12 @@ impl KeyPressFocus for WindowTabData {
         Mode::Normal
     }
 
-    /// Without modal editing the keys bound for inserting are for tabs without an editor too.
+    /// Without modal editing the keys bound for inserting are for a tab without an editor too.
     fn is_in_modes(&self, modes: Modes) -> bool {
         let is_modal = self.common.config.get_untracked().core.modal;
-        modes.contains(Modes::NORMAL) || (!is_modal && modes.contains(Modes::INSERT))
+        let is_workbench = self.common.focus.get_untracked() == Focus::Workbench;
+        modes.contains(Modes::NORMAL)
+            || (is_workbench && !is_modal && modes.contains(Modes::INSERT))
     }
 
     fn check_condition(&self, condition: Condition) -> bool {
