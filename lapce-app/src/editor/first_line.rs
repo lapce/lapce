@@ -306,7 +306,9 @@ impl EditorData {
             if rows == 0 {
                 break;
             }
-            rows = rows.saturating_sub(self.editor.text_layout(line).line_count());
+            // Told to nobody, or the lines on screen are worked out again for each.
+            let layout = self.editor.text_layout_trigger(line, false);
+            rows = rows.saturating_sub(layout.line_count());
         }
     }
 

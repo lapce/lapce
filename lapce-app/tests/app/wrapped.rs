@@ -406,7 +406,6 @@ fn type_in_prose(wrap_style: &str) {
                 }
                 let of =
                     format!("{wrap_style} beyond {beyond} {width}x{height} {place}");
-                eprintln!("TABLE {of}: {told:?}");
                 // The first letter drops the rows of the lines that the jump passed.
                 let most = [7, 2, 2, 6, 5, 2];
                 let is_right = |((layouts, x, y), most): (&(u64, f64, f64), u64)| {
