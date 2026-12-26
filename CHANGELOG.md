@@ -46,6 +46,7 @@
 - Fix incorrect syntax property lookup for Fish, Fluent, Forth, Fortran and F#
 - Fix Run and Debug opening `run.toml` in place of its list, and a restarted run using its old configuration, while `run.toml` is still loading
 - Fix a preview going to the place of the file shown before it
+- Fix a file that is open going back to the place it had when it was last closed, when it is opened again from the explorer or the palette
 - Close the hover box when its file is closed or another tab comes to the front
 - Fix Discard Changes on a file such as `[id].txt` also throwing away the changes of `i.txt`: its name was taken as a pattern
 - Fix Discard Changes on a deleted file taking what is now in its place, such as a folder of its name with new files: Lapce says what is in the way
@@ -86,6 +87,7 @@
 - Fix wrapped text in view moving by some lines, now and then, on a change of the text above it
 - Fix a jump in a file with long wrapped lines leaving the caret out of view, as to a line, a find result or a definition
 - Fix Vim's line commands, such as `dd`, taking lines out of a read-only file's view
+- Fix the caret staying at its old place when Vim's `<` and `>` move its line, which could crash Lapce at the next letter
 - Fix a breakpoint going to the new line when one is put in right above its own
 - Fix Disable For Workspace being forgotten at a restart, with the plugins disabled everywhere taken as the workspace's own
 - Fix crash on Save All after closing settings (<https://github.com/lapce/lapce/issues/3867>)

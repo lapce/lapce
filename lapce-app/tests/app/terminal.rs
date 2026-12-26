@@ -66,6 +66,15 @@ fn text(lapce: &Lapce, id: TermId) -> String {
     })
 }
 
+/// A command that has the shell write `word`, which is not in what is typed. That can stand there
+/// twice: a shell that starts late writes it again.
+fn echo(word: &str) -> String {
+    let (first, rest) = word.split_at(1);
+    // It says that the next letter is no sign of the shell's, and is not written.
+    let escape = if cfg!(windows) { '^' } else { '\\' };
+    format!("echo {first}{escape}{rest}")
+}
+
 /// Clicks into the terminal `id`, types a command, and waits for what the shell writes for it.
 fn answers(lapce: &mut Lapce, id: TermId, word: &str) {
     let target = lapce_app::focus_target::FocusTarget::Terminal(id);
@@ -75,11 +84,10 @@ fn answers(lapce: &mut Lapce, id: TermId, word: &str) {
     });
     lapce.click_at(at.x, at.y);
     lapce.settle();
-    lapce.type_keys(&format!("echo {word}"));
+    lapce.type_keys(&echo(word));
     lapce.press_key("Enter", &[]);
-    // The line typed has the word too.
     lapce.wait_until_app(&format!("{word} from the shell"), move |lapce| {
-        text(lapce, id).matches(word).count() == 2
+        text(lapce, id).contains(word)
     });
     lapce.settle();
 }
@@ -88,12 +96,12 @@ fn answers(lapce: &mut Lapce, id: TermId, word: &str) {
 fn paints_what_comes_later(lapce: &mut Lapce, id: TermId, word: &str) {
     lapce.settle();
     lapce.counts();
-    let command = format!("echo {word}\r");
+    let command = format!("{}\r", echo(word));
     read_first_tab(lapce, move |tab| {
         tab.common.proxy.terminal_write(id, command)
     });
     lapce.wait_until_app(&format!("{word} from the shell"), move |lapce| {
-        text(lapce, id).matches(word).count() == 2
+        text(lapce, id).contains(word)
     });
     lapce.settle();
     assert!(lapce.counts()["paints"].as_u64().unwrap() > 0, "{word}");
@@ -188,11 +196,11 @@ pub fn ctrl_w_in_a_panel_closes_no_file() {
     lapce.settle();
     let id = terminals(&lapce).0[0][0];
     lapce.focus_terminal();
-    lapce.type_keys("echo kept gone");
+    lapce.type_keys(&format!("{} gone", echo("kept")));
     lapce.press_key("w", &["ctrl"]);
     lapce.press_key("Enter", &[]);
     lapce.wait_until_app("the shell's answer", move |lapce| {
-        text(lapce, id).matches("kept").count() == 2
+        text(lapce, id).contains("kept")
     });
     // The shell of Windows takes the key as a letter.
     if cfg!(unix) {

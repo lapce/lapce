@@ -863,12 +863,30 @@ impl MainSplitData {
         let path = location.path.clone();
         let (doc, _) = self.get_doc(path.clone(), None);
 
+        // An unconfirmed tab's editor is used again for another file, which is as good as new.
+        let is_open_before = {
+            let doc = doc.clone();
+            self.editors.with_editors_untracked(|editors| {
+                let shows = |editor: &EditorData| {
+                    let shown = editor.try_doc_untracked();
+                    shown.is_some_and(|shown| Rc::ptr_eq(&shown, &doc))
+                };
+                let ids = editors.iter().filter(|(_, editor)| shows(editor));
+                ids.map(|(id, _)| *id).collect::<Vec<_>>()
+            })
+        };
+
         let child = self.get_editor_tab_child(
             EditorTabChildSource::Editor { path, doc },
             location.ignore_unconfirmed,
             location.same_editor_tab,
         );
         if let EditorTabChild::Editor(editor_id) = child {
+            // Without a position it would go to the place saved when the file was last closed.
+            let stays = location.position.is_none() && edits.is_none();
+            if stays && is_open_before.contains(&editor_id) {
+                return;
+            }
             if let Some(editor) = self.editors.editor_untracked(editor_id) {
                 editor.go_to_location(location, edits);
             }

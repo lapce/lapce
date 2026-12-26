@@ -449,6 +449,10 @@ pub const ALL: &[Test] = &[
         vims_line_commands_leave_a_read_only_file_as_it_is,
     ),
     Test::headless_only(
+        "an_indent_in_vim_leaves_the_caret_on_its_letter",
+        an_indent_in_vim_leaves_the_caret_on_its_letter,
+    ),
+    Test::headless_only(
         "an_edit_lapce_makes_itself_waits_for_the_text",
         an_edit_lapce_makes_itself_waits_for_the_text,
     ),
@@ -1111,6 +1115,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("typing_in_prose_wrapped_at_the_editor_is_laid_out_once", wrapped::typing_in_prose_wrapped_at_the_editor_is_laid_out_once),
     Test::headless_only("typing_in_prose_wrapped_at_a_width_is_laid_out_once", wrapped::typing_in_prose_wrapped_at_a_width_is_laid_out_once),
     Test::headless_only("the_first_line_stays_whenever_the_rows_above_it_change", first_line::the_first_line_stays_whenever_the_rows_above_it_change),
+    Test::headless_only("a_file_that_is_open_and_is_opened_again_keeps_its_place", first_line::a_file_that_is_open_and_is_opened_again_keeps_its_place),
     Test::headless_only("an_edit_in_one_pane_leaves_the_other_where_it_is", caret::an_edit_in_one_pane_leaves_the_other_where_it_is),
     Test::headless_only("an_edit_in_a_pane_goes_to_its_caret_after_one_in_the_other", caret::an_edit_in_a_pane_goes_to_its_caret_after_one_in_the_other),
     Test::headless_only("another_programs_text_leaves_the_views_where_they_are", caret::another_programs_text_leaves_the_views_where_they_are),
@@ -2330,6 +2335,34 @@ fn vims_line_commands_leave_a_read_only_file_as_it_is() {
         }
     });
     assert_eq!(active_editor_text(&lapce), shown);
+}
+
+fn an_indent_in_vim_leaves_the_caret_on_its_letter() {
+    let letters = "\u{4f60}\u{597d}\u{1f600}";
+    let indented = format!("\t{letters}");
+    let fixture = Fixture::new().file("a.txt", &indented);
+    let fixture = fixture.file("b.txt", &indented);
+    let mut lapce = Lapce::start(vim(fixture.file("c.txt", letters)));
+    for (name, keys, after) in [
+        ("a.txt", ["<", "<"], letters),
+        ("b.txt", ["<", "h"], letters),
+        ("c.txt", [">", ">"], &indented),
+    ] {
+        open_confirmed(&mut lapce, name);
+        lapce.press_key("End", &[]);
+        lapce.press_key("h", &[]);
+        for key in keys {
+            lapce.press_key(key, &[]);
+        }
+        lapce.settle();
+        assert_eq!(active_editor_text(&lapce), after, "{keys:?}");
+        lapce.press_key("i", &[]);
+        lapce.type_text("x");
+        lapce.press_key("Escape", &[]);
+        lapce.settle();
+        let typed = after.replace('\u{597d}', "x\u{597d}");
+        assert_eq!(active_editor_text(&lapce), typed, "{keys:?}");
+    }
 }
 
 fn an_edit_lapce_makes_itself_waits_for_the_text() {
