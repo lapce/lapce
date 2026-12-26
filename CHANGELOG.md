@@ -20,9 +20,6 @@
 
 ### Bug Fixes
 
-- Fix a crash that lost all unsaved text, on typing quickly into a file with colours that has letters beyond ASCII, such as `→` or `字`
-- Fix memory that each letter typed took for as long as its file was open, where no language server answers
-- Lapce goes on after a panic in one of its background jobs, such as a find or the colours of a file, and says so. It ended
 - Fix a crash on Windows when a workspace is closed while a plugin still waits for its language server to start
 - End the plugins, language servers and terminals of a window when it is closed and others stay open
 - Fix a crash on closing all tabs of a group, or when another program deletes an open file, with a tab other than the first active
@@ -58,6 +55,9 @@
 - Fix crash on Save All after closing settings (<https://github.com/lapce/lapce/issues/3867>)
 - Fix a crash on opening the theme colour settings, and on closing, renaming or deleting a file after they were open
 - Fix a crash on typing after another program made an open file shorter, and keep the caret, selections and snippet placeholders of every editor on a file in place as its text changes
+- Fix a crash that lost all unsaved text, on typing quickly into a file with colours that has letters beyond ASCII, such as `→` or `字`
+- Fix memory that each letter typed took for as long as its file was open, where no language server answers
+- Lapce goes on after a panic in one of its background jobs, such as a find or the colours of a file, and says so. It ended
 - Start without `stderr.log` and `stdout.log` when they cannot be opened, and name a plugin that does not fit in the log instead of panicking
 - Fix typed letters showing late in the find field, the palette and other inputs
 - Fix the text of a question or a message running out of its box: it wraps, and a long name or path is broken
