@@ -2222,7 +2222,6 @@ fn editor_content(
             && viewport_now != scrolled_to
         {
             viewport.set(scrolled_to);
-            e_data.get_untracked().lines_were_laid_out_above();
         }
     });
 
