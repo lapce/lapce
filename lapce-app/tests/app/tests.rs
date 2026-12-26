@@ -9,10 +9,42 @@ use crate::{
         CountingListener, Fixture, Lapce, bounds, count_nodes, find_node, has_node,
         logged, node_id, nodes, subtree,
     },
-    first_line,
+    first_line, terminal,
 };
 
 pub const ALL: &[Test] = &[
+    Test::headless_only(
+        "a_terminal_goes_on_where_its_panel_is_moved_to",
+        terminal::a_terminal_goes_on_where_its_panel_is_moved_to,
+    ),
+    Test::headless_only(
+        "two_split_terminals_go_on_where_their_panel_is_moved_to",
+        terminal::two_split_terminals_go_on_where_their_panel_is_moved_to,
+    ),
+    Test::headless_only(
+        "a_run_and_a_debug_go_on_where_the_terminal_panel_is_moved_to",
+        terminal::a_run_and_a_debug_go_on_where_the_terminal_panel_is_moved_to,
+    ),
+    Test::headless_only(
+        "a_closed_terminal_ends_its_state_and_its_shell",
+        terminal::a_closed_terminal_ends_its_state_and_its_shell,
+    ),
+    Test::headless_only(
+        "a_terminal_closed_after_a_move_ends_its_state_and_its_shell",
+        terminal::a_terminal_closed_after_a_move_ends_its_state_and_its_shell,
+    ),
+    Test::headless_only(
+        "a_closed_debug_terminal_of_a_split_ends_its_session",
+        terminal::a_closed_debug_terminal_of_a_split_ends_its_session,
+    ),
+    Test::headless_only(
+        "a_restarted_run_ends_the_state_of_the_one_before",
+        terminal::a_restarted_run_ends_the_state_of_the_one_before,
+    ),
+    Test::headless_only(
+        "every_panel_can_be_moved",
+        terminal::every_panel_can_be_moved,
+    ),
     Test::headless_only(
         "a_plain_text_file_opened_and_edited_never_writes_the_sticky_header_height",
         a_plain_text_file_opened_and_edited_never_writes_the_sticky_header_height,
@@ -2456,7 +2488,7 @@ fn a_busy_window_tab(lapce: &mut Lapce) {
     lapce.settle();
 }
 
-fn two_files() -> Fixture {
+pub fn two_files() -> Fixture {
     Fixture::new()
         .file("a.txt", "alpha\n")
         .file("b.txt", "beta\n")
@@ -2596,7 +2628,7 @@ thread_local! {
 
 /// Keeps a handle to `signal` under `name`, to check later whether it was disposed. Runs on
 /// Lapce's thread.
-fn hold<T: 'static>(name: &'static str, signal: floem::reactive::RwSignal<T>) {
+pub fn hold<T: 'static>(name: &'static str, signal: floem::reactive::RwSignal<T>) {
     use floem::reactive::SignalWith;
     HELD.with_borrow_mut(|held| {
         held.push((
@@ -2607,7 +2639,7 @@ fn hold<T: 'static>(name: &'static str, signal: floem::reactive::RwSignal<T>) {
 }
 
 /// The held handles whose state still lives.
-fn still_alive(lapce: &Lapce) -> Vec<&'static str> {
+pub fn still_alive(lapce: &Lapce) -> Vec<&'static str> {
     lapce.with_headless(|_| {
         HELD.with_borrow(|held| {
             held.iter()
@@ -4617,7 +4649,7 @@ fn floem_focus_moved_into_a_panel_sets_lapces_focus_to_it() {
 
 /// The terminal ids of the first window tab, by terminal tab, and the active tab and terminal.
 /// Headless only.
-fn terminals(
+pub fn terminals(
     lapce: &Lapce,
 ) -> (Vec<Vec<lapce_rpc::terminal::TermId>>, usize, usize) {
     read_first_tab(lapce, |tab| {
@@ -11185,7 +11217,7 @@ fn an_autosave_due_as_the_file_is_deleted_does_not_write_it() {
 }
 
 /// The middle of each of the terminal panel's buttons called `name`, from left to right.
-fn terminal_buttons(lapce: &mut Lapce, name: &str) -> Vec<(f64, f64)> {
+pub fn terminal_buttons(lapce: &mut Lapce, name: &str) -> Vec<(f64, f64)> {
     let outline = lapce.snapshot();
     let plus = find_node(&outline, "Button \"New Terminal\"").and_then(bounds);
     let (_, top, _, height) = plus.expect("the terminal panel's +");
