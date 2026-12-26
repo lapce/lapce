@@ -374,6 +374,66 @@ pub fn a_file_of_wrapped_prose_opened_at_a_line_shows_it() {
     assert_eq!((out, line), (0.0, 149));
 }
 
+/// Where the caret is out of view after each `step` in prose, with a settle between them.
+fn out_after(
+    text: &str,
+    (width, height): (u32, u32),
+    count: usize,
+    step: impl Fn(&mut Lapce, usize),
+) -> Vec<String> {
+    let settings = "[editor]\nwrap-style = \"editor-width\"\n";
+    let fixture = Fixture::new().file("a.txt", text).settings(settings);
+    let mut lapce = Lapce::start(fixture);
+    resized_window_layout(&mut lapce, width, height);
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.focus_editor();
+    lapce.settle();
+    let mut wrong = Vec::new();
+    for n in 0..count {
+        step(&mut lapce, n);
+        lapce.settle();
+        let out = read_first_tab(&lapce, |tab| caret_out_of_view(&editors(tab)[0]));
+        if out > 0.5 {
+            wrong.push(format!("step {n}: {out}"));
+        }
+    }
+    wrong
+}
+
+/// Its own line can be higher than the view, and the caret in one of its first rows.
+pub fn a_caret_that_jumps_into_a_line_higher_than_the_view_is_in_view() {
+    let line = |n: usize| {
+        let rows = if n % 4 == 0 { 60 + n % 90 } else { n % 5 };
+        format!("line {n} {}\n", "some words of it ".repeat(1 + rows * 6))
+    };
+    let text: String = (0..120).map(line).collect();
+    let wrong = out_after(&text, (1300, 800), 24, |lapce, n| {
+        let line = (n * 53 % 30) * 4;
+        jump(lapce, line, [3, 150, 900, 2500][n % 4]);
+    });
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+fn pages_through_prose(height: u32) {
+    let wrong = out_after(&prose(), (1300, height), 7 * 11, |lapce, n| {
+        let lines = [150, 60, 250, 90, 200, 299, 120];
+        match n % 11 {
+            0 => jump(lapce, lines[n / 11], 0),
+            1..=5 => lapce.press_key("PageUp", &[]),
+            _ => lapce.press_key("PageDown", &[]),
+        }
+    });
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+pub fn a_caret_that_goes_by_pages_in_wrapped_prose_is_in_view() {
+    pages_through_prose(800);
+}
+
+pub fn a_caret_that_goes_by_pages_in_wrapped_prose_is_in_a_high_view() {
+    pages_through_prose(1300);
+}
+
 fn jump_about(width: u32, height: u32) {
     let settings = "[editor]\nwrap-style = \"editor-width\"\n";
     let fixture = Fixture::new().file("a.txt", &prose()).settings(settings);
@@ -418,6 +478,37 @@ fn jump_about(width: u32, height: u32) {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The scroll after the one letter is not yet told when the lines are laid out for it.
+pub fn the_first_line_stays_over_each_letter_above_it_at_many_places() {
+    let line = |n: usize| match n % 3 {
+        0 => format!("line {n}\n"),
+        _ => format!("line {n} {}\n", "and more words ".repeat(12 + n % 7 * 8)),
+    };
+    let text: String = (0..200).map(line).collect();
+    let settings =
+        "[editor]\nwrap-style = \"editor-width\"\nsticky-header = false\n";
+    let fixture = Fixture::new().file("a.txt", &text).settings(settings);
+    let mut lapce = Lapce::start(fixture);
+    resized_window_layout(&mut lapce, 1300, 800);
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.settle();
+    let origin = read_first_tab(&lapce, |tab| {
+        editors(tab)[0].window_origin().get_untracked()
+    });
+    let mut wrong = Wrong::default();
+    for step in 0..80 {
+        let by = if step % 4 == 3 { 2.3 } else { -1.7 };
+        turn_wheel(&lapce, origin.x + 60.0, origin.y + 60.0, 0.0, by);
+        lapce.settle();
+        let before = top(&lapce);
+        for n in 0..2 {
+            edit(&mut lapce, 0, "x");
+            wrong.check(&lapce, &before, 1, &format!("step {step}, letter {n}"));
+        }
+    }
+    wrong.assert_none();
 }
 
 /// Runs `f` after so many layouts, or looks at what is laid out.
