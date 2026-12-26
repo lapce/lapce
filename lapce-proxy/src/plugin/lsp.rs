@@ -239,6 +239,7 @@ impl LspClient {
 
         let local_server_rpc = server_rpc.clone();
         let core_rpc = plugin_rpc.core_rpc.clone();
+        let catalog_rpc = plugin_rpc.clone();
         let volt_id_closure = volt_id.clone();
         let name = volt_display_name.clone();
         thread::spawn(move || {
@@ -268,6 +269,10 @@ impl LspClient {
                                 volt_id_closure.author, volt_id_closure.name
                             )),
                         );
+                        let server = local_server_rpc.plugin_id;
+                        if let Err(err) = catalog_rpc.server_stopped(server) {
+                            tracing::error!("{:?}", err);
+                        }
                         return;
                     }
                 };

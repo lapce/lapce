@@ -292,6 +292,10 @@ pub enum ProxyNotification {
         delta: RopeDelta,
         rev: u64,
     },
+    /// The text of an open file is the disk's, which another program has written.
+    TookDiskText {
+        path: PathBuf,
+    },
     /// The text of an open file comes from what `on_disk` stands for.
     TextComesFrom {
         path: PathBuf,
@@ -884,6 +888,10 @@ impl ProxyRpcHandler {
 
     pub fn read_disk_text(&self, path: PathBuf, f: impl ProxyCallback + 'static) {
         self.request_async(ProxyRequest::ReadDiskText { path }, f);
+    }
+
+    pub fn took_disk_text(&self, path: PathBuf) {
+        self.notification(ProxyNotification::TookDiskText { path });
     }
 
     pub fn text_comes_from(&self, path: PathBuf, on_disk: DiskStamp) {

@@ -15,7 +15,12 @@ pub enum FileDiff {
     Modified(PathBuf),
     Added(PathBuf),
     Deleted(PathBuf),
-    Renamed { old: PathBuf, new: PathBuf },
+    /// `edited` where the text is another than the old file's too.
+    Renamed {
+        old: PathBuf,
+        new: PathBuf,
+        edited: bool,
+    },
 }
 
 impl FileDiff {

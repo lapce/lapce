@@ -1,0 +1,249 @@
+//! How an editor that is no diff keeps the first line in view when the rows above it change, and
+//! when its view is made anew. A diff does so for its two sides at once: see [`super::diff_scroll`].
+
+use std::{cell::Cell, collections::HashMap};
+
+use floem::{
+    kurbo::Vec2,
+    reactive::{
+        Effect, Memo, RwSignal, SignalGet, SignalTrack, SignalUpdate, SignalWith,
+    },
+    views::editor::visual_line::VLine,
+};
+use lapce_core::{buffer::rope_text::RopeText, cursor::CursorAffinity};
+use lapce_rpc::buffer::BufferId;
+use lapce_xi_rope::Rope;
+
+use super::{EditorData, view::after_layout};
+use crate::doc::offset_within;
+
+/// How far a view can be from where it was sent: the scroll view takes the nearest pixel of the
+/// screen, which with Lapce's zoom can be half a pixel off and more.
+const ROUNDING: f64 = 1.0;
+
+/// How often the view is helped to where it goes: content whose height is not yet the new one can
+/// hold it short.
+const TRIES: usize = 6;
+
+/// The start of the first row in view, as it was when the view was last scrolled.
+#[derive(Clone, Copy, Debug)]
+struct Held {
+    /// The document, since an editor can be given another.
+    doc: BufferId,
+    offset: usize,
+    /// How much of the row is above the view.
+    into_row: f64,
+    /// Where the view was.
+    at: f64,
+}
+
+#[derive(Debug, Default)]
+pub struct FirstLine {
+    held: Cell<Option<Held>>,
+    /// Where the scroll view has the view. The editor's `viewport` is of the scroll view before,
+    /// till a new one has told.
+    scrolled_to: Cell<f64>,
+    /// Set while the rows are new and the view is not yet at its line. What it does then is no
+    /// scroll of a person.
+    is_going: Cell<bool>,
+    /// Set until a new view has been at its line for two looks: it can have gone to the caret and
+    /// not have told yet.
+    is_new: Cell<bool>,
+    /// Counts the changes of the rows, so that nobody looks after one that has been followed.
+    turn: Cell<u64>,
+    /// Whether the caret has moved in this editor, until the view has gone to it.
+    caret_moved: Cell<bool>,
+}
+
+impl FirstLine {
+    /// The line that `other` holds, for a view beside its own.
+    pub fn copy_from(&self, other: &FirstLine) {
+        self.held.set(other.held.get());
+    }
+
+    /// The view goes elsewhere, whatever becomes of the rows.
+    pub fn let_go(&self) {
+        self.held.set(None);
+    }
+
+    /// Goes along with an edit, to where it puts an offset.
+    pub fn move_along(&self, new_offset: impl Fn(usize) -> usize) {
+        if let Some(held) = self.held.get() {
+            let offset = new_offset(held.offset);
+            self.held.set(Some(Held { offset, ..held }));
+        }
+    }
+}
+
+impl EditorData {
+    /// The view has been scrolled, or its size is another, and `viewport` is told.
+    pub fn note_first_line(&self) {
+        let view = self.viewport().get_untracked();
+        let first = &self.first_line;
+        first.scrolled_to.set(view.y0);
+        let doc = self.doc().buffer_id;
+        let is_there =
+            |held: Held| held.doc == doc && (held.at - view.y0).abs() < ROUNDING;
+        if first.is_going.get()
+            || view.height() <= 0.0
+            || self.diff_rows().is_some()
+            || first.held.get().is_some_and(is_there)
+        {
+            return;
+        }
+        // Of a row above no more is in view than can be from rounding.
+        let row = ((view.y0 + ROUNDING) / self.line_height()).max(0.0) as usize;
+        let into_row = (view.y0 - row as f64 * self.line_height()).max(0.0);
+        first.held.set(Some(Held {
+            doc,
+            offset: self.editor.offset_of_vline(VLine(row)),
+            into_row,
+            at: view.y0,
+        }));
+    }
+
+    /// Where the view shows the first line first, `None` if there is none to go to. A view at the
+    /// start of the text stays there.
+    fn first_line_top(&self) -> Option<f64> {
+        let held = self.first_line.held.get()?;
+        let doc = self.doc();
+        if held.doc != doc.buffer_id || !doc.loaded() {
+            return None;
+        }
+        if held.at <= 0.0 {
+            return Some(0.0);
+        }
+        let offset = held
+            .offset
+            .min(doc.buffer.with_untracked(|buffer| buffer.len()));
+        // The row within the line is known once the line is laid out.
+        self.editor.text_layout(self.editor.line_of_offset(offset));
+        let row = self
+            .editor
+            .vline_of_offset(offset, CursorAffinity::Forward)
+            .get();
+        Some(row as f64 * self.line_height() + held.into_row)
+    }
+
+    /// Lines above the view have more rows than was known, or fewer.
+    pub fn lines_were_laid_out_above(&self) {
+        if !self.first_line.is_going.get() {
+            self.go_to_first_line();
+        }
+    }
+
+    /// The rows can be others, or the view is new: goes back to the first line.
+    fn go_to_first_line(&self) {
+        let first = &self.first_line;
+        if self.diff_rows().is_some() || self.first_line_top().is_none() {
+            first.is_going.set(false);
+            return;
+        }
+        first.is_going.set(true);
+        first.turn.set(first.turn.get() + 1);
+        // A view that is not on screen goes when it comes there.
+        if self.viewport().get_untracked().is_zero_area() {
+            return;
+        }
+        self.look_at_first_line(first.turn.get(), TRIES, false);
+    }
+
+    fn look_at_first_line(&self, turn: u64, tries: usize, has_scrolled: bool) {
+        let editor = self.clone();
+        let look = move || {
+            let first = &editor.first_line;
+            if first.turn.get() != turn {
+                return;
+            }
+            let top = editor.first_line_top();
+            let view = editor.viewport().get_untracked();
+            let y0 = first.scrolled_to.get();
+            if let Some(top) = top
+                && (top - y0).abs() >= ROUNDING
+                && tries > 0
+            {
+                editor.scroll_to().set(Some(Vec2::new(view.x0, top)));
+                return editor.look_at_first_line(turn, tries - 1, true);
+            }
+            if first.is_new.take() {
+                return editor.look_at_first_line(turn, tries, has_scrolled);
+            }
+            first.is_going.set(false);
+            if let Some(held) = first.held.get() {
+                first.held.set(Some(Held { at: y0, ..held }));
+            }
+            // It went to the caret before the view was at its line.
+            if first.caret_moved.take() && has_scrolled {
+                editor.show_caret.set(());
+            }
+        };
+        if !after_layout(self, look) {
+            self.first_line.is_going.set(false);
+        }
+    }
+}
+
+/// The place in `after` of what is at `offset` in `before`, where the one text took the place of
+/// the other: in the same line, or as far as there from the nearest line that is in each text
+/// once. With no such line it is the line of the same number.
+pub fn offset_in_other_text(before: &Rope, after: &Rope, offset: usize) -> usize {
+    let line = before.line_of_offset(offset);
+    let col = offset - before.offset_of_line(line);
+    let (old, new) = (lines_there_once(before), lines_there_once(after));
+    let nearest = old
+        .iter()
+        .filter_map(|(text, old)| Some(((*old)?, (*new.get(text)?)?)))
+        .min_by_key(|(old, _)| (old.abs_diff(line), *old < line));
+    let to = nearest.map_or(line, |(old, new)| (new + line).saturating_sub(old));
+    let to = to.min(after.last_line());
+    let start = after.offset_of_line(to);
+    offset_within(after, (start + col).min(after.line_end_offset(to, true)))
+}
+
+/// The number of each line that `text` has once, `None` for one it has more often.
+fn lines_there_once(text: &Rope) -> HashMap<String, Option<usize>> {
+    let mut lines = HashMap::new();
+    for (n, line) in text.lines(..).enumerate() {
+        lines
+            .entry(line.into_owned())
+            .and_modify(|at| *at = None)
+            .or_insert(Some(n));
+    }
+    lines
+}
+
+/// Has the view of `editor` keep its first line, from when it is made.
+pub fn keep_first_line(editor: RwSignal<EditorData>) {
+    // The scroll view is new, and the editor can have been in another one.
+    let first = editor.with_untracked(|editor| editor.first_line.clone());
+    first.scrolled_to.set(0.0);
+    first.is_new.set(true);
+    let room = Memo::new(move |_| {
+        let viewport = editor.with(EditorData::viewport);
+        viewport.with(|viewport| (viewport.width(), viewport.is_zero_area()))
+    });
+    Effect::new(move |_| {
+        let editor = editor.get();
+        editor.doc_signal().get().cache_rev.track();
+        editor.kind.track();
+        editor.editor.es.track();
+        editor.common.config.track();
+        room.track();
+        editor.go_to_first_line();
+    });
+    let moves_seen = Cell::new(None);
+    Effect::new(move |before: Option<()>| {
+        let editor = editor.get();
+        let cursor = editor.cursor().get();
+        if editor.has_moved_along(&moves_seen, &cursor) || before.is_none() {
+            return;
+        }
+        editor.first_line.caret_moved.set(true);
+        let of = editor.clone();
+        after_layout(&editor, move || {
+            if !of.first_line.is_going.get() {
+                of.first_line.caret_moved.set(false);
+            }
+        });
+    });
+}

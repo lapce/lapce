@@ -2215,7 +2215,7 @@ mod tests {
             ),
         ] {
             let mut syntax = Syntax::init(Path::new(filename));
-            syntax.parse(1, Rope::from(source), None);
+            syntax.parse(1, Rope::from(source), None).unwrap();
             let tree = syntax.layers.as_ref().unwrap().try_tree().unwrap();
             assert!(
                 !tree.root_node().has_error(),

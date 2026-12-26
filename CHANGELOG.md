@@ -16,16 +16,23 @@
 - The mouse wheel glides, and a step of it goes as far as in a browser: 120 pixels on Linux, 100 on Windows, where the system's setting counts, and on macOS about twice as far as before. With Shift it goes sideways
 - A swipe stays in the list or editor it began over, and near an axis on that axis. On Wayland the text goes on after a swipe on a touchpad
 - The wheel over the line numbers and over the hidden lines of a diff scrolls as over the text
+- The caret goes over the hidden lines of a diff in one step, and a jump or a find into them shows them. A diff opens with the caret on its first difference, and has a row for the empty line after a file's last line break
+- Typing in a large diff and changing its width are several times quicker
+- "Go to Next Difference" and "Go to Previous Difference" work again, in a diff
 - When Lapce hits an internal error (a panic), it writes a `crash-*.log` file with a backtrace to its logs folder and shows a notice with the file's path
 
 ### Bug Fixes
 
+- Fix the two sides of a diff, its line numbers and its colours coming apart where a line wraps, and its last lines being out of reach
+- Fix lines of a diff being hidden again at every edit after they were expanded
 - Fix a crash on Windows when a workspace is closed while a plugin still waits for its language server to start
 - End the plugins, language servers and terminals of a window when it is closed and others stay open
 - Fix a crash on closing all tabs of a group, or when another program deletes an open file, with a tab other than the first active
+- Fix a crash on moving a diff's tab to another split or splitting a diff in two directions, and a closed diff keeping the old text of its file in memory
 - Fix a crash, or another tab being moved, when a tab closed while dragged is dropped. Clicks into the editor went nowhere after that
 - Fix a workspace tab staying in its place at every other try to drag it beside another
 - Fix a hairline between boxes that touch
+- Fix Source Control not following a change of `.git/info/exclude` when a folder inside the repository is open
 - Fix incorrect syntax property lookup for Fish, Fluent, Forth, Fortran and F#
 - Fix Run and Debug opening `run.toml` in place of its list, and a restarted run using its old configuration, while `run.toml` is still loading
 - Fix a preview going to the place of the file shown before it
@@ -33,13 +40,23 @@
 - Fix Discard Changes on a file such as `[id].txt` also throwing away the changes of `i.txt`: its name was taken as a pattern
 - Fix Discard Changes on a deleted file taking what is now in its place, such as a folder of its name with new files: Lapce says what is in the way
 - Show a message when git refuses a commit, a checkout or a discard, or leaves the change, with the file's name and git's reason. A refused commit keeps its message in the field, and undo brings back that of one that was made
+- Fix Open Remote File Url, which opened the line above the caret's. It opens all the lines of a selection
+- Fix commands of the palette that did nothing: Previous Error in Workspace, Go To Symbol In Workspace, Toggle Inlay Hints, Copy Remote File Url and Discard File Changes. Discard Workspace Changes and Install current theme file, which did nothing either, are gone
+- Tell a file that is renamed and edited as one change in Source Control, and compare a renamed file with its old one: it was shown as all new
 - Fix a renamed file in Source Control and the explorer: it goes by its new name and tells the old one, and Discard Changes takes it back to the old name. It did nothing, or put another file in the trash that had come to the old path
 - Fix Source Control with a folder open that is inside a repository: files were listed under wrong paths, Discard Changes could put another file in the trash, and an editor's change marks could compare with another file. Its list now also follows what is saved and discarded above the folder, and commits and branches made in a terminal
 - Fix a rename that missed files that were not open, or froze Lapce, with `show-tab` off
 - Fix an open file read half written when another program empties it before writing it
+- Fix a save that rust-analyzer was not told of, so that it never ran `cargo check` after one
+- An open file that another program changes is told to language servers as saved, so that the errors of `cargo check` are renewed
 - Fix an open file that never takes another program's changes when it was opened through a linked folder or a link
 - Fix a crash that lost unsaved text after another program deleted an open file: its tabs now stay with their text, marked as deleted, and a save writes the file again
+- Fix a plugin that exits taking Lapce with it on Windows, unsaved text and all. One that exits or panics now ends alone, on every system, and the language servers it has started run on
+- Fix an update of a plugin that fails and leaves the plugin stopped, with its folder empty or half written: the old version runs on until the new one is whole. A plugin that is off stays off when it is updated
+- Show a message, with the reason, when a plugin stops, does not start or cannot be downloaded. Its button in the list no longer says "Installing" after a failed download, or after an install and an uninstall
 - Show a message when a file can't be saved
+- Fix errors, inlay hints, code lenses, semantic colours, symbols and progress that stayed after the language server that gave them had ended or its plugin was turned off
+- Fix errors of one language server that vanished when another told of the same file
 - Fix a crash, or a message closed that nobody had read, on closing messages with quick clicks on their X
 - Fix the terminal panel growing to its full height, or back, on two quick clicks on its + or on a tab's X
 - Fix a save writing over what another program or window had written to the file: Lapce now marks a file that has changed on disk and asks before it overwrites it
@@ -48,13 +65,19 @@
 - Tell language servers of a renamed file
 - Fix every language server being sent the changes to files of every language: each hears of its own now
 - Fix a file open in two splits losing the caret of one of them on a restart
+- Fix a view that jumped to its caret on a save, on an edit in another split and on a change by another program: it goes to the caret only when that has moved in the view itself
+- Fix an editor or a diff that showed other lines after a split, after its tab was moved or came back to the front, at another width, or after lines came in above by another split or another program: the first line in view stays the first
+- Fix a diff's split showing its hidden lines as they were at first, and with the right side in front
 - Fix a diff left open whose old side could be empty after a restart
 - Fix a freeze after typing into a file before its text was there, as with a large file or a remote workspace
 - Fix Vim's line commands, such as `dd`, taking lines out of a read-only file's view
 - Fix Disable For Workspace being forgotten at a restart, with the plugins disabled everywhere taken as the workspace's own
 - Fix crash on Save All after closing settings (<https://github.com/lapce/lapce/issues/3867>)
+- Fix a crash that lost all unsaved text, or wrong colours, on an undo that brings back lines around one deleted before, in a file with colours, and on replacing selections that touch each other
 - Fix a crash on opening the theme colour settings, and on closing, renaming or deleting a file after they were open
 - Fix a crash on typing after another program made an open file shorter, and keep the caret, selections and snippet placeholders of every editor on a file in place as its text changes
+- Fix a crash that lost all unsaved text, on typing quickly into a file with colours that has letters beyond ASCII, such as `→` or `字`
+- Lapce goes on after a panic in one of its background jobs, such as a find or the colours of a file, and says so. It ended
 - Start without `stderr.log` and `stdout.log` when they cannot be opened, and name a plugin that does not fit in the log instead of panicking
 - Fix typed letters showing late in the find field, the palette and other inputs
 - Fix an inline completion taken right after typing on: the letters typed since stood behind it a second time. One that comes for an older text is no longer shown, and one that is shown goes along with its text, or away with it. Alt+] and Alt+[ show the next and the previous one, and Tab takes only what is shown
@@ -63,8 +86,14 @@
 - Fix the jump to a matching or an enclosing bracket going to a wrong place right after an edit, and the same for the indent of a closing bracket. In a file without colours the jump to the closing one that encloses the caret stopped behind it
 - Fix the text of a question or a message running out of its box: it wraps, and a long name or path is broken
 - Fix a diff that stops before its end after its hidden lines are shown, or does not scroll at all
+- Fix an editor near its end scrolling up when its window gets higher
+- Fix the two sides of a diff standing rows apart after a jump to a hidden line above them
 - Fix errors that the status line counted but that had no mark and were not in the Problems panel, such as Rust's syntax errors
 - Fix the global search building every file it found, not only those in view (<https://github.com/lapce/lapce/issues/4044>)
+- Fix a crash on a search for whole words, on a search for a regular expression that can match nothing, and on the on-screen find, in a text with letters beyond ASCII
+- Fix Next, Previous and Replace that never end with a regular expression that can match nothing, and "^" found at each letter that repeats the first
+- Fix Replace All and the marks of a search going by the text before the last edit
+- Fix the global search never ending for a regular expression with "$" in the middle of a file
 - Fix a plugin that was turned off: it starts when it is turned on again, stays off when a file of its language is opened, and can be uninstalled. An uninstall that fails says so
 - Fix Uninstall Plugin deleting the source folder of a plugin under development, as did an update of one linked into the plugins folder: only what is in the plugins folder goes
 - Fix a line of the search results sitting too high when it is too long for the panel

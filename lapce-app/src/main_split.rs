@@ -41,7 +41,7 @@ use crate::{
     alert::AlertButton,
     code_lens::CodeLensData,
     command::InternalCommand,
-    doc::{DiagnosticData, Doc, DocContent, DocHistory, EditorDiagnostic},
+    doc::{DiagnosticData, Doc, DocContent, EditorDiagnostic},
     editor::{
         EditorData, EditorViewKind,
         diff::DiffEditorData,
@@ -874,37 +874,39 @@ impl MainSplitData {
         }
     }
 
-    pub fn open_file_changes(&self, path: PathBuf) {
-        let (right, _) = self.get_doc(path.clone(), None);
-        let left = Doc::new_history(
-            self.scope,
-            DocContent::History(DocHistory {
-                path: path.clone(),
-                version: "head".to_string(),
-            }),
-            self.editors,
-            self.common.clone(),
-        );
-        let left = Rc::new(left);
-
-        let send = {
-            let left = left.clone();
-            self.scope.create_sender(move |result| {
-                if let Ok(ProxyResponse::BufferHeadResponse { content, .. }) = result
-                {
-                    left.init_content(Rope::from(content));
-                }
-            })
-        };
-        self.common.proxy.get_buffer_head(path, move |result| {
-            send(result);
-        });
+    pub fn open_file_changes(&self, old: PathBuf, path: PathBuf) {
+        let (right, _) = self.get_doc(path, None);
+        let left =
+            Doc::of_the_head(self.scope, old, self.editors, self.common.clone());
 
         self.get_editor_tab_child(
-            EditorTabChildSource::DiffEditor { left, right },
+            EditorTabChildSource::DiffEditor {
+                left: left.clone(),
+                right,
+            },
             false,
             false,
         );
+        // A diff that was open already has its own.
+        self.let_go_of_head(&left);
+    }
+
+    /// Ends the scope of the head's document `doc` if no editor shows it any more. A split diff
+    /// shares it with the one it was split from.
+    fn let_go_of_head(&self, doc: &Rc<Doc>) {
+        let is_head =
+            |content: &DocContent| matches!(content, DocContent::History(_));
+        let is_shown = || {
+            self.editors.with_editors_untracked(|editors| {
+                editors.values().any(|editor| {
+                    let shown = editor.try_doc_untracked();
+                    shown.is_some_and(|shown| Rc::ptr_eq(&shown, doc))
+                })
+            })
+        };
+        if doc.content.with_untracked(is_head) && !is_shown() {
+            dispose_after_update(doc.scope);
+        }
     }
 
     pub fn open_diff_files(&self, left_path: PathBuf, right_path: PathBuf) {
@@ -1352,8 +1354,14 @@ impl MainSplitData {
                         // cannot apply stale diff ranges to the new buffers.
                         diff_editor.left.kind.set(EditorViewKind::Normal);
                         diff_editor.right.kind.set(EditorViewKind::Normal);
+                        let modal = config.core.modal;
+                        diff_editor.left.cursor().set(Cursor::origin(modal));
+                        diff_editor.right.cursor().set(Cursor::origin(modal));
+                        let before = [&diff_editor.left, &diff_editor.right]
+                            .map(|side| side.doc());
                         diff_editor.left.update_doc(left.clone());
                         diff_editor.right.update_doc(right.clone());
+                        before.iter().for_each(|doc| self.let_go_of_head(doc));
                     }
                     true
                 }
@@ -1515,6 +1523,11 @@ impl MainSplitData {
             diff_editor.right.save_doc_position();
             self.editors.remove(diff_editor.right.editor.id());
             self.editors.remove(diff_editor.left.editor.id());
+            // Here and not as its view goes: a view goes too when the diff is moved, and a diff
+            // that was never shown has none. Its effects read the documents, so it is first.
+            dispose_after_update(diff_editor.scope);
+            self.let_go_of_head(&diff_editor.left.doc());
+            self.let_go_of_head(&diff_editor.right.doc());
         }
     }
 
@@ -1960,24 +1973,31 @@ impl MainSplitData {
         if split_len == 0 {
             self.split_remove(parent_split_id);
         } else if split_len == 1 {
-            let parent_parent_split_id =
-                parent_split.with_untracked(|split| split.parent_split)?;
-            let parent_parent_split =
-                splits.get(&parent_parent_split_id).copied()?;
-            let parent_split_index =
-                parent_parent_split.with_untracked(|split| {
-                    split.content_index(&SplitContent::Split(parent_split_id))
-                })?;
-            let orphan = parent_split
-                .try_update(|split| split.children.remove(0))
-                .unwrap();
-            self.split_content_set_parent(&orphan.1, parent_parent_split_id);
-            parent_parent_split.update(|parent_parent_split| {
-                parent_parent_split.children[parent_split_index] = orphan;
-            });
-            self.split_remove(parent_split_id);
+            self.split_replace_with_its_child(parent_split_id)?;
         }
 
+        Some(())
+    }
+
+    /// Puts what is left in a split in the place of the split, with the size it had there.
+    fn split_replace_with_its_child(&self, split_id: SplitId) -> Option<()> {
+        let splits = self.splits.get_untracked();
+        let split = splits.get(&split_id).copied()?;
+        let parent_split_id = split.with_untracked(|split| split.parent_split)?;
+        let parent_split = splits.get(&parent_split_id).copied()?;
+        let index = parent_split.with_untracked(|parent_split| {
+            parent_split.content_index(&SplitContent::Split(split_id))
+        })?;
+        let (_, orphan) =
+            split.try_update(|split| split.children.remove(0)).unwrap();
+        self.split_content_set_parent(&orphan, parent_split_id);
+        parent_split.update(|parent_split| {
+            // The child's own size signal ends with the split.
+            let size = parent_split.children[index].0.get_untracked();
+            parent_split.children[index] =
+                (parent_split.scope.create_rw_signal(size), orphan);
+        });
+        self.split_remove(split_id);
         Some(())
     }
 
@@ -2049,20 +2069,8 @@ impl MainSplitData {
         if split_children.is_empty() {
             self.split_remove(split_id);
         } else if split_children.len() == 1 {
-            if let Some(parent_split_id) = parent_split_id {
-                let parent_split = splits.get(&parent_split_id).copied()?;
-                let split_index = parent_split.with_untracked(|split| {
-                    split.content_index(&SplitContent::Split(split_id))
-                })?;
-                let (_, orphan) =
-                    split.try_update(|split| split.children.remove(0)).unwrap();
-                self.split_content_set_parent(&orphan, parent_split_id);
-                parent_split.update(|parent_split| {
-                    let size = parent_split.children[split_index].0.get_untracked();
-                    parent_split.children[split_index] =
-                        (parent_split.scope.create_rw_signal(size), orphan);
-                });
-                self.split_remove(split_id);
+            if parent_split_id.is_some() {
+                self.split_replace_with_its_child(split_id)?;
             }
         }
 
@@ -2460,7 +2468,36 @@ impl MainSplitData {
         }
     }
 
+    /// The document of the active editor, and with the old text of a diff active, that of the file.
+    pub fn active_doc(&self) -> Option<Rc<Doc>> {
+        let editor = self.active_editor.get_untracked()?;
+        let doc = editor.doc();
+        if !matches!(doc.content.get_untracked(), DocContent::History(_)) {
+            return Some(doc);
+        }
+        self.diff_editors.with_untracked(|diffs| {
+            diffs
+                .values()
+                .find(|diff| diff.left.id() == editor.id())
+                .map(|diff| diff.right.doc())
+        })
+    }
+
     pub fn next_error(&self) {
+        self.go_to_error(next_in_file_errors_offset);
+    }
+
+    pub fn previous_error(&self) {
+        self.go_to_error(previous_in_file_errors_offset);
+    }
+
+    fn go_to_error(
+        &self,
+        from: impl FnOnce(
+            Option<(PathBuf, usize, Position)>,
+            &[(PathBuf, Vec<EditorDiagnostic>)],
+        ) -> (PathBuf, EditorPosition),
+    ) {
         let file_diagnostics =
             self.file_diagnostics_items(DiagnosticSeverity::ERROR);
         if file_diagnostics.is_empty() {
@@ -2477,8 +2514,7 @@ impl MainSplitData {
                 );
                 path.map(|path| (path, offset, position))
             });
-        let (path, position) =
-            next_in_file_errors_offset(active_path, &file_diagnostics);
+        let (path, position) = from(active_path, &file_diagnostics);
         let location = EditorLocation {
             path,
             position: Some(position),
@@ -3229,10 +3265,6 @@ fn next_in_file_errors_offset(
     active_path: Option<(PathBuf, usize, Position)>,
     file_diagnostics: &[(PathBuf, Vec<EditorDiagnostic>)],
 ) -> (PathBuf, EditorPosition) {
-    let place = |diagnostic: &EditorDiagnostic| match diagnostic.range {
-        Some((start, _)) => EditorPosition::Offset(start),
-        None => EditorPosition::Position(diagnostic.diagnostic.range.start),
-    };
     if let Some((active_path, offset, position)) = active_path {
         for (path, diagnostics) in file_diagnostics {
             let next = match path.cmp(&active_path) {
@@ -3245,13 +3277,44 @@ fn next_in_file_errors_offset(
                 Ordering::Greater => diagnostics.first(),
             };
             if let Some(next) = next {
-                return (path.clone(), place(next));
+                return (path.clone(), start_of(next));
             }
         }
     }
 
     let (path, diagnostics) = &file_diagnostics[0];
-    (path.clone(), place(&diagnostics[0]))
+    (path.clone(), start_of(&diagnostics[0]))
+}
+
+fn previous_in_file_errors_offset(
+    active_path: Option<(PathBuf, usize, Position)>,
+    file_diagnostics: &[(PathBuf, Vec<EditorDiagnostic>)],
+) -> (PathBuf, EditorPosition) {
+    if let Some((active_path, offset, position)) = active_path {
+        for (path, diagnostics) in file_diagnostics.iter().rev() {
+            let previous = match path.cmp(&active_path) {
+                Ordering::Greater => None,
+                Ordering::Equal => diagnostics.iter().rfind(|d| match d.range {
+                    Some((start, _)) => start < offset,
+                    None => d.diagnostic.range.start < position,
+                }),
+                Ordering::Less => diagnostics.last(),
+            };
+            if let Some(previous) = previous {
+                return (path.clone(), start_of(previous));
+            }
+        }
+    }
+
+    let (path, diagnostics) = &file_diagnostics[file_diagnostics.len() - 1];
+    (path.clone(), start_of(&diagnostics[diagnostics.len() - 1]))
+}
+
+fn start_of(diagnostic: &EditorDiagnostic) -> EditorPosition {
+    match diagnostic.range {
+        Some((start, _)) => EditorPosition::Offset(start),
+        None => EditorPosition::Position(diagnostic.diagnostic.range.start),
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -3283,5 +3346,67 @@ pub fn dispose_after_update(scope: Scope) {
                 scope.dispose();
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use lsp_types::{Diagnostic, Position, Range};
+
+    use super::{
+        EditorDiagnostic, EditorPosition, next_in_file_errors_offset,
+        previous_in_file_errors_offset,
+    };
+
+    #[test]
+    fn next_and_previous_error_go_from_file_to_file() {
+        // b.rs is open, so its errors have places in its text.
+        let error = |line: u32, offset: Option<usize>| EditorDiagnostic {
+            range: offset.map(|offset| (offset, offset + 1)),
+            diagnostic: Diagnostic {
+                range: Range::new(Position::new(line, 0), Position::new(line, 1)),
+                ..Default::default()
+            },
+        };
+        let errors = [
+            (PathBuf::from("a.rs"), vec![error(1, None), error(2, None)]),
+            (
+                PathBuf::from("b.rs"),
+                vec![error(1, Some(10)), error(2, Some(20))],
+            ),
+            (PathBuf::from("c.rs"), vec![error(1, None), error(2, None)]),
+        ];
+        let line = |line| EditorPosition::Position(Position::new(line, 0));
+        let offset = EditorPosition::Offset;
+        // The caret, by the start of its line, then the previous and the next error.
+        for (from, previous, next) in [
+            (Some(("a.rs", 1)), ("c.rs", line(2)), ("a.rs", line(2))),
+            (Some(("a.rs", 2)), ("a.rs", line(1)), ("b.rs", offset(10))),
+            (Some(("aa.rs", 1)), ("a.rs", line(2)), ("b.rs", offset(10))),
+            (Some(("b.rs", 1)), ("a.rs", line(2)), ("b.rs", offset(20))),
+            (Some(("b.rs", 2)), ("b.rs", offset(10)), ("c.rs", line(1))),
+            (Some(("bb.rs", 1)), ("b.rs", offset(20)), ("c.rs", line(1))),
+            (Some(("c.rs", 1)), ("b.rs", offset(20)), ("c.rs", line(2))),
+            (Some(("c.rs", 2)), ("c.rs", line(1)), ("a.rs", line(1))),
+            (None, ("c.rs", line(2)), ("a.rs", line(1))),
+        ] {
+            let caret = from.map(|(path, line)| {
+                let position = Position::new(line, 0);
+                (PathBuf::from(path), line as usize * 10, position)
+            });
+            for (what, found, expected) in [
+                (
+                    "previous",
+                    previous_in_file_errors_offset(caret.clone(), &errors),
+                    previous,
+                ),
+                ("next", next_in_file_errors_offset(caret, &errors), next),
+            ] {
+                let expected = (PathBuf::from(expected.0), expected.1);
+                assert_eq!(found, expected, "{what} from {from:?}");
+            }
+        }
     }
 }

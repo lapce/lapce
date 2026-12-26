@@ -23,8 +23,11 @@ pub struct Script {
     on_change: Option<Vec<Value>>,
     on_signal: Vec<(Option<String>, Vec<Value>)>,
     completion: Vec<(String, String)>,
+    marks: Option<String>,
     hover: Option<String>,
     exit_on: Option<String>,
+    save: Option<Value>,
+    registers_saves: bool,
 }
 
 impl Script {
@@ -78,9 +81,34 @@ impl Script {
         self
     }
 
+    /// Marks the first word of a file in each way there is, named `name`: an error, an inlay
+    /// hint, a code lens, a symbol and a semantic colour. It also begins to work on something
+    /// that it never ends.
+    pub fn marks(mut self, name: &str) -> Script {
+        self.marks = Some(name.to_string());
+        self.on_open(vec![diagnostic(0, 5, 1, name)])
+    }
+
     /// Answers a hover with `text`, wherever it is.
     pub fn hover(mut self, text: &str) -> Script {
         self.hover = Some(text.to_string());
+        self
+    }
+
+    /// Exits at the first call of [`Fixture::signal_server`].
+    pub fn exit_on_signal(self) -> Script {
+        self.exit_on("signal")
+    }
+
+    /// Asks to be told of each save, with the text if `with_text`.
+    pub fn wants_saves(mut self, with_text: bool) -> Script {
+        self.save = Some(json!({ "includeText": with_text }));
+        self
+    }
+
+    /// Asks to be told of each save once it runs, as rust-analyzer does.
+    pub fn registers_saves(mut self) -> Script {
+        self.registers_saves = true;
         self
     }
 
@@ -113,15 +141,23 @@ pub fn error_at(line: u32, character: u32, message: &str) -> Value {
     })
 }
 
+const NAME: &str = "scripted-language-server";
+
 fn folder(fixture: &Fixture) -> PathBuf {
-    fixture.profile().join("scripted-language-server")
+    fixture.profile().join(NAME)
 }
 
 impl Fixture {
     /// Installs the test plugin and lets Lapce load plugins, still offline, so the scripted
     /// server starts for the workspace's `.txt` files and answers as `script` says.
     pub fn language_server(self, script: Script) -> Fixture {
-        let folder = folder(&self);
+        self.language_server_named(NAME, script)
+    }
+
+    /// The same in a plugin called `name`, beside others. What it receives and its signals are
+    /// not those that the functions below are about.
+    pub fn language_server_named(self, name: &str, script: Script) -> Fixture {
+        let folder = self.profile().join(name);
         std::fs::create_dir_all(&folder).unwrap();
         let script_path = folder.join("script.json");
         let completion: Vec<Value> = script
@@ -135,10 +171,13 @@ impl Fixture {
                 "record": folder.join("received.jsonl"),
                 "on_open": script.on_open,
                 "on_change": script.on_change,
+                "marks": script.marks,
                 "completion": completion,
                 "inline_completion": script.inline_completion,
                 "hover": script.hover.map(|text| json!({ "contents": text })),
                 "exit_on": script.exit_on,
+                "save": script.save,
+                "registers_saves": script.registers_saves,
                 "on_signal": script
                     .on_signal
                     .iter()
@@ -166,12 +205,14 @@ impl Fixture {
             },
         })
         .to_string();
-        let volt = "name = \"scripted-language-server\"\nversion = \"0.1.0\"\n\
-                    display-name = \"Scripted language server\"\nauthor = \"test\"\n\
-                    description = \"test\"\nwasm = \"lapce.wasm\"\n\
-                    [activation]\nworkspace-contains = [\"**/*.txt\"]\n";
+        let volt = format!(
+            "name = \"{name}\"\nversion = \"0.1.0\"\n\
+             display-name = \"Scripted language server\"\nauthor = \"test\"\n\
+             description = \"test\"\nwasm = \"lapce.wasm\"\n\
+             [activation]\nworkspace-contains = [\"**/*.txt\"]\n"
+        );
         self.with_plugins().plugin(
-            "test.scripted-language-server",
+            &format!("test.{name}"),
             &[
                 ("volt.toml", volt.as_bytes()),
                 ("lapce.wasm", plugin_text(&start).as_bytes()),
@@ -209,7 +250,7 @@ impl Fixture {
 
 /// A plugin, in WebAssembly text form, that writes `message` to the host once, on the first
 /// message the host sends it.
-fn plugin_text(message: &str) -> String {
+pub fn plugin_text(message: &str) -> String {
     let data: String = message
         .bytes()
         .map(|b| {
@@ -279,6 +320,15 @@ pub fn serve(script: &Path) -> ! {
             }
         });
     }
+    if script["exit_on"].as_str() == Some("signal") {
+        let signal = PathBuf::from(script["signals"].as_str().unwrap());
+        std::thread::spawn(move || {
+            while !signal.join("signal-0").exists() {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            std::process::exit(0);
+        });
+    }
     while let Some(message) = read_message(&mut input) {
         writeln!(record, "{message}").unwrap();
         let method = message["method"].as_str().unwrap_or_default();
@@ -291,17 +341,60 @@ pub fn serve(script: &Path) -> ! {
         }
         match method {
             "initialize" => {
-                let capabilities = json!({
+                let sync = match &script["save"] {
+                    Value::Null => json!(1),
+                    save => json!({ "openClose": true, "change": 1, "save": save }),
+                };
+                let mut result = json!({
                     "capabilities": {
                         "inlineCompletionProvider": inline_completions.len() > 0,
                         "codeActionProvider": true,
-                        "textDocumentSync": 1,
+                        "textDocumentSync": sync,
                         "completionProvider": {},
                         "documentFormattingProvider": true,
                         "hoverProvider": true,
+                        "workspaceSymbolProvider": true,
                     },
                 });
-                send(json!({ "id": message["id"], "result": capabilities }));
+                if script["marks"].is_string() {
+                    let capabilities = &mut result["capabilities"];
+                    capabilities["inlayHintProvider"] = json!(true);
+                    capabilities["codeLensProvider"] = json!({});
+                    capabilities["documentSymbolProvider"] = json!(true);
+                    capabilities["semanticTokensProvider"] = json!({
+                        "legend": { "tokenTypes": ["keyword"], "tokenModifiers": [] },
+                        "full": true,
+                    });
+                }
+                send(json!({ "id": message["id"], "result": result }));
+            }
+            "initialized" if script["marks"].is_string() => {
+                send(json!({
+                    "method": "$/progress",
+                    "params": {
+                        "token": script["marks"],
+                        "value": { "kind": "begin", "title": script["marks"] },
+                    },
+                }));
+            }
+            _ if script["marks"].is_string()
+                && let Some(result) = mark(method, &script["marks"]) =>
+            {
+                send(json!({ "id": message["id"], "result": result }));
+            }
+            "initialized" if script["registers_saves"] == true => {
+                send(json!({
+                    "id": 1,
+                    "method": "client/registerCapability",
+                    "params": { "registrations": [{
+                        "id": "saves",
+                        "method": "textDocument/didSave",
+                        "registerOptions": {
+                            "includeText": false,
+                            "documentSelector": [{ "pattern": "**/*.txt" }],
+                        },
+                    }] },
+                }));
             }
             "textDocument/didOpen" | "textDocument/didChange" => {
                 let key = if method == "textDocument/didOpen" {
@@ -330,6 +423,18 @@ pub fn serve(script: &Path) -> ! {
             "textDocument/completion" => {
                 send(json!({ "id": message["id"], "result": script["completion"] }))
             }
+            "workspace/symbol" => {
+                let place = json!({ "line": 2, "character": 0 });
+                let symbol = json!({
+                    "name": "a_symbol",
+                    "kind": 12,
+                    "location": {
+                        "uri": opened.lock().unwrap().clone(),
+                        "range": { "start": place, "end": place },
+                    },
+                });
+                send(json!({ "id": message["id"], "result": [symbol] }))
+            }
             "textDocument/hover" => {
                 send(json!({ "id": message["id"], "result": script["hover"] }))
             }
@@ -350,6 +455,30 @@ pub fn serve(script: &Path) -> ! {
         }
     }
     std::process::exit(0)
+}
+
+/// The answer to `method` that marks the first five letters with `name`.
+fn mark(method: &str, name: &Value) -> Option<Value> {
+    let start = json!({ "line": 0, "character": 0 });
+    let range = json!({
+        "start": start,
+        "end": { "line": 0, "character": 5 },
+    });
+    Some(match method {
+        "textDocument/inlayHint" => json!([{ "position": start, "label": name }]),
+        "textDocument/codeLens" => json!([{
+            "range": range,
+            "command": { "title": name, "command": "mark" },
+        }]),
+        "textDocument/documentSymbol" => json!([{
+            "name": name,
+            "kind": 13,
+            "range": range,
+            "selectionRange": range,
+        }]),
+        "textDocument/semanticTokens/full" => json!({ "data": [0, 0, 5, 0, 0] }),
+        _ => return None,
+    })
 }
 
 fn read_message(input: &mut impl BufRead) -> Option<Value> {
