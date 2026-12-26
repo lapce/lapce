@@ -1696,25 +1696,21 @@ impl EditorData {
     }
 
     fn select_inline_completion(&self) {
-        if self
-            .common
-            .inline_completion
-            .with_untracked(|c| c.status == InlineCompletionStatus::Inactive)
-        {
+        if !self.has_inline_completions() {
             return;
         }
 
-        let data = self
+        let item = self
             .common
             .inline_completion
-            .with_untracked(|c| (c.current_item().cloned(), c.start_offset));
+            .with_untracked(|c| c.current_item().cloned());
         self.cancel_inline_completion();
 
-        let (Some(item), start_offset) = data else {
+        let Some(item) = item else {
             return;
         };
 
-        if let Err(err) = item.apply(self, start_offset) {
+        if let Err(err) = item.apply(self) {
             tracing::error!("{:?}", err);
         }
     }
@@ -1728,8 +1724,10 @@ impl EditorData {
             return;
         }
 
+        let config = self.common.config.get_untracked();
         self.common.inline_completion.update(|c| {
             c.next();
+            c.show(&config, &self.doc());
         });
     }
 
@@ -1742,8 +1740,10 @@ impl EditorData {
             return;
         }
 
+        let config = self.common.config.get_untracked();
         self.common.inline_completion.update(|c| {
             c.previous();
+            c.show(&config, &self.doc());
         });
     }
 
@@ -1781,31 +1781,14 @@ impl EditorData {
         };
 
         let offset = self.cursor().with_untracked(|c| c.offset());
-        let line = doc
-            .buffer
-            .with_untracked(|buffer| buffer.line_of_offset(offset));
         let position = doc
             .buffer
             .with_untracked(|buffer| buffer.offset_to_position(offset));
 
         let inline_completion = self.common.inline_completion;
-        let doc = self.doc();
-
-        // Update the inline completion's text if it's already active to avoid flickering
-        let has_relevant = inline_completion.with_untracked(|completion| {
-            let c_line = doc.buffer.with_untracked(|buffer| {
-                buffer.line_of_offset(completion.start_offset)
-            });
-            completion.status != InlineCompletionStatus::Inactive
-                && line == c_line
-                && completion.path == path
-        });
-        if has_relevant {
-            let config = self.common.config.get_untracked();
-            inline_completion.update(|completion| {
-                completion.update_inline_completion(&config, &doc, offset);
-            });
-        }
+        let rev = doc.rev();
+        let request_id = inline_completion.try_update(|c| c.request()).unwrap();
+        let config = self.common.config;
 
         let path2 = path.clone();
         let send = self.scope.create_sender(
@@ -1813,20 +1796,26 @@ impl EditorData {
                 let Some(items) = items else {
                     return;
                 };
+                // Its positions are those of the text it was asked for.
+                if doc.rev() != rev
+                    || !inline_completion.with_untracked(|c| c.waits_for(request_id))
+                {
+                    return;
+                }
                 let items = doc.buffer.with_untracked(|buffer| {
                     items
                         .into_iter()
-                        .map(|item| InlineCompletionItem::from_lsp(buffer, item))
+                        .map(|item| {
+                            InlineCompletionItem::from_lsp(buffer, item, offset)
+                        })
                         .collect()
                 });
                 inline_completion.update(|c| {
-                    c.set_items(items, offset, path2);
-                    c.update_doc(&doc, offset);
+                    c.receive(items, path2);
+                    c.show(&config.get_untracked(), &doc);
                 });
             },
         );
-
-        inline_completion.update(|c| c.status = InlineCompletionStatus::Started);
 
         self.common.proxy.get_inline_completions(
             path,
@@ -1856,7 +1845,7 @@ impl EditorData {
         self.common.inline_completion.with_untracked(|completion| {
             completion.status != InlineCompletionStatus::Inactive
                 && !completion.items.is_empty()
-        })
+        }) && self.doc().inline_completion.with_untracked(Option::is_some)
     }
 
     pub fn select_completion(&self) {

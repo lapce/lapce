@@ -83,6 +83,10 @@
 - Lapce goes on after a panic in one of its background jobs, such as a find or the colours of a file, and says so. It ended
 - Start without `stderr.log` and `stdout.log` when they cannot be opened, and name a plugin that does not fit in the log instead of panicking
 - Fix typed letters showing late in the find field, the palette and other inputs
+- Fix an inline completion taken right after typing on: the letters typed since stood behind it a second time. One that comes for an older text is no longer shown, and one that is shown goes along with its text, or away with it. Alt+] and Alt+[ show the next and the previous one, and Tab takes only what is shown
+- Close the completion list when an edit by another program or in another place moves the word it is for: what an item adds elsewhere, such as an import, went to a wrong place
+- Fix a crash on typing with the completion lens on and letters beyond ASCII
+- Fix the jump to a matching or an enclosing bracket going to a wrong place right after an edit, and the same for the indent of a closing bracket. In a file without colours the jump to the closing one that encloses the caret stopped behind it
 - Fix the text of a question or a message running out of its box: it wraps, and a long name or path is broken
 - Fix a diff that stops before its end after its hidden lines are shown, or does not scroll at all
 - Fix an editor near its end scrolling up when its window gets higher
