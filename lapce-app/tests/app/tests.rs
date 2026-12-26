@@ -1363,6 +1363,22 @@ pub const ALL: &[Test] = &[
         uninstall_leaves_a_theme_plugin_outside_the_plugins_folder,
     ),
     Test::headless_only(
+        "a_plugin_off_for_a_workspace_starts_when_it_is_on_and_can_be_uninstalled",
+        a_plugin_off_for_a_workspace_starts_when_it_is_on_and_can_be_uninstalled,
+    ),
+    Test::headless_only(
+        "a_plugin_that_stops_is_told_once",
+        a_plugin_that_stops_is_told_once,
+    ),
+    Test::headless_only(
+        "a_plugin_that_does_not_start_is_told_once",
+        a_plugin_that_does_not_start_is_told_once,
+    ),
+    Test::headless_only(
+        "a_plugin_that_cannot_be_downloaded_is_told_and_can_be_installed_again",
+        a_plugin_that_cannot_be_downloaded_is_told_and_can_be_installed_again,
+    ),
+    Test::headless_only(
         "a_git_stash_and_its_pop_keep_the_tabs_and_their_text",
         a_git_stash_and_its_pop_keep_the_tabs_and_their_text,
     ),
@@ -10825,6 +10841,144 @@ fn uninstall_leaves_a_theme_plugin_outside_the_plugins_folder() {
     assert!(folder.join("volt.toml").exists());
     uninstall(&mut lapce, &installed);
     lapce.wait_until("the installed one is gone", || !installed.exists());
+}
+
+/// Two files, and a plugin named Volt that is of this text and starts at once.
+fn two_files_and_plugin(wat: &str) -> Fixture {
+    let about = "name = \"volt\"\nversion = \"0.1.0\"\nauthor = \"test\"\n\
+                 display-name = \"Volt\"\ndescription = \"\"\nwasm = \"volt.wat\"\n\
+                 [activation]\nworkspace-contains = [\"**/*.txt\"]\n";
+    let files = [
+        ("volt.toml", about.as_bytes()),
+        ("volt.wat", wat.as_bytes()),
+    ];
+    two_files().with_plugins().plugin("test.volt", &files)
+}
+
+fn a_plugin_off_for_a_workspace_starts_when_it_is_on_and_can_be_uninstalled() {
+    let started = serde_json::json!({
+        "jsonrpc": "2.0",
+        "method": "window/showMessage",
+        "params": { "type": 3, "message": "started" },
+    });
+    let wat = crate::language_server::plugin_text(&started.to_string());
+    let mut lapce = Lapce::start(two_files_and_plugin(&wat));
+    let starts = |lapce: &mut Lapce, times: usize| {
+        lapce.wait_for("the plugin's start", |o| {
+            o.matches("value=\"started\"").count() == times
+        });
+    };
+    starts(&mut lapce, 1);
+    let volt = read_first_tab(&lapce, |tab| {
+        use floem::reactive::SignalGet;
+        let installed = tab.plugin.installed.get_untracked();
+        installed.values().next().unwrap().meta.get_untracked()
+    });
+    let folder = volt.dir.clone().unwrap();
+    let info = volt.info();
+    with_first_tab(&mut lapce, move |tab| {
+        tab.plugin.disable_volt_for_ws(info.clone());
+        tab.plugin.enable_volt_for_ws(info);
+    });
+    starts(&mut lapce, 2);
+    with_first_tab(&mut lapce, move |tab| {
+        tab.plugin.disable_volt_for_ws(volt.info());
+        tab.plugin.uninstall_volt(volt);
+    });
+    lapce.wait_until("its folder is gone", || !folder.exists());
+    lapce.settle();
+    let left = read_first_tab(&lapce, |tab| {
+        use floem::reactive::SignalGet;
+        let plugin = &tab.plugin;
+        let off = plugin.workspace_disabled.get_untracked();
+        (plugin.installed.get_untracked().len(), off.len())
+    });
+    assert_eq!(left, (0, 0));
+    starts(&mut lapce, 2);
+}
+
+/// What a plugin of this text has told in all once Lapce has started.
+fn told_of_plugin(wat: &str) -> Vec<String> {
+    let mut lapce = Lapce::start(two_files_and_plugin(wat));
+    lapce.wait_for("the message", |o| o.contains("Plugin: Volt"));
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    lapce.settle();
+    let mut told = messages(&lapce);
+    // The list of plugins cannot be fetched either, as a test runs offline.
+    told.retain(|text| text.starts_with("Volt"));
+    told
+}
+
+fn a_plugin_that_stops_is_told_once() {
+    let wat = r#"(module
+      (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
+      (memory (export "memory") 1)
+      (func (export "handle_rpc") (call $exit (i32.const 1))))"#;
+    let told =
+        "Volt has stopped: it exited with code 1. Reload Plugin starts it again.";
+    assert_eq!(told_of_plugin(wat), [told]);
+}
+
+fn a_plugin_that_does_not_start_is_told_once() {
+    let told = told_of_plugin("(module (memory (export \"memory\") 1))");
+    assert!(told[0].starts_with("Volt did not start: "), "{told:?}");
+    assert_eq!(told.len(), 1, "{told:?}");
+}
+
+fn a_plugin_that_cannot_be_downloaded_is_told_and_can_be_installed_again() {
+    use floem::reactive::{RwSignal, SignalGet, SignalUpdate};
+    let mut lapce = Lapce::start(two_files().file(
+        "own/volt.toml",
+        "name = \"volt\"\nversion = \"0.1.0\"\nauthor = \"test\"\n\
+         display-name = \"Volt\"\ndescription = \"\"\n",
+    ));
+    // A theme is downloaded by Lapce itself, any other by the proxy.
+    for wasm in [true, false] {
+        let info = lapce_rpc::plugin::VoltInfo {
+            name: "volt".to_string(),
+            version: "0.1.0".to_string(),
+            display_name: format!("Volt {wasm}"),
+            author: "test".to_string(),
+            description: String::new(),
+            repository: None,
+            wasm,
+            updated_at_ts: 0,
+        };
+        let id = info.id();
+        let told = format!("Could not install Volt {wasm}: Lapce runs offline");
+        with_first_tab(&mut lapce, move |tab| {
+            let listed = lapce_app::plugin::AvailableVoltData {
+                info: RwSignal::new(info.clone()),
+                icon: RwSignal::new(None),
+                installing: RwSignal::new(false),
+            };
+            let plugin = &tab.plugin;
+            plugin.all.update(|all| {
+                all.insert(info.id(), listed.clone());
+            });
+            plugin.available.volts.update(|volts| {
+                volts.insert(info.id(), listed);
+            });
+            plugin.install_volt(info);
+        });
+        lapce.wait_for("the message", |o| o.contains(&told));
+        let installing = read_first_tab(&lapce, move |tab| {
+            let all = tab.plugin.all.get_untracked();
+            all[&id].installing.get_untracked()
+        });
+        assert!(!installing, "Install can be pressed again");
+    }
+    // Nor does it say so once it has been installed, for when it is uninstalled.
+    let own = lapce.fixture.workspace().join("own");
+    let volt = lapce_proxy::plugin::wasi::load_volt(&own).unwrap();
+    let id = volt.id();
+    let installing = read_first_tab(&lapce, move |tab| {
+        let installing = tab.plugin.all.get_untracked()[&id].installing;
+        installing.set(true);
+        tab.plugin.volt_installed(&volt, &None);
+        installing.get_untracked()
+    });
+    assert!(!installing, "it is installed");
 }
 
 /// A repository with a.txt and sub/b.txt changed, of which Lapce opens sub.

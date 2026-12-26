@@ -17,20 +17,22 @@ use jsonrpc_lite::{Id, Params};
 use lapce_core::directory::Directory;
 use lapce_rpc::{
     RpcError,
+    core::CoreRpcHandler,
     plugin::{PluginId, VoltID, VoltInfo, VoltMetadata},
     style::LineStyle,
 };
 use lapce_xi_rope::{Rope, RopeDelta};
 use lsp_types::{
-    DocumentFilter, InitializeParams, InitializedParams,
-    TextDocumentContentChangeEvent, TextDocumentIdentifier, Url,
+    DocumentFilter, InitializeParams, InitializedParams, MessageType,
+    ShowMessageParams, TextDocumentContentChangeEvent, TextDocumentIdentifier, Url,
     VersionedTextDocumentIdentifier, WorkDoneProgressParams, WorkspaceFolder,
-    notification::Initialized, request::Initialize,
+    notification::{Initialized, ShowMessage},
+    request::Initialize,
 };
 use parking_lot::Mutex;
 use psp_types::{Notification, Request};
 use wasi_experimental_http_wasmtime::{HttpCtx, HttpState};
-use wasmtime_wasi::{FsPerms, WasiCtxBuilder, p0, p1};
+use wasmtime_wasi::{FsPerms, I32Exit, WasiCtxBuilder, p0, p1};
 
 use self::pipe::WasiPipe;
 use super::{
@@ -364,8 +366,11 @@ pub fn load_volt(path: &Path) -> Result<VoltMetadata> {
     let mut meta: VoltMetadata = toml::from_str(&contents)?;
 
     meta.dir = Some(path.clone());
+    // One whose file is missing keeps it, to be told apart from a theme.
     meta.wasm = meta.wasm.as_ref().and_then(|wasm| {
-        Some(path.join(wasm).canonicalize().ok()?.to_str()?.to_string())
+        let wasm = path.join(wasm);
+        let wasm = wasm.canonicalize().unwrap_or(wasm);
+        Some(wasm.to_str()?.to_string())
     });
     // FIXME: This does `meta.color_themes = Some([])` in case, for example,
     // it cannot find matching files, but in that case it should do `meta.color_themes = None`
@@ -403,6 +408,65 @@ pub fn enable_volt(
         .ok_or_else(|| anyhow!("there is no plugin {id}"))?;
     plugin_rpc.unactivated_volts(vec![meta])?;
     Ok(())
+}
+
+/// Starts `meta` and tells the person if it does not start.
+pub fn start_or_tell(
+    workspace: Option<PathBuf>,
+    configurations: Option<HashMap<String, serde_json::Value>>,
+    plugin_rpc: PluginCatalogRpcHandler,
+    meta: VoltMetadata,
+) {
+    // A theme, which has nothing to start.
+    if meta.wasm.is_none() {
+        return;
+    }
+    let (core_rpc, name) = (plugin_rpc.core_rpc.clone(), meta.display_name.clone());
+    if let Err(err) = start_volt(workspace, configurations, plugin_rpc, meta) {
+        tell_not_started(&core_rpc, &name, &err);
+    }
+}
+
+pub fn tell_not_started(core_rpc: &CoreRpcHandler, name: &str, err: &anyhow::Error) {
+    tracing::error!("{name} did not start: {err:?}");
+    let message = format!(
+        "{name} did not start: {}. Reload Plugin tries it again.",
+        reason(err)
+    );
+    core_rpc.show_error(&format!("Plugin: {name}"), message);
+}
+
+/// Why `err` came about, in one line for a message.
+pub fn reason(err: &anyhow::Error) -> String {
+    match err.downcast_ref::<I32Exit>() {
+        Some(exit) => format!("it exited with code {}", exit.0),
+        None => one_line(&err.root_cause().to_string()),
+    }
+}
+
+fn one_line(text: &str) -> String {
+    const LONGEST: usize = 200;
+    let words: Vec<_> = text.split_whitespace().collect();
+    let line = words.join(" ");
+    let line = line.trim_end_matches('.');
+    match line.char_indices().nth(LONGEST) {
+        Some((end, _)) => format!("{}...", &line[..end]),
+        None => line.to_string(),
+    }
+}
+
+/// What a panic says of itself in `stderr`, in Rust's words or Go's.
+fn panic_text(stderr: &str) -> Option<String> {
+    let lines: Vec<_> = stderr
+        .lines()
+        .skip_while(|line| {
+            !line.contains(" panicked at ") && !line.starts_with("panic: ")
+        })
+        .take_while(|line| {
+            !line.starts_with("note: ") && !line.starts_with("goroutine ")
+        })
+        .collect();
+    (!lines.is_empty()).then(|| one_line(&lines.join(" ")))
 }
 
 /// Ends what waits for a volt once its thread ends.
@@ -504,19 +568,27 @@ pub fn start_volt(
             }
         }
     })?;
-    let plugin_meta = meta.clone();
-    linker.func_wrap("lapce", "host_handle_stderr", move || {
-        if let Ok(msg) = String::from_utf8(stderr.read_all()) {
-            tracing_log::log::log!(target: &format!("lapce_proxy::plugin::wasi::{}::{}", plugin_meta.author, plugin_meta.name), tracing_log::log::Level::Debug, "{msg}");
+    let log_target =
+        format!("lapce_proxy::plugin::wasi::{}::{}", meta.author, meta.name);
+    let log_stderr = move || {
+        let msg = String::from_utf8(stderr.read_all()).unwrap_or_default();
+        if !msg.is_empty() {
+            tracing_log::log::log!(target: &log_target, tracing_log::log::Level::Debug, "{msg}");
         }
+        msg
+    };
+    let to_log = log_stderr.clone();
+    linker.func_wrap("lapce", "host_handle_stderr", move || {
+        to_log();
     })?;
     linker.module(&mut store, "", &module)?;
     let local_rpc = rpc.clone();
     let (fits_tx, fits_rx) = std::sync::mpsc::channel();
     let volt_id = meta.id();
+    let name = meta.display_name.clone();
     thread::spawn(move || {
         // Also when a function of the host panics, which goes on through the volt.
-        let _ends = EndsIo(local_rpc);
+        let volt = EndsIo(local_rpc);
         let handle_rpc =
             linker
                 .instantiate(&mut store, &module)
@@ -543,8 +615,24 @@ pub fn start_volt(
             // After an exit or a panic its memory is in no state to go on with.
             if let Err(err) = handle_rpc.call(&mut store, ()) {
                 tracing::error!("the plugin {volt_id} has stopped: {err:?}");
+                let why =
+                    panic_text(&log_stderr()).unwrap_or_else(|| reason(&err.into()));
+                let message = ShowMessageParams {
+                    typ: MessageType::ERROR,
+                    message: format!(
+                        "{name} has stopped: {why}. Reload Plugin starts it again."
+                    ),
+                };
+                // After what it has still sent itself.
+                volt.0.handle_rpc(PluginServerRpc::HostNotification {
+                    method: ShowMessage::METHOD.to_string(),
+                    params: Params::from(serde_json::to_value(message).unwrap()),
+                    from: String::new(),
+                });
                 return;
             }
+            // So that what it writes later is told from this.
+            log_stderr();
         }
     });
 

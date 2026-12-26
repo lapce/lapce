@@ -15,7 +15,8 @@ use floem::{
 use indexmap::IndexMap;
 use lapce_core::{command::EditCommand, directory::Directory, mode::Mode};
 use lapce_proxy::plugin::{
-    download_volt, remove_volt_folder, volt_icon, wasi::find_all_volts,
+    download_volt, remove_volt_folder, volt_icon,
+    wasi::{find_all_volts, reason},
 };
 use lapce_rpc::{
     core::{CoreNotification, CoreRpcHandler},
@@ -243,6 +244,7 @@ impl PluginData {
 
     pub fn volt_installed(&self, volt: &VoltMetadata, icon: &Option<Vec<u8>>) {
         let volt_id = volt.id();
+        self.set_installing(&volt_id, false);
         let (existing, is_latest, volt_data) = self
             .installed
             .try_update(|installed| {
@@ -500,19 +502,15 @@ impl PluginData {
     }
 
     pub fn install_volt(&self, info: VoltInfo) {
-        self.available.volts.with_untracked(|volts| {
-            if let Some(volt) = volts.get(&info.id()) {
-                volt.installing.set(true);
-            };
-        });
+        self.set_installing(&info.id(), true);
         if info.wasm {
             self.common.proxy.install_volt(info);
         } else {
             let plugin = self.clone();
-            let send = self.common.scope.create_sender(move |result| {
-                if let Ok((meta, icon)) = result {
-                    plugin.volt_installed(&meta, &icon);
-                }
+            let volt = info.clone();
+            let send = self.common.scope.create_sender(move |result| match result {
+                Ok((meta, icon)) => plugin.volt_installed(&meta, &icon),
+                Err(err) => plugin.volt_not_installed(&volt, &reason(&err)),
             });
             std::thread::spawn(move || {
                 let download = || -> Result<(VoltMetadata, Option<Vec<u8>>)> {
@@ -524,6 +522,23 @@ impl PluginData {
                 send(download());
             });
         }
+    }
+
+    /// Tells that `volt` could not be installed, and why.
+    pub fn volt_not_installed(&self, volt: &VoltInfo, why: &str) {
+        self.set_installing(&volt.id(), false);
+        self.common.show_error(
+            "Install Plugin",
+            format!("Could not install {}: {why}", volt.display_name),
+        );
+    }
+
+    fn set_installing(&self, id: &VoltID, installing: bool) {
+        self.all.with_untracked(|all| {
+            if let Some(volt) = all.get(id) {
+                volt.installing.set(installing);
+            }
+        });
     }
 
     pub fn plugin_disabled(&self, id: &VoltID) -> bool {

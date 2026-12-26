@@ -15,7 +15,7 @@ use lapce_rpc::{
 };
 use serde_json::{Value, json};
 
-use super::{find_volts, load_volt, start_volt, unflatten_map};
+use super::{find_volts, load_volt, start_or_tell, start_volt, unflatten_map};
 use crate::plugin::{
     PluginCatalogNotification, PluginCatalogRpc, PluginCatalogRpcHandler,
     psp::PluginServerRpcHandler,
@@ -242,7 +242,13 @@ fn test_load_volt() {
             description: "very useful plugin".to_string(),
             icon: Some("icon.svg".to_string()),
             repository: Some("https://github.com/lapce".to_string()),
-            wasm: None,
+            // Its file is missing, which the start tells.
+            wasm: parent_path
+                .canonicalize()
+                .unwrap()
+                .join("lapce.wasm")
+                .to_str()
+                .map(ToOwned::to_owned),
             color_themes: Some(Vec::new()),
             icon_themes: Some(Vec::new()),
             dir: parent_path.canonicalize().ok(),
@@ -729,20 +735,23 @@ fn what_a_volt_writes_as_an_error_is_in_the_log() {
       (call $host_handle_stderr)
       (call $write (i32.const 2) (i32.const 5000) (i32.const 3))
       (call $host_handle_stderr)
+      (call $write (i32.const 2) (i32.const 5100) (i32.const 3))
       (call $tell (i32.const 5200) (i32.const 4))";
     let started = Started::new(folder.path(), &volt_that(WASI, 1, &texts, then));
     assert_eq!(started.told(), "told");
-    let of_volt: Vec<_> = heard
-        .try_iter()
+    // The last once it is done with the message, though it does not ask for it.
+    let next = || heard.recv_timeout(Duration::from_secs(10)).ok();
+    let of_volt: Vec<_> = std::iter::from_fn(next)
         .filter(|(target, _)| target == "lapce_proxy::plugin::wasi::test::volt")
         .map(|(_, text)| text)
+        .take(3)
         .collect();
-    assert_eq!(of_volt, ["onetwo", "one"]);
+    assert_eq!(of_volt, ["onetwo", "one", "two"]);
 }
 
 /// Starts a [`volt`] that does `end` after its first message, beside another, in a process of its
 /// own, as one that ends Lapce would end the other tests too.
-fn ends_alone(test: &str, end: &str) {
+fn ends_alone(test: &str, end: &str, why: &str) {
     if !is_alone(&format!("plugin::wasi::tests::{test}")) {
         return;
     }
@@ -752,6 +761,10 @@ fn ends_alone(test: &str, end: &str) {
     assert_eq!(other.told(), "message 2");
     let one = Started::new(one.path(), &volt(end));
     assert_eq!(one.told(), "message 1");
+    let told = one.told();
+    let stopped = format!("Volt has stopped: {why}");
+    assert!(told.starts_with(&stopped), "{told}");
+    assert!(told.ends_with(". Reload Plugin starts it again."), "{told}");
     let send = |started: &Started| {
         let plugin = &started.plugin;
         plugin.server_notification("test/any", Value::Null, None, None, false);
@@ -765,18 +778,30 @@ fn ends_alone(test: &str, end: &str) {
 #[test]
 fn a_volt_that_exits_ends_alone() {
     let end = "(call $proc_exit (i32.const 1))";
-    ends_alone("a_volt_that_exits_ends_alone", end);
+    ends_alone(
+        "a_volt_that_exits_ends_alone",
+        end,
+        "it exited with code 1.",
+    );
 }
 
 #[test]
 fn a_volt_that_exits_without_an_error_ends_alone() {
     let end = "(call $proc_exit (i32.const 0))";
-    ends_alone("a_volt_that_exits_without_an_error_ends_alone", end);
+    ends_alone(
+        "a_volt_that_exits_without_an_error_ends_alone",
+        end,
+        "it exited with code 0.",
+    );
 }
 
 #[test]
 fn a_volt_that_panics_ends_alone() {
-    ends_alone("a_volt_that_panics_ends_alone", "unreachable");
+    ends_alone(
+        "a_volt_that_panics_ends_alone",
+        "unreachable",
+        "wasm trap: ",
+    );
 }
 
 #[test]
@@ -784,7 +809,90 @@ fn a_volt_whose_call_into_lapce_fails_ends_alone() {
     // A place outside the volt's memory, which WASI answers with a trap.
     let end = "(drop (call $fd_write
         (i32.const 1) (i32.const -8) (i32.const 1) (i32.const 8)))";
-    ends_alone("a_volt_whose_call_into_lapce_fails_ends_alone", end);
+    ends_alone("a_volt_whose_call_into_lapce_fails_ends_alone", end, "");
+}
+
+#[test]
+fn a_panic_is_told_by_the_plugins_own_text() {
+    let said = "\nthread '<unnamed>' panicked at src/main.rs:5:9:\nno server\n\
+                note: run with `RUST_BACKTRACE=1` environment variable";
+    let folder = tempfile::tempdir().unwrap();
+    let then = format!(
+        "(call $write (i32.const 2) (i32.const 5000) (i32.const {})) unreachable",
+        said.len()
+    );
+    let wat = volt_that(WASI, 1, &[(5000, &said.replace('\n', "\\n"))], &then);
+    let started = Started::new(folder.path(), &wat);
+    assert_eq!(
+        started.told(),
+        "Volt has stopped: thread '<unnamed>' panicked at src/main.rs:5:9: no server. \
+         Reload Plugin starts it again."
+    );
+}
+
+#[test]
+fn only_what_a_plugin_wrote_as_it_ended_is_the_reason() {
+    let panic =
+        "a line of its own\\nthread '<unnamed>' panicked at src/main.rs:5:9:\\nno";
+    let len = panic.replace("\\n", "\n").len();
+    let panics =
+        format!("(call $write (i32.const 2) (i32.const 5100) (i32.const {len}))");
+    let its_text = "thread '<unnamed>' panicked at src/main.rs:5:9: no";
+    for (at_end, why) in [(panics.as_str(), its_text), ("", "wasm trap: ")] {
+        let folder = tempfile::tempdir().unwrap();
+        let then = format!(
+            "(if (i32.eq (global.get $messages) (i32.const 2))
+              (then {at_end} unreachable))
+            (call $write (i32.const 2) (i32.const 5000) (i32.const 6))"
+        );
+        let texts = [(5000, "asked "), (5100, panic)];
+        let wat = volt_that(WASI, 0, &texts, &then);
+        let told = Started::new(folder.path(), &wat).told();
+        let stopped = format!("Volt has stopped: {why}");
+        assert!(told.starts_with(&stopped), "{told}");
+        assert!(!told.contains("asked"), "{told}");
+    }
+}
+
+#[test]
+fn a_plugin_without_its_wasm_file_is_told() {
+    let folder = tempfile::tempdir().unwrap();
+    let about = "name = \"volt\"\nversion = \"0.1.0\"\nauthor = \"test\"\n\
+                 display-name = \"Volt\"\ndescription = \"\"\nwasm = \"not-built.wasm\"\n";
+    fs::write(folder.path().join("volt.toml"), about).unwrap();
+    let volt = load_volt(folder.path()).unwrap();
+    let core_rpc = CoreRpcHandler::new();
+    let catalog =
+        PluginCatalogRpcHandler::new(core_rpc.clone(), ProxyRpcHandler::new());
+    start_or_tell(None, None, catalog, volt);
+    let Ok(CoreRpc::Notification(rpc)) = core_rpc.rx().try_recv() else {
+        panic!("nothing is told");
+    };
+    let CoreNotification::ShowMessage { message, .. } = *rpc else {
+        panic!("something else is told");
+    };
+    assert!(message.message.starts_with("Volt did not start: "));
+}
+
+#[test]
+fn a_theme_is_not_told_as_one_that_did_not_start() {
+    let folder = tempfile::tempdir().unwrap();
+    let about = "name = \"theme\"\nversion = \"0.1.0\"\nauthor = \"test\"\n\
+                 display-name = \"Theme\"\ndescription = \"\"\n";
+    fs::write(folder.path().join("volt.toml"), about).unwrap();
+    let theme = load_volt(folder.path()).unwrap();
+    let core_rpc = CoreRpcHandler::new();
+    let catalog =
+        PluginCatalogRpcHandler::new(core_rpc.clone(), ProxyRpcHandler::new());
+    start_or_tell(None, None, catalog, theme);
+    assert!(core_rpc.rx().try_recv().is_err());
+}
+
+#[test]
+fn a_reason_is_one_line() {
+    let reason = |text: String| super::reason(&anyhow::anyhow!(text).context("why"));
+    assert_eq!(reason("one\n   two.\n".to_string()), "one two");
+    assert_eq!(reason("\u{e9}".repeat(300)), "\u{e9}".repeat(200) + "...");
 }
 
 #[test]

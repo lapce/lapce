@@ -32,7 +32,7 @@ use super::{
     PluginCatalogNotification, PluginCatalogRpcHandler,
     dap::{DapClient, DapRpcHandler, DebuggerData},
     psp::{CloneableCallback, PluginServerRpc, PluginServerRpcHandler, RpcCallback},
-    wasi::{load_all_volts, start_volt},
+    wasi::{load_all_volts, start_or_tell, tell_not_started},
 };
 use crate::plugin::{
     install_volt, installed_folder, psp::PluginHandlerNotification, remove_volt,
@@ -230,11 +230,7 @@ impl PluginCatalog {
                 tracing::debug!("{:?} {:?}", id, configurations);
                 let plugin_rpc = self.plugin_rpc.clone();
                 thread::spawn(move || {
-                    if let Err(err) =
-                        start_volt(workspace, configurations, plugin_rpc, meta)
-                    {
-                        tracing::error!("{:?}", err);
-                    }
+                    start_or_tell(workspace, configurations, plugin_rpc, meta);
                 });
             }
         }
@@ -640,10 +636,12 @@ impl PluginCatalog {
                 let plugin_rpc = self.plugin_rpc.clone();
                 let extra_plugin_paths = self.extra_plugin_paths.clone();
                 thread::spawn(move || {
+                    let core_rpc = plugin_rpc.core_rpc.clone();
+                    let name = volt.display_name.clone();
                     if let Err(err) =
                         enable_volt(plugin_rpc, &extra_plugin_paths, volt)
                     {
-                        tracing::error!("{:?}", err);
+                        tell_not_started(&core_rpc, &name, &err);
                     }
                 });
             }
@@ -825,6 +823,7 @@ mod tests {
     use std::{
         collections::{HashMap, HashSet},
         fs,
+        io::{Read, Write},
         path::{Path, PathBuf},
         thread,
         time::Duration,
@@ -1014,6 +1013,108 @@ mod tests {
             proxy.turn_off_and_on();
         }
         assert_eq!(proxy.told_within(2), None, "it started once each time");
+    }
+
+    /// Serves `folder` as the plugin that is asked for, to as many as ask, and gives the address.
+    fn serve(folder: &Path) -> String {
+        let mut archive = tar::Builder::new(flate2::write::GzEncoder::new(
+            Vec::new(),
+            flate2::Compression::fast(),
+        ));
+        archive.append_dir_all(".", folder).unwrap();
+        let archive = archive.into_inner().unwrap().finish().unwrap();
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", server.local_addr().unwrap());
+        let at = format!("{address}/archive");
+        thread::spawn(move || {
+            for client in server.incoming() {
+                let mut client = client.unwrap();
+                let (mut request, mut byte) = (Vec::new(), [0]);
+                while !request.ends_with(b"\r\n\r\n") {
+                    client.read_exact(&mut byte).unwrap();
+                    request.extend(byte);
+                }
+                let body = if request.starts_with(b"GET /archive ") {
+                    &archive
+                } else {
+                    at.as_bytes()
+                };
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
+                    body.len()
+                );
+                client.write_all(head.as_bytes()).unwrap();
+                client.write_all(body).unwrap();
+            }
+        });
+        address
+    }
+
+    /// Does with a plugin that does `end` after its first message all that can be done with one,
+    /// where each start of it tells `starts`.
+    fn all_can_be_done(end: &str, starts: [&str; 2]) {
+        let proxy =
+            Proxy::start_volt(Place::Installed, AT_ONCE, false, |_| volt(end));
+        let started = |what: &str| {
+            assert_eq!([proxy.told(), proxy.told()], starts, "{what}");
+            assert_eq!(proxy.told_within(1), None, "{what}: once");
+        };
+        started("the start");
+        proxy.proxy.disable_volt(proxy.volt.info());
+        assert_eq!(proxy.told_within(1), None, "off");
+        proxy.proxy.enable_volt(proxy.volt.info());
+        started("on");
+        proxy.proxy.reload_volt(proxy.volt.clone());
+        started("reloaded");
+        let registry = serve(proxy.volt.dir.as_ref().unwrap());
+        // SAFETY: the test is alone in its process, and nothing else reads the environment now.
+        unsafe { std::env::set_var(crate::plugin::TEST_REGISTRY, registry) };
+        proxy.proxy.install_volt(proxy.volt.info());
+        started("updated");
+        proxy.uninstall();
+    }
+
+    #[test]
+    fn all_can_be_done_with_a_plugin_that_runs() {
+        if is_alone(
+            "plugin::catalog::tests::all_can_be_done_with_a_plugin_that_runs",
+        ) {
+            all_can_be_done("", ["message 1", "message 2"]);
+        }
+    }
+
+    #[test]
+    fn all_can_be_done_with_a_plugin_that_has_stopped() {
+        if is_alone(
+            "plugin::catalog::tests::all_can_be_done_with_a_plugin_that_has_stopped",
+        ) {
+            let stopped = "Volt has stopped: it exited with code 3. \
+                           Reload Plugin starts it again.";
+            let end = "(call $proc_exit (i32.const 3))";
+            all_can_be_done(end, ["message 1", stopped]);
+        }
+    }
+
+    #[test]
+    fn a_plugin_that_does_not_start_is_told() {
+        if !is_alone("plugin::catalog::tests::a_plugin_that_does_not_start_is_told")
+        {
+            return;
+        }
+        let proxy = Proxy::start_volt(Place::Installed, AT_ONCE, false, |_| {
+            "(module (import \"lapce\" \"no_such\" (func)))".to_string()
+        });
+        let starts = || {
+            let told = proxy.told();
+            assert!(told.starts_with("Volt did not start: "), "{told}");
+            assert!(told.contains("lapce::no_such"), "{told}");
+            assert!(told.ends_with(". Reload Plugin tries it again."), "{told}");
+            assert_eq!(proxy.told_within(1), None, "once");
+        };
+        starts();
+        proxy.proxy.reload_volt(proxy.volt.clone());
+        starts();
+        proxy.uninstall();
     }
 
     #[test]
