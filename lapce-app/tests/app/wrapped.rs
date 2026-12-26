@@ -171,3 +171,31 @@ pub fn a_scroll_through_rows_that_are_known_lays_nothing_out() {
     assert_eq!(layouts(18.0), 0);
     assert_eq!(layouts(-18.0), 0);
 }
+
+/// With the setting on, the last line can stand at the top of the view.
+pub fn the_end_of_the_scroll_goes_along_with_its_setting() {
+    let mut lapce = long_wrapped();
+    let settings = lapce.fixture.profile().join("config/settings.toml");
+    let base = std::fs::read_to_string(&settings).unwrap();
+    for beyond in [true, false, true] {
+        let set = format!("scroll-beyond-last-line = {beyond}");
+        let text = base.replace("scroll-beyond-last-line = false", &set);
+        std::fs::write(&settings, text).unwrap();
+        read_first_tab(&lapce, |tab| tab.reload_config());
+        lapce.settle();
+        let (height, rows) = heights(&lapce);
+        let more = in_editor(&lapce, move |editor| {
+            let config = editor.common.config.get_untracked();
+            let view = editor.viewport().get_untracked();
+            match beyond {
+                true => view.height() - config.editor.line_height() as f64,
+                false => 0.0,
+            }
+        });
+        let expected = rows + more;
+        assert!(
+            (height - expected).abs() < 1.5,
+            "{set}: {height}, {expected}"
+        );
+    }
+}
