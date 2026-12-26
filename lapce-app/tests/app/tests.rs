@@ -1532,6 +1532,53 @@ pub const ALL: &[Test] = &[
         an_error_of_no_width_has_a_mark_and_is_listed,
     ),
     Test::headless_only(
+        "previous_error_goes_from_each_to_the_one_before",
+        previous_error_goes_from_each_to_the_one_before,
+    ),
+    Test::headless_only(
+        "a_workspace_symbol_is_found_and_gone_to",
+        a_workspace_symbol_is_found_and_gone_to,
+    ),
+    Test::headless_only(
+        "toggle_inlay_hints_writes_the_setting",
+        toggle_inlay_hints_writes_the_setting,
+    ),
+    Test::headless_only(
+        "the_remote_url_of_the_active_file_is_copied",
+        the_remote_url_of_the_active_file_is_copied,
+    ),
+    Test::headless_only(
+        "discard_file_changes_restores_the_active_file",
+        discard_file_changes_restores_the_active_file,
+    ),
+    Test::headless_only(
+        "discard_file_changes_asks_for_unsaved_text_first",
+        discard_file_changes_asks_for_unsaved_text_first,
+    ),
+    Test::headless_only(
+        "the_old_text_of_a_diff_is_of_the_active_file_too",
+        the_old_text_of_a_diff_is_of_the_active_file_too,
+    ),
+    #[cfg(target_os = "linux")]
+    Test::headless_only(
+        "discard_file_changes_of_a_new_name_keeps_its_unsaved_text_in_the_tab",
+        discard_file_changes_of_a_new_name_keeps_its_unsaved_text_in_the_tab,
+    ),
+    #[cfg(target_os = "linux")]
+    Test::inner(
+        "inner_discards_an_active_new_file",
+        inner_discards_an_active_new_file,
+    ),
+    #[cfg(target_os = "linux")]
+    Test::inner(
+        "inner_discards_an_active_renamed_file",
+        inner_discards_an_active_renamed_file,
+    ),
+    Test::headless_only(
+        "discard_file_changes_tells_of_a_file_without_a_change",
+        discard_file_changes_tells_of_a_file_without_a_change,
+    ),
+    Test::headless_only(
         "next_error_goes_from_each_to_the_next",
         next_error_goes_from_each_to_the_next,
     ),
@@ -12228,6 +12275,295 @@ fn next_error_goes_from_each_to_the_next() {
         carets.push(editors_on(&lapce, "a.txt")[0].caret);
     }
     assert_eq!(carets, [4, 7, 8, 13, 4, 7]);
+}
+
+fn previous_error_goes_from_each_to_the_one_before() {
+    let errors = vec![
+        error_over((0, 4), (0, 4), "between"),
+        error_over((0, 90), (0, 95), "past the line's end"),
+        error_over((1, 0), (1, 0), "empty line"),
+        error_over((70, 3), (80, 1), "past the text's end"),
+    ];
+    let mut lapce = open_with_errors("one two\n\nend\n", errors, "4");
+    with_first_tab(&mut lapce, |tab| {
+        use floem::reactive::{SignalGet, SignalUpdate};
+        use lapce_core::cursor::CursorAffinity;
+        let editor = tab.main_split.active_editor.get_untracked().unwrap();
+        editor
+            .cursor()
+            .update(|c| c.set_offset(0, CursorAffinity::Backward, false, false));
+    });
+    lapce.settle();
+    let mut carets = Vec::new();
+    for _ in 0..6 {
+        lapce.run_command("Previous Error");
+        lapce.settle();
+        carets.push(editors_on(&lapce, "a.txt")[0].caret);
+    }
+    assert_eq!(carets, [13, 8, 7, 4, 13, 8]);
+}
+
+fn a_workspace_symbol_is_found_and_gone_to() {
+    let mut lapce = heard_of_by_a_server("a\nb\nc\nd\n");
+    lapce.run_command("Go To Symbol In Workspace");
+    lapce.wait_for("the symbol", |o| o.contains("a_symbol"));
+    lapce.press_key("Enter", &[]);
+    lapce.settle();
+    lapce.wait_until_app("the caret at the symbol", |lapce| {
+        editors_on(lapce, "a.txt")[0].caret == 4
+    });
+}
+
+/// Lapce with a.txt open and heard of by a language server.
+fn heard_of_by_a_server(text: &str) -> Lapce {
+    use crate::language_server::Script;
+    let fixture = Fixture::new().file("a.txt", text);
+    let mut lapce = Lapce::start(fixture.language_server(Script::new()));
+    open_confirmed(&mut lapce, "a.txt");
+    let fixture = lapce.fixture.clone();
+    lapce.wait_until("the server has the file", || {
+        let all = fixture.server_received();
+        all.iter().any(|m| m["method"] == "textDocument/didOpen")
+    });
+    lapce
+}
+
+fn toggle_inlay_hints_writes_the_setting() {
+    let mut fixture = Fixture::new().file("a.txt", "alpha\n");
+    // Headless, Lapce reads its settings at the start alone.
+    for on in [false, true] {
+        let mut lapce = Lapce::start(fixture);
+        editor_on_a_txt(&mut lapce);
+        lapce.run_command("Toggle Inlay Hints");
+        fixture = lapce.fixture.clone();
+        let settings = fixture.profile().join("config/settings.toml");
+        let settings = std::fs::read_to_string(settings).unwrap();
+        let line = format!("enable-inlay-hints = {on}");
+        assert!(settings.contains(&line), "{settings}");
+    }
+}
+
+fn add_a_remote(folder: &std::path::Path) {
+    let remote = "https://example.invalid/someone/project.git";
+    for (key, value) in [
+        ("remote.origin.url", remote),
+        ("remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"),
+        ("branch.main.remote", "origin"),
+        ("branch.main.merge", "refs/heads/main"),
+    ] {
+        git_in(folder, &["config", key, value]);
+    }
+}
+
+fn the_remote_url_of_the_active_file_is_copied() {
+    let fixture = Fixture::new()
+        .file("dir/a.txt", "one\ntwo\nthree\nfour\n")
+        .git("main", &[])
+        .file("dir/b.txt", "not in git yet\n");
+    let folder = fixture.workspace().to_path_buf();
+    add_a_remote(&folder);
+    let commit = git_in(&folder, &["rev-parse", "HEAD"]);
+    let mut lapce = Lapce::start(fixture);
+    lapce.settle();
+    lapce.click_node("Label value=\"dir\"");
+    lapce.settle();
+    open_confirmed(&mut lapce, "a.txt");
+    let shift: &[&str] = &["shift"];
+    for (keys, lines) in [
+        (&[("ArrowUp", &[][..]); 5][..], "L1"),
+        (&[("ArrowDown", &[][..])], "L2"),
+        (&[("ArrowRight", shift)], "L2"),
+        (&[("ArrowDown", shift)], "L2-L3"),
+        // Up to the start of line 4, with nothing of it.
+        (&[("ArrowDown", shift), ("Home", shift)], "L2-L3"),
+        (&[("ArrowRight", shift)], "L2-L4"),
+        (&[("Home", &[]), ("ArrowUp", shift)], "L3"),
+        (&[("ArrowUp", shift)], "L2-L3"),
+    ] {
+        for (key, held) in keys {
+            lapce.press_key(key, held);
+        }
+        read_first_tab(&mut lapce, |_| {
+            floem::Clipboard::set_contents("before".to_string()).unwrap()
+        });
+        lapce.run_command("Copy Remote File Url");
+        let url = format!(
+            "https://example.invalid/someone/project/blob/{}/dir/a.txt#{lines}",
+            commit.trim()
+        );
+        let what = format!("{lines} in the clipboard after {keys:?}");
+        lapce.wait_until_app(&what, move |lapce| {
+            let copied = read_first_tab(lapce, |_| floem::Clipboard::get_contents());
+            copied.is_ok_and(|copied| copied == url)
+        });
+    }
+}
+
+fn a_changed_file() -> Lapce {
+    let fixture = Fixture::new()
+        .file("a.txt", "alpha\n")
+        .file("b.txt", "beta\n")
+        .git("main", &[("a.txt", "changed\n"), ("b.txt", "changed\n")]);
+    let mut lapce = Lapce::start(fixture);
+    lapce.wait_for("the change mark", |o| {
+        has_node(o, "Button \"Source Control\" value=\"main*\"")
+    });
+    open_confirmed(&mut lapce, "a.txt");
+    lapce
+}
+
+const DISCARD: &str = "Label value=\"Discard Changes\"";
+
+fn discard_file_changes_restores_the_active_file() {
+    let mut lapce = a_changed_file();
+    lapce.run_command("Discard File Changes");
+    assert!(!has_node(&lapce.snapshot(), DISCARD), "nothing to ask");
+    lapce.wait_until_app("a.txt as committed", |lapce| {
+        active_editor_text(lapce) == "alpha\n"
+    });
+    assert_eq!(on_disk(&lapce, "a.txt").as_deref(), Some("alpha\n"));
+    assert_eq!(on_disk(&lapce, "b.txt").as_deref(), Some("changed\n"));
+}
+
+fn discard_file_changes_asks_for_unsaved_text_first() {
+    let mut lapce = a_changed_file();
+    type_unsaved(&mut lapce, "NEW ");
+    lapce.run_command("Discard File Changes");
+    lapce.wait_for("the question", |o| has_node(o, DISCARD));
+    assert_eq!(on_disk(&lapce, "a.txt").as_deref(), Some("changed\n"));
+    lapce.click_node("Label value=\"Cancel\"");
+    lapce.settle();
+    assert_eq!(active_editor_text(&lapce), "NEW changed\n");
+    assert_eq!(on_disk(&lapce, "a.txt").as_deref(), Some("changed\n"));
+
+    lapce.run_command("Discard File Changes");
+    lapce.click_node(DISCARD);
+    lapce.wait_until_app("a.txt as committed", |lapce| {
+        active_editor_text(lapce) == "alpha\n"
+    });
+    assert_eq!(on_disk(&lapce, "a.txt").as_deref(), Some("alpha\n"));
+    assert!(!editors_on(&lapce, "a.txt")[0].changed);
+    lapce.focus_editor();
+    lapce.press_command_key("z", &[]);
+    lapce.settle();
+    assert_eq!(active_editor_text(&lapce), "NEW changed\n");
+}
+
+fn the_old_text_of_a_diff_is_of_the_active_file_too() {
+    let fixture = Fixture::new()
+        .file("dir/old.txt", "one\ntwo\nthree\n")
+        .git("main", &[]);
+    let folder = fixture.workspace().to_path_buf();
+    add_a_remote(&folder);
+    git_in(&folder, &["mv", "dir/old.txt", "changed.txt"]);
+    let commit = git_in(&folder, &["rev-parse", "HEAD"]);
+    let mut lapce = Lapce::start(fixture);
+    open_a_diff_editor(&mut lapce);
+    with_first_tab(&mut lapce, |tab| {
+        use floem::reactive::{SignalGet, SignalUpdate, SignalWith};
+        use lapce_core::cursor::CursorAffinity;
+        let diffs = tab.main_split.diff_editors.get_untracked();
+        let diff = diffs.values().next().expect("a diff editor");
+        diff.focus_right.set(false);
+        diff.left.cursor().update(|cursor| {
+            let second = "one\n".len();
+            cursor.set_offset(second, CursorAffinity::Backward, false, false)
+        });
+        assert!(
+            diff.left
+                .doc()
+                .content
+                .with_untracked(|c| c.path().is_none())
+        );
+    });
+    // The last commit has the file by its old name alone.
+    lapce.run_command("Copy Remote File Url");
+    let url = format!(
+        "https://example.invalid/someone/project/blob/{}/dir/old.txt#L2",
+        commit.trim()
+    );
+    lapce.wait_until_app("the url in the clipboard", move |lapce| {
+        let copied = read_first_tab(lapce, |_| floem::Clipboard::get_contents());
+        copied.is_ok_and(|copied| copied == url)
+    });
+
+    std::fs::write(folder.join("changed.txt"), "one\ntwo\nfour\n").unwrap();
+    git_in(&folder, &["add", "."]);
+    git_in(
+        &folder,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "-qm",
+            "Rename",
+        ],
+    );
+    std::fs::write(folder.join("changed.txt"), "one\ntwo\nfive\n").unwrap();
+    lapce.wait_until_app("a change of the file by its new name", |lapce| {
+        read_first_tab(lapce, |tab| {
+            use floem::reactive::SignalWith;
+            use lapce_rpc::source_control::FileDiffKind::Modified;
+            tab.source_control
+                .file_diffs
+                .with_untracked(|d| d.values().any(|(d, _)| d.kind() == Modified))
+        })
+    });
+    lapce.run_command("Discard File Changes");
+    let file = folder.join("changed.txt");
+    lapce.wait_until_app("the file as committed", move |_| {
+        std::fs::read_to_string(&file).is_ok_and(|text| text == "one\ntwo\nfour\n")
+    });
+}
+
+#[cfg(target_os = "linux")]
+fn discard_file_changes_of_a_new_name_keeps_its_unsaved_text_in_the_tab() {
+    let trashed = trashed_by("inner_discards_an_active_new_file");
+    assert_eq!(trashed, ["new\n"]);
+    let trashed = trashed_by("inner_discards_an_active_renamed_file");
+    assert_eq!(trashed, ["text\n"]);
+}
+
+#[cfg(target_os = "linux")]
+fn inner_discards_an_active_new_file() {
+    let fixture = Fixture::new()
+        .file("kept.txt", "kept\n")
+        .git("main", &[("new.txt", "new\n")]);
+    discard_the_active_new_txt(fixture, "NEW new\n");
+}
+
+#[cfg(target_os = "linux")]
+fn inner_discards_an_active_renamed_file() {
+    let lapce = discard_the_active_new_txt(renamed_file(), "NEW text\n");
+    assert_eq!(on_disk(&lapce, "dir/old.txt").as_deref(), Some("text\n"));
+}
+
+#[cfg(target_os = "linux")]
+fn discard_the_active_new_txt(fixture: Fixture, unsaved: &str) -> Lapce {
+    let mut lapce = Lapce::start(fixture);
+    lapce.wait_for("the change mark", |o| {
+        has_node(o, "Button \"Source Control\" value=\"main*\"")
+    });
+    open_confirmed(&mut lapce, "new.txt");
+    type_unsaved(&mut lapce, "NEW ");
+    lapce.run_command("Discard File Changes");
+    lapce.wait_for("no change mark", |o| {
+        assert!(!has_node(o, DISCARD), "nothing to ask");
+        has_node(o, "Button \"Source Control\" value=\"main\"")
+    });
+    assert_eq!(on_disk(&lapce, "new.txt"), None);
+    assert_eq!(active_editor_text(&lapce), unsaved);
+    lapce
+}
+
+fn discard_file_changes_tells_of_a_file_without_a_change() {
+    let mut lapce =
+        Lapce::start(Fixture::new().file("a.txt", "alpha\n").git("main", &[]));
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.run_command("Discard File Changes");
+    lapce.wait_for("the message", |o| o.contains("a.txt has no changes"));
 }
 
 fn next_error_goes_by_the_place_after_an_edit() {

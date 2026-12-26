@@ -1018,6 +1018,11 @@ impl Doc {
         }
     }
 
+    pub fn file_path(&self) -> Option<PathBuf> {
+        self.content
+            .with_untracked(|content| content.path().cloned())
+    }
+
     pub fn is_pristine(&self) -> bool {
         self.buffer.with_untracked(|b| b.is_pristine())
     }
@@ -1969,7 +1974,7 @@ impl Doc {
         });
     }
 
-    fn use_disk_text(&self, after: AfterSave) {
+    pub fn use_disk_text(&self, after: AfterSave) {
         let Some(path) = self.content.with_untracked(|c| c.path().cloned()) else {
             return;
         };
