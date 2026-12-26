@@ -164,6 +164,32 @@ pub struct EditorView {
     is_active: Memo<bool>,
     viewport: RwSignal<Rect>,
     debug_breakline: Memo<Option<(usize, PathBuf)>>,
+    brackets: Memo<Option<(usize, usize)>>,
+}
+
+/// The brackets around the caret, `None` where none are shown. They are looked for once for each
+/// text, parse and place of the caret, since the search can go through much of the text.
+fn brackets_around_caret(e_data: &EditorData) -> Memo<Option<(usize, usize)>> {
+    let config = e_data.common.config;
+    let doc = e_data.doc_signal();
+    let cursor = e_data.cursor();
+    let searched = Memo::new(move |_| {
+        let is_shown = config.with(|config| {
+            let editor = &config.editor;
+            editor.highlight_matching_brackets || editor.highlight_scope_lines
+        });
+        is_shown.then(|| {
+            let offset = cursor.with(|cursor| cursor.mode.offset());
+            let doc = doc.get();
+            let rev = doc.buffer.with(|buffer| buffer.rev());
+            let parse = doc.syntax.with(|syntax| (syntax.language, syntax.rev));
+            (doc.buffer_id, rev, parse, offset)
+        })
+    });
+    Memo::new(move |_| {
+        let (_, _, _, offset) = searched.get()?;
+        doc.with_untracked(|doc| doc.find_enclosing_brackets(offset))
+    })
 }
 
 pub fn editor_view(
@@ -356,6 +382,12 @@ pub fn editor_view(
         );
     }
 
+    let brackets = brackets_around_caret(&e_data);
+    Effect::new(move |_| {
+        brackets.track();
+        id.request_paint();
+    });
+
     let doc = e_data.doc_signal();
     let focus_targets = e_data.common.focus_targets;
     let target = FocusTarget::Editor(e_data.id());
@@ -366,6 +398,7 @@ pub fn editor_view(
         is_active,
         viewport,
         debug_breakline,
+        brackets,
     }
     .on_cleanup(move || focus_targets.unregister(&target, id))
     .class(EditorViewClass)
@@ -1096,12 +1129,10 @@ impl EditorView {
         {
             let e_data = &self.editor;
             let ed = &e_data.editor;
-            let offset = ed.cursor.with_untracked(|cursor| cursor.mode.offset());
-
-            let bracket_offsets = e_data
-                .doc_signal()
-                .with_untracked(|doc| doc.find_enclosing_brackets(offset))
-                .map(|(start, end)| [start, end]);
+            let brackets = self.brackets.get_untracked();
+            #[cfg(feature = "test-support")]
+            crate::test_support::note_painted_brackets(brackets);
+            let bracket_offsets = brackets.map(|(start, end)| [start, end]);
 
             let bracket_line_cols = bracket_offsets.map(|bracket_offsets| {
                 bracket_offsets.map(|offset| {

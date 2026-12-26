@@ -4,7 +4,7 @@
 use std::{
     path::Path,
     sync::{
-        Arc, OnceLock,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicUsize, Ordering},
     },
 };
@@ -33,6 +33,28 @@ pub(crate) fn count_a_diagnostic_looked_at() {
 /// How many diagnostics Lapce has looked at to find those of a line, since it started.
 pub fn diagnostics_looked_at() -> usize {
     DIAGNOSTICS_LOOKED_AT.load(Ordering::Relaxed)
+}
+
+static BRACKET_SEARCHES: AtomicUsize = AtomicUsize::new(0);
+
+pub(crate) fn count_a_bracket_search() {
+    BRACKET_SEARCHES.fetch_add(1, Ordering::Relaxed);
+}
+
+/// How often Lapce has looked for the brackets around a caret, since it started.
+pub fn bracket_searches() -> usize {
+    BRACKET_SEARCHES.load(Ordering::Relaxed)
+}
+
+static PAINTED_BRACKETS: Mutex<Option<(usize, usize)>> = Mutex::new(None);
+
+pub(crate) fn note_painted_brackets(brackets: Option<(usize, usize)>) {
+    *PAINTED_BRACKETS.lock().unwrap() = brackets;
+}
+
+/// The brackets that the last paint of an editor showed.
+pub fn painted_brackets() -> Option<(usize, usize)> {
+    *PAINTED_BRACKETS.lock().unwrap()
 }
 
 /// The start flags a test runs Lapce with, as `lapce` takes them on its command line.

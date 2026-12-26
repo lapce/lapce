@@ -19,6 +19,7 @@
 - The caret goes over the hidden lines of a diff in one step, and a jump or a find into them shows them. A diff opens with the caret on its first difference, and has a row for the empty line after a file's last line break
 - Typing in a large diff and changing its width are several times quicker
 - Typing in a file with thousands of errors and warnings is quicker
+- Typing and scrolling in a large file are quicker: the brackets around the caret are looked for once for each place of it, and within 100,000 bytes where a file has no highlighting
 - "Go to Next Difference" and "Go to Previous Difference" work again, in a diff
 - When Lapce hits an internal error (a panic), it writes a `crash-*.log` file with a backtrace to its logs folder and shows a notice with the file's path
 
