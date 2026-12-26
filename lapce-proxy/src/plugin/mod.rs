@@ -169,6 +169,8 @@ pub enum PluginCatalogNotification {
     VoltFetched(VoltInfo, u64, Result<FetchedVolt>),
     /// The version that the install of this number has put in its place, or why it could not.
     VoltInPlace(VoltInfo, u64, Result<VoltMetadata>),
+    /// An uninstall has dropped an install or update of the volt, and then failed itself.
+    InstallDropped(VoltInfo),
     StopVolt(VoltInfo),
     EnableVolt(VoltInfo),
     ReloadVolt(VoltMetadata),
@@ -1768,20 +1770,22 @@ static CHANGES_PLUGINS: Mutex<()> = Mutex::new(());
 /// Uninstalls `volt`, which has been stopped, from its `installed` folder, and tells how that went.
 fn remove_volt(
     core_rpc: &CoreRpcHandler,
-    volt: VoltMetadata,
+    volt: &VoltMetadata,
     installed: Option<PathBuf>,
-) {
+) -> bool {
     let _alone = CHANGES_PLUGINS.lock();
-    match installed.map_or(Ok(()), |installed| remove_installed(&installed)) {
+    let removed = installed.map_or(Ok(()), |installed| remove_installed(&installed));
+    match &removed {
         Ok(()) => core_rpc.volt_removed(volt.info(), false),
-        Err(err) => tell_not_uninstalled(core_rpc, &volt, &err.into()),
+        Err(err) => tell_not_uninstalled(core_rpc, volt, err),
     }
+    removed.is_ok()
 }
 
 fn tell_not_uninstalled(
     core_rpc: &CoreRpcHandler,
     volt: &VoltMetadata,
-    err: &anyhow::Error,
+    err: &impl std::fmt::Display,
 ) {
     core_rpc.show_error(
         "Uninstall Plugin",

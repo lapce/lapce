@@ -2649,28 +2649,7 @@ fn palette_item(
                 .to_string_lossy()
                 .into_owned();
             // let (folder, _) = create_signal(cx.scope, folder);
-            let folder_len = folder.len();
-
-            let file_name_indices = item
-                .indices
-                .iter()
-                .filter_map(|&i| {
-                    if folder_len > 0 {
-                        if i > folder_len {
-                            Some(i - folder_len - 1)
-                        } else {
-                            None
-                        }
-                    } else {
-                        Some(i)
-                    }
-                })
-                .collect::<Vec<_>>();
-            let folder_indices = item
-                .indices
-                .iter()
-                .filter_map(|&i| if i < folder_len { Some(i) } else { None })
-                .collect::<Vec<_>>();
+            let (file_name_indices, folder_indices) = item.marks();
 
             let path = path.to_path_buf();
             let style_path = path.clone();
@@ -2718,26 +2697,7 @@ fn palette_item(
             let kind = *kind;
             let text = name.to_string();
             let hint = container_name.clone().unwrap_or_default();
-            let text_indices: Vec<usize> = item
-                .indices
-                .iter()
-                .filter_map(|i| {
-                    let i = *i;
-                    if i < text.len() { Some(i) } else { None }
-                })
-                .collect();
-            let hint_indices: Vec<usize> = item
-                .indices
-                .iter()
-                .filter_map(|i| {
-                    let i = *i;
-                    if i >= text.len() {
-                        Some(i - text.len())
-                    } else {
-                        None
-                    }
-                })
-                .collect();
+            let (text_indices, hint_indices) = item.marks();
             Stack::new().children(
                 Stack::new()
                     .children((
@@ -2798,26 +2758,7 @@ fn palette_item(
             };
 
             let hint = path.to_string_lossy().to_string();
-            let text_indices: Vec<usize> = item
-                .indices
-                .iter()
-                .filter_map(|i| {
-                    let i = *i;
-                    if i < text.len() { Some(i) } else { None }
-                })
-                .collect();
-            let hint_indices: Vec<usize> = item
-                .indices
-                .iter()
-                .filter_map(|i| {
-                    let i = *i;
-                    if i >= text.len() {
-                        Some(i - text.len())
-                    } else {
-                        None
-                    }
-                })
-                .collect();
+            let (text_indices, hint_indices) = item.marks();
             Stack::new().children(
                 Stack::new()
                     .children((
@@ -2867,26 +2808,7 @@ fn palette_item(
                 run_config.program,
                 run_config.args.clone().unwrap_or_default().join(" ")
             );
-            let text_indices: Vec<usize> = item
-                .indices
-                .iter()
-                .filter_map(|i| {
-                    let i = *i;
-                    if i < text.len() { Some(i) } else { None }
-                })
-                .collect();
-            let hint_indices: Vec<usize> = item
-                .indices
-                .iter()
-                .filter_map(|i| {
-                    let i = *i;
-                    if i >= text.len() {
-                        Some(i - text.len())
-                    } else {
-                        None
-                    }
-                })
-                .collect();
+            let (text_indices, hint_indices) = item.marks();
             Stack::new().children(
                 Stack::new()
                     .children((
@@ -3036,7 +2958,7 @@ fn palette_item(
         }
         PaletteItemContent::ConfirmFileChooserEntry { .. } => {
             let text = format!("Open {}", item.filter_text);
-            let indices = item.indices;
+            let indices = item.marks().0;
 
             let (svg_path, svg_color) = (
                 config.get().ui_svg(LapceIcons::ADD),
@@ -3612,17 +3534,21 @@ fn completion(window_tab_data: Rc<WindowTabData>) -> impl View {
                                     )
                             }),
                         focus_text(
-                            move || {
-                                if config.get().editor.completion_item_show_detail {
-                                    item.item
-                                        .detail
-                                        .clone()
-                                        .unwrap_or(item.item.label.clone())
-                                } else {
-                                    item.item.label.clone()
+                            {
+                                let item = item.clone();
+                                move || {
+                                    let config = config.get();
+                                    item.shown(
+                                        config.editor.completion_item_show_detail,
+                                    )
+                                    .0
                                 }
                             },
-                            move || item.indices.clone(),
+                            move || {
+                                let config = config.get();
+                                item.shown(config.editor.completion_item_show_detail)
+                                    .1
+                            },
                             move || config.get().color(LapceColor::EDITOR_FOCUS),
                         )
                         .on_event_stop(listener::Click, move |_, _| {

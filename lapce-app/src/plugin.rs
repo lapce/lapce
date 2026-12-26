@@ -528,8 +528,12 @@ impl PluginData {
 
     /// Tells that `volt` could not be installed, and why.
     pub fn volt_not_installed(&self, volt: &VoltInfo, why: &str) {
+        self.set_installing(&volt.id(), false);
+        self.tell_not_installed(volt, why);
+    }
+
+    fn tell_not_installed(&self, volt: &VoltInfo, why: &str) {
         let id = volt.id();
-        self.set_installing(&id, false);
         let is_update = self.installed.with_untracked(|all| all.contains_key(&id));
         let (title, what) = match is_update {
             true => ("Upgrade Plugin", "update"),
@@ -614,13 +618,31 @@ impl PluginData {
         } else {
             let plugin = self.clone();
             let info = volt.info();
+            let id = info.id();
+            // The uninstall drops an update, whatever becomes of itself.
+            let has_dropped = self.all.with_untracked(|all| {
+                all.get(&id)
+                    .is_some_and(|volt| volt.installing.get_untracked())
+            });
+            self.set_installing(&id, false);
             let send = self.common.scope.create_sender(move |result: Result<()>| {
                 match result {
                     Ok(()) => plugin.volt_removed(&info),
-                    Err(err) => plugin.common.show_error(
-                        "Uninstall Plugin",
-                        format!("Could not uninstall {}: {err}", info.display_name),
-                    ),
+                    Err(err) => {
+                        plugin.common.show_error(
+                            "Uninstall Plugin",
+                            format!(
+                                "Could not uninstall {}: {err}",
+                                info.display_name
+                            ),
+                        );
+                        if has_dropped {
+                            plugin.tell_not_installed(
+                                &info,
+                                "it was being uninstalled",
+                            );
+                        }
+                    }
                 }
             });
             let uninstall = uninstall_theme(volt);

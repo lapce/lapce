@@ -1,16 +1,12 @@
 use std::{borrow::Cow, ops::Range, path::PathBuf, str::FromStr};
 
-use floem::reactive::{
-    Effect, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith,
-};
+use floem::reactive::{RwSignal, Scope, SignalGet, SignalUpdate, SignalWith};
 use lapce_core::{
-    buffer::{
-        Buffer,
-        rope_text::{RopeText, RopeTextRef},
-    },
+    buffer::{Buffer, rope_text::RopeText},
     rope_text_pos::RopeTextPosition,
     selection::Selection,
 };
+use lapce_xi_rope::{DeltaElement, Rope, RopeDelta, Transformer};
 use lsp_types::InsertTextFormat;
 
 use crate::{config::LapceConfig, doc::Doc, editor::EditorData, snippet::Snippet};
@@ -24,17 +20,23 @@ pub struct InlineCompletionItem {
     pub insert_text: String,
     /// Text used to decide if this inline completion should be shown.
     pub filter_text: Option<String>,
-    /// The range (of offsets) to replace  
-    pub range: Option<Range<usize>>,
+    /// The offsets in the document's text of now that it takes the place of. What is typed at its
+    /// end belongs to it.
+    pub range: Range<usize>,
     pub command: Option<lsp_types::Command>,
     pub insert_text_format: Option<InsertTextFormat>,
 }
 impl InlineCompletionItem {
-    pub fn from_lsp(buffer: &Buffer, item: lsp_types::InlineCompletionItem) -> Self {
-        let range = item.range.map(|r| {
+    /// `offset` is the place it was asked for.
+    pub fn from_lsp(
+        buffer: &Buffer,
+        item: lsp_types::InlineCompletionItem,
+        offset: usize,
+    ) -> Self {
+        let range = item.range.map_or(offset..offset, |r| {
             let start = buffer.offset_of_position(&r.start);
             let end = buffer.offset_of_position(&r.end);
-            start..end
+            start..end.max(start)
         });
         Self {
             insert_text: item.insert_text,
@@ -45,21 +47,14 @@ impl InlineCompletionItem {
         }
     }
 
-    pub fn apply(
-        &self,
-        editor: &EditorData,
-        start_offset: usize,
-    ) -> anyhow::Result<()> {
+    pub fn apply(&self, editor: &EditorData) -> anyhow::Result<()> {
         let text_format = self
             .insert_text_format
             .unwrap_or(InsertTextFormat::PLAIN_TEXT);
 
         let affinity = editor.cursor().with_untracked(|c| c.affinity());
-        let selection = if let Some(range) = &self.range {
-            Selection::region(range.start, range.end, affinity)
-        } else {
-            Selection::caret(start_offset, affinity)
-        };
+        let selection =
+            Selection::region(self.range.start, self.range.end, affinity);
 
         match text_format {
             InsertTextFormat::PLAIN_TEXT => editor.do_edit(
@@ -71,7 +66,7 @@ impl InlineCompletionItem {
                     &self.insert_text,
                     &selection,
                     Vec::new(),
-                    start_offset,
+                    self.range.start,
                 )?;
             }
             _ => {
@@ -80,6 +75,51 @@ impl InlineCompletionItem {
         }
 
         Ok(())
+    }
+
+    /// The part of it that `text` does not have yet, and the offset where that goes. `None` if
+    /// there is none, or if the text in its range is not from it.
+    fn missing(&self, text: &Rope) -> Option<(String, usize)> {
+        let insert = match self
+            .insert_text_format
+            .unwrap_or(InsertTextFormat::PLAIN_TEXT)
+        {
+            InsertTextFormat::PLAIN_TEXT => Cow::Borrowed(&self.insert_text),
+            InsertTextFormat::SNIPPET => {
+                Cow::Owned(Snippet::from_str(&self.insert_text).ok()?.text())
+            }
+            // We don't know how to support this text format
+            _ => return None,
+        };
+        let there = text.slice_to_cow(self.range.clone());
+        let start: usize = insert
+            .chars()
+            .zip(there.chars())
+            .take_while(|(a, b)| a == b)
+            .map(|(c, _)| c.len_utf8())
+            .sum();
+        // A range can go on behind the caret, as to a bracket that was closed by itself.
+        let missing = insert[start..].strip_suffix(&there[start..])?;
+        (!missing.is_empty())
+            .then(|| (missing.to_string(), self.range.start + start))
+    }
+
+    /// Has it go along with an edit. False if what is before it is gone, which it was for.
+    fn apply_delta(&mut self, delta: &RopeDelta) -> bool {
+        let start = self.range.start;
+        let stays = delta.els.iter().any(|el| match el {
+            DeltaElement::Copy(from, to) => {
+                start == 0 || (*from < start && start <= *to)
+            }
+            DeltaElement::Insert(_) => false,
+        });
+        if !stays && delta.base_len > 0 {
+            return false;
+        }
+        let mut transformer = Transformer::new(delta);
+        self.range = transformer.transform(start, false)
+            ..transformer.transform(self.range.end, true);
+        true
     }
 }
 
@@ -99,8 +139,9 @@ pub struct InlineCompletionData {
     /// The active inline completion index in the list of completions.
     pub active: RwSignal<usize>,
     pub items: im::Vector<InlineCompletionItem>,
-    pub start_offset: usize,
     pub path: PathBuf,
+    /// The last request's. An answer to an earlier one comes too late.
+    request_id: usize,
 }
 impl InlineCompletionData {
     pub fn new(cx: Scope) -> Self {
@@ -108,8 +149,8 @@ impl InlineCompletionData {
             status: InlineCompletionStatus::Inactive,
             active: cx.create_rw_signal(0),
             items: im::vector![],
-            start_offset: 0,
             path: PathBuf::new(),
+            request_id: 0,
         }
     }
 
@@ -145,147 +186,139 @@ impl InlineCompletionData {
         self.status = InlineCompletionStatus::Inactive;
     }
 
-    /// Set the items for the inline completion.  
-    /// Sets `active` to `0` and `status` to `InlineCompletionStatus::Active`.
-    pub fn set_items(
+    /// Notes that a server is asked, and returns the number to give to [`Self::receive`].
+    pub fn request(&mut self) -> usize {
+        self.status = InlineCompletionStatus::Started;
+        self.request_id += 1;
+        self.request_id
+    }
+
+    /// Whether the answer to `request_id` is still waited for.
+    pub fn waits_for(&self, request_id: usize) -> bool {
+        self.status != InlineCompletionStatus::Inactive
+            && self.request_id == request_id
+    }
+
+    /// Takes `items` for the file at `path`, the first as the active one.
+    pub fn receive(
         &mut self,
         items: im::Vector<InlineCompletionItem>,
-        start_offset: usize,
         path: PathBuf,
     ) {
-        Effect::batch(|| {
-            self.items = items;
-            self.active.set(0);
-            self.status = InlineCompletionStatus::Active;
-            self.start_offset = start_offset;
-            self.path = path;
-        });
+        self.items = items;
+        self.active.set(0);
+        self.status = InlineCompletionStatus::Active;
+        self.path = path;
     }
 
-    pub fn update_doc(&self, doc: &Doc, offset: usize) {
-        if self.status != InlineCompletionStatus::Active {
-            doc.clear_inline_completion();
-            return;
+    /// Has the items go along with an edit of their file.
+    pub fn apply_delta(&mut self, delta: &RopeDelta) {
+        if !self.items.iter_mut().all(|item| item.apply_delta(delta)) {
+            self.items.clear();
         }
-
-        if self.items.is_empty() {
-            doc.clear_inline_completion();
-            return;
-        }
-
-        let active = self.active.get_untracked();
-        let active = if active >= self.items.len() {
-            self.active.set(0);
-            0
-        } else {
-            active
-        };
-
-        let item = &self.items[active];
-        let text = item.insert_text.clone();
-
-        // TODO: is range really meant to be used for this?
-        let offset = item.range.as_ref().map(|r| r.start).unwrap_or(offset);
-        let (line, col) = doc
-            .buffer
-            .with_untracked(|buffer| buffer.offset_to_line_col(offset));
-        doc.set_inline_completion(text, line, col);
     }
 
-    pub fn update_inline_completion(
-        &self,
-        config: &LapceConfig,
-        doc: &Doc,
-        cursor_offset: usize,
-    ) {
-        if !config.editor.enable_inline_completion {
-            doc.clear_inline_completion();
-            return;
-        }
-
-        let text = doc.buffer.with_untracked(|buffer| buffer.text().clone());
-        let text = RopeTextRef::new(&text);
-        let Some(item) = self.current_item() else {
-            // TODO(minor): should we cancel completion
-            return;
-        };
-
-        let completion = doc.inline_completion.with_untracked(|cur| {
-            let cur = cur.as_deref();
-            inline_completion_text(text, self.start_offset, cursor_offset, item, cur)
-        });
-
-        match completion {
-            ICompletionRes::Hide => {
-                doc.clear_inline_completion();
-            }
-            ICompletionRes::Unchanged => {}
-            ICompletionRes::Set(new, shift) => {
-                let offset = self.start_offset + shift;
-                let (line, col) = text.offset_to_line_col(offset);
-                doc.set_inline_completion(new, line, col);
-            }
+    /// Has `doc`, the file that the items are for, show what it lacks of the active one.
+    pub fn show(&self, config: &LapceConfig, doc: &Doc) {
+        let missing = self
+            .current_item()
+            .filter(|_| config.editor.enable_inline_completion)
+            .and_then(|item| {
+                doc.buffer.with_untracked(|buffer| {
+                    let (text, offset) = item.missing(buffer.text())?;
+                    let (line, col) = buffer.offset_to_line_col(offset);
+                    Some((text, line, col))
+                })
+            });
+        match missing {
+            Some((text, line, col)) => doc.set_inline_completion(text, line, col),
+            None => doc.clear_inline_completion(),
         }
     }
 }
 
-enum ICompletionRes {
-    Hide,
-    Unchanged,
-    Set(String, usize),
-}
+#[cfg(test)]
+mod tests {
+    use std::ops::Range;
 
-/// Get the text of the inline completion item  
-fn inline_completion_text(
-    rope_text: impl RopeText,
-    start_offset: usize,
-    cursor_offset: usize,
-    item: &InlineCompletionItem,
-    current_completion: Option<&str>,
-) -> ICompletionRes {
-    let text_format = item
-        .insert_text_format
-        .unwrap_or(InsertTextFormat::PLAIN_TEXT);
+    use floem::reactive::Scope;
+    use lapce_xi_rope::{Rope, RopeDelta};
+    use lsp_types::InsertTextFormat;
 
-    // TODO: is this check correct? I mostly copied it from completion lens
-    let cursor_prev_offset = rope_text.prev_code_boundary(cursor_offset);
-    if let Some(range) = &item.range {
-        let edit_start = range.start;
+    use super::{InlineCompletionData, InlineCompletionItem};
 
-        // If the start of the edit isn't where the cursor currently is, and is not at the start of
-        // the inline completion, then we ignore it.
-        if cursor_prev_offset != edit_start && start_offset != edit_start {
-            return ICompletionRes::Hide;
+    fn item(insert: &str, range: Range<usize>) -> InlineCompletionItem {
+        InlineCompletionItem {
+            insert_text: insert.to_string(),
+            filter_text: None,
+            range,
+            command: None,
+            insert_text_format: None,
         }
     }
 
-    let text = match text_format {
-        InsertTextFormat::PLAIN_TEXT => Cow::Borrowed(&item.insert_text),
-        InsertTextFormat::SNIPPET => {
-            let Ok(snippet) = Snippet::from_str(&item.insert_text) else {
-                return ICompletionRes::Hide;
-            };
-            let text = snippet.text();
+    fn missing(
+        insert: &str,
+        text: &str,
+        range: Range<usize>,
+    ) -> Option<(String, usize)> {
+        item(insert, range).missing(&Rope::from(text))
+    }
 
-            Cow::Owned(text)
-        }
-        _ => {
-            // We don't know how to support this text format
-            return ICompletionRes::Hide;
-        }
-    };
+    #[test]
+    fn an_item_shows_what_its_range_lacks() {
+        let some = |text: &str, offset| Some((text.to_string(), offset));
+        assert_eq!(missing("println", "a ", 2..2), some("println", 2));
+        assert_eq!(missing("println", "a pri b", 2..5), some("ntln", 5));
+        assert_eq!(missing("\u{f6}\u{df}e", "\u{f6}", 0..2), some("\u{df}e", 2));
+        // The same first byte is not the same letter.
+        assert_eq!(missing("\u{f6}", "\u{e4}", 0..2), None);
+        assert_eq!(missing("f(a, b)", "f()", 0..3), some("a, b", 2));
+        assert_eq!(missing("println", "x", 0..1), None);
+        assert_eq!(missing("println", "println", 0..7), None);
+        let mut snippet = item("f(${1:a})", 0..1);
+        snippet.insert_text_format = Some(InsertTextFormat::SNIPPET);
+        assert_eq!(snippet.missing(&Rope::from("f")), some("(a)", 1));
+    }
 
-    let range = start_offset..rope_text.offset_line_end(start_offset, true);
-    let prefix = rope_text.slice_to_cow(range);
-    // We strip the prefix of the current input from the label.
-    // So that, for example `p` with a completion of `println` will show `rintln`.
-    let Some(text) = text.strip_prefix(prefix.as_ref()) else {
-        return ICompletionRes::Hide;
-    };
+    /// The range of an item at `range` of `text`, once `new` is in the place of `edited`.
+    fn moved(
+        text: &str,
+        range: Range<usize>,
+        edited: Range<usize>,
+        new: &str,
+    ) -> Option<Range<usize>> {
+        let mut item = item("", range);
+        let delta = RopeDelta::simple_edit(edited, Rope::from(new), text.len());
+        item.apply_delta(&delta).then_some(item.range)
+    }
 
-    if Some(text) == current_completion {
-        ICompletionRes::Unchanged
-    } else {
-        ICompletionRes::Set(text.to_string(), prefix.len())
+    #[test]
+    fn an_item_goes_along_with_edits_until_its_place_is_gone() {
+        assert_eq!(moved("ab", 1..1, 1..1, "x"), Some(1..2), "typed at it");
+        assert_eq!(moved("ab", 1..2, 2..2, "x"), Some(1..3), "typed behind it");
+        assert_eq!(
+            moved("ab", 1..2, 1..2, ""),
+            Some(1..1),
+            "what was typed goes"
+        );
+        assert_eq!(moved("ab", 1..1, 0..0, "xyz"), Some(4..4), "before it");
+        assert_eq!(moved("ab", 1..1, 2..2, "x"), Some(1..1), "after it");
+        assert_eq!(moved("ab", 0..0, 1..2, ""), Some(0..0), "after a first one");
+        assert_eq!(moved("", 0..0, 0..0, "x"), Some(0..1), "in an empty file");
+        assert_eq!(moved("ab", 1..1, 0..1, ""), None, "the letter before it");
+        assert_eq!(moved("ab", 0..0, 0..2, "x"), None, "the whole text");
+    }
+
+    #[test]
+    fn an_answer_is_waited_for_until_the_next_request_or_a_cancel() {
+        let mut data = InlineCompletionData::new(Scope::new());
+        let first = data.request();
+        assert!(data.waits_for(first));
+        let second = data.request();
+        assert!(!data.waits_for(first) && data.waits_for(second));
+        data.cancel();
+        assert!(!data.waits_for(second));
+        assert!(data.request() != second);
     }
 }

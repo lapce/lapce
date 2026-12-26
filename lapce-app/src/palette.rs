@@ -28,7 +28,6 @@ use lapce_core::{
 use lapce_rpc::proxy::{PathRequest, ProxyResponse};
 use lapce_xi_rope::Rope;
 use lsp_types::{DocumentSymbol, DocumentSymbolResponse};
-use nucleo::Utf32Str;
 use strum::{EnumMessage, IntoEnumIterator};
 use tracing::error;
 
@@ -46,6 +45,7 @@ use crate::{
         EditorData,
         location::{EditorLocation, EditorPosition},
     },
+    fuzzy::Letters,
     keypress::{KeyPressData, KeyPressFocus, condition::Condition},
     lsp::path_from_url,
     main_split::MainSplitData,
@@ -870,14 +870,15 @@ impl PaletteData {
             DocumentSymbolResponse::Flat(symbols) => symbols
                 .iter()
                 .map(|s| {
-                    let mut filter_text = s.name.clone();
+                    let name = s.name.replace('\n', "↵");
+                    let mut filter_text = name.clone();
                     if let Some(container_name) = s.container_name.as_ref() {
                         filter_text += container_name;
                     }
                     PaletteItem {
                         content: PaletteItemContent::DocumentSymbol {
                             kind: s.kind,
-                            name: s.name.replace('\n', "↵"),
+                            name,
                             range: s.location.range,
                             container_name: s.container_name.clone(),
                         },
@@ -902,19 +903,20 @@ impl PaletteData {
         parent: Option<String>,
         s: DocumentSymbol,
     ) {
+        let name = s.name.replace('\n', "↵");
         items.push_back(PaletteItem {
             content: PaletteItemContent::DocumentSymbol {
                 kind: s.kind,
-                name: s.name.replace('\n', "↵"),
+                name: name.clone(),
                 range: s.range,
                 container_name: parent,
             },
-            filter_text: s.name.clone(),
+            filter_text: name.clone(),
             score: 0,
             indices: Vec::new(),
         });
         if let Some(children) = s.children {
-            let parent = Some(s.name.replace('\n', "↵"));
+            let parent = Some(name);
             for child in children {
                 Self::format_document_symbol(items, parent.clone(), child);
             }
@@ -1747,7 +1749,7 @@ impl PaletteData {
         // `im::Vector` that can lead to a stack overflow!
         let mut filtered_items = Vec::new();
         let mut indices = Vec::new();
-        let mut filter_text_buf = Vec::new();
+        let mut letters = Letters::default();
         for i in &items {
             // If the run id has ever changed, then we'll just bail out of this filtering to avoid
             // wasting effort. This would happen, for example, on the user continuing to type.
@@ -1756,13 +1758,12 @@ impl PaletteData {
             }
 
             indices.clear();
-            filter_text_buf.clear();
-            let filter_text = Utf32Str::new(&i.filter_text, &mut filter_text_buf);
-            if let Some(score) = pattern.indices(filter_text, matcher, &mut indices)
+            if let Some(score) =
+                pattern.indices(letters.of(&i.filter_text), matcher, &mut indices)
             {
                 let mut item = i.clone();
                 item.score = score;
-                item.indices = indices.iter().map(|i| *i as usize).collect();
+                item.indices = letters.places(&indices);
                 filtered_items.push(item);
             }
         }
@@ -1885,6 +1886,35 @@ mod tests {
 
     fn items(names: &[&str]) -> im::Vector<PaletteItem> {
         names.iter().map(|name| item(name)).collect()
+    }
+
+    #[test]
+    fn the_places_of_the_letters_found_are_those_in_the_text() {
+        let mut matcher = nucleo::Matcher::new(nucleo::Config::DEFAULT);
+        for (name, input, found) in [
+            ("abc", "bc", vec!["b", "c"]),
+            ("\u{f6}\u{4e2d}a.rs", "ars", vec!["a", "r", "s"]),
+            ("\u{4e2d}\u{6587}", "\u{6587}", vec!["\u{6587}"]),
+            // Drawn as one, and none of its letters but the first is beyond ASCII.
+            ("e\u{301}ab", "ab", vec!["a", "b"]),
+            ("\u{1f468}\u{200d}\u{1f469}ab", "b", vec!["b"]),
+        ] {
+            let items = super::PaletteData::filter_items(
+                Default::default(),
+                0,
+                input,
+                items(&[name]),
+                &mut matcher,
+            );
+            let items = items.unwrap();
+            let letters: Vec<_> = items[0]
+                .indices
+                .iter()
+                .map(|&at| name.get(at..at + 1).or(name.get(at..at + 3)))
+                .collect();
+            let found: Vec<_> = found.into_iter().map(Some).collect();
+            assert_eq!(letters, found, "{input:?} in {name:?}");
+        }
     }
 
     #[test]

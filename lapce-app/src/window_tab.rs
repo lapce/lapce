@@ -36,7 +36,7 @@ use lapce_core::{
     cursor::CursorAffinity,
     directory::Directory,
     meta,
-    mode::Mode,
+    mode::{Mode, Modes},
     register::{Clipboard, Register},
 };
 use lapce_rpc::{
@@ -262,6 +262,14 @@ impl std::fmt::Debug for WindowTabData {
 impl KeyPressFocus for WindowTabData {
     fn get_mode(&self) -> Mode {
         Mode::Normal
+    }
+
+    /// Without modal editing the keys bound for inserting are for a tab without an editor too.
+    fn is_in_modes(&self, modes: Modes) -> bool {
+        let is_modal = self.common.config.get_untracked().core.modal;
+        let is_workbench = self.common.focus.get_untracked() == Focus::Workbench;
+        modes.contains(Modes::NORMAL)
+            || (is_workbench && !is_modal && modes.contains(Modes::INSERT))
     }
 
     fn check_condition(&self, condition: Condition) -> bool {
@@ -1160,13 +1168,7 @@ impl WindowTabData {
 
             // ==== Terminal ====
             NewTerminalTab => {
-                self.terminal.new_tab(
-                    self.common
-                        .config
-                        .get_untracked()
-                        .terminal
-                        .get_default_profile(),
-                );
+                self.terminal.new_tab(self.terminal.default_profile());
                 if !self.panel.is_panel_visible(&PanelKind::Terminal) {
                     self.panel.show_panel(&PanelKind::Terminal);
                 }
@@ -2962,13 +2964,7 @@ impl WindowTabData {
                 .tab_info
                 .with_untracked(|info| info.tabs.is_empty())
         {
-            self.terminal.new_tab(
-                self.common
-                    .config
-                    .get_untracked()
-                    .terminal
-                    .get_default_profile(),
-            );
+            self.terminal.new_tab(self.terminal.default_profile());
         }
         self.panel.show_panel(&kind);
         if kind == PanelKind::Search

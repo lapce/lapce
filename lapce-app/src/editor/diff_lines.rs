@@ -5,9 +5,12 @@ use std::{
     sync::{Arc, atomic::AtomicU64},
 };
 
-use lapce_core::buffer::{
-    diff::{DiffBothInfo, DiffLines, rope_diff},
-    rope_text::RopeText,
+use lapce_core::{
+    buffer::{
+        diff::{DiffBothInfo, DiffLines},
+        rope_text::RopeText,
+    },
+    diff::rope_diff,
 };
 use lapce_xi_rope::Rope;
 
@@ -23,8 +26,7 @@ pub fn diff_lines(
     rev: u64,
     atomic_rev: &Arc<AtomicU64>,
 ) -> Option<Vec<DiffLines>> {
-    let [left, right] = texts.map(Rope::clone);
-    let mut changes = rope_diff(left, right, rev, atomic_rev.clone(), None)?;
+    let mut changes = rope_diff(texts[0], texts[1], rev, atomic_rev)?;
     let ends = ends(&changes);
     let lines = [0, 1].map(|i| texts[i].last_line() + 1);
     if ends != lines {

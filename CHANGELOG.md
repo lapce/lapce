@@ -53,6 +53,7 @@
 - Fix a crash that lost unsaved text after another program deleted an open file: its tabs now stay with their text, marked as deleted, and a save writes the file again
 - Fix a plugin that exits taking Lapce with it on Windows, unsaved text and all. One that exits or panics now ends alone, on every system, and the language servers it has started run on
 - Fix an update of a plugin that fails and leaves the plugin stopped, with its folder empty or half written: the old version runs on until the new one is whole. A plugin that is off stays off when it is updated
+- Fix a plugin whose uninstall failed during its update staying at "Installing": it says that the update has ended too
 - Show a message, with the reason, when a plugin stops, does not start or cannot be downloaded. Its button in the list no longer says "Installing" after a failed download, or after an install and an uninstall
 - Show a message when a file can't be saved
 - Fix errors, inlay hints, code lenses, semantic colours, symbols and progress that stayed after the language server that gave them had ended or its plugin was turned off
@@ -71,6 +72,7 @@
 - Fix a diff left open whose old side could be empty after a restart
 - Fix a freeze after typing into a file before its text was there, as with a large file or a remote workspace
 - Fix Vim's line commands, such as `dd`, taking lines out of a read-only file's view
+- Fix a breakpoint going to the new line when one is put in right above its own
 - Fix Disable For Workspace being forgotten at a restart, with the plugins disabled everywhere taken as the workspace's own
 - Fix crash on Save All after closing settings (<https://github.com/lapce/lapce/issues/3867>)
 - Fix a crash that lost all unsaved text, or wrong colours, on an undo that brings back lines around one deleted before, in a file with colours, and on replacing selections that touch each other
@@ -82,6 +84,10 @@
 - Lapce goes on after a panic in one of its background jobs, such as a find or the colours of a file, and says so. It ended
 - Start without `stderr.log` and `stdout.log` when they cannot be opened, and name a plugin that does not fit in the log instead of panicking
 - Fix typed letters showing late in the find field, the palette and other inputs
+- Fix an inline completion taken right after typing on: the letters typed since stood behind it a second time. One that comes for an older text is no longer shown, and one that is shown goes along with its text, or away with it. Alt+] and Alt+[ show the next and the previous one, and Tab takes only what is shown
+- Close the completion list when an edit by another program or in another place moves the word it is for: what an item adds elsewhere, such as an import, went to a wrong place
+- Fix a crash on typing with the completion lens on and letters beyond ASCII
+- Fix the jump to a matching or an enclosing bracket going to a wrong place right after an edit, and the same for the indent of a closing bracket. In a file without colours the jump to the closing one that encloses the caret stopped behind it
 - Fix the text of a question or a message running out of its box: it wraps, and a long name or path is broken
 - Fix a diff that stops before its end after its hidden lines are shown, or does not scroll at all
 - Fix an editor near its end scrolling up when its window gets higher
@@ -91,11 +97,20 @@
 - Fix a crash on a search for whole words, on a search for a regular expression that can match nothing, and on the on-screen find, in a text with letters beyond ASCII
 - Fix Next, Previous and Replace that never end with a regular expression that can match nothing, and "^" found at each letter that repeats the first
 - Fix Replace All and the marks of a search going by the text before the last edit
+- Fix the wrong letters marked in the palette, the completion list and the results of the global search, beside letters beyond ASCII, in long lines, and in the run configurations
 - Fix the global search never ending for a regular expression with "$" in the middle of a file
+- A regular expression no longer takes the line break for a part of the line, in the find and in the search of the files, unless it names one: "foo$" finds each line that ends so, with Windows line breaks too, and Replace All of "\s" no longer joins lines
+- Fix Match Case having no effect on a regular expression until it was typed anew
+- Fix Next staying at an emoji of several parts when the find matches each part
 - Fix a plugin that was turned off: it starts when it is turned on again, stays off when a file of its language is opened, and can be uninstalled. An uninstall that fails says so
 - Fix Uninstall Plugin deleting the source folder of a plugin under development, as did an update of one linked into the plugins folder: only what is in the plugins folder goes
 - Fix a line of the search results sitting too high when it is too long for the panel
+- Fix the gigabytes of memory taken to compare a file with its last commit, or the two sides of a diff, where tens of thousands of lines had changed
 - Fix Lapce's windows having no icon of their own in a Wayland dock. On X11 the window class is `dev.lapce.lapce` now, no longer `lapce`
+- Fix a crash, or the terminals being closed, on moving the terminal panel to another side (<https://github.com/lapce/lapce/issues/3338>)
+- Fix Ctrl+W on Linux and Windows not closing the settings and the other tabs without an editor
+- Fix a split terminal starting another shell than the default profile's
+- Closing one debug terminal of a split ends its debug session, as closing its tab does
 
 ## 0.4.6
 

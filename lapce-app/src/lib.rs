@@ -15,6 +15,7 @@ pub mod file_explorer;
 pub mod find;
 pub mod focus_target;
 pub mod focus_text;
+pub mod fuzzy;
 pub mod global_search;
 pub mod history;
 pub mod hover;

@@ -9,13 +9,15 @@ use lapce_core::{
     buffer::rope_text::RopeText, movement::Movement, rope_text_pos::RopeTextPosition,
 };
 use lapce_rpc::{plugin::PluginId, proxy::ProxyRpcHandler};
+use lapce_xi_rope::{DeltaElement, LinesMetric, RopeDelta};
 use lsp_types::{
     CompletionItem, CompletionResponse, CompletionTextEdit, InsertTextFormat,
     Position,
 };
-use nucleo::Utf32Str;
 
-use crate::{config::LapceConfig, editor::EditorData, snippet::Snippet};
+use crate::{
+    config::LapceConfig, editor::EditorData, fuzzy::Letters, snippet::Snippet,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum CompletionStatus {
@@ -31,6 +33,22 @@ pub struct ScoredCompletionItem {
     pub score: u32,
     pub label_score: u32,
     pub indices: Vec<usize>,
+}
+
+impl ScoredCompletionItem {
+    /// What the list shows of it, and the places of the letters found, which are of the label.
+    pub fn shown(&self, with_detail: bool) -> (String, Vec<usize>) {
+        let label = &self.item.label;
+        let detail = self.item.detail.as_ref().filter(|_| with_detail);
+        let Some(detail) = detail else {
+            return (label.clone(), self.indices.clone());
+        };
+        let marked = match detail.find(label.as_str()) {
+            Some(start) => self.indices.iter().map(|at| at + start).collect(),
+            None => Vec::new(),
+        };
+        (detail.clone(), marked)
+    }
 }
 
 #[derive(Clone)]
@@ -148,6 +166,14 @@ impl CompletionData {
         self.filtered_items.clear();
     }
 
+    /// Closes the completion if an edit of its file changes what is before the word: the places in
+    /// the items are those of the text they were asked for.
+    pub fn apply_delta(&mut self, delta: &RopeDelta) {
+        if !leaves_what_is_before(delta, self.offset) {
+            self.cancel();
+        }
+    }
+
     pub fn update_input(&mut self, input: String) {
         if self.status == CompletionStatus::Inactive {
             return;
@@ -187,46 +213,39 @@ impl CompletionData {
                     nucleo::pattern::CaseMatching::Ignore,
                     nucleo::pattern::Normalization::Smart,
                 );
+                let mut letters = Letters::default();
+                let mut indices = Vec::new();
                 self.all_items()
                     .iter()
                     .filter_map(|i| {
-                        let filter_text =
-                            i.item.filter_text.as_ref().unwrap_or(&i.item.label);
-                        let shift = i
-                            .item
-                            .label
-                            .match_indices(filter_text)
-                            .next()
-                            .map(|(shift, _)| shift)
-                            .unwrap_or(0);
-                        let mut indices = Vec::new();
-                        let mut filter_text_buf = Vec::new();
-                        let filter_text =
-                            Utf32Str::new(filter_text, &mut filter_text_buf);
-                        if let Some(score) =
-                            pattern.indices(filter_text, matcher, &mut indices)
-                        {
-                            if shift > 0 {
-                                for idx in indices.iter_mut() {
-                                    *idx += shift as u32;
-                                }
-                            }
-                            let mut item = i.clone();
-                            item.score = score;
-                            item.label_score = score;
-                            item.indices =
-                                indices.into_iter().map(|i| i as usize).collect();
-
-                            let mut label_buf = Vec::new();
-                            let label_text =
-                                Utf32Str::new(&i.item.label, &mut label_buf);
-                            if let Some(score) = pattern.score(label_text, matcher) {
-                                item.label_score = score;
-                            }
-                            Some(item)
+                        let label = &i.item.label;
+                        let filter_text = i.item.filter_text.as_ref();
+                        let filter_text = filter_text.unwrap_or(label);
+                        indices.clear();
+                        let score = pattern.indices(
+                            letters.of(filter_text),
+                            matcher,
+                            &mut indices,
+                        )?;
+                        let mut item = i.clone();
+                        item.score = score;
+                        item.indices = letters.places(&indices);
+                        indices.clear();
+                        let label_score = pattern.indices(
+                            letters.of(label),
+                            matcher,
+                            &mut indices,
+                        );
+                        item.label_score = label_score.unwrap_or(score);
+                        // The label is what is shown.
+                        if let Some(start) = label.find(filter_text.as_str()) {
+                            item.indices.iter_mut().for_each(|at| *at += start);
+                        } else if label_score.is_some() {
+                            item.indices = letters.places(&indices);
                         } else {
-                            None
+                            item.indices.clear();
                         }
+                        Some(item)
                     })
                     .collect()
             })
@@ -413,5 +432,51 @@ fn completion_lens_text(
         Some(None)
     } else {
         Some(Some(item.to_string()))
+    }
+}
+
+/// Whether an edit changes nothing before `offset`, where a word starts. What it puts in right
+/// there is typed at the word, but for a line.
+fn leaves_what_is_before(delta: &RopeDelta, offset: usize) -> bool {
+    let swaps_the_text = delta.base_len > 0
+        && !delta
+            .els
+            .iter()
+            .any(|el| matches!(el, DeltaElement::Copy(..)));
+    let leaves = match delta.els.first() {
+        Some(DeltaElement::Copy(0, to)) => offset <= *to,
+        _ => offset == 0 && !swaps_the_text,
+    };
+    let puts_a_line_there = delta.as_simple_insert().is_some_and(|text| {
+        delta.summary().0.start() == offset && text.measure::<LinesMetric>() > 0
+    });
+    leaves && !puts_a_line_there
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ops::Range;
+
+    use lapce_xi_rope::{Rope, RopeDelta};
+
+    use super::leaves_what_is_before;
+
+    #[test]
+    fn a_completion_stays_while_nothing_before_its_word_changes() {
+        let stays = |text: &str, offset, edited: Range<usize>, new: &str| {
+            let delta = RopeDelta::simple_edit(edited, Rope::from(new), text.len());
+            leaves_what_is_before(&delta, offset)
+        };
+        assert!(stays("a b", 2, 3..3, "x"), "typed behind the word");
+        assert!(stays("a b", 2, 2..2, "x"), "typed at its start");
+        assert!(stays("a b", 2, 2..3, ""), "the word goes");
+        assert!(stays("b", 0, 0..0, "x"), "typed at the first word's start");
+        assert!(stays("b c", 0, 0..1, ""), "the first word goes");
+        assert!(stays("", 0, 0..0, "x"), "typed in an empty file");
+        assert!(!stays("a b", 2, 0..0, "x"), "put in before");
+        assert!(!stays("a b", 2, 1..2, ""), "the letter before it goes");
+        assert!(!stays("a b", 2, 2..2, "x\n"), "a line before it");
+        assert!(!stays("b", 0, 0..0, "x\n"), "a line before the first word");
+        assert!(!stays("a b", 0, 0..3, "x"), "the whole text");
     }
 }

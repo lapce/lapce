@@ -12,6 +12,7 @@ mod diff;
 mod driver;
 mod first_line;
 mod language_server;
+mod terminal;
 mod tests;
 
 use std::{

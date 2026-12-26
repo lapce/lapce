@@ -300,6 +300,18 @@ impl Fixture {
         self
     }
 
+    /// Has the shell of the default profile write `word` as it starts.
+    pub fn shell_says(mut self, word: &str) -> Fixture {
+        let arguments = if cfg!(windows) {
+            format!("arguments = [\"/K\", \"echo {word}\"]")
+        } else {
+            format!("arguments = [\"-c\", \"echo {word}; exec /bin/sh\"]")
+        };
+        self.settings = self.settings.replace("arguments = []", &arguments);
+        self.write_settings();
+        self
+    }
+
     /// Adds `toml` to the profile's settings.toml.
     pub fn settings(mut self, toml: &str) -> Fixture {
         self.settings.push('\n');

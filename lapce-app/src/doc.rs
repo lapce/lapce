@@ -34,12 +34,13 @@ use itertools::Itertools;
 use lapce_core::{
     buffer::{
         Buffer, InvalLines,
-        diff::{DiffLines, rope_diff},
-        rope_text::RopeText,
+        diff::DiffLines,
+        rope_text::{RopeText, RopeTextRef},
     },
     char_buffer::CharBuffer,
     command::EditCommand,
     cursor::{Cursor, CursorAffinity, CursorMode},
+    diff::rope_diff,
     editor::{Action, EditConf, EditType},
     indent::IndentStyle,
     language::LapceLanguage,
@@ -78,6 +79,7 @@ use smallvec::SmallVec;
 use crate::{
     alert::AlertButton,
     command::{CommandKind, InternalCommand, LapceCommand},
+    completion::{CompletionData, CompletionStatus},
     config::{LapceConfig, color::LapceColor},
     editor::{EditorData, compute_screen_lines, first_line, gutter::FoldingRanges},
     find::{Find, FindProgress, FindResult},
@@ -959,7 +961,7 @@ impl Doc {
                 self.update_styles(delta);
                 self.update_inlay_hints(delta);
                 self.update_diagnostics(delta);
-                self.update_completion_lens(delta);
+                self.update_completion_lens(before, delta);
                 self.update_find_result(delta);
                 if let DocContent::File { path, .. } = self.content.get_untracked() {
                     self.update_breakpoints(delta, &path, &inval.old_text);
@@ -970,6 +972,8 @@ impl Doc {
                     );
                 }
             }
+            self.update_completion(deltas.iter().map(|(_, delta, _)| delta));
+            self.update_inline_completion(deltas.iter().map(|(_, delta, _)| delta));
         });
 
         {
@@ -1645,11 +1649,18 @@ impl Doc {
                             .clone()
                             .into_values()
                             .map(|mut b| {
-                                let offset = old_text.offset_of_line(b.line);
-                                let offset = transformer.transform(offset, false);
-                                let line = buffer.line_of_offset(offset);
-                                b.line = line;
-                                b.offset = offset;
+                                let start = old_text.offset_of_line(b.line);
+                                // Behind what is put in right before the line, but not behind
+                                // what the start of the line is replaced with.
+                                let behind = transformer.transform(start, true);
+                                let is_left =
+                                    transformer.transform(start + 1, false) > behind;
+                                let offset = match is_left {
+                                    true => behind,
+                                    false => transformer.transform(start, false),
+                                };
+                                b.line = buffer.line_of_offset(offset);
+                                b.offset = buffer.offset_of_line(b.line);
                                 (b.line, b)
                             })
                             .collect();
@@ -1660,34 +1671,30 @@ impl Doc {
     }
 
     /// Update the completion lens position after an edit so that it appears in the correct place.
-    pub fn update_completion_lens(&self, delta: &RopeDelta) {
+    fn update_completion_lens(&self, before: &Rope, delta: &RopeDelta) {
         let Some(completion) = self.completion_lens.get_untracked() else {
             return;
         };
 
         let (line, col) = self.completion_pos.get_untracked();
-        let offset = self
-            .buffer
-            .with_untracked(|b| b.offset_of_line_col(line, col));
+        let offset = RopeTextRef::new(before).offset_of_line_col(line, col);
 
         // If the edit is easily checkable + updateable from, then we alter the lens' text.
         // In normal typing, if we didn't do this, then the text would jitter forward and then
         // backwards as the completion lens is updated.
         // TODO: this could also handle simple deletion, but we don't currently keep track of
         // the past completion lens string content in the field.
-        if delta.as_simple_insert().is_some() {
-            let (iv, new_len) = delta.summary();
-            if iv.start() == iv.end()
-                && iv.start() == offset
-                && new_len <= completion.len()
-            {
+        if let Some(inserted) = delta.as_simple_insert() {
+            let (iv, _) = delta.summary();
+            let typed = String::from(inserted).chars().count();
+            let mut rest = completion.chars();
+            if iv.start() == offset && rest.by_ref().take(typed).count() == typed {
                 // Remove the # of newly inserted characters
                 // These aren't necessarily the same as the characters literally in the
                 // text, but the completion will be updated when the completion widget
                 // receives the update event, and it will fix this if needed.
                 // TODO: this could be smarter and use the insert's content
-                self.completion_lens
-                    .set(Some(completion[new_len..].to_string()));
+                self.completion_lens.set(Some(rest.as_str().to_string()));
             }
         }
 
@@ -1875,8 +1882,7 @@ impl Doc {
         };
 
         rayon::spawn(move || {
-            let changes =
-                rope_diff(left_rope, right_rope, rev, atomic_rev.clone(), None);
+            let changes = rope_diff(&left_rope, &right_rope, rev, &atomic_rev);
             send(changes.map(im::Vector::from));
         });
     }
@@ -2081,45 +2087,47 @@ impl Doc {
         }
     }
 
-    pub fn update_inline_completion(&self, delta: &RopeDelta) {
-        let Some(completion) = self.inline_completion.get_untracked() else {
-            return;
+    /// Closes the completion if edits of this file put it out of place.
+    fn update_completion<'a>(&self, deltas: impl Iterator<Item = &'a RopeDelta>) {
+        let completion = self.common.completion;
+        let is_here = |completion: &CompletionData| {
+            completion.status != CompletionStatus::Inactive
+                && self
+                    .content
+                    .with_untracked(|c| c.path() == Some(&completion.path))
         };
-
-        let (line, col) = self.completion_pos.get_untracked();
-        let offset = self
-            .buffer
-            .with_untracked(|b| b.offset_of_line_col(line, col));
-
-        // If the edit is easily checkable + updateable from, then we alter the text.
-        // In normal typing, if we didn't do this, then the text would jitter forward and then
-        // backwards as the completion is updated.
-        // TODO: this could also handle simple deletion, but we don't currently keep track of
-        // the past completion string content in the field.
-        if delta.as_simple_insert().is_some() {
-            let (iv, new_len) = delta.summary();
-            if iv.start() == iv.end()
-                && iv.start() == offset
-                && new_len <= completion.len()
-            {
-                // Remove the # of newly inserted characters
-                // These aren't necessarily the same as the characters literally in the
-                // text, but the completion will be updated when the completion widget
-                // receives the update event, and it will fix this if needed.
-                self.inline_completion
-                    .set(Some(completion[new_len..].to_string()));
-            }
+        if !completion.with_untracked(is_here) {
+            return;
         }
+        completion.update(|completion| {
+            deltas.for_each(|delta| completion.apply_delta(delta));
+        });
+        if !completion.with_untracked(is_here) {
+            self.clear_completion_lens();
+        }
+    }
 
-        // Shift the position by the rope delta
-        let mut transformer = Transformer::new(delta);
-
-        let new_offset = transformer.transform(offset, true);
-        let new_pos = self
-            .buffer
-            .with_untracked(|b| b.offset_to_line_col(new_offset));
-
-        self.inline_completion_pos.set(new_pos);
+    /// Has the inline completion go along with edits of this file, and shows what is left of it.
+    fn update_inline_completion<'a>(
+        &self,
+        deltas: impl Iterator<Item = &'a RopeDelta>,
+    ) {
+        let completion = self.common.inline_completion;
+        let is_here = completion.with_untracked(|completion| {
+            !completion.items.is_empty()
+                && self
+                    .content
+                    .with_untracked(|c| c.path() == Some(&completion.path))
+        });
+        if !is_here {
+            self.clear_inline_completion();
+            return;
+        }
+        completion.update(|completion| {
+            deltas.for_each(|delta| completion.apply_delta(delta));
+        });
+        let config = self.common.config.get_untracked();
+        completion.with_untracked(|completion| completion.show(&config, self));
     }
 
     pub fn code_actions(&self) -> RwSignal<CodeActions> {
@@ -2244,8 +2252,9 @@ impl Document for Doc {
     }
 
     fn find_unmatched(&self, offset: usize, previous: bool, ch: char) -> usize {
+        let rev = self.rev();
         self.syntax().with_untracked(|syntax| {
-            if syntax.layers.is_some() {
+            if has_tree_of(syntax, rev) {
                 syntax
                     .find_tag(offset, previous, &CharBuffer::from(ch))
                     .unwrap_or(offset)
@@ -2255,7 +2264,8 @@ impl Document for Doc {
                 let new_offset = if previous {
                     cursor.previous_unmatched(ch)
                 } else {
-                    cursor.next_unmatched(ch)
+                    // It gives the offset behind the character.
+                    cursor.next_unmatched(ch).map(|end| end - ch.len_utf8())
                 };
 
                 new_offset.unwrap_or(offset)
@@ -2264,8 +2274,9 @@ impl Document for Doc {
     }
 
     fn find_matching_pair(&self, offset: usize) -> usize {
+        let rev = self.rev();
         self.syntax().with_untracked(|syntax| {
-            if syntax.layers.is_some() {
+            if has_tree_of(syntax, rev) {
                 syntax.find_matching_pair(offset).unwrap_or(offset)
             } else {
                 let text = self.text();
@@ -2882,6 +2893,12 @@ impl std::fmt::Debug for Doc {
     }
 }
 
+/// Whether the offsets in the tree are those of the text at `rev`. After an edit they are of an
+/// older one until the parse is done.
+fn has_tree_of(syntax: &Syntax, rev: u64) -> bool {
+    syntax.layers.is_some() && !syntax.text.is_empty() && syntax.rev == rev
+}
+
 /// Get the previous unmatched character `c` from the `offset` using `syntax` if applicable
 fn syntax_prev_unmatched(
     buffer: &Buffer,
@@ -2889,7 +2906,7 @@ fn syntax_prev_unmatched(
     c: char,
     offset: usize,
 ) -> Option<usize> {
-    if syntax.layers.is_some() {
+    if has_tree_of(syntax, buffer.rev()) {
         syntax.find_tag(offset, true, &CharBuffer::new(c))
     } else {
         WordCursor::new(buffer.text(), offset).previous_unmatched(c)

@@ -66,7 +66,6 @@ use lsp_types::{
     HoverContents, InlayHint, InlayHintLabel, InlineCompletionTriggerKind, Location,
     MarkedString, MarkupKind, Range, TextEdit,
 };
-use nucleo::Utf32Str;
 use serde::{Deserialize, Serialize};
 use view::StickyHeaderInfo;
 
@@ -83,6 +82,7 @@ use crate::{
     doc::{AfterSave, Doc, DocContent, DocumentHighlight, SaveBy, hold_within},
     editor_tab::EditorTabChild,
     find::Find,
+    fuzzy::Letters,
     id::{DiffEditorId, EditorTabId},
     inline_completion::{InlineCompletionItem, InlineCompletionStatus},
     keypress::{KeyPressFocus, condition::Condition},
@@ -1334,7 +1334,7 @@ impl EditorData {
             nucleo::pattern::Normalization::Smart,
         );
         let mut indices = Vec::new();
-        let mut letters = Vec::new();
+        let mut letters = Letters::default();
         let mut items = Vec::new();
 
         let buffer = self.doc().buffer;
@@ -1346,25 +1346,15 @@ impl EditorData {
                 let start = buffer.offset_of_line(line);
                 let end = buffer.offset_of_line(line + 1);
                 let text = buffer.text().slice_to_cow(start..end);
-                // Its own way counts a letter and what is joined to it as one.
-                let filter_text = if text.is_ascii() {
-                    Utf32Str::Ascii(text.as_bytes())
-                } else {
-                    letters.clear();
-                    letters.extend(text.chars());
-                    Utf32Str::Unicode(&letters)
-                };
-
                 if let Some(score) =
-                    pattern.indices(filter_text, &mut matcher, &mut indices)
+                    pattern.indices(letters.of(&text), &mut matcher, &mut indices)
                 {
-                    let place = |letter: usize| {
-                        let place = text.char_indices().nth(letter);
-                        start + place.map_or(text.len(), |(at, _)| at)
-                    };
-                    let first = indices.iter().min().copied().unwrap_or(0) as usize;
-                    let last = indices.iter().max().copied().unwrap_or(0) as usize;
-                    items.push((score, place(first), place(last + 1)));
+                    let places = letters.places(&indices);
+                    let first = places.iter().min().copied().unwrap_or(0);
+                    let last = places.iter().max().copied().unwrap_or(0);
+                    let letter = text[last..].chars().next();
+                    let end = last + letter.map_or(0, char::len_utf8);
+                    items.push((score, start + first, start + end));
                 }
             });
         }
@@ -1706,25 +1696,21 @@ impl EditorData {
     }
 
     fn select_inline_completion(&self) {
-        if self
-            .common
-            .inline_completion
-            .with_untracked(|c| c.status == InlineCompletionStatus::Inactive)
-        {
+        if !self.has_inline_completions() {
             return;
         }
 
-        let data = self
+        let item = self
             .common
             .inline_completion
-            .with_untracked(|c| (c.current_item().cloned(), c.start_offset));
+            .with_untracked(|c| c.current_item().cloned());
         self.cancel_inline_completion();
 
-        let (Some(item), start_offset) = data else {
+        let Some(item) = item else {
             return;
         };
 
-        if let Err(err) = item.apply(self, start_offset) {
+        if let Err(err) = item.apply(self) {
             tracing::error!("{:?}", err);
         }
     }
@@ -1738,8 +1724,10 @@ impl EditorData {
             return;
         }
 
+        let config = self.common.config.get_untracked();
         self.common.inline_completion.update(|c| {
             c.next();
+            c.show(&config, &self.doc());
         });
     }
 
@@ -1752,8 +1740,10 @@ impl EditorData {
             return;
         }
 
+        let config = self.common.config.get_untracked();
         self.common.inline_completion.update(|c| {
             c.previous();
+            c.show(&config, &self.doc());
         });
     }
 
@@ -1791,31 +1781,14 @@ impl EditorData {
         };
 
         let offset = self.cursor().with_untracked(|c| c.offset());
-        let line = doc
-            .buffer
-            .with_untracked(|buffer| buffer.line_of_offset(offset));
         let position = doc
             .buffer
             .with_untracked(|buffer| buffer.offset_to_position(offset));
 
         let inline_completion = self.common.inline_completion;
-        let doc = self.doc();
-
-        // Update the inline completion's text if it's already active to avoid flickering
-        let has_relevant = inline_completion.with_untracked(|completion| {
-            let c_line = doc.buffer.with_untracked(|buffer| {
-                buffer.line_of_offset(completion.start_offset)
-            });
-            completion.status != InlineCompletionStatus::Inactive
-                && line == c_line
-                && completion.path == path
-        });
-        if has_relevant {
-            let config = self.common.config.get_untracked();
-            inline_completion.update(|completion| {
-                completion.update_inline_completion(&config, &doc, offset);
-            });
-        }
+        let rev = doc.rev();
+        let request_id = inline_completion.try_update(|c| c.request()).unwrap();
+        let config = self.common.config;
 
         let path2 = path.clone();
         let send = self.scope.create_sender(
@@ -1823,20 +1796,26 @@ impl EditorData {
                 let Some(items) = items else {
                     return;
                 };
+                // Its positions are those of the text it was asked for.
+                if doc.rev() != rev
+                    || !inline_completion.with_untracked(|c| c.waits_for(request_id))
+                {
+                    return;
+                }
                 let items = doc.buffer.with_untracked(|buffer| {
                     items
                         .into_iter()
-                        .map(|item| InlineCompletionItem::from_lsp(buffer, item))
+                        .map(|item| {
+                            InlineCompletionItem::from_lsp(buffer, item, offset)
+                        })
                         .collect()
                 });
                 inline_completion.update(|c| {
-                    c.set_items(items, offset, path2);
-                    c.update_doc(&doc, offset);
+                    c.receive(items, path2);
+                    c.show(&config.get_untracked(), &doc);
                 });
             },
         );
-
-        inline_completion.update(|c| c.status = InlineCompletionStatus::Started);
 
         self.common.proxy.get_inline_completions(
             path,
@@ -1866,7 +1845,7 @@ impl EditorData {
         self.common.inline_completion.with_untracked(|completion| {
             completion.status != InlineCompletionStatus::Inactive
                 && !completion.items.is_empty()
-        })
+        }) && self.doc().inline_completion.with_untracked(Option::is_some)
     }
 
     pub fn select_completion(&self) {
@@ -2702,7 +2681,21 @@ impl EditorData {
             .doc()
             .buffer
             .with_untracked(|buffer| buffer.text().clone());
-        let next = self.common.find.next(&text, offset, false, true);
+        let find = &self.common.find;
+        let mut next = find.next(&text, offset, false, true);
+        let mut last = offset;
+        // The caret does not stand within letters that are drawn as one, such as an emoji of a
+        // family, and would never get past a match in there.
+        let caret_at = |start: usize| {
+            RopeTextVal::new(text.clone()).prev_grapheme_offset(start + 1, 1, 0)
+        };
+        while let Some((start, _)) = next
+            && start > last
+            && caret_at(start) <= offset
+        {
+            last = start;
+            next = find.next(&text, start, false, true);
+        }
 
         if let Some((start, _end)) = next {
             self.run_move_command(
