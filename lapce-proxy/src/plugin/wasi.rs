@@ -83,6 +83,9 @@ impl PluginServerHandler for Plugin {
             SpawnedPluginLoaded { plugin_id } => {
                 self.host.handle_spawned_plugin_loaded(plugin_id);
             }
+            SpawnedPluginFailed { plugin_id, why } => {
+                self.host.handle_spawned_plugin_failed(plugin_id, &why);
+            }
         }
     }
 
