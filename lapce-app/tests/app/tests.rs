@@ -14644,8 +14644,12 @@ fn typing_goes_on_after_the_theme_color_settings_are_closed() {
 
 /// The letters come without a rest, so that a parse runs at each.
 fn the_colours_keep_up_with_typing() {
-    use floem::reactive::{SignalGet, SignalWith};
+    use floem::{
+        reactive::{SignalGet, SignalWith},
+        views::editor::text::Styling,
+    };
     use lapce_core::{
+        buffer::rope_text::RopeText,
         language::LapceLanguage,
         syntax::{Syntax, SyntaxLayers, highlight::HighlightConfiguration},
     };
@@ -14681,6 +14685,12 @@ fn the_colours_keep_up_with_typing() {
         })
     };
     lapce.wait_until_app("the first parse", is_parsed);
+    let typed_in = lapce.with_headless(|lapce| {
+        let editor = first_tab(lapce).main_split.active_editor.get_untracked();
+        let editor = editor.unwrap();
+        let offset = editor.cursor().with_untracked(|c| c.offset());
+        editor.editor.line_of_offset(offset)
+    });
     let type_a_letter = |lapce: &mut lapce_app::test_support::HeadlessLapce| {
         let window = lapce.app.windows()[0];
         let letter = winit::event::Ime::Commit("4".to_string());
@@ -14710,7 +14720,7 @@ fn the_colours_keep_up_with_typing() {
         type_a_letter(lapce);
         type_a_letter(lapce);
         // What is painted till the parse has ended.
-        doc.line_style(0);
+        doc.line_style(typed_in);
     });
     lapce.wait_until_app("the last parse", is_parsed);
     lapce.with_headless(move |lapce| {
@@ -14728,15 +14738,26 @@ fn the_colours_keep_up_with_typing() {
             assert_eq!(syntax.rev, doc.rev());
             assert_eq!(colours(syntax), colours(&anew));
         });
-        let typed = doc.buffer.with_untracked(|b| b.line_content(0).to_string());
-        let typed = typed.find('[').unwrap();
-        let painted = doc.line_style(0);
-        let painted: Vec<_> = painted.iter().map(|s| (s.start, s.end)).collect();
-        assert_eq!(painted, [(0, typed)], "{typed} digits before the list");
+        let (start, end) = doc.buffer.with_untracked(|b| {
+            (b.offset_of_line(typed_in), b.offset_of_line(typed_in + 1))
+        });
+        let of_the_line: Vec<_> = colours(&anew)
+            .into_iter()
+            .filter(|(range, _)| range.start() >= start && range.end() <= end)
+            .map(|(range, _)| (range.start() - start, range.end() - start))
+            .collect();
+        assert!(of_the_line.iter().any(|(start, end)| end - start > 200));
+        let painted = doc.line_style(typed_in);
+        let painted: Vec<_> = painted
+            .iter()
+            .map(|style| (style.start, style.end))
+            .filter(|(_, painted_to)| *painted_to <= end - start)
+            .collect();
+        assert_eq!(painted, of_the_line);
 
         // The empty line is in the last list, also in a text that has no parse yet.
         let empty = doc.buffer.with_untracked(|b| b.last_line()) - 1;
-        let list = |doc: &lapce_app::doc::Doc, line| {
+        let list = |doc: &std::rc::Rc<lapce_app::doc::Doc>, line| {
             let editor = floem::views::editor::id::EditorId::next();
             doc.styling().indent_line(editor, line, "\n")
         };
