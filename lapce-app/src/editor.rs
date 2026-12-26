@@ -1123,10 +1123,10 @@ impl EditorData {
                 self.go_to_definition();
             }
             FocusCommand::NextDiff => {
-                self.go_to_difference(true, mods);
+                self.go_to_difference(true);
             }
             FocusCommand::PreviousDiff => {
-                self.go_to_difference(false, mods);
+                self.go_to_difference(false);
             }
             FocusCommand::ShowCodeActions => {
                 self.show_code_actions(false);
@@ -2565,7 +2565,7 @@ impl EditorData {
 
     /// Puts the caret on the next or the previous difference of a diff, and brings it into view, the
     /// whole of it if it fits. Without one further on the caret stays.
-    fn go_to_difference(&self, next: bool, mods: Modifiers) {
+    fn go_to_difference(&self, next: bool) {
         /// The rows shown above a difference that fits with them.
         const ABOVE: usize = 3;
 
@@ -2588,7 +2588,8 @@ impl EditorData {
 
         let line = difference.lines.0.min(self.editor.last_line());
         let movement = Movement::Offset(self.editor.offset_of_line(line));
-        self.run_move_command(&movement, None, mods);
+        // Shift of the key pressed would select what is on the way.
+        self.run_move_command(&movement, None, Modifiers::empty());
 
         let caret_row = rows
             .row_of_line(side, line)
