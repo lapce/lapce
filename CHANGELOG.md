@@ -37,6 +37,8 @@
 - Fix Source Control with a folder open that is inside a repository: files were listed under wrong paths, Discard Changes could put another file in the trash, and an editor's change marks could compare with another file. Its list now also follows what is saved and discarded above the folder, and commits and branches made in a terminal
 - Fix a rename that missed files that were not open, or froze Lapce, with `show-tab` off
 - Fix an open file read half written when another program empties it before writing it
+- Fix a save that rust-analyzer was not told of, so that it never ran `cargo check` after one
+- An open file that another program changes is told to language servers as saved, so that the errors of `cargo check` are renewed
 - Fix an open file that never takes another program's changes when it was opened through a linked folder or a link
 - Fix a crash that lost unsaved text after another program deleted an open file: its tabs now stay with their text, marked as deleted, and a save writes the file again
 - Show a message when a file can't be saved

@@ -766,6 +766,10 @@ impl Doc {
             .with_untracked(|b| String::from(b.text()) != String::from(&content));
         if changed {
             self.reload(content, true);
+            // A server that checks the files on disk does so when it hears of a save.
+            if let Some(path) = self.content.with_untracked(|c| c.path().cloned()) {
+                self.common.proxy.took_disk_text(path);
+            }
         } else {
             self.buffer.update(|buffer| buffer.set_pristine());
         }

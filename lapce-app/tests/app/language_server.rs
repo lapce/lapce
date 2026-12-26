@@ -24,6 +24,8 @@ pub struct Script {
     completion: Vec<(String, String)>,
     hover: Option<String>,
     exit_on: Option<String>,
+    save: Option<Value>,
+    registers_saves: bool,
 }
 
 impl Script {
@@ -68,6 +70,18 @@ impl Script {
     /// Answers a hover with `text`, wherever it is.
     pub fn hover(mut self, text: &str) -> Script {
         self.hover = Some(text.to_string());
+        self
+    }
+
+    /// Asks to be told of each save, with the text if `with_text`.
+    pub fn wants_saves(mut self, with_text: bool) -> Script {
+        self.save = Some(json!({ "includeText": with_text }));
+        self
+    }
+
+    /// Asks to be told of each save once it runs, as rust-analyzer does.
+    pub fn registers_saves(mut self) -> Script {
+        self.registers_saves = true;
         self
     }
 
@@ -125,6 +139,8 @@ impl Fixture {
                 "completion": completion,
                 "hover": script.hover.map(|text| json!({ "contents": text })),
                 "exit_on": script.exit_on,
+                "save": script.save,
+                "registers_saves": script.registers_saves,
                 "on_signal": script
                     .on_signal
                     .iter()
@@ -274,16 +290,34 @@ pub fn serve(script: &Path) -> ! {
         }
         match method {
             "initialize" => {
+                let sync = match &script["save"] {
+                    Value::Null => json!(1),
+                    save => json!({ "openClose": true, "change": 1, "save": save }),
+                };
                 let capabilities = json!({
                     "capabilities": {
                         "codeActionProvider": true,
-                        "textDocumentSync": 1,
+                        "textDocumentSync": sync,
                         "completionProvider": {},
                         "documentFormattingProvider": true,
                         "hoverProvider": true,
                     },
                 });
                 send(json!({ "id": message["id"], "result": capabilities }));
+            }
+            "initialized" if script["registers_saves"] == true => {
+                send(json!({
+                    "id": 1,
+                    "method": "client/registerCapability",
+                    "params": { "registrations": [{
+                        "id": "saves",
+                        "method": "textDocument/didSave",
+                        "registerOptions": {
+                            "includeText": false,
+                            "documentSelector": [{ "pattern": "**/*.txt" }],
+                        },
+                    }] },
+                }));
             }
             "textDocument/didOpen" | "textDocument/didChange" => {
                 let key = if method == "textDocument/didOpen" {

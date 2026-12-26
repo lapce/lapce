@@ -164,6 +164,13 @@ impl ProxyHandler for Dispatcher {
                 }
                 self.proxy_rpc.shutdown();
             }
+            TookDiskText { path } => {
+                let path = self.current_path(path);
+                if let Some(buffer) = self.buffers.get(&path) {
+                    self.catalog_rpc
+                        .did_save_text_document(&path, buffer.rope.clone());
+                }
+            }
             TextComesFrom { path, on_disk } => {
                 let path = self.current_path(path);
                 if let Some(buffer) = self.buffers.get_mut(&path) {
