@@ -9,10 +9,11 @@ use std::{
     thread,
 };
 
+use lapce_core::directory::Directory;
 use lapce_rpc::{
     RpcError,
     dap_types::{self, DapId, DapServer, SetBreakpointsResponse},
-    plugin::{PluginId, VoltID, VoltMetadata},
+    plugin::{PluginId, VoltID, VoltInfo, VoltMetadata},
     proxy::ProxyResponse,
     style::LineStyle,
 };
@@ -32,11 +33,12 @@ use super::{
     PluginCatalogNotification, PluginCatalogRpcHandler,
     dap::{DapClient, DapRpcHandler, DebuggerData},
     psp::{CloneableCallback, PluginServerRpc, PluginServerRpcHandler, RpcCallback},
-    wasi::{load_all_volts, start_volt},
+    volt_icon,
+    wasi::{load_all_volts, reason, start_or_tell, tell_not_started},
 };
 use crate::plugin::{
-    install_volt, installed_folder, psp::PluginHandlerNotification, remove_volt,
-    tell_not_uninstalled, wasi::enable_volt,
+    CHANGES_PLUGINS, FetchedVolt, installed_folder, psp::PluginHandlerNotification,
+    remove_volt, tell_not_uninstalled, wasi::enable_volt,
 };
 
 pub struct PluginCatalog {
@@ -47,8 +49,14 @@ pub struct PluginCatalog {
     debuggers: HashMap<String, DebuggerData>,
     plugin_configurations: HashMap<String, HashMap<String, serde_json::Value>>,
     unactivated_volts: HashMap<VoltID, VoltMetadata>,
-    /// The volts turned off or removed since the start. One can still be on its way to start.
+    /// The volts that are turned off, and those removed since the start. One can still be on its way to start.
     stopped: HashSet<VoltID>,
+    /// The volts removed since the start: one that is installed again is a new one.
+    removed: HashSet<VoltID>,
+    /// The volts that are being fetched or put in their place, each with the number of its last
+    /// install.
+    installing: HashMap<VoltID, u64>,
+    installs: u64,
     /// The plugins that were ended. One can still have a server on its way to start.
     ended: HashSet<PluginId>,
     open_files: HashMap<PathBuf, String>,
@@ -71,7 +79,10 @@ impl PluginCatalog {
             daps: HashMap::new(),
             debuggers: HashMap::new(),
             unactivated_volts: HashMap::new(),
-            stopped: HashSet::new(),
+            stopped: disabled_volts.iter().cloned().collect(),
+            removed: HashSet::new(),
+            installing: HashMap::new(),
+            installs: 0,
             ended: HashSet::new(),
             open_files: HashMap::new(),
             extra_plugin_paths: extra_plugin_paths.clone(),
@@ -219,25 +230,31 @@ impl PluginCatalog {
             |_| {},
         );
         plugin.shutdown();
+        self.plugin_rpc.given.lock().take_back(plugin.plugin_id);
+        self.plugin_rpc.core_rpc.servers_changed();
     }
 
     fn start_unactivated_volts(&mut self, to_be_activated: Vec<VoltID>) {
         for id in to_be_activated.iter() {
-            let workspace = self.workspace.clone();
             if let Some(meta) = self.unactivated_volts.remove(id) {
-                let configurations =
-                    self.plugin_configurations.get(&meta.name).cloned();
-                tracing::debug!("{:?} {:?}", id, configurations);
-                let plugin_rpc = self.plugin_rpc.clone();
-                thread::spawn(move || {
-                    if let Err(err) =
-                        start_volt(workspace, configurations, plugin_rpc, meta)
-                    {
-                        tracing::error!("{:?}", err);
-                    }
-                });
+                self.start(meta);
             }
         }
+    }
+
+    fn start(&self, meta: VoltMetadata) {
+        let workspace = self.workspace.clone();
+        let configurations = self.plugin_configurations.get(&meta.name).cloned();
+        tracing::debug!("{:?} {:?}", meta.id(), configurations);
+        let plugin_rpc = self.plugin_rpc.clone();
+        thread::spawn(move || {
+            start_or_tell(workspace, configurations, plugin_rpc, meta);
+        });
+    }
+
+    fn tell_not_installed(&self, volt: VoltInfo, err: &anyhow::Error) {
+        tracing::error!("{} is not installed: {err:?}", volt.id());
+        self.plugin_rpc.core_rpc.volt_installing(volt, reason(err));
     }
 
     fn check_unactivated_volts(&mut self) {
@@ -537,7 +554,7 @@ impl PluginCatalog {
                     Some(spawned_by) => self.ended.contains(&spawned_by),
                     None => self.stopped.contains(&plugin.volt_id),
                 };
-                if is_ended {
+                if is_ended || self.ended.contains(&plugin.plugin_id) {
                     self.end(plugin);
                     return;
                 }
@@ -574,6 +591,7 @@ impl PluginCatalog {
                 let spawned_by = plugin.spawned_by;
 
                 self.plugins.insert(plugin.plugin_id, plugin);
+                self.plugin_rpc.core_rpc.servers_changed();
 
                 if let Some(spawned_by) = spawned_by {
                     if let Some(plugin) = self.plugins.get(&spawned_by) {
@@ -585,22 +603,81 @@ impl PluginCatalog {
                     }
                 }
             }
+            ServerStopped(server) => match self.plugins.remove(&server) {
+                Some(server) => self.end(server),
+                None => {
+                    // It can have died before the word that it runs is here.
+                    self.ended.insert(server);
+                }
+            },
             InstallVolt(volt) => {
                 tracing::debug!("InstallVolt {:?}", volt);
-                let workspace = self.workspace.clone();
-                let configurations =
-                    self.plugin_configurations.get(&volt.name).cloned();
-                let catalog_rpc = self.plugin_rpc.clone();
                 let volt_id = volt.id();
-                self.stop_volt(&volt_id);
-                self.stopped.remove(&volt_id);
+                if self.removed.remove(&volt_id) {
+                    self.stopped.remove(&volt_id);
+                }
+                self.installs += 1;
+                let install = self.installs;
+                self.installing.insert(volt_id, install);
+                let plugin_rpc = self.plugin_rpc.clone();
                 thread::spawn(move || {
-                    if let Err(err) =
-                        install_volt(catalog_rpc, workspace, configurations, volt)
-                    {
-                        tracing::error!("{:?}", err);
-                    }
+                    let fetched = FetchedVolt::fetch(&volt);
+                    plugin_rpc.tell(VoltFetched(volt, install, fetched));
                 });
+            }
+            VoltFetched(volt, install, fetched) => {
+                let volt_id = volt.id();
+                // It was uninstalled since, or is being installed once more.
+                if self.installing.get(&volt_id) != Some(&install) {
+                    return;
+                }
+                let fetched = match fetched {
+                    Ok(fetched) => fetched,
+                    Err(err) => {
+                        self.installing.remove(&volt_id);
+                        self.tell_not_installed(volt, &err);
+                        return;
+                    }
+                };
+                self.unactivated_volts.remove(&volt_id);
+                self.end_plugins(&volt_id, None);
+                let plugin_rpc = self.plugin_rpc.clone();
+                thread::spawn(move || {
+                    let _alone = CHANGES_PLUGINS.lock();
+                    let in_place = fetched.put_in_place();
+                    plugin_rpc.tell(VoltInPlace(volt, install, in_place));
+                });
+            }
+            VoltInPlace(volt, install, in_place) => {
+                let volt_id = volt.id();
+                let current = self.installing.get(&volt_id).copied();
+                if current == Some(install) {
+                    self.installing.remove(&volt_id);
+                }
+                let is_off = self.stopped.contains(&volt_id);
+                match in_place {
+                    // It was uninstalled while it was put there.
+                    Ok(meta) if current.is_none() => {
+                        self.handle_notification(RemoveVolt(meta));
+                    }
+                    Ok(meta) => {
+                        let core_rpc = &self.plugin_rpc.core_rpc;
+                        core_rpc.volt_installed(meta.clone(), volt_icon(&meta));
+                        if !is_off {
+                            self.start(meta);
+                        }
+                    }
+                    Err(err) => {
+                        self.tell_not_installed(volt.clone(), &err);
+                        // The version from before, if there is one.
+                        let id = volt_id.to_string();
+                        let is_there = Directory::plugins_directory()
+                            .is_some_and(|plugins| plugins.join(id).exists());
+                        if is_there && !is_off {
+                            self.handle_notification(EnableVolt(volt));
+                        }
+                    }
+                }
             }
             ReloadVolt(volt) => {
                 tracing::debug!("ReloadVolt {:?}", volt);
@@ -621,6 +698,8 @@ impl PluginCatalog {
                 match installed_folder(&volt) {
                     Ok(installed) => {
                         self.stop_volt(&volt.id());
+                        self.removed.insert(volt.id());
+                        self.installing.remove(&volt.id());
                         thread::spawn(move || {
                             remove_volt(&core_rpc, volt, installed)
                         });
@@ -640,10 +719,12 @@ impl PluginCatalog {
                 let plugin_rpc = self.plugin_rpc.clone();
                 let extra_plugin_paths = self.extra_plugin_paths.clone();
                 thread::spawn(move || {
+                    let core_rpc = plugin_rpc.core_rpc.clone();
+                    let name = volt.display_name.clone();
                     if let Err(err) =
                         enable_volt(plugin_rpc, &extra_plugin_paths, volt)
                     {
-                        tracing::error!("{:?}", err);
+                        tell_not_started(&core_rpc, &name, &err);
                     }
                 });
             }
@@ -825,6 +906,7 @@ mod tests {
     use std::{
         collections::{HashMap, HashSet},
         fs,
+        io::{Read, Write},
         path::{Path, PathBuf},
         thread,
         time::Duration,
@@ -837,20 +919,21 @@ mod tests {
         buffer::BufferId,
         core::{CoreNotification, CoreRpc, CoreRpcHandler},
         plugin::{VoltActivation, VoltMetadata},
-        proxy::ProxyRpcHandler,
+        proxy::{ProxyResponse, ProxyRpcHandler},
     };
     use lsp_types::request::{Request, Shutdown};
 
-    use super::PluginCatalog;
+    use super::{FetchedVolt, PluginCatalog};
     use crate::{
         dispatch::Dispatcher,
         plugin::{
             PluginCatalogNotification, PluginCatalogRpcHandler, PluginId,
-            empty_folder,
+            install_theme,
             psp::PluginServerRpcHandler,
+            remove_left_installs, uninstall_theme,
             wasi::{
-                load_volt,
-                tests::{is_alone, volt, volt_that},
+                load_volt, reason,
+                tests::{is_alone, volt},
             },
         },
     };
@@ -944,6 +1027,9 @@ mod tests {
                     CoreNotification::VoltRemoved { .. } => {
                         return Some("removed".to_string());
                     }
+                    CoreNotification::VoltInstalling { error, .. } => {
+                        return Some(format!("not installed: {error}"));
+                    }
                     _ => {}
                 }
             }
@@ -974,14 +1060,14 @@ mod tests {
         /// The names of the servers "one" and "two" whose process runs.
         #[cfg(unix)]
         fn running(&self) -> Vec<&'static str> {
-            let folder = self.volt.dir.as_ref().unwrap();
-            let runs = |name: &&str| {
-                let pid = fs::read_to_string(folder.join(name)).unwrap();
-                let mut kill = std::process::Command::new("kill");
-                let output = kill.args(["-0", pid.trim()]).output().unwrap();
-                output.status.success()
-            };
+            let runs = |name: &&str| runs(&self.pid(name));
             ["one", "two"].into_iter().filter(runs).collect()
+        }
+
+        #[cfg(unix)]
+        fn pid(&self, name: &str) -> String {
+            let folder = self.volt.dir.as_ref().unwrap();
+            fs::read_to_string(folder.join(name)).unwrap()
         }
 
         fn turn_off_and_on(&self) {
@@ -996,6 +1082,13 @@ mod tests {
             assert!(!self.volt.dir.as_ref().unwrap().exists());
             assert_eq!(self.told_within(2), None);
         }
+    }
+
+    #[cfg(unix)]
+    fn runs(pid: &str) -> bool {
+        let mut kill = std::process::Command::new("kill");
+        let output = kill.args(["-0", pid.trim()]).output().unwrap();
+        output.status.success()
     }
 
     const AT_ONCE: &str = "workspace-contains = [\"**/*.rs\"]";
@@ -1014,6 +1107,385 @@ mod tests {
             proxy.turn_off_and_on();
         }
         assert_eq!(proxy.told_within(2), None, "it started once each time");
+    }
+
+    /// `folder` as the registry has it.
+    fn archive(folder: &Path) -> Vec<u8> {
+        let mut archive = tar::Builder::new(flate2::write::GzEncoder::new(
+            Vec::new(),
+            flate2::Compression::fast(),
+        ));
+        archive.append_dir_all(".", folder).unwrap();
+        archive.into_inner().unwrap().finish().unwrap()
+    }
+
+    fn ok(len: usize) -> Vec<u8> {
+        format!(
+            "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {len}\r\n\r\n"
+        )
+        .into_bytes()
+    }
+
+    /// Makes a server of the test's own the registry of plugins. For any plugin it sends `answer`,
+    /// head and all, and the last half of that only when `go_on` says so.
+    fn serve(answer: Vec<u8>, go_on: impl Fn() + Send + 'static) {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", server.local_addr().unwrap());
+        // SAFETY: the test is alone in its process, and nothing else reads the environment now.
+        unsafe { std::env::set_var(crate::plugin::TEST_REGISTRY, &address) };
+        let at = format!("{address}/archive").into_bytes();
+        thread::spawn(move || {
+            for client in server.incoming() {
+                let mut client = client.unwrap();
+                let (mut request, mut byte) = (Vec::new(), [0]);
+                while !request.ends_with(b"\r\n\r\n") {
+                    client.read_exact(&mut byte).unwrap();
+                    request.extend(byte);
+                }
+                if request.starts_with(b"GET /archive ") {
+                    let (first, last) = answer.split_at(answer.len() / 2);
+                    client.write_all(first).unwrap();
+                    go_on();
+                    client.write_all(last).unwrap();
+                } else {
+                    client
+                        .write_all(&[ok(at.len()), at.clone()].concat())
+                        .unwrap();
+                }
+            }
+        });
+    }
+
+    /// The answer with version 0.2.0 of `volt`, in place of its 0.1.0.
+    fn next_version(volt: &VoltMetadata) -> Vec<u8> {
+        let folder = tempfile::tempdir().unwrap();
+        for name in ["volt.toml", "volt.wat"] {
+            let text = fs::read_to_string(volt.dir.as_ref().unwrap().join(name));
+            // A theme has no code.
+            let Ok(text) = text else { continue };
+            let text = text.replace("0.1.0", "0.2.0");
+            fs::write(folder.path().join(name), text).unwrap();
+        }
+        let archive = archive(folder.path());
+        [ok(archive.len()), archive].concat()
+    }
+
+    fn list(folder: &Path) -> Vec<PathBuf> {
+        let entries = folder.read_dir().unwrap().flatten();
+        let mut paths: Vec<_> = entries.map(|entry| entry.path()).collect();
+        paths.sort();
+        paths
+    }
+
+    /// The names and texts in `folder`, and what the folder of plugins has.
+    fn files(folder: &Path) -> (Vec<(PathBuf, Vec<u8>)>, Vec<PathBuf>) {
+        let files = list(folder).into_iter();
+        (
+            files
+                .map(|path| (path.clone(), fs::read(path).unwrap()))
+                .collect(),
+            list(&Directory::plugins_directory().unwrap()),
+        )
+    }
+
+    /// An update that gets `answer` leaves the plugin as it was, running, and is told.
+    fn a_failed_update_changes_nothing(answer: Vec<u8>) {
+        let proxy = Proxy::start(AT_ONCE, false);
+        proxy.wait_started();
+        let folder = proxy.volt.dir.clone().unwrap();
+        let before = files(&folder);
+        serve(answer, || {});
+        proxy.proxy.install_volt(proxy.volt.info());
+        let told = proxy.told();
+        assert!(told.starts_with("not installed: "), "{told}");
+        assert_eq!(proxy.told_within(1), None, "nothing is started or ended");
+        assert_eq!(files(&folder), before);
+        // One that does not run would start.
+        proxy.proxy.enable_volt(proxy.volt.info());
+        assert_eq!(proxy.told_within(2), None, "it has run on");
+    }
+
+    #[test]
+    fn an_update_that_is_refused_changes_nothing() {
+        if is_alone(
+            "plugin::catalog::tests::an_update_that_is_refused_changes_nothing",
+        ) {
+            a_failed_update_changes_nothing(
+                b"HTTP/1.1 500 No\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+                    .to_vec(),
+            );
+        }
+    }
+
+    #[test]
+    fn an_update_that_breaks_off_changes_nothing() {
+        if is_alone(
+            "plugin::catalog::tests::an_update_that_breaks_off_changes_nothing",
+        ) {
+            let folder = tempfile::tempdir().unwrap();
+            fs::write(folder.path().join("volt.toml"), "name = \"volt\"").unwrap();
+            let noise: Vec<_> = (0..100_000u32)
+                .flat_map(|n| n.wrapping_mul(2_654_435_761).to_le_bytes())
+                .collect();
+            fs::write(folder.path().join("volt.wat"), noise).unwrap();
+            let archive = archive(folder.path());
+            let half = &archive[..archive.len() / 2];
+            a_failed_update_changes_nothing([&ok(archive.len()), half].concat());
+        }
+    }
+
+    #[test]
+    fn an_update_without_a_volt_toml_changes_nothing() {
+        if is_alone(
+            "plugin::catalog::tests::an_update_without_a_volt_toml_changes_nothing",
+        ) {
+            let folder = tempfile::tempdir().unwrap();
+            fs::write(folder.path().join("other"), "").unwrap();
+            let archive = archive(folder.path());
+            a_failed_update_changes_nothing([ok(archive.len()), archive].concat());
+        }
+    }
+
+    /// The plugin as it is installed.
+    fn installed(proxy: &Proxy) -> Option<VoltMetadata> {
+        load_volt(proxy.volt.dir.as_ref().unwrap()).ok()
+    }
+
+    /// Updates a plugin that runs, and does `meanwhile` with it when half of the update is here.
+    fn update_and(meanwhile: impl FnOnce(&Proxy)) -> Proxy {
+        let proxy = Proxy::start(AT_ONCE, false);
+        proxy.wait_started();
+        let (half, is_half) = std::sync::mpsc::channel();
+        let (go_on, goes_on) = std::sync::mpsc::channel();
+        serve(next_version(&proxy.volt), move || {
+            half.send(()).unwrap();
+            goes_on.recv().unwrap();
+        });
+        proxy.proxy.install_volt(proxy.volt.info());
+        is_half.recv_timeout(Duration::from_secs(60)).unwrap();
+        assert_eq!(proxy.told_within(1), None, "the old one runs");
+        let found = crate::plugin::wasi::find_all_volts(&[]);
+        assert_eq!(found.len(), 1, "what is here of the new one is no plugin");
+        assert_eq!(installed(&proxy).unwrap().version, "0.1.0");
+        meanwhile(&proxy);
+        go_on.send(()).unwrap();
+        proxy
+    }
+
+    fn only_plugin_is(proxy: &Proxy, version: Option<&str>) {
+        for _ in 0..100 {
+            let of_plugin = installed(proxy).map(|volt| volt.version);
+            let folder = Directory::plugins_directory().unwrap();
+            let count = folder.read_dir().unwrap().count();
+            if of_plugin.as_deref() == version && count == version.iter().count() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        panic!(
+            "{:?} {:?}",
+            installed(proxy),
+            list(&Directory::plugins_directory().unwrap())
+        );
+    }
+
+    #[test]
+    fn an_update_takes_the_place_of_the_old_version() {
+        if is_alone(
+            "plugin::catalog::tests::an_update_takes_the_place_of_the_old_version",
+        ) {
+            let proxy = update_and(|_| {});
+            proxy.wait_started();
+            assert_eq!(proxy.told_within(1), None, "once");
+            only_plugin_is(&proxy, Some("0.2.0"));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_update_ends_the_servers_of_the_old_version() {
+        if !is_alone(
+            "plugin::catalog::tests::an_update_ends_the_servers_of_the_old_version",
+        ) {
+            return;
+        }
+        let proxy = with_two_servers(true, "");
+        let pids = ["one", "two"].map(|name| proxy.pid(name));
+        serve(
+            b"HTTP/1.1 404 No\r\nConnection: close\r\n\r\n".to_vec(),
+            || {},
+        );
+        proxy.proxy.install_volt(proxy.volt.info());
+        assert!(proxy.told().starts_with("not installed: "));
+        thread::sleep(Duration::from_secs(1));
+        assert_eq!(proxy.running(), ["one", "two"], "of one that failed");
+
+        serve(next_version(&proxy.volt), || {});
+        proxy.proxy.install_volt(proxy.volt.info());
+        proxy.wait_until("both are ended", || !pids.iter().any(|pid| runs(pid)));
+        only_plugin_is(&proxy, Some("0.2.0"));
+    }
+
+    #[test]
+    fn a_plugin_turned_off_during_its_update_stays_off() {
+        if is_alone(
+            "plugin::catalog::tests::a_plugin_turned_off_during_its_update_stays_off",
+        ) {
+            let proxy =
+                update_and(|proxy| proxy.proxy.disable_volt(proxy.volt.info()));
+            assert_eq!(proxy.told_within(2), None);
+            only_plugin_is(&proxy, Some("0.2.0"));
+            proxy.proxy.enable_volt(proxy.volt.info());
+            proxy.wait_started();
+        }
+    }
+
+    #[test]
+    fn a_plugin_uninstalled_during_its_update_stays_away() {
+        if is_alone(
+            "plugin::catalog::tests::a_plugin_uninstalled_during_its_update_stays_away",
+        ) {
+            let proxy = update_and(|proxy| proxy.uninstall());
+            assert_eq!(proxy.told_within(2), None);
+            only_plugin_is(&proxy, None);
+        }
+    }
+
+    #[test]
+    fn an_update_that_cannot_take_the_place_leaves_the_old_version_running() {
+        if !is_alone(
+            "plugin::catalog::tests::an_update_that_cannot_take_the_place_leaves_the_old_version_running",
+        ) {
+            return;
+        }
+        let proxy = update_and(|_| {
+            // Where the old version would be moved to.
+            let plugins = list(&Directory::plugins_directory().unwrap());
+            let is_new = |path: &&PathBuf| !path.ends_with("test.volt");
+            let new = plugins.iter().find(is_new).unwrap();
+            fs::create_dir_all(new.join("old/in the way")).unwrap();
+        });
+        let told = proxy.told();
+        assert!(told.starts_with("not installed: "), "{told}");
+        proxy.wait_started();
+        only_plugin_is(&proxy, Some("0.1.0"));
+    }
+
+    fn make_old(folder: &Path, days: u64) {
+        let age = Duration::from_secs(days * 25 * 60 * 60);
+        let then = std::time::SystemTime::now() - age;
+        #[cfg(unix)]
+        fs::File::open(folder).unwrap().set_modified(then).unwrap();
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            // FILE_WRITE_ATTRIBUTES, FILE_FLAG_BACKUP_SEMANTICS
+            let mut open = fs::OpenOptions::new();
+            open.access_mode(0x100).custom_flags(0x0200_0000);
+            open.open(folder).unwrap().set_modified(then).unwrap();
+        }
+    }
+
+    #[test]
+    fn what_an_install_left_that_was_cut_short_goes_a_day_later() {
+        let plugins = tempfile::tempdir().unwrap();
+        let of = |name: &str, days: u64| {
+            let folder = plugins.path().join(name);
+            fs::create_dir(&folder).unwrap();
+            fs::write(folder.join("file"), "").unwrap();
+            make_old(&folder, days);
+            folder
+        };
+        let (left, young) = (of(".install-a", 1), of(".install-b", 0));
+        let plugin = of("test.volt", 1);
+        remove_left_installs(plugins.path());
+        assert!(!left.exists() && young.exists() && plugin.exists());
+    }
+
+    #[test]
+    fn an_update_of_a_plugin_that_is_off_leaves_it_off() {
+        if !is_alone(
+            "plugin::catalog::tests::an_update_of_a_plugin_that_is_off_leaves_it_off",
+        ) {
+            return;
+        }
+        let proxy = Proxy::start(AT_ONCE, true);
+        serve(next_version(&proxy.volt), || {});
+        proxy.proxy.install_volt(proxy.volt.info());
+        assert_eq!(proxy.told_within(3), None);
+        only_plugin_is(&proxy, Some("0.2.0"));
+        proxy.proxy.enable_volt(proxy.volt.info());
+        proxy.wait_started();
+        // After an uninstall it is a new one.
+        proxy.proxy.disable_volt(proxy.volt.info());
+        proxy.uninstall();
+        proxy.proxy.install_volt(proxy.volt.info());
+        proxy.wait_started();
+    }
+
+    /// Does with a plugin that does `end` after its first message all that can be done with one,
+    /// where each start of it tells `starts`.
+    fn all_can_be_done(end: &str, starts: [&str; 2]) {
+        let proxy =
+            Proxy::start_volt(Place::Installed, AT_ONCE, false, |_| volt(end));
+        let started = |what: &str| {
+            assert_eq!([proxy.told(), proxy.told()], starts, "{what}");
+            assert_eq!(proxy.told_within(1), None, "{what}: once");
+        };
+        started("the start");
+        proxy.proxy.disable_volt(proxy.volt.info());
+        assert_eq!(proxy.told_within(1), None, "off");
+        proxy.proxy.enable_volt(proxy.volt.info());
+        started("on");
+        proxy.proxy.reload_volt(proxy.volt.clone());
+        started("reloaded");
+        serve(next_version(&proxy.volt), || {});
+        proxy.proxy.install_volt(proxy.volt.info());
+        started("updated");
+        proxy.uninstall();
+    }
+
+    #[test]
+    fn all_can_be_done_with_a_plugin_that_runs() {
+        if is_alone(
+            "plugin::catalog::tests::all_can_be_done_with_a_plugin_that_runs",
+        ) {
+            all_can_be_done("", ["message 1", "message 2"]);
+        }
+    }
+
+    #[test]
+    fn all_can_be_done_with_a_plugin_that_has_stopped() {
+        if is_alone(
+            "plugin::catalog::tests::all_can_be_done_with_a_plugin_that_has_stopped",
+        ) {
+            let stopped = "Volt has stopped: it exited with code 3. \
+                           Reload Plugin starts it again.";
+            let end = "(call $proc_exit (i32.const 3))";
+            all_can_be_done(end, ["message 1", stopped]);
+        }
+    }
+
+    #[test]
+    fn a_plugin_that_does_not_start_is_told() {
+        if !is_alone("plugin::catalog::tests::a_plugin_that_does_not_start_is_told")
+        {
+            return;
+        }
+        let proxy = Proxy::start_volt(Place::Installed, AT_ONCE, false, |_| {
+            "(module (import \"lapce\" \"no_such\" (func)))".to_string()
+        });
+        let starts = || {
+            let told = proxy.told();
+            assert!(told.starts_with("Volt did not start: "), "{told}");
+            assert!(told.contains("lapce::no_such"), "{told}");
+            assert!(told.ends_with(". Reload Plugin tries it again."), "{told}");
+            assert_eq!(proxy.told_within(1), None, "once");
+        };
+        starts();
+        proxy.proxy.reload_volt(proxy.volt.clone());
+        starts();
+        proxy.uninstall();
     }
 
     #[test]
@@ -1118,9 +1590,9 @@ done
 "#;
 
     /// Starts a volt that starts the servers "one" and "two", by a request or in the older way,
-    /// by a notification, and waits for them.
+    /// by a notification, does what `then` says, and waits for them.
     #[cfg(unix)]
-    fn with_two_servers(by_request: bool) -> Proxy {
+    fn with_two_servers(by_request: bool, then: &str) -> Proxy {
         let proxy = Proxy::start_volt(Place::Installed, AT_ONCE, false, |folder| {
             let path = folder.join("server");
             fs::write(&path, SERVER).unwrap();
@@ -1146,7 +1618,8 @@ done
                 (call $host_handle_rpc)
                 (call $write (i32.const 1) (i32.const 7000) (i32.const {}))
                 (call $host_handle_rpc)
-                (call $tell (i32.const 6500) (i32.const 7))",
+                (call $tell (i32.const 6500) (i32.const 7))
+                {then}",
                 one.len(),
                 two.len()
             );
@@ -1155,7 +1628,12 @@ done
                 (7000, two.as_str()),
                 (6500, "started"),
             ];
-            volt_that("wasi_snapshot_preview1", 1, &texts, &then)
+            crate::plugin::wasi::tests::volt_that(
+                "wasi_snapshot_preview1",
+                1,
+                &texts,
+                &then,
+            )
         });
         assert_eq!(proxy.told(), "started");
         proxy.wait_until("both are initialized", || {
@@ -1169,7 +1647,7 @@ done
 
     #[cfg(unix)]
     fn both_run_until_the_plugin_is_turned_off(by_request: bool) {
-        let proxy = with_two_servers(by_request);
+        let proxy = with_two_servers(by_request, "");
         thread::sleep(Duration::from_secs(1));
         assert_eq!(proxy.running(), ["one", "two"]);
         proxy.proxy.disable_volt(proxy.volt.info());
@@ -1194,6 +1672,38 @@ done
         ) {
             both_run_until_the_plugin_is_turned_off(false);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_language_server_outlives_its_plugin_until_that_is_turned_off() {
+        if !is_alone(
+            "plugin::catalog::tests::a_language_server_outlives_its_plugin_until_that_is_turned_off",
+        ) {
+            return;
+        }
+        let proxy = with_two_servers(true, "unreachable");
+        let hover = || {
+            let (sender, answers) = std::sync::mpsc::channel();
+            let position = lsp_types::Position::new(0, 0);
+            proxy
+                .proxy
+                .get_hover(1, proxy.file.clone(), position, move |answer| {
+                    sender.send(answer).unwrap();
+                });
+            answers.recv_timeout(Duration::from_secs(20)).unwrap()
+        };
+        for _ in 0..2 {
+            let Ok(ProxyResponse::HoverResponse { hover, .. }) = hover() else {
+                panic!("a server answers");
+            };
+            let text = serde_json::to_string(&hover.contents).unwrap();
+            assert_eq!(text, "\"from the server\"");
+        }
+        assert_eq!(proxy.running(), ["one", "two"]);
+        proxy.proxy.disable_volt(proxy.volt.info());
+        assert!(hover().is_err(), "nothing is there to answer");
+        proxy.wait_until("both are ended", || proxy.running().is_empty());
     }
 
     #[test]
@@ -1233,12 +1743,14 @@ done
         assert!(linked.symlink_metadata().is_err(), "the link is gone");
         assert!(own.join("volt.toml").exists());
 
-        // An update writes the plugin anew in its folder of plugins.
-        link(&own, &linked);
-        empty_folder(&linked).unwrap();
-        assert!(linked.symlink_metadata().unwrap().is_dir());
-        assert_eq!(linked.read_dir().unwrap().count(), 0);
-        assert!(own.join("volt.toml").exists());
+        // An update takes the place of the link, not of what it leads to.
+        let place = Directory::plugins_directory().unwrap().join("test.volt");
+        link(&own, &place);
+        serve(next_version(&proxy.volt), || {});
+        install_theme(proxy.volt.info())().unwrap().unwrap();
+        assert!(place.symlink_metadata().unwrap().is_dir());
+        assert_eq!(load_volt(&place).unwrap().version, "0.2.0");
+        assert_eq!(load_volt(&own).unwrap().version, "0.1.0");
     }
 
     /// A junction on Windows, which needs no right that a symbolic link needs there.
@@ -1253,14 +1765,13 @@ done
         }
     }
 
-    /// The catalog hears of a plugin when it has started, which can be after it was turned off.
-    #[test]
-    fn what_starts_after_it_was_turned_off_is_ended() {
+    /// A catalog that a test gives its notifications itself.
+    fn catalog() -> (PluginCatalog, ProxyRpcHandler) {
         let (core_rpc, proxy_rpc) = (CoreRpcHandler::new(), ProxyRpcHandler::new());
         let mut dispatcher = Dispatcher::new(core_rpc.clone(), proxy_rpc.clone());
         let rpc = proxy_rpc.clone();
         thread::spawn(move || rpc.mainloop(&mut dispatcher));
-        let mut catalog = PluginCatalog {
+        let catalog = PluginCatalog {
             workspace: None,
             plugin_rpc: PluginCatalogRpcHandler::new(core_rpc, proxy_rpc.clone()),
             plugins: HashMap::new(),
@@ -1269,10 +1780,189 @@ done
             plugin_configurations: HashMap::new(),
             unactivated_volts: HashMap::new(),
             stopped: HashSet::new(),
+            removed: HashSet::new(),
+            installing: HashMap::new(),
+            installs: 0,
             ended: HashSet::new(),
             open_files: HashMap::new(),
             extra_plugin_paths: Vec::new(),
         };
+        (catalog, proxy_rpc)
+    }
+
+    /// The plugin of `version`, in the folder of plugins.
+    fn installed_volt(version: &str) -> VoltMetadata {
+        let plugins = Directory::plugins_directory().unwrap();
+        let folder = plugins.join("test.volt");
+        fs::create_dir(&folder).unwrap();
+        let about = format!(
+            "name = \"volt\"\nversion = \"{version}\"\nauthor = \"test\"\n\
+             display-name = \"Volt\"\ndescription = \"\"\n"
+        );
+        fs::write(folder.join("volt.toml"), about).unwrap();
+        load_volt(&folder).unwrap()
+    }
+
+    #[test]
+    fn one_uninstalled_while_it_takes_its_place_goes_again() {
+        if !is_alone(
+            "plugin::catalog::tests::one_uninstalled_while_it_takes_its_place_goes_again",
+        ) {
+            return;
+        }
+        let folder = tempfile::tempdir().unwrap();
+        assert!(Directory::set_profile_dir(folder.path().join("profile")));
+        let (mut catalog, proxy_rpc) = catalog();
+        let volt = installed_volt("0.2.0");
+        let place = volt.dir.clone().unwrap();
+        // The install it is of is no longer known, as the uninstall came after its fetch.
+        catalog.handle_notification(PluginCatalogNotification::VoltInPlace(
+            volt.info(),
+            1,
+            Ok(volt),
+        ));
+        for _ in 0..100 {
+            if !place.exists() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert!(!place.exists());
+        proxy_rpc.shutdown();
+    }
+
+    #[test]
+    fn a_swap_that_fails_half_way_is_undone() {
+        if !is_alone("plugin::catalog::tests::a_swap_that_fails_half_way_is_undone")
+        {
+            return;
+        }
+        let folder = tempfile::tempdir().unwrap();
+        assert!(Directory::set_profile_dir(folder.path().join("profile")));
+        let volt = installed_volt("0.1.0");
+        let plugins = Directory::plugins_directory().unwrap();
+        // There is nothing in it to take the place.
+        let fetched = FetchedVolt {
+            id: volt.id(),
+            folder: tempfile::tempdir_in(plugins).unwrap(),
+        };
+        assert!(fetched.put_in_place().is_err());
+        assert_eq!(load_volt(volt.dir.as_ref().unwrap()).unwrap(), volt);
+    }
+
+    /// Swaps 0.1.0 for a version that cannot take its place yet, and does `meanwhile` with the
+    /// place and the folder of the new one once the old one has left. Gives the place too.
+    fn swap_and(
+        folder: &Path,
+        meanwhile: impl FnOnce(&Path, &Path),
+    ) -> (PathBuf, anyhow::Result<VoltMetadata>) {
+        assert!(Directory::set_profile_dir(folder.join("profile")));
+        let volt = installed_volt("0.1.0");
+        let place = volt.dir.clone().unwrap();
+        let plugins = Directory::plugins_directory().unwrap();
+        let mut builder = tempfile::Builder::new();
+        let fetched = FetchedVolt {
+            id: volt.id(),
+            folder: builder.prefix(".install-").tempdir_in(plugins).unwrap(),
+        };
+        let new = fetched.new_folder();
+        let swap = thread::spawn(move || fetched.put_in_place());
+        for _ in 0..100 {
+            if !place.exists() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        meanwhile(&place, &new);
+        (place, swap.join().unwrap())
+    }
+
+    #[test]
+    fn a_new_version_that_is_held_for_a_moment_is_tried_again() {
+        if !is_alone(
+            "plugin::catalog::tests::a_new_version_that_is_held_for_a_moment_is_tried_again",
+        ) {
+            return;
+        }
+        let folder = tempfile::tempdir().unwrap();
+        let (place, swapped) = swap_and(folder.path(), |_, new| {
+            let about = "name = \"volt\"\nversion = \"0.2.0\"\nauthor = \"test\"\n\
+                         display-name = \"Volt\"\ndescription = \"\"\n";
+            let written = new.with_file_name("written");
+            fs::create_dir(&written).unwrap();
+            fs::write(written.join("volt.toml"), about).unwrap();
+            fs::rename(written, new).unwrap();
+        });
+        assert_eq!(swapped.unwrap().version, "0.2.0");
+        let left = list(&Directory::plugins_directory().unwrap());
+        assert_eq!(left.len(), 1, "{left:?} and not only {place:?}");
+    }
+
+    #[test]
+    fn an_old_version_that_cannot_be_put_back_is_kept() {
+        if !is_alone(
+            "plugin::catalog::tests::an_old_version_that_cannot_be_put_back_is_kept",
+        ) {
+            return;
+        }
+        let folder = tempfile::tempdir().unwrap();
+        let (_, swapped) = swap_and(folder.path(), |place, new| {
+            fs::create_dir(place).unwrap();
+            fs::write(place.join("other"), "").unwrap();
+            fs::create_dir(new).unwrap();
+        });
+        let told = reason(&swapped.unwrap_err());
+        let kept = told.split("the old version is in ").nth(1);
+        let kept = kept.and_then(|told| told.split(", and").next());
+        let kept = Path::new(kept.expect(&told));
+        assert_eq!(load_volt(kept).unwrap().version, "0.1.0");
+
+        // Windows has long reasons, and what is told is cut.
+        let long = std::io::Error::other("long ".repeat(50));
+        let told = reason(&crate::plugin::not_put_back(kept, &long));
+        assert!(told.contains(&format!("{},", kept.display())), "{told}");
+
+        // Nor does a later install remove it, as it does with others of that age.
+        let plugins = Directory::plugins_directory().unwrap();
+        let other = plugins.join(".install-other");
+        fs::create_dir_all(other.join("new")).unwrap();
+        for folder in [&other, kept.parent().unwrap()] {
+            make_old(folder, 1);
+        }
+        remove_left_installs(&plugins);
+        assert!(!other.exists());
+        assert!(kept.join("volt.toml").exists());
+    }
+
+    #[test]
+    fn a_theme_uninstalled_during_its_update_stays_away() {
+        if !is_alone(
+            "plugin::catalog::tests::a_theme_uninstalled_during_its_update_stays_away",
+        ) {
+            return;
+        }
+        let folder = tempfile::tempdir().unwrap();
+        assert!(Directory::set_profile_dir(folder.path().join("profile")));
+        let volt = installed_volt("0.1.0");
+        let (half, is_half) = std::sync::mpsc::channel();
+        let (go_on, goes_on) = std::sync::mpsc::channel();
+        serve(next_version(&volt), move || {
+            half.send(()).unwrap();
+            goes_on.recv().unwrap();
+        });
+        let update = thread::spawn(install_theme(volt.info()));
+        is_half.recv_timeout(Duration::from_secs(60)).unwrap();
+        uninstall_theme(volt)().unwrap();
+        go_on.send(()).unwrap();
+        assert_eq!(update.join().unwrap().unwrap(), None);
+        let left = list(&Directory::plugins_directory().unwrap());
+        assert_eq!(left, [PathBuf::new(); 0]);
+    }
+
+    /// The catalog hears of a plugin when it has started, which can be after it was turned off.
+    #[test]
+    fn what_starts_after_it_was_turned_off_is_ended() {
+        let (mut catalog, proxy_rpc) = catalog();
         let volt = VoltMetadata {
             name: "volt".to_string(),
             version: "0.1.0".to_string(),
@@ -1334,6 +2024,13 @@ done
         catalog.handle_notification(enable());
         catalog.handle_notification(loaded(server));
         assert!(catalog.plugins.is_empty() && is_told_to_end(&server_messages));
+
+        // A server that dies before the word that it runs is here.
+        let (dead, dead_messages) = started(None);
+        let died = PluginCatalogNotification::ServerStopped(dead.plugin_id);
+        catalog.handle_notification(died);
+        catalog.handle_notification(loaded(dead));
+        assert!(catalog.plugins.is_empty() && is_told_to_end(&dead_messages));
 
         // Both starts of a plugin turned off and on while it started.
         let (earlier, earlier_messages) = started(None);

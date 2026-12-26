@@ -1,0 +1,362 @@
+//! The first line in view stays the first, over an edit above it, another width, and a view that is
+//! made anew.
+
+use floem::{
+    kurbo::Vec2,
+    reactive::{SignalGet, SignalUpdate, SignalWith},
+};
+use lapce_app::{editor::EditorData, window_tab::WindowTabData};
+use lapce_core::{
+    buffer::rope_text::RopeText, cursor::CursorAffinity, editor::EditType,
+    selection::Selection,
+};
+
+use crate::{
+    driver::{Fixture, Lapce},
+    tests::{
+        drag, open_confirmed, read_first_tab, resized_window_layout, save,
+        turn_wheel, write_from_outside,
+    },
+};
+
+/// 200 lines, each other of them wrapped.
+fn text() -> String {
+    let line = |n: usize| match n % 2 {
+        0 => format!("line {n} {}\n", "and more words ".repeat(12)),
+        _ => format!("line {n}\n"),
+    };
+    (0..200).map(line).collect()
+}
+
+fn start(wrapped: bool) -> Lapce {
+    let style = if wrapped { "editor-width" } else { "none" };
+    let settings = format!("[editor]\nwrap-style = \"{style}\"\n");
+    let fixture = Fixture::new().file("a.txt", &text()).settings(&settings);
+    let mut lapce = Lapce::start(fixture.file("b.txt", &text()));
+    resized_window_layout(&mut lapce, 1300, 800);
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.settle();
+    lapce
+}
+
+/// The editors of a.txt in the groups, from left to right.
+fn editors(tab: &WindowTabData) -> Vec<EditorData> {
+    let mut editors: Vec<_> = tab.main_split.editors.with_editors_untracked(|all| {
+        let is_of_a = |editor: &&EditorData| {
+            let doc = editor.doc();
+            editor.editor_tab_id.get_untracked().is_some()
+                && doc.content.with_untracked(|content| {
+                    content.path().is_some_and(|path| path.ends_with("a.txt"))
+                })
+        };
+        all.values().filter(is_of_a).cloned().collect()
+    });
+    editors.sort_by(|a, b| {
+        let x = |editor: &EditorData| editor.window_origin().get_untracked().x;
+        x(a).total_cmp(&x(b))
+    });
+    editors
+}
+
+/// The first line in view of each editor, which byte of it the first row starts with, and how much
+/// of that row is above the view.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Top {
+    pub line: String,
+    row_starts_at: usize,
+    into_row: i64,
+}
+
+pub fn top_of(editor: &EditorData) -> Top {
+    let y = editor.viewport().get_untracked().y0;
+    let config = editor.common.config.get_untracked();
+    let height = config.editor.line_height() as f64;
+    let lines = editor.screen_lines().get_untracked();
+    let row = lines
+        .iter_line_info()
+        .find(|row| row.vline_y + height > y + 0.5);
+    let Some(row) = row else {
+        let rows: Vec<_> = lines.iter_line_info().map(|row| row.vline_y).collect();
+        panic!(
+            "no row at the top: {y} in {:?}, rows {rows:?}",
+            editor.viewport().get_untracked()
+        );
+    };
+    let line = row.vline_info.rvline.line;
+    let text = editor.editor.rope_text();
+    let start = text.offset_of_line(line);
+    Top {
+        line: text.line_content(line).chars().take(10).collect(),
+        row_starts_at: row.vline_info.interval.start - start,
+        into_row: (y - row.vline_y).round() as i64,
+    }
+}
+
+fn tops(lapce: &Lapce) -> Vec<Top> {
+    read_first_tab(lapce, |tab| editors(tab).iter().map(top_of).collect())
+}
+
+/// Collects what does not stand as it did.
+#[derive(Default)]
+pub struct Wrong(pub Vec<String>);
+
+impl Wrong {
+    /// Each editor shows what the first one showed.
+    fn check(&mut self, lapce: &Lapce, before: &Top, count: usize, what: &str) {
+        let now = tops(lapce);
+        if now != vec![before.clone(); count] {
+            self.0.push(format!("{what}: {now:?} for {before:?}"));
+        }
+    }
+
+    /// The same, for views of another width: a line has its rows elsewhere.
+    fn check_line(&mut self, lapce: &Lapce, before: &Top, count: usize, what: &str) {
+        let now = tops(lapce);
+        let lines: Vec<_> = now.iter().map(|top| &top.line).collect();
+        if lines != vec![&before.line; count] {
+            self.0.push(format!("{what}: {now:?} for {before:?}"));
+        }
+    }
+
+    pub fn assert_none(self) {
+        assert!(self.0.is_empty(), "{}", self.0.join("\n"));
+    }
+}
+
+fn top(lapce: &Lapce) -> Top {
+    tops(lapce)[0].clone()
+}
+
+/// Turns the wheel over the first editor, by steps that lay out each line that is passed.
+fn scroll_down(lapce: &mut Lapce) {
+    let origin =
+        read_first_tab(lapce, |tab| editors(tab)[0].window_origin().get_untracked());
+    for _ in 0..12 {
+        turn_wheel(lapce, origin.x + 60.0, origin.y + 60.0, 0.0, -2.1);
+        lapce.settle();
+    }
+}
+
+fn edit(lapce: &mut Lapce, at_line: usize, text: &'static str) {
+    read_first_tab(lapce, move |tab| {
+        let doc = editors(tab)[0].doc();
+        let offset = doc.buffer.with_untracked(|b| b.offset_of_line(at_line));
+        let at = Selection::caret(offset, CursorAffinity::Backward);
+        doc.do_raw_edit(&[(at, text)], EditType::InsertChars);
+    });
+    lapce.settle();
+}
+
+fn over_each_change(wrapped: bool) {
+    let mut wrong = Wrong::default();
+    let mut lapce = start(wrapped);
+    scroll_down(&mut lapce);
+    let before = top(&lapce);
+    edit(&mut lapce, 3, "one\ntwo\n");
+    wrong.check(&lapce, &before, 1, "lines put in above");
+    edit(&mut lapce, 3, "x");
+    wrong.check(&lapce, &before, 1, "a letter above");
+    save(&mut lapce);
+    wrong.check(&lapce, &before, 1, "saved");
+    let changed =
+        read_first_tab(&lapce, |tab| editors(tab)[0].editor.text().to_string());
+    write_from_outside(
+        &mut lapce,
+        "a.txt",
+        &format!("first\nsecond\n{changed}last\n"),
+    );
+    lapce.settle();
+    wrong.check(&lapce, &before, 1, "another program's lines above");
+    for width in [1000, 1130, 900, 1300] {
+        resized_window_layout(&mut lapce, width, 800);
+        wrong.check_line(&lapce, &before, 1, &format!("{width} wide"));
+    }
+    wrong.check(&lapce, &before, 1, "as wide as before");
+    wrong.assert_none();
+}
+
+pub fn the_first_line_stays_over_a_change_above_it() {
+    over_each_change(false);
+}
+
+pub fn the_first_line_stays_over_a_change_above_it_where_lines_wrap() {
+    over_each_change(true);
+}
+
+fn over_new_views(wrapped: bool) {
+    let mut wrong = Wrong::default();
+    let mut lapce = start(wrapped);
+    scroll_down(&mut lapce);
+    let before = top(&lapce);
+    for direction in ["Vertical", "Horizontal"] {
+        lapce.run_command(&format!("Split {direction}"));
+        lapce.settle();
+        wrong.check_line(&lapce, &before, 2, &format!("split {direction}"));
+        lapce.run_command("Split Close");
+        lapce.settle();
+        wrong.check(&lapce, &before, 1, &format!("closed {direction}"));
+    }
+    open_confirmed(&mut lapce, "b.txt");
+    lapce.run_command("Previous Editor Tab");
+    lapce.settle();
+    wrong.check(&lapce, &before, 1, "back in front");
+    open_confirmed(&mut lapce, "b.txt");
+    read_first_tab(&lapce, |tab| {
+        editors(tab)[0].cursor().update(|cursor| {
+            cursor.set_offset(0, CursorAffinity::Forward, false, false)
+        });
+    });
+    lapce.settle();
+    lapce.run_command("Previous Editor Tab");
+    lapce.settle();
+    if top(&lapce).line != "line 0 and" {
+        let now = top(&lapce);
+        wrong
+            .0
+            .push(format!("a caret put at the start meanwhile: {now:?}"));
+    }
+    scroll_down(&mut lapce);
+    let before = top(&lapce);
+    let text = lapce.node_bounds("MultilineTextInput");
+    for part in [0.95, 0.05] {
+        let tab = lapce.node_bounds("Tab \"a.txt\"");
+        drag(&mut lapce, tab, text, part);
+        wrong.check_line(&lapce, &before, 1, &format!("dropped at {part}"));
+    }
+    wrong.assert_none();
+}
+
+pub fn the_first_line_stays_in_a_view_made_anew() {
+    over_new_views(false);
+}
+
+pub fn the_first_line_stays_in_a_view_made_anew_where_lines_wrap() {
+    over_new_views(true);
+}
+
+/// Letters typed in view leave the view, and one typed out of view takes it to the caret.
+fn over_letters(wrapped: bool) {
+    let mut wrong = Wrong::default();
+    let mut lapce = start(wrapped);
+    scroll_down(&mut lapce);
+    let put_caret = |lapce: &mut Lapce, below_top: usize| {
+        read_first_tab(lapce, move |tab| {
+            let editor = &editors(tab)[0];
+            let lines = editor.screen_lines().get_untracked();
+            let row = lines.iter_line_info().nth(below_top).expect("a row");
+            let at = row.vline_info.interval.start + 2;
+            editor.cursor().update(|cursor| {
+                cursor.set_offset(at, CursorAffinity::Forward, false, false)
+            });
+        });
+        lapce.settle();
+    };
+    lapce.focus_editor();
+    scroll_down(&mut lapce);
+    put_caret(&mut lapce, 8);
+    let before = top(&lapce);
+    for typed in ["x", " ", "y", "\n"] {
+        lapce.type_text(typed);
+        lapce.settle();
+        wrong.check(&lapce, &before, 1, &format!("typed {typed:?}"));
+    }
+    scroll_down(&mut lapce);
+    scroll_down(&mut lapce);
+    lapce.type_text("z");
+    lapce.settle();
+    let (view, caret) = read_first_tab(&lapce, |tab| {
+        let editor = &editors(tab)[0];
+        let offset = editor.cursor().with_untracked(|c| c.offset());
+        let row = editor
+            .editor
+            .vline_of_offset(offset, CursorAffinity::Forward);
+        let height = editor.common.config.get_untracked().editor.line_height();
+        (
+            editor.viewport().get_untracked(),
+            (row.get() * height) as f64,
+        )
+    });
+    if caret < view.y0 || caret > view.y1 {
+        wrong
+            .0
+            .push(format!("typed out of view: {caret} not in {view:?}"));
+    }
+    wrong.assert_none();
+}
+
+pub fn the_first_line_stays_over_letters_typed_in_view() {
+    over_letters(false);
+}
+
+pub fn the_first_line_stays_over_letters_typed_in_view_where_lines_wrap() {
+    over_letters(true);
+}
+
+/// A click on another file has the editor show that one, from its start, and hold its lines.
+pub fn another_file_in_an_editor_holds_its_own_first_line() {
+    let text = |name: &str| text().replace("line", name);
+    let fixture = Fixture::new()
+        .file("a.txt", &text("a"))
+        .file("b.txt", &text("b"));
+    let mut lapce = Lapce::start(fixture);
+    resized_window_layout(&mut lapce, 1300, 800);
+    let active = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| {
+            let editor = tab.main_split.active_editor.get_untracked().unwrap();
+            (editor.id(), top_of(&editor).line)
+        })
+    };
+    let go_down = |lapce: &mut Lapce| {
+        read_first_tab(lapce, |tab| {
+            let editor = tab.main_split.active_editor.get_untracked().unwrap();
+            editor.scroll_to().set(Some(Vec2::new(0.0, 1000.0)));
+        });
+        lapce.settle();
+        active(lapce).1
+    };
+    lapce.click_node("Label value=\"a.txt\"");
+    lapce.settle();
+    go_down(&mut lapce);
+    let editor = active(&lapce).0;
+    lapce.click_node("Label value=\"b.txt\"");
+    lapce.settle();
+    assert_eq!(active(&lapce), (editor, "b 0 and mo".to_string()));
+    let first = go_down(&mut lapce);
+    let changed = format!("first\nsecond\n{}", text("b"));
+    write_from_outside(&mut lapce, "b.txt", &changed);
+    lapce.settle();
+    assert_eq!(active(&lapce).1, first);
+}
+
+/// The caret is in view all the time, but not while a new view still gets its size.
+pub fn a_view_at_the_top_stays_there_when_it_is_split() {
+    let mut lapce = start(false);
+    read_first_tab(&lapce, |tab| {
+        let editor = &editors(tab)[0];
+        let offset = editor
+            .doc()
+            .buffer
+            .with_untracked(|buffer| buffer.offset_of_line(4));
+        editor.cursor().update(|cursor| {
+            cursor.set_offset(offset, CursorAffinity::Forward, false, false)
+        });
+    });
+    lapce.settle();
+    let first = top(&lapce);
+    assert_eq!(first.line, "line 0 and");
+    let mut wrong = Wrong::default();
+    for height in [800, 700, 600, 500] {
+        resized_window_layout(&mut lapce, 1300, height);
+        wrong.check(&lapce, &first, 1, &format!("{height} high"));
+        for direction in ["Horizontal", "Vertical"] {
+            lapce.run_command(&format!("Split {direction}"));
+            lapce.settle();
+            let what = format!("{height} high, split {direction}");
+            wrong.check(&lapce, &first, 2, &what);
+            lapce.run_command("Split Close");
+            lapce.settle();
+            wrong.check(&lapce, &first, 1, &format!("{what} and closed"));
+        }
+    }
+    wrong.assert_none();
+}

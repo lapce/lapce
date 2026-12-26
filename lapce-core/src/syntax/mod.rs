@@ -447,17 +447,7 @@ impl LanguageLayer {
         unsafe { parser.set_cancellation_flag(Some(cancellation_flag)) };
         let tree = parser
             .parse_with(
-                &mut |byte, _| {
-                    if byte <= source.len() {
-                        source
-                            .iter_chunks(byte..)
-                            .next()
-                            .map(|s| s.as_bytes())
-                            .unwrap_or(&[])
-                    } else {
-                        &[]
-                    }
-                },
+                &mut |byte, _| util::bytes_from(source, byte),
                 had_edits.then_some(()).and(self.tree.as_ref()),
             )
             .ok_or_else(|| match is_cancelled(cancellation_flag) {
