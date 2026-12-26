@@ -90,6 +90,13 @@ impl FirstLine {
         self.caret_moved.set(is_to_be);
     }
 
+    /// The view goes elsewhere, and no longer to where the caret was put.
+    pub fn leave_caret(&self) {
+        self.caret_turn.set(self.caret_turn.get() + 1);
+        self.caret_moved.set(false);
+        self.follows_caret.set(false);
+    }
+
     /// Goes along with an edit, to where it puts an offset.
     pub fn move_along(&self, new_offset: impl Fn(usize) -> usize) {
         if let Some(held) = self.held.get() {
@@ -400,12 +407,6 @@ impl EditorData {
                 return;
             }
             if first.is_going.get() {
-                first.follows_caret.set(false);
-                return;
-            }
-            // Begun before the changes came. A diff goes to its difference by its own means.
-            if tries > 0 && editor.diff_rows().is_some() {
-                first.caret_moved.set(false);
                 first.follows_caret.set(false);
                 return;
             }

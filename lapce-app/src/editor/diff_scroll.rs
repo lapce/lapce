@@ -333,6 +333,9 @@ impl DiffScroll {
         let line_height = self.sides[1].line_height();
         let fits = (row + ABOVE) as f64 * line_height <= height;
         let first = if fits { 0 } else { row.saturating_sub(ABOVE) };
+        for side in &self.sides {
+            side.first_line.leave_caret();
+        }
         self.caret_moved.set(None);
         self.is_to_go.set(false);
         self.caret_waits.set(None);
