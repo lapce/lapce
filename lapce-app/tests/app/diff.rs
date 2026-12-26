@@ -2239,10 +2239,14 @@ pub fn a_diff_first_seen_after_its_changes_came_opens_at_the_difference() {
 
 pub fn a_caret_put_before_the_changes_come_is_left_there() {
     let mut lapce = b_is_open();
-    let path = lapce.fixture.workspace().join("b.txt");
+    let root = lapce.fixture.workspace();
+    let [left_path, right_path] = ["a.txt", "b.txt"].map(|name| root.join(name));
     read_first_tab(&lapce, |tab| {
         let send = |command| tab.common.internal_command.send(command);
-        send(InternalCommand::OpenFileChanges { path });
+        send(InternalCommand::OpenDiffFiles {
+            left_path,
+            right_path,
+        });
         let diffs = tab.main_split.diff_editors.get_untracked();
         let diff = diffs.values().next().expect("a diff editor");
         assert!(diff.right.kind.get_untracked().is_normal());
