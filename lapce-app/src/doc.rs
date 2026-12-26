@@ -759,7 +759,7 @@ impl Doc {
         Effect::batch(|| {
             let reload = |buffer: &mut Buffer| buffer.reload(content, set_pristine);
             if let Some(delta) = self.loaded_buffer(reload) {
-                self.apply_deltas(&[delta]);
+                self.apply_deltas_of(&[delta], false);
             }
         });
     }
@@ -945,10 +945,20 @@ impl Doc {
     }
 
     pub fn apply_deltas(&self, deltas: &[(Rope, RopeDelta, InvalLines)]) {
+        self.apply_deltas_of(deltas, true);
+    }
+
+    /// `is_edit`: made in Lapce. A snippet's placeholder takes in what an edit puts in at its end,
+    /// and nothing that a reload does.
+    fn apply_deltas_of(
+        &self,
+        deltas: &[(Rope, RopeDelta, InvalLines)],
+        is_edit: bool,
+    ) {
         let rev = self.rev() - deltas.len() as u64;
         Effect::batch(|| {
             for (i, (before, delta, inval)) in deltas.iter().enumerate() {
-                self.move_carets(before, delta);
+                self.move_carets(before, delta, is_edit);
                 self.update_styles(delta);
                 self.update_inlay_hints(delta);
                 self.update_diagnostics(delta);
@@ -981,7 +991,7 @@ impl Doc {
 
     /// Moves the carets, selections and snippet placeholders of every editor on this document
     /// with its text. The editor that made the change sets its own cursor after this.
-    fn move_carets(&self, before: &Rope, delta: &RopeDelta) {
+    fn move_carets(&self, before: &Rope, delta: &RopeDelta, is_edit: bool) {
         let swapped = !delta
             .els
             .iter()
@@ -1023,7 +1033,7 @@ impl Doc {
                 editor.snippet.update(|snippet| {
                     for (_, (start, end)) in snippet.iter_mut().flatten() {
                         *start = new_offset(*start, false);
-                        *end = new_offset(*end, true);
+                        *end = new_offset(*end, is_edit);
                     }
                 });
             }

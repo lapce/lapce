@@ -1579,6 +1579,56 @@ pub fn an_undo_far_away_on_the_left_takes_both_sides_to_its_caret() {
     undo_far_away(false);
 }
 
+/// Text that is wrapped to the editor's width has nothing beyond it to scroll to.
+pub fn wrapped_text_does_not_scroll_sideways() {
+    let word = "word ".repeat(80);
+    let text = format!("{word}\n{}\nshort\n", "x".repeat(400));
+    let settings = "[editor]\nwrap-style = \"editor-width\"\n";
+    let fixture = Fixture::new().file("a.txt", &text).settings(settings);
+    let mut lapce = Lapce::start(fixture);
+    lapce.wait_for("the explorer lists a.txt", |o| {
+        has_node(o, "Label value=\"a.txt\"")
+    });
+    lapce.click_node("Label value=\"a.txt\"");
+    lapce.settle();
+    for width in (900..960).step_by(7).chain([700, 1200]) {
+        resized_window_layout(&mut lapce, width, 700);
+        let editor = |lapce: &Lapce| {
+            read_first_tab(lapce, |tab| {
+                let editor = tab.main_split.active_editor.get_untracked();
+                editor.unwrap().viewport().get_untracked()
+            })
+        };
+        let before = editor(&lapce).x0;
+        read_first_tab(&lapce, |tab| {
+            let editor = tab.main_split.active_editor.get_untracked();
+            let right = Vec2::new(1000.0, 0.0);
+            editor.unwrap().scroll_to().set(Some(right));
+        });
+        lapce.settle();
+        let view = editor(&lapce);
+        assert_eq!(view.x0, before, "{width}: {view:?}");
+    }
+    // The spaces at a row's end hang past the edge, and the caret stays at it.
+    lapce.focus_editor();
+    lapce.press_key("End", &[]);
+    lapce.type_text(&" ".repeat(200));
+    lapce.settle();
+    read_first_tab(&lapce, |tab| {
+        let editor = tab.main_split.active_editor.get_untracked().unwrap();
+        let view = editor.viewport().get_untracked();
+        let cursor = editor.cursor().get_untracked();
+        let caret = editor
+            .editor
+            .points_of_offset(cursor.offset(), cursor.affinity())
+            .0;
+        assert_eq!(view.x0, -1.0, "not scrolled");
+        // The text begins a pixel right of the view's edge, and ends as far beyond the other.
+        let is_in_view = caret.x > 0.0 && caret.x <= view.x1 + 1.01;
+        assert!(is_in_view, "{caret:?} in {view:?}");
+    });
+}
+
 /// 150 lines, many of them wrapped, with changes in between.
 fn long_and_short(changed: &str) -> String {
     let line = |n: usize| match n {

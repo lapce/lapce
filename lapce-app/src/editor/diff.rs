@@ -41,6 +41,7 @@ use super::{
     },
     diff_rows::{DiffRows, Place, Side},
     diff_scroll::DiffScroll,
+    view::MIN_WRAPPED_WIDTH,
 };
 use crate::{
     config::{color::LapceColor, icon::LapceIcons},
@@ -568,9 +569,6 @@ impl PartialEq for Wrap {
 
 /// The wrap floem gives `editor`'s lines, from what it is made of.
 pub(super) fn resolved_wrap(editor: &Editor) -> ResolvedWrap {
-    /// As in floem.
-    const MIN_WRAPPED_WIDTH: f32 = 100.0;
-
     match editor.es.with(|es| es.wrap_method()) {
         WrapMethod::WrapWidth { width } => ResolvedWrap::Width(width),
         WrapMethod::EditorWidth => ResolvedWrap::Width(

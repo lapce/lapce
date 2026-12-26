@@ -78,10 +78,10 @@ pub struct StickyHeaderInfo {
     pub y_diff: f64,
 }
 
-fn editor_wrap(config: &LapceConfig) -> WrapMethod {
-    /// Minimum width that we'll allow the view to be wrapped at.
-    const MIN_WRAPPED_WIDTH: f32 = 100.0;
+/// The least width that text is wrapped at, by a setting here and by floem in a narrower view.
+pub(super) const MIN_WRAPPED_WIDTH: f32 = 100.0;
 
+fn editor_wrap(config: &LapceConfig) -> WrapMethod {
     match config.editor.wrap_style {
         WrapStyle::None => WrapMethod::None,
         WrapStyle::EditorWidth => WrapMethod::EditorWidth,
@@ -1111,8 +1111,15 @@ fn editor_content_size(e_data: &EditorData, viewport_size: Size) -> (f64, f64) {
 
     let is_local = e_data.doc().content.with_untracked(|c| c.is_local());
 
-    let width = editor.max_line_width() + 10.0;
-    let width = if !is_local {
+    let wrapped = editor.es.with_untracked(|style| style.wrap_method())
+        == WrapMethod::EditorWidth;
+    let width = if wrapped {
+        // As wide as the place it has, which `editor_content` gives it.
+        0.0
+    } else {
+        editor.max_line_width() + 10.0
+    };
+    let width = if !is_local && !wrapped {
         width.max(viewport_size.width)
     } else {
         width
@@ -2214,25 +2221,21 @@ fn editor_content(
     let current_scroll = RwSignal::new(Rect::ZERO);
     let moves_seen = Cell::new(None);
 
-    // floem moves the viewport for a line laid out above it, and nothing is scrolled then.
-    let scrolled_to = RwSignal::new(None);
-    Effect::new(move |_| {
-        let viewport_now = viewport.get();
-        if let Some(scrolled_to) = scrolled_to.get_untracked()
-            && viewport_now != scrolled_to
-        {
-            viewport.set(scrolled_to);
-        }
-    });
-
     Scroll::new({
         let editor_content_view =
             editor_view(e_data.get_untracked(), debug_breakline, is_active).style(
                 move |s| {
-                    s.absolute()
-                        .margin_left(1.0)
-                        .min_size_full()
-                        .cursor(CursorStyle::Text)
+                    let wrapped =
+                        editor_wrap(&config.get()) == WrapMethod::EditorWidth;
+                    let s = s.absolute().cursor(CursorStyle::Text).min_height_full();
+                    // A caret at the start of the text needs the pixel left of it.
+                    if wrapped {
+                        s.inset_left(1.0)
+                            .inset_right(0.0)
+                            .min_width(MIN_WRAPPED_WIDTH)
+                    } else {
+                        s.margin_left(1.0).min_width_full()
+                    }
                 },
             );
 
@@ -2270,7 +2273,6 @@ fn editor_content(
                 )
             })
             .unwrap_or(rect);
-        scrolled_to.set(Some(editor_viewport));
         if viewport.get_untracked() != editor_viewport {
             viewport.set(editor_viewport);
         }
