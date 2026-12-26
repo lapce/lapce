@@ -83,6 +83,7 @@
 - Fix a crash on opening the theme colour settings, and on closing, renaming or deleting a file after they were open
 - Fix a crash on typing after another program made an open file shorter, and keep the caret, selections and snippet placeholders of every editor on a file in place as its text changes
 - Fix a crash that lost all unsaved text, on typing quickly into a file with colours that has letters beyond ASCII, such as `→` or `字`
+- The colours of a file keep up with quick typing. They stood still until it stopped, in long files at any speed
 - Fix memory that each letter typed took for as long as its file was open, where no language server answers
 - Lapce goes on after a panic in one of its background jobs, such as a find or the colours of a file, and says so. It ended
 - Start without `stderr.log` and `stdout.log` when they cannot be opened, and name a plugin that does not fit in the log instead of panicking

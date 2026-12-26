@@ -6,10 +6,7 @@ use std::{
     ops::Range,
     path::{Path, PathBuf},
     rc::Rc,
-    sync::{
-        Arc,
-        atomic::{self, AtomicUsize},
-    },
+    sync::{Arc, atomic},
     time::Duration,
 };
 
@@ -52,7 +49,11 @@ use lapce_core::{
     rope_text_pos::RopeTextPosition,
     selection::{InsertDrift, SelRegion, Selection},
     style::line_styles,
-    syntax::{BracketParser, Syntax, edit::SyntaxEdit},
+    syntax::{
+        BracketParser, Syntax,
+        edit::SyntaxEdit,
+        parses::{Parsed, Parses},
+    },
     word::{CharClassification, WordCursor, get_char_property},
 };
 use lapce_rpc::{
@@ -349,7 +350,10 @@ pub struct Doc {
     /// Whether the last autosave failed, which the user has been told.
     autosave_failed: Rc<Cell<bool>>,
     pub buffer: RwSignal<Buffer>,
+    /// Its tree is of the text at its revision, which an edit leaves behind. Its styles go along with
+    /// each edit.
     pub syntax: RwSignal<Syntax>,
+    parses: Rc<RefCell<Parses>>,
     semantic_styles: RwSignal<Option<Spans<Style>>>,
     /// Inlay hints for the document
     pub inlay_hints: RwSignal<Option<Spans<InlayHint>>>,
@@ -450,6 +454,7 @@ impl Doc {
             folding_ranges: cx.create_rw_signal(FoldingRanges::default()),
             get_highlights_status: cx
                 .create_rw_signal(DocumentHighlightsStatus::Ready),
+            parses: Rc::default(),
             highlights: cx.create_rw_signal(None),
         }
     }
@@ -508,6 +513,7 @@ impl Doc {
             folding_ranges: cx.create_rw_signal(FoldingRanges::default()),
             get_highlights_status: cx
                 .create_rw_signal(DocumentHighlightsStatus::Ready),
+            parses: Rc::default(),
             highlights: cx.create_rw_signal(None),
         }
     }
@@ -596,6 +602,7 @@ impl Doc {
             folding_ranges: cx.create_rw_signal(FoldingRanges::default()),
             get_highlights_status: cx
                 .create_rw_signal(DocumentHighlightsStatus::Ready),
+            parses: Rc::default(),
             highlights: cx.create_rw_signal(None),
         }
     }
@@ -683,7 +690,8 @@ impl Doc {
             self.set_syntax(Syntax::init(&path));
         }
         self.init_diagnostics();
-        self.on_update(None);
+        self.parses.borrow_mut().begin_anew();
+        self.on_update();
     }
 
     pub fn find(&self) -> &Find {
@@ -724,7 +732,8 @@ impl Doc {
                 });
             });
             self.loaded.set(true);
-            self.on_update(None);
+            self.parses.borrow_mut().begin_anew();
+            self.on_update();
             self.init_parser();
             self.init_diagnostics();
             self.retrieve_head();
@@ -981,19 +990,15 @@ impl Doc {
             );
         });
 
-        // TODO(minor): We could avoid this potential allocation since most apply_delta callers are actually using a Vec
-        // which we could reuse.
-        // We use a smallvec because there is unlikely to be more than a couple of deltas
-        let edits: SmallVec<[SyntaxEdit; 3]> = changes
-            .iter()
-            .map(|change| {
-                SyntaxEdit::from_delta(
-                    change.before,
-                    change.delta.clone().into_owned(),
-                )
-            })
-            .collect();
-        self.on_update(Some(edits));
+        {
+            let mut parses = self.parses.borrow_mut();
+            for (i, change) in changes.iter().enumerate() {
+                let delta = change.delta.clone().into_owned();
+                let edit = SyntaxEdit::from_delta(change.before, delta.clone());
+                parses.edited(rev + i as u64 + 1, edit, delta);
+            }
+        }
+        self.on_update();
     }
 
     /// Moves the carets, selections and snippet placeholders of every editor on this document
@@ -1057,9 +1062,9 @@ impl Doc {
         self.buffer.with_untracked(|b| b.line_ending())
     }
 
-    fn on_update(&self, edits: Option<SmallVec<[SyntaxEdit; 3]>>) {
+    fn on_update(&self) {
         Effect::batch(|| {
-            self.trigger_syntax_change(edits);
+            self.parse();
             self.trigger_head_change();
             self.check_auto_save();
             self.get_inlay_hints();
@@ -1205,40 +1210,43 @@ impl Doc {
         });
     }
 
-    pub fn trigger_syntax_change(&self, edits: Option<SmallVec<[SyntaxEdit; 3]>>) {
+    /// Parses the text anew, as after a change of its language.
+    pub fn parse_anew(&self) {
+        self.parses.borrow_mut().begin_anew();
+        self.parse();
+    }
+
+    /// Parses the text, once the parse that runs has ended.
+    fn parse(&self) {
         let (rev, text) =
             self.buffer.with_untracked(|b| (b.rev(), b.text().clone()));
-
+        let mut parses = self.parses.borrow_mut();
+        let Some(parse) = self
+            .syntax
+            .with_untracked(|syntax| parses.next(syntax, rev, text))
+        else {
+            return;
+        };
         let doc = self.clone();
-        let send = self.scope.create_sender(move |syntax| {
-            let Some(syntax) = syntax else {
-                return;
-            };
-            if doc.buffer.with_untracked(|b| b.rev()) == rev {
-                doc.syntax.set(syntax);
-                doc.do_bracket_colorization();
-                doc.clear_style_cache();
-                doc.clear_sticky_headers_cache();
-            }
-        });
+        let send = self.scope.create_sender(move |parsed| doc.parsed(parsed));
+        rayon::spawn(move || send(parse.run()));
+    }
 
-        self.syntax.update(|syntax| {
-            syntax.cancel_flag.store(1, atomic::Ordering::Relaxed);
-            syntax.cancel_flag = Arc::new(AtomicUsize::new(0));
-        });
-        let mut syntax = self.syntax.get_untracked();
-        rayon::spawn(move || {
-            let parsed = syntax.parse(rev, text, edits.as_deref());
-            // After a cancel the parse of the newer text makes the colours, and after another
-            // failure they stay until the next edit's.
-            if let Err(err) = &parsed
-                && *err != lapce_core::syntax::Error::Cancelled
-            {
-                tracing::error!("{:?}", err);
+    fn parsed(&self, parsed: Parsed) {
+        let rev = parsed.rev();
+        let syntax = self.parses.borrow_mut().ended(parsed);
+        let is_of_the_text = rev == self.rev();
+        if let Some(syntax) = syntax {
+            self.syntax.set(syntax);
+            if is_of_the_text {
+                self.do_bracket_colorization();
+                self.clear_sticky_headers_cache();
             }
-            // A sender that sends nothing keeps the document for as long as its scope lives.
-            send(parsed.is_ok().then_some(syntax));
-        });
+            self.clear_style_cache();
+        }
+        if !is_of_the_text {
+            self.parse();
+        }
     }
 
     fn clear_style_cache(&self) {
@@ -1773,10 +1781,17 @@ impl Doc {
         if let Some(lines) = self.sticky_headers.borrow().get(&line) {
             return lines.clone();
         }
+        let parses = self.parses.borrow();
         let lines = self.buffer.with_untracked(|buffer| {
             let offset = buffer.offset_of_line(line + 1);
             self.syntax.with_untracked(|syntax| {
-                syntax.sticky_headers(offset).map(|offsets| {
+                let offsets = parses.ask_tree(
+                    syntax,
+                    buffer.rev(),
+                    offset,
+                    Syntax::sticky_headers,
+                );
+                offsets.map(|offsets| {
                     offsets
                         .iter()
                         .filter_map(|offset| {
@@ -2702,10 +2717,15 @@ impl Styling for DocStyling {
         if line_content.trim().is_empty() {
             let text = self.doc.rope_text();
             let offset = text.offset_of_line(line);
-            if let Some(offset) =
-                self.doc.syntax.with_untracked(|s| s.parent_offset(offset))
-            {
-                return text.line_of_offset(offset);
+            let parses = self.doc.parses.borrow();
+            let parent = self.doc.syntax.with_untracked(|syntax| {
+                let parent = |syntax: &Syntax, offset| {
+                    Some(vec![syntax.parent_offset(offset)?])
+                };
+                parses.ask_tree(syntax, self.doc.rev(), offset, parent)
+            });
+            if let Some(parent) = parent {
+                return text.line_of_offset(parent[0]);
             }
         }
 

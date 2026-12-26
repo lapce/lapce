@@ -1496,7 +1496,7 @@ impl PaletteData {
                         };
                         doc.set_language(lang);
                     }
-                    doc.trigger_syntax_change(None);
+                    doc.parse_anew();
                 }
                 PaletteItemContent::LineEnding { kind } => {
                     let Some(editor) = self.main_split.active_editor.get_untracked()

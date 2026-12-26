@@ -4507,7 +4507,7 @@ pub fn launch() {
                             doc.syntax.update(|syntax| {
                                 *syntax = Syntax::from_language(syntax.language);
                             });
-                            doc.trigger_syntax_change(None);
+                            doc.parse_anew();
                         }
                     }
                 }
