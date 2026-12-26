@@ -20,7 +20,7 @@ use super::{
 use crate::{
     command::InternalCommand,
     config::{LapceConfig, color::LapceColor, icon::LapceIcons},
-    doc::{DiagnosticData, EditorDiagnostic},
+    diagnostics::{DiagnosticData, EditorDiagnostic},
     editor::location::{EditorLocation, EditorPosition},
     keyed_stack::keyed_stack,
     listener::Listener,

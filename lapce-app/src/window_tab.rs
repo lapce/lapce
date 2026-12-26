@@ -68,7 +68,8 @@ use crate::{
     config::LapceConfig,
     db::LapceDb,
     debug::{DapData, LapceBreakpoint, RunDebugMode, RunDebugProcess},
-    doc::{DocContent, DocHistory, EditorDiagnostic, LeftOut, SaveBy},
+    diagnostics::EditorDiagnostic,
+    doc::{DocContent, DocHistory, LeftOut, SaveBy},
     editor::{
         InlineFindDirection,
         location::{EditorLocation, EditorPosition},
@@ -2210,7 +2211,7 @@ impl WindowTabData {
                     self.main_split
                         .get_diagnostic_data(&path)
                         .diagnostics
-                        .set(diagnostics);
+                        .set(diagnostics.into());
 
                     // inform the document about the diagnostics
                     if let Some(doc) = self
