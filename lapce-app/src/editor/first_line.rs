@@ -62,6 +62,10 @@ pub struct FirstLine {
     turn: Cell<u64>,
     /// Whether the caret has moved in this editor, until the view has gone to it.
     caret_moved: Cell<bool>,
+    /// Set while the view goes to a caret that was out of it. The first line is another one then.
+    follows_caret: Cell<bool>,
+    /// Counts the moves of the caret, so that nobody looks after one that has been followed.
+    caret_turn: Cell<u64>,
 }
 
 impl FirstLine {
@@ -151,7 +155,8 @@ impl EditorData {
 
     /// Lines above the view have more rows than was known, or fewer.
     fn lines_were_laid_out_above(&self) {
-        if !self.first_line.is_going.get() {
+        let first = &self.first_line;
+        if !first.is_going.get() && !first.follows_caret.get() {
             self.go_to_first_line();
         }
     }
@@ -214,12 +219,123 @@ impl EditorData {
                 first.held.set(Some(Held { at: y0, ..held }));
             }
             // It went to the caret before the view was at its line.
-            if first.caret_moved.take() && has_scrolled {
-                editor.show_caret.set(());
+            if first.caret_moved.get() {
+                if has_scrolled {
+                    editor.show_caret.set(());
+                }
+                editor.follow_caret();
             }
         };
         if !after_layout(self, look) {
             self.first_line.is_going.set(false);
+        }
+    }
+
+    /// The view has been sent to the caret. The lines it comes to have more rows than was known,
+    /// once they are laid out, and push the caret on.
+    fn follow_caret(&self) {
+        let first = &self.first_line;
+        first.caret_turn.set(first.caret_turn.get() + 1);
+        first.caret_moved.set(true);
+        first.follows_caret.set(false);
+        let (tries, wait) = match self.diff_rows() {
+            Some(_) => (0, 0),
+            None if self.row_is_in_view(self.caret_row()) => (TRIES, TOLD_WITHIN),
+            None => {
+                first.follows_caret.set(true);
+                (TRIES, 0)
+            }
+        };
+        self.look_at_caret(first.caret_turn.get(), None, tries, wait);
+    }
+
+    fn caret_row(&self) -> usize {
+        let (offset, affinity) =
+            self.cursor().with_untracked(|c| (c.offset(), c.affinity()));
+        self.editor.vline_of_offset(offset, affinity).get()
+    }
+
+    fn row_is_in_view(&self, row: usize) -> bool {
+        let y0 = self.first_line.scrolled_to.get();
+        let y1 = y0 + self.viewport().with_untracked(|view| view.height());
+        let [top, bottom] =
+            [row, row + 1].map(|row| row as f64 * self.line_height());
+        top > y0 - ROUNDING && bottom < y1 + ROUNDING
+    }
+
+    /// Lays out the caret's line and all that can be above it in one view.
+    fn lay_out_to_caret(&self) {
+        let height = self.viewport().with_untracked(|view| view.height());
+        let mut rows = (height / self.line_height()).ceil() as usize;
+        let (offset, affinity) =
+            self.cursor().with_untracked(|c| (c.offset(), c.affinity()));
+        let line = self.editor.line_of_offset(offset);
+        self.editor.text_layout(line);
+        let caret = self.editor.rvline_of_offset(offset, affinity);
+        rows = rows.saturating_sub(caret.line_index + 1);
+        for line in (0..line).rev() {
+            if rows == 0 {
+                break;
+            }
+            rows = rows.saturating_sub(self.editor.text_layout(line).line_count());
+        }
+    }
+
+    /// `shown` is the row that the view was last sent to, and `wait` how many looks more it can take
+    /// till that is told.
+    fn look_at_caret(
+        &self,
+        turn: u64,
+        shown: Option<usize>,
+        tries: usize,
+        wait: usize,
+    ) {
+        let editor = self.clone();
+        let look = move || {
+            let first = &editor.first_line;
+            // The view goes to its first line, and looks after the caret then.
+            if first.caret_turn.get() != turn {
+                return;
+            }
+            if first.is_going.get() {
+                first.follows_caret.set(false);
+                return;
+            }
+            if wait > 0 {
+                return editor.look_at_caret(turn, shown, tries, wait - 1);
+            }
+            if tries > 0 && !first.follows_caret.get() {
+                // A scroll that came with the move, as by a page, can have led to lines that push
+                // the caret out once they are laid out.
+                editor.screen_lines().with_untracked(|_| ());
+                let is_in_view = editor.row_is_in_view(editor.caret_row());
+                first.follows_caret.set(!is_in_view);
+            }
+            if tries > 0 && first.follows_caret.get() {
+                editor.lay_out_to_caret();
+                let row = editor.caret_row();
+                if shown != Some(row) || !editor.row_is_in_view(row) {
+                    // The content is as high as the rows that were known at its last layout.
+                    if let Some(view) = editor.editor.editor_view_id.get_untracked()
+                    {
+                        view.request_mark_view_layout_dirty();
+                        view.request_layout();
+                    }
+                    editor.show_caret.set(());
+                    let row = Some(row);
+                    return editor.look_at_caret(turn, row, tries - 1, TOLD_WITHIN);
+                }
+            }
+            first.caret_moved.set(false);
+            first.follows_caret.set(false);
+            if shown.is_some() {
+                first.held.set(None);
+                editor.note_first_line();
+            }
+        };
+        if !after_layout(self, look) {
+            self.first_line.caret_moved.set(false);
+            self.first_line.follows_caret.set(false);
         }
     }
 }
@@ -302,12 +418,6 @@ pub fn keep_first_line(editor: RwSignal<EditorData>) {
         if editor.has_moved_along(&moves_seen, &cursor) || before.is_none() {
             return;
         }
-        editor.first_line.caret_moved.set(true);
-        let of = editor.clone();
-        after_layout(&editor, move || {
-            if !of.first_line.is_going.get() {
-                of.first_line.caret_moved.set(false);
-            }
-        });
+        editor.follow_caret();
     });
 }
