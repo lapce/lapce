@@ -3041,9 +3041,12 @@ impl EditorData {
                     .with_untracked(|buffer| buffer.prev_code_boundary(offset));
 
                 let editor = self.clone();
+                let buffer_id = self.doc().buffer_id;
                 let timer =
                     Timer::after(Duration::from_millis(hover_delay), move || {
-                        if editor.editor_tab_id.try_get_untracked().is_some() {
+                        if editor.editor_tab_id.try_get_untracked().is_some()
+                            && editor.doc().buffer_id == buffer_id
+                        {
                             editor.update_hover(start_offset);
                         }
                     });
@@ -3213,12 +3216,14 @@ impl EditorData {
         let config = self.common.config;
         let hover_data = self.common.hover.clone();
         let editor_id = self.id();
+        let buffer_id = doc.buffer_id;
         let send = self.scope.create_sender(move |resp| {
             if let Ok(ProxyResponse::HoverResponse { hover, .. }) = resp {
                 let content = parse_hover_resp(hover, &config.get_untracked());
                 hover_data.content.set(content);
                 hover_data.offset.set(offset);
                 hover_data.editor_id.set(editor_id);
+                hover_data.buffer_id.set(Some(buffer_id));
                 hover_data.active.set(true);
             }
         });

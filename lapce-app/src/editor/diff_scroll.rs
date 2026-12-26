@@ -27,6 +27,37 @@ const ROUNDS: usize = 3;
 /// How often the sides are helped to where they go.
 const TRIES: usize = 3;
 
+/// How far apart two sides can be that stand level. Layouts are of 32 bits, so that a view at the
+/// end of its text can be a hair off. A step of one pixel on the finest screens is more.
+const HAIR: f64 = 0.1;
+
+/// How far a view can be from where it was sent: the scroll view takes the nearest pixel of the
+/// screen, which with Lapce's zoom can be half a pixel off and more.
+const ROUNDING: f64 = 1.0;
+
+fn is_near(a: f64, b: f64) -> bool {
+    (a - b).abs() < HAIR
+}
+
+fn are_near(a: Point, b: Point) -> bool {
+    is_near(a.x, b.x) && is_near(a.y, b.y)
+}
+
+/// The first line in view as it was when a person last scrolled, or the caret took the view along.
+/// It is kept over all that changes the rows after that: worked out anew from where the view came
+/// to stand each time, what the scroll view rounds off would add up.
+#[derive(Clone, Copy)]
+struct Held {
+    side: Side,
+    line: usize,
+    /// The line's row at the view's top, which it can lack for a while.
+    index: usize,
+    /// How far into that row the view's top is.
+    into_row: f64,
+    /// Where the view was sent, or was found.
+    at: f64,
+}
+
 /// What the sides are doing. A scroll that is asked for is carried out later, one side can be there
 /// before the other, and content whose height is not yet the new one can hold a side short of
 /// where it goes. What a side does on the way is not to be taken for a scroll of its own.
@@ -50,6 +81,9 @@ pub struct DiffScroll {
     /// The side whose caret has moved, until the rows of the text it moved in are there. The view
     /// of that side goes to the caret.
     caret_moved: Rc<Cell<Option<Side>>>,
+    held: Rc<Cell<Option<Held>>>,
+    /// Set when changes have come, after which the rows can be as before.
+    changes_came: RwSignal<()>,
     /// Where the lines went, for a change of the rows to those of another text.
     pub moved: Rc<RefCell<[Moved; 2]>>,
     /// The row to open at, of a diff that has no views yet.
@@ -72,6 +106,8 @@ impl DiffScroll {
             turn: Rc::default(),
             quiet: Rc::default(),
             caret_moved: Rc::default(),
+            held: Rc::default(),
+            changes_came: cx.create_rw_signal(()),
             moved: Rc::default(),
             leaves_view: Rc::default(),
             opens_at: Rc::default(),
@@ -144,8 +180,9 @@ impl DiffScroll {
         match self.going.get_untracked() {
             None => true,
             Some(Going::To(top)) => {
-                let is_there =
-                    Side::BOTH.map(|side| self.view_origin(side).y) == [top; 2];
+                let is_there = Side::BOTH
+                    .iter()
+                    .all(|side| (self.view_origin(*side).y - top).abs() < ROUNDING);
                 if !is_there {
                     self.scroll_both(top);
                 }
@@ -163,7 +200,7 @@ impl DiffScroll {
                 let follower = leader.other();
                 let [to, at] = [leader, follower].map(|side| self.view_origin(side));
                 match tries {
-                    _ if to == at => return true,
+                    _ if are_near(to, at) => return true,
                     // The follower cannot go as far.
                     1 => self.scroll(leader, at),
                     _ => self.scroll(follower, to),
@@ -188,7 +225,8 @@ impl DiffScroll {
                 scroll.open_at(row);
                 return now;
             }
-            let has_moved = |side: Side| now[side as usize] != before[side as usize];
+            let has_moved =
+                |side: Side| !are_near(now[side as usize], before[side as usize]);
             match scroll.going.get() {
                 Some(Going::To(_)) => {}
                 Some(Going::After { leader, .. }) => {
@@ -196,7 +234,9 @@ impl DiffScroll {
                         scroll.scroll(leader.other(), now[leader as usize]);
                     }
                 }
-                None if now[0] != now[1] && now != before => {
+                None if !are_near(now[0], now[1])
+                    && Side::BOTH.into_iter().any(has_moved) =>
+                {
                     let leader = Side::right(has_moved(Side::Right));
                     scroll.go(Going::After {
                         leader,
@@ -258,93 +298,123 @@ impl DiffScroll {
     }
 
     /// The rows are those of the text the carets are in.
-    pub fn carets_have_their_rows(&self) {
+    fn carets_have_their_rows(&self) {
         let caret_moved = self.caret_moved.clone();
         if !after_layout(&self.sides[1], move || caret_moved.set(None)) {
             self.caret_moved.set(None);
         }
     }
 
-    /// Scrolls so that the first line in view stays the first when lines above it get other rows.
+    /// Scrolls so that the first line in view stays the first when lines above it get other rows,
+    /// or other lines come into the rows as they are.
     fn keep_first_line(&self, cx: Scope) {
         let scroll = self.clone();
-        // The line that was kept last, and the height the view had with it. A width can come to the
-        // two sides one after the other, and the line is to be the same for both.
-        let kept: Cell<Option<(f64, Side, usize)>> = Cell::new(None);
-
         cx.create_effect(move |before: Option<Rc<DiffRows>>| {
             let now = scroll.rows.get();
+            scroll.changes_came.track();
             let moved = scroll.moved.take();
             let leaves_view = scroll.leaves_view.take();
-            let Some(before) = before.filter(|before| *before != now) else {
-                return now;
-            };
-            if !leaves_view {
-                // The rows can change more than once before the view is where it was sent.
-                let top = match scroll.going.get_untracked() {
-                    Some(Going::To(top)) => top,
-                    Some(Going::After { leader, .. }) => {
-                        scroll.view_origin(leader).y
-                    }
-                    None => scroll.view_origin(Side::Right).y,
-                };
-                let first =
-                    scroll.first_line_kept(&before, &now, &moved, top, kept.take());
-                if let Some((to, ..)) = first {
-                    kept.set(first);
-                    if to != top {
-                        scroll.scroll_both(to);
-                        scroll.go(Going::To(to));
-                    }
-                }
-            }
-            if let Some(leader) = scroll.caret_moved.get() {
-                scroll.go(Going::After {
-                    leader,
-                    to_caret: true,
-                });
+            if let Some(before) = before
+                && (before != now || moved.iter().any(Option::is_some))
+            {
+                scroll.follow_change(&before, &now, &moved, leaves_view);
             }
             now
         });
     }
 
-    /// Where the view at `top` has to go so that its first line stays the first, with the side and
-    /// the number of that line `now`.
-    fn first_line_kept(
+    /// The rows are about to be those of the changes that came last.
+    pub fn changes_have_come(&self) {
+        self.changes_came.set(());
+        self.carets_have_their_rows();
+    }
+
+    fn follow_change(
         &self,
         before: &DiffRows,
         now: &DiffRows,
         moved: &[Moved; 2],
-        top: f64,
-        kept: Option<(f64, Side, usize)>,
-    ) -> Option<(f64, Side, usize)> {
+        leaves_view: bool,
+    ) {
+        if leaves_view {
+            self.held.set(None);
+        } else {
+            // The rows can change more than once before the view is where it was sent.
+            let top = match self.going.get_untracked() {
+                Some(Going::To(top)) => top,
+                Some(Going::After { leader, .. }) => self.view_origin(leader).y,
+                None => self.view_origin(Side::Right).y,
+            };
+            let line = self
+                .held
+                .take()
+                .filter(|held| (held.at - top).abs() < ROUNDING)
+                .or_else(|| self.first_line(before, top))
+                .and_then(|line| self.moved_first_line(line, now, moved));
+            if let Some(line) = line {
+                self.held.set(Some(line));
+                if (line.at - top).abs() >= ROUNDING {
+                    self.scroll_both(line.at);
+                    self.go(Going::To(line.at));
+                }
+            }
+        }
+        if let Some(leader) = self.caret_moved.get() {
+            self.go(Going::After {
+                leader,
+                to_caret: true,
+            });
+        }
+    }
+
+    /// The first line of a view at `top`.
+    fn first_line(&self, rows: &DiffRows, top: f64) -> Option<Held> {
         let line_height = self.sides[1].line_height();
-        let row = (top / line_height).max(0.0) as usize;
-        let line_at = |side: Side| match before.at(side, row) {
+        // Of a row above no more is in view than can be from rounding.
+        let row = ((top + ROUNDING) / line_height).max(0.0) as usize;
+        let into_row = (top - row as f64 * line_height).max(0.0);
+        let into_row = if into_row < ROUNDING { 0.0 } else { into_row };
+        let line_at = |side: Side| match rows.at(side, row) {
             Place::Line { line, .. } => Some(line),
             Place::Bar { .. } => {
-                let bar = before.bars().find(|bar| bar.0 == row)?;
+                let bar = rows.bars().find(|bar| bar.0 == row)?;
                 Some(bar.1[side as usize])
             }
             _ => None,
         };
-        let (side, line) = kept
-            .filter(|(at, side, line)| *at == top && line_at(*side) == Some(*line))
-            .map(|(_, side, line)| (side, line))
-            .or_else(|| {
-                let mut sides = [Side::Right, Side::Left].into_iter();
-                sides.find_map(|side| Some((side, line_at(side)?)))
-            })?;
-        let line_now = moved_line(&moved[side as usize], line);
-        let rows_of = |rows: &DiffRows, line: usize| {
-            rows.rows_or_bar(side, line)
-                .or_else(|| rows.rows_or_bar(side, rows.shown(side, line, true)?))
+        let mut sides = [Side::Right, Side::Left].into_iter();
+        let (side, line) = sides.find_map(|side| Some((side, line_at(side)?)))?;
+        let index = row - rows.rows_or_bar(side, line)?.start;
+        Some(Held {
+            side,
+            line,
+            index,
+            into_row,
+            at: top,
+        })
+    }
+
+    /// `held` after a change to `rows`, and to the text as `moved` says, with the height at which
+    /// it is the first line again. For a line that is gone it is the next one that is shown.
+    fn moved_first_line(
+        &self,
+        held: Held,
+        rows: &DiffRows,
+        moved: &[Moved; 2],
+    ) -> Option<Held> {
+        let Held { side, index, .. } = held;
+        let line = moved_line(&moved[side as usize], held.line);
+        let (line, at) = match rows.rows_or_bar(side, line) {
+            Some(at) => (line, at),
+            None => {
+                let next = rows.shown(side, line, true)?;
+                (next, rows.rows_or_bar(side, next)?)
+            }
         };
-        let (old, new) = (rows_of(before, line)?, rows_of(now, line_now)?);
-        // The line can have fewer rows than there were above the view.
-        let row_now = new.start + (row - old.start).min(new.len() - 1);
-        let to = top + (row_now as f64 - row as f64) * line_height;
-        Some((to.min(self.end(now)).max(0.0), side, line_now))
+        let row = at.start + index.min(at.len() - 1);
+        let at = row as f64 * self.sides[1].line_height() + held.into_row;
+        let at = at.min(self.end(rows)).max(0.0);
+        Some(Held { line, at, ..held })
     }
 
     /// How far a side that shows `rows` can be scrolled down.

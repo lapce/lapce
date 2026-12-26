@@ -103,10 +103,6 @@ pub enum CoreNotification {
         volt: VoltInfo,
         error: String,
     },
-    VoltRemoving {
-        volt: VoltMetadata,
-        error: String,
-    },
     VoltRemoved {
         volt: VoltInfo,
         only_installing: bool,
@@ -311,10 +307,6 @@ impl CoreRpcHandler {
 
     pub fn volt_installing(&self, volt: VoltInfo, error: String) {
         self.notification(CoreNotification::VoltInstalling { volt, error });
-    }
-
-    pub fn volt_removing(&self, volt: VoltMetadata, error: String) {
-        self.notification(CoreNotification::VoltRemoving { volt, error });
     }
 
     pub fn volt_removed(&self, volt: VoltInfo, only_installing: bool) {

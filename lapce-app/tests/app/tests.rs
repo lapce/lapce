@@ -257,6 +257,10 @@ pub const ALL: &[Test] = &[
         floem_focus_moved_into_a_diff_side_focuses_that_side,
     ),
     Test::headless_only(
+        "a_plugin_off_for_a_workspace_is_off_there_alone_after_a_restart",
+        a_plugin_off_for_a_workspace_is_off_there_alone_after_a_restart,
+    ),
+    Test::headless_only(
         "floem_focus_moved_into_find_or_replace_gives_find_focus",
         floem_focus_moved_into_find_or_replace_gives_find_focus,
     ),
@@ -742,6 +746,10 @@ pub const ALL: &[Test] = &[
         "a_restarted_run_waits_for_a_run_toml_that_is_loading",
         a_restarted_run_waits_for_a_run_toml_that_is_loading,
     ),
+    Test::headless_only(
+        "a_request_right_after_the_start_finds_the_workspace",
+        a_request_right_after_the_start_finds_the_workspace,
+    ),
     Test::both(
         "a_german_dead_circumflex_in_normal_mode_moves_to_the_first_non_blank",
         a_german_dead_circumflex_in_normal_mode_moves_to_the_first_non_blank,
@@ -898,6 +906,12 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_diff_has_a_row_for_the_empty_line_at_its_end", diff::a_diff_has_a_row_for_the_empty_line_at_its_end),
     Test::headless_only("a_diff_stays_level_over_lines_that_come_into_view", diff::a_diff_stays_level_over_lines_that_come_into_view),
     Test::headless_only("a_letter_in_a_diff_lays_out_no_line_far_away", diff::a_letter_in_a_diff_lays_out_no_line_far_away),
+    Test::headless_only("a_file_that_the_head_does_not_have_keeps_it_when_that_is_told_late", diff::a_file_that_the_head_does_not_have_keeps_it_when_that_is_told_late),
+    Test::headless_only("an_edit_that_leaves_the_rows_as_they_are_moves_the_first_line_too", diff::an_edit_that_leaves_the_rows_as_they_are_moves_the_first_line_too),
+    Test::headless_only("a_zoomed_diff_keeps_its_first_line_at_another_width", diff::a_zoomed_diff_keeps_its_first_line_at_another_width),
+    Test::headless_only("a_zoomed_diff_does_not_drift_over_many_widths", diff::a_zoomed_diff_does_not_drift_over_many_widths),
+    Test::headless_only("a_diff_goes_back_to_the_row_it_was_at_within_a_line", diff::a_diff_goes_back_to_the_row_it_was_at_within_a_line),
+    Test::headless_only("a_view_a_hair_off_a_rows_top_keeps_its_first_line", diff::a_view_a_hair_off_a_rows_top_keeps_its_first_line),
     Test::headless_only("a_file_that_the_head_does_not_have_keeps_its_first_line", diff::a_file_that_the_head_does_not_have_keeps_its_first_line),
     Test::headless_only("a_file_that_the_head_does_not_have_keeps_it_after_another_file", diff::a_file_that_the_head_does_not_have_keeps_it_after_another_file),
     Test::headless_only("a_file_whose_first_lines_are_gone_opens_at_the_top", diff::a_file_whose_first_lines_are_gone_opens_at_the_top),
@@ -1219,6 +1233,22 @@ pub const ALL: &[Test] = &[
         a_commit_of_a_folder_of_a_repository_clears_the_list,
     ),
     Test::headless_only(
+        "a_commit_in_a_terminal_above_the_opened_folder_clears_the_list",
+        a_commit_in_a_terminal_above_the_opened_folder_clears_the_list,
+    ),
+    Test::headless_only(
+        "a_commit_in_a_terminal_in_a_worktree_clears_the_list",
+        a_commit_in_a_terminal_in_a_worktree_clears_the_list,
+    ),
+    Test::headless_only(
+        "a_branch_made_in_a_terminal_above_the_opened_folder_is_offered",
+        a_branch_made_in_a_terminal_above_the_opened_folder_is_offered,
+    ),
+    Test::headless_only(
+        "an_open_file_above_the_opened_folder_written_by_another_program_is_listed",
+        an_open_file_above_the_opened_folder_written_by_another_program_is_listed,
+    ),
+    Test::headless_only(
         "a_checkout_in_a_folder_of_a_repository_shows_the_branch",
         a_checkout_in_a_folder_of_a_repository_shows_the_branch,
     ),
@@ -1240,6 +1270,60 @@ pub const ALL: &[Test] = &[
         "inner_discards_a_new_file_above_the_opened_folder",
         inner_discards_a_new_file_above_the_opened_folder,
     ),
+    Test::both(
+        "a_renamed_file_goes_by_its_new_name_and_tells_the_old",
+        a_renamed_file_goes_by_its_new_name_and_tells_the_old,
+    ),
+    Test::headless_only(
+        "a_renamed_files_tooltip_tells_the_old_name",
+        a_renamed_files_tooltip_tells_the_old_name,
+    ),
+    Test::headless_only(
+        "a_refused_commit_keeps_its_message_and_a_made_one_gives_it_back_by_undo",
+        a_refused_commit_keeps_its_message_and_a_made_one_gives_it_back_by_undo,
+    ),
+    Test::headless_only(
+        "a_second_commit_before_the_first_is_made_is_not_sent",
+        a_second_commit_before_the_first_is_made_is_not_sent,
+    ),
+    Test::headless_only(
+        "what_is_typed_while_a_commit_is_made_stays",
+        what_is_typed_while_a_commit_is_made_stays,
+    ),
+    Test::headless_only(
+        "a_commit_of_a_renamed_file_has_both_its_names",
+        a_commit_of_a_renamed_file_has_both_its_names,
+    ),
+    #[cfg(target_os = "linux")]
+    Test::headless_only(
+        "a_discard_of_a_rename_trashes_the_new_file_and_restores_the_old",
+        a_discard_of_a_rename_trashes_the_new_file_and_restores_the_old,
+    ),
+    #[cfg(target_os = "linux")]
+    Test::inner(
+        "inner_discards_a_rename",
+        inner_discards_a_rename,
+    ),
+    #[cfg(target_os = "linux")]
+    Test::headless_only(
+        "a_discard_of_a_rename_keeps_a_file_written_at_the_old_path_since",
+        a_discard_of_a_rename_keeps_a_file_written_at_the_old_path_since,
+    ),
+    #[cfg(target_os = "linux")]
+    Test::inner(
+        "inner_discards_a_rename_with_the_old_path_taken",
+        inner_discards_a_rename_with_the_old_path_taken,
+    ),
+    #[cfg(target_os = "linux")]
+    Test::headless_only(
+        "a_discard_of_a_rename_does_nothing_if_the_new_file_cannot_go_to_the_trash",
+        a_discard_of_a_rename_does_nothing_if_the_new_file_cannot_go_to_the_trash,
+    ),
+    #[cfg(target_os = "linux")]
+    Test::inner(
+        "inner_discards_a_rename_without_a_trash",
+        inner_discards_a_rename_without_a_trash,
+    ),
     #[cfg(target_os = "linux")]
     Test::headless_only(
         "a_file_that_cannot_go_to_the_trash_keeps_its_tab_and_says_so",
@@ -1252,6 +1336,10 @@ pub const ALL: &[Test] = &[
     Test::headless_only(
         "the_palettes_preview_of_a_deleted_file_goes_on",
         the_palettes_preview_of_a_deleted_file_goes_on,
+    ),
+    Test::headless_only(
+        "uninstall_leaves_a_theme_plugin_outside_the_plugins_folder",
+        uninstall_leaves_a_theme_plugin_outside_the_plugins_folder,
     ),
     Test::headless_only(
         "a_git_stash_and_its_pop_keep_the_tabs_and_their_text",
@@ -1524,6 +1612,26 @@ pub const ALL: &[Test] = &[
     Test::headless_only(
         "a_hover_is_asked_for_where_the_pointer_rests",
         a_hover_is_asked_for_where_the_pointer_rests,
+    ),
+    Test::headless_only(
+        "a_hover_box_goes_when_a_preview_takes_another_file",
+        a_hover_box_goes_when_a_preview_takes_another_file,
+    ),
+    Test::headless_only(
+        "a_hover_box_stays_while_another_split_changes",
+        a_hover_box_stays_while_another_split_changes,
+    ),
+    Test::headless_only(
+        "a_late_answer_opens_no_hover_box",
+        a_late_answer_opens_no_hover_box,
+    ),
+    Test::headless_only(
+        "a_hover_box_goes_when_its_file_is_no_longer_in_front",
+        a_hover_box_goes_when_its_file_is_no_longer_in_front,
+    ),
+    Test::headless_only(
+        "a_hover_box_shows_over_a_diff",
+        a_hover_box_shows_over_a_diff,
     ),
     Test::headless_only(
         "a_setting_is_written_half_a_second_after_the_last_key",
@@ -3944,6 +4052,44 @@ fn floem_focus_moved_into_a_diff_side_focuses_that_side() {
         );
         assert_eq!(focus_right(&lapce), right, "the diff editor's focused side");
     }
+}
+
+fn a_plugin_off_for_a_workspace_is_off_there_alone_after_a_restart() {
+    let volt = |name: &str| lapce_rpc::plugin::VoltInfo {
+        name: name.to_string(),
+        version: "0.1.0".to_string(),
+        display_name: name.to_string(),
+        author: "test".to_string(),
+        description: String::new(),
+        repository: None,
+        wasm: true,
+        updated_at_ts: 0,
+    };
+    // The names of the plugins that are off everywhere, and in this workspace.
+    let off = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| {
+            use floem::reactive::SignalGet;
+            let plugin = &tab.plugin;
+            [plugin.disabled, plugin.workspace_disabled].map(|off| {
+                off.get_untracked()
+                    .into_iter()
+                    .map(|id| id.name)
+                    .collect::<Vec<_>>()
+            })
+        })
+    };
+    let (everywhere, here) = (volt("everywhere"), volt("here"));
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    let turned_off = here.clone();
+    with_first_tab(&mut lapce, move |tab| {
+        tab.plugin.disable_volt(everywhere);
+        tab.plugin.disable_volt_for_ws(turned_off);
+    });
+    let mut lapce = restart(lapce);
+    assert_eq!(off(&lapce), [vec!["everywhere"], vec!["here"]]);
+    with_first_tab(&mut lapce, move |tab| tab.plugin.enable_volt_for_ws(here));
+    let lapce = restart(lapce);
+    assert_eq!(off(&lapce), [vec!["everywhere"], vec![]]);
 }
 
 fn floem_focus_moved_into_find_or_replace_gives_find_focus() {
@@ -7283,6 +7429,38 @@ fn a_restarted_run_waits_for_a_run_toml_that_is_loading() {
     restart_with_a_changed_run_toml(true);
 }
 
+/// As a tab that a restart brings back asks for its text.
+fn a_request_right_after_the_start_finds_the_workspace() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    let path = lapce.fixture.workspace().join("a.txt");
+    let (sender, answers) = std::sync::mpsc::channel();
+    with_first_tab(&mut lapce, move |tab| {
+        let scope = tab.scope.create_child();
+        for _ in 0..20 {
+            let proxy = lapce_app::proxy::new_proxy(
+                scope,
+                tab.workspace.clone(),
+                Vec::new(),
+                Vec::new(),
+                Default::default(),
+                std::sync::mpsc::channel().0,
+            );
+            let sender = sender.clone();
+            proxy
+                .proxy_rpc
+                .get_buffer_head(path.clone(), move |answer| {
+                    sender.send(answer.unwrap_err().message).unwrap();
+                });
+        }
+        // Nothing applies what these proxies tell, and a settle would wait for it.
+        scope.dispose();
+    });
+    for _ in 0..20 {
+        let answer = answers.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert!(answer.starts_with("can't get file head"), "{answer}");
+    }
+}
+
 fn restart_with_a_changed_run_toml(loading: bool) {
     use floem::reactive::SignalGet;
     use lapce_app::debug::RunDebugConfigs;
@@ -10548,6 +10726,28 @@ fn the_palettes_preview_of_a_deleted_file_goes_on() {
     assert_eq!(editors_on(&lapce, "b.txt").len(), 1);
 }
 
+fn uninstall_leaves_a_theme_plugin_outside_the_plugins_folder() {
+    let about = "name = \"own\"\nversion = \"0.1.0\"\nauthor = \"test\"\n\
+                 display-name = \"Own Theme\"\ndescription = \"\"\n";
+    let fixture = Fixture::new().file("own/volt.toml", about);
+    let folder = fixture.workspace().join("own");
+    let installed = fixture.profile().join("data").join("plugins").join("own");
+    std::fs::create_dir_all(&installed).unwrap();
+    std::fs::write(installed.join("volt.toml"), about).unwrap();
+    let mut lapce = Lapce::start(fixture);
+    let uninstall = |lapce: &mut Lapce, folder: &std::path::Path| {
+        let volt = lapce_proxy::plugin::wasi::load_volt(folder).unwrap();
+        with_first_tab(lapce, move |tab| tab.plugin.uninstall_volt(volt));
+    };
+    uninstall(&mut lapce, &folder);
+    lapce.wait_for("the message", |o| {
+        o.contains("Could not uninstall Own Theme: Lapce did not install it")
+    });
+    assert!(folder.join("volt.toml").exists());
+    uninstall(&mut lapce, &installed);
+    lapce.wait_until("the installed one is gone", || !installed.exists());
+}
+
 /// A repository with a.txt and sub/b.txt changed, of which Lapce opens sub.
 fn a_folder_of_a_repository() -> Fixture {
     Fixture::new()
@@ -10608,6 +10808,80 @@ fn a_commit_of_a_folder_of_a_repository_clears_the_list() {
     assert_eq!(git_in(&folder, &["status", "--porcelain"]), "");
 }
 
+/// Commits all changes with another git while Lapce has `sub` of the repository open, and waits
+/// for the list to be empty.
+fn a_commit_by_another_git_clears_the_list(fixture: Fixture, repository: &str) {
+    let repository = fixture.workspace().join(repository);
+    let mut lapce = Lapce::start(fixture);
+    lapce.open_source_control();
+    lapce.wait_for("the change", |o| has_node(o, "ListBoxOption \"a.txt\""));
+    git_in(&repository, &["commit", "--quiet", "-am", "Changes"]);
+    lapce.wait_for("no change", |o| {
+        !has_node(o, "ListBoxOption \"a.txt\"")
+            && has_node(o, "Button \"Source Control\" value=\"main\"")
+    });
+}
+
+fn a_commit_in_a_terminal_above_the_opened_folder_clears_the_list() {
+    let fixture = Fixture::new()
+        .file("a.txt", "a\n")
+        .file("sub/b.txt", "b\n")
+        .git("main", &[("a.txt", "changed\n")])
+        .opens("sub");
+    a_commit_by_another_git_clears_the_list(fixture, "");
+}
+
+fn a_commit_in_a_terminal_in_a_worktree_clears_the_list() {
+    let fixture = Fixture::new()
+        .file("first/a.txt", "a\n")
+        .file("first/sub/b.txt", "b\n");
+    let first = fixture.workspace().join("first");
+    git_in(&first, &["init", "--quiet", "--initial-branch", "first"]);
+    git_in(&first, &["add", "--all"]);
+    git_in(&first, &["commit", "--quiet", "-m", "Files"]);
+    let add = ["worktree", "add", "--quiet", "-b", "main", "../tree"];
+    git_in(&first, &add);
+    let fixture = fixture.file("tree/a.txt", "changed\n").opens("tree/sub");
+    a_commit_by_another_git_clears_the_list(fixture, "tree");
+}
+
+fn a_branch_made_in_a_terminal_above_the_opened_folder_is_offered() {
+    use floem::reactive::SignalWith;
+    let mut lapce = Lapce::start(a_folder_of_a_repository());
+    let branches = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| {
+            tab.source_control.branches.with_untracked(|b| b.len())
+        })
+    };
+    lapce.wait_until_app("one branch", |lapce| branches(lapce) == 1);
+    git_in(lapce.fixture.workspace(), &["branch", "feature/new"]);
+    lapce.wait_until_app("two branches", |lapce| branches(lapce) == 2);
+}
+
+fn an_open_file_above_the_opened_folder_written_by_another_program_is_listed() {
+    let mut lapce = Lapce::start(
+        Fixture::new()
+            .file("a.txt", "a\n")
+            .file("sub/b.txt", "b\n")
+            .git("main", &[])
+            .opens("sub"),
+    );
+    let above = lapce.fixture.workspace().join("a.txt");
+    let path = above.clone();
+    with_first_tab(&mut lapce, move |tab| {
+        use lapce_app::command::InternalCommand;
+        tab.common
+            .internal_command
+            .send(InternalCommand::OpenFile { path });
+    });
+    lapce.wait_for("a.txt's tab", |o| has_node(o, "Tab \"a.txt\""));
+    std::fs::write(above, "another program's\n").unwrap();
+    lapce.open_source_control();
+    lapce.wait_for("a.txt in the list", |o| {
+        has_node(o, "ListBoxOption \"a.txt\"")
+    });
+}
+
 fn a_checkout_in_a_folder_of_a_repository_shows_the_branch() {
     let fixture = Fixture::new()
         .file("sub/b.txt", "b\n")
@@ -10664,14 +10938,114 @@ fn a_discard_outside_the_folder_of_a_repository_takes_its_row() {
     assert_eq!(on_disk(&lapce, "sub/b.txt").as_deref(), Some("changed\n"));
 }
 
+/// A repository that knows who commits, with changed.txt changed.
+fn repository_to_commit_in() -> Fixture {
+    let fixture = repository(true);
+    let folder = fixture.workspace();
+    git_in(folder, &["config", "user.name", "Fixture"]);
+    git_in(folder, &["config", "user.email", "fixture@example.invalid"]);
+    fixture
+}
+
+/// The text in the field for the commit's message.
+fn commit_message(lapce: &Lapce) -> String {
+    read_first_tab(lapce, |tab| {
+        use floem::reactive::SignalWith;
+        let doc = tab.source_control.editor.doc();
+        doc.buffer.with_untracked(|buffer| buffer.to_string())
+    })
+}
+
+/// Runs `then` right after a commit with the message `Mine`, before the proxy can answer.
+fn commit_and(
+    lapce: &mut Lapce,
+    then: impl FnOnce(&lapce_app::source_control::SourceControlData) + Send + 'static,
+) {
+    lapce.wait_for("the change mark", |o| {
+        has_node(o, "Button \"Source Control\" value=\"main*\"")
+    });
+    with_first_tab(lapce, move |tab| {
+        let doc = tab.source_control.editor.doc();
+        doc.reload(lapce_xi_rope::Rope::from("Mine\n"), false);
+        tab.source_control.commit();
+        then(&tab.source_control);
+    });
+}
+
+fn commits(lapce: &Lapce) -> String {
+    git_in(lapce.fixture.workspace(), &["log", "--format=%s"])
+}
+
+fn a_refused_commit_keeps_its_message_and_a_made_one_gives_it_back_by_undo() {
+    let mut lapce = Lapce::start(repository_to_commit_in());
+    let lock = lapce.fixture.workspace().join(".git/index.lock");
+    std::fs::write(&lock, "").unwrap();
+    commit_and(&mut lapce, |_| {});
+    lapce.wait_for("the refusal", |o| o.contains("Git Commit failure"));
+    assert_eq!(commit_message(&lapce), "Mine\n");
+    assert_eq!(commits(&lapce), "fixture\n");
+
+    std::fs::remove_file(&lock).unwrap();
+    commit_and(&mut lapce, |_| {});
+    lapce.wait_for("no change mark", |o| {
+        has_node(o, "Button \"Source Control\" value=\"main\"")
+    });
+    assert_eq!(commit_message(&lapce), "");
+    assert_eq!(commits(&lapce), "Mine\nfixture\n");
+
+    lapce.open_source_control();
+    with_first_tab(&mut lapce, |tab| {
+        use floem::reactive::SignalUpdate;
+        use lapce_app::{panel::kind::PanelKind, window_tab::Focus};
+        tab.common.focus.set(Focus::Panel(PanelKind::SourceControl));
+    });
+    lapce.press_command_key("z", &[]);
+    lapce.settle();
+    assert_eq!(commit_message(&lapce), "Mine\n");
+}
+
+fn a_second_commit_before_the_first_is_made_is_not_sent() {
+    let mut lapce = Lapce::start(repository_to_commit_in());
+    commit_and(&mut lapce, |source_control| source_control.commit());
+    lapce.wait_for("no change mark", |o| {
+        has_node(o, "Button \"Source Control\" value=\"main\"")
+    });
+    pass_time(&mut lapce, 1000);
+    assert_eq!(commits(&lapce), "Mine\nfixture\n");
+}
+
+fn what_is_typed_while_a_commit_is_made_stays() {
+    let mut lapce = Lapce::start(repository_to_commit_in());
+    commit_and(&mut lapce, |source_control| {
+        use lapce_core::{
+            cursor::CursorAffinity, editor::EditType, selection::Selection,
+        };
+        let doc = source_control.editor.doc();
+        let end = Selection::region(5, 5, CursorAffinity::Backward);
+        doc.do_raw_edit(&[(end, "Next")], EditType::InsertChars);
+    });
+    lapce.wait_for("no change mark", |o| {
+        has_node(o, "Button \"Source Control\" value=\"main\"")
+    });
+    assert_eq!(commit_message(&lapce), "Next");
+    assert_eq!(commits(&lapce), "Mine\nfixture\n");
+}
+
 /// Does what Discard Changes does on the row of the changed file whose path ends in `name`.
 fn discard_changes(lapce: &mut Lapce, name: &'static str) {
+    discard_the(lapce, move |diff| diff.path().ends_with(name));
+}
+
+/// Does what Discard Changes does on the row of the change that `is` picks.
+fn discard_the(
+    lapce: &mut Lapce,
+    is: impl Fn(&lapce_rpc::source_control::FileDiff) -> bool + Send + 'static,
+) {
     use floem::reactive::SignalGet;
     use lapce_app::command::{CommandKind, LapceCommand, LapceWorkbenchCommand};
     with_first_tab(lapce, move |tab| {
         let diffs = tab.source_control.file_diffs.get_untracked();
-        let (_, (diff, _)) =
-            diffs.iter().find(|(path, _)| path.ends_with(name)).unwrap();
+        let (diff, _) = diffs.values().find(|(diff, _)| is(diff)).unwrap();
         tab.common.lapce_command.send(LapceCommand {
             kind: CommandKind::Workbench(
                 LapceWorkbenchCommand::SourceControlDiscardTargetFileChanges,
@@ -10738,6 +11112,148 @@ fn git_in(folder: &std::path::Path, args: &[&str]) -> String {
         .unwrap();
     assert!(output.status.success(), "git {args:?} failed: {output:?}");
     String::from_utf8(output.stdout).unwrap()
+}
+
+/// A repository where git has been told that dir/old.txt is now new.txt.
+fn renamed_file() -> Fixture {
+    let fixture = Fixture::new()
+        .file("kept.txt", "kept\n")
+        .file("dir/old.txt", "text\n")
+        .git("main", &[]);
+    git_in(fixture.workspace(), &["mv", "dir/old.txt", "new.txt"]);
+    fixture
+}
+
+fn a_renamed_file_goes_by_its_new_name_and_tells_the_old() {
+    let mut lapce = Lapce::start(renamed_file());
+    lapce.wait_for("the explorer's new.txt, renamed", |o| {
+        find_node(o, "TreeItem \"new.txt\"")
+            .is_some_and(|row| description_of(row) == Some("renamed"))
+    });
+    lapce.open_source_control();
+    let row = "ListBoxOption \"new.txt\"";
+    let old = std::path::Path::new("dir").join("old.txt");
+    // The outline escapes the backslash of a path on Windows.
+    let from = format!("{:?}", format!("renamed from {}", old.display()));
+    let outline = lapce.wait_for("Source Control's new.txt", |o| has_node(o, row));
+    let node = node_line(&outline, row);
+    assert!(node.contains(&format!(" description={from}")), "{node}");
+    assert!(
+        !has_node(&outline, "ListBoxOption \"old.txt\""),
+        "{outline}"
+    );
+}
+
+fn a_renamed_files_tooltip_tells_the_old_name() {
+    let mut lapce = Lapce::start(renamed_file());
+    lapce.open_source_control();
+    let row = "ListBoxOption \"new.txt\"";
+    lapce.wait_for("Source Control's new.txt", |o| has_node(o, row));
+    let (x, y, _, h) = lapce.node_bounds(row);
+    move_pointer(&mut lapce, x + 60.0, y + h / 2.0);
+    pass_time(&mut lapce, 1000);
+    let old = std::path::Path::new("dir").join("old.txt");
+    let tip = format!("Renamed from {}", old.display());
+    let tip = format!("Label value={tip:?}");
+    lapce.wait_for("the tooltip", |o| has_node(o, &tip));
+}
+
+fn a_commit_of_a_renamed_file_has_both_its_names() {
+    let mut lapce = Lapce::start(renamed_file());
+    lapce.wait_for("the change mark", |o| {
+        has_node(o, "Button \"Source Control\" value=\"main*\"")
+    });
+    let folder = lapce.fixture.workspace().to_path_buf();
+    git_in(&folder, &["config", "user.name", "Fixture"]);
+    git_in(
+        &folder,
+        &["config", "user.email", "fixture@example.invalid"],
+    );
+    with_first_tab(&mut lapce, |tab| {
+        let doc = tab.source_control.editor.doc();
+        doc.reload(lapce_xi_rope::Rope::from("Rename"), false);
+        tab.source_control.commit();
+    });
+    lapce.wait_for("no change mark", |o| {
+        has_node(o, "Button \"Source Control\" value=\"main\"")
+    });
+    let commit = ["show", "--no-renames", "--name-status", "--format=%s"];
+    assert_eq!(
+        git_in(&folder, &commit),
+        "Rename\n\nD\tdir/old.txt\nA\tnew.txt\n"
+    );
+    assert_eq!(git_in(&folder, &["status", "--porcelain"]), "");
+}
+
+#[cfg(target_os = "linux")]
+fn discard_the_rename(lapce: &mut Lapce) {
+    use lapce_rpc::source_control::FileDiffKind::Renamed;
+    lapce.wait_for("the change mark", |o| {
+        has_node(o, "Button \"Source Control\" value=\"main*\"")
+    });
+    discard_the(lapce, |diff| diff.kind() == Renamed);
+}
+
+#[cfg(target_os = "linux")]
+fn a_discard_of_a_rename_trashes_the_new_file_and_restores_the_old() {
+    assert_eq!(trashed_by("inner_discards_a_rename"), ["text\n"]);
+}
+
+#[cfg(target_os = "linux")]
+fn inner_discards_a_rename() {
+    let mut lapce = Lapce::start(renamed_file());
+    discard_the_rename(&mut lapce);
+    lapce.wait_for("no change mark", |o| {
+        has_node(o, "Button \"Source Control\" value=\"main\"")
+    });
+    assert_eq!(on_disk(&lapce, "dir/old.txt").as_deref(), Some("text\n"));
+    assert_eq!(on_disk(&lapce, "new.txt"), None);
+    let folder = lapce.fixture.workspace();
+    assert_eq!(git_in(folder, &["status", "--porcelain"]), "");
+}
+
+#[cfg(target_os = "linux")]
+fn a_discard_of_a_rename_keeps_a_file_written_at_the_old_path_since() {
+    let trashed = trashed_by("inner_discards_a_rename_with_the_old_path_taken");
+    assert_eq!(trashed, ["text\n"]);
+}
+
+#[cfg(target_os = "linux")]
+fn inner_discards_a_rename_with_the_old_path_taken() {
+    let fixture = renamed_file().file("dir/old.txt", "another\n");
+    let mut lapce = Lapce::start(fixture);
+    discard_the_rename(&mut lapce);
+    let folder = lapce.fixture.workspace().to_path_buf();
+    lapce.wait_until_app("dir/old.txt modified and nothing else", move |_| {
+        git_in(&folder, &["status", "--porcelain"]) == " M dir/old.txt\n"
+    });
+    assert_eq!(on_disk(&lapce, "dir/old.txt").as_deref(), Some("another\n"));
+}
+
+/// With HOME a file, there is no trash.
+#[cfg(target_os = "linux")]
+fn a_discard_of_a_rename_does_nothing_if_the_new_file_cannot_go_to_the_trash() {
+    let home = tempfile::NamedTempFile::new().unwrap();
+    let path = home.path().to_str().unwrap();
+    let outcome = crate::run_in_child_with(
+        "inner_discards_a_rename_without_a_trash",
+        &[("HOME", path), ("XDG_DATA_HOME", path)],
+    );
+    assert!(outcome.is_ok(), "{}", outcome.unwrap_err());
+}
+
+#[cfg(target_os = "linux")]
+fn inner_discards_a_rename_without_a_trash() {
+    let mut lapce = Lapce::start(renamed_file());
+    let folder = lapce.fixture.workspace().to_path_buf();
+    discard_the_rename(&mut lapce);
+    lapce.wait_for("the message", |o| o.contains("new.txt to the trash"));
+    lapce.settle();
+    assert_eq!(
+        git_in(&folder, &["status", "--porcelain"]),
+        "R  dir/old.txt -> new.txt\n"
+    );
+    assert_eq!(on_disk(&lapce, "new.txt").as_deref(), Some("text\n"));
 }
 
 fn a_git_stash_and_its_pop_keep_the_tabs_and_their_text() {
@@ -11684,7 +12200,9 @@ fn next_error_goes_by_the_place_after_an_edit() {
     // The first three lines go, and the server has said nothing yet.
     with_first_tab(&mut lapce, |tab| {
         use floem::reactive::SignalGet;
-        use lapce_core::{editor::EditType, selection::Selection};
+        use lapce_core::{
+            cursor::CursorAffinity, editor::EditType, selection::Selection,
+        };
         let editor = tab.main_split.active_editor.get_untracked().unwrap();
         editor.doc().do_raw_edit(
             &[(
@@ -12988,6 +13506,142 @@ fn a_hover_is_asked_for_where_the_pointer_rests() {
         hovered().contains(&4)
     });
     assert_eq!(hovered(), [3, 4], "the lines a hover was asked for");
+}
+
+/// Lapce with b.txt in a tab and a.txt in front, and a server that tells of every place in them.
+fn hovered_files() -> Lapce {
+    use crate::language_server::Script;
+    let line = "alpha alpha alpha alpha\n";
+    let fixture = Fixture::new()
+        .file("a.txt", &line.repeat(6))
+        .file("b.txt", "beta\n")
+        .file("c.txt", &line.repeat(6));
+    let script = Script::new().hover("told of alpha");
+    let mut lapce = Lapce::start(fixture.language_server(script));
+    open_confirmed(&mut lapce, "b.txt");
+    editor_on_a_txt(&mut lapce);
+    let fixture = lapce.fixture.clone();
+    lapce.wait_until("the server has the file", || {
+        let all = fixture.server_received();
+        all.iter().any(|m| m["method"] == "textDocument/didOpen")
+    });
+    lapce
+}
+
+fn has_hover_box(outline: &str) -> bool {
+    outline.contains("told of alpha")
+}
+
+/// Rests the pointer on the text of the rightmost editor until its hover box is there.
+fn hover_over_the_text(lapce: &mut Lapce) {
+    // Of the text, which can be scrolled.
+    let (x, y, ..) = nodes(&lapce.snapshot())
+        .filter(|node| node.starts_with("MultilineTextInput"))
+        .filter_map(bounds)
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+        .unwrap();
+    move_pointer(lapce, x + 60.0, y + 13.0 * 1.5 * 5.5);
+    pass_time(lapce, 1000);
+    lapce.wait_for("the hover box", has_hover_box);
+}
+
+/// Opens `name` by the palette, which leaves the pointer where it is.
+fn open_by_the_palette(lapce: &mut Lapce, name: &str) {
+    lapce.press_command_key("p", &[]);
+    lapce.settle();
+    lapce.type_keys(name);
+    lapce.settle();
+    lapce.press_key("Enter", &[]);
+    lapce.settle();
+}
+
+fn a_hover_box_goes_when_its_file_is_no_longer_in_front() {
+    let mut lapce = hovered_files();
+    let ways: [(&str, fn(&mut Lapce)); 3] = [
+        ("another tab", |lapce| lapce.run_command("Next Editor Tab")),
+        ("the settings", |lapce| lapce.run_command("Open Settings")),
+        ("closed", |lapce| lapce.run_command("Split Close")),
+    ];
+    for (what, leave) in ways {
+        open_confirmed(&mut lapce, "a.txt");
+        hover_over_the_text(&mut lapce);
+        leave(&mut lapce);
+        lapce.settle();
+        let outline = lapce.snapshot();
+        assert!(!has_hover_box(&outline), "{what}: {outline}");
+        open_confirmed(&mut lapce, "a.txt");
+        assert!(!has_hover_box(&lapce.snapshot()), "{what}, and back");
+    }
+}
+
+fn a_hover_box_goes_when_a_preview_takes_another_file() {
+    let mut lapce = hovered_files();
+    hover_over_the_text(&mut lapce);
+    open_by_the_palette(&mut lapce, "c.txt");
+    let outline = lapce.snapshot();
+    let a = "Tab \"a.txt\"";
+    assert!(!has_node(&outline, a), "c.txt took its place: {outline}");
+    assert!(!has_hover_box(&outline), "{outline}");
+}
+
+fn a_hover_box_stays_while_another_split_changes() {
+    let mut lapce = hovered_files();
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.run_command("Split Vertical");
+    hover_over_the_text(&mut lapce);
+    // On the left, as the split leaves the focus there.
+    lapce.run_command("Open Settings");
+    let outline = lapce.snapshot();
+    let (x, ..) = find_node(&outline, "Tab \"Settings\"")
+        .and_then(bounds)
+        .unwrap();
+    let lists = nodes(&outline).filter(|node| node.starts_with("TabList"));
+    let right = lists.filter_map(bounds).map(|b| b.0).fold(0.0, f64::max);
+    assert!(x < right, "{outline}");
+    assert!(has_hover_box(&outline), "{outline}");
+}
+
+fn a_late_answer_opens_no_hover_box() {
+    use floem::reactive::{SignalGet, SignalUpdate};
+    let ways: [fn(&mut Lapce); 2] = [
+        |lapce| open_by_the_palette(lapce, "c.txt"),
+        |lapce| lapce.run_command("Open Settings"),
+    ];
+    let mut lapce = hovered_files();
+    for leave in ways {
+        hover_over_the_text(&mut lapce);
+        leave(&mut lapce);
+        with_first_tab(&mut lapce, |tab| {
+            let active = tab.common.hover.active;
+            active.set(true);
+            assert!(!active.get_untracked());
+        });
+        lapce.settle();
+        assert!(!has_hover_box(&lapce.snapshot()));
+    }
+}
+
+fn a_hover_box_shows_over_a_diff() {
+    use crate::language_server::Script;
+    let (old, new) = ("alpha\n".repeat(7), "alpha alpha alpha\n".repeat(7));
+    let fixture = Fixture::new()
+        .file("changed.txt", &old)
+        .git("main", &[("changed.txt", new.as_str())]);
+    let script = Script::new().hover("told of alpha");
+    let mut lapce = Lapce::start(fixture.language_server(script));
+    open_a_diff_editor(&mut lapce);
+    let fixture = lapce.fixture.clone();
+    lapce.wait_until("the server has the file", || {
+        let all = fixture.server_received();
+        all.iter().any(|m| m["method"] == "textDocument/didOpen")
+    });
+    let now = format!("MultilineTextInput value={new:?}");
+    let outline = lapce.wait_for("the diff", |o| has_node(o, &now));
+    let (x, y, ..) = find_node(&outline, &now).and_then(bounds).unwrap();
+    // Below the notice in the window's corner.
+    move_pointer(&lapce, x + 60.0, y + 13.0 * 1.5 * 5.5);
+    pass_time(&mut lapce, 1000);
+    lapce.wait_for("the hover box", |o| o.contains("told of alpha"));
 }
 
 fn a_setting_is_written_half_a_second_after_the_last_key() {

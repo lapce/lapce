@@ -14,7 +14,9 @@ use floem::{
 };
 use indexmap::IndexMap;
 use lapce_core::{command::EditCommand, directory::Directory, mode::Mode};
-use lapce_proxy::plugin::{download_volt, volt_icon, wasi::find_all_volts};
+use lapce_proxy::plugin::{
+    download_volt, remove_volt_folder, volt_icon, wasi::find_all_volts,
+};
 use lapce_rpc::{
     core::{CoreNotification, CoreRpcHandler},
     plugin::{VoltID, VoltInfo, VoltMetadata},
@@ -562,7 +564,10 @@ impl PluginData {
         let db = LapceDb::global();
         db.save_workspace_disabled_volts(
             self.common.workspace.clone(),
-            self.disabled.get_untracked().into_iter().collect(),
+            self.workspace_disabled
+                .get_untracked()
+                .into_iter()
+                .collect(),
         );
     }
 
@@ -575,7 +580,10 @@ impl PluginData {
         let db = LapceDb::global();
         db.save_workspace_disabled_volts(
             self.common.workspace.clone(),
-            self.disabled.get_untracked().into_iter().collect(),
+            self.workspace_disabled
+                .get_untracked()
+                .into_iter()
+                .collect(),
         );
     }
 
@@ -586,21 +594,15 @@ impl PluginData {
             let plugin = self.clone();
             let info = volt.info();
             let send = self.common.scope.create_sender(move |result: Result<()>| {
-                if let Ok(()) = result {
-                    plugin.volt_removed(&info);
+                match result {
+                    Ok(()) => plugin.volt_removed(&info),
+                    Err(err) => plugin.common.show_error(
+                        "Uninstall Plugin",
+                        format!("Could not uninstall {}: {err}", info.display_name),
+                    ),
                 }
             });
-            std::thread::spawn(move || {
-                let uninstall = || -> Result<()> {
-                    let path = volt
-                        .dir
-                        .as_ref()
-                        .ok_or_else(|| anyhow::anyhow!("don't have dir"))?;
-                    std::fs::remove_dir_all(path)?;
-                    Ok(())
-                };
-                send(uninstall());
-            });
+            std::thread::spawn(move || send(remove_volt_folder(&volt)));
         }
     }
 
