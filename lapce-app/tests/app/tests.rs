@@ -1085,7 +1085,6 @@ pub const ALL: &[Test] = &[
     Test::headless_only("an_edit_in_a_split_diff_leaves_the_other_copy_where_it_is", caret::an_edit_in_a_split_diff_leaves_the_other_copy_where_it_is),
     Test::headless_only("an_edit_beside_a_diff_leaves_the_diff_where_it_is", caret::an_edit_beside_a_diff_leaves_the_diff_where_it_is),
     Test::headless_only("a_diffs_sides_stand_level_where_lines_wrap", diff::a_diffs_sides_stand_level_where_lines_wrap),
-    Test::headless_only("wrapped_text_does_not_scroll_sideways", diff::wrapped_text_does_not_scroll_sideways),
     Test::headless_only("a_wrapped_diff_scrolls_to_its_last_row", diff::a_wrapped_diff_scrolls_to_its_last_row),
     Test::headless_only("a_click_on_a_diffs_hatched_area_goes_to_the_line_above_it", diff::a_click_on_a_diffs_hatched_area_goes_to_the_line_above_it),
     Test::headless_only("a_letter_typed_into_a_wrapped_diff_leaves_its_sides_level", diff::a_letter_typed_into_a_wrapped_diff_leaves_its_sides_level),

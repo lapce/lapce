@@ -1111,15 +1111,8 @@ fn editor_content_size(e_data: &EditorData, viewport_size: Size) -> (f64, f64) {
 
     let is_local = e_data.doc().content.with_untracked(|c| c.is_local());
 
-    let wrapped = editor.es.with_untracked(|style| style.wrap_method())
-        == WrapMethod::EditorWidth;
-    let width = if wrapped {
-        // As wide as the place it has, which `editor_content` gives it.
-        0.0
-    } else {
-        editor.max_line_width() + 10.0
-    };
-    let width = if !is_local && !wrapped {
+    let width = editor.max_line_width() + 10.0;
+    let width = if !is_local {
         width.max(viewport_size.width)
     } else {
         width
@@ -2225,17 +2218,10 @@ fn editor_content(
         let editor_content_view =
             editor_view(e_data.get_untracked(), debug_breakline, is_active).style(
                 move |s| {
-                    let wrapped =
-                        editor_wrap(&config.get()) == WrapMethod::EditorWidth;
-                    let s = s.absolute().cursor(CursorStyle::Text).min_height_full();
-                    // A caret at the start of the text needs the pixel left of it.
-                    if wrapped {
-                        s.inset_left(1.0)
-                            .inset_right(0.0)
-                            .min_width(MIN_WRAPPED_WIDTH)
-                    } else {
-                        s.margin_left(1.0).min_width_full()
-                    }
+                    s.absolute()
+                        .margin_left(1.0)
+                        .min_size_full()
+                        .cursor(CursorStyle::Text)
                 },
             );
 
