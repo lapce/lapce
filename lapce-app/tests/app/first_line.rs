@@ -338,14 +338,9 @@ pub fn a_caret_that_jumps_in_wrapped_prose_is_in_a_narrow_and_high_view() {
     jump_about(700, 1600);
 }
 
-/// The caret is shown before the editor has a width.
-pub fn a_file_of_wrapped_prose_opened_at_a_line_shows_it() {
-    let settings = "[editor]\nwrap-style = \"editor-width\"\n";
-    let fixture = Fixture::new().file("a.txt", &prose()).settings(settings);
-    let mut lapce = Lapce::start(fixture);
-    resized_window_layout(&mut lapce, 1300, 800);
+fn jump_to_line_150(lapce: &mut Lapce) {
     let path = lapce.fixture.workspace().join("a.txt");
-    with_first_tab(&mut lapce, move |tab| {
+    with_first_tab(lapce, move |tab| {
         let location = EditorLocation {
             path,
             position: Some(EditorPosition::Line(149)),
@@ -355,6 +350,9 @@ pub fn a_file_of_wrapped_prose_opened_at_a_line_shows_it() {
         };
         tab.main_split.jump_to_location(location, None);
     });
+}
+
+fn check_line_150_is_shown(lapce: &mut Lapce) {
     lapce.wait_until_app("the text", |lapce| {
         read_first_tab(lapce, |tab| {
             editors(tab)
@@ -363,7 +361,7 @@ pub fn a_file_of_wrapped_prose_opened_at_a_line_shows_it() {
         })
     });
     lapce.settle();
-    let (out, line) = read_first_tab(&lapce, |tab| {
+    let (out, line) = read_first_tab(lapce, |tab| {
         let editor = &editors(tab)[0];
         let offset = editor.cursor().with_untracked(|c| c.offset());
         (
@@ -372,6 +370,39 @@ pub fn a_file_of_wrapped_prose_opened_at_a_line_shows_it() {
         )
     });
     assert_eq!((out, line), (0.0, 149));
+}
+
+fn wrapped_prose() -> Lapce {
+    let settings = "[editor]\nwrap-style = \"editor-width\"\n";
+    let fixture = Fixture::new().file("a.txt", &prose()).settings(settings);
+    let mut lapce = Lapce::start(fixture);
+    resized_window_layout(&mut lapce, 1300, 800);
+    lapce
+}
+
+/// The caret is shown before the editor has a width.
+pub fn a_file_of_wrapped_prose_opened_at_a_line_shows_it() {
+    let mut lapce = wrapped_prose();
+    jump_to_line_150(&mut lapce);
+    check_line_150_is_shown(&mut lapce);
+}
+
+/// The caret is at its line before the editor has a view.
+pub fn a_file_that_is_loaded_and_opened_at_a_line_shows_it() {
+    let mut lapce = wrapped_prose();
+    let path = lapce.fixture.workspace().join("a.txt");
+    let its_path = path.clone();
+    with_first_tab(&mut lapce, move |tab| {
+        tab.main_split.get_doc(path, None);
+    });
+    lapce.wait_until_app("the text", move |lapce| {
+        let path = its_path.clone();
+        read_first_tab(lapce, move |tab| {
+            tab.main_split.get_doc(path, None).0.loaded()
+        })
+    });
+    jump_to_line_150(&mut lapce);
+    check_line_150_is_shown(&mut lapce);
 }
 
 /// Where the caret is out of view after each `step` in prose, with a settle between them.

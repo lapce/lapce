@@ -2345,6 +2345,8 @@ impl EditorData {
             .buffer
             .with_untracked(|buffer| position.to_offset(buffer));
         let config = self.common.config.get_untracked();
+        self.first_line
+            .caret_is_to_be_shown(scroll_offset.is_none());
         self.cursor().set(if config.core.modal {
             Cursor::new(
                 CursorMode::Normal {

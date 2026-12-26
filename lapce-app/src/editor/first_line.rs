@@ -77,6 +77,12 @@ impl FirstLine {
         self.held.set(None);
     }
 
+    /// The caret is put at a place that is to be shown, which an editor without a view does when it
+    /// gets one.
+    pub fn caret_is_to_be_shown(&self, is_to_be: bool) {
+        self.caret_moved.set(is_to_be);
+    }
+
     /// Goes along with an edit, to where it puts an offset.
     pub fn move_along(&self, new_offset: impl Fn(usize) -> usize) {
         if let Some(held) = self.held.get() {
@@ -383,7 +389,8 @@ pub fn keep_first_line(editor: RwSignal<EditorData>) {
     Effect::new(move |before: Option<()>| {
         let editor = editor.get();
         let cursor = editor.cursor().get();
-        if editor.has_moved_along(&moves_seen, &cursor) || before.is_none() {
+        let is_there = before.is_none() && !editor.first_line.caret_moved.get();
+        if editor.has_moved_along(&moves_seen, &cursor) || is_there {
             return;
         }
         editor.follow_caret();
