@@ -1277,4 +1277,66 @@ mod tests {
         assert_eq!(Some((90, 25)), iter.next());
         assert_eq!(None, iter.next());
     }
+
+    /// The predicate has the text of each string read.
+    const QUERY: &str = r#"((string) @string (#match? @string "."))"#;
+
+    fn json(text: &str) -> Syntax {
+        let language = tree_sitter_json::language();
+        let config = HighlightConfiguration::new(language, QUERY, "", "").unwrap();
+        let mut syntax = Syntax::from_language(LapceLanguage::Json);
+        syntax.layers = Some(SyntaxLayers::new_empty(Arc::new(config)));
+        let _ = syntax.parse(1, Rope::from(text), None);
+        syntax
+    }
+
+    /// The parts of the text that have a colour, in one.
+    fn coloured(syntax: &Syntax) -> String {
+        let styles = syntax.styles.as_ref().expect("colours");
+        styles
+            .iter()
+            .map(|(range, _)| syntax.text.slice_to_cow(range.start()..range.end()))
+            .collect()
+    }
+
+    fn list(word: &str) -> String {
+        format!("[{}1]", format!("\"{word}\", ").repeat(1000))
+    }
+
+    /// In the new text the strings are elsewhere, and where they were is inside of a letter.
+    #[test]
+    fn a_cancelled_parse_leaves_the_colours_and_the_next_one_makes_them() {
+        let mut syntax = json(&list("abc"));
+        assert_eq!(coloured(&syntax), "\"abc\"".repeat(1000));
+
+        let wide = list("\u{5b57}\u{2192}");
+        let mut cancelled = syntax.clone();
+        cancelled
+            .cancel_flag
+            .store(1, std::sync::atomic::Ordering::Relaxed);
+        let _ = cancelled.parse(2, Rope::from(&wide), None);
+        assert_eq!(cancelled.rev, 1);
+        assert_eq!(coloured(&cancelled), "\"abc\"".repeat(1000));
+
+        syntax.cancel_flag = Default::default();
+        let _ = syntax.parse(3, Rope::from(&wide), None);
+        assert_eq!(coloured(&syntax), "\"\u{5b57}\u{2192}\"".repeat(1000));
+    }
+
+    /// As one that takes too long does.
+    #[test]
+    fn a_parse_that_fails_leaves_the_colours_and_the_next_one_makes_them() {
+        let mut syntax = json(&list("abc"));
+        let wide = list("\u{5b57}\u{2192}");
+        let mut failed = syntax.clone();
+        let layers = failed.layers.as_mut().unwrap();
+        let root = &mut layers.layers[layers.root];
+        // Ranges have to be in order.
+        root.ranges.push(root.ranges[0]);
+        let _ = failed.parse(2, Rope::from(&wide), None);
+        assert_eq!(coloured(&failed), "\"abc\"".repeat(1000));
+
+        let _ = syntax.parse(3, Rope::from(&wide), None);
+        assert_eq!(coloured(&syntax), "\"\u{5b57}\u{2192}\"".repeat(1000));
+    }
 }

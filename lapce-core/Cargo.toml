@@ -31,7 +31,8 @@ hashbrown   = { workspace = true, features = ["raw"] }
 
 
 [dev-dependencies]
-tempfile = { workspace = true }
+tempfile         = { workspace = true }
+tree-sitter-json = "0.21.0"
 
 [features]
 default      = []
