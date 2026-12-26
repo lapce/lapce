@@ -34,6 +34,10 @@ pub const ALL: &[Test] = &[
         terminal::a_terminal_closed_after_a_move_ends_its_state_and_its_shell,
     ),
     Test::headless_only(
+        "a_split_terminal_starts_the_default_profile",
+        terminal::a_split_terminal_starts_the_default_profile,
+    ),
+    Test::headless_only(
         "a_restarted_run_ends_the_state_of_the_one_before",
         terminal::a_restarted_run_ends_the_state_of_the_one_before,
     ),
@@ -1330,6 +1334,10 @@ pub const ALL: &[Test] = &[
     Test::headless_only(
         "an_autosave_that_keeps_failing_says_so_once",
         an_autosave_that_keeps_failing_says_so_once,
+    ),
+    Test::headless_only(
+        "the_keys_that_close_a_file_close_tabs_without_an_editor",
+        the_keys_that_close_a_file_close_tabs_without_an_editor,
     ),
     Test::headless_only(
         "typing_goes_on_after_the_theme_color_settings_are_closed",
@@ -12661,6 +12669,35 @@ fn open_and_close_theme_colors(lapce: &mut Lapce) {
         tab.main_split.editor_tab_child_close_active();
     });
     lapce.settle();
+}
+
+/// The key of this system, and one for insert mode, as Ctrl+W is off macOS.
+fn the_keys_that_close_a_file_close_tabs_without_an_editor() {
+    let keymaps = "[[keymaps]]\nkey = \"ctrl+alt+j\"\ncommand = \"split_close\"\nmode = \"i\"\n";
+    let fixture = Fixture::new().file("a.txt", "alpha\n").keymaps(keymaps);
+    let mut lapce = Lapce::start(fixture);
+    for (command, tab) in [
+        ("Open Settings", "Tab \"Settings\""),
+        ("Open Theme Color Settings", "Tab \"Theme Colors\""),
+        ("Open Keyboard Shortcuts", "Tab \"Keyboard Shortcuts\""),
+    ] {
+        for by_insert_key in [false, true] {
+            lapce.run_command(command);
+            lapce.settle();
+            assert!(has_node(&lapce.snapshot(), tab), "{command}");
+            if by_insert_key {
+                lapce.press_key("j", &["ctrl", "alt"]);
+            } else {
+                lapce.press_command_key("w", &[]);
+            }
+            lapce.settle();
+            let outline = lapce.snapshot();
+            assert!(
+                !has_node(&outline, tab),
+                "{tab}, insert key {by_insert_key}"
+            );
+        }
+    }
 }
 
 fn typing_goes_on_after_the_theme_color_settings_are_closed() {

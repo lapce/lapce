@@ -1,6 +1,6 @@
 //! The terminal panel moved to another side, and terminals that are closed.
 
-use floem::reactive::{SignalGet, SignalUpdate, SignalWith};
+use floem::reactive::{SignalGet, SignalWith};
 use lapce_app::{
     command::InternalCommand,
     debug::{RunDebugConfigs, RunDebugMode},
@@ -112,23 +112,10 @@ fn wait_for_shells(lapce: &mut Lapce, count: usize) -> Vec<u32> {
     shells()
 }
 
-/// Another terminal in the first tab, with the shell of the tests: a split command starts the
-/// user's.
+/// Another terminal in the first tab.
 fn split(lapce: &mut Lapce) {
-    with_first_tab(lapce, |tab| {
-        let common = tab.common.clone();
-        let profile = common.config.get_untracked().terminal.get_default_profile();
-        let (_, group) = tab
-            .terminal
-            .tab_info
-            .with_untracked(|info| info.tabs[0].clone());
-        let terminal =
-            TerminalData::new(group.scope, tab.workspace.clone(), profile, common);
-        let index = terminal.scope.create_rw_signal(0);
-        group
-            .terminals
-            .update(|terminals| terminals.push_back((index, terminal)));
-    });
+    let first = terminals(lapce).0[0][0];
+    with_first_tab(lapce, move |tab| tab.terminal.split(first));
 }
 
 pub fn a_terminal_goes_on_where_its_panel_is_moved_to() {
@@ -182,6 +169,20 @@ pub fn two_split_terminals_go_on_where_their_panel_is_moved_to() {
     lapce.settle();
     wait_for_shells(&mut lapce, 1);
     answers(&mut lapce, first, "alone");
+}
+
+pub fn a_split_terminal_starts_the_default_profile() {
+    let mut lapce = Lapce::start(two_files());
+    lapce.settle();
+    let first = terminals(&lapce).0[0][0];
+    let title = |lapce: &Lapce, id| {
+        read_terminal(lapce, id, |terminal| terminal.title.get_untracked())
+    };
+    let profile = title(&lapce, first);
+    assert_ne!(profile, "Default");
+    with_first_tab(&mut lapce, move |tab| tab.terminal.split(first));
+    let second = terminals(&lapce).0[0][1];
+    assert_eq!(title(&lapce, second), profile);
 }
 
 /// Starts a program that waits for its input, as a run or before a debug session.
