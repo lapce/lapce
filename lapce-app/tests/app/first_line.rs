@@ -6,7 +6,11 @@ use floem::{
     reactive::{SignalGet, SignalUpdate, SignalWith},
 };
 use lapce_app::{
-    editor::{EditorData, view::after_layout},
+    editor::{
+        EditorData,
+        location::{EditorLocation, EditorPosition},
+        view::after_layout,
+    },
     window_tab::WindowTabData,
 };
 use lapce_core::{
@@ -18,7 +22,7 @@ use crate::{
     driver::{Fixture, Lapce},
     tests::{
         drag, open_confirmed, read_first_tab, resized_window_layout, save,
-        turn_wheel, write_from_outside,
+        turn_wheel, with_first_tab, write_from_outside,
     },
 };
 
@@ -293,6 +297,127 @@ pub fn the_first_line_stays_over_letters_typed_in_view() {
 
 pub fn the_first_line_stays_over_letters_typed_in_view_where_lines_wrap() {
     over_letters(true);
+}
+
+/// 300 lines of prose, of 1 to 12 rows each.
+fn prose() -> String {
+    let line = |n: usize| {
+        let words = "words of a long line of prose ".repeat(1 + n * 7 % 12 * 5);
+        format!("line {n} {words}\n")
+    };
+    (0..300).map(line).collect()
+}
+
+/// How far the caret's row is out of the view of `editor`.
+fn caret_out_of_view(editor: &EditorData) -> f64 {
+    let view = editor.viewport().get_untracked();
+    let (offset, affinity) = editor
+        .cursor()
+        .with_untracked(|c| (c.offset(), c.affinity()));
+    let height = editor.common.config.get_untracked().editor.line_height();
+    let row = editor.editor.vline_of_offset(offset, affinity).get();
+    let (y0, y1) = ((row * height) as f64, ((row + 1) * height) as f64);
+    (view.y0 - y0).max(y1 - view.y1).max(0.0)
+}
+
+fn jump(lapce: &Lapce, line: usize, col: usize) {
+    read_first_tab(lapce, move |tab| {
+        let editor = &editors(tab)[0];
+        let offset = editor.editor.offset_of_line_col(line, col);
+        editor.cursor().update(|cursor| {
+            cursor.set_offset(offset, CursorAffinity::Forward, false, false)
+        });
+    });
+}
+
+pub fn a_caret_that_jumps_in_wrapped_prose_is_in_view() {
+    jump_about(1300, 800);
+}
+
+pub fn a_caret_that_jumps_in_wrapped_prose_is_in_a_narrow_and_high_view() {
+    jump_about(700, 1600);
+}
+
+/// The caret is shown before the editor has a width.
+pub fn a_file_of_wrapped_prose_opened_at_a_line_shows_it() {
+    let settings = "[editor]\nwrap-style = \"editor-width\"\n";
+    let fixture = Fixture::new().file("a.txt", &prose()).settings(settings);
+    let mut lapce = Lapce::start(fixture);
+    resized_window_layout(&mut lapce, 1300, 800);
+    let path = lapce.fixture.workspace().join("a.txt");
+    with_first_tab(&mut lapce, move |tab| {
+        let location = EditorLocation {
+            path,
+            position: Some(EditorPosition::Line(149)),
+            scroll_offset: None,
+            ignore_unconfirmed: false,
+            same_editor_tab: false,
+        };
+        tab.main_split.jump_to_location(location, None);
+    });
+    lapce.wait_until_app("the text", |lapce| {
+        read_first_tab(lapce, |tab| {
+            editors(tab)
+                .first()
+                .is_some_and(|editor| editor.doc().loaded())
+        })
+    });
+    lapce.settle();
+    let (out, line) = read_first_tab(&lapce, |tab| {
+        let editor = &editors(tab)[0];
+        let offset = editor.cursor().with_untracked(|c| c.offset());
+        (
+            caret_out_of_view(editor),
+            editor.editor.line_of_offset(offset),
+        )
+    });
+    assert_eq!((out, line), (0.0, 149));
+}
+
+fn jump_about(width: u32, height: u32) {
+    let settings = "[editor]\nwrap-style = \"editor-width\"\n";
+    let fixture = Fixture::new().file("a.txt", &prose()).settings(settings);
+    let mut lapce = Lapce::start(fixture);
+    resized_window_layout(&mut lapce, width, height);
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.settle();
+    let mut wrong = Vec::new();
+    for (line, col) in [
+        (150, 0),
+        (20, 9),
+        (280, 1),
+        (5, 0),
+        (90, 700),
+        (299, 0),
+        (200, 0),
+        (47, 3),
+        (190, 900),
+        (120, 0),
+        (0, 0),
+        (299, 9),
+    ] {
+        jump(&lapce, line, col);
+        lapce.settle();
+        let (out, y0) = read_first_tab(&lapce, |tab| {
+            let editor = &editors(tab)[0];
+            (
+                caret_out_of_view(editor),
+                editor.viewport().get_untracked().y0,
+            )
+        });
+        if out > 0.5 {
+            wrong.push(format!("line {line}: {out} out of the view at {y0}"));
+        }
+        // Nothing goes on moving it.
+        lapce.settle();
+        let later = read_first_tab(&lapce, |tab| {
+            editors(tab)[0].viewport().get_untracked().y0
+        });
+        if later != y0 {
+            wrong.push(format!("line {line}: from {y0} on to {later}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// Runs `f` after so many layouts, or looks at what is laid out.
