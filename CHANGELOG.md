@@ -17,6 +17,7 @@
 - A swipe stays in the list or editor it began over, and near an axis on that axis. On Wayland the text goes on after a swipe on a touchpad
 - The wheel over the line numbers and over the hidden lines of a diff scrolls as over the text
 - The caret goes over the hidden lines of a diff in one step, and a jump or a find into them shows them. A diff opens with the caret on its first difference, and has a row for the empty line after a file's last line break
+- Typing in a large diff and changing its width are several times quicker
 - When Lapce hits an internal error (a panic), it writes a `crash-*.log` file with a backtrace to its logs folder and shows a notice with the file's path
 
 ### Bug Fixes
@@ -26,6 +27,7 @@
 - Fix a crash on Windows when a workspace is closed while a plugin still waits for its language server to start
 - End the plugins, language servers and terminals of a window when it is closed and others stay open
 - Fix a crash on closing all tabs of a group, or when another program deletes an open file, with a tab other than the first active
+- Fix a crash on moving a diff's tab to another split or splitting a diff in two directions, and a closed diff keeping the old text of its file in memory
 - Fix a crash, or another tab being moved, when a tab closed while dragged is dropped. Clicks into the editor went nowhere after that
 - Fix a workspace tab staying in its place at every other try to drag it beside another
 - Fix a hairline between boxes that touch

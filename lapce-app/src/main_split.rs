@@ -880,10 +880,33 @@ impl MainSplitData {
             Doc::of_the_head(self.scope, old, self.editors, self.common.clone());
 
         self.get_editor_tab_child(
-            EditorTabChildSource::DiffEditor { left, right },
+            EditorTabChildSource::DiffEditor {
+                left: left.clone(),
+                right,
+            },
             false,
             false,
         );
+        // A diff that was open already has its own.
+        self.let_go_of_head(&left);
+    }
+
+    /// Ends the scope of the head's document `doc` if no editor shows it any more. A split diff
+    /// shares it with the one it was split from.
+    fn let_go_of_head(&self, doc: &Rc<Doc>) {
+        let is_head =
+            |content: &DocContent| matches!(content, DocContent::History(_));
+        let is_shown = || {
+            self.editors.with_editors_untracked(|editors| {
+                editors.values().any(|editor| {
+                    let shown = editor.try_doc_untracked();
+                    shown.is_some_and(|shown| Rc::ptr_eq(&shown, doc))
+                })
+            })
+        };
+        if doc.content.with_untracked(is_head) && !is_shown() {
+            dispose_after_update(doc.scope);
+        }
     }
 
     pub fn open_diff_files(&self, left_path: PathBuf, right_path: PathBuf) {
@@ -1334,8 +1357,11 @@ impl MainSplitData {
                         let modal = config.core.modal;
                         diff_editor.left.cursor().set(Cursor::origin(modal));
                         diff_editor.right.cursor().set(Cursor::origin(modal));
+                        let before = [&diff_editor.left, &diff_editor.right]
+                            .map(|side| side.doc());
                         diff_editor.left.update_doc(left.clone());
                         diff_editor.right.update_doc(right.clone());
+                        before.iter().for_each(|doc| self.let_go_of_head(doc));
                     }
                     true
                 }
@@ -1497,6 +1523,11 @@ impl MainSplitData {
             diff_editor.right.save_doc_position();
             self.editors.remove(diff_editor.right.editor.id());
             self.editors.remove(diff_editor.left.editor.id());
+            // Here and not as its view goes: a view goes too when the diff is moved, and a diff
+            // that was never shown has none. Its effects read the documents, so it is first.
+            dispose_after_update(diff_editor.scope);
+            self.let_go_of_head(&diff_editor.left.doc());
+            self.let_go_of_head(&diff_editor.right.doc());
         }
     }
 
