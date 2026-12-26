@@ -68,6 +68,8 @@ struct Held {
 enum Going {
     /// Both go to one height.
     To(f64),
+    /// Both go to where the first difference is shown, at this height with the rows known so far.
+    ToDifference(f64),
     /// One side goes where it wants and the other follows it.
     After { leader: Side, to_caret: bool },
 }
@@ -191,7 +193,7 @@ impl DiffScroll {
     fn is_there(&self, tries: usize) -> bool {
         match self.going.get_untracked() {
             None => true,
-            Some(Going::To(top)) => {
+            Some(Going::To(top) | Going::ToDifference(top)) => {
                 let is_there = Side::BOTH
                     .iter()
                     .all(|side| (self.view_origin(*side).y - top).abs() < ROUNDING);
@@ -255,7 +257,7 @@ impl DiffScroll {
             let has_moved =
                 |side: Side| !are_near(now[side as usize], before[side as usize]);
             match scroll.going.get() {
-                Some(Going::To(_)) => {}
+                Some(Going::To(_) | Going::ToDifference(_)) => {}
                 Some(Going::After { leader, .. }) => {
                     if has_moved(leader) {
                         scroll.scroll(leader.other(), now[leader as usize]);
@@ -331,6 +333,9 @@ impl DiffScroll {
         let line_height = self.sides[1].line_height();
         let fits = (row + ABOVE) as f64 * line_height <= height;
         let first = if fits { 0 } else { row.saturating_sub(ABOVE) };
+        for side in &self.sides {
+            side.first_line.leave_caret();
+        }
         self.caret_moved.set(None);
         self.is_to_go.set(false);
         self.caret_waits.set(None);
@@ -338,7 +343,7 @@ impl DiffScroll {
         // The change to these rows can still be on its way to `follow_change`.
         self.held.set(self.first_line(&rows, top, line_height));
         self.scroll_both(top);
-        self.go(Going::To(top));
+        self.go(Going::ToDifference(top));
     }
 
     /// The rows are those of the text the carets are in.
@@ -446,6 +451,10 @@ impl DiffScroll {
         moved: &[Moved; 2],
         leaves_view: bool,
     ) {
+        // Line numbers of more digits can leave the text less width as soon as it is there.
+        if let Some(Going::ToDifference(_)) = self.going.get_untracked() {
+            return self.open_at_first_difference();
+        }
         let scale = self.sides[1].line_height() / height_before;
         let scaled = |held: Held| Held {
             into_row: held.into_row * scale,
@@ -461,7 +470,7 @@ impl DiffScroll {
         } else {
             // The rows can change more than once before the view is where it was sent.
             let top = match self.going.get_untracked() {
-                Some(Going::To(top)) => top,
+                Some(Going::To(top) | Going::ToDifference(top)) => top,
                 Some(Going::After { leader, .. }) => self.view_origin(leader).y,
                 None => self.view_origin(Side::Right).y,
             };

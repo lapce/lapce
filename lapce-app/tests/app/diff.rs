@@ -4,6 +4,8 @@ use std::{
     cell::RefCell,
     ops::Range,
     rc::{Rc, Weak},
+    thread::sleep,
+    time::Duration,
 };
 
 use floem::{
@@ -2375,6 +2377,123 @@ pub fn a_diff_opens_three_rows_above_a_difference_that_is_far_down() {
     let [left, right] = first_difference_far_down();
     let lapce = open_two_files(&left, &right, 1100, 700);
     assert_three_rows_above_the_first_difference(&lapce);
+}
+
+/// Two texts with their first difference under lines that wrap onto more rows as soon as the line
+/// numbers have a digit more, whatever the font: a row of them has a digit less then.
+fn first_difference_under_digits(digits: usize) -> [String; 2] {
+    ["was", "now"].map(|changed| {
+        let line = |n: usize| match n {
+            0..3 => "1".repeat(digits) + "\n",
+            3 => format!("{changed}\n"),
+            n => format!("line {n}\n"),
+        };
+        (0..60).map(line).collect()
+    })
+}
+
+/// Opens a diff of two files whose texts have come before. `when_open` is called with its right side
+/// before the changes come.
+fn open_loaded_files(
+    lapce: &mut Lapce,
+    names: [&str; 2],
+    when_open: fn(&EditorData),
+) {
+    let root = lapce.fixture.workspace();
+    let paths = names.map(|name| root.join(name));
+    let [left_path, right_path] = paths.clone();
+    let to_load = paths.clone();
+    read_first_tab(lapce, move |tab| {
+        for path in to_load {
+            tab.main_split.get_doc(path, None);
+        }
+    });
+    lapce.wait_until_app("the texts come", |lapce| {
+        let paths = paths.clone();
+        read_first_tab(lapce, move |tab| {
+            let docs = tab.main_split.docs.get_untracked();
+            paths.iter().all(|path| docs[path].loaded())
+        })
+    });
+    lapce.settle();
+    read_first_tab(lapce, move |tab| {
+        let command = InternalCommand::OpenDiffFiles {
+            left_path,
+            right_path,
+        };
+        tab.common.internal_command.send(command);
+        let diffs = tab.main_split.diff_editors.get_untracked();
+        when_open(&diffs.values().next().expect("a diff editor").right);
+    });
+    lapce.wait_until_app("the changes come", |lapce| {
+        diff_editor(lapce, |diff| !diff.right.kind.get_untracked().is_normal())
+    });
+    lapce.settle();
+}
+
+/// Holds the app up till the changes are there, for them to come next.
+fn wait_for_changes(_: &EditorData) {
+    sleep(Duration::from_millis(500));
+}
+
+/// A diff of long rows in the views of one of short texts, whose line numbers have room for one
+/// digit when the changes come.
+fn assert_opens_at_the_difference(when_open: fn(&EditorData)) {
+    let [left, right] = first_difference_under_digits(6000);
+    let fixture = Fixture::new().file("a.txt", "was\n").file("b.txt", "now\n");
+    let fixture = fixture.file("c.txt", &left).file("d.txt", &right);
+    let mut lapce = Lapce::start(fixture);
+    resized_window_layout(&mut lapce, 1100, 700);
+    open_loaded_files(&mut lapce, ["a.txt", "b.txt"], |_| {});
+    open_loaded_files(&mut lapce, ["c.txt", "d.txt"], when_open);
+    assert_three_rows_above_the_first_difference(&lapce);
+}
+
+pub fn a_diff_whose_rows_change_as_it_opens_shows_three_rows_above_the_difference() {
+    assert_opens_at_the_difference(wait_for_changes);
+}
+
+/// The text is laid out anew, as when its colours come, and the view is about to go to its first
+/// line when the changes come.
+pub fn a_diff_whose_view_goes_to_its_first_line_opens_at_the_difference() {
+    assert_opens_at_the_difference(|editor| {
+        editor.note_first_line();
+        editor.doc().cache_rev.update(|rev| *rev += 1);
+        wait_for_changes(editor);
+    });
+}
+
+/// The texts of the second diff put the caret at the start, out of the view of the first one, and
+/// the view still follows it there when the changes come.
+pub fn a_diff_after_another_one_opens_at_the_difference() {
+    let [a, b] = first_difference_under_digits(6000);
+    let [c, d] = first_difference_under_digits(1500);
+    let fixture = Fixture::new().file("a.txt", &a).file("b.txt", &b);
+    let mut lapce = Lapce::start(fixture.file("c.txt", &c).file("d.txt", &d));
+    resized_window_layout(&mut lapce, 1100, 700);
+    open_loaded_files(&mut lapce, ["a.txt", "b.txt"], |_| {});
+    assert_three_rows_above_the_first_difference(&lapce);
+    open_loaded_files(&mut lapce, ["c.txt", "d.txt"], |_| {});
+    assert_three_rows_above_the_first_difference(&lapce);
+}
+
+/// The view is on its way to the caret when the changes come, in rows that are not laid out yet.
+pub fn a_caret_put_before_the_changes_come_is_in_view_after_them() {
+    let [left, right] = first_difference_under_digits(1500);
+    let fixture = Fixture::new().file("a.txt", "was\n").file("b.txt", "now\n");
+    let fixture = fixture.file("c.txt", &left).file("d.txt", &right);
+    let mut lapce = Lapce::start(fixture);
+    resized_window_layout(&mut lapce, 1100, 700);
+    open_loaded_files(&mut lapce, ["a.txt", "b.txt"], |_| {});
+    open_loaded_files(&mut lapce, ["c.txt", "d.txt"], |editor| {
+        let offset = editor.editor.offset_of_line(50);
+        let mut cursor = editor.cursor().get_untracked();
+        cursor.set_offset(offset, CursorAffinity::Backward, false, false);
+        editor.cursor().set(cursor);
+        wait_for_changes(editor);
+    });
+    assert_eq!(caret(&lapce).0, 50);
+    assert_caret_in_view(&lapce, true, "after the changes");
 }
 
 /// The changes come while another tab is in front, and the diff has no views yet.
