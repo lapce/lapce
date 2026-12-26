@@ -1392,6 +1392,27 @@ mod tests {
         assert_colours_stay(hurry, Error::TimedOut);
     }
 
+    /// The letters of a cancelled parse are in none of the edits that the next one is given.
+    #[test]
+    fn a_parse_after_a_cancelled_one_makes_the_colours_of_the_whole_text() {
+        let syntax = json(&strings("a.b"));
+        let cancelled = strings("a.b").replacen("a.b", "a\u{5b57}\u{2192}.b", 1);
+        let end = cancelled.len() - 1;
+        let text = format!("{}, \"c\"]", &cancelled[..end]);
+        let at = |offset| Point::new(0, offset);
+        let edit = SyntaxEdit::new(vec![tree_sitter::InputEdit {
+            start_byte: end,
+            old_end_byte: end,
+            new_end_byte: text.len() - 1,
+            start_position: at(end),
+            old_end_position: at(end),
+            new_end_position: at(text.len() - 1),
+        }]);
+        let mut next = syntax.clone();
+        next.parse(3, Rope::from(&text), Some(&[edit])).unwrap();
+        assert_eq!(coloured(&next, "string"), coloured(&json(&text), "string"));
+    }
+
     /// The file is one string to its own language, which is soon parsed.
     #[test]
     fn an_embedded_language_that_takes_too_long_has_no_colours() {
