@@ -86,8 +86,8 @@ pub struct DiffScroll {
     changes_came: RwSignal<()>,
     /// Where the lines went, for a change of the rows to those of another text.
     pub moved: Rc<RefCell<[Moved; 2]>>,
-    /// The row to open at, of a diff that has no views yet.
-    opens_at: Rc<Cell<Option<usize>>>,
+    /// Set for a diff that opens at its first difference and has no views yet.
+    is_to_open: Rc<Cell<bool>>,
     /// Set for a change of the rows after which the view does not keep its first line.
     pub leaves_view: Rc<Cell<bool>>,
 }
@@ -110,7 +110,7 @@ impl DiffScroll {
             changes_came: cx.create_rw_signal(()),
             moved: Rc::default(),
             leaves_view: Rc::default(),
-            opens_at: Rc::default(),
+            is_to_open: Rc::default(),
         };
         scroll.scroll_as_one(cx);
         scroll.watch_carets(cx, rows_are_current);
@@ -219,10 +219,8 @@ impl DiffScroll {
                 .each_ref()
                 .map(|side| side.viewport().get().origin());
             let before = before.unwrap_or_default();
-            if scroll.view_height() > 0.0
-                && let Some(row) = scroll.opens_at.take()
-            {
-                scroll.open_at(row);
+            if scroll.view_height() > 0.0 && scroll.is_to_open.take() {
+                scroll.open_at_first_difference();
                 return now;
             }
             let has_moved =
@@ -278,23 +276,31 @@ impl DiffScroll {
         }
     }
 
-    /// Shows `row`, the first of the first difference of a diff that opens. A caret can be far from
-    /// it, where the side has no line above the difference.
-    pub fn open_at(&self, row: usize) {
+    /// Shows the first row of the first difference of a diff that opens. A caret can be far from it,
+    /// where the side has no line above the difference.
+    pub fn open_at_first_difference(&self) {
         /// What is shown above it, if it is not in view from the top.
         const ABOVE: usize = 3;
 
         let height = self.view_height();
         if height == 0.0 {
-            self.opens_at.set(Some(row));
+            // The rows are others once the views have a width.
+            self.is_to_open.set(true);
             return;
         }
+        let rows = self.rows.get_untracked();
+        let Some(row) = rows.changes().next() else {
+            return;
+        };
         let line_height = self.sides[1].line_height();
         let fits = (row + ABOVE) as f64 * line_height <= height;
         let first = if fits { 0 } else { row.saturating_sub(ABOVE) };
         self.caret_moved.set(None);
-        self.scroll_both(first as f64 * line_height);
-        self.go(Going::To(first as f64 * line_height));
+        let top = first as f64 * line_height;
+        // The change to these rows can still be on its way to `follow_change`.
+        self.held.set(self.first_line(&rows, top));
+        self.scroll_both(top);
+        self.go(Going::To(top));
     }
 
     /// The rows are those of the text the carets are in.
@@ -395,7 +401,8 @@ impl DiffScroll {
     }
 
     /// `held` after a change to `rows`, and to the text as `moved` says, with the height at which
-    /// it is the first line again. For a line that is gone it is the next one that is shown.
+    /// it is the first line again. For a line that is gone it is the next one that is shown, and for
+    /// one further down than the view can go the one that is at the top at the end.
     fn moved_first_line(
         &self,
         held: Held,
@@ -412,8 +419,11 @@ impl DiffScroll {
             }
         };
         let row = at.start + index.min(at.len() - 1);
-        let at = row as f64 * self.sides[1].line_height() + held.into_row;
-        let at = at.min(self.end(rows)).max(0.0);
+        let wanted = row as f64 * self.sides[1].line_height() + held.into_row;
+        let at = wanted.min(self.end(rows)).max(0.0);
+        if wanted - at >= ROUNDING {
+            return self.first_line(rows, at);
+        }
         Some(Held { line, at, ..held })
     }
 
