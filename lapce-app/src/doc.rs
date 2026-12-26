@@ -1172,8 +1172,13 @@ impl Doc {
         });
         let mut syntax = self.syntax.get_untracked();
         rayon::spawn(move || {
-            syntax.parse(rev, text, edits.as_deref());
-            send(syntax);
+            match syntax.parse(rev, text, edits.as_deref()) {
+                Ok(()) => send(syntax),
+                // The parse of the newer text makes the colours.
+                Err(lapce_core::syntax::Error::Cancelled) => {}
+                // The colours stay until the next edit's parse.
+                Err(err) => tracing::error!("{:?}", err),
+            }
         });
     }
 

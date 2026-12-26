@@ -12,7 +12,10 @@ use std::{
     hash::{Hash, Hasher},
     mem,
     path::Path,
-    sync::{Arc, atomic::AtomicUsize},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use ahash::RandomState;
@@ -64,11 +67,17 @@ thread_local! {
     });
 }
 
+fn is_cancelled(flag: &AtomicUsize) -> bool {
+    flag.load(Ordering::Relaxed) != 0
+}
+
 /// Represents the reason why syntax highlighting failed.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum Error {
     #[error("Cancelled")]
     Cancelled,
+    #[error("The parse took too long")]
+    TimedOut,
     #[error("Invalid ranges")]
     InvalidRanges,
     #[error("Invalid language")]
@@ -450,7 +459,10 @@ impl LanguageLayer {
                 },
                 had_edits.then_some(()).and(self.tree.as_ref()),
             )
-            .ok_or(Error::Cancelled)?;
+            .ok_or_else(|| match is_cancelled(cancellation_flag) {
+                true => Error::Cancelled,
+                false => Error::TimedOut,
+            })?;
         self.tree = Some(tree);
         Ok(())
     }
@@ -661,13 +673,26 @@ impl SyntaxLayers {
                 }
 
                 // Re-parse the tree.
-                layer.parse(
+                let parsed = layer.parse(
                     &mut ts_parser.parser,
                     source,
                     had_edits,
                     cancellation_flag,
-                )?;
+                );
                 layer.rev = new_rev;
+                match parsed {
+                    Ok(()) => {}
+                    Err(err) if err == Error::Cancelled || layer_id == self.root => {
+                        return Err(err);
+                    }
+                    Err(err) => {
+                        // Its tree is of the old text, whose offsets can be inside of a letter
+                        // of the new one.
+                        layer.tree = None;
+                        tracing::error!("{:?}", err);
+                        continue;
+                    }
+                }
 
                 // Switch to an immutable borrow.
                 let layer = &self.layers[layer_id];
@@ -949,22 +974,21 @@ impl Syntax {
         }
     }
 
+    /// Parses `new_text` and makes its colours. After an error, as when it is cancelled, the
+    /// colours and the revision are those of the text before, and the trees are of neither: go on
+    /// with the `Syntax` that this one is a clone of.
     pub fn parse(
         &mut self,
         new_rev: u64,
         new_text: Rope,
         edits: Option<&[SyntaxEdit]>,
-    ) {
+    ) -> Result<(), Error> {
         let layers = match &mut self.layers {
             Some(layers) => layers,
-            None => return,
+            None => return Ok(()),
         };
         let edits = edits.filter(|edits| new_rev == self.rev + edits.len() as u64);
-        if let Err(err) =
-            layers.update(self.rev, new_rev, &new_text, edits, &self.cancel_flag)
-        {
-            tracing::error!("{:?}", err);
-        }
+        layers.update(self.rev, new_rev, &new_text, edits, &self.cancel_flag)?;
         let tree = layers.try_tree();
 
         let styles = if tree.is_some() {
@@ -1006,6 +1030,11 @@ impl Syntax {
             None
         };
 
+        // The highlight stops where it is when it is cancelled.
+        if is_cancelled(&self.cancel_flag) {
+            return Err(Error::Cancelled);
+        }
+
         let normal_lines = if let Some(tree) = tree {
             let mut cursor = tree.walk();
             let mut normal_lines = HashSet::new();
@@ -1026,7 +1055,8 @@ impl Syntax {
         self.lens = lens;
         self.normal_lines = normal_lines;
         self.styles = styles;
-        self.text = new_text
+        self.text = new_text;
+        Ok(())
     }
 
     pub fn update_lens_height(&mut self, line_height: usize, lens_height: usize) {
@@ -1286,7 +1316,7 @@ mod tests {
         let config = HighlightConfiguration::new(language, QUERY, "", "").unwrap();
         let mut syntax = Syntax::from_language(LapceLanguage::Json);
         syntax.layers = Some(SyntaxLayers::new_empty(Arc::new(config)));
-        let _ = syntax.parse(1, Rope::from(text), None);
+        syntax.parse(1, Rope::from(text), None).unwrap();
         syntax
     }
 
@@ -1311,15 +1341,14 @@ mod tests {
 
         let wide = list("\u{5b57}\u{2192}");
         let mut cancelled = syntax.clone();
-        cancelled
-            .cancel_flag
-            .store(1, std::sync::atomic::Ordering::Relaxed);
-        let _ = cancelled.parse(2, Rope::from(&wide), None);
+        cancelled.cancel_flag.store(1, Ordering::Relaxed);
+        let parsed = cancelled.parse(2, Rope::from(&wide), None);
+        assert_eq!(parsed, Err(Error::Cancelled));
         assert_eq!(cancelled.rev, 1);
         assert_eq!(coloured(&cancelled), "\"abc\"".repeat(1000));
 
         syntax.cancel_flag = Default::default();
-        let _ = syntax.parse(3, Rope::from(&wide), None);
+        syntax.parse(3, Rope::from(&wide), None).unwrap();
         assert_eq!(coloured(&syntax), "\"\u{5b57}\u{2192}\"".repeat(1000));
     }
 
@@ -1333,10 +1362,11 @@ mod tests {
         let root = &mut layers.layers[layers.root];
         // Ranges have to be in order.
         root.ranges.push(root.ranges[0]);
-        let _ = failed.parse(2, Rope::from(&wide), None);
+        let parsed = failed.parse(2, Rope::from(&wide), None);
+        assert_eq!(parsed, Err(Error::InvalidRanges));
         assert_eq!(coloured(&failed), "\"abc\"".repeat(1000));
 
-        let _ = syntax.parse(3, Rope::from(&wide), None);
+        syntax.parse(3, Rope::from(&wide), None).unwrap();
         assert_eq!(coloured(&syntax), "\"\u{5b57}\u{2192}\"".repeat(1000));
     }
 }
