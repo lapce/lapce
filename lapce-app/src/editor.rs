@@ -1809,7 +1809,10 @@ impl EditorData {
 
         let path2 = path.clone();
         let send = self.scope.create_sender(
-            move |items: Vec<lsp_types::InlineCompletionItem>| {
+            move |items: Option<Vec<lsp_types::InlineCompletionItem>>| {
+                let Some(items) = items else {
+                    return;
+                };
                 let items = doc.buffer.with_untracked(|buffer| {
                     items
                         .into_iter()
@@ -1830,19 +1833,20 @@ impl EditorData {
             position,
             trigger_kind,
             move |res| {
-                if let Ok(ProxyResponse::GetInlineCompletions {
-                    completions: items,
-                }) = res
-                {
-                    let items = match items {
-                        lsp_types::InlineCompletionResponse::Array(items) => items,
-                        // Currently does not have any relevant extra fields
-                        lsp_types::InlineCompletionResponse::List(items) => {
-                            items.items
-                        }
-                    };
-                    send(items);
-                }
+                send(match res {
+                    Ok(ProxyResponse::GetInlineCompletions { completions }) => {
+                        Some(match completions {
+                            lsp_types::InlineCompletionResponse::Array(items) => {
+                                items
+                            }
+                            // Currently does not have any relevant extra fields
+                            lsp_types::InlineCompletionResponse::List(items) => {
+                                items.items
+                            }
+                        })
+                    }
+                    _ => None,
+                });
             },
         );
     }
@@ -2407,28 +2411,30 @@ impl EditorData {
             (position, rev, diagnostics)
         });
 
-        let send =
-            self.scope
-                .create_sender(move |resp: (PluginId, CodeActionResponse)| {
-                    if doc.rev() == rev {
-                        doc.code_actions().update(|c| {
-                            c.insert(offset, (resp.0, resp.1.into()));
-                        });
-                    }
-                });
+        let send = self.scope.create_sender(
+            move |answer: Option<(PluginId, CodeActionResponse)>| {
+                if let Some((plugin_id, resp)) = answer
+                    && doc.rev() == rev
+                {
+                    doc.code_actions().update(|c| {
+                        c.insert(offset, (plugin_id, resp.into()));
+                    });
+                }
+            },
+        );
 
         self.common.proxy.get_code_actions(
             path,
             position,
             diagnostics,
             move |result| {
-                if let Ok(ProxyResponse::GetCodeActionsResponse {
-                    plugin_id,
-                    resp,
-                }) = result
-                {
-                    send((plugin_id, resp))
-                }
+                send(match result {
+                    Ok(ProxyResponse::GetCodeActionsResponse {
+                        plugin_id,
+                        resp,
+                    }) => Some((plugin_id, resp)),
+                    _ => None,
+                });
             },
         );
     }

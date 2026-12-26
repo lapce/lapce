@@ -1554,6 +1554,10 @@ pub const ALL: &[Test] = &[
         typing_goes_on_after_the_theme_color_settings_are_closed,
     ),
     Test::headless_only(
+        "twenty_letters_leave_nobody_behind_who_holds_the_document",
+        twenty_letters_leave_nobody_behind_who_holds_the_document,
+    ),
+    Test::headless_only(
         "a_file_deleted_outside_is_marked_with_the_theme_color_settings_closed_before",
         a_file_deleted_outside_is_marked_with_the_theme_color_settings_closed_before,
     ),
@@ -14152,6 +14156,34 @@ fn typing_goes_on_after_the_theme_color_settings_are_closed() {
     lapce.type_text("x");
     lapce.settle();
     assert_eq!(lapce.document_text("a.txt").as_deref(), Some("alpha\nx"));
+}
+
+/// Each asks the proxy for hints, code actions and more, and gets errors, as nobody serves the file.
+fn twenty_letters_leave_nobody_behind_who_holds_the_document() {
+    let mut lapce = Lapce::start(two_files());
+    editor_on_a_txt(&mut lapce);
+    lapce.focus_editor();
+    let holders = |lapce: &Lapce| {
+        use floem::reactive::SignalGet;
+        read_first_tab(lapce, |tab| {
+            let editor = tab.main_split.active_editor.get_untracked().unwrap();
+            // A copy of the document has the one, a handle to it the other.
+            let doc = std::rc::Rc::strong_count(&editor.doc());
+            (std::rc::Rc::strong_count(&tab.common), doc)
+        })
+    };
+    let type_a_letter = |lapce: &mut Lapce| {
+        lapce.press_key("x", &[]);
+        lapce.settle();
+        std::thread::sleep(Duration::from_millis(20));
+        lapce.settle();
+    };
+    type_a_letter(&mut lapce);
+    let before = holders(&lapce);
+    for _ in 0..20 {
+        type_a_letter(&mut lapce);
+    }
+    assert_eq!(holders(&lapce), before);
 }
 
 fn a_file_deleted_outside_is_marked_with_the_theme_color_settings_closed_before() {
