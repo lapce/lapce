@@ -343,6 +343,19 @@ impl DiffRows {
     }
 }
 
+impl DiffRows {
+    /// Whether the same lines are shown and hidden as in `other`, on as many rows or not.
+    pub fn has_the_lines_of(&self, other: &DiffRows) -> bool {
+        let lines = |block: &Block| {
+            (block.lines.clone(), std::mem::discriminant(&block.kind))
+        };
+        self.blocks
+            .iter()
+            .map(lines)
+            .eq(other.blocks.iter().map(lines))
+    }
+}
+
 /// A changed block as one side has it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Difference {

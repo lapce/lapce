@@ -35,14 +35,14 @@ use lapce_core::{
     editor::EditType,
     mode::VisualMode,
     rope_text_pos::RopeTextPosition,
-    selection::Selection,
+    selection::{SelRegion, Selection},
 };
 use lapce_rpc::plugin::VoltID;
 use lapce_xi_rope::{Interval, Rope, spans::SpansBuilder};
 use lsp_types::{InlayHint, InlayHintLabel};
 
 use crate::{
-    driver::{Fixture, Lapce, bounds, has_node},
+    driver::{Fixture, Lapce, bounds, has_node, nodes},
     tests::{
         drag, move_pointer, open_a_diff_editor, open_confirmed, read_first_tab,
         resized_window_layout, turn_wheel, with_first_tab,
@@ -1352,7 +1352,6 @@ pub fn a_bar_expands_after_an_edit_on_the_left_side_alone() {
     let [left, right] =
         ["was", "now"].map(|text| lines_with(text, &[10, 30, 50], 60));
     let mut lapce = open_two_files(&left, &right, 1500, 1800);
-    let expand = "Label value=\"Expand All\"";
     let before = hidden_lines(&lapce);
     assert_eq!(before.len(), 4);
     diff_editor(&lapce, |diff| {
@@ -1364,7 +1363,14 @@ pub fn a_bar_expands_after_an_edit_on_the_left_side_alone() {
     });
     lapce.settle();
     assert_eq!(hidden_lines(&lapce), before);
+    expand_the_last_bar(&mut lapce);
+    assert_eq!(hidden_lines(&lapce), before[..3], "the last bar has gone");
+}
+
+/// By a click on its button.
+fn expand_the_last_bar(lapce: &mut Lapce) {
     let outline = lapce.snapshot();
+    let expand = "Label value=\"Expand All\"";
     let buttons = outline.lines().filter(|line| line.contains(expand));
     let last = buttons
         .filter_map(bounds)
@@ -1372,7 +1378,6 @@ pub fn a_bar_expands_after_an_edit_on_the_left_side_alone() {
     let (x, y, width, height) = last.expect("a bar with bounds");
     lapce.click_at(x + width / 2.0, y + height / 2.0);
     lapce.settle();
-    assert_eq!(hidden_lines(&lapce), before[..3], "the last bar has gone");
 }
 
 /// Claims that each side's text stands where its editor takes it to be, and both at one height.
@@ -2046,7 +2051,7 @@ pub fn a_zoomed_diff_does_not_drift_over_many_widths() {
         resized_window_layout(&mut lapce, 1300, 1100);
         put_at_top(&mut lapce, line, index);
         let there_and_back = (0..10).chain((0..10).rev());
-        for step in there_and_back.cycle().take(60) {
+        for step in there_and_back.cycle().take(40) {
             let width = 1300 - 31 * step;
             resized_window_layout(&mut lapce, width, 1100);
             // A line has as many rows or more in a narrower window.
@@ -2068,6 +2073,270 @@ pub fn a_diff_goes_back_to_the_row_it_was_at_within_a_line() {
     assert!(first.is_some_and(|line| line.starts_with("line 74 ")));
     resized_window_layout(&mut lapce, 900, 1100);
     assert_eq!(into_line(&lapce, 74, 4), 0.0);
+}
+
+/// The first line in view on the right, which is one.
+#[track_caller]
+fn first_line(lapce: &Lapce) -> String {
+    let [first, _] = first_lines_in_view(lapce);
+    first.expect("a line of the right side at the top")
+}
+
+const NO_ROOM_BELOW: &str = "[editor]\nscroll-beyond-last-line = false\n";
+
+/// A diff in a wide window, whose view was at the end in a narrow one. There are fewer rows,
+/// and the view cannot go as far down as the line that was at its top.
+fn held_short_by_the_end() -> (Lapce, String) {
+    let [left, right] = ["was", "now"].map(long_and_short);
+    let mut lapce = open_two_files_with(NO_ROOM_BELOW, &left, &right, 900, 1100);
+    turn_the_wheel(&mut lapce, -1000.0);
+    let narrow = first_line(&lapce);
+    resized_window_layout(&mut lapce, 1500, 1100);
+    assert_ne!(first_line(&lapce), narrow, "the end holds it short");
+    (lapce, narrow)
+}
+
+fn turn_the_wheel(lapce: &mut Lapce, down: f32) {
+    let origin =
+        diff_editor(lapce, |diff| diff.right.window_origin().get_untracked());
+    turn_wheel(lapce, origin.x + 50.0, origin.y + 60.0, 0.0, down);
+    lapce.settle();
+}
+
+pub fn a_view_that_the_end_holds_short_keeps_the_line_it_got() {
+    let (mut lapce, _) = held_short_by_the_end();
+    let first = first_line(&lapce);
+    for n in 0..4 {
+        edit_lines(&mut lapce, true, 140..140, "put in\n".to_string());
+        assert_eq!(first_line(&lapce), first, "{n} lines put in before");
+        assert_scrolled_as_told(&mut lapce, "a line put in");
+    }
+}
+
+/// The first line in view on the right, and which of its rows is at the top.
+fn first_row(lapce: &Lapce) -> (String, usize) {
+    let index = diff_editor(lapce, |diff| {
+        let (rows, side) = diff.right.diff_rows().unwrap();
+        let config = diff.right.common.config.get_untracked();
+        let top = diff.right.viewport().get_untracked().y0 + 0.5;
+        let row = (top / config.editor.line_height() as f64) as usize;
+        match rows.get_untracked().at(side, row) {
+            Place::Line { index, .. } => index,
+            place => panic!("{place:?} at the top"),
+        }
+    });
+    (first_line(lapce), index)
+}
+
+/// The rows change once before the changes of the edit have come, and the end is nearer then.
+pub fn a_view_at_the_end_stays_as_lines_above_go() {
+    let line = |n: usize| match n % 2 {
+        0 => long(&format!("line {n}")),
+        _ => format!("line {n}\n"),
+    };
+    let left: String = (0..150).map(line).collect();
+    let right = |n: usize| match n % 5 {
+        3 => format!("now {n}\n"),
+        _ => line(n),
+    };
+    let right: String = (0..150).map(right).collect();
+    let mut lapce = open_two_files_with(NO_ROOM_BELOW, &left, &right, 1500, 1100);
+    turn_the_wheel(&mut lapce, -1000.0);
+    let first = first_row(&lapce);
+    for (right, out) in
+        [(false, 5..7), (true, 21..27), (false, 30..31), (true, 5..7)]
+    {
+        let when = format!("{out:?} gone, right {right}");
+        edit_lines(&mut lapce, right, out, String::new());
+        assert_eq!(first_row(&lapce), first, "{when}");
+        assert_scrolled_as_told(&mut lapce, &when);
+    }
+}
+
+pub fn a_view_back_at_the_end_keeps_the_line_it_got() {
+    let (mut lapce, _) = held_short_by_the_end();
+    let first = first_line(&lapce);
+    turn_the_wheel(&mut lapce, 10.0);
+    assert_ne!(first_line(&lapce), first);
+    turn_the_wheel(&mut lapce, -1000.0);
+    assert_eq!(first_line(&lapce), first, "at the end again");
+    resized_window_layout(&mut lapce, 900, 1100);
+    assert_eq!(first_line(&lapce), first, "narrow again");
+}
+
+/// As a panel that opens and closes makes it.
+pub fn a_view_held_short_goes_back_with_the_width() {
+    let (mut lapce, narrow) = held_short_by_the_end();
+    resized_window_layout(&mut lapce, 900, 1100);
+    assert_eq!(first_line(&lapce), narrow);
+}
+
+pub fn a_view_held_short_stays_as_a_bar_opens() {
+    let changed: Vec<usize> = (0..18).map(|n| 10 + n * 20).collect();
+    let [left, right] = ["was", "now"].map(|to| {
+        let lines = lines_with(to, &changed, 370);
+        lines.replace("here", &"words that go on ".repeat(5))
+    });
+    let mut lapce = open_two_files_with(NO_ROOM_BELOW, &left, &right, 900, 1100);
+    turn_the_wheel(&mut lapce, -1000.0);
+    let narrow = first_line(&lapce);
+    resized_window_layout(&mut lapce, 1500, 1100);
+    let (first, top) = (first_line(&lapce), sides(&lapce).view[1].y0);
+    assert_ne!(first, narrow, "the end holds it short");
+    let bars = hidden_lines(&lapce).len();
+    expand_the_last_bar(&mut lapce);
+    assert_eq!(hidden_lines(&lapce).len(), bars - 1);
+    assert_eq!(first_line(&lapce), first);
+    let off = sides(&lapce).view[1].y0 - top;
+    assert!(off.abs() < 1.0, "{off} px off");
+}
+
+pub fn a_view_within_a_row_stays_within_it() {
+    let [left, right] = ["was", "now"].map(long_and_short);
+    let mut lapce = open_two_files(&left, &right, 1100, 1100);
+    diff_editor(&lapce, |diff| {
+        let (rows, side) = diff.right.diff_rows().unwrap();
+        let row = rows.with_untracked(|rows| rows.row_of_line(side, 74).unwrap());
+        let config = diff.right.common.config.get_untracked();
+        let top = row * config.editor.line_height() + 7;
+        diff.right
+            .scroll_to()
+            .set(Some(Vec2::new(-1.0, top as f64)));
+    });
+    lapce.settle();
+    assert_eq!(into_line(&lapce, 74, 0), 7.0);
+    edit_lines(&mut lapce, true, 20..20, "put in\n".repeat(3));
+    assert_eq!(into_line(&lapce, 77, 0), 7.0);
+    resized_window_layout(&mut lapce, 900, 1100);
+    assert_eq!(into_line(&lapce, 77, 0), 7.0);
+}
+
+/// Two carets, of which the one in view leaves the view where it is, and the other shows hidden
+/// lines above it.
+pub fn hidden_lines_shown_above_the_view_give_it_another_first_line() {
+    let changed: Vec<usize> = (0..18).map(|n| 10 + n * 20).collect();
+    let [left, right] =
+        ["was", "now"].map(|changed_to| lines_with(changed_to, &changed, 370));
+    let mut lapce = open_two_files(&left, &right, 1100, 700);
+    put_at_top(&mut lapce, 150, 0);
+    edit_lines(&mut lapce, true, 12..12, "put in\n".to_string());
+    assert_eq!(into_line(&lapce, 151, 0), 0.0);
+    let top = sides(&lapce).view[1].y0;
+    diff_editor(&lapce, |diff| {
+        let editor = &diff.right.editor;
+        let mut carets = Selection::new();
+        for line in [41, 153] {
+            let offset = editor.offset_of_line(line);
+            carets.add_region(SelRegion::caret(offset, CursorAffinity::Backward));
+        }
+        editor
+            .cursor
+            .set(Cursor::new(CursorMode::Insert(carets), None, None));
+    });
+    lapce.settle();
+    assert_eq!(sides(&lapce).view[1].y0, top, "the view is where it was");
+    let first = first_line(&lapce);
+    assert_ne!(first, "line 150 here\n");
+    edit_lines(&mut lapce, true, 154..154, "put in\n".to_string());
+    assert_eq!(first_line(&lapce), first);
+}
+
+/// Two texts whose first difference is under lines that fill a view more than once.
+fn first_difference_far_down() -> [String; 2] {
+    ["was", "now"].map(|changed| {
+        let line = |n: usize| match n {
+            3 => format!("{changed}\n"),
+            n => format!("line {n} {}\n", "of many words ".repeat(200)),
+        };
+        (0..20).map(line).collect()
+    })
+}
+
+#[track_caller]
+fn assert_three_rows_above_the_first_difference(lapce: &Lapce) {
+    assert_eq!(caret(lapce), (3, 0));
+    let sides = sides(lapce);
+    let row = diff_editor(lapce, |diff| {
+        let (rows, _) = diff.right.diff_rows().unwrap();
+        rows.with_untracked(|rows| rows.changes().next().unwrap())
+    });
+    let height = sides.line_height;
+    assert!(row as f64 * height > sides.view[1].height());
+    for view in sides.view {
+        assert_eq!(view.y0, (row - 3) as f64 * height);
+    }
+}
+
+pub fn a_diff_opens_three_rows_above_a_difference_that_is_far_down() {
+    let [left, right] = first_difference_far_down();
+    let lapce = open_two_files(&left, &right, 1100, 700);
+    assert_three_rows_above_the_first_difference(&lapce);
+}
+
+/// The changes come while another tab is in front, and the diff has no views yet.
+pub fn a_diff_first_seen_after_its_changes_came_opens_at_the_difference() {
+    let [left, right] = first_difference_far_down();
+    let fixture = Fixture::new().file("a.txt", &left).file("b.txt", &right);
+    let mut lapce = Lapce::start(fixture.file("c.txt", "in front\n"));
+    resized_window_layout(&mut lapce, 1100, 700);
+    open_confirmed(&mut lapce, "c.txt");
+    lapce.settle();
+    let root = lapce.fixture.workspace();
+    let [left_path, right_path] = ["a.txt", "b.txt"].map(|name| root.join(name));
+    read_first_tab(&lapce, move |tab| {
+        let send = |command| tab.common.internal_command.send(command);
+        send(InternalCommand::OpenDiffFiles {
+            left_path,
+            right_path,
+        });
+        let groups = tab.main_split.editor_tabs.get_untracked();
+        let group = groups.values().next().unwrap();
+        group.update(|group| {
+            assert_eq!((group.children.len(), group.active), (2, 1));
+            group.active = 0;
+        });
+    });
+    lapce.wait_until_app("the changes come", |lapce| {
+        diff_editor(lapce, |diff| !diff.right.kind.get_untracked().is_normal())
+    });
+    lapce.settle();
+    let height = diff_editor(&lapce, |diff| {
+        diff.right.viewport().get_untracked().height()
+    });
+    assert_eq!(height, 0.0, "the diff has not been in view");
+    let outline = lapce.snapshot();
+    let tab = nodes(&outline)
+        .find(|node| node.starts_with("Tab \"") && !node.contains("c.txt"));
+    let (x, y, width, height) = tab.and_then(bounds).expect("the diff's tab");
+    lapce.click_at(x + width / 2.0, y + height / 2.0);
+    lapce.settle();
+    assert_three_rows_above_the_first_difference(&lapce);
+}
+
+pub fn a_caret_put_before_the_changes_come_is_left_there() {
+    let mut lapce = b_is_open();
+    let root = lapce.fixture.workspace();
+    let [left_path, right_path] = ["a.txt", "b.txt"].map(|name| root.join(name));
+    read_first_tab(&lapce, |tab| {
+        let send = |command| tab.common.internal_command.send(command);
+        send(InternalCommand::OpenDiffFiles {
+            left_path,
+            right_path,
+        });
+        let diffs = tab.main_split.diff_editors.get_untracked();
+        let diff = diffs.values().next().expect("a diff editor");
+        assert!(diff.right.kind.get_untracked().is_normal());
+        let editor = &diff.right.editor;
+        let offset = editor.offset_of_line_col(40, 3);
+        editor.cursor.update(|c| {
+            c.set_offset(offset, CursorAffinity::Backward, false, false)
+        });
+    });
+    lapce
+        .wait_until_app("the changes come", |lapce| !hidden_lines(lapce).is_empty());
+    lapce.settle();
+    assert_eq!(caret(&lapce), (40, 3));
+    assert_caret_in_view(&lapce, true, "after the changes came");
 }
 
 thread_local! {

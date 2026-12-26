@@ -343,7 +343,7 @@ impl DiffEditorData {
                         if opens {
                             scroll.leaves_view.set(true);
                         }
-                        let mut opens_at = None;
+                        let mut opens_at_difference = false;
                         Effect::batch(|| {
                             shown.set(changes);
                             for (kind, is_right) in kinds.iter().zip([false, true]) {
@@ -362,7 +362,7 @@ impl DiffEditorData {
                                     .clone()
                                     .all(|(side, _)| is_at_the_start(side))
                                 {
-                                    opens_at = rows.changes().next();
+                                    opens_at_difference = true;
                                 }
                                 sides.for_each(|(editor, side)| {
                                     go_to_first_change(editor, &rows, side)
@@ -370,8 +370,8 @@ impl DiffEditorData {
                             }
                         });
                         scroll.changes_have_come();
-                        if let Some(row) = opens_at {
-                            scroll.open_at(row);
+                        if opens_at_difference {
+                            scroll.open_at_first_difference();
                         }
                     },
                 )
