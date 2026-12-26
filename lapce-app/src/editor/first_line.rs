@@ -45,6 +45,8 @@ struct Held {
 #[derive(Debug, Default)]
 pub struct FirstLine {
     held: Cell<Option<Held>>,
+    /// Where the view was sent before it was there. The rows are not known then.
+    place: Cell<Option<f64>>,
     /// Where the scroll view has the view. The editor's `viewport` is of the scroll view before,
     /// till a new one has told.
     scrolled_to: Cell<f64>,
@@ -72,9 +74,17 @@ impl FirstLine {
         self.held.set(other.held.get());
     }
 
-    /// The view goes elsewhere, whatever becomes of the rows.
-    pub fn let_go(&self) {
+    /// The view goes to `y0`, whatever becomes of the rows. If there is none yet, it does so once
+    /// it is there.
+    pub fn go_to(&self, y0: f64) {
         self.held.set(None);
+        self.place.set(Some(y0));
+    }
+
+    /// The caret is put at a place that is to be shown, which an editor without a view does when it
+    /// gets one.
+    pub fn caret_is_to_be_shown(&self, is_to_be: bool) {
+        self.caret_moved.set(is_to_be);
     }
 
     /// Goes along with an edit, to where it puts an offset.
@@ -92,6 +102,9 @@ impl EditorData {
         let view = self.viewport().get_untracked();
         let first = &self.first_line;
         first.scrolled_to.set(view.y0);
+        if !first.is_new.get() {
+            first.place.set(None);
+        }
         if first
             .sent_to
             .get()
@@ -109,14 +122,18 @@ impl EditorData {
         {
             return;
         }
+        self.hold(view.y0);
+    }
+
+    fn hold(&self, y0: f64) {
         // Of a row above no more is in view than can be from rounding.
-        let row = ((view.y0 + ROUNDING) / self.line_height()).max(0.0) as usize;
-        let into_row = (view.y0 - row as f64 * self.line_height()).max(0.0);
-        first.held.set(Some(Held {
-            doc,
+        let row = ((y0 + ROUNDING) / self.line_height()).max(0.0) as usize;
+        let into_row = (y0 - row as f64 * self.line_height()).max(0.0);
+        self.first_line.held.set(Some(Held {
+            doc: self.doc().buffer_id,
             offset: self.editor.offset_of_vline(VLine(row)),
             into_row,
-            at: view.y0,
+            at: y0,
         }));
     }
 
@@ -174,6 +191,11 @@ impl EditorData {
     /// The rows can be others, or the view is new: goes back to the first line.
     fn go_to_first_line(&self) {
         let first = &self.first_line;
+        if !self.viewport().get_untracked().is_zero_area()
+            && let Some(y0) = first.place.take()
+        {
+            self.hold(y0);
+        }
         if self.diff_rows().is_some() || self.first_line_top().is_none() {
             first.is_going.set(false);
             return;
@@ -416,7 +438,8 @@ pub fn keep_first_line(editor: RwSignal<EditorData>) {
     Effect::new(move |before: Option<()>| {
         let editor = editor.get();
         let cursor = editor.cursor().get();
-        if editor.has_moved_along(&moves_seen, &cursor) || before.is_none() {
+        let is_there = before.is_none() && !editor.first_line.caret_moved.get();
+        if editor.has_moved_along(&moves_seen, &cursor) || is_there {
             return;
         }
         editor.follow_caret();
