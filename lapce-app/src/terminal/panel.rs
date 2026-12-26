@@ -360,8 +360,8 @@ impl TerminalPanelData {
             let new_active = active.min(len.saturating_sub(1));
             if new_active != active {
                 tab.active.set(new_active);
-                self.update_debug_active_term();
             }
+            self.update_debug_active_term();
         }
     }
 
