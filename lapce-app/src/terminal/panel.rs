@@ -141,7 +141,7 @@ impl TerminalPanelData {
         keypress: &KeyPressData,
     ) -> Option<KeyPressHandle> {
         if self.tab_info.with_untracked(|info| info.tabs.is_empty()) {
-            self.new_tab(None);
+            self.new_tab(self.default_profile());
         }
 
         let tab = self.active_tab(false);
@@ -165,6 +165,11 @@ impl TerminalPanelData {
         } else {
             None
         }
+    }
+
+    pub fn default_profile(&self) -> Option<TerminalProfile> {
+        let config = self.common.config.get_untracked();
+        config.terminal.get_default_profile()
     }
 
     pub fn new_tab(&self, profile: Option<TerminalProfile>) {
@@ -298,7 +303,7 @@ impl TerminalPanelData {
             let terminal_data = TerminalData::new(
                 tab.scope,
                 self.workspace.clone(),
-                None,
+                self.default_profile(),
                 self.common.clone(),
             );
             let i = terminal_data.scope.create_rw_signal(0);

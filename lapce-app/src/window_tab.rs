@@ -32,8 +32,12 @@ use im::HashMap;
 use indexmap::IndexMap;
 use itertools::Itertools;
 use lapce_core::{
-    command::FocusCommand, cursor::CursorAffinity, directory::Directory, meta,
-    mode::Mode, register::Register,
+    command::FocusCommand,
+    cursor::CursorAffinity,
+    directory::Directory,
+    meta,
+    mode::{Mode, Modes},
+    register::Register,
 };
 use lapce_rpc::{
     RpcError,
@@ -258,6 +262,12 @@ impl std::fmt::Debug for WindowTabData {
 impl KeyPressFocus for WindowTabData {
     fn get_mode(&self) -> Mode {
         Mode::Normal
+    }
+
+    /// Without modal editing the keys bound for inserting are for tabs without an editor too.
+    fn is_in_modes(&self, modes: Modes) -> bool {
+        let is_modal = self.common.config.get_untracked().core.modal;
+        modes.contains(Modes::NORMAL) || (!is_modal && modes.contains(Modes::INSERT))
     }
 
     fn check_condition(&self, condition: Condition) -> bool {
@@ -1147,13 +1157,7 @@ impl WindowTabData {
 
             // ==== Terminal ====
             NewTerminalTab => {
-                self.terminal.new_tab(
-                    self.common
-                        .config
-                        .get_untracked()
-                        .terminal
-                        .get_default_profile(),
-                );
+                self.terminal.new_tab(self.terminal.default_profile());
                 if !self.panel.is_panel_visible(&PanelKind::Terminal) {
                     self.panel.show_panel(&PanelKind::Terminal);
                 }
@@ -2963,13 +2967,7 @@ impl WindowTabData {
                 .tab_info
                 .with_untracked(|info| info.tabs.is_empty())
         {
-            self.terminal.new_tab(
-                self.common
-                    .config
-                    .get_untracked()
-                    .terminal
-                    .get_default_profile(),
-            );
+            self.terminal.new_tab(self.terminal.default_profile());
         }
         self.panel.show_panel(&kind);
         if kind == PanelKind::Search
