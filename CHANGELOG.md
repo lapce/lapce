@@ -24,6 +24,7 @@
 ### Bug Fixes
 
 - Fix a crash with "RefCell already borrowed" on typing at the end of a long file whose lines are wrapped
+- Fix a crash on splitting an editor at the end of a long file whose lines are wrapped
 - Fix the two sides of a diff, its line numbers and its colours coming apart where a line wraps, and its last lines being out of reach
 - Fix lines of a diff being hidden again at every edit after they were expanded
 - Fix carets, errors, breakpoints and the view losing their lines when a formatter, a paste or its undo replaces the whole text of a file
