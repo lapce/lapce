@@ -57,12 +57,26 @@ grep-matcher  = "0.1"
 grep-regex    = "0.1"
 
 # wasm
-wasmtime      = "14.0.0"
-wasmtime-wasi = "14.0.0"
-wasi-common   = "14.0.0"
+bytes         = "1"
+tokio         = { version = "1", default-features = false }
+wasmtime      = { version = "48", default-features = false, features = [
+    "addr2line",
+    "anyhow",
+    "cranelift",
+    "demangle",
+    "gc",
+    "gc-drc",
+    "parallel-compilation",
+    "runtime",
+    "std",
+    "threads",
+    "wat",
+] }
+wasmtime-wasi = { version = "48", default-features = false, features = ["p0", "p1"] }
 
 [dependencies.wasi-experimental-http-wasmtime]
 git = "https://github.com/lapce/wasi-experimental-http"
+rev = "167e0f002b4e90656d855ad87eb060344848116c"
 # path = "../../wasi-experimental-http/crates/wasi-experimental-http-wasmtime"
 
 [target.'cfg(target_os = "macos")'.dependencies.locale_config]

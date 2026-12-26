@@ -837,7 +837,7 @@ mod tests {
         buffer::BufferId,
         core::{CoreNotification, CoreRpc, CoreRpcHandler},
         plugin::{VoltActivation, VoltMetadata},
-        proxy::ProxyRpcHandler,
+        proxy::{ProxyResponse, ProxyRpcHandler},
     };
     use lsp_types::request::{Request, Shutdown};
 
@@ -1118,9 +1118,9 @@ done
 "#;
 
     /// Starts a volt that starts the servers "one" and "two", by a request or in the older way,
-    /// by a notification, and waits for them.
+    /// by a notification, does what `then` says, and waits for them.
     #[cfg(unix)]
-    fn with_two_servers(by_request: bool) -> Proxy {
+    fn with_two_servers(by_request: bool, then: &str) -> Proxy {
         let proxy = Proxy::start_volt(Place::Installed, AT_ONCE, false, |folder| {
             let path = folder.join("server");
             fs::write(&path, SERVER).unwrap();
@@ -1146,7 +1146,8 @@ done
                 (call $host_handle_rpc)
                 (call $write (i32.const 1) (i32.const 7000) (i32.const {}))
                 (call $host_handle_rpc)
-                (call $tell (i32.const 6500) (i32.const 7))",
+                (call $tell (i32.const 6500) (i32.const 7))
+                {then}",
                 one.len(),
                 two.len()
             );
@@ -1169,7 +1170,7 @@ done
 
     #[cfg(unix)]
     fn both_run_until_the_plugin_is_turned_off(by_request: bool) {
-        let proxy = with_two_servers(by_request);
+        let proxy = with_two_servers(by_request, "");
         thread::sleep(Duration::from_secs(1));
         assert_eq!(proxy.running(), ["one", "two"]);
         proxy.proxy.disable_volt(proxy.volt.info());
@@ -1194,6 +1195,38 @@ done
         ) {
             both_run_until_the_plugin_is_turned_off(false);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_language_server_outlives_its_plugin_until_that_is_turned_off() {
+        if !is_alone(
+            "plugin::catalog::tests::a_language_server_outlives_its_plugin_until_that_is_turned_off",
+        ) {
+            return;
+        }
+        let proxy = with_two_servers(true, "unreachable");
+        let hover = || {
+            let (sender, answers) = std::sync::mpsc::channel();
+            let position = lsp_types::Position::new(0, 0);
+            proxy
+                .proxy
+                .get_hover(1, proxy.file.clone(), position, move |answer| {
+                    sender.send(answer).unwrap();
+                });
+            answers.recv_timeout(Duration::from_secs(20)).unwrap()
+        };
+        for _ in 0..2 {
+            let Ok(ProxyResponse::HoverResponse { hover, .. }) = hover() else {
+                panic!("a server answers");
+            };
+            let text = serde_json::to_string(&hover.contents).unwrap();
+            assert_eq!(text, "\"from the server\"");
+        }
+        assert_eq!(proxy.running(), ["one", "two"]);
+        proxy.proxy.disable_volt(proxy.volt.info());
+        assert!(hover().is_err(), "nothing is there to answer");
+        proxy.wait_until("both are ended", || proxy.running().is_empty());
     }
 
     #[test]

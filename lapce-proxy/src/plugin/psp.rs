@@ -179,6 +179,8 @@ pub struct PluginServerRpcHandler {
     /// Set once the main loop has ended.
     ended: Arc<AtomicBool>,
     io_tx: Sender<JsonRpc>,
+    /// Set once nothing takes what `io_tx` is given.
+    io_ended: Arc<AtomicBool>,
     id: Arc<AtomicU64>,
     server_pending: Arc<Mutex<HashMap<Id, ResponseHandler<Value, RpcError>>>>,
 }
@@ -288,6 +290,7 @@ impl PluginServerRpcHandler {
             rpc_rx,
             ended: Arc::new(AtomicBool::new(false)),
             io_tx,
+            io_ended: Arc::new(AtomicBool::new(false)),
             id: Arc::new(AtomicU64::new(0)),
             server_pending: Arc::new(Mutex::new(HashMap::new())),
         };
@@ -315,6 +318,27 @@ impl PluginServerRpcHandler {
         }
         let msg = JsonRpc::request_with_params(id, method, params);
         self.send_server_rpc(msg);
+        // The end can have come before the request was pending.
+        if self.io_ended.load(Ordering::SeqCst) {
+            self.end_pending();
+        }
+    }
+
+    /// Tells that the plugin takes no more messages. Whoever waits for its answer to a request,
+    /// or sends one from now on, is given an error.
+    pub fn end_io(&self) {
+        self.io_ended.store(true, Ordering::SeqCst);
+        self.end_pending();
+    }
+
+    fn end_pending(&self) {
+        let pending = std::mem::take(&mut *self.server_pending.lock());
+        for handler in pending.into_values() {
+            handler.invoke(Err(RpcError {
+                code: 0,
+                message: "the plugin has stopped".to_string(),
+            }));
+        }
     }
 
     fn send_server_notification(&self, method: &str, params: Params) {
@@ -323,6 +347,9 @@ impl PluginServerRpcHandler {
     }
 
     fn send_server_rpc(&self, msg: JsonRpc) {
+        if self.io_ended.load(Ordering::SeqCst) {
+            return;
+        }
         if let Err(err) = self.io_tx.send(msg) {
             tracing::error!("{:?}", err);
         }

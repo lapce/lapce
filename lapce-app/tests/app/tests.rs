@@ -517,6 +517,10 @@ pub const ALL: &[Test] = &[
         without_the_flags_a_matching_plugin_is_activated,
     ),
     Test::both(
+        "a_plugins_calls_are_not_in_the_log",
+        a_plugins_calls_are_not_in_the_log,
+    ),
+    Test::both(
         "two_tests_in_parallel_each_see_their_own_settings",
         two_tests_in_parallel_each_see_their_own_settings,
     ),
@@ -2766,6 +2770,17 @@ fn without_the_flags_a_matching_plugin_is_activated() {
     let profile = lapce.fixture.profile().to_path_buf();
     lapce.wait_until("the plugin's activation", move || {
         activated(&logged(&profile))
+    });
+}
+
+fn a_plugins_calls_are_not_in_the_log() {
+    let script = crate::language_server::Script::new();
+    let mut lapce = Lapce::start(two_files().language_server(script));
+    let profile = lapce.fixture.profile().to_path_buf();
+    let received = profile.join("scripted-language-server/received.jsonl");
+    lapce.wait_until("the plugin's server is started", || received.exists());
+    lapce.never(QUIET, "a call was logged", move || {
+        logged(&profile).contains("wasmtime")
     });
 }
 

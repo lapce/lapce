@@ -47,6 +47,7 @@
 - Fix an open file read half written when another program empties it before writing it
 - Fix an open file that never takes another program's changes when it was opened through a linked folder or a link
 - Fix a crash that lost unsaved text after another program deleted an open file: its tabs now stay with their text, marked as deleted, and a save writes the file again
+- Fix a plugin that exits taking Lapce with it on Windows, unsaved text and all. One that exits or panics now ends alone, on every system, and the language servers it has started run on
 - Show a message when a file can't be saved
 - Fix a crash, or a message closed that nobody had read, on closing messages with quick clicks on their X
 - Fix the terminal panel growing to its full height, or back, on two quick clicks on its + or on a tab's X
