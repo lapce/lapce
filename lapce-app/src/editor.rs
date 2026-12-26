@@ -2367,7 +2367,7 @@ impl EditorData {
             )
         });
         if let Some(scroll_offset) = scroll_offset {
-            self.first_line.let_go();
+            self.first_line.go_to(scroll_offset.y);
             self.editor.scroll_to.set(Some(scroll_offset));
         }
         if let Some(edits) = edits.as_ref() {

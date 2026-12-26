@@ -338,15 +338,15 @@ pub fn a_caret_that_jumps_in_wrapped_prose_is_in_a_narrow_and_high_view() {
     jump_about(700, 1600);
 }
 
-fn jump_to_line_150(lapce: &mut Lapce) {
+fn jump_to_line_150(lapce: &mut Lapce, scroll_offset: Option<Vec2>) {
     let path = lapce.fixture.workspace().join("a.txt");
     with_first_tab(lapce, move |tab| {
         let location = EditorLocation {
             path,
             position: Some(EditorPosition::Line(149)),
-            scroll_offset: None,
+            scroll_offset,
             ignore_unconfirmed: false,
-            same_editor_tab: false,
+            same_editor_tab: true,
         };
         tab.main_split.jump_to_location(location, None);
     });
@@ -362,19 +362,19 @@ fn check_line_150_is_shown(lapce: &mut Lapce) {
     });
     lapce.settle();
     let (out, line) = read_first_tab(lapce, |tab| {
-        let editor = &editors(tab)[0];
+        let editor = editors(tab).pop().unwrap();
         let offset = editor.cursor().with_untracked(|c| c.offset());
         (
-            caret_out_of_view(editor),
+            caret_out_of_view(&editor),
             editor.editor.line_of_offset(offset),
         )
     });
     assert_eq!((out, line), (0.0, 149));
 }
 
-fn wrapped_prose() -> Lapce {
-    let settings = "[editor]\nwrap-style = \"editor-width\"\n";
-    let fixture = Fixture::new().file("a.txt", &prose()).settings(settings);
+fn with_prose(wrap_style: &str) -> Lapce {
+    let settings = format!("[editor]\nwrap-style = \"{wrap_style}\"\n");
+    let fixture = Fixture::new().file("a.txt", &prose()).settings(&settings);
     let mut lapce = Lapce::start(fixture);
     resized_window_layout(&mut lapce, 1300, 800);
     lapce
@@ -382,14 +382,14 @@ fn wrapped_prose() -> Lapce {
 
 /// The caret is shown before the editor has a width.
 pub fn a_file_of_wrapped_prose_opened_at_a_line_shows_it() {
-    let mut lapce = wrapped_prose();
-    jump_to_line_150(&mut lapce);
+    let mut lapce = with_prose("editor-width");
+    jump_to_line_150(&mut lapce, None);
     check_line_150_is_shown(&mut lapce);
 }
 
-/// The caret is at its line before the editor has a view.
-pub fn a_file_that_is_loaded_and_opened_at_a_line_shows_it() {
-    let mut lapce = wrapped_prose();
+/// The text of `a.txt` is there, and no editor has it.
+fn loaded_prose(wrap_style: &str) -> Lapce {
+    let mut lapce = with_prose(wrap_style);
     let path = lapce.fixture.workspace().join("a.txt");
     let its_path = path.clone();
     with_first_tab(&mut lapce, move |tab| {
@@ -401,7 +401,54 @@ pub fn a_file_that_is_loaded_and_opened_at_a_line_shows_it() {
             tab.main_split.get_doc(path, None).0.loaded()
         })
     });
-    jump_to_line_150(&mut lapce);
+    lapce
+}
+
+/// The caret is at its line before the editor has a view.
+pub fn a_file_that_is_loaded_and_opened_at_a_line_shows_it() {
+    let mut lapce = loaded_prose("editor-width");
+    jump_to_line_150(&mut lapce, None);
+    check_line_150_is_shown(&mut lapce);
+}
+
+pub fn a_file_opened_at_a_place_of_the_scroll_goes_there() {
+    let mut lapce = loaded_prose("none");
+    jump_to_line_150(&mut lapce, Some(Vec2::new(0.0, 400.0)));
+    lapce.settle();
+    let shown =
+        read_first_tab(&lapce, |tab| editors(tab)[0].viewport().get_untracked().y0);
+    assert_eq!(shown, 400.0);
+}
+
+pub fn a_file_shown_beside_and_opened_at_a_line_shows_it() {
+    let settings = "[editor]\nwrap-style = \"editor-width\"\n";
+    let fixture = Fixture::new()
+        .file("a.txt", &prose())
+        .file("b.txt", "beside\n")
+        .settings(settings);
+    let mut lapce = Lapce::start(fixture);
+    resized_window_layout(&mut lapce, 1500, 800);
+    for name in ["a.txt", "b.txt"] {
+        open_confirmed(&mut lapce, name);
+        lapce.settle();
+    }
+    lapce.press_command_key("\\", &[]);
+    lapce.settle();
+    with_first_tab(&mut lapce, |tab| {
+        let tab_of_a = editors(tab)[0].editor_tab_id.get_untracked().unwrap();
+        let tabs = tab.main_split.editor_tabs.get_untracked();
+        tabs[&tab_of_a].update(|tab| tab.active = 0);
+        let beside = tabs.keys().find(|id| **id != tab_of_a).copied();
+        tab.main_split.active_editor_tab.set(beside);
+    });
+    lapce.settle();
+    jump_to_line_150(&mut lapce, None);
+    lapce.settle();
+    let views = read_first_tab(&lapce, |tab| {
+        let y0 = |editor: &EditorData| editor.viewport().get_untracked().y0;
+        editors(tab).iter().map(y0).collect::<Vec<_>>()
+    });
+    assert_eq!((views.len(), views[0]), (2, 0.0), "the one beside stays");
     check_line_150_is_shown(&mut lapce);
 }
 
