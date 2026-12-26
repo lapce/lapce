@@ -1,7 +1,8 @@
 use crate::viewport::OnViewport;
 use floem::style::CustomStylable;
 use std::{
-    cmp, collections::BTreeMap, ops::DerefMut, path::PathBuf, rc::Rc, sync::Arc,
+    cell::Cell, cmp, collections::BTreeMap, ops::DerefMut, path::PathBuf, rc::Rc,
+    sync::Arc,
 };
 
 use floem::{
@@ -52,7 +53,9 @@ use lapce_rpc::{
 use lapce_xi_rope::find::CaseMatching;
 use lsp_types::CodeLens;
 
-use super::{DocSignal, EditorData, gutter::editor_gutter_view};
+use super::{
+    DocSignal, EditorData, first_line::keep_first_line, gutter::editor_gutter_view,
+};
 use crate::{
     app::clickable_icon,
     command::InternalCommand,
@@ -138,6 +141,19 @@ pub fn editor_style(
     .set(RenderWhitespaceProp, config.editor.render_whitespace)
 }
 
+struct AfterLayout(Box<dyn FnOnce()>);
+
+/// Runs `f` once what is laid out now is, with the scrolls asked for before. Not if the editor has
+/// no view, which it tells with `false`.
+pub fn after_layout(editor: &EditorData, f: impl FnOnce() + 'static) -> bool {
+    let view = editor.editor.editor_view_id.get_untracked();
+    let view = view.filter(|view| view.is_valid());
+    if let Some(view) = view {
+        view.update_state_deferred(AfterLayout(Box::new(f)));
+    }
+    view.is_some()
+}
+
 pub struct EditorView {
     id: ViewId,
     editor: EditorData,
@@ -157,11 +173,14 @@ pub fn editor_view(
     let viewport = e_data.viewport();
 
     let doc = e_data.doc_signal();
-    let view_kind = e_data.kind;
     let screen_lines = e_data.screen_lines();
+    let sized = e_data.clone();
+    // The content is made as high as the view is, and told of the view after its layout.
+    let view_size = Memo::new(move |_| viewport.with(|viewport| viewport.size()));
     Effect::new(move |_| {
         doc.track();
-        view_kind.track();
+        view_size.track();
+        sized.track_diff_rows();
         id.request_mark_view_layout_dirty();
         id.request_layout();
     });
@@ -274,16 +293,33 @@ pub fn editor_view(
 
     {
         let e_data = e_data.clone();
+        let view_height = Cell::new(0.0_f32);
+        // The height given in the layout being made.
+        let given = Rc::new(Cell::new(0.0_f32));
+        let made = given.clone();
         crate::measure::set_measure(
             id,
-            move |known, _| {
-                let (width, height) = editor_content_size(&e_data, viewport);
+            move |known, available| {
+                // The first time it is the view's height, and then, for the content's place in
+                // it, the height given then.
+                let height = available
+                    .height
+                    .into_option()
+                    .filter(|height| *height != given.get())
+                    .unwrap_or(view_height.get());
+                view_height.set(height);
+                let (width, height) = editor_content_size(
+                    &e_data,
+                    Size::new(viewport.get_untracked().width(), height as f64),
+                );
+                given.set(height as f32);
                 taffy::Size {
                     width: known.width.unwrap_or(width as f32),
                     height: known.height.unwrap_or(height as f32),
                 }
             },
-            |_, _| {},
+            // The next view can be as high as this content is.
+            move |_, _| made.set(0.0),
         );
     }
 
@@ -1059,10 +1095,10 @@ impl EditorView {
 }
 
 /// The size of the editor's content: its widest line and its visual lines, with
-/// room to scroll past the last line when the style asks for it.
-fn editor_content_size(e_data: &EditorData, viewport: RwSignal<Rect>) -> (f64, f64) {
+/// room to scroll past the last line when the style asks for it. `viewport_size` is that of the
+/// layout being made: with the one before a view that gets higher would be scrolled up.
+fn editor_content_size(e_data: &EditorData, viewport_size: Size) -> (f64, f64) {
     let editor = &e_data.editor;
-    let viewport_size = viewport.get_untracked().size();
 
     let screen_lines = e_data.screen_lines().get_untracked();
     for (line, _) in screen_lines.iter_lines_y() {
@@ -1081,9 +1117,7 @@ fn editor_content_size(e_data: &EditorData, viewport: RwSignal<Rect>) -> (f64, f
     } else {
         width
     };
-    let last_vline = editor.last_vline().get();
-    let last_vline = e_data.visual_line(last_vline);
-    let last_line_height = line_height * (last_vline + 1) as f64;
+    let last_line_height = line_height * e_data.drawn_rows() as f64;
     let height = last_line_height.max(line_height);
     let height = if !is_local {
         height.max(viewport_size.height)
@@ -1132,6 +1166,10 @@ impl View for EditorView {
         _cx: &mut floem::context::UpdateCx,
         state: Box<dyn std::any::Any>,
     ) {
+        let state = match state.downcast::<AfterLayout>() {
+            Ok(run) => return (run.0)(),
+            Err(state) => state,
+        };
         if let Ok(state) = state.downcast() {
             self.editor.sticky_header_info.set(*state);
             self.id.request_layout();
@@ -2128,6 +2166,15 @@ fn editor_breadcrumbs(
         .debug_name("Editor BreadCrumbs")
 }
 
+/// A part of the content that is in view wherever the view is, so that a scroll view stays, or goes
+/// on with its glide.
+const NOWHERE: Rect = Rect::new(
+    f64::INFINITY,
+    f64::INFINITY,
+    f64::NEG_INFINITY,
+    f64::NEG_INFINITY,
+);
+
 fn editor_content(
     e_data: RwSignal<EditorData>,
     debug_breakline: Memo<Option<(usize, PathBuf)>>,
@@ -2165,6 +2212,19 @@ fn editor_content(
     );
 
     let current_scroll = RwSignal::new(Rect::ZERO);
+    let moves_seen = Cell::new(None);
+
+    // floem moves the viewport for a line laid out above it, and nothing is scrolled then.
+    let scrolled_to = RwSignal::new(None);
+    Effect::new(move |_| {
+        let viewport_now = viewport.get();
+        if let Some(scrolled_to) = scrolled_to.get_untracked()
+            && viewport_now != scrolled_to
+        {
+            viewport.set(scrolled_to);
+            e_data.get_untracked().lines_were_laid_out_above();
+        }
+    });
 
     Scroll::new({
         let editor_content_view =
@@ -2179,6 +2239,7 @@ fn editor_content(
 
         let id = editor_content_view.id();
         editor.editor_view_id.set(Some(id));
+        keep_first_line(e_data);
 
         editor_content_view
             .on_event_cont(listener::PointerDown, move |cx, event| {
@@ -2210,9 +2271,11 @@ fn editor_content(
                 )
             })
             .unwrap_or(rect);
+        scrolled_to.set(Some(editor_viewport));
         if viewport.get_untracked() != editor_viewport {
             viewport.set(editor_viewport);
         }
+        e_data.with_untracked(EditorData::note_first_line);
         if rect.y0 != current_scroll.get_untracked().y0 {
             // only cancel completion if scrolled vertically
             let e_data = e_data.get_untracked();
@@ -2226,9 +2289,11 @@ fn editor_content(
     .ensure_visible(move || {
         let e_data = e_data.get_untracked();
         let cursor = cursor.get();
+        let has_moved_along = e_data.has_moved_along(&moves_seen, &cursor);
         let offset = cursor.offset();
         e_data.doc_signal().track();
         e_data.kind.track();
+        e_data.show_caret.track();
 
         let LineRegion { x, width, rvline } = cursor_caret(
             &e_data.editor,
@@ -2239,8 +2304,14 @@ fn editor_content(
         let config = config.get_untracked();
         let line_height = config.editor.line_height();
         // TODO: is there a good way to avoid the calculation of the vline here?
-        let vline = e_data.editor.vline_of_rvline(rvline);
-        let vline = e_data.visual_line(vline.get());
+        let Some(vline) = e_data.drawn_row(rvline) else {
+            if has_moved_along {
+                return NOWHERE;
+            }
+            // The line is hidden, and about to be shown.
+            e_data.track_diff_rows();
+            return viewport.get_untracked();
+        };
         let rect = Rect::from_origin_size(
             (x, (vline * line_height) as f64),
             (width, line_height as f64),
@@ -2261,17 +2332,21 @@ fn editor_content(
         let jump_to_middle = biggest_distance > viewport.height()
             && smallest_distance > viewport.height() / 2.0;
 
-        if jump_to_middle {
+        let rect = if jump_to_middle {
             rect.inflate(0.0, viewport.height() / 2.0)
         } else {
-            let cursor_surrounding_lines =
-                e_data.editor.es.with(|s| s.cursor_surrounding_lines());
+            let cursor_surrounding_lines = e_data
+                .editor
+                .es
+                .with_untracked(|s| s.cursor_surrounding_lines());
             let mut rect = rect;
             rect.y0 -= (cursor_surrounding_lines * line_height) as f64
                 + sticky_header_height.get_untracked();
             rect.y1 += (cursor_surrounding_lines * line_height) as f64;
             rect
-        }
+        };
+        // Worked out all the same, so that the effect tracks the same signals after each run.
+        if has_moved_along { NOWHERE } else { rect }
     })
     .style(|s| s.size_full().set(PropagatePointerWheel, false))
     .debug_name("Editor Content")

@@ -1,4 +1,5 @@
 use std::{
+    cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
     path::PathBuf,
     rc::Rc,
@@ -19,7 +20,9 @@ use floem::{
     },
     settle::PendingWork,
     ui_events::keyboard::Modifiers,
-    ui_events::pointer::{PointerButton, PointerButtonEvent, PointerUpdate},
+    ui_events::pointer::{
+        PointerButton, PointerButtonEvent, PointerState, PointerUpdate,
+    },
     views::editor::{
         Editor,
         command::CommandExecuted,
@@ -29,7 +32,7 @@ use floem::{
         view::{
             DiffSection, DiffSectionKind, LineInfo, ScreenLines, ScreenLinesBase,
         },
-        visual_line::{ConfigId, Lines, TextLayoutProvider, VLine, VLineInfo},
+        visual_line::{ConfigId, Lines, RVLine, TextLayoutProvider, VLine},
     },
     window::Window,
 };
@@ -37,16 +40,16 @@ use itertools::Itertools;
 use lapce_core::{
     buffer::{
         InvalLines,
-        diff::DiffLines,
         rope_text::{RopeText, RopeTextVal},
     },
     command::{
         EditCommand, FocusCommand, MotionModeCommand, MultiSelectionCommand,
         ScrollCommand,
     },
-    cursor::{Cursor, CursorAffinity, CursorMode},
+    cursor::{ColPosition, Cursor, CursorAffinity, CursorMode},
     editor::EditType,
     mode::{Mode, MotionMode},
+    movement::Movement,
     rope_text_pos::RopeTextPosition,
     selection::{InsertDrift, SelRegion, Selection},
 };
@@ -69,6 +72,7 @@ use view::StickyHeaderInfo;
 
 use self::{
     diff::DiffInfo,
+    diff_rows::{DiffRows, Place, SectionKind, Side},
     location::{EditorLocation, EditorPosition},
 };
 use crate::{
@@ -78,6 +82,7 @@ use crate::{
     db::LapceDb,
     doc::{AfterSave, Doc, DocContent, DocumentHighlight, SaveBy, hold_within},
     editor_tab::EditorTabChild,
+    find::Find,
     id::{DiffEditorId, EditorTabId},
     inline_completion::{InlineCompletionItem, InlineCompletionStatus},
     keypress::{KeyPressFocus, condition::Condition},
@@ -97,8 +102,14 @@ use crate::{
     tracing::*,
     window_tab::{CommonData, Focus, WindowTabData},
 };
+use first_line::FirstLine;
 
 pub mod diff;
+pub mod diff_counts;
+pub mod diff_lines;
+pub mod diff_rows;
+pub mod diff_scroll;
+pub mod first_line;
 pub mod gutter;
 pub mod location;
 pub mod view;
@@ -229,6 +240,15 @@ pub struct OnScreenFind {
 
 pub type SnippetIndex = Vec<(usize, (usize, usize))>;
 
+/// Tells the moves that an edit made elsewhere gives an editor's caret, along with the text, from
+/// those made in the editor. The view goes to the caret after the latter alone.
+#[derive(Debug, Default)]
+struct MovedAlong {
+    moves: Cell<u64>,
+    /// Where the last move put the caret.
+    to: RefCell<Option<Cursor>>,
+}
+
 /// Shares data between cloned instances as long as the signals aren't swapped out.
 #[derive(Clone, Debug)]
 pub struct EditorData {
@@ -244,6 +264,10 @@ pub struct EditorData {
     pub editor: Rc<Editor>,
     pub kind: RwSignal<EditorViewKind>,
     pub sticky_header_height: RwSignal<f64>,
+    /// Set to have the view go to the caret, if it is not in view.
+    pub show_caret: RwSignal<()>,
+    moved_along: Rc<MovedAlong>,
+    pub first_line: Rc<FirstLine>,
     pub common: Rc<CommonData>,
     pub sticky_header_info: RwSignal<StickyHeaderInfo>,
 }
@@ -271,6 +295,8 @@ impl EditorData {
             editor_tab_id: cx.create_rw_signal(editor_tab_id),
             diff_editor_id: cx.create_rw_signal(diff_editor_id),
             confirmed,
+            moved_along: Rc::default(),
+            first_line: Rc::default(),
             snippet: cx.create_rw_signal(None),
             inline_find: cx.create_rw_signal(None),
             on_screen_find: cx.create_rw_signal(OnScreenFind {
@@ -283,6 +309,7 @@ impl EditorData {
             editor: Rc::new(editor),
             kind: cx.create_rw_signal(EditorViewKind::Normal),
             sticky_header_height: cx.create_rw_signal(0.0),
+            show_caret: cx.create_rw_signal(()),
             common,
             sticky_header_info: cx.create_rw_signal(StickyHeaderInfo::default()),
         }
@@ -328,6 +355,36 @@ impl EditorData {
         Self::new(cx, editor, editor_tab_id, diff_editor_id, confirmed, common)
     }
 
+    /// Moves the caret along with the text, for an edit that this editor did not make.
+    pub fn move_caret_along(&self, cursor: Cursor) {
+        let moves = &self.moved_along.moves;
+        moves.set(moves.get() + 1);
+        self.moved_along.to.replace(Some(cursor.clone()));
+        self.cursor().set(cursor);
+    }
+
+    /// Makes an edit here that nobody made with this caret, so that the view stays.
+    fn edit_without_caret(&self, edit: impl FnOnce()) {
+        Effect::batch(|| {
+            edit();
+            self.move_caret_along(self.cursor().get_untracked());
+        });
+    }
+
+    /// Puts the caret where an edit made here leaves it.
+    fn set_cursor_after_edit(&self, cursor: Cursor) {
+        self.moved_along.to.take();
+        self.cursor().set(cursor);
+    }
+
+    /// Whether `cursor` is where an edit made elsewhere has moved it since `seen` was last given
+    /// here.
+    fn has_moved_along(&self, seen: &Cell<Option<u64>>, cursor: &Cursor) -> bool {
+        let moves = self.moved_along.moves.get();
+        seen.replace(Some(moves)).is_some_and(|seen| seen != moves)
+            && self.moved_along.to.borrow().as_ref() == Some(cursor)
+    }
+
     /// Swap out the document this editor is for
     pub fn update_doc(&self, doc: Rc<Doc>) {
         let style = doc.styling();
@@ -353,6 +410,7 @@ impl EditorData {
         if confirmed.is_none() {
             editor.confirmed.set(true);
         }
+        editor.first_line.copy_from(&self.first_line);
         editor.editor.cursor.set(self.editor.cursor.get_untracked());
         editor
             .editor
@@ -487,7 +545,7 @@ impl EditorData {
             }
         }
 
-        self.editor.cursor.set(cursor);
+        self.set_cursor_after_edit(cursor);
         self.editor.register.set(register);
 
         if show_completion(cmd, &doc_before_edit, &deltas) {
@@ -539,7 +597,7 @@ impl EditorData {
             &mut register,
         );
 
-        self.editor.cursor.set(cursor);
+        self.set_cursor_after_edit(cursor);
         self.common.register.set(register);
 
         CommandExecuted::Yes
@@ -741,17 +799,33 @@ impl EditorData {
         self.editor.last_movement.set(movement.clone());
 
         let mut cursor = self.cursor().get_untracked();
-        self.common.register.update(|register| {
-            movement::move_cursor(
-                &self.editor,
-                &*self.doc(),
-                &mut cursor,
-                movement,
-                count.unwrap_or(1),
-                mods.shift(),
-                register,
-            )
-        });
+        let move_by = |cursor: &mut Cursor, count: usize| {
+            self.common.register.update(|register| {
+                movement::move_cursor(
+                    &self.editor,
+                    &*self.doc(),
+                    cursor,
+                    movement,
+                    count,
+                    mods.shift(),
+                    register,
+                )
+            })
+        };
+        let count = count.unwrap_or(1);
+        match self.diff_rows() {
+            Some((rows, side))
+                if is_step(movement) && cursor.motion_mode.is_none() =>
+            {
+                let rows = rows.get_untracked();
+                for _ in 0..count {
+                    self.lay_out_around_carets(&cursor);
+                    move_by(&mut cursor, 1);
+                    self.go_over_hidden_lines(&mut cursor, movement, &rows, side);
+                }
+            }
+            _ => move_by(&mut cursor, count),
+        }
 
         self.editor.cursor.set(cursor);
 
@@ -1096,6 +1170,12 @@ impl EditorData {
             FocusCommand::GotoDefinition => {
                 self.go_to_definition();
             }
+            FocusCommand::NextDiff => {
+                self.go_to_difference(true);
+            }
+            FocusCommand::PreviousDiff => {
+                self.go_to_difference(false);
+            }
             FocusCommand::ShowCodeActions => {
                 self.show_code_actions(false);
             }
@@ -1254,31 +1334,37 @@ impl EditorData {
             nucleo::pattern::Normalization::Smart,
         );
         let mut indices = Vec::new();
-        let mut filter_text_buf = Vec::new();
+        let mut letters = Vec::new();
         let mut items = Vec::new();
 
         let buffer = self.doc().buffer;
 
         for line in lines {
-            filter_text_buf.clear();
             indices.clear();
 
             buffer.with_untracked(|buffer| {
                 let start = buffer.offset_of_line(line);
                 let end = buffer.offset_of_line(line + 1);
                 let text = buffer.text().slice_to_cow(start..end);
-                let filter_text = Utf32Str::new(&text, &mut filter_text_buf);
+                // Its own way counts a letter and what is joined to it as one.
+                let filter_text = if text.is_ascii() {
+                    Utf32Str::Ascii(text.as_bytes())
+                } else {
+                    letters.clear();
+                    letters.extend(text.chars());
+                    Utf32Str::Unicode(&letters)
+                };
 
                 if let Some(score) =
                     pattern.indices(filter_text, &mut matcher, &mut indices)
                 {
-                    indices.sort();
-                    let left =
-                        start + indices.first().copied().unwrap_or(0) as usize;
-                    let right =
-                        start + indices.last().copied().unwrap_or(0) as usize + 1;
-                    let right = if right == left { left + 1 } else { right };
-                    items.push((score, left, right));
+                    let place = |letter: usize| {
+                        let place = text.char_indices().nth(letter);
+                        start + place.map_or(text.len(), |(at, _)| at)
+                    };
+                    let first = indices.iter().min().copied().unwrap_or(0) as usize;
+                    let last = indices.iter().max().copied().unwrap_or(0) as usize;
+                    items.push((score, place(first), place(last + 1)));
                 }
             });
         }
@@ -2088,7 +2174,7 @@ impl EditorData {
                 buffer.set_cursor_before(old_cursor);
                 buffer.set_cursor_after(cursor.mode.clone());
             });
-            self.cursor().set(cursor);
+            self.set_cursor_after_edit(cursor);
             self.apply_deltas(&[(b_text, delta, inval_lines)]);
             return Ok(());
         }
@@ -2108,7 +2194,7 @@ impl EditorData {
             buffer.set_cursor_before(old_cursor);
             buffer.set_cursor_after(cursor.mode.clone());
         });
-        self.cursor().set(cursor);
+        self.set_cursor_after_edit(cursor);
         self.apply_deltas(&[(b_text, delta, inval_lines)]);
         self.add_snippet_placeholders(snippet_tabs);
         Ok(())
@@ -2162,7 +2248,7 @@ impl EditorData {
             buffer.set_cursor_before(old_cursor);
             buffer.set_cursor_after(cursor.mode.clone());
         });
-        self.cursor().set(cursor);
+        self.set_cursor_after_edit(cursor);
 
         self.apply_deltas(&[(text, delta, inval_lines)]);
     }
@@ -2277,6 +2363,7 @@ impl EditorData {
             )
         });
         if let Some(scroll_offset) = scroll_offset {
+            self.first_line.let_go();
             self.editor.scroll_to.set(Some(scroll_offset));
         }
         if let Some(edits) = edits.as_ref() {
@@ -2453,7 +2540,9 @@ impl EditorData {
                 return;
             }
             if normalize {
-                editor.run_edit_command(&EditCommand::NormalizeLineEndings);
+                editor.edit_without_caret(|| {
+                    editor.run_edit_command(&EditCommand::NormalizeLineEndings);
+                });
             }
             if format_on_save {
                 editor.format_and_write(path, by, over, after);
@@ -2476,7 +2565,7 @@ impl EditorData {
             if let Ok(Ok(ProxyResponse::GetDocumentFormatting { edits })) = result {
                 let current_rev = editor.doc().rev();
                 if current_rev == rev {
-                    editor.do_text_edit(&edits);
+                    editor.edit_without_caret(|| editor.do_text_edit(&edits));
                 }
             }
             editor.doc().write(by, over, after);
@@ -2529,6 +2618,56 @@ impl EditorData {
 
             self.request_formatting(path, send);
         }
+    }
+
+    /// Puts the caret on the next or the previous difference of a diff, and brings it into view, the
+    /// whole of it if it fits. Without one further on the caret stays.
+    fn go_to_difference(&self, next: bool) {
+        /// The rows shown above a difference that fits with them.
+        const ABOVE: usize = 3;
+
+        let Some((rows, side)) = self.diff_rows() else {
+            return;
+        };
+        let rows = rows.get_untracked();
+        let offset = self.cursor().with_untracked(|cursor| cursor.offset());
+        let caret = self.editor.line_of_offset(offset);
+        let mut differences = rows.differences(side);
+        let difference = match next {
+            true => differences.find(|difference| difference.lines.0 > caret),
+            false => differences
+                .take_while(|difference| difference.lines.1 < caret)
+                .last(),
+        };
+        let Some(difference) = difference else {
+            return;
+        };
+
+        let line = difference.lines.0.min(self.editor.last_line());
+        let movement = Movement::Offset(self.editor.offset_of_line(line));
+        // Shift of the key pressed would select what is on the way.
+        self.run_move_command(&movement, None, Modifiers::empty());
+
+        let caret_row = rows
+            .row_of_line(side, line)
+            .unwrap_or(difference.rows.start);
+        let first = difference.rows.start.min(caret_row);
+        let line_height = self.line_height();
+        let header = self.sticky_header_height.get_untracked();
+        let view = self.viewport().get_untracked();
+        let top = |row: usize| row as f64 * line_height - header;
+        let end = difference.rows.end as f64 * line_height;
+        // The view can be off a row's top by what the scroll view rounds.
+        if top(first) > view.y0 - 1.0 && end < view.y1 + 1.0 {
+            return;
+        }
+        let above = first.saturating_sub(ABOVE);
+        let above = match end - top(above) <= view.height() {
+            true => above,
+            false => first,
+        };
+        self.scroll_to()
+            .set(Some(Vec2::new(view.x0, top(above).max(0.0))));
     }
 
     fn search_whole_word_forward(&self, mods: Modifiers) {
@@ -2585,7 +2724,7 @@ impl EditorData {
         }
     }
 
-    fn replace_next(&self, text: &str) {
+    pub fn replace_next(&self, text: &str) {
         let offset = self.cursor().with_untracked(|c| c.offset());
         let buffer = self.doc().buffer.with_untracked(|buffer| buffer.clone());
         let next = self.common.find.next(buffer.text(), offset, false, true);
@@ -2596,16 +2735,21 @@ impl EditorData {
         }
     }
 
-    fn replace_all(&self, text: &str) {
+    pub fn replace_all(&self, text: &str) {
         let offset = self.cursor().with_untracked(|c| c.offset());
 
-        self.doc().update_find();
-
-        let edits: Vec<(Selection, &str)> = self
-            .doc()
-            .find_result
-            .occurrences
-            .get_untracked()
+        let find = &self.common.find;
+        let Some(search) = find.search_string.get_untracked() else {
+            return;
+        };
+        // What the document has found can be of the text before an edit.
+        let found = Find::find(
+            &self.doc().buffer.with_untracked(|b| b.text().clone()),
+            &search,
+            find.case_matching.get_untracked(),
+            find.whole_words.get_untracked(),
+        );
+        let edits: Vec<(Selection, &str)> = found
             .regions()
             .iter()
             .map(|region| {
@@ -2808,6 +2952,9 @@ impl EditorData {
             self.common.focus.set(Focus::Workbench);
             self.find_focus.set(false);
         }
+        if self.is_on_a_bar(pointer_event.state.logical_point()) {
+            return;
+        }
         match pointer_event.button {
             Some(PointerButton::Primary) => {
                 self.active().set(true);
@@ -2886,7 +3033,9 @@ impl EditorData {
     }
 
     fn find_hint(&self, pos: Point) -> FindHintRs {
-        let rs = self.editor.line_col_of_point_with_phantom(pos);
+        let rs = self
+            .editor
+            .line_col_of_point_with_phantom(self.drawn_point(pos));
         let line = rs.0 as u32;
         let index = rs.1 as u32;
         self.doc().inlay_hints.with_untracked(|x| {
@@ -2937,25 +3086,42 @@ impl EditorData {
 
     #[instrument]
     fn single_click(&self, pointer_event: &PointerButtonEvent) {
-        self.editor.single_click(&pointer_event.state);
+        let state = &pointer_event.state;
+        if let Some((rvline, _)) = self.row_of_point(state.logical_point())
+            && !self.is_in_view(rvline)
+        {
+            let mode = self.cursor().with_untracked(|c| c.get_mode());
+            let (offset, _, affinity) =
+                self.offset_of_point(mode, state.logical_point());
+            let (modify, new_cursor) =
+                (state.modifiers.shift(), state.modifiers.alt());
+            self.cursor()
+                .update(|c| c.set_offset(offset, affinity, modify, new_cursor));
+            return;
+        }
+        self.editor.single_click(&self.drawn_state(state));
     }
 
     #[instrument]
     fn double_click(&self, pointer_event: &PointerButtonEvent) {
-        self.editor.double_click(&pointer_event.state);
+        self.editor
+            .double_click(&self.drawn_state(&pointer_event.state));
     }
 
     #[instrument]
     fn triple_click(&self, pointer_event: &PointerButtonEvent) {
-        self.editor.triple_click(&pointer_event.state);
+        self.editor
+            .triple_click(&self.drawn_state(&pointer_event.state));
     }
 
     #[instrument]
     pub fn pointer_move(&self, pointer_event: &PointerUpdate) {
         let mode = self.cursor().with_untracked(|c| c.get_mode());
-        let (offset, is_inside, _) = self
-            .editor
-            .offset_of_point(mode, pointer_event.current.logical_point());
+        let mut point = pointer_event.current.logical_point();
+        if self.active().get_untracked() {
+            point = self.dragged_point(point);
+        }
+        let (offset, is_inside, _) = self.offset_of_point(mode, point);
         if self.active().get_untracked()
             && self.cursor().with_untracked(|c| c.offset()) != offset
         {
@@ -3031,9 +3197,8 @@ impl EditorData {
     #[instrument]
     fn right_click(&self, pointer_event: &PointerButtonEvent) {
         let mode = self.cursor().with_untracked(|c| c.get_mode());
-        let (offset, ..) = self
-            .editor
-            .offset_of_point(mode, pointer_event.state.logical_point());
+        let (offset, ..) =
+            self.offset_of_point(mode, pointer_event.state.logical_point());
         let doc = self.doc();
         let pointer_inside_selection = doc.buffer.with_untracked(|buffer| {
             self.cursor()
@@ -3195,199 +3360,292 @@ impl EditorData {
         });
     }
 
-    pub fn visual_line(&self, line: usize) -> usize {
+    /// The table of a diff's rows and the side this editor is of it, if it is one.
+    pub fn diff_rows(&self) -> Option<(Memo<Rc<DiffRows>>, Side)> {
         self.kind.with_untracked(|kind| match kind {
-            EditorViewKind::Normal => line,
-            EditorViewKind::Diff(diff) => {
-                let is_right = diff.is_right;
-                let mut last_change: Option<&DiffLines> = None;
-                let mut visual_line = 0;
-                let mut changes = diff.changes.iter().peekable();
-                while let Some(change) = changes.next() {
-                    match (is_right, change) {
-                        (true, DiffLines::Left(range)) => {
-                            if let Some(DiffLines::Right(_)) = changes.peek() {
-                            } else {
-                                visual_line += range.len();
-                            }
-                        }
-                        (false, DiffLines::Right(range)) => {
-                            let len = if let Some(DiffLines::Left(r)) = last_change {
-                                range.len() - r.len().min(range.len())
-                            } else {
-                                range.len()
-                            };
-                            if len > 0 {
-                                visual_line += len;
-                            }
-                        }
-                        (true, DiffLines::Right(range))
-                        | (false, DiffLines::Left(range)) => {
-                            if line < range.end {
-                                return visual_line + line - range.start;
-                            }
-                            visual_line += range.len();
-                            if is_right {
-                                if let Some(DiffLines::Left(r)) = last_change {
-                                    let len = r.len() - r.len().min(range.len());
-                                    if len > 0 {
-                                        visual_line += len;
-                                    }
-                                }
-                            }
-                        }
-                        (_, DiffLines::Both(info)) => {
-                            let end = if is_right {
-                                info.right.end
-                            } else {
-                                info.left.end
-                            };
-                            if line >= end {
-                                visual_line += info.right.len()
-                                    - info
-                                        .skip
-                                        .as_ref()
-                                        .map(|skip| skip.len().saturating_sub(1))
-                                        .unwrap_or(0);
-                                last_change = Some(change);
-                                continue;
-                            }
-
-                            let start = if is_right {
-                                info.right.start
-                            } else {
-                                info.left.start
-                            };
-                            if let Some(skip) = info.skip.as_ref() {
-                                if start + skip.start > line {
-                                    return visual_line + line - start;
-                                } else if start + skip.end > line {
-                                    return visual_line + skip.start;
-                                } else {
-                                    return visual_line
-                                        + (line - start - skip.len() + 1);
-                                }
-                            } else {
-                                return visual_line + line - start;
-                            }
-                        }
-                    }
-                    last_change = Some(change);
-                }
-                visual_line
-            }
+            EditorViewKind::Normal => None,
+            EditorViewKind::Diff(diff) => Some((diff.rows, diff.side())),
         })
     }
 
-    pub fn actual_line(&self, visual_line: usize, bottom_affinity: bool) -> usize {
-        self.kind.with_untracked(|kind| match kind {
-            EditorViewKind::Normal => visual_line,
-            EditorViewKind::Diff(diff) => {
-                let is_right = diff.is_right;
-                let mut actual_line: usize = 0;
-                let mut current_visual_line = 0;
-                let mut last_change: Option<&DiffLines> = None;
-                let mut changes = diff.changes.iter().peekable();
-                while let Some(change) = changes.next() {
-                    match (is_right, change) {
-                        (true, DiffLines::Left(range)) => {
-                            if let Some(DiffLines::Right(_)) = changes.peek() {
-                            } else {
-                                current_visual_line += range.len();
-                                if current_visual_line >= visual_line {
-                                    return if bottom_affinity {
-                                        actual_line
-                                    } else {
-                                        actual_line.saturating_sub(1)
-                                    };
-                                }
-                            }
-                        }
-                        (false, DiffLines::Right(range)) => {
-                            let len = if let Some(DiffLines::Left(r)) = last_change {
-                                range.len() - r.len().min(range.len())
-                            } else {
-                                range.len()
-                            };
-                            if len > 0 {
-                                current_visual_line += len;
-                                if current_visual_line >= visual_line {
-                                    return actual_line;
-                                }
-                            }
-                        }
-                        (true, DiffLines::Right(range))
-                        | (false, DiffLines::Left(range)) => {
-                            let len = range.len();
-                            if current_visual_line + len > visual_line {
-                                return range.start
-                                    + (visual_line - current_visual_line);
-                            }
-                            current_visual_line += len;
-                            actual_line += len;
-                            if is_right {
-                                if let Some(DiffLines::Left(r)) = last_change {
-                                    let len = r.len() - r.len().min(range.len());
-                                    if len > 0 {
-                                        current_visual_line += len;
-                                        if current_visual_line > visual_line {
-                                            return if bottom_affinity {
-                                                actual_line
-                                            } else {
-                                                actual_line - range.len()
-                                            };
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        (_, DiffLines::Both(info)) => {
-                            let len = info.right.len();
-                            let start = if is_right {
-                                info.right.start
-                            } else {
-                                info.left.start
-                            };
+    /// The row of the editor's content that a row of a line is drawn at. `None` if a diff hides it.
+    pub fn drawn_row(&self, rvline: RVLine) -> Option<usize> {
+        match self.diff_rows() {
+            None => Some(self.editor.vline_of_rvline(rvline).get()),
+            Some((rows, side)) => rows
+                .with_untracked(|rows| rows.row_of_line(side, rvline.line))
+                .map(|row| row + rvline.line_index),
+        }
+    }
 
-                            if let Some(skip) = info.skip.as_ref() {
-                                if current_visual_line + skip.start == visual_line {
-                                    return if bottom_affinity {
-                                        actual_line + skip.end
-                                    } else {
-                                        (actual_line + skip.start).saturating_sub(1)
-                                    };
-                                } else if current_visual_line + skip.start + 1
-                                    > visual_line
-                                {
-                                    return actual_line + visual_line
-                                        - current_visual_line;
-                                } else if current_visual_line + len - skip.len() + 1
-                                    >= visual_line
-                                {
-                                    return actual_line
-                                        + skip.end
-                                        + (visual_line
-                                            - current_visual_line
-                                            - skip.start
-                                            - 1);
-                                }
-                                actual_line += len;
-                                current_visual_line += len - skip.len() + 1;
-                            } else {
-                                if current_visual_line + len > visual_line {
-                                    return start
-                                        + (visual_line - current_visual_line);
-                                }
-                                current_visual_line += len;
-                                actual_line += len;
-                            }
-                        }
-                    }
-                    last_change = Some(change);
+    /// The row of a diff that `point` leads to and the height at which it is drawn: a place without
+    /// text leads to the last row of the line nearest to it. `None` in an editor that is no diff,
+    /// and in a diff that shows no line of this side.
+    fn row_of_point(&self, point: Point) -> Option<(RVLine, usize)> {
+        let (rows, side) = self.diff_rows()?;
+        let row = (point.y / self.line_height()).max(0.0) as usize;
+        let last_row = |line: usize| {
+            let layout = self.editor.text_layout_trigger(line, false);
+            RVLine::new(line, layout.line_count() - 1)
+        };
+        rows.with_untracked(|rows| {
+            let rvline = match rows.at(side, row) {
+                Place::Line { line, index } => {
+                    let line = line.min(self.editor.last_line());
+                    last_row(line).min(RVLine::new(line, index))
                 }
-                actual_line
-            }
+                Place::Hatch { line }
+                | Place::Beside { line }
+                | Place::Bar { line, .. } => last_row(line?),
+                Place::End => last_row(rows.shown(side, usize::MAX, false)?),
+            };
+            let first = rows.row_of_line(side, rvline.line)?;
+            Some((rvline, first + rvline.line_index))
         })
+    }
+
+    pub(crate) fn line_height(&self) -> f64 {
+        let config = self.common.config.get_untracked();
+        config.editor.line_height() as f64
+    }
+
+    /// `point`, or in a diff the point beside it on the row it leads to.
+    fn drawn_point(&self, point: Point) -> Point {
+        match self.row_of_point(point) {
+            Some((_, row)) => {
+                Point::new(point.x, (row as f64 + 0.5) * self.line_height())
+            }
+            None => point,
+        }
+    }
+
+    fn is_in_view(&self, rvline: RVLine) -> bool {
+        self.screen_lines()
+            .with_untracked(|lines| lines.info.contains_key(&rvline))
+    }
+
+    /// `state` with the pointer at [`Self::drawn_point`], which is where floem finds a line.
+    fn drawn_state(&self, state: &PointerState) -> PointerState {
+        let mut state = state.clone();
+        state.position.y =
+            self.drawn_point(state.logical_point()).y * state.scale_factor;
+        state
+    }
+
+    /// The offset `point` leads to, whether it is in the text, and the side of it.
+    fn offset_of_point(
+        &self,
+        mode: Mode,
+        point: Point,
+    ) -> (usize, bool, CursorAffinity) {
+        let Some((rvline, _)) = self.row_of_point(point) else {
+            return self.editor.offset_of_point(mode, point);
+        };
+        let to = self.drawn_point(point);
+        if self.is_in_view(rvline) {
+            let (offset, is_inside, affinity) =
+                self.editor.offset_of_point(mode, to);
+            let on_the_row = (to.y - point.y).abs() <= self.line_height() / 2.0;
+            return (offset, is_inside && on_the_row, affinity);
+        }
+        let x = ColPosition::Col(point.x);
+        let col = self
+            .editor
+            .rvline_horiz_col(rvline, &x, mode != Mode::Normal);
+        let offset = self.editor.offset_of_line_col(rvline.line, col);
+        (offset, false, CursorAffinity::Backward)
+    }
+
+    /// Lays out the lines a step can lead to, which can be hidden.
+    fn lay_out_around_carets(&self, cursor: &Cursor) {
+        self.lay_out_carets(cursor, 1);
+    }
+
+    /// Lays out the lines of a diff's carets and selections with `around` more to each side. floem
+    /// would do so when it needs them, take each for a line that is drawn, and with one above the
+    /// view it would shift the view.
+    pub fn lay_out_carets(&self, cursor: &Cursor, around: usize) {
+        let last_line = self.editor.last_line();
+        let lay_out = |offset: usize| {
+            // After an edit the carets can still be those of the text before.
+            let offset = offset.min(self.editor.rope_text().len());
+            let line = self.editor.line_of_offset(offset);
+            for line in line.saturating_sub(around)..=(line + around).min(last_line)
+            {
+                self.editor.text_layout_trigger(line, false);
+            }
+        };
+        match &cursor.mode {
+            CursorMode::Insert(selection) => {
+                for region in selection.regions() {
+                    lay_out(region.start);
+                    lay_out(region.end);
+                }
+            }
+            _ => {
+                lay_out(cursor.start_offset());
+                lay_out(cursor.offset());
+            }
+        }
+    }
+
+    /// Takes each caret that `movement` has put in a hidden line on to the next shown one, or back
+    /// to the last if there is none.
+    fn go_over_hidden_lines(
+        &self,
+        cursor: &mut Cursor,
+        movement: &Movement,
+        rows: &DiffRows,
+        side: Side,
+    ) {
+        let mode = cursor.get_mode();
+        let go = |offset, affinity: &mut CursorAffinity, horiz: Option<&_>| {
+            self.shown_offset(offset, affinity, horiz, movement, mode, rows, side)
+        };
+        match &mut cursor.mode {
+            CursorMode::Normal { offset, affinity }
+            | CursorMode::Visual {
+                end: offset,
+                affinity,
+                ..
+            } => *offset = go(*offset, affinity, cursor.horiz.as_ref()),
+            CursorMode::Insert(selection) => {
+                let mut shown = Selection::new();
+                for region in selection.regions() {
+                    let mut region = *region;
+                    let end =
+                        go(region.end, &mut region.affinity, region.horiz.as_ref());
+                    if region.is_caret() {
+                        region.start = end;
+                    }
+                    region.end = end;
+                    shown.add_region(region);
+                }
+                *selection = shown;
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn shown_offset(
+        &self,
+        mut offset: usize,
+        affinity: &mut CursorAffinity,
+        horiz: Option<&ColPosition>,
+        movement: &Movement,
+        mode: Mode,
+        rows: &DiffRows,
+        side: Side,
+    ) -> usize {
+        let editor = &self.editor;
+        let text = editor.rope_text();
+        let caret = mode != Mode::Normal;
+        let forward = matches!(
+            movement,
+            Movement::Down
+                | Movement::Right
+                | Movement::WordForward
+                | Movement::WordEndForward
+                | Movement::ParagraphForward
+                | Movement::DocumentEnd
+        );
+        // A word's step can end in the next hidden lines.
+        loop {
+            let line = text.line_of_offset(offset);
+            if !rows.hides(side, line) {
+                return offset;
+            }
+            let Some(to) = rows.shown(side, line, forward) else {
+                return offset;
+            };
+            let went_on = (to > line) == forward;
+            match movement {
+                Movement::Down | Movement::Up if went_on => {
+                    let rows = editor.text_layout_trigger(to, false).line_count();
+                    let index = if forward { 0 } else { rows - 1 };
+                    let rvline = RVLine::new(to, index);
+                    let start = ColPosition::Start;
+                    let horiz = horiz.unwrap_or(&start);
+                    let col = editor.rvline_horiz_col(rvline, horiz, caret);
+                    let offset = text.offset_of_line_col(to, col);
+                    let start = editor.rvline_info(rvline).interval.start;
+                    *affinity = match offset == start {
+                        true => CursorAffinity::Forward,
+                        false => CursorAffinity::Backward,
+                    };
+                    return offset;
+                }
+                Movement::WordForward if went_on => {
+                    let before = text.offset_of_line(to) - 1;
+                    offset = text.move_n_words_forward(before, 1);
+                }
+                Movement::WordEndForward if went_on => {
+                    let before = text.offset_of_line(to) - 1;
+                    offset = text.move_n_wordends_forward(before, 1, caret);
+                }
+                Movement::WordBackward if went_on => {
+                    let after = text.offset_of_line(to + 1);
+                    offset = text.move_n_words_backward(after, 1, mode);
+                }
+                _ if to > line => {
+                    *affinity = CursorAffinity::Backward;
+                    return text.offset_of_line(to);
+                }
+                _ => {
+                    *affinity = CursorAffinity::Forward;
+                    return text.line_end_offset(to, caret);
+                }
+            }
+        }
+    }
+
+    /// `point`, or for a selection that comes from below to a bar the line under the bar.
+    fn dragged_point(&self, point: Point) -> Point {
+        let Some((rows, side)) = self.diff_rows() else {
+            return point;
+        };
+        let line_height = self.line_height();
+        let row = (point.y / line_height).max(0.0) as usize;
+        rows.with_untracked(|rows| {
+            let Place::Bar {
+                below: Some(below), ..
+            } = rows.at(side, row)
+            else {
+                return point;
+            };
+            let from = self.cursor().with_untracked(|c| c.start_offset());
+            if self.editor.line_of_offset(from) < below {
+                return point;
+            }
+            let row = rows.row_of_line(side, below).unwrap_or(row);
+            Point::new(point.x, (row as f64 + 0.5) * line_height)
+        })
+    }
+
+    /// Whether `point` is on the bar that stands for a diff's hidden lines.
+    fn is_on_a_bar(&self, point: Point) -> bool {
+        self.diff_rows().is_some_and(|(rows, side)| {
+            let row = (point.y / self.line_height()).max(0.0) as usize;
+            let place = rows.with_untracked(|rows| rows.at(side, row));
+            matches!(place, Place::Bar { .. })
+        })
+    }
+
+    /// Follows a change of where a diff's lines stand.
+    pub fn track_diff_rows(&self) {
+        self.kind.with(|kind| {
+            if let EditorViewKind::Diff(diff) = kind {
+                diff.rows.track();
+            }
+        });
+    }
+
+    /// The rows of the editor's content.
+    pub fn drawn_rows(&self) -> usize {
+        match self.diff_rows() {
+            None => self.editor.last_vline().get() + 1,
+            Some((rows, _)) => rows.with_untracked(|rows| rows.height()),
+        }
     }
 
     pub fn jump_highlight(&self, direction: InlineFindDirection) {
@@ -3580,7 +3838,7 @@ impl KeyPressFocus for EditorData {
                     c,
                     &self.common.config.get_untracked(),
                 );
-                self.cursor().set(cursor);
+                self.set_cursor_after_edit(cursor);
 
                 if !c
                     .chars()
@@ -3723,6 +3981,18 @@ fn show_inline_completion(cmd: &EditCommand) -> bool {
     )
 }
 
+/// Whether a movement goes on from where the caret is, and not to a place of its own.
+fn is_step(movement: &Movement) -> bool {
+    !matches!(
+        movement,
+        Movement::Line(_)
+            | Movement::Offset(_)
+            | Movement::MatchPairs
+            | Movement::NextUnmatched(_)
+            | Movement::PreviousUnmatched(_)
+    )
+}
+
 // TODO(minor): Should we just put this on view, since it only requires those values?
 pub(crate) fn compute_screen_lines(
     config: ReadSignal<Arc<LapceConfig>>,
@@ -3821,228 +4091,80 @@ pub(crate) fn compute_screen_lines(
             }
         }
         EditorViewKind::Diff(diff_info) => {
-            // TODO: let lines in diff view be wrapped, possibly screen_lines should be impl'd
-            // on DiffEditorData
+            let side = diff_info.side();
+            let rows = diff_info.rows.get();
+            let last_line = text_prov.rope_text().last_line();
+            let shown = min_vline.get()..max_vline.get() + 1;
 
-            let mut y_idx = 0;
             let mut rvlines = Vec::new();
             let mut info = HashMap::new();
-            let mut diff_sections = Vec::new();
-            let mut last_change: Option<&DiffLines> = None;
-            let mut changes = diff_info.changes.iter().peekable();
-            let is_right = diff_info.is_right;
-
-            let line_y = |info: VLineInfo<()>, vline_y: usize| -> usize {
-                vline_y.saturating_sub(info.rvline.line_index * line_height)
-            };
-
-            while let Some(change) = changes.next() {
-                match (is_right, change) {
-                    (true, DiffLines::Left(range)) => {
-                        if let Some(DiffLines::Right(_)) = changes.peek() {
-                        } else {
-                            let len = range.len();
-                            diff_sections.push(DiffSection {
-                                y_idx,
-                                height: len,
-                                kind: DiffSectionKind::NoCode,
-                            });
-                            y_idx += len;
-                        }
+            let mut row = shown.start;
+            while row < shown.end {
+                let (line, index) = match rows.at(side, row) {
+                    Place::Line { line, index } if line <= last_line => {
+                        (line, index)
                     }
-                    (false, DiffLines::Right(range)) => {
-                        let len = if let Some(DiffLines::Left(r)) = last_change {
-                            range.len() - r.len().min(range.len())
-                        } else {
-                            range.len()
-                        };
-                        if len > 0 {
-                            diff_sections.push(DiffSection {
-                                y_idx,
-                                height: len,
-                                kind: DiffSectionKind::NoCode,
-                            });
-                            y_idx += len;
-                        }
+                    Place::End => break,
+                    _ => {
+                        row += 1;
+                        continue;
                     }
-                    (true, DiffLines::Right(range))
-                    | (false, DiffLines::Left(range)) => {
-                        // TODO: count vline count in the range instead
-                        let height = range.len();
-
-                        diff_sections.push(DiffSection {
-                            y_idx,
-                            height,
-                            kind: if is_right {
-                                DiffSectionKind::Added
-                            } else {
-                                DiffSectionKind::Removed
-                            },
-                        });
-
-                        let initial_y_idx = y_idx;
-                        // Mopve forward by the count given.
-                        y_idx += height;
-
-                        if y_idx < min_vline.get() {
-                            if is_right {
-                                if let Some(DiffLines::Left(r)) = last_change {
-                                    // TODO: count vline count in the other editor since this is skipping an amount dependent on those vlines
-                                    let len = r.len() - r.len().min(range.len());
-                                    if len > 0 {
-                                        diff_sections.push(DiffSection {
-                                            y_idx,
-                                            height: len,
-                                            kind: DiffSectionKind::NoCode,
-                                        });
-                                        y_idx += len;
-                                    }
-                                };
-                            }
-                            last_change = Some(change);
-                            continue;
-                        }
-
-                        let start_rvline =
-                            lines.rvline_of_line(&text_prov, range.start);
-
-                        // TODO: this wouldn't need to produce vlines if screen lines didn't
-                        // require them.
-                        let iter = lines
-                            .iter_rvlines_init(
-                                &text_prov,
-                                cache_rev,
-                                config_id,
-                                start_rvline,
-                                false,
-                            )
-                            .take_while(|vline_info| {
-                                vline_info.rvline.line < range.end
-                            })
-                            .enumerate();
-                        for (i, rvline_info) in iter {
-                            let rvline = rvline_info.rvline;
-                            if initial_y_idx + i < min_vline.0 {
-                                continue;
-                            }
-
-                            rvlines.push(rvline);
-                            let vline_y = (initial_y_idx + i) * line_height;
-                            info.insert(
-                                rvline,
-                                LineInfo {
-                                    y: line_y(rvline_info, vline_y) as f64 - y0,
-                                    vline_y: vline_y as f64 - y0,
-                                    vline_info: rvline_info,
-                                },
-                            );
-
-                            if initial_y_idx + i > max_vline.0 {
-                                break;
-                            }
-                        }
-
-                        if is_right {
-                            if let Some(DiffLines::Left(r)) = last_change {
-                                // TODO: count vline count in the other editor since this is skipping an amount dependent on those vlines
-                                let len = r.len() - r.len().min(range.len());
-                                if len > 0 {
-                                    diff_sections.push(DiffSection {
-                                        y_idx,
-                                        height: len,
-                                        kind: DiffSectionKind::NoCode,
-                                    });
-                                    y_idx += len;
-                                }
-                            };
-                        }
-                    }
-                    (_, DiffLines::Both(bothinfo)) => {
-                        let start = if is_right {
-                            bothinfo.right.start
-                        } else {
-                            bothinfo.left.start
-                        };
-                        let len = bothinfo.right.len();
-                        let diff_height = len
-                            - bothinfo
-                                .skip
-                                .as_ref()
-                                .map(|skip| skip.len().saturating_sub(1))
-                                .unwrap_or(0);
-                        if y_idx + diff_height < min_vline.get() {
-                            y_idx += diff_height;
-                            last_change = Some(change);
-                            continue;
-                        }
-
-                        let start_rvline = lines.rvline_of_line(&text_prov, start);
-
-                        let mut iter = lines
-                            .iter_rvlines_init(
-                                &text_prov,
-                                cache_rev,
-                                config_id,
-                                start_rvline,
-                                false,
-                            )
-                            .peekable();
-                        while let Some(rvline_info) = iter.next() {
-                            let line = rvline_info.rvline.line;
-
-                            if line >= start + len {
-                                break;
-                            }
-
-                            // Skip over the lines
-                            if let Some(skip) = bothinfo.skip.as_ref() {
-                                if Some(skip.start) == line.checked_sub(start) {
-                                    y_idx += 1;
-
-                                    // restart iterator after the skip
-                                    let start_rvline = lines.rvline_of_line(
-                                        &text_prov,
-                                        start + skip.end,
-                                    );
-
-                                    iter = lines
-                                        .iter_rvlines_init(
-                                            &text_prov,
-                                            cache_rev,
-                                            config_id,
-                                            start_rvline,
-                                            false,
-                                        )
-                                        .peekable();
-
-                                    continue;
-                                }
-                            }
-
-                            // Add the vline if it is within view
-                            if y_idx >= min_vline.get() {
-                                rvlines.push(rvline_info.rvline);
-                                let vline_y = y_idx * line_height;
-                                info.insert(
-                                    rvline_info.rvline,
-                                    LineInfo {
-                                        y: line_y(rvline_info, vline_y) as f64 - y0,
-                                        vline_y: vline_y as f64 - y0,
-                                        vline_info: rvline_info,
-                                    },
-                                );
-                            }
-
-                            y_idx += 1;
-
-                            if y_idx - 1 > max_vline.get() {
-                                break;
-                            }
-                        }
-                    }
+                };
+                let first = row - index;
+                // Not as the iterator below does, which takes the line for one above the view.
+                let layout = lines.get_init_text_layout(
+                    cache_rev, config_id, &text_prov, line, false,
+                );
+                // None are left in the empty space under the line.
+                let in_view = layout.line_count().saturating_sub(index);
+                let in_view = in_view.min(shown.end - row);
+                let line_rows = (in_view > 0).then(|| {
+                    lines.iter_rvlines_init(
+                        &text_prov,
+                        cache_rev,
+                        config_id,
+                        RVLine::new(line, index),
+                        false,
+                    )
+                });
+                for vline_info in line_rows.into_iter().flatten().take(in_view) {
+                    let rvline = vline_info.rvline;
+                    let vline_y = ((first + rvline.line_index) * line_height) as f64;
+                    rvlines.push(rvline);
+                    info.insert(
+                        rvline,
+                        LineInfo {
+                            y: (first * line_height) as f64 - y0,
+                            vline_y: vline_y - y0,
+                            vline_info,
+                        },
+                    );
                 }
-                last_change = Some(change);
+                // The next line, past the space there may be under this one.
+                row += 1;
+                while row < shown.end
+                    && matches!(rows.at(side, row), Place::Line { line: l, .. } if l == line)
+                {
+                    row += 1;
+                }
             }
+
+            let diff_sections = rows
+                .sections(side, shown)
+                .map(|section| DiffSection {
+                    y_idx: section.top,
+                    height: section.height,
+                    kind: match (section.kind, side) {
+                        (SectionKind::Hatch, _) => DiffSectionKind::NoCode,
+                        (SectionKind::Changed, Side::Left) => {
+                            DiffSectionKind::Removed
+                        }
+                        (SectionKind::Changed, Side::Right) => {
+                            DiffSectionKind::Added
+                        }
+                    },
+                })
+                .collect();
             ScreenLines {
                 lines: Rc::new(rvlines),
                 info: Rc::new(info),
