@@ -1746,6 +1746,10 @@ pub const ALL: &[Test] = &[
         an_untitled_file_deleted_after_its_first_save_is_marked,
     ),
     Test::headless_only(
+        "a_group_that_moves_up_two_splits_can_still_be_resized",
+        a_group_that_moves_up_two_splits_can_still_be_resized,
+    ),
+    Test::headless_only(
         "each_split_of_a_file_keeps_its_caret_over_a_restart",
         each_split_of_a_file_keeps_its_caret_over_a_restart,
     ),
@@ -13549,6 +13553,98 @@ fn two_carets_over_a_restart(unsaved: bool) {
     let mut lapce = Lapce::start(fixture);
     lapce.settle();
     assert_eq!(carets(&lapce), before);
+}
+
+/// A session can have a split with one group in it, inside another. The group's end leaves the split
+/// around it with one group, which goes up in its place.
+fn a_group_that_moves_up_two_splits_can_still_be_resized() {
+    use floem::reactive::{SignalGet, SignalUpdate, SignalWith};
+    use lapce_app::main_split::{MainSplitData, SplitContent};
+
+    let fixture = two_files();
+    let mut lapce = Lapce::start(fixture.clone());
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.run_command("Split Vertical");
+    lapce.close_the_last_window_by_request();
+    drop(lapce);
+
+    let sessions = std::fs::read_dir(find_folder(fixture.profile(), "workspaces"));
+    let sessions = sessions.unwrap().map(|entry| entry.unwrap().path());
+    let session = sessions
+        .map(|folder| folder.join("workspace_info"))
+        .find(|file| file.exists())
+        .expect("a session is saved");
+    let text = std::fs::read_to_string(&session).unwrap();
+    let mut info: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let group = info["split"]["children"][0].clone();
+    let split = |direction: &str, children: &[&serde_json::Value]| serde_json::json!({ "Split": { "direction": direction, "children": children } });
+    let inner = split("Vertical", &[&group]);
+    let outer = split("Horizontal", &[&inner, &group]);
+    info["split"]["children"] = serde_json::json!([outer, group]);
+    std::fs::write(&session, info.to_string()).unwrap();
+
+    let mut lapce = Lapce::start(fixture);
+    lapce.settle();
+    let root = |split: &MainSplitData| {
+        let splits = split.splits.get_untracked();
+        splits[&split.root_split].get_untracked().children
+    };
+    read_first_tab(&lapce, move |tab| {
+        let main_split = &tab.main_split;
+        let splits = main_split.splits.get_untracked();
+        let first = |content: SplitContent| match content {
+            SplitContent::Split(id) => splits[&id].get_untracked().children[0].1,
+            SplitContent::EditorTab(_) => panic!("a split"),
+        };
+        match first(first(root(main_split)[0].1)) {
+            SplitContent::EditorTab(id) => {
+                main_split.active_editor_tab.set(Some(id));
+            }
+            SplitContent::Split(_) => panic!("a group"),
+        };
+    });
+    lapce.settle();
+    lapce.run_command("Split Close");
+    lapce.settle();
+    let widths = |lapce: &Lapce| {
+        read_first_tab(lapce, move |tab| {
+            let groups = tab.main_split.editor_tabs.get_untracked();
+            let width = |(_, content): (_, SplitContent)| match content {
+                SplitContent::EditorTab(id) => {
+                    groups[&id].with_untracked(|group| group.layout_rect.width())
+                }
+                SplitContent::Split(_) => panic!("only groups are left"),
+            };
+            root(&tab.main_split)
+                .into_iter()
+                .map(width)
+                .collect::<Vec<_>>()
+        })
+    };
+    let before = widths(&lapce);
+    assert_eq!(before.len(), 2);
+    assert!((before[0] - before[1]).abs() < 2.0, "{before:?}");
+    read_first_tab(&lapce, move |tab| {
+        for ((size, _), to) in root(&tab.main_split).iter().zip([0.75, 0.25]) {
+            size.set(to);
+        }
+    });
+    lapce.settle();
+    let after = widths(&lapce);
+    assert!(after[0] > 2.5 * after[1], "{before:?}, then {after:?}");
+}
+
+fn find_folder(under: &std::path::Path, name: &str) -> std::path::PathBuf {
+    let mut folders = vec![under.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        if folder.file_name().is_some_and(|it| it == name) {
+            return folder;
+        }
+        let entries = std::fs::read_dir(&folder).unwrap();
+        let paths = entries.map(|entry| entry.unwrap().path());
+        folders.extend(paths.filter(|path| path.is_dir()));
+    }
+    panic!("no folder {name} under {under:?}");
 }
 
 /// Opens the theme's colours, whose view leaves editors behind that have ended, and closes them.

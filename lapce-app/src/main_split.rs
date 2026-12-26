@@ -1973,24 +1973,31 @@ impl MainSplitData {
         if split_len == 0 {
             self.split_remove(parent_split_id);
         } else if split_len == 1 {
-            let parent_parent_split_id =
-                parent_split.with_untracked(|split| split.parent_split)?;
-            let parent_parent_split =
-                splits.get(&parent_parent_split_id).copied()?;
-            let parent_split_index =
-                parent_parent_split.with_untracked(|split| {
-                    split.content_index(&SplitContent::Split(parent_split_id))
-                })?;
-            let orphan = parent_split
-                .try_update(|split| split.children.remove(0))
-                .unwrap();
-            self.split_content_set_parent(&orphan.1, parent_parent_split_id);
-            parent_parent_split.update(|parent_parent_split| {
-                parent_parent_split.children[parent_split_index] = orphan;
-            });
-            self.split_remove(parent_split_id);
+            self.split_replace_with_its_child(parent_split_id)?;
         }
 
+        Some(())
+    }
+
+    /// Puts what is left in a split in the place of the split, with the size it had there.
+    fn split_replace_with_its_child(&self, split_id: SplitId) -> Option<()> {
+        let splits = self.splits.get_untracked();
+        let split = splits.get(&split_id).copied()?;
+        let parent_split_id = split.with_untracked(|split| split.parent_split)?;
+        let parent_split = splits.get(&parent_split_id).copied()?;
+        let index = parent_split.with_untracked(|parent_split| {
+            parent_split.content_index(&SplitContent::Split(split_id))
+        })?;
+        let (_, orphan) =
+            split.try_update(|split| split.children.remove(0)).unwrap();
+        self.split_content_set_parent(&orphan, parent_split_id);
+        parent_split.update(|parent_split| {
+            // The child's own size signal ends with the split.
+            let size = parent_split.children[index].0.get_untracked();
+            parent_split.children[index] =
+                (parent_split.scope.create_rw_signal(size), orphan);
+        });
+        self.split_remove(split_id);
         Some(())
     }
 
@@ -2062,20 +2069,8 @@ impl MainSplitData {
         if split_children.is_empty() {
             self.split_remove(split_id);
         } else if split_children.len() == 1 {
-            if let Some(parent_split_id) = parent_split_id {
-                let parent_split = splits.get(&parent_split_id).copied()?;
-                let split_index = parent_split.with_untracked(|split| {
-                    split.content_index(&SplitContent::Split(split_id))
-                })?;
-                let (_, orphan) =
-                    split.try_update(|split| split.children.remove(0)).unwrap();
-                self.split_content_set_parent(&orphan, parent_split_id);
-                parent_split.update(|parent_split| {
-                    let size = parent_split.children[split_index].0.get_untracked();
-                    parent_split.children[split_index] =
-                        (parent_split.scope.create_rw_signal(size), orphan);
-                });
-                self.split_remove(split_id);
+            if parent_split_id.is_some() {
+                self.split_replace_with_its_child(split_id)?;
             }
         }
 
