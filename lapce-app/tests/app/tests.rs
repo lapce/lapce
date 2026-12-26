@@ -1090,6 +1090,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_caret_that_jumps_in_wrapped_prose_is_in_view", first_line::a_caret_that_jumps_in_wrapped_prose_is_in_view),
     Test::headless_only("wrapped_text_does_not_scroll_sideways", wrapped::wrapped_text_does_not_scroll_sideways),
     Test::headless_only("a_wrapped_commit_message_stays_in_its_box", wrapped::a_wrapped_commit_message_stays_in_its_box),
+    Test::headless_only("a_commit_message_higher_than_its_box_shows_its_caret", wrapped::a_commit_message_higher_than_its_box_shows_its_caret),
     Test::headless_only("wrapped_text_is_as_high_as_the_rows_that_are_known", wrapped::wrapped_text_is_as_high_as_the_rows_that_are_known),
     Test::headless_only("a_scroll_through_rows_that_are_known_lays_nothing_out", wrapped::a_scroll_through_rows_that_are_known_lays_nothing_out),
     Test::headless_only("the_end_of_the_scroll_goes_along_with_its_setting", wrapped::the_end_of_the_scroll_goes_along_with_its_setting),
