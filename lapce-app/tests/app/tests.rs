@@ -9,7 +9,7 @@ use crate::{
         CountingListener, Fixture, Lapce, bounds, count_nodes, find_node, has_node,
         logged, node_id, nodes, subtree,
     },
-    first_line, terminal,
+    first_line, line_errors, terminal,
 };
 
 pub const ALL: &[Test] = &[
@@ -1079,6 +1079,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("the_first_line_stays_when_all_lines_are_laid_out_anew_twice", first_line::the_first_line_stays_when_all_lines_are_laid_out_anew_twice),
     Test::headless_only("the_first_line_stays_over_a_change_above_it", first_line::the_first_line_stays_over_a_change_above_it),
     Test::headless_only("the_first_line_stays_over_a_change_above_it_where_lines_wrap", first_line::the_first_line_stays_over_a_change_above_it_where_lines_wrap),
+    Test::headless_only("a_letter_looks_at_the_errors_of_the_lines_in_view_alone", line_errors::a_letter_looks_at_the_errors_of_the_lines_in_view_alone),
     Test::headless_only("a_caret_that_jumps_in_wrapped_prose_is_in_a_narrow_and_high_view", first_line::a_caret_that_jumps_in_wrapped_prose_is_in_a_narrow_and_high_view),
     Test::headless_only("a_file_of_wrapped_prose_opened_at_a_line_shows_it", first_line::a_file_of_wrapped_prose_opened_at_a_line_shows_it),
     Test::headless_only("a_caret_that_jumps_into_a_long_line_is_in_a_high_view", first_line::a_caret_that_jumps_into_a_long_line_is_in_a_high_view),
@@ -4463,8 +4464,8 @@ fn marks(tab: &lapce_app::window_tab::WindowTabData) -> Marks {
     });
     let progresses = tab.progresses.get_untracked();
     let mut errors: Vec<_> = errors
-        .into_iter()
-        .map(|error| error.diagnostic.message)
+        .iter()
+        .map(|error| error.diagnostic.message.clone())
         .collect();
     errors.sort();
     (
@@ -6773,11 +6774,14 @@ fn the_status_bar_counts_errors_and_warnings() {
             .main_split
             .get_diagnostic_data(&path)
             .diagnostics
-            .set(im::vector![
-                diagnostic(DiagnosticSeverity::ERROR).into(),
-                diagnostic(DiagnosticSeverity::WARNING).into(),
-                diagnostic(DiagnosticSeverity::WARNING).into(),
-            ]);
+            .set(
+                im::vector![
+                    diagnostic(DiagnosticSeverity::ERROR).into(),
+                    diagnostic(DiagnosticSeverity::WARNING).into(),
+                    diagnostic(DiagnosticSeverity::WARNING).into(),
+                ]
+                .into(),
+            );
     });
     lapce.settle();
     let outline = lapce.snapshot();
@@ -7052,16 +7056,16 @@ fn each_state_reaches_the_semantics_stream_without_a_frame() {
                 .is_some_and(|n| n.value() == Some("main*")),
         );
 
-        main_split
-            .get_diagnostic_data(&a)
-            .diagnostics
-            .set(im::vector![
+        main_split.get_diagnostic_data(&a).diagnostics.set(
+            im::vector![
                 lsp_types::Diagnostic {
                     severity: Some(lsp_types::DiagnosticSeverity::ERROR),
                     ..lsp_types::Diagnostic::default()
                 }
                 .into()
-            ]);
+            ]
+            .into(),
+        );
         let update = updates.next_update();
         check(
             "the error count",
@@ -7091,16 +7095,16 @@ fn each_state_reaches_the_semantics_stream_without_a_frame() {
             }),
         );
 
-        main_split
-            .get_diagnostic_data(&b)
-            .diagnostics
-            .set(im::vector![
+        main_split.get_diagnostic_data(&b).diagnostics.set(
+            im::vector![
                 lsp_types::Diagnostic {
                     severity: Some(lsp_types::DiagnosticSeverity::WARNING),
                     ..lsp_types::Diagnostic::default()
                 }
                 .into()
-            ]);
+            ]
+            .into(),
+        );
         let update = updates.next_update();
         check(
             "the warning count",

@@ -3,7 +3,10 @@
 
 use std::{
     path::Path,
-    sync::{Arc, OnceLock},
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use floem::{
@@ -20,6 +23,17 @@ use crate::{app::AppData, db::LapceDb};
 /// Set, Lapce raises one floem disposed-reader diagnostic as it starts, a source for tests of the
 /// diagnostics check that no fix to Lapce removes.
 pub const RAISE_DIAGNOSTIC_VAR: &str = "LAPCE_TEST_RAISE_DIAGNOSTIC";
+
+static DIAGNOSTICS_LOOKED_AT: AtomicUsize = AtomicUsize::new(0);
+
+pub(crate) fn count_a_diagnostic_looked_at() {
+    DIAGNOSTICS_LOOKED_AT.fetch_add(1, Ordering::Relaxed);
+}
+
+/// How many diagnostics Lapce has looked at to find those of a line, since it started.
+pub fn diagnostics_looked_at() -> usize {
+    DIAGNOSTICS_LOOKED_AT.load(Ordering::Relaxed)
+}
 
 /// The start flags a test runs Lapce with, as `lapce` takes them on its command line.
 #[derive(Clone, Copy, Debug)]

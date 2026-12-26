@@ -41,7 +41,8 @@ use crate::{
     alert::AlertButton,
     code_lens::CodeLensData,
     command::InternalCommand,
-    doc::{DiagnosticData, Doc, DocContent, EditorDiagnostic},
+    diagnostics::{DiagnosticData, Diagnostics, EditorDiagnostic},
+    doc::{Doc, DocContent},
     editor::{
         EditorData, EditorViewKind,
         diff::DiffEditorData,
@@ -2544,7 +2545,7 @@ impl MainSplitData {
         } else {
             let diagnostic_data = DiagnosticData {
                 expanded: self.scope.create_rw_signal(true),
-                diagnostics: self.scope.create_rw_signal(im::Vector::new()),
+                diagnostics: self.scope.create_rw_signal(Diagnostics::default()),
             };
             self.diagnostics.update(|d| {
                 d.insert(path.to_path_buf(), diagnostic_data.clone());
