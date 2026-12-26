@@ -342,24 +342,25 @@ impl TerminalPanelData {
     }
 
     pub fn close_terminal(&self, term_id: &TermId) {
-        if let Some((_, tab, index, _)) = self.get_terminal_in_tab(term_id) {
+        if let Some((_, tab, index, terminal)) = self.get_terminal_in_tab(term_id) {
+            if tab.terminals.with_untracked(|terminals| terminals.len()) == 1 {
+                self.close_tab(Some(tab.terminal_tab_id));
+                return;
+            }
             let active = tab.active.get_untracked();
-            let (len, removed) = tab
+            let len = tab
                 .terminals
                 .try_update(|terminals| {
-                    let removed = terminals.remove(index);
-                    (terminals.len(), removed)
+                    terminals.remove(index);
+                    terminals.len()
                 })
                 .unwrap();
-            if len == 0 {
-                self.close_tab(Some(tab.terminal_tab_id));
-            } else {
-                dispose_after_update(removed.1.scope);
-                let new_active = active.min(len.saturating_sub(1));
-                if new_active != active {
-                    tab.active.set(new_active);
-                    self.update_debug_active_term();
-                }
+            terminal.stop();
+            dispose_after_update(terminal.scope);
+            let new_active = active.min(len.saturating_sub(1));
+            if new_active != active {
+                tab.active.set(new_active);
+                self.update_debug_active_term();
             }
         }
     }
@@ -508,6 +509,7 @@ impl TerminalPanelData {
             terminals[index] =
                 (new_terminal.scope.create_rw_signal(0), new_terminal);
         });
+        dispose_after_update(terminal.scope);
         self.debug.active_term.set(Some(new_term_id));
         self.focus_terminal(new_term_id);
         Some(())

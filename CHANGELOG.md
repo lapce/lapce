@@ -65,7 +65,7 @@
 - Fix Uninstall Plugin deleting the source folder of a plugin under development, as did an update of one linked into the plugins folder: only what is in the plugins folder goes
 - Fix a line of the search results sitting too high when it is too long for the panel
 - Fix Lapce's windows having no icon of their own in a Wayland dock. On X11 the window class is `dev.lapce.lapce` now, no longer `lapce`
-- Fix panic when dragging the terminal panel to another dock area (<https://github.com/lapce/lapce/issues/3338>)
+- Fix a crash, or the terminals being closed, on moving the terminal panel to another side (<https://github.com/lapce/lapce/issues/3338>)
 
 ## 0.4.6
 
