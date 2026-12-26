@@ -242,7 +242,13 @@ fn test_load_volt() {
             description: "very useful plugin".to_string(),
             icon: Some("icon.svg".to_string()),
             repository: Some("https://github.com/lapce".to_string()),
-            wasm: None,
+            // Its file is missing, which the start tells.
+            wasm: parent_path
+                .canonicalize()
+                .unwrap()
+                .join("lapce.wasm")
+                .to_str()
+                .map(ToOwned::to_owned),
             color_themes: Some(Vec::new()),
             icon_themes: Some(Vec::new()),
             dir: parent_path.canonicalize().ok(),
@@ -729,15 +735,18 @@ fn what_a_volt_writes_as_an_error_is_in_the_log() {
       (call $host_handle_stderr)
       (call $write (i32.const 2) (i32.const 5000) (i32.const 3))
       (call $host_handle_stderr)
+      (call $write (i32.const 2) (i32.const 5100) (i32.const 3))
       (call $tell (i32.const 5200) (i32.const 4))";
     let started = Started::new(folder.path(), &volt_that(WASI, 1, &texts, then));
     assert_eq!(started.told(), "told");
-    let of_volt: Vec<_> = heard
-        .try_iter()
+    // The last once it is done with the message, though it does not ask for it.
+    let next = || heard.recv_timeout(Duration::from_secs(10)).ok();
+    let of_volt: Vec<_> = std::iter::from_fn(next)
         .filter(|(target, _)| target == "lapce_proxy::plugin::wasi::test::volt")
         .map(|(_, text)| text)
+        .take(3)
         .collect();
-    assert_eq!(of_volt, ["onetwo", "one"]);
+    assert_eq!(of_volt, ["onetwo", "one", "two"]);
 }
 
 /// Starts a [`volt`] that does `end` after its first message, beside another, in a process of its
@@ -819,6 +828,50 @@ fn a_panic_is_told_by_the_plugins_own_text() {
         "Volt has stopped: thread '<unnamed>' panicked at src/main.rs:5:9: no server. \
          Reload Plugin starts it again."
     );
+}
+
+#[test]
+fn only_what_a_plugin_wrote_as_it_ended_is_the_reason() {
+    let panic =
+        "a line of its own\\nthread '<unnamed>' panicked at src/main.rs:5:9:\\nno";
+    let len = panic.replace("\\n", "\n").len();
+    let panics =
+        format!("(call $write (i32.const 2) (i32.const 5100) (i32.const {len}))");
+    let its_text = "thread '<unnamed>' panicked at src/main.rs:5:9: no";
+    for (at_end, why) in [(panics.as_str(), its_text), ("", "wasm trap: ")] {
+        let folder = tempfile::tempdir().unwrap();
+        let then = format!(
+            "(if (i32.eq (global.get $messages) (i32.const 2))
+              (then {at_end} unreachable))
+            (call $write (i32.const 2) (i32.const 5000) (i32.const 6))"
+        );
+        let texts = [(5000, "asked "), (5100, panic)];
+        let wat = volt_that(WASI, 0, &texts, &then);
+        let told = Started::new(folder.path(), &wat).told();
+        let stopped = format!("Volt has stopped: {why}");
+        assert!(told.starts_with(&stopped), "{told}");
+        assert!(!told.contains("asked"), "{told}");
+    }
+}
+
+#[test]
+fn a_plugin_without_its_wasm_file_is_told() {
+    let folder = tempfile::tempdir().unwrap();
+    let about = "name = \"volt\"\nversion = \"0.1.0\"\nauthor = \"test\"\n\
+                 display-name = \"Volt\"\ndescription = \"\"\nwasm = \"not-built.wasm\"\n";
+    fs::write(folder.path().join("volt.toml"), about).unwrap();
+    let volt = load_volt(folder.path()).unwrap();
+    let core_rpc = CoreRpcHandler::new();
+    let catalog =
+        PluginCatalogRpcHandler::new(core_rpc.clone(), ProxyRpcHandler::new());
+    start_or_tell(None, None, catalog, volt);
+    let Ok(CoreRpc::Notification(rpc)) = core_rpc.rx().try_recv() else {
+        panic!("nothing is told");
+    };
+    let CoreNotification::ShowMessage { message, .. } = *rpc else {
+        panic!("something else is told");
+    };
+    assert!(message.message.starts_with("Volt did not start: "));
 }
 
 #[test]

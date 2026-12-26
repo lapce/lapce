@@ -366,8 +366,11 @@ pub fn load_volt(path: &Path) -> Result<VoltMetadata> {
     let mut meta: VoltMetadata = toml::from_str(&contents)?;
 
     meta.dir = Some(path.clone());
+    // One whose file is missing keeps it, to be told apart from a theme.
     meta.wasm = meta.wasm.as_ref().and_then(|wasm| {
-        Some(path.join(wasm).canonicalize().ok()?.to_str()?.to_string())
+        let wasm = path.join(wasm);
+        let wasm = wasm.canonicalize().unwrap_or(wasm);
+        Some(wasm.to_str()?.to_string())
     });
     // FIXME: This does `meta.color_themes = Some([])` in case, for example,
     // it cannot find matching files, but in that case it should do `meta.color_themes = None`
@@ -443,17 +446,27 @@ pub fn reason(err: &anyhow::Error) -> String {
 
 fn one_line(text: &str) -> String {
     const LONGEST: usize = 200;
-    let words: Vec<_> = text
-        .lines()
-        .take_while(|line| !line.starts_with("note: "))
-        .flat_map(str::split_whitespace)
-        .collect();
+    let words: Vec<_> = text.split_whitespace().collect();
     let line = words.join(" ");
     let line = line.trim_end_matches('.');
     match line.char_indices().nth(LONGEST) {
         Some((end, _)) => format!("{}...", &line[..end]),
         None => line.to_string(),
     }
+}
+
+/// What a panic says of itself in `stderr`, in Rust's words or Go's.
+fn panic_text(stderr: &str) -> Option<String> {
+    let lines: Vec<_> = stderr
+        .lines()
+        .skip_while(|line| {
+            !line.contains(" panicked at ") && !line.starts_with("panic: ")
+        })
+        .take_while(|line| {
+            !line.starts_with("note: ") && !line.starts_with("goroutine ")
+        })
+        .collect();
+    (!lines.is_empty()).then(|| one_line(&lines.join(" ")))
 }
 
 /// Ends what waits for a volt once its thread ends.
@@ -559,7 +572,9 @@ pub fn start_volt(
         format!("lapce_proxy::plugin::wasi::{}::{}", meta.author, meta.name);
     let log_stderr = move || {
         let msg = String::from_utf8(stderr.read_all()).unwrap_or_default();
-        tracing_log::log::log!(target: &log_target, tracing_log::log::Level::Debug, "{msg}");
+        if !msg.is_empty() {
+            tracing_log::log::log!(target: &log_target, tracing_log::log::Level::Debug, "{msg}");
+        }
         msg
     };
     let to_log = log_stderr.clone();
@@ -600,12 +615,8 @@ pub fn start_volt(
             // After an exit or a panic its memory is in no state to go on with.
             if let Err(err) = handle_rpc.call(&mut store, ()) {
                 tracing::error!("the plugin {volt_id} has stopped: {err:?}");
-                // A panic says why there, and no one but the log was told of it.
-                let said = one_line(&log_stderr());
-                let why = match said.is_empty() || err.is::<I32Exit>() {
-                    true => reason(&err.into()),
-                    false => said,
-                };
+                let why =
+                    panic_text(&log_stderr()).unwrap_or_else(|| reason(&err.into()));
                 let message = ShowMessageParams {
                     typ: MessageType::ERROR,
                     message: format!(
@@ -620,6 +631,8 @@ pub fn start_volt(
                 });
                 return;
             }
+            // So that what it writes later is told from this.
+            log_stderr();
         }
     });
 
