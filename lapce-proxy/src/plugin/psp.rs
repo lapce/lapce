@@ -63,6 +63,7 @@ use serde_json::Value;
 use super::{
     PluginCatalogRpcHandler,
     lsp::{DocumentFilter, LspClient},
+    wasi::reason,
 };
 
 pub enum ResponseHandler<Resp, Error> {
@@ -104,6 +105,9 @@ impl<Resp, Error, F: Send + FnOnce(Result<Resp, Error>)> RpcCallback<Resp, Error
         (*self)(result)
     }
 }
+
+/// The error of a request that nobody is there to answer any more.
+pub const HAS_STOPPED: &str = "the plugin or language server has stopped";
 
 /// Why a server that has started did not get to its answer to `initialize`.
 pub const STOPPED_EARLY: &str = "it stopped before it was ready";
@@ -328,10 +332,6 @@ impl PluginServerRpcHandler {
         }
     }
 
-    pub fn has_io_ended(&self) -> bool {
-        self.io_ended.load(Ordering::SeqCst)
-    }
-
     /// Tells that the plugin takes no more messages. Whoever waits for its answer to a request,
     /// or sends one from now on, is given an error.
     pub fn end_io(&self) {
@@ -344,7 +344,7 @@ impl PluginServerRpcHandler {
         for handler in pending.into_values() {
             handler.invoke(Err(RpcError {
                 code: 0,
-                message: "the plugin or language server has stopped".to_string(),
+                message: HAS_STOPPED.to_string(),
             }));
         }
     }
@@ -370,6 +370,12 @@ impl PluginServerRpcHandler {
         if self.ended.load(Ordering::SeqCst) {
             self.drop_queued();
         }
+    }
+
+    /// What waits for a main loop.
+    #[cfg(test)]
+    pub fn queued(&self) -> Vec<PluginServerRpc> {
+        self.rpc_rx.try_iter().collect()
     }
 
     /// Drops what no main loop will take any more. What waits for an answer to it then ends.
@@ -1372,7 +1378,7 @@ impl PluginHostHandler {
                 spawner.handle_rpc(PluginServerRpc::Handler(
                     PluginHandlerNotification::SpawnedPluginFailed {
                         plugin_id,
-                        why: err.to_string(),
+                        why: reason(&err),
                     },
                 ));
             }

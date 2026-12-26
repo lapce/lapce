@@ -941,7 +941,9 @@ mod tests {
         plugin::{
             PluginCatalogNotification, PluginCatalogRpcHandler, PluginId,
             install_theme,
-            psp::PluginServerRpcHandler,
+            psp::{
+                PluginHandlerNotification, PluginServerRpc, PluginServerRpcHandler,
+            },
             remove_left_installs, uninstall_theme,
             wasi::{
                 load_volt, reason,
@@ -1622,6 +1624,12 @@ while read -r header; do
     touch "$file.initialized"
     continue
   fi
+  refusal="$(dirname "$0")/refusal"
+  if [ -e "$refusal" ]; then
+    answer="{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":$(cat "$refusal")}"
+    printf 'Content-Length: %s\r\n\r\n%s' "${#answer}" "$answer"
+    exit 1
+  fi
   result='{"capabilities":{"hoverProvider":true},"contents":"from the server"}'
   answer="{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$result}"
   printf 'Content-Length: %s\r\n\r\n%s' "${#answer}" "$answer"
@@ -1871,6 +1879,23 @@ done
         }
     }
 
+    /// It stops right after its answer, and that is no reason in place of its own.
+    #[cfg(unix)]
+    #[test]
+    fn a_server_that_refuses_to_start_is_told_in_its_own_words() {
+        if is_alone(
+            "plugin::catalog::tests::a_server_that_refuses_to_start_is_told_in_its_own_words",
+        ) {
+            let words = "no licence\n".repeat(40);
+            let refusal = serde_json::json!({ "code": -32600, "message": words });
+            let line = words.split_whitespace().collect::<Vec<_>>().join(" ");
+            let why = format!("{}...", &line[..200]);
+            servers_that_do_not_start_are_told(true, &why, |folder| {
+                fs::write(folder.join("refusal"), refusal.to_string()).unwrap();
+            });
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_plugin_goes_on_when_its_server_stops_as_soon_as_it_is_ready() {
@@ -1883,12 +1908,12 @@ done
             fs::write(folder.join("dies-after"), "initialize").unwrap();
         });
         let folder = proxy.volt.dir.as_ref().unwrap();
-        proxy.wait_until("the volt has gone on", || {
-            folder.join("answer-two").exists()
+        proxy.wait_until("the volt has gone on with two answers", || {
+            ["answer-one", "answer-two"].iter().all(|name| {
+                fs::read_to_string(folder.join(name))
+                    .is_ok_and(|text| !text.is_empty())
+            })
         });
-        for name in ["answer-one", "answer-two"] {
-            assert_ne!(fs::read_to_string(folder.join(name)).unwrap(), "");
-        }
     }
 
     /// A volt that waits for a server that does not answer `initialize` goes on when `end` ends it,
@@ -2364,6 +2389,21 @@ done
             catalog.plugins.keys().copied().collect::<HashSet<_>>(),
             ids.into()
         );
+
+        // The same of a server that the plugin waits for.
+        let (dead, _dead_messages) = started(Some(ids[0]));
+        let dead_id = dead.plugin_id;
+        let died = PluginCatalogNotification::ServerStopped(dead_id);
+        catalog.handle_notification(died);
+        catalog.handle_notification(loaded(dead));
+        let is_told = |rpc| {
+            let PluginServerRpc::Handler(rpc) = rpc else {
+                return false;
+            };
+            matches!(rpc, PluginHandlerNotification::SpawnedPluginFailed { plugin_id, .. }
+                if plugin_id == dead_id)
+        };
+        assert!(catalog.plugins[&ids[0]].queued().into_iter().any(is_told));
         proxy_rpc.shutdown();
     }
 }
