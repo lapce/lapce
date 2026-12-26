@@ -1084,6 +1084,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_caret_that_jumps_in_wrapped_prose_is_in_a_narrow_and_high_view", first_line::a_caret_that_jumps_in_wrapped_prose_is_in_a_narrow_and_high_view),
     Test::headless_only("a_file_of_wrapped_prose_opened_at_a_line_shows_it", first_line::a_file_of_wrapped_prose_opened_at_a_line_shows_it),
     Test::headless_only("a_file_that_is_loaded_and_opened_at_a_line_shows_it", first_line::a_file_that_is_loaded_and_opened_at_a_line_shows_it),
+    Test::headless_only("a_jump_back_in_wrapped_text_shows_its_caret", first_line::a_jump_back_in_wrapped_text_shows_its_caret),
     Test::headless_only("a_file_shown_beside_and_opened_at_a_line_shows_it", first_line::a_file_shown_beside_and_opened_at_a_line_shows_it),
     Test::headless_only("a_file_opened_at_a_place_of_the_scroll_goes_there", first_line::a_file_opened_at_a_place_of_the_scroll_goes_there),
     Test::headless_only("a_caret_that_jumps_into_a_long_line_is_in_a_high_view", first_line::a_caret_that_jumps_into_a_long_line_is_in_a_high_view),

@@ -420,6 +420,13 @@ pub fn a_file_opened_at_a_place_of_the_scroll_goes_there() {
     assert_eq!(shown, 400.0);
 }
 
+/// The place is of when the rows above it were known, and is another line's now.
+pub fn a_jump_back_in_wrapped_text_shows_its_caret() {
+    let mut lapce = loaded_prose("editor-width");
+    jump_to_line_150(&mut lapce, Some(Vec2::new(0.0, 5000.0)));
+    check_line_150_is_shown(&mut lapce);
+}
+
 pub fn a_file_shown_beside_and_opened_at_a_line_shows_it() {
     let settings = "[editor]\nwrap-style = \"editor-width\"\n";
     let fixture = Fixture::new()

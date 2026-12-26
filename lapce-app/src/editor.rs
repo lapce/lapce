@@ -77,7 +77,7 @@ use self::{
 use crate::{
     command::{CommandKind, InternalCommand, LapceCommand, LapceWorkbenchCommand},
     completion::CompletionStatus,
-    config::LapceConfig,
+    config::{LapceConfig, editor::WrapStyle},
     db::LapceDb,
     doc::{
         AfterSave, Doc, DocContent, DocumentHighlight, SaveBy, hold_within,
@@ -2345,8 +2345,11 @@ impl EditorData {
             .buffer
             .with_untracked(|buffer| position.to_offset(buffer));
         let config = self.common.config.get_untracked();
+        // A place in wrapped text is of when the rows above it were known. They are not in a new
+        // view, where it is another line's.
+        let is_wrapped = config.editor.wrap_style != WrapStyle::None;
         self.first_line
-            .caret_is_to_be_shown(scroll_offset.is_none());
+            .caret_is_to_be_shown(scroll_offset.is_none() || is_wrapped);
         self.cursor().set(if config.core.modal {
             Cursor::new(
                 CursorMode::Normal {
