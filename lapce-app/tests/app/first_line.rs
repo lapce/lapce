@@ -869,3 +869,36 @@ pub fn an_edit_above_the_end_of_wrapped_text_leaves_the_view() {
         assert_eq!(shown(&lapce), before);
     }
 }
+
+/// Rows of the lines above the view are not known in a new view, and it lays out some on its way.
+pub fn a_view_deep_in_wrapped_text_is_split_at_its_first_line() {
+    let line = |n: usize| {
+        format!(
+            "u{n:06} {}\n",
+            "words that go on and on ".repeat(1 + n * 7 % 16)
+        )
+    };
+    let text: String = (0..1200).map(line).collect();
+    let settings = "[editor]\nwrap-style = \"wrap-width\"\nwrap-width = 339\nfont-size = 21\nsticky-header = false\n";
+    let fixture = Fixture::new().file("a.txt", &text).settings(settings);
+    let mut lapce = Lapce::start(fixture);
+    resized_window_layout(&mut lapce, 1500, 950);
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.settle();
+    let mut wrong = Wrong::default();
+    for line in [428, 1110, 60, 777, 1105] {
+        jump(&lapce, line, 3);
+        lapce.settle();
+        for wheel in [-3.0, 2.0] {
+            turn_wheel(&lapce, 600.0, 180.0, 0.0, wheel);
+            lapce.settle();
+            let before = top(&lapce);
+            lapce.press_command_key("\\", &[]);
+            lapce.settle();
+            wrong.check(&lapce, &before, 2, &format!("{line} {wheel}"));
+            lapce.press_command_key("w", &[]);
+            lapce.settle();
+        }
+    }
+    wrong.assert_none();
+}

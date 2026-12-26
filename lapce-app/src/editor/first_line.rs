@@ -27,6 +27,9 @@ const ROUNDING: f64 = 1.0;
 /// hold it short.
 const TRIES: usize = 6;
 
+/// How many heights of the view the first line can be below it for the lines between to be laid out.
+const NEAR: f64 = 4.0;
+
 /// How many looks it takes at most till a scroll that was asked for is told.
 const TOLD_WITHIN: usize = 3;
 
@@ -229,9 +232,10 @@ impl EditorData {
             if first.turn.get() != turn {
                 return;
             }
-            let top = editor.first_line_top();
             let view = editor.viewport().get_untracked();
             let y0 = first.scrolled_to.get();
+            editor.lay_out_to_first_line(y0, view.height());
+            let top = editor.first_line_top();
             let sent_to = first.sent_to.take();
             // Till it is told, the view can be at its line and about to leave it.
             let goes_to = sent_to.map_or(y0, |(to, _)| to);
@@ -273,6 +277,26 @@ impl EditorData {
         };
         if !after_layout(self, look) {
             self.first_line.is_going.set(false);
+        }
+    }
+
+    /// Lays out the lines from where the view is to the first line, if that is near. A view that is
+    /// held short of the first line lays out the lines there, which pushes it on by their rows, and
+    /// would come only a line nearer at each try.
+    fn lay_out_to_first_line(&self, y0: f64, height: f64) {
+        let Some(top) = self.first_line_top() else {
+            return;
+        };
+        let Some(first) = self.held_line() else {
+            return;
+        };
+        if top - y0 < ROUNDING || top - y0 > NEAR * height {
+            return;
+        }
+        let row = (y0 / self.line_height()).max(0.0) as usize;
+        let from = self.editor.offset_of_vline(VLine(row));
+        for line in self.editor.line_of_offset(from)..first {
+            self.editor.text_layout(line);
         }
     }
 
