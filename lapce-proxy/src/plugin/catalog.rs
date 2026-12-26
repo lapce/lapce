@@ -1810,9 +1810,13 @@ done
         why: &str,
         prepare: impl FnOnce(&Path),
     ) {
-        let proxy = starting_two_servers(by_request, "", prepare);
+        // As the volt asks for it: the folder that the proxy has can be spelled in another way.
+        let mut program = PathBuf::new();
+        let proxy = starting_two_servers(by_request, "", |folder| {
+            program = folder.join("server");
+            prepare(folder);
+        });
         let folder = proxy.volt.dir.as_ref().unwrap();
-        let program = folder.join("server");
         let not_started =
             format!("{} could not be started: {why}", program.display());
         let mut told: Vec<_> =
