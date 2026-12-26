@@ -1303,6 +1303,10 @@ pub const ALL: &[Test] = &[
         an_autosave_that_keeps_failing_says_so_once,
     ),
     Test::headless_only(
+        "twenty_letters_leave_nobody_behind_who_holds_the_document",
+        twenty_letters_leave_nobody_behind_who_holds_the_document,
+    ),
+    Test::headless_only(
         "typing_goes_on_after_the_theme_color_settings_are_closed",
         typing_goes_on_after_the_theme_color_settings_are_closed,
     ),
@@ -12636,6 +12640,34 @@ fn open_and_close_theme_colors(lapce: &mut Lapce) {
         tab.main_split.editor_tab_child_close_active();
     });
     lapce.settle();
+}
+
+/// Each asks the proxy for hints, code actions and more, and gets errors, as nobody serves the file.
+fn twenty_letters_leave_nobody_behind_who_holds_the_document() {
+    let mut lapce = Lapce::start(two_files());
+    editor_on_a_txt(&mut lapce);
+    lapce.focus_editor();
+    let holders = |lapce: &Lapce| {
+        use floem::reactive::SignalGet;
+        read_first_tab(lapce, |tab| {
+            let editor = tab.main_split.active_editor.get_untracked().unwrap();
+            // A copy of the document has the one, a handle to it the other.
+            let doc = std::rc::Rc::strong_count(&editor.doc());
+            (std::rc::Rc::strong_count(&tab.common), doc)
+        })
+    };
+    let mut type_a_letter = |lapce: &mut Lapce| {
+        lapce.press_key("x", &[]);
+        lapce.settle();
+        std::thread::sleep(Duration::from_millis(20));
+        lapce.settle();
+    };
+    type_a_letter(&mut lapce);
+    let before = holders(&lapce);
+    for _ in 0..20 {
+        type_a_letter(&mut lapce);
+    }
+    assert_eq!(holders(&lapce), before);
 }
 
 fn typing_goes_on_after_the_theme_color_settings_are_closed() {
