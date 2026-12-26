@@ -81,7 +81,11 @@ mod tests {
         parser.set_language(&tree_sitter_json::language()).unwrap();
         let tree = parser.parse("[\"a\", \"b\", 1234]", None).unwrap();
         let array = tree.root_node().child(0).unwrap();
-        for text in ["", "\u{5b57}\u{2192}", "\u{1f980}\u{5b57}\u{2192}\u{1f980}\u{1f980}"] {
+        for text in [
+            "",
+            "\u{5b57}\u{2192}",
+            "\u{1f980}\u{5b57}\u{2192}\u{1f980}\u{1f980}",
+        ] {
             let rope = Rope::from(text);
             for n in 0..array.child_count() {
                 let node = array.child(n).unwrap();
