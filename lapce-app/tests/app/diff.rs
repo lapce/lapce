@@ -1287,6 +1287,39 @@ pub fn a_higher_window_keeps_an_editors_first_line() {
     }
 }
 
+/// The bottom panel is as high as the text without its last row, so that the view gets as high as
+/// its content was.
+pub fn an_editor_scrolls_to_its_end_after_the_bottom_panel_goes() {
+    let text: String = (0..15).map(|n| format!("line {n}\n")).collect();
+    let mut lapce = Lapce::start(Fixture::new().file("b.txt", &text));
+    resized_window_layout(&mut lapce, 1100, 800);
+    open_confirmed(&mut lapce, "b.txt");
+    lapce.wait_until_app("b.txt has its text", |lapce| {
+        lapce.document_text("b.txt").is_some_and(|t| !t.is_empty())
+    });
+    lapce.settle();
+    let view = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| {
+            let editor = tab.main_split.active_editor.get_untracked().unwrap();
+            let origin = editor.window_origin().get_untracked();
+            (editor.viewport().get_untracked(), origin)
+        })
+    };
+    for height in [700, 800, 910, 1000] {
+        resized_window_layout(&mut lapce, 1100, height);
+        let low = view(&lapce).0.height();
+        lapce.run_command("Toggle Bottom Panel");
+        lapce.settle();
+        let (shown, origin) = view(&lapce);
+        assert_eq!((shown.height() - low).round(), 300.0);
+        turn_wheel(&lapce, origin.x + 50.0, origin.y + 60.0, 0.0, -1000.0);
+        lapce.settle();
+        assert_eq!(view(&lapce).0.y0, 300.0, "{height} high");
+        lapce.run_command("Toggle Bottom Panel");
+        lapce.settle();
+    }
+}
+
 /// The rows stay as they are, so nothing tells the diff of the change.
 pub fn a_higher_window_keeps_the_first_line_of_a_diff_that_wraps_at_a_width() {
     let [left, right] = ["was", "now"].map(long_and_short);
