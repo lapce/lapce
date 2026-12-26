@@ -75,6 +75,7 @@
 - Fix a diff's split showing its hidden lines as they were at first, and with the right side in front
 - Fix a diff left open whose old side could be empty after a restart
 - Fix a freeze after typing into a file before its text was there, as with a large file or a remote workspace
+- Fix wrapped text in view moving by some lines, now and then, on a change of the text above it
 - Fix Vim's line commands, such as `dd`, taking lines out of a read-only file's view
 - Fix a breakpoint going to the new line when one is put in right above its own
 - Fix Disable For Workspace being forgotten at a restart, with the plugins disabled everywhere taken as the workspace's own

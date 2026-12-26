@@ -27,6 +27,9 @@ const ROUNDING: f64 = 1.0;
 /// hold it short.
 const TRIES: usize = 6;
 
+/// How many looks it takes at most till a scroll that was asked for is told.
+const TOLD_WITHIN: usize = 3;
+
 /// The start of the first row in view, as it was when the view was last scrolled.
 #[derive(Clone, Copy, Debug)]
 struct Held {
@@ -45,6 +48,8 @@ pub struct FirstLine {
     /// Where the scroll view has the view. The editor's `viewport` is of the scroll view before,
     /// till a new one has told.
     scrolled_to: Cell<f64>,
+    /// Where the view was last sent, and how many looks more to wait for it to be told.
+    sent_to: Cell<Option<(f64, usize)>>,
     /// Set while the rows are new and the view is not yet at its line. What it does then is no
     /// scroll of a person.
     is_going: Cell<bool>,
@@ -83,6 +88,13 @@ impl EditorData {
         let view = self.viewport().get_untracked();
         let first = &self.first_line;
         first.scrolled_to.set(view.y0);
+        if first
+            .sent_to
+            .get()
+            .is_some_and(|(to, _)| (to - view.y0).abs() < ROUNDING)
+        {
+            first.sent_to.set(None);
+        }
         let doc = self.doc().buffer_id;
         let is_there =
             |held: Held| held.doc == doc && (held.at - view.y0).abs() < ROUNDING;
@@ -168,12 +180,29 @@ impl EditorData {
             let top = editor.first_line_top();
             let view = editor.viewport().get_untracked();
             let y0 = first.scrolled_to.get();
+            let sent_to = first.sent_to.take();
+            // Till it is told, the view can be at its line and about to leave it.
+            let goes_to = sent_to.map_or(y0, |(to, _)| to);
+            if let Some(top) = top
+                && (top - goes_to).abs() >= ROUNDING
+                && tries > 0
+            {
+                first.sent_to.set(Some((top, TOLD_WITHIN)));
+                editor.scroll_to().set(Some(Vec2::new(view.x0, top)));
+                return editor.look_at_first_line(turn, tries - 1, true);
+            }
+            if let Some((to, looks)) = sent_to
+                && looks > 0
+            {
+                first.sent_to.set(Some((to, looks - 1)));
+                return editor.look_at_first_line(turn, tries, has_scrolled);
+            }
+            // The content was not yet as high as it will be, and held the view short.
             if let Some(top) = top
                 && (top - y0).abs() >= ROUNDING
                 && tries > 0
             {
-                editor.scroll_to().set(Some(Vec2::new(view.x0, top)));
-                return editor.look_at_first_line(turn, tries - 1, true);
+                return editor.look_at_first_line(turn, tries, has_scrolled);
             }
             if first.is_new.take() {
                 return editor.look_at_first_line(turn, tries, has_scrolled);
@@ -198,6 +227,7 @@ pub fn keep_first_line(editor: RwSignal<EditorData>) {
     // The scroll view is new, and the editor can have been in another one.
     let first = editor.with_untracked(|editor| editor.first_line.clone());
     first.scrolled_to.set(0.0);
+    first.sent_to.set(None);
     first.is_new.set(true);
     let room = Memo::new(move |_| {
         let viewport = editor.with(EditorData::viewport);

@@ -5,7 +5,10 @@ use floem::{
     kurbo::Vec2,
     reactive::{SignalGet, SignalUpdate, SignalWith},
 };
-use lapce_app::{editor::EditorData, window_tab::WindowTabData};
+use lapce_app::{
+    editor::{EditorData, view::after_layout},
+    window_tab::WindowTabData,
+};
 use lapce_core::{
     buffer::rope_text::RopeText, cursor::CursorAffinity, editor::EditType,
     selection::Selection,
@@ -290,6 +293,84 @@ pub fn the_first_line_stays_over_letters_typed_in_view() {
 
 pub fn the_first_line_stays_over_letters_typed_in_view_where_lines_wrap() {
     over_letters(true);
+}
+
+/// The scroll after the one letter is not yet told when the lines are laid out for it.
+pub fn the_first_line_stays_over_each_letter_above_it_at_many_places() {
+    let line = |n: usize| match n % 3 {
+        0 => format!("line {n}\n"),
+        _ => format!("line {n} {}\n", "and more words ".repeat(12 + n % 7 * 8)),
+    };
+    let text: String = (0..200).map(line).collect();
+    let settings =
+        "[editor]\nwrap-style = \"editor-width\"\nsticky-header = false\n";
+    let fixture = Fixture::new().file("a.txt", &text).settings(settings);
+    let mut lapce = Lapce::start(fixture);
+    resized_window_layout(&mut lapce, 1300, 800);
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.settle();
+    let origin = read_first_tab(&lapce, |tab| {
+        editors(tab)[0].window_origin().get_untracked()
+    });
+    let mut wrong = Wrong::default();
+    for step in 0..80 {
+        let by = if step % 4 == 3 { 2.3 } else { -1.7 };
+        turn_wheel(&lapce, origin.x + 60.0, origin.y + 60.0, 0.0, by);
+        lapce.settle();
+        let before = top(&lapce);
+        for n in 0..2 {
+            edit(&mut lapce, 0, "x");
+            wrong.check(&lapce, &before, 1, &format!("step {step}, letter {n}"));
+        }
+    }
+    wrong.assert_none();
+}
+
+/// Runs `f` after so many layouts, or looks at what is laid out.
+fn after_layouts(
+    editor: EditorData,
+    count: usize,
+    f: impl FnOnce(&EditorData) + 'static,
+) {
+    let of = editor.clone();
+    after_layout(&editor, move || match count {
+        0 => f(&of),
+        _ => after_layouts(of, count - 1, f),
+    });
+}
+
+/// Something lays a wrapped line above the view out, or has all lines laid out anew, at any time
+/// while the view goes back to its line after an edit.
+pub fn the_first_line_stays_whenever_the_rows_above_it_change() {
+    let mut wrong = Wrong::default();
+    let mut lapce = start(true);
+    scroll_down(&mut lapce);
+    let before = top(&lapce);
+    for lays_out in [true, false] {
+        for count in 0..12 {
+            read_first_tab(&lapce, move |tab| {
+                let editor = editors(tab).remove(0);
+                let doc = editor.doc();
+                let offset = doc.buffer.with_untracked(|b| b.offset_of_line(3));
+                let at = Selection::caret(offset, CursorAffinity::Backward);
+                doc.do_raw_edit(&[(at, "x")], EditType::InsertChars);
+                after_layouts(editor, count, move |editor| {
+                    if lays_out {
+                        let first = editor.screen_lines().get_untracked().lines[0];
+                        for line in first.line - 4..first.line {
+                            editor.editor.text_layout(line);
+                        }
+                    } else {
+                        editor.doc().init_diagnostics();
+                    }
+                });
+            });
+            lapce.settle();
+            let what = if lays_out { "laid out" } else { "all anew" };
+            wrong.check(&lapce, &before, 1, &format!("{what} after {count}"));
+        }
+    }
+    wrong.assert_none();
 }
 
 /// As the sticky header does, for the lines it paints.
