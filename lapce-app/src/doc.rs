@@ -2565,15 +2565,24 @@ impl CommonAction for Doc {
         register: &mut Register,
     ) {
         let copies = matches!(motion_mode, MotionMode::Yank { .. });
+        // A delete places the cursor itself.
+        let places = matches!(motion_mode, MotionMode::Delete { .. });
         let run = move |buffer: &mut Buffer| {
-            Action::execute_motion_mode(
+            let deltas = Action::execute_motion_mode(
                 cursor,
                 buffer,
                 motion_mode,
                 range,
                 is_vertical,
                 register,
-            )
+            );
+            if !places {
+                for (_, delta, _) in &deltas {
+                    cursor.apply_delta(delta);
+                    cursor.horiz = None;
+                }
+            }
+            deltas
         };
         let deltas = if copies {
             self.loaded_buffer(run)
