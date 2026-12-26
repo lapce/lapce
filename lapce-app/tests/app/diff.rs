@@ -401,6 +401,32 @@ pub fn a_jump_into_hidden_lines_shows_them() {
     assert_level(&sides(&lapce), "after a jump");
 }
 
+/// The line jumped to is laid out while it is still hidden, above the first one in view.
+pub fn a_jump_above_the_first_line_in_view_leaves_the_sides_level() {
+    let [left, right] = ["was", "now"].map(|changed| {
+        let line = |n: usize| match n {
+            30 | 80 | 130 => format!("{changed} {n}\n"),
+            n => long(&format!("line {n}")),
+        };
+        (0..150).map(line).collect::<String>()
+    });
+    let mut lapce = open_two_files(&left, &right, 1100, 1100);
+    for (right, line) in [(true, 0), (true, 5), (false, 59), (false, 10), (true, 11)]
+    {
+        diff_editor(&lapce, move |diff| {
+            let kind = CommandKind::Move(MoveCommand::GotoLineDefaultFirst);
+            let command = LapceCommand { kind, data: None };
+            let side = if right { &diff.right } else { &diff.left };
+            side.run_command(&command, Some(line + 1), Default::default());
+        });
+        lapce.settle();
+        let when = format!("line {line}, right {right}");
+        assert_scrolled_as_told(&mut lapce, &when);
+        assert_caret_in_view(&lapce, right, &when);
+        assert_level(&sides(&lapce), &when);
+    }
+}
+
 pub fn a_jump_into_hidden_lines_out_of_view_goes_there() {
     let mut lapce = open_with_bars();
     resized_window_layout(&mut lapce, 1500, 700);
