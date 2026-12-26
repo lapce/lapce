@@ -1,13 +1,19 @@
 //! The terminal panel moved to another side, and terminals that are closed.
 
-use floem::reactive::{SignalGet, SignalWith};
+use std::{collections::HashMap, rc::Rc};
+
+use floem::reactive::{SignalGet, SignalUpdate, SignalWith};
 use lapce_app::{
     command::InternalCommand,
-    debug::{RunDebugConfigs, RunDebugMode},
+    debug::{DapData, RunDebugConfigs, RunDebugMode, RunDebugProcess},
     panel::{kind::PanelKind, position::PanelPosition},
     terminal::data::TerminalData,
 };
-use lapce_rpc::terminal::TermId;
+use lapce_rpc::{
+    dap_types::{StackFrame, Stopped, ThreadId},
+    proxy::{ProxyNotification, ProxyRpc, ProxyRpcHandler},
+    terminal::TermId,
+};
 
 use crate::{
     driver::{Fixture, Lapce, bounds, nodes},
@@ -292,6 +298,11 @@ fn close_each_way(moved: bool) {
             .count()
     };
     assert_eq!(left(&lapce), 2, "moved: {moved}");
+    assert_eq!(
+        terminals(&lapce).1,
+        1,
+        "the last one that is left is active"
+    );
 
     // One of a split, by the X of the debug panel.
     let id = ids[1];
@@ -314,6 +325,76 @@ fn close_each_way(moved: bool) {
     }
     wait_for_shells(&mut lapce, 0);
     assert_eq!(still_alive(&lapce), Vec::<&str>::new(), "moved: {moved}");
+}
+
+/// The debug terminal is the first of a split and has a proxy of its own, which nobody reads but
+/// the test. The other is the tests' shell.
+pub fn a_closed_debug_terminal_of_a_split_ends_its_session() {
+    let mut lapce = Lapce::start(two_files());
+    lapce.settle();
+    let path = lapce.fixture.workspace().join("a.txt");
+    let proxy = ProxyRpcHandler::new();
+    let sent = proxy.clone();
+    let (id, dap_id) = read_first_tab(&lapce, move |tab| {
+        let toml = "[[configs]]\nname = \"stands\"\nprogram = \"cat\"\n";
+        let configs: RunDebugConfigs = toml::from_str(toml).unwrap();
+        let config = configs.configs[0].clone();
+        let dap_id = config.dap_id;
+        let run = RunDebugProcess {
+            mode: RunDebugMode::Debug,
+            config,
+            stopped: false,
+            created: std::time::Instant::now(),
+            is_prelaunch: false,
+        };
+        let mut common = (*tab.common).clone();
+        common.proxy = proxy;
+        let group = tab.terminal.active_tab(false).unwrap();
+        let terminal = TerminalData::new_run_debug(
+            group.scope,
+            tab.workspace.clone(),
+            Some(run),
+            None,
+            Rc::new(common),
+        );
+        let id = terminal.term_id;
+        let index = terminal.scope.create_rw_signal(0);
+        group
+            .terminals
+            .update(|terminals| terminals.push_front((index, terminal)));
+        let debug = &tab.terminal.debug;
+        let dap = DapData::new(tab.scope, dap_id, id, tab.common.clone());
+        debug.daps.update(|daps| {
+            daps.insert(dap_id, dap.clone());
+        });
+        tab.terminal.focus_terminal(id);
+        let thread = ThreadId::default();
+        let frame = serde_json::json!({
+            "id": 1, "name": "main", "line": 1, "column": 1, "source": { "path": path },
+        });
+        let frame: StackFrame = serde_json::from_value(frame).unwrap();
+        let stopped = serde_json::json!({ "reason": "step", "threadId": thread });
+        let stopped: Stopped = serde_json::from_value(stopped).unwrap();
+        let frames = HashMap::from([(thread, vec![frame])]);
+        dap.stopped(tab.scope, &stopped, &frames, &[]);
+        (id, dap_id)
+    });
+    lapce.settle();
+    let marker =
+        |lapce: &Lapce| read_first_tab(lapce, |tab| tab.terminal.breakline.get());
+    assert!(marker(&lapce).is_some(), "the debugger stands at a line");
+    assert_eq!(terminals(&lapce).2, 0, "the debug terminal is active");
+
+    with_first_tab(&mut lapce, move |tab| tab.terminal.close_terminal(&id));
+    assert_eq!(terminals(&lapce).0[0].len(), 1);
+    assert_eq!(marker(&lapce), None, "the marker goes with the session");
+    let active =
+        read_first_tab(&lapce, |tab| tab.terminal.debug.active_term.get_untracked());
+    assert_eq!(active, None);
+    let stops = sent.rx().try_iter().filter(|message| {
+        matches!(message, ProxyRpc::Notification(ProxyNotification::DapStop { dap_id: stopped }) if *stopped == dap_id)
+    });
+    assert_eq!(stops.count(), 1);
 }
 
 pub fn a_restarted_run_ends_the_state_of_the_one_before() {

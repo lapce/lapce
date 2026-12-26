@@ -38,6 +38,10 @@ pub const ALL: &[Test] = &[
         terminal::a_split_terminal_starts_the_default_profile,
     ),
     Test::headless_only(
+        "a_closed_debug_terminal_of_a_split_ends_its_session",
+        terminal::a_closed_debug_terminal_of_a_split_ends_its_session,
+    ),
+    Test::headless_only(
         "a_restarted_run_ends_the_state_of_the_one_before",
         terminal::a_restarted_run_ends_the_state_of_the_one_before,
     ),
