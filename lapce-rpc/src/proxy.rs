@@ -8,8 +8,8 @@ use std::{
 };
 
 use crossbeam_channel::{Receiver, Sender};
+use floem_rope::RopeDelta;
 use indexmap::IndexMap;
-use lapce_xi_rope::RopeDelta;
 use lsp_types::{
     CallHierarchyIncomingCall, CallHierarchyItem, CodeAction, CodeActionResponse,
     CodeLens, CompletionItem, Diagnostic, DocumentHighlight, DocumentSymbolResponse,

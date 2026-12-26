@@ -13,6 +13,7 @@ use std::{
 };
 
 use anyhow::{Result, anyhow};
+use floem_rope::{Rope, RopeDelta};
 use jsonrpc_lite::{Id, Params};
 use lapce_core::directory::Directory;
 use lapce_rpc::{
@@ -21,7 +22,6 @@ use lapce_rpc::{
     plugin::{PluginId, VoltID, VoltInfo, VoltMetadata},
     style::LineStyle,
 };
-use lapce_xi_rope::{Rope, RopeDelta};
 use lsp_types::{
     DocumentFilter, InitializeParams, InitializedParams, MessageType,
     ShowMessageParams, TextDocumentContentChangeEvent, TextDocumentIdentifier, Url,

@@ -15,6 +15,7 @@ use floem::{
         visual_line::{RVLine, TextLayoutProvider},
     },
 };
+use floem_rope::{Interval, Rope, spans::SpansBuilder};
 use lapce_app::{
     command::{CommandKind, InternalCommand, LapceCommand},
     doc::{Doc, DocContent, DocHistory},
@@ -38,7 +39,6 @@ use lapce_core::{
     selection::{SelRegion, Selection},
 };
 use lapce_rpc::plugin::VoltID;
-use lapce_xi_rope::{Interval, Rope, spans::SpansBuilder};
 use lsp_types::{InlayHint, InlayHintLabel};
 
 use crate::{

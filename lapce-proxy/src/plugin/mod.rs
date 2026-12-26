@@ -22,6 +22,7 @@ use anyhow::{Result, anyhow};
 use crossbeam_channel::{Receiver, Sender};
 use dyn_clone::DynClone;
 use flate2::read::GzDecoder;
+use floem_rope::{Rope, RopeDelta};
 use lapce_core::directory::Directory;
 use lapce_rpc::{
     RequestId, RpcError,
@@ -32,7 +33,6 @@ use lapce_rpc::{
     style::LineStyle,
     terminal::TermId,
 };
-use lapce_xi_rope::{Rope, RopeDelta};
 use lsp_types::{
     CallHierarchyClientCapabilities, CallHierarchyIncomingCall,
     CallHierarchyIncomingCallsParams, CallHierarchyItem, CallHierarchyPrepareParams,

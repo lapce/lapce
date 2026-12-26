@@ -7003,7 +7003,7 @@ fn each_state_reaches_the_semantics_stream_without_a_frame() {
 
         editor_a
             .doc()
-            .reload(lapce_xi_rope::Rope::from("changed\n"), false);
+            .reload(floem_rope::Rope::from("changed\n"), false);
         let update = updates.next_update();
         check(
             "a.txt's tab modified",
@@ -7015,7 +7015,7 @@ fn each_state_reaches_the_semantics_stream_without_a_frame() {
         let _ = updates.next_update();
         editor_b
             .doc()
-            .reload(lapce_xi_rope::Rope::from("changed b\n"), false);
+            .reload(floem_rope::Rope::from("changed b\n"), false);
         let update = updates.next_update();
         check(
             "the editor's value",
@@ -7079,7 +7079,7 @@ fn each_state_reaches_the_semantics_stream_without_a_frame() {
         tab.palette
             .input_editor
             .doc()
-            .reload(lapce_xi_rope::Rope::from("typed"), false);
+            .reload(floem_rope::Rope::from("typed"), false);
         lapce.app.settle().unwrap();
         let update = updates.next_update();
         check(
@@ -7987,7 +7987,7 @@ fn replace_all_of_spaces_joins_no_lines() {
 
 fn switched_find(is_regex: bool) {
     use floem::reactive::{SignalGet, SignalUpdate, SignalWith};
-    use lapce_xi_rope::find::CaseMatching;
+    use floem_rope::find::CaseMatching;
     let mut lapce = searched("cat Cat cats Cats\n", "Cat", is_regex);
     let mut found = Vec::new();
     for (case, whole) in [
@@ -8797,7 +8797,7 @@ fn an_inline_completion_ends_with_the_text_it_is_for() {
     wait_for_inline_completion(&lapce, "rintln", (1, 1));
     with_active_editor(&lapce, |editor| {
         let doc = editor.doc();
-        doc.reload(lapce_xi_rope::Rope::from("\u{f6}"), true);
+        doc.reload(floem_rope::Rope::from("\u{f6}"), true);
     });
     lapce.settle();
     assert_eq!(inline_completion(&lapce), None, "its text is gone");
@@ -8925,7 +8925,7 @@ fn set_tree(doc: &lapce_app::doc::Doc) {
             .unwrap();
     let text = doc
         .buffer
-        .with_untracked(|b| lapce_xi_rope::Rope::from(b.to_string()));
+        .with_untracked(|b| floem_rope::Rope::from(b.to_string()));
     let mut syntax = Syntax::from_language(LapceLanguage::Json);
     syntax.layers = Some(SyntaxLayers::new(Some(&text), Arc::new(config)));
     syntax.rev = doc.rev();
@@ -12317,7 +12317,7 @@ fn a_commit_of_a_folder_of_a_repository_clears_the_list() {
         let editor = &tab.source_control.editor;
         editor
             .doc()
-            .reload(lapce_xi_rope::Rope::from("Changes"), false);
+            .reload(floem_rope::Rope::from("Changes"), false);
         tab.source_control.commit();
     });
     lapce.wait_for("no changes", |o| {
@@ -12486,7 +12486,7 @@ fn commit_and(
     });
     with_first_tab(lapce, move |tab| {
         let doc = tab.source_control.editor.doc();
-        doc.reload(lapce_xi_rope::Rope::from("Mine\n"), false);
+        doc.reload(floem_rope::Rope::from("Mine\n"), false);
         tab.source_control.commit();
         then(&tab.source_control);
     });
@@ -12713,7 +12713,7 @@ fn a_commit_of_a_renamed_file_has_both_its_names() {
     );
     with_first_tab(&mut lapce, |tab| {
         let doc = tab.source_control.editor.doc();
-        doc.reload(lapce_xi_rope::Rope::from("Rename"), false);
+        doc.reload(floem_rope::Rope::from("Rename"), false);
         tab.source_control.commit();
     });
     lapce.wait_for("no change mark", |o| {

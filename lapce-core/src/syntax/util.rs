@@ -1,4 +1,4 @@
-use lapce_xi_rope::{Rope, rope::ChunkIter};
+use floem_rope::{Rope, rope::ChunkIter};
 use tree_sitter::TextProvider;
 
 pub struct RopeChunksIterBytes<'a> {
@@ -46,7 +46,7 @@ pub(super) fn bytes_from(text: &Rope, offset: usize) -> &[u8] {
 mod tests {
     use std::sync::{Arc, atomic::AtomicUsize};
 
-    use lapce_xi_rope::Rope;
+    use floem_rope::Rope;
     use tree_sitter::{InputEdit, Parser, Point, TextProvider};
 
     use super::{RopeProvider, bytes_from};

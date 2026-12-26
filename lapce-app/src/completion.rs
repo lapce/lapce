@@ -5,11 +5,11 @@ use floem::{
     reactive::{ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
     views::editor::{id::EditorId, text::Document},
 };
+use floem_rope::{DeltaElement, LinesMetric, RopeDelta};
 use lapce_core::{
     buffer::rope_text::RopeText, movement::Movement, rope_text_pos::RopeTextPosition,
 };
 use lapce_rpc::{plugin::PluginId, proxy::ProxyRpcHandler};
-use lapce_xi_rope::{DeltaElement, LinesMetric, RopeDelta};
 use lsp_types::{
     CompletionItem, CompletionResponse, CompletionTextEdit, InsertTextFormat,
     Position,
@@ -457,7 +457,7 @@ fn leaves_what_is_before(delta: &RopeDelta, offset: usize) -> bool {
 mod tests {
     use std::ops::Range;
 
-    use lapce_xi_rope::{Rope, RopeDelta};
+    use floem_rope::{Rope, RopeDelta};
 
     use super::leaves_what_is_before;
 

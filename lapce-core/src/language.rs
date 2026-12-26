@@ -2178,7 +2178,7 @@ mod tests {
     #[test]
     #[ignore = "requires installed Verilog and VHDL grammars and highlight queries"]
     fn test_hdl_highlighting() {
-        use lapce_xi_rope::Rope;
+        use floem_rope::Rope;
 
         use crate::syntax::Syntax;
 

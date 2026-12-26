@@ -13,6 +13,7 @@ use std::{
 use alacritty_terminal::{event::WindowSize, event_loop::Msg};
 use anyhow::{Context, Result, anyhow, bail};
 use crossbeam_channel::Sender;
+use floem_rope::{Rope, find::is_multiline_regex};
 use git2::{
     DiffFindOptions, DiffOptions, ErrorCode::NotFound, FileMode, IndexEntry,
     IndexTime, Oid, Repository, RepositoryOpenFlags, Status, build::CheckoutBuilder,
@@ -36,7 +37,6 @@ use lapce_rpc::{
     style::{LineStyle, SemanticStyles},
     terminal::TermId,
 };
-use lapce_xi_rope::{Rope, find::is_multiline_regex};
 use lsp_types::{
     CancelParams, MessageType, NumberOrString, Position, Range, ShowMessageParams,
     TextDocumentItem, Url,
@@ -2600,6 +2600,7 @@ mod tests {
         time::Duration,
     };
 
+    use floem_rope::{Rope, RopeDelta};
     use lapce_rpc::{
         RpcError,
         buffer::BufferId,
@@ -2612,7 +2613,6 @@ mod tests {
         },
         source_control::{DiffInfo, FileDiff, FileDiffKind},
     };
-    use lapce_xi_rope::{Rope, RopeDelta};
     use lsp_types::{InlineCompletionTriggerKind, Location, Position, Range, Url};
     use parking_lot::Mutex;
 
@@ -2934,7 +2934,7 @@ mod tests {
             Update {
                 path: path.clone(),
                 delta: RopeDelta::simple_edit(
-                    lapce_xi_rope::Interval::new(0, 0),
+                    floem_rope::Interval::new(0, 0),
                     Rope::from("a"),
                     0,
                 ),

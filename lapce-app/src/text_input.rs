@@ -25,12 +25,12 @@ use floem::{
     views::Decorators,
     window::Window,
 };
+use floem_rope::Rope;
 use lapce_core::{
     buffer::rope_text::RopeText,
     cursor::{Cursor, CursorAffinity, CursorMode},
     selection::Selection,
 };
-use lapce_xi_rope::Rope;
 
 use crate::{
     config::{LapceConfig, color::LapceColor},

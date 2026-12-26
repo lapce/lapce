@@ -1,12 +1,12 @@
 use std::{borrow::Cow, ops::Range, path::PathBuf, str::FromStr};
 
 use floem::reactive::{RwSignal, Scope, SignalGet, SignalUpdate, SignalWith};
+use floem_rope::{DeltaElement, Rope, RopeDelta, Transformer};
 use lapce_core::{
     buffer::{Buffer, rope_text::RopeText},
     rope_text_pos::RopeTextPosition,
     selection::Selection,
 };
-use lapce_xi_rope::{DeltaElement, Rope, RopeDelta, Transformer};
 use lsp_types::InsertTextFormat;
 
 use crate::{config::LapceConfig, doc::Doc, editor::EditorData, snippet::Snippet};
@@ -242,7 +242,7 @@ mod tests {
     use std::ops::Range;
 
     use floem::reactive::Scope;
-    use lapce_xi_rope::{Rope, RopeDelta};
+    use floem_rope::{Rope, RopeDelta};
     use lsp_types::InsertTextFormat;
 
     use super::{InlineCompletionData, InlineCompletionItem};

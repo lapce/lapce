@@ -30,6 +30,10 @@ use floem::{
         view::{ScreenLines, ScreenLinesBase},
     },
 };
+use floem_rope::{
+    DeltaElement, Interval, Rope, RopeDelta, Transformer,
+    spans::{Spans, SpansBuilder},
+};
 use itertools::Itertools;
 use lapce_core::{
     buffer::{
@@ -63,10 +67,6 @@ use lapce_rpc::{
     plugin::PluginId,
     proxy::ProxyResponse,
     style::{LineStyle, LineStyles, Style},
-};
-use lapce_xi_rope::{
-    DeltaElement, Interval, Rope, RopeDelta, Transformer,
-    spans::{Spans, SpansBuilder},
 };
 use lsp_types::{
     CodeActionOrCommand, CodeLens, Diagnostic, DiagnosticSeverity,
@@ -2389,7 +2389,7 @@ impl DocumentPhantom for Doc {
             .map(|(interval, inlay_hint)| {
                 let (col, affinity) = self.buffer.with_untracked(|b| {
                     let mut cursor =
-                        lapce_xi_rope::Cursor::new(b.text(), interval.start);
+                        floem_rope::Cursor::new(b.text(), interval.start);
 
                     let next_char = cursor.peek_next_codepoint();
                     let prev_char = cursor.prev_codepoint();
@@ -3134,13 +3134,13 @@ mod tests {
         },
     };
 
+    use floem_rope::{Rope, RopeDelta};
     use lapce_core::{
         buffer::InvalLines,
         cursor::{Cursor, CursorAffinity, CursorMode},
         mode::VisualMode,
         selection::Selection,
     };
-    use lapce_xi_rope::{Rope, RopeDelta};
 
     use super::{Change, extra_styles_for_range, move_cursor, offset_within};
 

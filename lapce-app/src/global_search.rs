@@ -5,10 +5,10 @@ use floem::{
     ui_events::keyboard::Modifiers,
     views::VirtualVector,
 };
+use floem_rope::Rope;
 use indexmap::IndexMap;
 use lapce_core::{mode::Mode, selection::Selection};
 use lapce_rpc::proxy::{ProxyResponse, SearchMatch};
-use lapce_xi_rope::Rope;
 
 use crate::{
     command::{CommandExecuted, CommandKind},

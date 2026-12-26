@@ -23,7 +23,7 @@ itertools          = { workspace = true }
 lapce-core         = { workspace = true }
 lapce-proxy        = { workspace = true }
 lapce-rpc          = { workspace = true }
-lapce-xi-rope      = { workspace = true }
+floem_rope         = { workspace = true }
 lsp-types          = { workspace = true }
 notify             = { workspace = true }
 once_cell          = { workspace = true }

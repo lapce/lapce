@@ -18,7 +18,7 @@ use std::{
 };
 
 use arc_swap::ArcSwap;
-use lapce_xi_rope::Rope;
+use floem_rope::Rope;
 use once_cell::sync::Lazy;
 use regex::Regex;
 use tree_sitter::{

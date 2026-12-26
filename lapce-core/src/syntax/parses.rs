@@ -8,7 +8,7 @@ use std::{
     },
 };
 
-use lapce_xi_rope::{
+use floem_rope::{
     Rope, RopeDelta,
     delta::{DeltaElement, Transformer},
 };
@@ -195,9 +195,7 @@ impl Parsed {
 
 #[cfg(test)]
 mod tests {
-    use lapce_xi_rope::{
-        Delta, DeltaBuilder, Interval, Rope, RopeDelta, spans::Spans,
-    };
+    use floem_rope::{Delta, DeltaBuilder, Interval, Rope, RopeDelta, spans::Spans};
 
     use super::{MOST_EDITS, Parse, Parses};
     use crate::syntax::{Syntax, edit::SyntaxEdit, tests::json};
