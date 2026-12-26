@@ -1710,10 +1710,7 @@ impl FetchedVolt {
             if is_there && try_for_five_seconds(|| fs::rename(&old, &place)).is_err()
             {
                 let kept = self.folder.into_path().join("old");
-                return Err(anyhow!(
-                    "{err}. The version from before is in {}",
-                    kept.display()
-                ));
+                return Err(not_put_back(&kept, &err));
             }
             return Err(err.into());
         }
@@ -1722,6 +1719,12 @@ impl FetchedVolt {
         }
         load_volt(&place)
     }
+}
+
+/// The place comes first, as the end of a long message is cut.
+fn not_put_back(kept: &Path, err: &std::io::Error) -> anyhow::Error {
+    let kept = kept.display();
+    anyhow!("the old version is in {kept}, and cannot be put back: {err}")
 }
 
 const FETCHED: &str = ".install-";

@@ -922,7 +922,7 @@ mod tests {
             psp::PluginServerRpcHandler,
             remove_left_installs, uninstall_theme,
             wasi::{
-                load_volt,
+                load_volt, reason,
                 tests::{is_alone, volt},
             },
         },
@@ -1876,7 +1876,6 @@ done
         }
         let folder = tempfile::tempdir().unwrap();
         let (place, swapped) = swap_and(folder.path(), |_, new| {
-            fs::create_dir(new).unwrap();
             let about = "name = \"volt\"\nversion = \"0.2.0\"\nauthor = \"test\"\n\
                          display-name = \"Volt\"\ndescription = \"\"\n";
             let written = new.with_file_name("written");
@@ -1902,10 +1901,16 @@ done
             fs::write(place.join("other"), "").unwrap();
             fs::create_dir(new).unwrap();
         });
-        let told = swapped.unwrap_err().to_string();
-        let kept = told.split("The version from before is in ").nth(1);
+        let told = reason(&swapped.unwrap_err());
+        let kept = told.split("the old version is in ").nth(1);
+        let kept = kept.and_then(|told| told.split(", and").next());
         let kept = Path::new(kept.expect(&told));
         assert_eq!(load_volt(kept).unwrap().version, "0.1.0");
+
+        // Windows has long reasons, and what is told is cut.
+        let long = std::io::Error::other("long ".repeat(50));
+        let told = reason(&crate::plugin::not_put_back(kept, &long));
+        assert!(told.contains(&format!("{},", kept.display())), "{told}");
 
         // Nor does a later install remove it, as it does with others of that age.
         let plugins = Directory::plugins_directory().unwrap();
