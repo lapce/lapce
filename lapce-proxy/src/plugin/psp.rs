@@ -179,6 +179,8 @@ pub struct PluginServerRpcHandler {
     /// Set once the main loop has ended.
     ended: Arc<AtomicBool>,
     io_tx: Sender<JsonRpc>,
+    /// Set once nothing takes what `io_tx` is given.
+    io_ended: Arc<AtomicBool>,
     id: Arc<AtomicU64>,
     server_pending: Arc<Mutex<HashMap<Id, ResponseHandler<Value, RpcError>>>>,
 }
@@ -288,6 +290,7 @@ impl PluginServerRpcHandler {
             rpc_rx,
             ended: Arc::new(AtomicBool::new(false)),
             io_tx,
+            io_ended: Arc::new(AtomicBool::new(false)),
             id: Arc::new(AtomicU64::new(0)),
             server_pending: Arc::new(Mutex::new(HashMap::new())),
         };
@@ -315,6 +318,27 @@ impl PluginServerRpcHandler {
         }
         let msg = JsonRpc::request_with_params(id, method, params);
         self.send_server_rpc(msg);
+        // The end can have come before the request was pending.
+        if self.io_ended.load(Ordering::SeqCst) {
+            self.end_pending();
+        }
+    }
+
+    /// Tells that the plugin takes no more messages. Whoever waits for its answer to a request,
+    /// or sends one from now on, is given an error.
+    pub fn end_io(&self) {
+        self.io_ended.store(true, Ordering::SeqCst);
+        self.end_pending();
+    }
+
+    fn end_pending(&self) {
+        let pending = std::mem::take(&mut *self.server_pending.lock());
+        for handler in pending.into_values() {
+            handler.invoke(Err(RpcError {
+                code: 0,
+                message: "the plugin has stopped".to_string(),
+            }));
+        }
     }
 
     fn send_server_notification(&self, method: &str, params: Params) {
@@ -323,6 +347,9 @@ impl PluginServerRpcHandler {
     }
 
     fn send_server_rpc(&self, msg: JsonRpc) {
+        if self.io_ended.load(Ordering::SeqCst) {
+            return;
+        }
         if let Err(err) = self.io_tx.send(msg) {
             tracing::error!("{:?}", err);
         }
@@ -622,7 +649,8 @@ pub fn handle_plugin_server_message(
 
 struct SaveRegistration {
     include_text: bool,
-    filters: Vec<DocumentFilter>,
+    /// `None` for the files that the server serves.
+    filters: Option<Vec<DocumentFilter>>,
 }
 
 #[derive(Default)]
@@ -877,7 +905,8 @@ impl PluginHostHandler {
     }
 
     fn check_save_capability(&self, language_id: &str, path: &Path) -> (bool, bool) {
-        if self.document_supported(Some(language_id), Some(path)) {
+        let is_served = self.document_supported(Some(language_id), Some(path));
+        if is_served {
             let (should_send, include_text) = self
                 .server_capabilities
                 .text_document_sync
@@ -896,11 +925,16 @@ impl PluginHostHandler {
                     }
                 })
                 .unwrap_or((false, false));
-            return (should_send, include_text);
+            if should_send {
+                return (true, include_text);
+            }
         }
 
         if let Some(options) = self.server_registrations.save.as_ref() {
-            for filter in options.filters.iter() {
+            let Some(filters) = &options.filters else {
+                return (is_served, options.include_text && is_served);
+            };
+            for filter in filters {
                 if (filter.language_id.is_none()
                     || filter.language_id.as_deref() == Some(language_id))
                     && (filter.pattern.is_none()
@@ -939,8 +973,7 @@ impl PluginHostHandler {
                             s.iter()
                                 .map(DocumentFilter::from_lsp_filter_loose)
                                 .collect()
-                        })
-                        .unwrap_or_default(),
+                        }),
                 });
             }
             _ => {
@@ -1148,12 +1181,17 @@ impl PluginHostHandler {
             PublishDiagnostics::METHOD => {
                 let diagnostics: PublishDiagnosticsParams =
                     serde_json::from_value(serde_json::to_value(params)?)?;
-                self.catalog_rpc.core_rpc.publish_diagnostics(diagnostics);
+                let plugin_id = self.server_rpc.plugin_id;
+                self.catalog_rpc
+                    .given
+                    .lock()
+                    .publish(plugin_id, diagnostics);
             }
             Progress::METHOD => {
                 let progress: ProgressParams =
                     serde_json::from_value(serde_json::to_value(params)?)?;
-                self.catalog_rpc.core_rpc.work_done_progress(progress);
+                let plugin_id = self.server_rpc.plugin_id;
+                self.catalog_rpc.given.lock().progress(plugin_id, progress);
             }
             ShowMessage::METHOD => {
                 let message: ShowMessageParams =
@@ -1462,19 +1500,24 @@ mod tests {
     use std::{path::Path, sync::Arc, thread, time::Duration};
 
     use jsonrpc_lite::{Id, JsonRpc, Params};
-    use lapce_rpc::{plugin::VoltID, style::LineStyle};
+    use lapce_rpc::{
+        core::CoreRpcHandler, plugin::VoltID, proxy::ProxyRpcHandler,
+        style::LineStyle,
+    };
     use lapce_xi_rope::{Rope, RopeDelta};
     use lsp_types::{
         SemanticTokens, TextDocumentContentChangeEvent, TextDocumentIdentifier,
         VersionedTextDocumentIdentifier,
     };
     use parking_lot::Mutex;
+    use serde_json::{Value, json};
 
     use super::{
-        PathBuf, PluginHandlerNotification, PluginServerHandler,
+        PathBuf, PluginHandlerNotification, PluginHostHandler, PluginServerHandler,
         PluginServerRpcHandler, ResponseSender, RpcCallback, RpcError,
         handle_plugin_server_message,
     };
+    use crate::plugin::PluginCatalogRpcHandler;
 
     /// Keeps each request's answer to itself, as a plugin host does while a language server
     /// starts, and tells `asked` of it.
@@ -1632,5 +1675,49 @@ mod tests {
         host.mainloop(&mut handler);
         let answer = answer.recv_timeout(BOUND).expect("the request ends");
         assert!(matches!(answer, Ok(None)), "{answer:?}");
+    }
+
+    /// The files are the server's own by the protocol, when it names none.
+    #[test]
+    fn a_server_that_names_no_files_for_its_saves_is_told_of_its_own() {
+        let volt = || VoltID {
+            author: "test".to_string(),
+            name: "volt".to_string(),
+        };
+        let (core_rpc, proxy_rpc) = (CoreRpcHandler::new(), ProxyRpcHandler::new());
+        let (io_tx, _) = crossbeam_channel::unbounded();
+        let mut host = PluginHostHandler::new(
+            None,
+            None,
+            volt(),
+            "Volt".to_string(),
+            vec![lsp_types::DocumentFilter {
+                language: None,
+                scheme: None,
+                pattern: Some("**/*.txt".to_string()),
+            }],
+            core_rpc.clone(),
+            PluginServerRpcHandler::new(volt(), None, None, io_tx),
+            PluginCatalogRpcHandler::new(core_rpc, proxy_rpc),
+        );
+        let register = |host: &mut PluginHostHandler, selector: Value| {
+            let options =
+                json!({ "includeText": true, "documentSelector": selector });
+            host.register_capability(lsp_types::Registration {
+                id: "saves".to_string(),
+                method: "textDocument/didSave".to_string(),
+                register_options: Some(options),
+            })
+            .unwrap();
+        };
+        let told = |host: &PluginHostHandler| {
+            ["/a.txt", "/b.md"]
+                .map(|path| host.check_save_capability("", Path::new(path)))
+        };
+        assert_eq!(told(&host), [(false, false); 2]);
+        register(&mut host, Value::Null);
+        assert_eq!(told(&host), [(true, true), (false, false)]);
+        register(&mut host, json!([{ "pattern": "**/*.md" }]));
+        assert_eq!(told(&host), [(false, false), (true, true)]);
     }
 }

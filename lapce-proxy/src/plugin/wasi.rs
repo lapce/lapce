@@ -1,13 +1,14 @@
+mod pipe;
 #[cfg(test)]
 pub mod tests;
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::HashMap,
     fs,
-    io::{Read, Seek, Write},
+    io::Read,
     path::{Path, PathBuf},
     process,
-    sync::{Arc, RwLock},
+    sync::Arc,
     thread,
 };
 
@@ -16,22 +17,24 @@ use jsonrpc_lite::{Id, Params};
 use lapce_core::directory::Directory;
 use lapce_rpc::{
     RpcError,
+    core::CoreRpcHandler,
     plugin::{PluginId, VoltID, VoltInfo, VoltMetadata},
     style::LineStyle,
 };
 use lapce_xi_rope::{Rope, RopeDelta};
 use lsp_types::{
-    DocumentFilter, InitializeParams, InitializedParams,
-    TextDocumentContentChangeEvent, TextDocumentIdentifier, Url,
+    DocumentFilter, InitializeParams, InitializedParams, MessageType,
+    ShowMessageParams, TextDocumentContentChangeEvent, TextDocumentIdentifier, Url,
     VersionedTextDocumentIdentifier, WorkDoneProgressParams, WorkspaceFolder,
-    notification::Initialized, request::Initialize,
+    notification::{Initialized, ShowMessage},
+    request::Initialize,
 };
 use parking_lot::Mutex;
 use psp_types::{Notification, Request};
-use serde_json::Value;
 use wasi_experimental_http_wasmtime::{HttpCtx, HttpState};
-use wasmtime_wasi::WasiCtxBuilder;
+use wasmtime_wasi::{FsPerms, I32Exit, WasiCtxBuilder, p0, p1};
 
+use self::pipe::WasiPipe;
 use super::{
     PluginCatalogRpcHandler, client_capabilities,
     psp::{
@@ -41,43 +44,6 @@ use super::{
     volt_icon,
 };
 use crate::plugin::psp::PluginServerRpcHandler;
-
-#[derive(Default)]
-pub struct WasiPipe {
-    buffer: VecDeque<u8>,
-}
-
-impl WasiPipe {
-    pub fn new() -> Self {
-        Self::default()
-    }
-}
-
-impl Read for WasiPipe {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        let amt = std::cmp::min(buf.len(), self.buffer.len());
-        for (i, byte) in self.buffer.drain(..amt).enumerate() {
-            buf[i] = byte;
-        }
-        Ok(amt)
-    }
-}
-
-impl Write for WasiPipe {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.buffer.extend(buf);
-        Ok(buf.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-impl Seek for WasiPipe {
-    fn seek(&mut self, _pos: std::io::SeekFrom) -> std::io::Result<u64> {
-        Err(std::io::Error::other("can not seek in a pipe"))
-    }
-}
 
 pub struct Plugin {
     #[allow(dead_code)]
@@ -400,8 +366,11 @@ pub fn load_volt(path: &Path) -> Result<VoltMetadata> {
     let mut meta: VoltMetadata = toml::from_str(&contents)?;
 
     meta.dir = Some(path.clone());
+    // One whose file is missing keeps it, to be told apart from a theme.
     meta.wasm = meta.wasm.as_ref().and_then(|wasm| {
-        Some(path.join(wasm).canonicalize().ok()?.to_str()?.to_string())
+        let wasm = path.join(wasm);
+        let wasm = wasm.canonicalize().unwrap_or(wasm);
+        Some(wasm.to_str()?.to_string())
     });
     // FIXME: This does `meta.color_themes = Some([])` in case, for example,
     // it cannot find matching files, but in that case it should do `meta.color_themes = None`
@@ -441,6 +410,74 @@ pub fn enable_volt(
     Ok(())
 }
 
+/// Starts `meta` and tells the person if it does not start.
+pub fn start_or_tell(
+    workspace: Option<PathBuf>,
+    configurations: Option<HashMap<String, serde_json::Value>>,
+    plugin_rpc: PluginCatalogRpcHandler,
+    meta: VoltMetadata,
+) {
+    // A theme, which has nothing to start.
+    if meta.wasm.is_none() {
+        return;
+    }
+    let (core_rpc, name) = (plugin_rpc.core_rpc.clone(), meta.display_name.clone());
+    if let Err(err) = start_volt(workspace, configurations, plugin_rpc, meta) {
+        tell_not_started(&core_rpc, &name, &err);
+    }
+}
+
+pub fn tell_not_started(core_rpc: &CoreRpcHandler, name: &str, err: &anyhow::Error) {
+    tracing::error!("{name} did not start: {err:?}");
+    let message = format!(
+        "{name} did not start: {}. Reload Plugin tries it again.",
+        reason(err)
+    );
+    core_rpc.show_error(&format!("Plugin: {name}"), message);
+}
+
+/// Why `err` came about, in one line for a message.
+pub fn reason(err: &anyhow::Error) -> String {
+    match err.downcast_ref::<I32Exit>() {
+        Some(exit) => format!("it exited with code {}", exit.0),
+        None => one_line(&err.root_cause().to_string()),
+    }
+}
+
+fn one_line(text: &str) -> String {
+    const LONGEST: usize = 200;
+    let words: Vec<_> = text.split_whitespace().collect();
+    let line = words.join(" ");
+    let line = line.trim_end_matches('.');
+    match line.char_indices().nth(LONGEST) {
+        Some((end, _)) => format!("{}...", &line[..end]),
+        None => line.to_string(),
+    }
+}
+
+/// What a panic says of itself in `stderr`, in Rust's words or Go's.
+fn panic_text(stderr: &str) -> Option<String> {
+    let lines: Vec<_> = stderr
+        .lines()
+        .skip_while(|line| {
+            !line.contains(" panicked at ") && !line.starts_with("panic: ")
+        })
+        .take_while(|line| {
+            !line.starts_with("note: ") && !line.starts_with("goroutine ")
+        })
+        .collect();
+    (!lines.is_empty()).then(|| one_line(&lines.join(" ")))
+}
+
+/// Ends what waits for a volt once its thread ends.
+struct EndsIo(PluginServerRpcHandler);
+
+impl Drop for EndsIo {
+    fn drop(&mut self) {
+        self.0.end_io();
+    }
+}
+
 pub fn start_volt(
     workspace: Option<PathBuf>,
     configurations: Option<HashMap<String, serde_json::Value>>,
@@ -455,7 +492,8 @@ pub fn start_volt(
             .ok_or_else(|| anyhow!("no wasm in plugin"))?,
     )?;
     let mut linker = wasmtime::Linker::new(&engine);
-    wasmtime_wasi::add_to_linker(&mut linker, |s| s)?;
+    p1::add_to_linker_sync(&mut linker, |s| s)?;
+    p0::add_to_linker_sync(&mut linker, |s| s)?;
     HttpState::new()?.add_to_linker(&mut linker, |_| HttpCtx {
         allowed_hosts: Some(vec!["insecure:allow-all".to_string()]),
         max_concurrent_requests: Some(100),
@@ -489,38 +527,29 @@ pub fn start_volt(
     #[cfg(not(target_os = "linux"))]
     let volt_libc = "";
 
-    let stdin = Arc::new(RwLock::new(WasiPipe::new()));
-    let stdout = Arc::new(RwLock::new(WasiPipe::new()));
-    let stderr = Arc::new(RwLock::new(WasiPipe::new()));
+    let volt_uri = Url::from_directory_path(volt_path)
+        .map_err(|_| anyhow!("can't convert folder path to uri"))?;
+    let (stdin, stdout, stderr) = (
+        WasiPipe::default(),
+        WasiPipe::default(),
+        WasiPipe::default(),
+    );
     let wasi = WasiCtxBuilder::new()
-        .inherit_env()?
-        .env("VOLT_OS", std::env::consts::OS)?
-        .env("VOLT_ARCH", std::env::consts::ARCH)?
-        .env("VOLT_LIBC", volt_libc)?
-        .env(
-            "VOLT_URI",
-            Url::from_directory_path(volt_path)
-                .map_err(|_| anyhow!("can't convert folder path to uri"))?
-                .as_ref(),
-        )?
-        .stdin(Box::new(wasi_common::pipe::ReadPipe::from_shared(
-            stdin.clone(),
-        )))
-        .stdout(Box::new(wasi_common::pipe::WritePipe::from_shared(
-            stdout.clone(),
-        )))
-        .stderr(Box::new(wasi_common::pipe::WritePipe::from_shared(
-            stderr.clone(),
-        )))
-        .preopened_dir(
-            wasmtime_wasi::Dir::open_ambient_dir(
-                volt_path,
-                wasmtime_wasi::ambient_authority(),
-            )?,
-            "/",
-        )?
-        .build();
+        .inherit_env()
+        .env("VOLT_OS", std::env::consts::OS)
+        .env("VOLT_ARCH", std::env::consts::ARCH)
+        .env("VOLT_LIBC", volt_libc)
+        .env("VOLT_URI", volt_uri)
+        .stdin(stdin.clone())
+        .stdout(stdout.clone())
+        .stderr(stderr.clone())
+        // The volt's thread is its own. Without this each call on a file goes to another and back.
+        .allow_blocking_current_thread(true)
+        .preopened_dir(volt_path, "/", FsPerms::ReadWrite)?
+        .build_p1();
     let mut store = wasmtime::Store::new(&engine, wasi);
+    // What a volt can hand over in one call, such as a file it writes at once, has no limit.
+    store.set_hostcall_fuel(usize::MAX);
 
     let (io_tx, io_rx) = crossbeam_channel::unbounded();
     let rpc = PluginServerRpcHandler::new(meta.id(), None, None, io_tx);
@@ -529,68 +558,81 @@ pub fn start_volt(
     let local_stdin = stdin.clone();
     let volt_name = format!("volt {}", meta.name);
     linker.func_wrap("lapce", "host_handle_rpc", move || {
-        if let Ok(msg) = wasi_read_string(&stdout) {
+        if let Ok(msg) = String::from_utf8(stdout.read_all()) {
             if let Some(resp) =
                 handle_plugin_server_message(&local_rpc, &msg, &volt_name)
             {
                 if let Ok(msg) = serde_json::to_string(&resp) {
-                    if let Err(err) = writeln!(local_stdin.write().unwrap(), "{msg}")
-                    {
-                        tracing::error!("{:?}", err);
-                    }
+                    local_stdin.write(format!("{msg}\n").as_bytes());
                 }
             }
         }
     })?;
-    let plugin_meta = meta.clone();
-    linker.func_wrap("lapce", "host_handle_stderr", move || {
-        if let Ok(msg) = wasi_read_string(&stderr) {
-            tracing_log::log::log!(target: &format!("lapce_proxy::plugin::wasi::{}::{}", plugin_meta.author, plugin_meta.name), tracing_log::log::Level::Debug, "{msg}");
+    let log_target =
+        format!("lapce_proxy::plugin::wasi::{}::{}", meta.author, meta.name);
+    let log_stderr = move || {
+        let msg = String::from_utf8(stderr.read_all()).unwrap_or_default();
+        if !msg.is_empty() {
+            tracing_log::log::log!(target: &log_target, tracing_log::log::Level::Debug, "{msg}");
         }
+        msg
+    };
+    let to_log = log_stderr.clone();
+    linker.func_wrap("lapce", "host_handle_stderr", move || {
+        to_log();
     })?;
     linker.module(&mut store, "", &module)?;
     let local_rpc = rpc.clone();
     let (fits_tx, fits_rx) = std::sync::mpsc::channel();
+    let volt_id = meta.id();
+    let name = meta.display_name.clone();
     thread::spawn(move || {
-        let mut exist_id = None;
-        {
-            let handle_rpc =
-                linker
-                    .instantiate(&mut store, &module)
-                    .and_then(|instance| {
-                        instance.get_typed_func::<(), ()>(&mut store, "handle_rpc")
-                    });
-            let handle_rpc = match handle_rpc {
-                Ok(handle_rpc) => {
-                    let _ = fits_tx.send(Ok(()));
-                    handle_rpc
-                }
-                Err(err) => {
-                    let _ = fits_tx.send(Err(err));
-                    return;
-                }
-            };
-            for msg in io_rx {
-                if msg
-                    .get_method()
-                    .map(|x| x == lsp_types::request::Shutdown::METHOD)
-                    .unwrap_or_default()
-                {
-                    exist_id = msg.get_id();
-                    break;
-                }
-                if let Ok(msg) = serde_json::to_string(&msg) {
-                    if let Err(err) = writeln!(stdin.write().unwrap(), "{msg}") {
-                        tracing::error!("{:?}", err);
-                    }
-                }
-                if let Err(err) = handle_rpc.call(&mut store, ()) {
-                    tracing::error!("{:?}", err);
-                }
+        // Also when a function of the host panics, which goes on through the volt.
+        let volt = EndsIo(local_rpc);
+        let handle_rpc =
+            linker
+                .instantiate(&mut store, &module)
+                .and_then(|instance| {
+                    instance.get_typed_func::<(), ()>(&mut store, "handle_rpc")
+                });
+        let handle_rpc = match handle_rpc {
+            Ok(handle_rpc) => {
+                let _ = fits_tx.send(Ok(()));
+                handle_rpc
             }
-        }
-        if let Some(id) = exist_id {
-            local_rpc.handle_server_response(id, Ok(Value::Null));
+            Err(err) => {
+                let _ = fits_tx.send(Err(err));
+                return;
+            }
+        };
+        for msg in io_rx {
+            if msg.get_method() == Some(lsp_types::request::Shutdown::METHOD) {
+                return;
+            }
+            if let Ok(msg) = serde_json::to_string(&msg) {
+                stdin.write(format!("{msg}\n").as_bytes());
+            }
+            // After an exit or a panic its memory is in no state to go on with.
+            if let Err(err) = handle_rpc.call(&mut store, ()) {
+                tracing::error!("the plugin {volt_id} has stopped: {err:?}");
+                let why =
+                    panic_text(&log_stderr()).unwrap_or_else(|| reason(&err.into()));
+                let message = ShowMessageParams {
+                    typ: MessageType::ERROR,
+                    message: format!(
+                        "{name} has stopped: {why}. Reload Plugin starts it again."
+                    ),
+                };
+                // After what it has still sent itself.
+                volt.0.handle_rpc(PluginServerRpc::HostNotification {
+                    method: ShowMessage::METHOD.to_string(),
+                    params: Params::from(serde_json::to_value(message).unwrap()),
+                    from: String::new(),
+                });
+                return;
+            }
+            // So that what it writes later is told from this.
+            log_stderr();
         }
     });
 
@@ -637,19 +679,14 @@ pub fn start_volt(
     // Asked only now, since the wasm's start can wait for the main loop's answer.
     if let Err(err) = fits_rx.recv().unwrap_or_else(|err| Err(err.into())) {
         rpc.shutdown();
-        return Err(err.context(format!("the plugin {} does not start", meta.id())));
+        return Err(anyhow::Error::from(err)
+            .context(format!("the plugin {} does not start", meta.id())));
     }
 
     if plugin_rpc.plugin_server_loaded(rpc.clone()).is_err() {
         rpc.shutdown();
     }
     Ok(())
-}
-
-fn wasi_read_string(stdout: &Arc<RwLock<WasiPipe>>) -> Result<String> {
-    let mut buf = String::new();
-    stdout.write().unwrap().read_to_string(&mut buf)?;
-    Ok(buf)
 }
 
 fn unflatten_map(map: &HashMap<String, serde_json::Value>) -> serde_json::Value {

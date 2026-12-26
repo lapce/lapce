@@ -79,7 +79,7 @@ use crate::{
     alert::AlertButton,
     command::{CommandKind, InternalCommand, LapceCommand},
     config::{LapceConfig, color::LapceColor},
-    editor::{EditorData, compute_screen_lines, gutter::FoldingRanges},
+    editor::{EditorData, compute_screen_lines, first_line, gutter::FoldingRanges},
     find::{Find, FindProgress, FindResult},
     history::DocumentHistory,
     keypress::KeyPressFocus,
@@ -517,6 +517,36 @@ impl Doc {
         }
     }
 
+    /// The file at `path` as the head has it, whose text comes later. For one that the head does
+    /// not have the text is empty. The document has a scope of its own in `cx`, which ends
+    /// when the last editor on it has gone.
+    pub fn of_the_head(
+        cx: Scope,
+        path: PathBuf,
+        editors: Editors,
+        common: Rc<CommonData>,
+    ) -> Rc<Doc> {
+        let cx = cx.create_child();
+        let history = DocHistory {
+            path: path.clone(),
+            version: "head".to_string(),
+        };
+        let content = DocContent::History(history);
+        let doc = Rc::new(Doc::new_history(cx, content, editors, common.clone()));
+        let send = {
+            let doc = doc.clone();
+            cx.create_sender(move |result| {
+                let content = match result {
+                    Ok(ProxyResponse::BufferHeadResponse { content, .. }) => content,
+                    _ => String::new(),
+                };
+                doc.init_content(Rope::from(content));
+            })
+        };
+        common.proxy.get_buffer_head(path, send);
+        doc
+    }
+
     pub fn new_history(
         cx: Scope,
         content: DocContent,
@@ -553,7 +583,7 @@ impl Doc {
             cache_rev: cx.create_rw_signal(0),
             content: cx.create_rw_signal(content),
             sticky_headers: Rc::new(RefCell::new(HashMap::new())),
-            loaded: cx.create_rw_signal(true),
+            loaded: cx.create_rw_signal(false),
             deleted: cx.create_rw_signal(false),
             was_on_disk: Default::default(),
             changed_on_disk: cx.create_rw_signal(false),
@@ -775,6 +805,10 @@ impl Doc {
             .with_untracked(|b| String::from(b.text()) != String::from(&content));
         if changed {
             self.reload(content, true);
+            // A server that checks the files on disk does so when it hears of a save.
+            if let Some(path) = self.content.with_untracked(|c| c.path().cloned()) {
+                self.common.proxy.took_disk_text(path);
+            }
         } else {
             self.buffer.update(|buffer| buffer.set_pristine());
         }
@@ -975,6 +1009,10 @@ impl Doc {
                     .collect()
             });
         for editor in editors {
+            editor.first_line.move_along(|offset| match &kept {
+                Some(kept) => kept.new_first_line(before, offset),
+                None => new_offset(offset, true),
+            });
             let old = editor.cursor().get_untracked();
             let mut cursor = old.clone();
             move_cursor(&mut cursor, |offset| new_offset(offset, true));
@@ -982,7 +1020,7 @@ impl Doc {
                 if cursor.mode != old.mode {
                     cursor.horiz = None;
                 }
-                editor.cursor().set(cursor);
+                editor.move_caret_along(cursor);
             }
             if editor.snippet.with_untracked(|snippet| snippet.is_some()) {
                 editor.snippet.update(|snippet| {
@@ -993,6 +1031,11 @@ impl Doc {
                 });
             }
         }
+    }
+
+    pub fn file_path(&self) -> Option<PathBuf> {
+        self.content
+            .with_untracked(|content| content.path().cloned())
     }
 
     pub fn is_pristine(&self) -> bool {
@@ -1255,8 +1298,22 @@ impl Doc {
         self.line_styles.borrow().get(&line).cloned().unwrap()
     }
 
+    /// Asks the servers that run now for all that a server gives when asked. What none of them
+    /// gives goes.
+    pub fn renew_what_servers_gave(&self) {
+        self.ask_semantic_styles(true);
+        self.ask_inlay_hints(true);
+        self.ask_document_symbol(true);
+        self.get_code_lens();
+        self.clear_code_actions();
+    }
+
     /// Request semantic styles for the buffer from the LSP through the proxy.
     pub fn get_semantic_styles(&self) {
+        self.ask_semantic_styles(false);
+    }
+
+    fn ask_semantic_styles(&self, or_none: bool) {
         if !self.loaded() {
             return;
         }
@@ -1273,14 +1330,16 @@ impl Doc {
             .with_untracked(|b| (b.atomic_rev(), b.rev(), b.len()));
 
         let doc = self.clone();
-        let send = self.scope.create_sender(move |styles| {
-            if let Some(styles) = styles {
-                if doc.buffer.with_untracked(|b| b.rev()) == rev {
-                    doc.semantic_styles.set(Some(styles));
+        let send = self
+            .scope
+            .create_sender(move |styles: Option<Spans<Style>>| {
+                if (styles.is_some() || or_none)
+                    && doc.buffer.with_untracked(|b| b.rev()) == rev
+                {
+                    doc.semantic_styles.set(styles);
                     doc.clear_style_cache();
                 }
-            }
-        });
+            });
 
         self.common.proxy.get_semantic_tokens(path, move |result| {
             if let Ok(ProxyResponse::GetSemanticTokens { styles }) = result {
@@ -1333,6 +1392,8 @@ impl Doc {
                         return;
                     };
                     doc.code_lens.update(|code_lens| {
+                        // It can have been asked for twice.
+                        code_lens.clear();
                         for codelens in codelens {
                             if codelens.command.is_none() {
                                 continue;
@@ -1362,6 +1423,10 @@ impl Doc {
     }
 
     pub fn get_document_symbol(&self) {
+        self.ask_document_symbol(false);
+    }
+
+    fn ask_document_symbol(&self, or_none: bool) {
         let cx = self.scope;
         let doc = self.clone();
         let rev = self.rev();
@@ -1391,6 +1456,8 @@ impl Doc {
                         doc.document_symbol_data.update(|symbol| {
                             *symbol = symbol_new;
                         });
+                    } else if or_none {
+                        doc.document_symbol_data.set(None);
                     }
                 }
             });
@@ -1403,6 +1470,10 @@ impl Doc {
 
     /// Request inlay hints for the buffer from the LSP through the proxy.
     pub fn get_inlay_hints(&self) {
+        self.ask_inlay_hints(false);
+    }
+
+    fn ask_inlay_hints(&self, or_none: bool) {
         if !self.loaded() {
             return;
         }
@@ -1424,7 +1495,7 @@ impl Doc {
                 return;
             };
             if doc.buffer.with_untracked(|b| b.rev()) == rev {
-                doc.inlay_hints.set(Some(hints));
+                doc.inlay_hints.set(hints);
                 doc.clear_text_cache();
             }
         });
@@ -1446,9 +1517,9 @@ impl Doc {
                         hint,
                     );
                 }
-                Some(hints_span.build())
+                Some(Some(hints_span.build()))
             } else {
-                None
+                or_none.then_some(None)
             };
             send(hints);
         });
@@ -1675,7 +1746,11 @@ impl Doc {
             .set(FindProgress::InProgress(Selection::new()));
 
         let find_result = self.find_result.clone();
+        let turn = find_result.turn.get_untracked();
         let send = self.scope.create_sender(move |occurrences: Selection| {
+            if find_result.turn.get_untracked() != turn {
+                return;
+            }
             find_result.occurrences.set(occurrences);
             find_result.progress.set(FindProgress::Ready);
         });
@@ -1685,18 +1760,7 @@ impl Doc {
         let whole_words = self.common.find.whole_words.get_untracked();
         let pending = PendingWork::current().guard("find");
         rayon::spawn(move || {
-            let mut occurrences = Selection::new();
-            Find::find(
-                &text,
-                &search,
-                0,
-                text.len(),
-                case_matching,
-                whole_words,
-                true,
-                &mut occurrences,
-            );
-            send(occurrences);
+            send(Find::find(&text, &search, case_matching, whole_words));
             drop(pending);
         });
     }
@@ -1974,7 +2038,7 @@ impl Doc {
         });
     }
 
-    fn use_disk_text(&self, after: AfterSave) {
+    pub fn use_disk_text(&self, after: AfterSave) {
         let Some(path) = self.content.with_untracked(|c| c.path().cloned()) else {
             return;
         };
@@ -2675,6 +2739,8 @@ impl Styling for DocStyling {
         self.apply_colorization(edid, style, line, &default, attrs_list);
 
         let phantom_text = self.doc.phantom_text(edid, style, line);
+        // A style that changes how wide a letter is, such as bold, has to be in the key of a line
+        // in diff_counts.rs too: a diff keeps the number of a line's rows over a change of styles.
         for line_style in self.doc.line_style(line).iter() {
             if let Some(fg_color) = line_style.style.fg_color.as_ref() {
                 if let Some(fg_color) = config.style_color(fg_color) {
@@ -2986,6 +3052,21 @@ impl KeptEnds {
             offset_within(&self.after, offset.min(self.after.len() - self.end))
         }
     }
+
+    /// Where the first line in view is now, of which `offset` is a place. Lines that came in
+    /// right above it stay above it.
+    fn new_first_line(&self, before: &Rope, offset: usize) -> usize {
+        let from_end = self.before_len.saturating_sub(offset);
+        // The line that the common start ends in can be another one that begins alike.
+        let kept_lines = before.offset_of_line(before.line_of_offset(self.start));
+        if from_end <= self.end {
+            self.after.len() - from_end
+        } else if offset < kept_lines {
+            offset
+        } else {
+            first_line::offset_in_other_text(before, &self.after, offset)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2999,6 +3080,7 @@ mod tests {
     };
 
     use lapce_core::{
+        buffer::rope_text::RopeText,
         cursor::{Cursor, CursorAffinity, CursorMode},
         mode::VisualMode,
         selection::Selection,
@@ -3059,6 +3141,64 @@ mod tests {
         assert_eq!(moved("a\u{e9}b", "a\u{e8}b", &[0, 1, 3, 4]), [0, 1, 3, 4]);
         // And these two end with the same byte.
         assert_eq!(moved("axx\u{e9}b", "a\u{129}b", &[3, 5]), [3, 3]);
+    }
+
+    #[test]
+    fn the_first_line_is_found_in_another_programs_text() {
+        let before = "a\nb\n}\nheld line\n}\nc\nd\n";
+        let at = |offset, after: &str| {
+            let after = Rope::from(after);
+            let kept = KeptEnds::new(&Rope::from(before), after.clone());
+            let to = kept.new_first_line(&Rope::from(before), offset);
+            let line = after.line_of_offset(to);
+            (
+                after.line_content(line).trim_end().to_string(),
+                to - after.offset_of_line(line),
+            )
+        };
+        let held = before.find("held").unwrap();
+        let found = |line: &str, col| (line.to_string(), col);
+        let moved = "new\na\nb\n}\nnew\nheld line\n}\nc\nD\n";
+        assert_eq!(at(held, moved), found("held line", 0));
+        assert_eq!(at(held + 5, moved), found("held line", 5));
+        // The line right above is new, and the start of the text is not.
+        let above = "a\nb\n}\nnew\nheld line\n}\nc\nD\n";
+        assert_eq!(at(held, above), found("held line", 0));
+        assert_eq!(at(held, &above.replace('D', "d")), found("held line", 0));
+        // It is another one: `c`, two below, tells where.
+        let changed = "new\na\nb\n}\nother\n}\nc\nD\n";
+        assert_eq!(at(held + 8, changed), found("other", 5));
+        // A brace is there twice.
+        assert_eq!(
+            at(held - 2, "new\na\nb\n}\nheld line\n}\nD\n"),
+            found("}", 0)
+        );
+        // Nothing of it is kept.
+        assert_eq!(at(held, "1\n2\n3\n4\n5"), found("4", 0));
+        assert_eq!(at(held, "1"), found("1", 0));
+        assert_eq!(at(held, ""), found("", 0));
+    }
+
+    #[test]
+    fn a_first_line_is_found_beside_one_that_begins_like_it() {
+        let first_line = |before: &str, after: &str| {
+            let (before, held) = (Rope::from(before), before.find("line 1020"));
+            let kept = KeptEnds::new(&before, Rope::from(after));
+            let to = kept.new_first_line(&before, held.unwrap());
+            let line = kept.after.line_of_offset(to);
+            let start = kept.after.offset_of_line(line);
+            (kept.after.line_content(line).to_string(), to - start)
+        };
+        let held = ("line 1020\n".to_string(), 0);
+        let (one, two) = (
+            "a\nline 1020\nline 1030\n",
+            "a\nline 1012\nline 1020\nline 1030\n",
+        );
+        assert_eq!(first_line(one, two), held, "put in above it");
+        assert_eq!(first_line(two, one), held, "taken out above it");
+        // It is changed itself, and stays the first.
+        let changed = "a\nline 1012\nline 102x\nline 1030\n";
+        assert_eq!(first_line(two, changed), ("line 102x\n".to_string(), 0));
     }
 
     #[test]
