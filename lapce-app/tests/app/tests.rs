@@ -34,6 +34,10 @@ pub const ALL: &[Test] = &[
         terminal::a_terminal_closed_after_a_move_ends_its_state_and_its_shell,
     ),
     Test::headless_only(
+        "a_closed_debug_terminal_of_a_split_ends_its_session",
+        terminal::a_closed_debug_terminal_of_a_split_ends_its_session,
+    ),
+    Test::headless_only(
         "a_restarted_run_ends_the_state_of_the_one_before",
         terminal::a_restarted_run_ends_the_state_of_the_one_before,
     ),
