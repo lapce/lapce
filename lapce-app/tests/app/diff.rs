@@ -2110,6 +2110,46 @@ pub fn a_view_that_the_end_holds_short_keeps_the_line_it_got() {
     }
 }
 
+/// The first line in view on the right, and which of its rows is at the top.
+fn first_row(lapce: &Lapce) -> (String, usize) {
+    let index = diff_editor(lapce, |diff| {
+        let (rows, side) = diff.right.diff_rows().unwrap();
+        let config = diff.right.common.config.get_untracked();
+        let top = diff.right.viewport().get_untracked().y0 + 0.5;
+        let row = (top / config.editor.line_height() as f64) as usize;
+        match rows.get_untracked().at(side, row) {
+            Place::Line { index, .. } => index,
+            place => panic!("{place:?} at the top"),
+        }
+    });
+    (first_line(lapce), index)
+}
+
+/// The rows change once before the changes of the edit have come, and the end is nearer then.
+pub fn a_view_at_the_end_stays_as_lines_above_go() {
+    let line = |n: usize| match n % 2 {
+        0 => long(&format!("line {n}")),
+        _ => format!("line {n}\n"),
+    };
+    let left: String = (0..150).map(line).collect();
+    let right = |n: usize| match n % 5 {
+        3 => format!("now {n}\n"),
+        _ => line(n),
+    };
+    let right: String = (0..150).map(right).collect();
+    let mut lapce = open_two_files_with(NO_ROOM_BELOW, &left, &right, 1500, 1100);
+    turn_the_wheel(&mut lapce, -1000.0);
+    let first = first_row(&lapce);
+    for (right, out) in
+        [(false, 5..7), (true, 21..27), (false, 30..31), (true, 5..7)]
+    {
+        let when = format!("{out:?} gone, right {right}");
+        edit_lines(&mut lapce, right, out, String::new());
+        assert_eq!(first_row(&lapce), first, "{when}");
+        assert_scrolled_as_told(&mut lapce, &when);
+    }
+}
+
 pub fn a_view_back_at_the_end_keeps_the_line_it_got() {
     let (mut lapce, _) = held_short_by_the_end();
     let first = first_line(&lapce);
