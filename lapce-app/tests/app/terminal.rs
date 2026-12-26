@@ -8,6 +8,7 @@ use lapce_app::{
     debug::{DapData, RunDebugConfigs, RunDebugMode, RunDebugProcess},
     panel::{kind::PanelKind, position::PanelPosition},
     terminal::data::TerminalData,
+    window_tab::Focus,
 };
 use lapce_rpc::{
     dap_types::{StackFrame, Stopped, ThreadId},
@@ -16,10 +17,10 @@ use lapce_rpc::{
 };
 
 use crate::{
-    driver::{Fixture, Lapce, bounds, nodes},
+    driver::{Fixture, Lapce, bounds, has_node, nodes},
     tests::{
-        drag, hold, read_first_tab, still_alive, terminal_buttons, terminals,
-        two_files, with_first_tab,
+        drag, hold, open_confirmed, read_first_tab, still_alive, terminal_buttons,
+        terminals, two_files, with_first_tab,
     },
 };
 
@@ -118,23 +119,10 @@ fn wait_for_shells(lapce: &mut Lapce, count: usize) -> Vec<u32> {
     shells()
 }
 
-/// Another terminal in the first tab, with the shell of the tests: a split command starts the
-/// user's.
+/// Another terminal in the first tab.
 fn split(lapce: &mut Lapce) {
-    with_first_tab(lapce, |tab| {
-        let common = tab.common.clone();
-        let profile = common.config.get_untracked().terminal.get_default_profile();
-        let (_, group) = tab
-            .terminal
-            .tab_info
-            .with_untracked(|info| info.tabs[0].clone());
-        let terminal =
-            TerminalData::new(group.scope, tab.workspace.clone(), profile, common);
-        let index = terminal.scope.create_rw_signal(0);
-        group
-            .terminals
-            .update(|terminals| terminals.push_back((index, terminal)));
-    });
+    let first = terminals(lapce).0[0][0];
+    with_first_tab(lapce, move |tab| tab.terminal.split(first));
 }
 
 pub fn a_terminal_goes_on_where_its_panel_is_moved_to() {
@@ -188,6 +176,78 @@ pub fn two_split_terminals_go_on_where_their_panel_is_moved_to() {
     lapce.settle();
     wait_for_shells(&mut lapce, 1);
     answers(&mut lapce, first, "alone");
+}
+
+/// With a terminal in front Ctrl+W is the shell's, which takes a word away, and with the file
+/// explorer in front it is nobody's.
+pub fn ctrl_w_in_a_panel_closes_no_file() {
+    let keymaps =
+        "[[keymaps]]\nkey = \"ctrl+w\"\ncommand = \"split_close\"\nmode = \"i\"\n";
+    let mut lapce = Lapce::start(two_files().keymaps(keymaps));
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.settle();
+    let id = terminals(&lapce).0[0][0];
+    lapce.focus_terminal();
+    lapce.type_keys("echo kept gone");
+    lapce.press_key("w", &["ctrl"]);
+    lapce.press_key("Enter", &[]);
+    lapce.wait_until_app("the shell's answer", move |lapce| {
+        text(lapce, id).matches("kept").count() == 2
+    });
+    // The shell of Windows takes the key as a letter.
+    if cfg!(unix) {
+        assert!(!text(&lapce, id).contains("gone"), "{}", text(&lapce, id));
+    }
+    assert_eq!(terminals(&lapce).0, [[id]]);
+    let has_a_txt = |lapce: &mut Lapce| has_node(&lapce.snapshot(), "Tab \"a.txt\"");
+    assert!(has_a_txt(&mut lapce), "after the terminal's");
+    lapce.run_command("Toggle File Explorer Focus");
+    lapce.press_key("w", &["ctrl"]);
+    lapce.settle();
+    assert!(has_a_txt(&mut lapce), "after the explorer's");
+    lapce.focus_editor();
+    lapce.press_key("w", &["ctrl"]);
+    lapce.settle();
+    assert!(!has_a_txt(&mut lapce), "after the editor's");
+}
+
+/// The titles tell nothing: they are the shells' to set.
+fn wait_for_the_default_profile(lapce: &mut Lapce, id: TermId) {
+    lapce.wait_until_app("the default profile's word", move |lapce| {
+        text(lapce, id).contains("ofthedefault")
+    });
+}
+
+pub fn a_split_terminal_starts_the_default_profile() {
+    let mut lapce = Lapce::start(two_files().shell_says("ofthedefault"));
+    lapce.settle();
+    let first = terminals(&lapce).0[0][0];
+    wait_for_the_default_profile(&mut lapce, first);
+    split(&mut lapce);
+    let second = terminals(&lapce).0[0][1];
+    wait_for_the_default_profile(&mut lapce, second);
+}
+
+pub fn a_key_in_an_empty_terminal_panel_starts_the_default_profile() {
+    let mut lapce = Lapce::start(two_files().shell_says("ofthedefault"));
+    lapce.settle();
+    with_first_tab(&mut lapce, |tab| tab.terminal.close_tab(None));
+    assert!(terminals(&lapce).0.is_empty());
+    // As the last shell has ended, which Windows is slow to tell, the panel goes, and the
+    // keyboard to the editors.
+    lapce.wait_until_app("the shell's end", |lapce| {
+        let terminal = PanelKind::Terminal;
+        !read_first_tab(lapce, move |tab| tab.panel.is_panel_visible(&terminal))
+    });
+    with_first_tab(&mut lapce, |tab| {
+        tab.panel.show_panel(&PanelKind::Terminal);
+        tab.common.focus.set(Focus::Panel(PanelKind::Terminal));
+    });
+    lapce.press_key("a", &[]);
+    lapce.settle();
+    let ids = terminals(&lapce).0;
+    assert_eq!(ids.concat().len(), 1, "{ids:?}");
+    wait_for_the_default_profile(&mut lapce, ids[0][0]);
 }
 
 /// Starts a program that waits for its input, as a run or before a debug session.
