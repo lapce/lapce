@@ -4231,7 +4231,7 @@ mod tests {
 
     #[test]
     fn a_search_of_the_files_finds_what_each_line_alone_has() {
-        let lines = ["", "foo", "a foo;", "\tb ", " ", "caf\u{e9} {", "}", "foo"];
+        let lines = ["", "foo", "a foo;", "\tb ", " ", "café {", "}", "foo"];
         for (end, last) in [("\n", ""), ("\n", "\n"), ("\r\n", ""), ("\r\n", "\r\n")]
         {
             let text = lines.join(end) + last;
