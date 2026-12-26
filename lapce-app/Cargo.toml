@@ -91,6 +91,8 @@ criterion = "0.5"
 floem_mcp = { workspace = true }
 # Decodes screenshots, to check the focus ring's pixels.
 png = "0.17"
+# A syntax tree with no grammar installed.
+tree-sitter-json = "0.21.0"
 # The tests send an input method's preedit as a window event; floem pins this version.
 winit = "=0.31.0-beta.5"
 

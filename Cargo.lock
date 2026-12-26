@@ -3327,6 +3327,7 @@ dependencies = [
  "tracing-appender",
  "tracing-log",
  "tracing-subscriber",
+ "tree-sitter-json",
  "unicode-width",
  "url",
  "windows-sys 0.61.2",

@@ -50,6 +50,7 @@ use crate::{
 };
 pub mod edit;
 pub mod highlight;
+pub mod parses;
 pub mod util;
 
 const TREE_SITTER_MATCH_LIMIT: u32 = 256;
@@ -1323,7 +1324,7 @@ mod tests {
     /// The parser looks at its limits after some steps alone, for which a text has to be long.
     const MANY: usize = 1000;
 
-    fn json(text: &str) -> Syntax {
+    pub(super) fn json(text: &str) -> Syntax {
         let language = tree_sitter_json::language();
         let config =
             HighlightConfiguration::new(language, QUERY, EMBEDDED, "").unwrap();

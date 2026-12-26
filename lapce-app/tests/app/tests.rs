@@ -1303,6 +1303,10 @@ pub const ALL: &[Test] = &[
         an_autosave_that_keeps_failing_says_so_once,
     ),
     Test::headless_only(
+        "the_colours_keep_up_with_typing",
+        the_colours_keep_up_with_typing,
+    ),
+    Test::headless_only(
         "twenty_letters_leave_nobody_behind_who_holds_the_document",
         twenty_letters_leave_nobody_behind_who_holds_the_document,
     ),
@@ -12640,6 +12644,87 @@ fn open_and_close_theme_colors(lapce: &mut Lapce) {
         tab.main_split.editor_tab_child_close_active();
     });
     lapce.settle();
+}
+
+/// The letters come without a rest, so that a parse runs at each.
+fn the_colours_keep_up_with_typing() {
+    use floem::reactive::{SignalGet, SignalWith};
+    use lapce_core::{
+        language::LapceLanguage,
+        syntax::{Syntax, SyntaxLayers, highlight::HighlightConfiguration},
+    };
+    const MANY: usize = 4000;
+    let text = format!("[\n{}1]", "\"\u{5b57}b\", 23,\n".repeat(MANY));
+    let mut lapce = Lapce::start(Fixture::new().file("a.json", &text));
+    open_confirmed(&mut lapce, "a.json");
+    lapce.focus_editor();
+    let json = || {
+        let query = "(string) @string (number) @constant";
+        let language = tree_sitter_json::language();
+        let config = HighlightConfiguration::new(language, query, "", "");
+        let mut syntax = Syntax::from_language(LapceLanguage::Json);
+        syntax.layers = Some(SyntaxLayers::new_empty(config.unwrap().into()));
+        syntax
+    };
+    let doc = |lapce: &lapce_app::test_support::HeadlessLapce| {
+        let editor = first_tab(lapce).main_split.active_editor.get_untracked();
+        editor.unwrap().doc()
+    };
+    lapce.with_headless(move |lapce| {
+        let doc = doc(lapce);
+        doc.set_syntax(json());
+        doc.parse_anew();
+    });
+    // A settle knows nothing of a parse that runs.
+    let is_parsed = move |lapce: &Lapce| {
+        lapce.with_headless(move |lapce| {
+            let doc = doc(lapce);
+            doc.syntax().with_untracked(|syntax| {
+                syntax.styles.is_some() && syntax.rev == doc.rev()
+            })
+        })
+    };
+    lapce.wait_until_app("the first parse", is_parsed);
+    lapce.with_headless(move |lapce| {
+        let doc = doc(lapce);
+        let window = lapce.app.windows()[0];
+        let mut parsed = std::collections::HashSet::new();
+        for _ in 0..200 {
+            let letter = winit::event::Ime::Commit("4".to_string());
+            let event = winit::event::WindowEvent::Ime(letter);
+            lapce.app.send_window_event(window, event);
+            let _ = lapce.app.settle_within(Duration::ZERO);
+            std::thread::sleep(Duration::from_millis(3));
+            doc.syntax().with_untracked(|syntax| {
+                parsed.insert(syntax.rev);
+                let text = doc.buffer.with_untracked(|b| b.to_string());
+                for (range, style) in syntax.styles.as_ref().unwrap().iter() {
+                    let part = &text[range.start()..range.end()];
+                    let is_string = style.fg_color.as_deref() == Some("string");
+                    assert_eq!(part.starts_with('"'), is_string, "{part}");
+                }
+            });
+        }
+        // The first is that of the text before.
+        assert!(parsed.len() > 2, "{parsed:?} while typing");
+    });
+    lapce.wait_until_app("the last parse", is_parsed);
+    lapce.with_headless(move |lapce| {
+        let doc = doc(lapce);
+        let mut anew = json();
+        let text = doc.buffer.with_untracked(|b| b.to_string());
+        anew.parse(1, text.into(), None).unwrap();
+        let colours = |syntax: &Syntax| {
+            let styles = syntax.styles.as_ref().unwrap().iter();
+            styles
+                .map(|(range, style)| (range, style.fg_color.clone()))
+                .collect::<Vec<_>>()
+        };
+        doc.syntax().with_untracked(|syntax| {
+            assert_eq!(syntax.rev, doc.rev());
+            assert_eq!(colours(syntax), colours(&anew));
+        });
+    });
 }
 
 /// Each asks the proxy for hints, code actions and more, and gets errors, as nobody serves the file.

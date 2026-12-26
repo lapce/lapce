@@ -21,6 +21,7 @@
 ### Bug Fixes
 
 - Fix a crash that lost all unsaved text, on typing quickly into a file with colours that has letters beyond ASCII, such as `→` or `字`
+- The colours of a file keep up with quick typing. They stood still until it stopped, in long files at any speed
 - Fix memory that each letter typed took for as long as its file was open, where no language server answers
 - Lapce goes on after a panic in one of its background jobs, such as a find or the colours of a file, and says so. It ended
 - Fix a crash on Windows when a workspace is closed while a plugin still waits for its language server to start
