@@ -114,7 +114,11 @@ mod tests {
         core::{CoreNotification, CoreRpc, CoreRpcHandler},
         plugin::PluginId,
     };
-    use lsp_types::{Diagnostic, PublishDiagnosticsParams, Range, Url};
+    use lsp_types::{
+        Diagnostic, ProgressParamsValue, ProgressToken, PublishDiagnosticsParams,
+        Range, Url, WorkDoneProgress,
+    };
+    use serde_json::json;
 
     use super::Given;
 
@@ -201,5 +205,40 @@ mod tests {
         assert_eq!(told(&core_rpc), []);
         given.take_back(ONE);
         assert_eq!(told(&core_rpc), [], "once");
+    }
+
+    #[test]
+    fn what_one_that_ends_was_at_is_done() {
+        let core_rpc = CoreRpcHandler::new();
+        let mut given = Given::new(core_rpc.clone());
+        let begin = |given: &mut Given, plugin, token: &str| {
+            let value = json!({ "kind": "begin", "title": "Indexing" });
+            let progress = json!({ "token": token, "value": value });
+            given.progress(plugin, serde_json::from_value(progress).unwrap());
+        };
+        // Each token, and whether it has begun.
+        let told = || -> Vec<(ProgressToken, bool)> {
+            let of = |rpc| match rpc {
+                CoreRpc::Notification(notification) => match *notification {
+                    CoreNotification::WorkDoneProgress { progress } => {
+                        let ProgressParamsValue::WorkDone(value) = progress.value;
+                        let begins = matches!(value, WorkDoneProgress::Begin(_));
+                        Some((progress.token, begins))
+                    }
+                    _ => None,
+                },
+                _ => None,
+            };
+            core_rpc.rx().try_iter().filter_map(of).collect()
+        };
+        let token = |token: &str| ProgressToken::String(token.to_string());
+        begin(&mut given, ONE, "one");
+        begin(&mut given, TWO, "two");
+        assert_eq!(told(), [(token("one"), true), (token("two"), true)]);
+        given.take_back(ONE);
+        assert_eq!(told(), [(token("one"), false)]);
+        // What was on its way when it ended.
+        begin(&mut given, ONE, "late");
+        assert_eq!(told(), []);
     }
 }

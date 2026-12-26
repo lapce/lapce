@@ -1345,6 +1345,13 @@ done
         catalog.handle_notification(loaded(server));
         assert!(catalog.plugins.is_empty() && is_told_to_end(&server_messages));
 
+        // A server that dies before the word that it runs is here.
+        let (dead, dead_messages) = started(None);
+        let died = PluginCatalogNotification::ServerStopped(dead.plugin_id);
+        catalog.handle_notification(died);
+        catalog.handle_notification(loaded(dead));
+        assert!(catalog.plugins.is_empty() && is_told_to_end(&dead_messages));
+
         // Both starts of a plugin turned off and on while it started.
         let (earlier, earlier_messages) = started(None);
         let (later, later_messages) = started(None);
