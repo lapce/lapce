@@ -1614,6 +1614,13 @@ mod tests {
         assert_eq!(json(text).find_enclosing_pair(9), Some((0, text.len() - 1)));
     }
 
+    /// The caret is in a pair that is not whole, beside one that is.
+    #[test]
+    fn a_bracket_is_no_half_of_a_pair_that_another_has() {
+        assert_eq!(json("}1[{]],[").find_enclosing_pair(5), None);
+        assert_eq!(json("[[{]").find_enclosing_pair(1), None);
+    }
+
     #[test]
     fn the_enclosing_pair_costs_no_more_in_a_longer_text() {
         let looked_at = |rows: usize| {
