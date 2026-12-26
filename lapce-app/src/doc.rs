@@ -35,14 +35,11 @@ use floem::{
 };
 use itertools::Itertools;
 use lapce_core::{
-    buffer::{
-        Buffer, InvalLines,
-        diff::{DiffLines, rope_diff},
-        rope_text::RopeText,
-    },
+    buffer::{Buffer, InvalLines, diff::DiffLines, rope_text::RopeText},
     char_buffer::CharBuffer,
     command::EditCommand,
     cursor::{Cursor, CursorAffinity, CursorMode},
+    diff::rope_diff,
     editor::{Action, EditConf, EditType},
     indent::IndentStyle,
     language::LapceLanguage,
@@ -1804,8 +1801,7 @@ impl Doc {
         };
 
         rayon::spawn(move || {
-            let changes =
-                rope_diff(left_rope, right_rope, rev, atomic_rev.clone(), None);
+            let changes = rope_diff(&left_rope, &right_rope, rev, &atomic_rev);
             send(changes.map(im::Vector::from));
         });
     }
