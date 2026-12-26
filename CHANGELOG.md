@@ -54,6 +54,7 @@
 - Tell language servers of a renamed file
 - Fix every language server being sent the changes to files of every language: each hears of its own now
 - Fix a file open in two splits losing the caret of one of them on a restart
+- Fix a view that jumped to its caret on a save, on an edit in another split and on a change by another program: it goes to the caret only when that has moved in the view itself
 - Fix a diff left open whose old side could be empty after a restart
 - Fix a freeze after typing into a file before its text was there, as with a large file or a remote workspace
 - Fix Vim's line commands, such as `dd`, taking lines out of a read-only file's view

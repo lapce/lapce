@@ -2164,6 +2164,15 @@ fn editor_breadcrumbs(
         .debug_name("Editor BreadCrumbs")
 }
 
+/// A part of the content that is in view wherever the view is, so that a scroll view stays, or goes
+/// on with its glide.
+const NOWHERE: Rect = Rect::new(
+    f64::INFINITY,
+    f64::INFINITY,
+    f64::NEG_INFINITY,
+    f64::NEG_INFINITY,
+);
+
 fn editor_content(
     e_data: RwSignal<EditorData>,
     debug_breakline: Memo<Option<(usize, PathBuf)>>,
@@ -2201,6 +2210,7 @@ fn editor_content(
     );
 
     let current_scroll = RwSignal::new(Rect::ZERO);
+    let moves_seen = Cell::new(None);
 
     // floem moves the viewport for a line laid out above it, and nothing is scrolled then.
     let scrolled_to = RwSignal::new(None);
@@ -2274,6 +2284,7 @@ fn editor_content(
     .ensure_visible(move || {
         let e_data = e_data.get_untracked();
         let cursor = cursor.get();
+        let has_moved_along = e_data.has_moved_along(&moves_seen, &cursor);
         let offset = cursor.offset();
         e_data.doc_signal().track();
         e_data.kind.track();
@@ -2289,6 +2300,9 @@ fn editor_content(
         let line_height = config.editor.line_height();
         // TODO: is there a good way to avoid the calculation of the vline here?
         let Some(vline) = e_data.drawn_row(rvline) else {
+            if has_moved_along {
+                return NOWHERE;
+            }
             // The line is hidden, and about to be shown.
             e_data.track_diff_rows();
             return viewport.get_untracked();
@@ -2313,7 +2327,7 @@ fn editor_content(
         let jump_to_middle = biggest_distance > viewport.height()
             && smallest_distance > viewport.height() / 2.0;
 
-        if jump_to_middle {
+        let rect = if jump_to_middle {
             rect.inflate(0.0, viewport.height() / 2.0)
         } else {
             let cursor_surrounding_lines =
@@ -2323,7 +2337,9 @@ fn editor_content(
                 + sticky_header_height.get_untracked();
             rect.y1 += (cursor_surrounding_lines * line_height) as f64;
             rect
-        }
+        };
+        // Worked out all the same, so that the effect tracks the same signals after each run.
+        if has_moved_along { NOWHERE } else { rect }
     })
     .style(|s| s.size_full().set(PropagatePointerWheel, false))
     .debug_name("Editor Content")

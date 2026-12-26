@@ -1005,7 +1005,7 @@ impl Doc {
                 if cursor.mode != old.mode {
                     cursor.horiz = None;
                 }
-                editor.cursor().set(cursor);
+                editor.move_caret_along(cursor);
             }
             if editor.snippet.with_untracked(|snippet| snippet.is_some()) {
                 editor.snippet.update(|snippet| {
