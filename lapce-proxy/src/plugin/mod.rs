@@ -13,6 +13,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
+    thread,
     time::Duration,
 };
 
@@ -48,11 +49,11 @@ use lsp_types::{
     InlayHintClientCapabilities, InlayHintParams,
     InlineCompletionClientCapabilities, InlineCompletionParams,
     InlineCompletionResponse, InlineCompletionTriggerKind, Location, MarkupKind,
-    MessageActionItemCapabilities, ParameterInformationSettings,
+    MessageActionItemCapabilities, MessageType, ParameterInformationSettings,
     PartialResultParams, Position, PrepareRenameResponse,
     PublishDiagnosticsClientCapabilities, Range, ReferenceContext, ReferenceParams,
     RenameParams, SelectionRange, SelectionRangeParams, SemanticTokens,
-    SemanticTokensClientCapabilities, SemanticTokensParams,
+    SemanticTokensClientCapabilities, SemanticTokensParams, ShowMessageParams,
     ShowMessageRequestClientCapabilities, SignatureHelp,
     SignatureHelpClientCapabilities, SignatureHelpParams,
     SignatureInformationSettings, SymbolInformation, TextDocumentClientCapabilities,
@@ -77,7 +78,6 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
 use tar::Archive;
-use tracing::error;
 
 use self::{
     catalog::PluginCatalog,
@@ -151,10 +151,6 @@ pub enum PluginCatalogRpc {
         text: Rope,
     },
     Handler(PluginCatalogNotification),
-    RemoveVolt {
-        volt: VoltInfo,
-        f: Box<dyn CloneableCallback<Value, RpcError>>,
-    },
     Shutdown,
 }
 
@@ -167,6 +163,7 @@ pub enum PluginCatalogNotification {
     StopVolt(VoltInfo),
     EnableVolt(VoltInfo),
     ReloadVolt(VoltMetadata),
+    RemoveVolt(VoltMetadata),
     DapLoaded(DapRpcHandler),
     DapDisconnected(DapId),
     DapStart {
@@ -361,9 +358,6 @@ impl PluginCatalogRpcHandler {
                 }
                 PluginCatalogRpc::Shutdown => {
                     return;
-                }
-                PluginCatalogRpc::RemoveVolt { volt, f } => {
-                    plugin.shutdown_volt(volt, f);
                 }
             }
         }
@@ -1380,38 +1374,12 @@ impl PluginCatalogRpcHandler {
         self.catalog_notification(PluginCatalogNotification::InstallVolt(volt))
     }
 
-    pub fn stop_volt(&self, volt: VoltInfo) {
-        let rpc = PluginCatalogRpc::RemoveVolt {
-            volt,
-            f: Box::new(|_id: PluginId, rs: Result<Value, RpcError>| {
-                if let Err(e) = rs {
-                    // maybe should send notification
-                    error!("{:?}", e);
-                }
-            }),
-        };
-        if let Err(err) = self.plugin_tx.send(rpc) {
-            tracing::error!("{:?}", err);
-        }
+    pub fn stop_volt(&self, volt: VoltInfo) -> Result<()> {
+        self.catalog_notification(PluginCatalogNotification::StopVolt(volt))
     }
 
-    pub fn remove_volt(&self, volt: VoltMetadata) {
-        let catalog_rpc = self.clone();
-        let volt_clone = volt.clone();
-        let rpc = PluginCatalogRpc::RemoveVolt {
-            volt: volt.info(),
-            f: Box::new(|_id: PluginId, rs: Result<Value, RpcError>| {
-                if let Err(e) = rs {
-                    // maybe should send notification
-                    error!("{:?}", e);
-                } else if let Err(e) = remove_volt(catalog_rpc, volt_clone) {
-                    error!("{:?}", e);
-                }
-            }),
-        };
-        if let Err(err) = self.plugin_tx.send(rpc) {
-            tracing::error!("{:?}", err);
-        }
+    pub fn remove_volt(&self, volt: VoltMetadata) -> Result<()> {
+        self.catalog_notification(PluginCatalogNotification::RemoveVolt(volt))
     }
 
     pub fn reload_volt(&self, volt: VoltMetadata) -> Result<()> {
@@ -1631,10 +1599,7 @@ pub fn download_volt(volt: &VoltInfo) -> Result<VoltMetadata> {
     let plugin_dir = Directory::plugins_directory()
         .ok_or_else(|| anyhow!("can't get plugin directory"))?
         .join(id.to_string());
-    if let Err(err) = fs::remove_dir_all(&plugin_dir) {
-        tracing::error!("{:?}", err);
-    }
-    fs::create_dir_all(&plugin_dir)?;
+    empty_folder(&plugin_dir)?;
 
     if is_zstd {
         let tar = zstd::Decoder::new(&mut resp).unwrap();
@@ -1676,41 +1641,80 @@ pub fn install_volt(
     Ok(())
 }
 
-pub fn remove_volt(
-    catalog_rpc: PluginCatalogRpcHandler,
+/// Uninstalls `volt`, which has been stopped, from its `installed` folder, and tells how that went.
+fn remove_volt(
+    core_rpc: &CoreRpcHandler,
     volt: VoltMetadata,
-) -> Result<()> {
-    std::thread::spawn(move || -> Result<()> {
-        let path = volt.dir.as_ref().ok_or_else(|| {
-            catalog_rpc
-                .core_rpc
-                .volt_removing(volt.clone(), "Plugin Directory not set".to_string());
-            anyhow::anyhow!("don't have dir")
-        })?;
-        let mut rs = Ok(());
-        // Try to remove dir
-        // This is due to some operating systems not releasing immediately, such as Windows.
-        for _ in 0..2 {
-            rs = std::fs::remove_dir_all(path);
-            if rs.is_err() {
-                std::thread::sleep(Duration::from_millis(500));
-            } else {
-                break;
-            }
-        }
-        if let Err(e) = rs {
-            error!("remove_dir_all {:?}", e);
-            eprintln!("Could not delete plugin folder: {e}");
-            catalog_rpc.core_rpc.volt_removing(
-                volt.clone(),
-                "Could not remove Plugin Directory".to_string(),
-            );
-        } else {
-            catalog_rpc.core_rpc.volt_removed(volt.info(), false);
-        }
-        Ok(())
-    });
+    installed: Option<PathBuf>,
+) {
+    match installed.map_or(Ok(()), |installed| remove_installed(&installed)) {
+        Ok(()) => core_rpc.volt_removed(volt.info(), false),
+        Err(err) => tell_not_uninstalled(core_rpc, &volt, &err.into()),
+    }
+}
+
+fn tell_not_uninstalled(
+    core_rpc: &CoreRpcHandler,
+    volt: &VoltMetadata,
+    err: &anyhow::Error,
+) {
+    core_rpc.show_message(
+        "Uninstall Plugin".to_string(),
+        ShowMessageParams {
+            typ: MessageType::ERROR,
+            message: format!("Could not uninstall {}: {err}", volt.display_name),
+        },
+    );
+}
+
+/// Removes what Lapce has installed of `volt`, and nothing outside the folder of plugins.
+pub fn remove_volt_folder(volt: &VoltMetadata) -> Result<()> {
+    if let Some(installed) = installed_folder(volt)? {
+        remove_installed(&installed)?;
+    }
     Ok(())
+}
+
+/// The entry of the folder of plugins that `volt` is, `None` if its folder is gone already. An
+/// error for a plugin that Lapce did not install.
+fn installed_folder(volt: &VoltMetadata) -> Result<Option<PathBuf>> {
+    let folder = volt.dir.as_ref().ok_or(anyhow!("it has no folder"))?;
+    if !folder.exists() {
+        return Ok(None);
+    }
+    // `folder` is where links lead to, which can be the place where a plugin is developed.
+    Directory::plugins_directory()
+        .ok_or(anyhow!("there is no folder of plugins"))?
+        .read_dir()?
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| path.canonicalize().is_ok_and(|path| path == *folder))
+        .map(Some)
+        .ok_or_else(|| {
+            anyhow!("Lapce did not install it, it is in {}", folder.display())
+        })
+}
+
+/// Makes `folder` a new and empty one. Written into a link left there, a plugin would go to the
+/// place where it is developed.
+fn empty_folder(folder: &Path) -> std::io::Result<()> {
+    remove_installed(folder)?;
+    fs::create_dir_all(folder)
+}
+
+/// Removes `installed` from the folder of plugins, if it is there. Of a link only the link goes.
+fn remove_installed(installed: &Path) -> std::io::Result<()> {
+    // Windows does not let go of the files of a server before its process has ended.
+    let mut tries = 10;
+    loop {
+        tries -= 1;
+        match fs::remove_dir_all(installed) {
+            Ok(()) => return Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(err) if tries == 0 => return Err(err),
+            Err(_) => thread::sleep(Duration::from_millis(500)),
+        }
+    }
 }
 
 fn client_capabilities() -> ClientCapabilities {

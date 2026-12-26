@@ -138,6 +138,19 @@ pub fn editor_style(
     .set(RenderWhitespaceProp, config.editor.render_whitespace)
 }
 
+struct AfterLayout(Box<dyn FnOnce()>);
+
+/// Runs `f` once what is laid out now is, with the scrolls asked for before. Not if the editor has
+/// no view, which it tells with `false`.
+pub fn after_layout(editor: &EditorData, f: impl FnOnce() + 'static) -> bool {
+    let view = editor.editor.editor_view_id.get_untracked();
+    let view = view.filter(|view| view.is_valid());
+    if let Some(view) = view {
+        view.update_state_deferred(AfterLayout(Box::new(f)));
+    }
+    view.is_some()
+}
+
 pub struct EditorView {
     id: ViewId,
     editor: EditorData,
@@ -157,11 +170,14 @@ pub fn editor_view(
     let viewport = e_data.viewport();
 
     let doc = e_data.doc_signal();
-    let view_kind = e_data.kind;
     let screen_lines = e_data.screen_lines();
+    let sized = e_data.clone();
+    // The content is made as high as the view is, and told of the view after its layout.
+    let view_size = Memo::new(move |_| viewport.with(|viewport| viewport.size()));
     Effect::new(move |_| {
         doc.track();
-        view_kind.track();
+        view_size.track();
+        sized.track_diff_rows();
         id.request_mark_view_layout_dirty();
         id.request_layout();
     });
@@ -1081,9 +1097,7 @@ fn editor_content_size(e_data: &EditorData, viewport: RwSignal<Rect>) -> (f64, f
     } else {
         width
     };
-    let last_vline = editor.last_vline().get();
-    let last_vline = e_data.visual_line(last_vline);
-    let last_line_height = line_height * (last_vline + 1) as f64;
+    let last_line_height = line_height * e_data.drawn_rows() as f64;
     let height = last_line_height.max(line_height);
     let height = if !is_local {
         height.max(viewport_size.height)
@@ -1132,6 +1146,10 @@ impl View for EditorView {
         _cx: &mut floem::context::UpdateCx,
         state: Box<dyn std::any::Any>,
     ) {
+        let state = match state.downcast::<AfterLayout>() {
+            Ok(run) => return (run.0)(),
+            Err(state) => state,
+        };
         if let Ok(state) = state.downcast() {
             self.editor.sticky_header_info.set(*state);
             self.id.request_layout();
@@ -2229,6 +2247,7 @@ fn editor_content(
         let offset = cursor.offset();
         e_data.doc_signal().track();
         e_data.kind.track();
+        e_data.show_caret.track();
 
         let LineRegion { x, width, rvline } = cursor_caret(
             &e_data.editor,
@@ -2239,8 +2258,11 @@ fn editor_content(
         let config = config.get_untracked();
         let line_height = config.editor.line_height();
         // TODO: is there a good way to avoid the calculation of the vline here?
-        let vline = e_data.editor.vline_of_rvline(rvline);
-        let vline = e_data.visual_line(vline.get());
+        let Some(vline) = e_data.drawn_row(rvline) else {
+            // The line is hidden, and about to be shown.
+            e_data.track_diff_rows();
+            return viewport.get_untracked();
+        };
         let rect = Rect::from_origin_size(
             (x, (vline * line_height) as f64),
             (width, line_height as f64),

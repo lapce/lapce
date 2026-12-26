@@ -41,7 +41,7 @@ use crate::{
     alert::AlertButton,
     code_lens::CodeLensData,
     command::InternalCommand,
-    doc::{DiagnosticData, Doc, DocContent, DocHistory, EditorDiagnostic},
+    doc::{DiagnosticData, Doc, DocContent, EditorDiagnostic},
     editor::{
         EditorData, EditorViewKind,
         diff::DiffEditorData,
@@ -876,29 +876,8 @@ impl MainSplitData {
 
     pub fn open_file_changes(&self, old: PathBuf, path: PathBuf) {
         let (right, _) = self.get_doc(path, None);
-        let left = Doc::new_history(
-            self.scope,
-            DocContent::History(DocHistory {
-                path: old.clone(),
-                version: "head".to_string(),
-            }),
-            self.editors,
-            self.common.clone(),
-        );
-        let left = Rc::new(left);
-
-        let send = {
-            let left = left.clone();
-            self.scope.create_sender(move |result| {
-                if let Ok(ProxyResponse::BufferHeadResponse { content, .. }) = result
-                {
-                    left.init_content(Rope::from(content));
-                }
-            })
-        };
-        self.common.proxy.get_buffer_head(old, move |result| {
-            send(result);
-        });
+        let left =
+            Doc::of_the_head(self.scope, old, self.editors, self.common.clone());
 
         self.get_editor_tab_child(
             EditorTabChildSource::DiffEditor { left, right },
@@ -1352,6 +1331,9 @@ impl MainSplitData {
                         // cannot apply stale diff ranges to the new buffers.
                         diff_editor.left.kind.set(EditorViewKind::Normal);
                         diff_editor.right.kind.set(EditorViewKind::Normal);
+                        let modal = config.core.modal;
+                        diff_editor.left.cursor().set(Cursor::origin(modal));
+                        diff_editor.right.cursor().set(Cursor::origin(modal));
                         diff_editor.left.update_doc(left.clone());
                         diff_editor.right.update_doc(right.clone());
                     }
