@@ -934,7 +934,6 @@ fn editor_tab_header(
         let child_for_close = child.clone();
         let child_for_mouse_close = child.clone();
         let child_for_mouse_close_2 = child.clone();
-        let child_for_click = child.clone();
         let child_for_drag = child.clone();
         let main_split = main_split.clone();
         let plugin = plugin.clone();
@@ -1240,16 +1239,8 @@ fn editor_tab_header(
             })
             .debug_name("Tab and Active Indicator")
             .on_event_stop(listener::Click, move |_, _| {
-                // floem also sends Click after a middle press, which may already have closed this
-                // tab and moved the others' indexes.
                 editor_tab.update(|editor_tab| {
-                    if let Some(index) = editor_tab
-                        .children
-                        .iter()
-                        .position(|(_, _, child)| *child == child_for_click)
-                    {
-                        editor_tab.active = index;
-                    }
+                    editor_tab.active = i.get_untracked();
                 });
             })
             .semantics(move |node| {
