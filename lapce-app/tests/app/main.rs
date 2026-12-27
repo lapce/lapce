@@ -22,6 +22,7 @@ mod review_panel;
 mod settings_list;
 mod terminal;
 mod tests;
+mod unsaved_diff;
 mod wrapped;
 
 use std::{

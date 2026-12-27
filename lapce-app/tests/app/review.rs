@@ -43,7 +43,12 @@ fn open_since(lapce: &mut Lapce, version: &str) {
     let version = version.to_string();
     read_first_tab(lapce, move |tab| {
         let old = path.clone();
-        let command = InternalCommand::OpenFileChanges { old, version, path };
+        let command = InternalCommand::OpenFileChanges {
+            old,
+            version,
+            path,
+            is_left_out: false,
+        };
         tab.common.internal_command.send(command);
     });
     lapce.wait_until_app("both texts", |lapce| {
