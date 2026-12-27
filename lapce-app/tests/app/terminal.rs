@@ -109,7 +109,12 @@ fn paints_what_comes_later(lapce: &mut Lapce, id: TermId, word: &str) {
 
 #[cfg(unix)]
 fn shells() -> Vec<u32> {
-    let mut shells = crate::descendants(std::process::id());
+    // Without what a shell runs as it starts.
+    let of_lapce = |(pid, parent)| (parent == std::process::id()).then_some(pid);
+    let mut shells: Vec<u32> = crate::processes()
+        .into_iter()
+        .filter_map(of_lapce)
+        .collect();
     shells.sort();
     shells
 }
