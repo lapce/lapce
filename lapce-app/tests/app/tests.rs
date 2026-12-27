@@ -848,8 +848,16 @@ pub const ALL: &[Test] = &[
         run_and_debug_waits_for_the_text_of_run_toml,
     ),
     Test::headless_only(
+        "the_palette_shows_items_that_come_after_its_input_and_opens_what_it_shows",
+        the_palette_shows_items_that_come_after_its_input_and_opens_what_it_shows,
+    ),
+    Test::headless_only(
         "a_late_run_toml_leaves_another_palettes_items",
         a_late_run_toml_leaves_another_palettes_items,
+    ),
+    Test::headless_only(
+        "late_files_leave_another_palettes_items",
+        late_files_leave_another_palettes_items,
     ),
     Test::headless_only(
         "a_restarted_run_asks_for_run_toml_and_waits",
@@ -8345,23 +8353,79 @@ fn run_and_debug_waits_for_the_text_of_run_toml() {
 }
 
 fn a_late_run_toml_leaves_another_palettes_items() {
+    line_endings_open_right_after(
+        lapce_app::palette::kind::PaletteKind::RunAndDebug,
+        "Run git",
+    );
+}
+
+fn late_files_leave_another_palettes_items() {
+    line_endings_open_right_after(
+        lapce_app::palette::kind::PaletteKind::File,
+        "run.toml",
+    );
+}
+
+fn line_endings_open_right_after(
+    first: lapce_app::palette::kind::PaletteKind,
+    item_of_first: &str,
+) {
     use lapce_app::palette::kind::PaletteKind;
     let mut lapce = Lapce::start(Fixture::new().file(".lapce/run.toml", RUN_TOML));
     lapce.settle();
-    lapce.with_app(|app| {
+    lapce.with_app(move |app| {
         let palette = &app.active_window_tab().unwrap().palette;
         // Each in a batch, as a command runs.
-        for kind in [PaletteKind::RunAndDebug, PaletteKind::LineEnding] {
+        for kind in [first, PaletteKind::LineEnding] {
             floem::reactive::Effect::batch(|| palette.run(kind));
         }
     });
     lapce.settle();
     let outline = lapce.snapshot();
     assert!(has_node(&outline, "ListBoxOption \"CRLF\""), "{outline}");
+    let of_first = format!("ListBoxOption \"{item_of_first}");
+    assert!(!has_node(&outline, &of_first), "{outline}");
+}
+
+/// The files can come after a letter that was typed for them, while the commands still show.
+fn the_palette_shows_items_that_come_after_its_input_and_opens_what_it_shows() {
+    use floem::reactive::SignalUpdate;
+    use lapce_app::palette::item::{PaletteItem, PaletteItemContent};
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    lapce.settle();
+    lapce.press_command_key("p", &["shift"]);
+    lapce.settle();
+    lapce.type_text("a");
+    lapce.settle();
+    let commands = lapce.snapshot();
+    assert!(has_node(&commands, "ListBoxOption"), "{commands}");
+    let full_path = lapce.fixture.workspace().join("a.txt");
+    read_first_tab(&lapce, move |tab| {
+        let content = PaletteItemContent::File {
+            path: "a.txt".into(),
+            full_path,
+        };
+        let item = PaletteItem {
+            content,
+            filter_text: "a.txt".to_string(),
+            score: 0,
+            indices: Vec::new(),
+        };
+        tab.palette.items.set(im::vector![item]);
+    });
+    lapce.settle();
+    let outline = lapce.snapshot();
+    let rows: Vec<&str> = nodes(&outline)
+        .filter(|node| node.starts_with("ListBoxOption"))
+        .collect();
     assert!(
-        !has_node(&outline, "ListBoxOption \"Run git\""),
-        "{outline}"
+        rows.len() == 1 && rows[0].starts_with("ListBoxOption \"a.txt\""),
+        "{rows:?}"
     );
+    lapce.press_key("Enter", &[]);
+    lapce.settle();
+    let outline = lapce.snapshot();
+    assert!(has_node(&outline, "Tab \"a.txt\""), "{outline}");
 }
 
 fn a_restarted_run_asks_for_run_toml_and_waits() {

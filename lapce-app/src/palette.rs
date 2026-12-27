@@ -163,6 +163,7 @@ struct PaletteFilter {
     items: ReadSignal<im::Vector<PaletteItem>>,
     preselect_index: RwSignal<Option<usize>>,
     index: RwSignal<usize>,
+    lists: RwSignal<u64>,
 }
 
 impl PaletteFilter {
@@ -181,6 +182,7 @@ impl PaletteFilter {
             items,
             preselect_index,
             index,
+            lists,
         } = self;
         let (filtered_items, set_filtered_items) =
             cx.create_signal(im::Vector::new());
@@ -200,6 +202,7 @@ impl PaletteFilter {
                 if run_id.get_untracked() == run
                     && input.get_untracked().input == applied_input
                 {
+                    lists.update(|lists| *lists += 1);
                     set_filtered_items.set(new_items);
                     index.set(preselect_index.unwrap_or(0));
                 }
@@ -253,6 +256,8 @@ pub struct PaletteData {
     pub preselect_index: RwSignal<Option<usize>>,
     pub items: RwSignal<im::Vector<PaletteItem>>,
     pub filtered_items: ReadSignal<im::Vector<PaletteItem>>,
+    /// How many lists `filtered_items` has held. Two lists can be of the same run and input.
+    pub lists: ReadSignal<u64>,
     pub input: RwSignal<PaletteInput>,
     kind: RwSignal<PaletteKind>,
     pub input_editor: EditorData,
@@ -316,12 +321,14 @@ impl PaletteData {
                 })
                 .unwrap();
         }
+        let lists = cx.create_rw_signal(0);
         let filtered_items = PaletteFilter {
             run_id: run_id.read_only(),
             input: input.read_only(),
             items: items.read_only(),
             preselect_index,
             index,
+            lists,
         }
         .start(cx, requests);
 
@@ -340,6 +347,7 @@ impl PaletteData {
             preselect_index,
             items,
             filtered_items,
+            lists: lists.read_only(),
             input_editor,
             preview_editor,
             has_preview,
@@ -639,7 +647,12 @@ impl PaletteData {
     fn get_files_and_prepend(&self, prepend: Option<im::Vector<PaletteItem>>) {
         let workspace = self.workspace.clone();
         let set_items = self.items.write_only();
+        let current_run_id = self.run_id.read_only();
+        let run_id = current_run_id.get_untracked();
         let send = self.common.scope.create_sender(move |items: Vec<PathBuf>| {
+            if current_run_id.get_untracked() != run_id {
+                return;
+            }
             let items = items
                 .into_iter()
                 .map(|full_path| {
@@ -1975,6 +1988,7 @@ mod tests {
                 items: items.read_only(),
                 preselect_index,
                 index,
+                lists: cx.create_rw_signal(0),
             }
             .start(cx, requests);
             let shown = Rc::new(RefCell::new(Vec::new()));
