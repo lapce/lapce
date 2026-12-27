@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Features/Changes
+- A Review panel lists the files that differ from a branch, a tag or the last commit, whether committed or not, and opens each beside its old text. "Review: Next File" and "Review: Previous File" go through them
 - Add file type detection for jinja2 (syntax highlighting added previously)
 - Add file type detection and syntax highlighting for Verilog, SystemVerilog and VHDL
 - Added document highlight for LSPs which support this feature

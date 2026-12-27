@@ -47,7 +47,7 @@ use lapce_rpc::{
     file::{Naming, PathObject},
     plugin::PluginId,
     proxy::{ProxyResponse, ProxyRpcHandler, ProxyStatus},
-    source_control::{FileDiff, HEAD},
+    source_control::{FileDiff, HEAD, ReviewBase},
     terminal::TermId,
 };
 use lsp_types::{
@@ -96,7 +96,7 @@ use crate::{
     plugin::PluginData,
     proxy::{ProxyData, new_proxy},
     rename::RenameData,
-    review::ReviewData,
+    review::{ReviewData, Step},
     source_control::SourceControlData,
     terminal::{
         event::{TermEvent, TermNotification, terminal_update_process},
@@ -283,6 +283,9 @@ impl KeyPressFocus for WindowTabData {
             Condition::SourceControlFocus => {
                 self.common.focus.get_untracked()
                     == Focus::Panel(PanelKind::SourceControl)
+            }
+            Condition::ReviewFocus => {
+                self.common.focus.get_untracked() == Focus::Panel(PanelKind::Review)
             }
             Condition::FileExplorerFocus => {
                 self.common.focus.get_untracked()
@@ -520,12 +523,20 @@ impl WindowTabData {
             });
         }
 
+        let review_base =
+            workspace_info.as_ref().map(|info| info.review_base.clone());
+        let review = ReviewData::new(
+            cx,
+            review_base.unwrap_or(ReviewBase::Automatic),
+            main_split.clone(),
+        );
         let palette = PaletteData::new(
             cx,
             workspace.clone(),
             main_split.clone(),
             keypress.read_only(),
             source_control.clone(),
+            review.clone(),
             common.clone(),
         );
 
@@ -555,8 +566,8 @@ impl WindowTabData {
                     .get_panel_orders()
                     .unwrap_or_else(|_| default_panel_order());
                 PanelData {
+                    styles: cx.create_rw_signal(i.panel.styles_in(&panel_order)),
                     panels: cx.create_rw_signal(panel_order),
-                    styles: cx.create_rw_signal(i.panel.styles.clone()),
                     size: cx.create_rw_signal(i.panel.size.clone()),
                     available_size: panel_available_size,
                     sections: cx.create_rw_signal(
@@ -655,7 +666,7 @@ impl WindowTabData {
             code_action,
             code_lens: cx.create_rw_signal(None),
             source_control,
-            review: ReviewData::new(cx, common.proxy.clone()),
+            review,
             plugin,
             rename,
             global_search,
@@ -690,6 +701,18 @@ impl WindowTabData {
                 if focus != Focus::Rename && rename_active.get_untracked() {
                     rename_active.set(false);
                 }
+            });
+        }
+
+        {
+            let panel = window_tab_data.panel.clone();
+            let review = window_tab_data.review.clone();
+            let shown = cx.create_memo(move |_| {
+                panel.is_panel_shown(&PanelKind::Review, true)
+            });
+            cx.create_effect(move |_| {
+                let base = shown.get().then(|| review.choice());
+                Effect::untrack(|| review.set_base(base));
             });
         }
 
@@ -1386,6 +1409,9 @@ impl WindowTabData {
             ToggleSourceControlFocus => {
                 self.toggle_panel_focus(PanelKind::SourceControl);
             }
+            ToggleReviewFocus => {
+                self.toggle_panel_focus(PanelKind::Review);
+            }
             TogglePluginFocus => {
                 self.toggle_panel_focus(PanelKind::Plugin);
             }
@@ -1403,6 +1429,9 @@ impl WindowTabData {
             }
             ToggleSourceControlVisual => {
                 self.toggle_panel_visual(PanelKind::SourceControl);
+            }
+            ToggleReviewVisual => {
+                self.toggle_panel_visual(PanelKind::Review);
             }
             TogglePluginVisual => {
                 self.toggle_panel_visual(PanelKind::Plugin);
@@ -1462,6 +1491,13 @@ impl WindowTabData {
                     self.discard_changes(diff);
                 }
             }
+
+            // ==== Review ====
+            ReviewChooseBase => {
+                self.palette.run(PaletteKind::ReviewBase);
+            }
+            ReviewNextFile => self.review_step(Step::Next),
+            ReviewPreviousFile => self.review_step(Step::Previous),
 
             // ==== UI ====
             ShowAbout => {
@@ -1752,6 +1788,10 @@ impl WindowTabData {
             InternalCommand::OpenFileChanges { old, version, path } => {
                 let old = DocHistory { path: old, version };
                 self.main_split.open_file_changes(old, path);
+            }
+            InternalCommand::SetReviewBase { base } => {
+                self.review.choose(base);
+                self.panel.show_panel(&PanelKind::Review);
             }
             InternalCommand::ReloadFileExplorer => {
                 self.file_explorer.reload();
@@ -2538,6 +2578,7 @@ impl WindowTabData {
                 | PanelKind::Search
                 | PanelKind::Plugin
                 | PanelKind::SourceControl
+                | PanelKind::Review
                 | PanelKind::Terminal),
             ) => Focus::Panel(*kind),
             FocusTarget::Panel(_) => return,
@@ -2660,6 +2701,7 @@ impl WindowTabData {
                     (path, breakpoints.into_values().collect::<Vec<_>>())
                 })
                 .collect(),
+            review_base: self.review.choice_untracked(),
         }
     }
 
@@ -2882,6 +2924,14 @@ impl WindowTabData {
         }
     }
 
+    /// Shows the panel too, as there is a list only with it, and leaves the focus where it is.
+    fn review_step(&self, step: Step) {
+        if !self.panel.is_panel_visible(&PanelKind::Review) {
+            self.panel.show_panel(&PanelKind::Review);
+        }
+        self.review.step(step);
+    }
+
     pub fn toggle_panel_visual(&self, kind: PanelKind) {
         if self.panel.is_panel_visible(&kind) {
             self.hide_panel(kind);
@@ -2906,6 +2956,7 @@ impl WindowTabData {
             }
             PanelKind::Terminal
             | PanelKind::SourceControl
+            | PanelKind::Review
             | PanelKind::Search
             | PanelKind::FileExplorer => self.is_panel_focused(kind),
         };

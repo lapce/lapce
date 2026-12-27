@@ -26,6 +26,7 @@ pub fn default_panel_order() -> PanelOrder {
             PanelKind::FileExplorer,
             PanelKind::Plugin,
             PanelKind::SourceControl,
+            PanelKind::Review,
             PanelKind::Debug,
         ],
     );
@@ -79,6 +80,27 @@ pub struct PanelInfo {
     pub styles: im::HashMap<PanelPosition, PanelStyle>,
     pub size: PanelSize,
     pub sections: im::HashMap<PanelSection, bool>,
+}
+
+impl PanelInfo {
+    /// The styles for `order`, which can have panels that this one lacks: the same panels are
+    /// active as before.
+    pub fn styles_in(
+        &self,
+        order: &PanelOrder,
+    ) -> im::HashMap<PanelPosition, PanelStyle> {
+        let mut styles = self.styles.clone();
+        for (position, style) in styles.iter_mut() {
+            let active = self.panels.get(position).and_then(|p| p.get(style.active));
+            let panels = order.get(position);
+            if let (Some(active), Some(panels)) = (active, panels)
+                && let Some(index) = panels.iter().position(|kind| kind == active)
+            {
+                style.active = index;
+            }
+        }
+        styles
+    }
 }
 
 #[derive(Clone)]

@@ -50,6 +50,7 @@ name = "Lapce Codicons"
 "image_loading" = "refresh.svg"
 "image_error" = "error.svg"
 
+"review.icon" = "git-compare.svg"
 "scm.icon" = "source-control.svg"
 "scm.diff.modified" = "diff-modified.svg"
 "scm.diff.added" = "diff-added.svg"

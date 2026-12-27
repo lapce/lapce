@@ -60,6 +60,23 @@ pub enum ReviewBase {
     Named(String),
 }
 
+/// A branch or a tag to review against.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Reference {
+    pub kind: ReferenceKind,
+    /// As it is shown. A branch and a tag can have the same.
+    pub short: String,
+    /// That git tells it from any other by, as "refs/heads/main".
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum ReferenceKind {
+    Branch,
+    RemoteBranch,
+    Tag,
+}
+
 /// What a branch would change if all that is on disk were committed now.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Review {
@@ -78,6 +95,8 @@ pub struct ReviewFile {
     pub diff: FileDiff,
     /// None for a binary file, one that is too large to count, and those after the first 5,000.
     pub lines: Option<ChangedLines>,
+    /// Whether it is a repository of its own, which is a folder and has no text.
+    pub is_repository: bool,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

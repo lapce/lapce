@@ -59,6 +59,8 @@ pub enum Condition {
     TerminalFocus,
     #[strum(serialize = "source_control_focus")]
     SourceControlFocus,
+    #[strum(serialize = "review_focus")]
+    ReviewFocus,
     #[strum(serialize = "file_explorer_focus")]
     FileExplorerFocus,
     #[strum(serialize = "panel_focus")]

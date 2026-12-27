@@ -19,6 +19,7 @@ use super::{
     plugin_view::plugin_panel,
     position::{PanelContainerPosition, PanelPosition},
     problem_view::problem_panel,
+    review_view::ReviewPanel,
     source_control_view::source_control_panel,
     terminal_view::terminal_panel,
 };
@@ -486,6 +487,7 @@ fn panel_view(
                     source_control_panel(window_tab_data.clone(), position)
                         .into_any()
                 }
+                PanelKind::Review => ReviewPanel::new(&window_tab_data).into_any(),
                 PanelKind::Plugin => {
                     plugin_panel(window_tab_data.clone(), position).into_any()
                 }

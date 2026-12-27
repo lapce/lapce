@@ -26,7 +26,10 @@ use lapce_core::{
     line_ending::LineEnding, mode::Mode, movement::Movement, selection::Selection,
     syntax::Syntax,
 };
-use lapce_rpc::proxy::{PathRequest, ProxyResponse};
+use lapce_rpc::{
+    proxy::{PathRequest, ProxyResponse},
+    source_control::ReviewBase,
+};
 use lsp_types::{DocumentSymbol, DocumentSymbolResponse};
 use strum::{EnumMessage, IntoEnumIterator};
 use tracing::error;
@@ -49,6 +52,7 @@ use crate::{
     keypress::{KeyPressData, KeyPressFocus, condition::Condition},
     lsp::path_from_url,
     main_split::MainSplitData,
+    review::{ReviewData, UNCOMMITTED},
     source_control::SourceControlData,
     window_tab::{CommonData, Focus},
     workspace::{LapceWorkspace, LapceWorkspaceType, SshHost},
@@ -271,6 +275,7 @@ pub struct PaletteData {
     pub main_split: MainSplitData,
     pub references: RwSignal<Vec<EditorLocation>>,
     pub source_control: SourceControlData,
+    review: ReviewData,
     pub common: Rc<CommonData>,
     left_diff_path: RwSignal<Option<PathBuf>>,
     file_chooser_directory: RwSignal<Option<PathBuf>>,
@@ -289,6 +294,7 @@ impl PaletteData {
         main_split: MainSplitData,
         keypress: ReadSignal<KeyPressData>,
         source_control: SourceControlData,
+        review: ReviewData,
         common: Rc<CommonData>,
     ) -> Self {
         let status = cx.create_rw_signal(PaletteStatus::Inactive);
@@ -359,6 +365,7 @@ impl PaletteData {
             executed_run_configs: Rc::new(RefCell::new(HashMap::new())),
             references,
             source_control,
+            review,
             common,
             left_diff_path,
             file_chooser_directory: cached_path,
@@ -524,6 +531,7 @@ impl PaletteData {
             PaletteKind::SCMReferences => {
                 self.get_scm_references();
             }
+            PaletteKind::ReviewBase => self.get_review_bases(),
             PaletteKind::TerminalProfile => self.get_terminal_profiles(),
         }
     }
@@ -1249,6 +1257,50 @@ impl PaletteData {
         self.items.set(items);
     }
 
+    fn get_review_bases(&self) {
+        let item = |base, name: &str, kind| PaletteItem {
+            content: PaletteItemContent::ReviewBase { base, kind },
+            filter_text: name.to_string(),
+            score: 0,
+            indices: Vec::new(),
+        };
+        let head = ReviewBase::Named(UNCOMMITTED.to_string());
+        let first = [
+            item(ReviewBase::Automatic, "Automatic", None),
+            item(head, "Uncommitted changes", None),
+        ];
+        let choice = self.review.choice_untracked();
+        let palette = self.clone();
+        let run_id = self.run_id.get_untracked();
+        let send = self.common.scope.create_sender(move |result| {
+            if palette.run_id.get_untracked() != run_id
+                || palette.status.get_untracked() == PaletteStatus::Inactive
+            {
+                return;
+            }
+            let references = match result {
+                Ok(ProxyResponse::GitReferences { references }) => references,
+                _ => Vec::new(),
+            };
+            let references = references.into_iter().map(|reference| {
+                let base = ReviewBase::Named(reference.name);
+                item(base, &reference.short, Some(reference.kind))
+            });
+            let items: im::Vector<_> =
+                first.iter().cloned().chain(references).collect();
+            // Of what is left once something is typed the first is the best.
+            if palette.input.with_untracked(|input| input.input.is_empty()) {
+                let is_choice = |item: &PaletteItem| {
+                    matches!(&item.content, PaletteItemContent::ReviewBase { base, .. }
+                        if *base == choice)
+                };
+                palette.preselect_index.set(items.iter().position(is_choice));
+            }
+            palette.items.set(items);
+        });
+        self.common.proxy.git_references(send);
+    }
+
     fn get_terminal_profiles(&self) {
         let profiles = self.common.config.get().terminal.profiles.clone();
         let mut items: im::Vector<PaletteItem> = im::Vector::new();
@@ -1532,6 +1584,10 @@ impl PaletteData {
                         data: Some(serde_json::json!(name.to_owned())),
                     });
                 }
+                PaletteItemContent::ReviewBase { base, .. } => self
+                    .common
+                    .internal_command
+                    .send(InternalCommand::SetReviewBase { base: base.clone() }),
                 PaletteItemContent::TerminalProfile { name: _, profile } => self
                     .common
                     .internal_command
@@ -1661,6 +1717,7 @@ impl PaletteData {
                         save: false,
                     }),
                 PaletteItemContent::SCMReference { .. } => {}
+                PaletteItemContent::ReviewBase { .. } => {}
                 PaletteItemContent::TerminalProfile { .. } => {}
             }
         }

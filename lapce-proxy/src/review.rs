@@ -18,7 +18,8 @@ use git2::{
 use lapce_rpc::{
     core::{CoreNotification, CoreRpcHandler},
     source_control::{
-        ChangedLines, FileDiff, Review, ReviewBase, ReviewError, ReviewFile,
+        ChangedLines, FileDiff, Reference, ReferenceKind, Review, ReviewBase,
+        ReviewError, ReviewFile,
     },
 };
 use parking_lot::Mutex;
@@ -112,11 +113,12 @@ fn review(
         work.runs += 1;
     }
     let told = |err: anyhow::Error| ReviewError::Git(git_message(&err));
-    let files = WorkspaceRepository::of(workspace).map_err(|err| match err
-        .downcast_ref::<git2::Error>(
-    ) {
-        Some(git) if git.code() == ErrorCode::NotFound => ReviewError::NoRepository,
-        _ => told(err),
+    let files = WorkspaceRepository::of(workspace).map_err(|err| {
+        if is_no_repository(&err) {
+            ReviewError::NoRepository
+        } else {
+            told(err)
+        }
     })?;
     let found = find_base(&files.repo, base, &mut work.partings)
         .map_err(|err| told(err.into()))?;
@@ -248,6 +250,48 @@ fn find_base(
         }
         Err(err) => Err(err),
     }
+}
+
+/// The local branches, those of the remotes, and the tags. A remote's HEAD is but another name of
+/// one of its branches.
+pub(crate) fn references(workspace: &Path) -> Result<Vec<Reference>> {
+    let files = match WorkspaceRepository::of(workspace) {
+        Ok(files) => files,
+        Err(err) if is_no_repository(&err) => return Ok(Vec::new()),
+        Err(err) => return Err(err),
+    };
+    let mut all = Vec::new();
+    for reference in files.repo.references()? {
+        let reference = reference?;
+        let kind = if reference.is_branch() {
+            ReferenceKind::Branch
+        } else if reference.is_remote() {
+            ReferenceKind::RemoteBranch
+        } else if reference.is_tag() {
+            ReferenceKind::Tag
+        } else {
+            continue;
+        };
+        let (Ok(name), Ok(short)) = (reference.name(), reference.shorthand()) else {
+            continue;
+        };
+        let is_symbolic = reference.kind() == Some(git2::ReferenceType::Symbolic);
+        if kind == ReferenceKind::RemoteBranch && is_symbolic {
+            continue;
+        }
+        all.push(Reference {
+            kind,
+            short: short.to_string(),
+            name: name.to_string(),
+        });
+    }
+    all.sort_by(|a, b| (a.kind as u8, &a.short).cmp(&(b.kind as u8, &b.short)));
+    Ok(all)
+}
+
+fn is_no_repository(err: &anyhow::Error) -> bool {
+    let git = err.downcast_ref::<git2::Error>();
+    git.is_some_and(|err| err.code() == ErrorCode::NotFound)
 }
 
 /// None for two that have no commit in common.
@@ -549,7 +593,11 @@ fn changed_files(
         }
         if let Some(diff) = change.file_diff(files, count) {
             let lines = count.lines.filter(|_| is_counted);
-            changed.push(ReviewFile { diff, lines });
+            changed.push(ReviewFile {
+                diff,
+                lines,
+                is_repository: change.is_repository,
+            });
         }
     }
     changed.sort_by(|a, b| a.diff.path().cmp(b.diff.path()));
@@ -591,6 +639,8 @@ struct Change {
     kind: Kind,
     old: Option<(PathBuf, Oid)>,
     new: Option<PathBuf>,
+    /// Whether it is a repository in this one, or was if it is gone.
+    is_repository: bool,
     /// The new text where that is the index's and not the one on disk.
     kept: Option<Oid>,
     modes: (FileMode, FileMode),
@@ -608,6 +658,9 @@ impl Change {
         let (old, new) = (delta.old_file(), delta.new_file());
         // That of a repository in this one ends in a slash.
         let path = |file: &git2::DiffFile| Some(file.path()?.components().collect());
+        let last = if kind == Kind::Deleted { &old } else { &new };
+        let is_repository = last.mode() == FileMode::Commit
+            || last.path_bytes().is_some_and(|path| path.ends_with(b"/"));
         Some(Self {
             at: Some(at),
             kind,
@@ -619,6 +672,7 @@ impl Change {
                 Kind::Deleted => None,
                 _ => Some(path(&new)?),
             },
+            is_repository,
             kept: (matches!(at, Place::Kept(_)) && kind != Kind::Deleted)
                 .then(|| new.id()),
             modes: (old.mode(), new.mode()),
@@ -1090,11 +1144,14 @@ mod tests {
 
     use lapce_rpc::{
         core::{CoreNotification, CoreRpc, CoreRpcHandler},
-        source_control::{FileDiff, Review, ReviewBase, ReviewError, ReviewFile},
+        source_control::{
+            FileDiff, FileDiffKind, Review, ReviewBase, ReviewError, ReviewFile,
+        },
     };
 
     use super::{
-        COMPARED_AT_MOST, COUNTED_AT_MOST, LARGEST_COUNTED, Reviews, Work, review,
+        COMPARED_AT_MOST, COUNTED_AT_MOST, LARGEST_COUNTED, Reviews, Work,
+        references, review,
     };
     use crate::dispatch::leave_out_settings_of_the_user;
 
@@ -1836,6 +1893,7 @@ mod tests {
             [ReviewFile {
                 diff: FileDiff::Added(repo.folder.path().join("tools/inner")),
                 lines: None,
+                is_repository: true,
             }]
         );
         assert!(!format!("{review:?}").contains("inner/"), "{review:?}");
@@ -1846,9 +1904,24 @@ mod tests {
         repo.git(&["-C", "tools/inner", "commit", "-q", "-a", "-m", "b2"]);
         let review = repo.assert_is_gits("HEAD", "a commit in it");
         assert_eq!(review.files.len(), 1);
-        fs::remove_dir_all(repo.folder.path().join("tools/inner")).unwrap();
-        fs::create_dir(repo.folder.path().join("tools/inner")).unwrap();
+        assert!(review.files[0].is_repository, "{review:?}");
+        let inner = repo.folder.path().join("tools/inner");
+        fs::remove_dir_all(&inner).unwrap();
+        fs::create_dir(&inner).unwrap();
         repo.assert_is_gits("HEAD", "not there, as after a clone");
+        fs::remove_dir(&inner).unwrap();
+        let review = repo.assert_is_gits("HEAD", "gone");
+        let is = |file: &ReviewFile| (file.diff.kind(), file.is_repository);
+        let gone = (FileDiffKind::Deleted, true);
+        assert_eq!(review.files.iter().map(is).collect::<Vec<_>>(), [gone]);
+        repo.write("tools/inner", "a file now\n");
+        let review = repo.against("HEAD");
+        assert!(
+            review.files.iter().all(|file| {
+                file.is_repository == (file.diff.kind() == FileDiffKind::Deleted)
+            }),
+            "{review:?}"
+        );
     }
 
     #[test]
@@ -1904,6 +1977,40 @@ mod tests {
         repo.against("HEAD");
         let review = repo.assert_is_gits("HEAD", "within the bound now");
         assert_eq!(review.files.len(), COUNTED_AT_MOST - 1);
+    }
+
+    #[test]
+    fn the_references_are_told_apart_and_have_their_kinds() {
+        use lapce_rpc::source_control::ReferenceKind::*;
+        let mut repo = Repo::with(&["a.txt"]);
+        let folder = tempfile::tempdir().unwrap();
+        assert_eq!(references(folder.path()).unwrap(), []);
+        repo.git(&["branch", "same"]);
+        repo.git(&["tag", "same"]);
+        repo.git(&["tag", "-a", "-m", "told", "a-tag"]);
+        repo.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        let head = ["refs/remotes/origin/HEAD", "refs/remotes/origin/main"];
+        repo.git(&["symbolic-ref", head[0], head[1]]);
+        repo.git(&["update-ref", "refs/other/one", "HEAD"]);
+        repo.git(&["checkout", "-q", "-b", "work"]);
+        repo.write("a.txt", "changed\n");
+        repo.commit("work");
+        let all = references(repo.folder.path()).unwrap();
+        let told = all.iter().map(|r| (r.kind, &*r.short, &*r.name));
+        let expected = [
+            (Branch, "main", "refs/heads/main"),
+            (Branch, "same", "refs/heads/same"),
+            (Branch, "work", "refs/heads/work"),
+            (RemoteBranch, "origin/main", "refs/remotes/origin/main"),
+            (Tag, "a-tag", "refs/tags/a-tag"),
+            (Tag, "same", "refs/tags/same"),
+        ];
+        assert_eq!(told.collect::<Vec<_>>(), expected);
+        repo.git(&["tag", "-f", "same", "work"]);
+        for (name, files) in [("refs/heads/same", 1), ("refs/tags/same", 0)] {
+            assert_eq!(repo.against(name).files.len(), files, "{name}");
+        }
+        assert_eq!(repo.against("refs/tags/a-tag").files.len(), 1);
     }
 
     /// The name and the commit that automatic comes to.

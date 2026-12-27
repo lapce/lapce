@@ -1,0 +1,743 @@
+//! The panel that lists what a branch changes.
+
+use std::path::Path;
+
+use floem::reactive::{SignalGet, SignalUpdate, SignalWith};
+use lapce_app::{
+    command::InternalCommand,
+    doc::DocContent,
+    editor::diff::DiffEditorData,
+    panel::{kind::PanelKind, position::PanelPosition},
+    window_tab::Focus,
+};
+use lapce_core::buffer::rope_text::RopeText;
+use lapce_rpc::source_control::{HEAD, ReviewBase};
+
+use crate::{
+    driver::{Fixture, Lapce, count_nodes, find_node, has_node, node_id, nodes},
+    tests::{
+        git_in, read_first_tab, resized_window_layout, restart, turn_wheel,
+        with_first_tab,
+    },
+};
+
+fn start(fixture: Fixture) -> Lapce {
+    let mut lapce = Lapce::start(fixture);
+    resized_window_layout(&mut lapce, 1200, 900);
+    lapce.settle();
+    lapce
+}
+
+/// The branch `work` with one commit on it since `main`.
+fn a_branch() -> Fixture {
+    let fixture = Fixture::new()
+        .file("kept.txt", "kept\n")
+        .file("src/a.rs", "one\ntwo\nthree\n")
+        .file("src/old.rs", "a long enough text\nto be known again\n")
+        .git("main", &[]);
+    let folder = fixture.workspace().to_path_buf();
+    git_in(&folder, &["checkout", "-q", "-b", "work"]);
+    std::fs::write(folder.join("src/a.rs"), "one\n2\nthree\n").unwrap();
+    git_in(&folder, &["commit", "-q", "-a", "-m", "work"]);
+    fixture
+}
+
+fn git(lapce: &Lapce, args: &[&str]) -> String {
+    git_in(lapce.fixture.workspace(), args)
+}
+
+fn write(lapce: &Lapce, path: &str, text: &str) {
+    let path = lapce.fixture.workspace().join(path);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+
+/// The rows by name and by what is said of them, with "*" for the one that is marked.
+fn rows(outline: &str) -> Vec<String> {
+    let of = |node: &str| {
+        let rest = node.strip_prefix("ListBoxOption \"")?;
+        let (name, rest) = rest.split_once('"')?;
+        let (description, rest) =
+            rest.strip_prefix(" description=\"")?.split_once('"')?;
+        let mark = if rest.contains(" selected ") { "*" } else { "" };
+        Some(format!("{mark}{name}: {description}"))
+    };
+    nodes(outline).filter_map(of).collect()
+}
+
+#[track_caller]
+fn wait_for_rows(lapce: &mut Lapce, what: &str, expected: &[&str]) {
+    let is_so = |o: &str| rows(o) == expected;
+    lapce.wait_for(&format!("{what}: {expected:?}"), is_so);
+}
+
+fn open_panel(lapce: &mut Lapce) {
+    lapce.click_panel_switcher("Review");
+    lapce.wait_for("the panel", |o| has_node(o, "Button \"Compare with\""));
+}
+
+fn choose(lapce: &mut Lapce, base: &str) {
+    lapce.click_node("Button \"Compare with\"");
+    lapce.settle();
+    lapce.type_keys(base);
+    lapce.settle();
+    lapce.press_key("Enter", &[]);
+    lapce.settle();
+}
+
+fn base_in_head(outline: &str) -> &str {
+    let button = find_node(outline, "Button \"Compare with\" value=").unwrap();
+    button
+        .split("value=\"")
+        .nth(1)
+        .unwrap()
+        .split('"')
+        .next()
+        .unwrap()
+}
+
+/// The path from the workspace of the file whose diff is the active tab.
+fn active(lapce: &Lapce) -> Option<String> {
+    let folder = lapce.fixture.workspace().to_path_buf();
+    read_first_tab(lapce, move |tab| {
+        let path = tab.main_split.active_diff()?.right.doc().content;
+        let path = path.get_untracked().path()?.clone();
+        let path = path.strip_prefix(folder).unwrap().to_path_buf();
+        Some(path.to_str().unwrap().replace('\\', "/"))
+    })
+}
+
+fn wait_for_active(lapce: &mut Lapce, path: &str) {
+    lapce.wait_until_app(path, |lapce| active(lapce).as_deref() == Some(path));
+    lapce.settle();
+}
+
+pub fn the_panel_lists_what_a_branch_changes() {
+    let mut lapce = start(a_branch());
+    open_panel(&mut lapce);
+    let committed = "a.rs: modified, src, 1 added, 1 removed";
+    wait_for_rows(&mut lapce, "what is committed", &[committed]);
+    let o = lapce.snapshot();
+    let commit = git(&lapce, &["rev-parse", "main"]);
+    let since = format!("Label value=\"since {} - 1 file\"", &commit[..7]);
+    assert!(has_node(&o, &since), "{since}: {o}");
+    assert_eq!(base_in_head(&o), "main");
+
+    write(&lapce, "src/a.rs", "one\n2\nthree\nfour\n");
+    write(&lapce, "new.txt", "new\n");
+    let saved = "a.rs: modified, src, 2 added, 1 removed";
+    let new = "new.txt: added, 1 added, 0 removed";
+    wait_for_rows(&mut lapce, "a save and a new file", &[new, saved]);
+    git(&lapce, &["add", "--all"]);
+    git(&lapce, &["commit", "-q", "-m", "next"]);
+    lapce.settle();
+    wait_for_rows(&mut lapce, "after a commit", &[new, saved]);
+
+    let folder = lapce.fixture.workspace().to_path_buf();
+    std::fs::remove_file(folder.join("kept.txt")).unwrap();
+    std::fs::rename(folder.join("src/old.rs"), folder.join("src/new.rs")).unwrap();
+    let deleted = "kept.txt: deleted, 0 added, 1 removed";
+    let renamed = "new.rs: renamed, was old.rs, 0 added, 0 removed";
+    wait_for_rows(
+        &mut lapce,
+        "a delete and a rename",
+        &[deleted, new, saved, renamed],
+    );
+}
+
+pub fn a_base_is_chosen_and_there_again_after_a_restart() {
+    let fixture = a_branch();
+    let folder = fixture.workspace().to_path_buf();
+    git_in(&folder, &["branch", "side", "main"]);
+    git_in(&folder, &["tag", "v1", "main"]);
+    git_in(&folder, &["update-ref", "refs/remotes/origin/far", "main"]);
+    let head = ["refs/remotes/origin/HEAD", "refs/remotes/origin/far"];
+    git_in(&folder, &["symbolic-ref", head[0], head[1]]);
+    let mut lapce = start(fixture);
+    write(&lapce, "new.txt", "new\n");
+    open_panel(&mut lapce);
+    let committed = "a.rs: modified, src, 1 added, 1 removed";
+    let new = "new.txt: added, 1 added, 0 removed";
+    wait_for_rows(&mut lapce, "Automatic", &[new, committed]);
+    assert_eq!(base_in_head(&lapce.snapshot()), "main");
+
+    lapce.click_node("Button \"Compare with\"");
+    // A remote's HEAD is not among them.
+    let names = |o: &str| -> Vec<String> {
+        let rows = nodes(o).skip_while(|node| !node.contains("\"Automatic\""));
+        rows.filter_map(|node| node.strip_prefix("ListBoxOption \""))
+            .map(|node| node.split('"').next().unwrap().to_string())
+            .collect()
+    };
+    let bases = [
+        "Automatic",
+        "Uncommitted changes",
+        "main",
+        "side",
+        "work",
+        "origin/far",
+        "v1",
+    ];
+    lapce.wait_for("the picker", |o| names(o) == bases);
+    lapce.press_key("Escape", &[]);
+    lapce.settle();
+
+    for (base, rows) in [
+        ("Uncommitted changes", &[new][..]),
+        ("v1", &[new, committed]),
+        ("origin/far", &[new, committed]),
+        ("side", &[new, committed]),
+    ] {
+        choose(&mut lapce, base);
+        wait_for_rows(&mut lapce, base, rows);
+        assert_eq!(base_in_head(&lapce.snapshot()), base);
+    }
+    lapce.click_node("Button \"Compare with\"");
+    lapce.wait_for("the choice of now is the selected one", |o| {
+        nodes(o).any(|node| {
+            node.starts_with("ListBoxOption \"side\"") && node.contains(" selected ")
+        })
+    });
+    lapce.press_key("Escape", &[]);
+
+    let mut lapce = restart(lapce);
+    wait_for_rows(&mut lapce, "after a restart", &[new, committed]);
+    assert_eq!(base_in_head(&lapce.snapshot()), "side");
+
+    git(&lapce, &["branch", "-q", "-D", "side"]);
+    lapce.wait_for("the base is gone", |o| {
+        o.contains("There is no branch or tag") && o.contains("side")
+    });
+    assert_eq!(rows(&lapce.snapshot()), Vec::<String>::new());
+    choose(&mut lapce, "Automatic");
+    wait_for_rows(&mut lapce, "another one", &[new, committed]);
+}
+
+pub fn a_branch_with_the_name_of_a_tag_can_be_chosen() {
+    let fixture = a_branch();
+    let folder = fixture.workspace().to_path_buf();
+    git_in(&folder, &["branch", "same", "main"]);
+    git_in(&folder, &["tag", "same", "work"]);
+    let mut lapce = start(fixture);
+    // Choosing shows the panel.
+    let pick = |lapce: &mut Lapce, keys: &[&str]| {
+        lapce.run_command("Review: Choose Base");
+        lapce.type_keys("same");
+        lapce.wait_for("the two", |o| count_nodes(o, "ListBoxOption \"same\"") == 2);
+        lapce.settle();
+        keys.iter().for_each(|key| lapce.press_key(key, &[]));
+        lapce.settle();
+    };
+    pick(&mut lapce, &["Enter"]);
+    let committed = "a.rs: modified, src, 1 added, 1 removed";
+    wait_for_rows(&mut lapce, "the branch", &[committed]);
+    assert_eq!(base_in_head(&lapce.snapshot()), "same");
+    pick(&mut lapce, &["ArrowDown", "Enter"]);
+    lapce.wait_for("the tag", |o| {
+        has_node(o, "Label value=\"No changes since same.\"")
+    });
+    let choice = read_first_tab(&lapce, |tab| tab.review.choice_untracked());
+    assert_eq!(choice, ReviewBase::Named("refs/tags/same".to_string()));
+}
+
+pub fn a_click_on_a_row_opens_its_diff_and_marks_the_row() {
+    let mut lapce = start(a_branch());
+    write(&lapce, "new.txt", "new\n");
+    write(&lapce, "own/text", "text\n");
+    git_in(&lapce.fixture.workspace().join("own"), &["init", "-q"]);
+    open_panel(&mut lapce);
+    let new = "new.txt: added, 1 added, 0 removed";
+    let own = "own: a repository of its own";
+    let committed = "a.rs: modified, src, 1 added, 1 removed";
+    wait_for_rows(
+        &mut lapce,
+        "with a repository inside",
+        &[new, own, committed],
+    );
+    lapce.click_node("ListBoxOption \"a.rs\"");
+    wait_for_active(&mut lapce, "src/a.rs");
+    let marked = format!("*{committed}");
+    wait_for_rows(&mut lapce, "a mark", &[new, own, &marked]);
+    let old = read_first_tab(&lapce, |tab| {
+        text_of(&tab.main_split.active_diff().unwrap(), 0)
+    });
+    assert_eq!(old, "one\ntwo\nthree\n");
+    lapce.click_node("ListBoxOption \"own\"");
+    lapce.settle();
+    assert_eq!(
+        active(&lapce).as_deref(),
+        Some("src/a.rs"),
+        "it does not open"
+    );
+
+    // One since the last commit is no diff of this review.
+    open_since_head(&mut lapce, "src/a.rs");
+    wait_for_rows(&mut lapce, "no mark", &[new, own, committed]);
+}
+
+fn text_of(diff: &DiffEditorData, side: usize) -> String {
+    let side = [&diff.left, &diff.right][side];
+    side.doc().buffer.with_untracked(|b| b.text().to_string())
+}
+
+fn open_since_head(lapce: &mut Lapce, path: &str) {
+    let path = lapce.fixture.workspace().join(path);
+    read_first_tab(lapce, move |tab| {
+        tab.common
+            .internal_command
+            .send(InternalCommand::OpenFileChanges {
+                old: path.clone(),
+                version: HEAD.to_string(),
+                path,
+            });
+    });
+    lapce.settle();
+}
+
+pub fn the_next_and_the_previous_file_open_from_the_active_one() {
+    let keys = "[[keymaps]]\nkey = \"f7\"\ncommand = \"review_next_file\"\n\
+        when = \"review_focus\"\n";
+    let mut lapce = start(a_branch().keymaps(keys));
+    for path in ["b.txt", "c.txt", "z/last.txt"] {
+        write(&lapce, path, "new\n");
+    }
+    write(&lapce, "bb/text", "text\n");
+    git_in(&lapce.fixture.workspace().join("bb"), &["init", "-q"]);
+    let is_shown = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| tab.panel.is_panel_visible(&PanelKind::Review))
+    };
+    let focus = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| tab.common.focus.get_untracked())
+    };
+    let [next, previous] = ["Review: Next File", "Review: Previous File"];
+    let step = |lapce: &mut Lapce, command, path| {
+        lapce.run_command(command);
+        wait_for_active(lapce, path);
+    };
+    assert!(!is_shown(&lapce));
+    let before = focus(&lapce);
+    step(&mut lapce, previous, "z/last.txt");
+    assert!(is_shown(&lapce));
+    assert!(focus(&lapce) == before && before != Focus::Panel(PanelKind::Review));
+
+    write(&lapce, "z/zz.txt", "new\n");
+    let is_there = |o: &str| rows(o).iter().any(|row| row.contains("zz.txt"));
+    lapce.wait_for("another answer", is_there);
+    lapce.settle();
+    assert_eq!(
+        active(&lapce).as_deref(),
+        Some("z/last.txt"),
+        "one step alone"
+    );
+    std::fs::remove_file(lapce.fixture.workspace().join("z/zz.txt")).unwrap();
+    lapce.wait_for("it is gone", |o| !is_there(o));
+
+    step(&mut lapce, next, "z/last.txt");
+    step(&mut lapce, previous, "src/a.rs");
+    step(&mut lapce, previous, "c.txt");
+    step(&mut lapce, previous, "b.txt");
+    step(&mut lapce, previous, "b.txt");
+    step(&mut lapce, next, "c.txt");
+
+    // From a file that is open by itself, in the list and not.
+    let open = |lapce: &mut Lapce, path: &str| {
+        let path = lapce.fixture.workspace().join(path);
+        read_first_tab(lapce, move |tab| {
+            let command = InternalCommand::OpenFile { path };
+            tab.common.internal_command.send(command);
+        });
+        lapce.settle();
+        assert_eq!(active(lapce), None, "no diff");
+    };
+    open(&mut lapce, "c.txt");
+    step(&mut lapce, next, "src/a.rs");
+    open(&mut lapce, "kept.txt");
+    step(&mut lapce, previous, "c.txt");
+    open(&mut lapce, "kept.txt");
+    step(&mut lapce, next, "src/a.rs");
+
+    // A file from elsewhere has no place in the list.
+    let outside = tempfile::tempdir().unwrap();
+    let elsewhere = outside.path().join("m.txt");
+    std::fs::write(&elsewhere, "not of the workspace\n").unwrap();
+    for (command, path) in [(next, "b.txt"), (previous, "z/last.txt")] {
+        open(&mut lapce, elsewhere.to_str().unwrap());
+        step(&mut lapce, command, path);
+    }
+    step(&mut lapce, previous, "src/a.rs");
+
+    git(&lapce, &["checkout", "-q", "main", "--", "src/a.rs"]);
+    lapce.wait_for("it is gone from the list", |o| {
+        let rows = rows(o);
+        rows.len() == 4 && rows.iter().all(|row| !row.contains("a.rs"))
+    });
+    step(&mut lapce, previous, "c.txt");
+    step(&mut lapce, next, "z/last.txt");
+
+    // A key for the panel is one there alone.
+    step(&mut lapce, previous, "c.txt");
+    lapce.press_key("F7", &[]);
+    lapce.settle();
+    assert_eq!(active(&lapce).as_deref(), Some("c.txt"));
+    lapce.click_node("ListBoxOption \"bb\"");
+    lapce.settle();
+    lapce.press_key("F7", &[]);
+    wait_for_active(&mut lapce, "z/last.txt");
+}
+
+pub fn a_step_ends_where_there_is_no_list() {
+    let mut lapce = start(Fixture::new().file("a.txt", "a\n"));
+    lapce.run_command("Review: Next File");
+    lapce.wait_for("why", |o| o.contains("in no git repository"));
+    git(&lapce, &["init", "-q", "--initial-branch", "work"]);
+    let new = "a.txt: added, 1 added, 0 removed";
+    wait_for_rows(&mut lapce, "there is one now", &[new]);
+    lapce.settle();
+    assert_eq!(active(&lapce), None);
+}
+
+pub fn open_diffs_go_along_when_the_commit_moves() {
+    let long = |changed: &[(usize, &str)]| -> String {
+        let line = |n| match changed.iter().find(|(line, _)| *line == n) {
+            Some((_, text)) => format!("{text}\n"),
+            None => format!("line {n}\n"),
+        };
+        (0..300).map(line).collect()
+    };
+    let fixture = Fixture::new().file("a.txt", &long(&[])).git("main", &[]);
+    let folder = fixture.workspace().to_path_buf();
+    git_in(&folder, &["checkout", "-q", "-b", "work"]);
+    let ours = long(&[(50, "fifty"), (250, "ours")]);
+    std::fs::write(folder.join("a.txt"), &ours).unwrap();
+    git_in(&folder, &["commit", "-q", "-a", "-m", "work"]);
+    let mut lapce = start(fixture);
+    open_since_head(&mut lapce, "a.txt");
+    // So that the next one gets a tab of its own.
+    read_first_tab(&lapce, |tab| {
+        tab.main_split.active_diff().unwrap().confirmed.set(true);
+    });
+    open_panel(&mut lapce);
+    lapce.wait_for("the file", |o| rows(o).len() == 1);
+    lapce.click_node("ListBoxOption \"a.txt\"");
+    let diffs = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| {
+            let diffs = tab.main_split.diff_editors.get_untracked();
+            let mut diffs: Vec<_> = diffs
+                .values()
+                .map(|diff| {
+                    let left = diff.left.doc().content.get_untracked();
+                    let DocContent::History(old) = left else {
+                        panic!("no old text");
+                    };
+                    (old.version, text_of(diff, 0))
+                })
+                .collect();
+            diffs.sort_by_key(|(version, _)| version != HEAD);
+            diffs
+        })
+    };
+    let before = git(&lapce, &["rev-parse", "main"]).trim().to_string();
+    let first = [(HEAD.to_string(), ours.clone()), (before, long(&[]))];
+    lapce.wait_until_app("two diffs", |lapce| diffs(lapce) == first);
+    lapce.settle();
+
+    let at = read_first_tab(&lapce, |tab| {
+        let right = tab.main_split.active_diff().unwrap().right;
+        right.window_origin().get_untracked()
+    });
+    turn_wheel(&lapce, at.x + 50.0, at.y + 60.0, 0.0, -400.0);
+    lapce.settle();
+    lapce.click_at(at.x + 30.0, at.y + 105.0);
+    lapce.settle();
+    let live = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| {
+            let right = tab.main_split.active_diff().unwrap().right;
+            let caret = right.cursor().get_untracked().offset();
+            let line = right
+                .doc()
+                .buffer
+                .with_untracked(|b| b.line_of_offset(caret));
+            (line, right.viewport().get_untracked().y0)
+        })
+    };
+    let place = live(&lapce);
+    assert!(place.0 > 0 && place.1 > 0.0, "{place:?}");
+
+    // main gets one of the two changes, so that the merge changes no file on disk.
+    git(&lapce, &["checkout", "-q", "main"]);
+    write(&lapce, "a.txt", &long(&[(50, "fifty")]));
+    git(&lapce, &["commit", "-q", "-a", "-m", "main"]);
+    let after = git(&lapce, &["rev-parse", "main"]).trim().to_string();
+    git(&lapce, &["checkout", "-q", "work"]);
+    git(&lapce, &["merge", "-q", "main", "-m", "merge"]);
+    let moved = [(HEAD.to_string(), ours), (after, long(&[(50, "fifty")]))];
+    lapce.wait_until_app("the new commit's text", |lapce| diffs(lapce) == moved);
+    lapce.wait_for("one line is another", |o| {
+        rows(o) == ["*a.txt: modified, 1 added, 1 removed"]
+    });
+    lapce.settle();
+    assert_eq!(live(&lapce), place, "the live side");
+}
+
+pub fn an_open_diff_follows_the_choice_and_a_restart() {
+    let text = "a long enough text\nto be known again\n";
+    let fixture = Fixture::new().file("first.txt", text).git("main", &[]);
+    let folder = fixture.workspace().to_path_buf();
+    let commit = |message: &str| {
+        git_in(&folder, &["add", "--all"]);
+        git_in(&folder, &["commit", "-q", "-m", message]);
+        git_in(&folder, &["rev-parse", "HEAD"]).trim().to_string()
+    };
+    let first = git_in(&folder, &["rev-parse", "HEAD"]).trim().to_string();
+    git_in(&folder, &["checkout", "-q", "-b", "work"]);
+    git_in(&folder, &["mv", "first.txt", "second.txt"]);
+    std::fs::write(folder.join("second.txt"), format!("{text}more\n")).unwrap();
+    let second = commit("renamed");
+    git_in(&folder, &["branch", "side"]);
+    git_in(&folder, &["mv", "second.txt", "third.txt"]);
+    commit("renamed again");
+
+    let mut lapce = start(fixture);
+    open_panel(&mut lapce);
+    let since_main = "third.txt: renamed, was first.txt, 1 added, 0 removed";
+    wait_for_rows(&mut lapce, "since main", &[since_main]);
+    lapce.click_node("ListBoxOption \"third.txt\"");
+    wait_for_active(&mut lapce, "third.txt");
+    let old = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| {
+            let diffs = tab.main_split.diff_editors.get_untracked();
+            assert_eq!(diffs.len(), 1);
+            let diff = diffs.values().next().unwrap();
+            let old = diff.left.doc().content.get_untracked();
+            let DocContent::History(old) = old else {
+                panic!("no old text");
+            };
+            let name = old.path.file_name().unwrap().to_str().unwrap();
+            (old.version, name.to_string(), text_of(diff, 0))
+        })
+    };
+    let at_first = (first.clone(), "first.txt".to_string(), text.to_string());
+    let more = format!("{text}more\n");
+    let at_second = (second.clone(), "second.txt".to_string(), more);
+    lapce.wait_until_app("the first", |lapce| old(lapce) == at_first);
+    choose(&mut lapce, "side");
+    lapce.wait_until_app("the second", |lapce| old(lapce) == at_second);
+    wait_for_rows(
+        &mut lapce,
+        "since side",
+        &["*third.txt: renamed, was second.txt, 0 added, 0 removed"],
+    );
+
+    // The branch moves while Lapce is closed.
+    let folder = lapce.fixture.workspace().to_path_buf();
+    let fixture = lapce.fixture.clone();
+    drop(lapce);
+    git_in(&folder, &["branch", "-f", "side", "main"]);
+    let mut lapce = Lapce::start(fixture);
+    lapce.wait_until_app("the first again", |lapce| old(lapce) == at_first);
+
+    // One that is as it was at the commit has one text twice.
+    choose(&mut lapce, "work");
+    lapce.wait_until_app("not in the list", |lapce| {
+        let (_, name, text) = old(lapce);
+        let new = read_first_tab(lapce, |tab| {
+            text_of(
+                tab.main_split
+                    .diff_editors
+                    .get_untracked()
+                    .values()
+                    .next()
+                    .unwrap(),
+                1,
+            )
+        });
+        name == "third.txt" && text == new
+    });
+}
+
+pub fn nothing_is_compared_while_the_panel_is_hidden() {
+    let mut lapce = start(a_branch());
+    let state = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| {
+            let review = tab
+                .review
+                .review()
+                .map(|answer| answer.unwrap().files.len());
+            (tab.review.base(), review)
+        })
+    };
+    assert_eq!(state(&lapce), (None, None));
+    open_panel(&mut lapce);
+    let committed = "a.rs: modified, src, 1 added, 1 removed";
+    wait_for_rows(&mut lapce, "shown", &[committed]);
+    assert_eq!(state(&lapce).0, Some(ReviewBase::Automatic));
+    lapce.open_source_control();
+    assert_eq!(state(&lapce), (None, Some(1)), "behind another panel");
+    write(&lapce, "new.txt", "new\n");
+    lapce.wait_for("Source Control has it", |o| {
+        has_node(o, "ListBoxOption \"new.txt\"")
+    });
+    assert_eq!(state(&lapce), (None, Some(1)), "after news");
+    open_panel(&mut lapce);
+    let new = "new.txt: added, 1 added, 0 removed";
+    wait_for_rows(&mut lapce, "shown again", &[new, committed]);
+    lapce.click_panel_switcher("Review");
+    lapce.settle();
+    assert_eq!(state(&lapce), (None, Some(2)), "with the side closed");
+}
+
+/// The order and the active panels are those of before there was this one.
+pub fn a_saved_order_of_the_panels_gets_the_review() {
+    let mut lapce = start(a_branch());
+    open_since_head(&mut lapce, "src/a.rs");
+    lapce.click_panel_switcher("Debug");
+    let fixture = lapce.fixture.clone();
+    drop(lapce);
+    let db = fixture.profile().join("config").join("db");
+    let orders = db.join("panel_orders");
+    let is_saved_order = orders.exists();
+    let mut found = 0;
+    let mut change = |path: &Path| {
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return;
+        };
+        let mut json: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let info = json.as_object_mut().unwrap();
+        info.remove("review_base").expect("the choice is saved");
+        let panels = info["panel"]["panels"]["LeftTop"].as_array_mut().unwrap();
+        let review = panels.iter().position(|kind| kind == "Review").unwrap();
+        panels.remove(review);
+        let active = &mut info["panel"]["styles"]["LeftTop"]["active"];
+        *active = (active.as_u64().unwrap() - 1).into();
+        std::fs::write(path, json.to_string()).unwrap();
+        found += 1;
+    };
+    for workspace in std::fs::read_dir(db.join("workspaces")).unwrap() {
+        change(&workspace.unwrap().path().join("workspace_info"));
+    }
+    assert!(found == 1 && !is_saved_order, "{found}, {is_saved_order}");
+    let mut lapce = Lapce::start(fixture);
+    lapce.settle();
+    let left = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| {
+            let place = PanelPosition::LeftTop;
+            let kinds = tab.panel.panels.get_untracked()[&place].clone();
+            let active = tab.panel.active_panel_at_position(&place, false);
+            (kinds.into_iter().collect::<Vec<_>>(), active)
+        })
+    };
+    assert_eq!(
+        active(&lapce).as_deref(),
+        Some("src/a.rs"),
+        "its tabs are there"
+    );
+    use PanelKind::*;
+    let expected = vec![FileExplorer, Plugin, SourceControl, Review, Debug];
+    assert_eq!(left(&lapce), (expected, Some((Debug, true))));
+
+    let old =
+        r#"{"LeftTop": ["Debug", "SourceControl"], "LeftBottom": ["FileExplorer"]}"#;
+    let fixture = lapce.fixture.clone();
+    with_first_tab(&mut lapce, |tab| {
+        tab.panel.show_panel(&PanelKind::SourceControl)
+    });
+    drop(lapce);
+    std::fs::write(&orders, old).unwrap();
+    let mut lapce = Lapce::start(fixture);
+    lapce.settle();
+    let expected = vec![Debug, SourceControl, Review, Plugin];
+    assert_eq!(left(&lapce), (expected, Some((SourceControl, true))));
+    open_panel(&mut lapce);
+}
+
+pub fn the_panel_says_why_there_is_no_list() {
+    let mut lapce = start(Fixture::new().file("a.txt", "a\n"));
+    open_panel(&mut lapce);
+    let says = |lapce: &mut Lapce, text: &str| {
+        let label = format!("Label value=\"{text}\"");
+        lapce.wait_for(text, |o| has_node(o, &label));
+        assert_eq!(rows(&lapce.snapshot()), Vec::<String>::new(), "{text}");
+    };
+    says(&mut lapce, "This folder is in no git repository.");
+    git(&lapce, &["init", "-q", "--initial-branch", "work"]);
+    let new = "a.txt: added, 1 added, 0 removed";
+    wait_for_rows(&mut lapce, "a repository without a commit", &[new]);
+    git(&lapce, &["add", "--all"]);
+    git(&lapce, &["commit", "-q", "-m", "first"]);
+    says(&mut lapce, "There are no uncommitted changes.");
+    git(&lapce, &["branch", "main"]);
+    says(&mut lapce, "No changes since main.");
+
+    git(&lapce, &["checkout", "-q", "--orphan", "other"]);
+    write(&lapce, "b.txt", "b\n");
+    git(&lapce, &["add", "--all"]);
+    git(&lapce, &["commit", "-q", "-m", "of its own"]);
+    choose(&mut lapce, "main");
+    let new = "b.txt: added, 1 added, 0 removed";
+    wait_for_rows(&mut lapce, "a branch of its own", &[new]);
+    assert_whole(&mut lapce, "main and this branch have no commit in common.");
+
+    let long = "a-name-without-a-space-".repeat(5);
+    git(&lapce, &["branch", &long]);
+    choose(&mut lapce, &long);
+    git(&lapce, &["branch", "-D", &long]);
+    let gone = "There is no branch or tag ";
+    lapce.wait_for(gone, |o| o.contains(gone));
+    assert_whole(&mut lapce, gone);
+}
+
+/// Holds that the text that begins with `text` takes more than one line and stays in the panel.
+#[track_caller]
+fn assert_whole(lapce: &mut Lapce, text: &str) {
+    let (panel_x, _, panel_width, _) = lapce.node_bounds("Button \"Compare with\"");
+    let (x, _, width, height) = lapce.node_bounds(&format!("Label value=\"{text}"));
+    assert!(x + width <= panel_x + panel_width, "{text}: {x} {width}");
+    assert!(height > 30.0, "{text}: {height}");
+}
+
+pub fn only_the_rows_in_view_are_made() {
+    let fixture = (0..10_000).fold(a_branch(), |fixture, n| {
+        fixture.file(&format!("many/{n:05}.txt"), "new\n")
+    });
+    // Source Control makes a row for each that is not committed.
+    git_in(fixture.workspace(), &["add", "--all"]);
+    git_in(fixture.workspace(), &["commit", "-q", "-m", "many"]);
+    let mut lapce = start(fixture);
+    open_panel(&mut lapce);
+    let summary = "- 10001 files\"";
+    lapce.wait_for("all of them", |o| o.contains(summary));
+    lapce.settle();
+    let ids = |outline: &str| -> Vec<(String, u64)> {
+        let rows = nodes(outline).filter(|n| n.starts_with("ListBoxOption \""));
+        let name = |row: &str| row.split('"').nth(1).unwrap().to_string();
+        rows.map(|row| (name(row), node_id(row).unwrap())).collect()
+    };
+    let before = ids(&lapce.snapshot());
+    assert!((20..60).contains(&before.len()), "{}", before.len());
+
+    write(&lapce, "many/00003.txt", "new\nlines\n");
+    lapce.wait_for("a new count", |o| {
+        rows(o)[3] == "00003.txt: added, many, 2 added, 0 removed"
+    });
+    lapce.settle();
+    let after = ids(&lapce.snapshot());
+    assert_eq!(before.len(), after.len());
+    let new: Vec<_> = after.iter().filter(|row| !before.contains(row)).collect();
+    assert!(new.len() == 1 && new[0].0 == "00003.txt", "{new:?}");
+
+    // The row of the active file is in view.
+    let path = lapce.fixture.workspace().join("many/07000.txt");
+    let commit = git(&lapce, &["rev-parse", "main"]).trim().to_string();
+    read_first_tab(&lapce, move |tab| {
+        tab.common
+            .internal_command
+            .send(InternalCommand::OpenFileChanges {
+                old: path.clone(),
+                version: commit,
+                path,
+            });
+    });
+    lapce.wait_for("the active one", |o| {
+        rows(o).iter().any(|row| row.starts_with("*07000.txt"))
+    });
+}

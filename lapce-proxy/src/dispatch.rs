@@ -50,7 +50,7 @@ use crate::{
     disk,
     plugin::{PluginCatalogRpcHandler, catalog::PluginCatalog},
     quiet_paths::when_quiet,
-    review::Reviews,
+    review::{self, Reviews},
     terminal::{Terminal, TerminalSender},
     watcher::{FileWatcher, Notify, WatchToken},
 };
@@ -565,6 +565,21 @@ impl ProxyHandler for Dispatcher {
                     }
                 };
                 self.respond_rpc(id, result);
+            }
+            GitReferences {} => {
+                let references = self.workspace.as_deref().map(review::references);
+                let result = references.unwrap_or_else(|| Ok(Vec::new()));
+                self.respond_rpc(
+                    id,
+                    result
+                        .map(|references| ProxyResponse::GitReferences {
+                            references,
+                        })
+                        .map_err(|err| RpcError {
+                            code: 0,
+                            message: git_message(&err),
+                        }),
+                );
             }
             GitGetRemoteFileUrl { file, version } => {
                 if let Some(workspace) = self.workspace.as_ref() {
@@ -2866,6 +2881,7 @@ mod tests {
                 message: String::new(),
                 diffs: vec![FileDiff::Added(p())],
             },
+            GitReferences {},
             GitGetRemoteFileUrl {
                 file: p(),
                 version: "head".into(),
