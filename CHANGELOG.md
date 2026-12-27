@@ -37,6 +37,7 @@
 - Fix carets, errors, breakpoints and the view losing their lines when a formatter, a paste or its undo replaces the whole text of a file
 - Fix a crash on Windows when a workspace is closed while a plugin still waits for its language server to start
 - End the plugins, language servers and terminals of a window when it is closed and others stay open
+- Fix the shell of a closed terminal staying until Lapce quits, where it had written something that was not read yet
 - Fix a crash on closing all tabs of a group, or when another program deletes an open file, with a tab other than the first active
 - Fix a crash on moving a diff's tab to another split or splitting a diff in two directions, and a closed diff keeping the old text of its file in memory
 - Fix a crash, or another tab being moved, when a tab closed while dragged is dropped. Clicks into the editor went nowhere after that
