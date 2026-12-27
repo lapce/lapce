@@ -62,7 +62,7 @@ impl ReviewData {
                     .map(|side| side.doc_signal().get().content.get());
                 match old {
                     DocContent::History(old) if old.version == version => {
-                        new.path().cloned()
+                        new.path_now().cloned()
                     }
                     _ => None,
                 }
@@ -143,6 +143,7 @@ impl ReviewData {
                 });
             }
         }
+        self.main_split.follow_index();
         self.review.set(Some(review.map(Arc::new)));
         self.is_answered.set(true);
         if let Some(step) = self.step.get_untracked() {
@@ -164,6 +165,7 @@ impl ReviewData {
                     old: old_path(&file.diff).clone(),
                     version,
                     path: file.diff.path().clone(),
+                    is_left_out: file.is_left_out,
                 });
         }
     }
@@ -254,6 +256,7 @@ mod tests {
             diff: FileDiff::Modified(path.trim_end_matches('/').into()),
             lines: None,
             is_repository: path.ends_with('/'),
+            is_left_out: false,
         };
         paths.iter().map(file).collect()
     }

@@ -1238,6 +1238,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_saved_order_of_the_panels_gets_the_review", review_panel::a_saved_order_of_the_panels_gets_the_review),
     Test::headless_only("the_panel_says_why_there_is_no_list", review_panel::the_panel_says_why_there_is_no_list),
     Test::headless_only("only_the_rows_in_view_are_made", review_panel::only_the_rows_in_view_are_made),
+    Test::headless_only("a_file_that_a_sparse_checkout_leaves_out_shows_its_text", review_panel::a_file_that_a_sparse_checkout_leaves_out_shows_its_text),
     Test::headless_only("the_list_stays_where_it_was_scrolled_to", review_panel::the_list_stays_where_it_was_scrolled_to),
     Test::headless_only("an_old_text_goes_from_one_that_cannot_be_read_to_one_that_can", review_panel::an_old_text_goes_from_one_that_cannot_be_read_to_one_that_can),
     Test::headless_only("a_key_takes_the_focus_to_the_panel_and_then_hides_it", review_panel::a_key_takes_the_focus_to_the_panel_and_then_hides_it),

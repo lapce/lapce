@@ -28,7 +28,7 @@ use lapce_rpc::{
     file::path_after_rename,
     plugin::{PluginId, VoltID},
     proxy::ProxyResponse,
-    source_control::HEAD,
+    source_control::{HEAD, INDEX},
 };
 use lsp_types::{
     CodeAction, CodeActionOrCommand, DiagnosticSeverity, DocumentChangeOperation,
@@ -894,21 +894,35 @@ impl MainSplitData {
         }
     }
 
-    pub fn open_file_changes(&self, old: DocHistory, path: PathBuf) {
-        let (right, _) = self.get_doc(path, None);
-        let left =
-            Doc::of_a_commit(self.scope, old, self.editors, self.common.clone());
+    /// The new side is that of git's index for a file that `is_left_out` of the disk.
+    pub fn open_file_changes(
+        &self,
+        old: DocHistory,
+        path: PathBuf,
+        is_left_out: bool,
+    ) {
+        let of_a_commit = |history| {
+            Doc::of_a_commit(self.scope, history, self.editors, self.common.clone())
+        };
+        let right = if is_left_out {
+            let version = INDEX.to_string();
+            of_a_commit(DocHistory { path, version })
+        } else {
+            self.get_doc(path, None).0
+        };
+        let left = of_a_commit(old);
 
         self.get_editor_tab_child(
             EditorTabChildSource::DiffEditor {
                 left: left.clone(),
-                right,
+                right: right.clone(),
             },
             false,
             false,
         );
         // A diff that was open already has its own.
         self.let_go_of_head(&left);
+        self.let_go_of_head(&right);
     }
 
     /// The diff that is the active tab, tracked.
@@ -928,7 +942,14 @@ impl MainSplitData {
             Some(diff) => diff.right,
             None => self.active_editor.get_untracked()?,
         };
-        editor.doc().content.get_untracked().path().cloned()
+        editor.doc().content.get_untracked().path_now().cloned()
+    }
+
+    /// Reads those texts of diffs anew that are the ones in git's index.
+    pub fn follow_index(&self) {
+        for (_, diff) in self.diff_editors.get_untracked() {
+            diff.right.doc().follow_index();
+        }
     }
 
     /// Has the diffs since a commit go on with that of `to`, in their tabs, but for those since
@@ -941,7 +962,8 @@ impl MainSplitData {
                 continue;
             };
             let new = diff.right.doc().content.get_untracked();
-            let Some(path) = new.path().filter(|_| history.version != HEAD) else {
+            let Some(path) = new.path_now().filter(|_| history.version != HEAD)
+            else {
                 continue;
             };
             let goes_to = DocHistory {

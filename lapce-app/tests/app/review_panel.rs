@@ -12,7 +12,7 @@ use lapce_app::{
     window_tab::Focus,
 };
 use lapce_core::{buffer::rope_text::RopeText, language::LapceLanguage};
-use lapce_rpc::source_control::{HEAD, ReviewBase};
+use lapce_rpc::source_control::{HEAD, INDEX, ReviewBase};
 
 use crate::{
     driver::{Fixture, Lapce, count_nodes, find_node, has_node, node_id, nodes},
@@ -290,6 +290,7 @@ fn open_since_head(lapce: &mut Lapce, path: &str) {
                 old: path.clone(),
                 version: HEAD.to_string(),
                 path,
+                is_left_out: false,
             });
     });
     lapce.settle();
@@ -781,6 +782,7 @@ pub fn only_the_rows_in_view_are_made() {
                 old: path.clone(),
                 version: commit,
                 path,
+                is_left_out: false,
             });
     });
     lapce.wait_for("the active one", |o| {
@@ -982,4 +984,131 @@ pub fn an_old_text_goes_from_one_that_cannot_be_read_to_one_that_can() {
         assert_eq!(is_in, language, "{base}");
         assert_eq!(is_a_diff, base == "side", "{base}");
     }
+}
+
+/// Of a file that git has and the disk does not, the text is the one in git's index.
+pub fn a_file_that_a_sparse_checkout_leaves_out_shows_its_text() {
+    let old = "a long enough text\nto be known again\n";
+    let fixture = Fixture::new()
+        .file("in/kept.txt", "kept\n")
+        .file("out/a.rs", "one\ntwo\n")
+        .file("out/old.txt", old)
+        .git("main", &[]);
+    let folder = fixture.workspace().to_path_buf();
+    git_in(&folder, &["checkout", "-q", "-b", "work"]);
+    std::fs::write(folder.join("out/a.rs"), "one\n2\n").unwrap();
+    git_in(&folder, &["mv", "out/old.txt", "out/new.txt"]);
+    git_in(&folder, &["commit", "-q", "-a", "-m", "work"]);
+    git_in(&folder, &["sparse-checkout", "set", "in"]);
+    assert!(!folder.join("out/a.rs").exists());
+
+    /// The new side: the name, the version if it is not the file on disk, and the text.
+    fn new(lapce: &Lapce) -> Option<(String, Option<String>, String)> {
+        read_first_tab(lapce, |tab| {
+            let diff = tab.main_split.active_diff()?;
+            let (path, version) = match diff.right.doc().content.get_untracked() {
+                DocContent::File { path, .. } => (path, None),
+                DocContent::History(of) => (of.path, Some(of.version)),
+                _ => return None,
+            };
+            let name = path.file_name()?.to_str()?.to_string();
+            Some((name, version, text_of(&diff, 1)))
+        })
+    }
+    let of_index = |name: &str, text: &str| {
+        Some((name.to_string(), Some(INDEX.to_string()), text.to_string()))
+    };
+    let mut lapce = start(fixture);
+    open_panel(&mut lapce);
+    let [edited, renamed] = [
+        "a.rs: modified, out, 1 added, 1 removed",
+        "new.txt: renamed, was old.txt, 0 added, 0 removed",
+    ];
+    wait_for_rows(&mut lapce, "both", &[edited, renamed]);
+    lapce.click_node("ListBoxOption \"a.rs\"");
+    let first = of_index("a.rs", "one\n2\n");
+    lapce.wait_until_app("the index's text", |lapce| new(lapce) == first);
+    let marked = format!("*{edited}");
+    wait_for_rows(&mut lapce, "marked", &[&marked, renamed]);
+    let o = lapce.snapshot();
+    assert!(has_node(&o, "Label value=\"(index)\""), "{o}");
+    assert!(o.contains("\"a.rs (Diff)\""), "{o}");
+    let left = read_first_tab(&lapce, |tab| {
+        text_of(&tab.main_split.active_diff().unwrap(), 0)
+    });
+    assert_eq!(left, "one\ntwo\n");
+    let at = read_first_tab(&lapce, |tab| {
+        let right = tab.main_split.active_diff().unwrap().right;
+        right.window_origin().get_untracked()
+    });
+    lapce.click_at(at.x + 10.0, at.y + 5.0);
+    lapce.settle();
+    lapce.type_text("x");
+    lapce.settle();
+    assert_eq!(new(&lapce), first, "it is read only");
+
+    let remote = "https://example.invalid/someone/project.git";
+    git(&lapce, &["remote", "add", "origin", remote]);
+    lapce.run_command("Copy Remote File Url");
+    let head = git(&lapce, &["rev-parse", "HEAD"]);
+    let link = format!(
+        "https://example.invalid/someone/project/blob/{}/out/a.rs#L1",
+        head.trim()
+    );
+    lapce.wait_until_app(&link, |lapce| {
+        let copied = read_first_tab(lapce, |_| floem::Clipboard::get_contents());
+        copied.is_ok_and(|copied| copied == link)
+    });
+
+    // An answer that leaves the text as it was leaves the document alone.
+    let stays = |lapce: &mut Lapce| {
+        let rev = |lapce: &Lapce| {
+            read_first_tab(lapce, |tab| {
+                tab.main_split.active_diff().unwrap().right.doc().rev()
+            })
+        };
+        let before = rev(lapce);
+        write(lapce, "in/new.txt", "new\n");
+        lapce.wait_for("a new file", |o| rows(o).len() == 3);
+        lapce.settle();
+        assert_eq!(rev(lapce), before);
+        std::fs::remove_file(folder.join("in/new.txt")).unwrap();
+        lapce.wait_for("it is gone", |o| rows(o).len() == 2);
+    };
+    stays(&mut lapce);
+
+    // The diffs go along with the index. The text has line endings of two kinds.
+    std::fs::write(folder.join("in/other"), "one\r2\n3\n").unwrap();
+    let id = git(&lapce, &["hash-object", "-w", "in/other"]);
+    std::fs::remove_file(folder.join("in/other")).unwrap();
+    let info = format!("100644,{},out/a.rs", id.trim());
+    git(&lapce, &["update-index", "--cacheinfo", &info]);
+    git(&lapce, &["update-index", "--skip-worktree", "out/a.rs"]);
+    let staged = of_index("a.rs", "one\n2\n3\n");
+    lapce.wait_until_app("what is staged", |lapce| new(lapce) == staged);
+    lapce.settle();
+    stays(&mut lapce);
+
+    let fixture = lapce.fixture.clone();
+    drop(lapce);
+    let mut lapce = Lapce::start(fixture);
+    lapce.wait_until_app("after a restart", |lapce| new(lapce) == staged);
+    git(&lapce, &["commit", "-q", "-m", "staged"]);
+    git(&lapce, &["sparse-checkout", "disable"]);
+    lapce.wait_until_app("an answer to that", |lapce| {
+        read_first_tab(lapce, |tab| match tab.review.review() {
+            Some(Ok(review)) => review.files.iter().all(|file| !file.is_left_out),
+            _ => false,
+        })
+    });
+    let edited = "a.rs: modified, out, 2 added, 2 removed";
+    wait_for_rows(
+        &mut lapce,
+        "on disk again",
+        &[&format!("*{edited}"), renamed],
+    );
+    lapce.click_node("ListBoxOption \"a.rs\"");
+    let text = "one\n2\n3\n".to_string();
+    let on_disk = Some(("a.rs".to_string(), None, text));
+    lapce.wait_until_app("the file on disk", |lapce| new(lapce) == on_disk);
 }

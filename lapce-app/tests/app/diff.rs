@@ -1087,6 +1087,7 @@ pub fn open_changes(lapce: &mut Lapce, file: &str) {
             old: path.clone(),
             version: "head".to_string(),
             path,
+            is_left_out: false,
         };
         tab.common.internal_command.send(command);
     });
@@ -2679,6 +2680,7 @@ pub fn a_heads_text_that_comes_after_the_close_finds_nobody() {
             old: path.clone(),
             version: "head".to_string(),
             path,
+            is_left_out: false,
         });
         let diffs = tab.main_split.diff_editors.get_untracked();
         let diff = diffs.values().next().expect("a diff editor");

@@ -138,9 +138,10 @@ impl IntoView for ReviewPanel {
 }
 
 /// A row is made again when its key is another.
-fn key_of(file: &ReviewFile) -> (FileDiff, Option<(usize, usize)>, bool) {
+fn key_of(file: &ReviewFile) -> (FileDiff, Option<(usize, usize)>, [bool; 2]) {
     let lines = file.lines.map(|lines| (lines.added, lines.removed));
-    (file.diff.clone(), lines, file.is_repository)
+    let is = [file.is_repository, file.is_left_out];
+    (file.diff.clone(), lines, is)
 }
 
 struct Files(Option<Arc<Review>>);
