@@ -66,6 +66,7 @@ use lapce_rpc::{
     disk::{DiskStamp, Overwrite},
     plugin::PluginId,
     proxy::ProxyResponse,
+    source_control::{HEAD, OldText},
     style::{LineStyle, LineStyles, Style},
 };
 use lsp_types::{
@@ -129,7 +130,14 @@ fn underlined(
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
 pub struct DocHistory {
     pub path: PathBuf,
+    /// [`HEAD`], or the id of a commit.
     pub version: String,
+}
+
+impl DocHistory {
+    pub fn short_version(&self) -> &str {
+        self.version.get(..7).unwrap_or(&self.version)
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
@@ -292,6 +300,8 @@ pub struct Doc {
     pub deleted: RwSignal<bool>,
     /// Whether the document's file has been on disk.
     pub was_on_disk: Rc<Cell<bool>>,
+    /// Whether the text of the commit cannot be read, so that the document says why instead.
+    pub is_unreadable: Rc<Cell<bool>>,
     /// Whether the file has changed on disk to what this text does not come from. No save writes
     /// over that unasked.
     pub changed_on_disk: RwSignal<bool>,
@@ -389,6 +399,7 @@ impl Doc {
             loaded: cx.create_rw_signal(false),
             deleted: cx.create_rw_signal(false),
             was_on_disk: Default::default(),
+            is_unreadable: Default::default(),
             changed_on_disk: cx.create_rw_signal(false),
             text_from: Default::default(),
             autosave_failed: Default::default(),
@@ -451,6 +462,7 @@ impl Doc {
             loaded: cx.create_rw_signal(true),
             deleted: cx.create_rw_signal(false),
             was_on_disk: Default::default(),
+            is_unreadable: Default::default(),
             changed_on_disk: cx.create_rw_signal(false),
             text_from: Default::default(),
             autosave_failed: Default::default(),
@@ -469,33 +481,40 @@ impl Doc {
         }
     }
 
-    /// The file at `path` as the head has it, whose text comes later. For one that the head does
-    /// not have the text is empty. The document has a scope of its own in `cx`, which ends
-    /// when the last editor on it has gone.
-    pub fn of_the_head(
+    /// The file as a commit has it, whose text comes later. For one that the commit does not have
+    /// the text is empty, and for one that cannot be read it says why. The document has a scope of
+    /// its own in `cx`, which ends when the last editor on it has gone.
+    pub fn of_a_commit(
         cx: Scope,
-        path: PathBuf,
+        history: DocHistory,
         editors: Editors,
         common: Rc<CommonData>,
     ) -> Rc<Doc> {
         let cx = cx.create_child();
-        let history = DocHistory {
-            path: path.clone(),
-            version: "head".to_string(),
-        };
+        let DocHistory { path, version } = history.clone();
         let content = DocContent::History(history);
         let doc = Rc::new(Doc::new_history(cx, content, editors, common.clone()));
         let send = {
             let doc = doc.clone();
-            cx.create_sender(move |result| {
+            cx.create_sender(move |result: Result<_, RpcError>| {
                 let content = match result {
                     Ok(ProxyResponse::BufferHeadResponse { content, .. }) => content,
-                    _ => String::new(),
+                    Ok(_) => return,
+                    Err(err) => OldText::Unreadable(err.message),
                 };
-                doc.init_content(Rope::from(content));
+                match content {
+                    OldText::Text(text) => doc.init_content(Rope::from(text)),
+                    OldText::Absent => doc.init_content(Rope::from("")),
+                    OldText::Unreadable(why) => {
+                        doc.is_unreadable.set(true);
+                        doc.syntax.set(Syntax::plaintext());
+                        let text = format!("Can't read this version: {why}");
+                        doc.init_content(Rope::from(text));
+                    }
+                }
             })
         };
-        common.proxy.get_buffer_head(path, send);
+        common.proxy.get_buffer_head(path, version, send);
         doc
     }
 
@@ -538,6 +557,7 @@ impl Doc {
             loaded: cx.create_rw_signal(false),
             deleted: cx.create_rw_signal(false),
             was_on_disk: Default::default(),
+            is_unreadable: Default::default(),
             changed_on_disk: cx.create_rw_signal(false),
             text_from: Default::default(),
             autosave_failed: Default::default(),
@@ -1775,16 +1795,17 @@ impl Doc {
                 let doc = self.clone();
                 self.scope.create_sender(move |result| {
                     if let Ok(ProxyResponse::BufferHeadResponse {
-                        content, ..
+                        content: OldText::Text(content),
+                        ..
                     }) = result
                     {
                         let history = DocumentHistory::new(
                             path.clone(),
-                            "head".to_string(),
+                            HEAD.to_string(),
                             &content,
                         );
                         histories.update(|histories| {
-                            histories.insert("head".to_string(), history);
+                            histories.insert(HEAD.to_string(), history);
                         });
 
                         doc.trigger_head_change();
@@ -1795,7 +1816,7 @@ impl Doc {
             let path = path.clone();
             let proxy = self.common.proxy.clone();
             std::thread::spawn(move || {
-                proxy.get_buffer_head(path, move |result| {
+                proxy.get_buffer_head(path, HEAD.to_string(), move |result| {
                     send(result);
                 });
             });
@@ -1806,7 +1827,7 @@ impl Doc {
         let history = if let Some(text) =
             self.histories.with_untracked(|histories| {
                 histories
-                    .get("head")
+                    .get(HEAD)
                     .map(|history| history.buffer.text().clone())
             }) {
             text

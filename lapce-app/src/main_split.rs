@@ -42,7 +42,7 @@ use crate::{
     code_lens::CodeLensData,
     command::InternalCommand,
     diagnostics::{DiagnosticData, Diagnostics, EditorDiagnostic},
-    doc::{Doc, DocContent},
+    doc::{Doc, DocContent, DocHistory},
     editor::{
         EditorData, EditorViewKind,
         diff::DiffEditorData,
@@ -893,10 +893,10 @@ impl MainSplitData {
         }
     }
 
-    pub fn open_file_changes(&self, old: PathBuf, path: PathBuf) {
+    pub fn open_file_changes(&self, old: DocHistory, path: PathBuf) {
         let (right, _) = self.get_doc(path, None);
         let left =
-            Doc::of_the_head(self.scope, old, self.editors, self.common.clone());
+            Doc::of_a_commit(self.scope, old, self.editors, self.common.clone());
 
         self.get_editor_tab_child(
             EditorTabChildSource::DiffEditor {

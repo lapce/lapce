@@ -627,9 +627,11 @@ pub enum InternalCommand {
     EditInFocus {
         command: EditCommand,
     },
-    /// Shows the file at `path` beside the one that was at `old` in the last commit.
+    /// Shows the file at `path` beside the one that was at `old` in the commit `version`, which is
+    /// [`HEAD`](lapce_rpc::source_control::HEAD) or an id.
     OpenFileChanges {
         old: PathBuf,
+        version: String,
         path: PathBuf,
     },
     ReloadFileExplorer,
