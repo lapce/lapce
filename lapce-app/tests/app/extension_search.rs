@@ -176,6 +176,14 @@ pub fn a_click_beside_the_extension_search_leaves_the_keys_to_it() {
         assert_eq!(query(&lapce), text);
         search_has_the_focus(&mut lapce, "a click on the heading");
     }
+    for _ in ["folded", "unfolded"] {
+        lapce.click_node("Label value=\"Available\"");
+        lapce.settle();
+    }
+    lapce.type_keys("b");
+    lapce.settle();
+    assert_eq!(query(&lapce), "aab");
+    search_has_the_focus(&mut lapce, "it was folded away");
 }
 
 pub fn a_right_click_in_the_extension_search_shows_its_menu() {
