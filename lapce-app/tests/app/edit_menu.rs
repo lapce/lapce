@@ -19,13 +19,24 @@ fn names(menu: &Submenu) -> Vec<String> {
         .collect()
 }
 
-/// Does what the entry `name` of the window's Edit menu does.
+/// Does what the entry `name` of the window's Edit menu does. Off macOS the menu is under a button
+/// in the title, and a click there must not take the focus from what is edited.
 #[track_caller]
 fn choose(lapce: &mut Lapce, name: &str) {
-    let entries = lapce.with_headless(|lapce| {
+    let is_in_the_title = cfg!(not(target_os = "macos"));
+    if is_in_the_title {
+        lapce.click_at(51.0, 18.0);
+        lapce.settle();
+    }
+    let entries = lapce.with_headless(move |lapce| {
         let window = lapce.app.windows()[0];
-        let menu = lapce.app.window_menu(window).expect("a menu");
-        let edit = menu.items().into_iter().find_map(|item| match item {
+        let menu = if is_in_the_title {
+            lapce.app.context_menu(window)
+        } else {
+            lapce.app.window_menu(window)
+        };
+        let items = menu.expect("a menu").items();
+        let edit = items.into_iter().find_map(|item| match item {
             MenuItemKind::Submenu(menu) if menu.text() == "Edit" => Some(menu),
             _ => None,
         });
