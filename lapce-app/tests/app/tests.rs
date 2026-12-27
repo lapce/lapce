@@ -10,7 +10,7 @@ use crate::{
         logged, node_id, nodes, subtree,
     },
     edit_menu, extension_search, first_line, line_errors, review, review_on,
-    review_panel, terminal, wrapped,
+    review_panel, terminal, unsaved_diff, wrapped,
 };
 
 pub const ALL: &[Test] = &[
@@ -1240,6 +1240,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_saved_order_of_the_panels_gets_the_review", review_panel::a_saved_order_of_the_panels_gets_the_review),
     Test::headless_only("the_panel_says_why_there_is_no_list", review_panel::the_panel_says_why_there_is_no_list),
     Test::headless_only("only_the_rows_in_view_are_made", review_panel::only_the_rows_in_view_are_made),
+    Test::headless_only("a_file_that_a_sparse_checkout_leaves_out_shows_its_text", review_panel::a_file_that_a_sparse_checkout_leaves_out_shows_its_text),
     Test::headless_only("a_row_and_the_head_give_way_in_order_in_a_narrow_panel", review_panel::a_row_and_the_head_give_way_in_order_in_a_narrow_panel),
     Test::headless_only("the_hover_on_a_name_tells_its_path_and_the_counts_left_out", review_panel::the_hover_on_a_name_tells_its_path_and_the_counts_left_out),
     Test::headless_only("the_list_stays_where_it_was_scrolled_to", review_panel::the_list_stays_where_it_was_scrolled_to),
@@ -1288,6 +1289,34 @@ pub const ALL: &[Test] = &[
     Test::headless_only("the_focus_goes_to_the_editors_when_its_panel_closes", review_on::the_focus_goes_to_the_editors_when_its_panel_closes),
     Test::headless_only("an_emptied_file_can_be_typed_in_beside_its_old_text", review_on::an_emptied_file_can_be_typed_in_beside_its_old_text),
     Test::headless_only("a_closed_diff_lets_go_of_the_heads_text", diff::a_closed_diff_lets_go_of_the_heads_text),
+    Test::headless_only("closing_a_diff_with_unsaved_text_can_save_it", unsaved_diff::closing_a_diff_with_unsaved_text_can_save_it),
+    Test::headless_only("closing_a_diff_with_unsaved_text_can_give_it_up", unsaved_diff::closing_a_diff_with_unsaved_text_can_give_it_up),
+    Test::headless_only("closing_a_diff_with_unsaved_text_can_be_cancelled", unsaved_diff::closing_a_diff_with_unsaved_text_can_be_cancelled),
+    Test::headless_only("a_diff_with_no_unsaved_text_closes_unasked", unsaved_diff::a_diff_with_no_unsaved_text_closes_unasked),
+    Test::headless_only("both_files_of_a_diff_can_be_saved_at_its_close", unsaved_diff::both_files_of_a_diff_can_be_saved_at_its_close),
+    Test::headless_only("the_first_file_of_a_diff_alone_can_be_saved_at_its_close", unsaved_diff::the_first_file_of_a_diff_alone_can_be_saved_at_its_close),
+    Test::headless_only("the_second_file_of_a_diff_alone_can_be_saved_at_its_close", unsaved_diff::the_second_file_of_a_diff_alone_can_be_saved_at_its_close),
+    Test::headless_only("neither_file_of_a_diff_has_to_be_saved_at_its_close", unsaved_diff::neither_file_of_a_diff_has_to_be_saved_at_its_close),
+    Test::headless_only("a_diffs_close_cancelled_at_the_second_file_loses_nothing", unsaved_diff::a_diffs_close_cancelled_at_the_second_file_loses_nothing),
+    Test::headless_only("a_file_compared_with_itself_is_asked_about_once", unsaved_diff::a_file_compared_with_itself_is_asked_about_once),
+    Test::headless_only("a_diff_closed_after_its_files_tab_asks", unsaved_diff::a_diff_closed_after_its_files_tab_asks),
+    Test::headless_only("a_files_tab_closed_after_its_diff_asks", unsaved_diff::a_files_tab_closed_after_its_diff_asks),
+    Test::headless_only("closing_the_other_tabs_asks_about_a_diff", unsaved_diff::closing_the_other_tabs_asks_about_a_diff),
+    Test::headless_only("a_tab_in_italics_with_unsaved_text_does_not_give_way", unsaved_diff::a_tab_in_italics_with_unsaved_text_does_not_give_way),
+    Test::headless_only("a_diffs_unsaved_text_is_there_after_a_restart", unsaved_diff::a_diffs_unsaved_text_is_there_after_a_restart),
+    Test::headless_only("what_is_typed_after_a_restart_is_there_after_the_next", unsaved_diff::what_is_typed_after_a_restart_is_there_after_the_next),
+    Test::headless_only("a_text_saved_after_a_restart_is_not_unsaved_after_the_next", unsaved_diff::a_text_saved_after_a_restart_is_not_unsaved_after_the_next),
+    Test::headless_only("a_diffs_file_that_changed_while_lapce_was_closed_is_marked", unsaved_diff::a_diffs_file_that_changed_while_lapce_was_closed_is_marked),
+    Test::headless_only("a_tab_behind_a_diff_of_its_file_keeps_its_text_over_a_restart", unsaved_diff::a_tab_behind_a_diff_of_its_file_keeps_its_text_over_a_restart),
+    Test::headless_only("a_session_of_an_older_lapce_has_no_text_of_a_diff", unsaved_diff::a_session_of_an_older_lapce_has_no_text_of_a_diff),
+    Test::headless_only("a_file_looked_at_in_the_palette_is_asked_about", unsaved_diff::a_file_looked_at_in_the_palette_is_asked_about),
+    Test::headless_only("a_diffs_file_looked_at_in_the_palette_is_asked_about", unsaved_diff::a_diffs_file_looked_at_in_the_palette_is_asked_about),
+    Test::headless_only("a_diff_of_the_review_with_unsaved_text_asks_and_keeps_it_over_a_restart", unsaved_diff::a_diff_of_the_review_with_unsaved_text_asks_and_keeps_it_over_a_restart),
+    Test::headless_only("a_file_typed_in_after_its_answer_is_asked_about_again", unsaved_diff::a_file_typed_in_after_its_answer_is_asked_about_again),
+    Test::headless_only("a_diff_moved_while_it_is_asked_about_closes_from_its_new_group", unsaved_diff::a_diff_moved_while_it_is_asked_about_closes_from_its_new_group),
+    Test::headless_only("a_files_tab_in_italics_with_unsaved_text_does_not_give_way", unsaved_diff::a_files_tab_in_italics_with_unsaved_text_does_not_give_way),
+    Test::headless_only("an_untitled_files_text_is_there_after_a_restart_in_both_its_tabs", unsaved_diff::an_untitled_files_text_is_there_after_a_restart_in_both_its_tabs),
+    Test::headless_only("a_diff_of_an_older_session_leaves_the_tab_behind_it_its_text", unsaved_diff::a_diff_of_an_older_session_leaves_the_tab_behind_it_its_text),
     Test::headless_only("a_diff_that_wraps_at_a_fixed_width_stands_level", diff::a_diff_that_wraps_at_a_fixed_width_stands_level),
     Test::headless_only("a_diff_that_does_not_wrap_has_the_rows_of_line_separators", diff::a_diff_that_does_not_wrap_has_the_rows_of_line_separators),
     Test::headless_only("a_diff_stays_level_over_lines_that_come_into_view", diff::a_diff_stays_level_over_lines_that_come_into_view),
@@ -2567,7 +2596,7 @@ pub fn open_confirmed(lapce: &mut Lapce, name: &str) {
 }
 
 /// Closes the focused editor tab child, as the user's Cmd/Ctrl+W does.
-fn close_focused_editor(lapce: &mut Lapce) {
+pub fn close_focused_editor(lapce: &mut Lapce) {
     lapce.focus_editor();
     lapce.press_command_key("w", &[]);
     lapce.settle();
@@ -3446,7 +3475,7 @@ fn a_workspace_without_git_shows_no_branch() {
 
 /// A git repository on branch `main` with `kept.txt` and `changed.txt` committed, and, if
 /// `change`, `changed.txt` edited since.
-fn repository(change: bool) -> Fixture {
+pub fn repository(change: bool) -> Fixture {
     let edits: &[(&str, &str)] = if change {
         &[("changed.txt", "after\n")]
     } else {
@@ -4174,14 +4203,34 @@ fn space_opens_a_list_in_the_settings() {
 
 fn an_open_settings_list_closes_when_neither_it_nor_its_box_has_the_focus() {
     let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
-    box_of_the_open_color_themes(&mut lapce);
-    lapce.press_key("Tab", &[]);
+    let on_the_box = box_of_the_open_color_themes(&mut lapce);
+    let list = focused_id(&mut lapce);
+    lapce.press_key("Tab", &["shift"]);
     assert!(lists_color_themes(&mut lapce), "with the focus on the box");
+    let (x, y, w, h) = focused_bounds(&mut lapce);
+    let the_box = floem::kurbo::Rect::new(x, y, x + w, y + h);
+    assert!(
+        the_box.contains(floem::kurbo::Point::from(on_the_box)),
+        "{the_box}"
+    );
+    lapce.press_key("Tab", &[]);
+    lapce.settle();
+    assert_eq!(focused_id(&mut lapce), list, "Tab from the box");
     lapce.press_key("Tab", &[]);
     assert!(
         !lists_color_themes(&mut lapce),
-        "with the focus past the box"
+        "with the focus past the list"
     );
+    let next = focused_id(&mut lapce);
+    assert!(in_settings(&lapce.snapshot(), next), "Tab from the list");
+    let below = focused_bounds(&mut lapce).1 - the_box.y1;
+    assert!((0.0..200.0).contains(&below), "{below} below the box");
+}
+
+fn focused_bounds(lapce: &mut Lapce) -> (f64, f64, f64, f64) {
+    let id = focused_id(lapce);
+    let outline = lapce.snapshot();
+    bounds(&node_by_id(&outline, id)).unwrap()
 }
 
 fn the_focused_node_follows_rename_and_code_action() {
@@ -10793,14 +10842,14 @@ fn gone(name: &str) -> String {
 
 /// An editor's state, as far as a deletion must leave it alone.
 #[derive(Clone, Debug, PartialEq)]
-struct OpenEditor {
-    text: String,
+pub struct OpenEditor {
+    pub text: String,
     caret: usize,
     changed: bool,
 }
 
 /// The editors on `name` that are tabs, in no order.
-fn editors_on(lapce: &Lapce, name: &str) -> Vec<OpenEditor> {
+pub fn editors_on(lapce: &Lapce, name: &str) -> Vec<OpenEditor> {
     let name = name.to_string();
     read_first_tab(lapce, move |tab| {
         use floem::reactive::{SignalGet, SignalWith};
@@ -10878,7 +10927,7 @@ pub fn on_disk(lapce: &Lapce, name: &str) -> Option<String> {
 }
 
 /// Waits until `name` is on disk with `text` and its tab has no mark.
-fn wait_saved(lapce: &mut Lapce, name: &str, text: &str) {
+pub fn wait_saved(lapce: &mut Lapce, name: &str, text: &str) {
     let path = lapce.fixture.workspace().join(name);
     lapce.wait_until(&format!("{name} on disk with {text:?}"), || {
         std::fs::read_to_string(&path).is_ok_and(|found| found == text)
@@ -10887,7 +10936,7 @@ fn wait_saved(lapce: &mut Lapce, name: &str, text: &str) {
     lapce.wait_for(&format!("{name} without its mark"), |o| !has_node(o, &gone));
 }
 
-fn assert_nothing_asked(lapce: &mut Lapce) {
+pub fn assert_nothing_asked(lapce: &mut Lapce) {
     let outline = lapce.snapshot();
     assert!(
         !has_node(&outline, "AlertDialog"),
@@ -11154,7 +11203,7 @@ fn save_and_answer(lapce: &mut Lapce, name: &str, answer: &str) {
     give_answer(lapce, answer);
 }
 
-fn give_answer(lapce: &mut Lapce, answer: &str) {
+pub fn give_answer(lapce: &mut Lapce, answer: &str) {
     lapce.click_node(&format!("Label value=\"{answer}\""));
     lapce.settle();
 }

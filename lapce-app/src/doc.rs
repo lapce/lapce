@@ -66,7 +66,7 @@ use lapce_rpc::{
     disk::{DiskStamp, Overwrite},
     plugin::PluginId,
     proxy::ProxyResponse,
-    source_control::{HEAD, OldText},
+    source_control::{HEAD, INDEX, OldText},
     style::{LineStyle, LineStyles, Style},
 };
 use lsp_types::{
@@ -87,7 +87,7 @@ use crate::{
     focus_target::FocusedField,
     history::DocumentHistory,
     keypress::KeyPressFocus,
-    main_split::Editors,
+    main_split::{Editors, UnsavedText},
     panel::{
         document_symbol::{SymbolData, SymbolInformationItemData},
         kind::PanelKind,
@@ -130,7 +130,7 @@ fn underlined(
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
 pub struct DocHistory {
     pub path: PathBuf,
-    /// [`HEAD`], or the id of a commit.
+    /// [`HEAD`], the id of a commit, or [`INDEX`].
     pub version: String,
 }
 
@@ -176,6 +176,14 @@ impl DocContent {
             DocContent::Local => None,
             DocContent::History(_) => None,
             DocContent::Scratch { .. } => None,
+        }
+    }
+
+    /// The path of a file as it is now: one on disk, or one that is only in git's index.
+    pub fn path_now(&self) -> Option<&PathBuf> {
+        match self {
+            DocContent::History(of) if of.version == INDEX => Some(&of.path),
+            _ => self.path(),
         }
     }
 }
@@ -308,6 +316,8 @@ pub struct Doc {
     /// What was on disk when this text was read from it or last saved. `None` with a proxy that
     /// does not tell.
     pub text_from: Rc<RefCell<Option<DiskStamp>>>,
+    /// What a session kept of the text, till the file's text is here.
+    pub kept: Rc<RefCell<Option<UnsavedText>>>,
     /// Whether the last autosave failed, which the user has been told.
     autosave_failed: Rc<Cell<bool>>,
     pub buffer: RwSignal<Buffer>,
@@ -402,6 +412,7 @@ impl Doc {
             is_unreadable: Default::default(),
             changed_on_disk: cx.create_rw_signal(false),
             text_from: Default::default(),
+            kept: Default::default(),
             autosave_failed: Default::default(),
             histories: cx.create_rw_signal(im::HashMap::new()),
             head_changes: cx.create_rw_signal(im::Vector::new()),
@@ -465,6 +476,7 @@ impl Doc {
             is_unreadable: Default::default(),
             changed_on_disk: cx.create_rw_signal(false),
             text_from: Default::default(),
+            kept: Default::default(),
             autosave_failed: Default::default(),
             find_result: FindResult::new(cx),
             code_actions: cx.create_rw_signal(im::HashMap::new()),
@@ -481,9 +493,9 @@ impl Doc {
         }
     }
 
-    /// The file as a commit has it, whose text comes later. For one that the commit does not have
-    /// the text is empty, and for one that cannot be read it says why. The document has a scope of
-    /// its own in `cx`, which ends when the last editor on it has gone.
+    /// The file as a commit or git's index has it, whose text comes later. For one that it does
+    /// not have the text is empty, and for one that cannot be read it says why. The document has a
+    /// scope of its own in `cx`, which ends when the last editor on it has gone.
     pub fn of_a_commit(
         cx: Scope,
         history: DocHistory,
@@ -511,6 +523,15 @@ impl Doc {
             self.parse_anew();
         }
         self.read_version(history);
+    }
+
+    /// Reads the text anew if it is the one in git's index, which can be another by now.
+    pub fn follow_index(self: &Rc<Self>) {
+        if let Some(DocContent::History(history)) = self.content.try_get_untracked()
+            && history.version == INDEX
+        {
+            self.read_version(history);
+        }
     }
 
     fn read_version(self: &Rc<Self>, history: DocHistory) {
@@ -547,13 +568,24 @@ impl Doc {
                     } else if was_unreadable {
                         doc.syntax.set(Syntax::init(&path));
                     }
+                    let text = Rope::from(text);
+                    // The buffer has a line ending where the text has a lone "\r".
+                    let is_the_text = |buffer: &Buffer| {
+                        buffer.to_string() == Buffer::new(text.clone()).to_string()
+                    };
                     if doc.loaded() {
-                        doc.reload(Rope::from(text), true);
+                        // A reload is an edit to all that goes by the text.
+                        if is_unreadable == was_unreadable
+                            && doc.buffer.with_untracked(is_the_text)
+                        {
+                            return;
+                        }
+                        doc.reload(text, true);
                         if is_unreadable != was_unreadable {
                             doc.parse_anew();
                         }
                     } else {
-                        doc.init_content(Rope::from(text));
+                        doc.init_content(text);
                     }
                 })
         };
@@ -602,6 +634,7 @@ impl Doc {
             is_unreadable: Default::default(),
             changed_on_disk: cx.create_rw_signal(false),
             text_from: Default::default(),
+            kept: Default::default(),
             autosave_failed: Default::default(),
             histories: cx.create_rw_signal(im::HashMap::new()),
             head_changes: cx.create_rw_signal(im::Vector::new()),
@@ -1065,6 +1098,19 @@ impl Doc {
 
     pub fn is_pristine(&self) -> bool {
         self.buffer.with_untracked(|b| b.is_pristine())
+    }
+
+    /// What a session keeps of the text, if it is not saved.
+    pub fn unsaved_text(&self) -> Option<UnsavedText> {
+        // It is as unsaved as it was till the file's text is here.
+        if let Some(kept) = &*self.kept.borrow() {
+            return Some(kept.clone());
+        }
+        (!self.is_pristine()).then(|| UnsavedText {
+            text: self.buffer.with_untracked(|b| b.to_string()),
+            was_on_disk: self.was_on_disk.get(),
+            text_from: self.text_from.borrow().clone(),
+        })
     }
 
     /// Get the buffer's current revision. This is used to track whether the buffer has changed.

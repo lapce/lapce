@@ -293,13 +293,12 @@ impl EditorTabChild {
                                     )
                                 });
                             match content {
-                                DocContent::File { path, .. } => {
-                                    Some((path, is_pristine, mark))
-                                }
-                                DocContent::Local => None,
-                                DocContent::History(_) => None,
                                 DocContent::Scratch { name, .. } => {
                                     Some((PathBuf::from(name), is_pristine, ""))
+                                }
+                                content => {
+                                    let path = content.path_now()?.clone();
+                                    Some((path, is_pristine, mark))
                                 }
                             }
                         })
@@ -451,17 +450,19 @@ impl EditorTabData {
         None
     }
 
+    /// The unconfirmed child that `gives_way` to another one.
     pub fn get_unconfirmed_editor_tab_child(
         &self,
         editors: Editors,
         diff_editors: &im::HashMap<EditorId, DiffEditorData>,
+        gives_way: impl Fn(&EditorTabChild) -> bool,
     ) -> Option<(usize, EditorTabChild)> {
         for (i, (_, _, child)) in self.children.iter().enumerate() {
             match child {
                 EditorTabChild::Editor(editor_id) => {
                     if let Some(editor) = editors.editor_untracked(*editor_id) {
                         let confirmed = editor.confirmed.get_untracked();
-                        if !confirmed {
+                        if !confirmed && gives_way(child) {
                             return Some((i, child.clone()));
                         }
                     }
@@ -469,7 +470,7 @@ impl EditorTabData {
                 EditorTabChild::DiffEditor(diff_editor_id) => {
                     if let Some(diff_editor) = diff_editors.get(diff_editor_id) {
                         let confirmed = diff_editor.confirmed.get_untracked();
-                        if !confirmed {
+                        if !confirmed && gives_way(child) {
                             return Some((i, child.clone()));
                         }
                     }
