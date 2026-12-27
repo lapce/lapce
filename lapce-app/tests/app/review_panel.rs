@@ -4,7 +4,7 @@ use std::{path::Path, time::Duration};
 
 use floem::reactive::{SignalGet, SignalUpdate, SignalWith};
 use lapce_app::{
-    command::InternalCommand,
+    command::{InternalCommand, LapceWorkbenchCommand},
     doc::DocContent,
     editor::diff::DiffEditorData,
     panel::{kind::PanelKind, position::PanelPosition},
@@ -30,6 +30,15 @@ fn start(fixture: Fixture) -> Lapce {
     resized_window_layout(&mut lapce, 1200, 900);
     lapce.settle();
     lapce
+}
+
+const NEXT: LapceWorkbenchCommand = LapceWorkbenchCommand::ReviewNextFile;
+const PREVIOUS: LapceWorkbenchCommand = LapceWorkbenchCommand::ReviewPreviousFile;
+
+fn send(lapce: &mut Lapce, command: &LapceWorkbenchCommand) {
+    let command = command.clone();
+    read_first_tab(lapce, |tab| tab.run_workbench_command(command, None));
+    lapce.settle();
 }
 
 /// The branch `work` with one commit on it since `main`.
@@ -317,14 +326,15 @@ pub fn the_next_and_the_previous_file_open_from_the_active_one() {
     let focus = |lapce: &Lapce| {
         read_first_tab(lapce, |tab| tab.common.focus.get_untracked())
     };
-    let [next, previous] = ["Review: Next File", "Review: Previous File"];
+    let [next, previous] = [&NEXT, &PREVIOUS];
     let step = |lapce: &mut Lapce, command, path| {
-        lapce.run_command(command);
+        send(lapce, command);
         wait_for_active(lapce, path);
     };
     assert!(!is_shown(&lapce));
     let before = focus(&lapce);
-    step(&mut lapce, previous, "z/last.txt");
+    lapce.run_command("Review: Previous File");
+    wait_for_active(&mut lapce, "z/last.txt");
     assert!(is_shown(&lapce));
     assert!(focus(&lapce) == before && before != Focus::Panel(PanelKind::Review));
 
@@ -400,10 +410,10 @@ pub fn the_steps_go_through_files_beside_the_workspace() {
         .git("work", &[]);
     let fixture = paths.iter().fold(fixture, |f, path| f.file(path, "new\n"));
     let mut lapce = start(fixture.opens("in"));
-    let mut steps = |command: &str| {
+    let mut steps = |command| {
         let mut seen = Vec::new();
         for _ in 0..paths.len() {
-            lapce.run_command(command);
+            send(&mut lapce, command);
             lapce.wait_until_app("a diff", |lapce| {
                 read_first_tab(lapce, |tab| tab.main_split.active_diff().is_some())
             });
@@ -417,9 +427,9 @@ pub fn the_steps_go_through_files_beside_the_workspace() {
         seen
     };
     let next = ["top.txt", "a.txt", "b.txt", "c.txt"];
-    assert_eq!(steps("Review: Next File"), next);
+    assert_eq!(steps(&NEXT), next);
     let previous = ["b.txt", "a.txt", "top.txt", "top.txt"];
-    assert_eq!(steps("Review: Previous File"), previous);
+    assert_eq!(steps(&PREVIOUS), previous);
 }
 
 pub fn a_step_ends_where_there_is_no_list() {
@@ -914,11 +924,11 @@ pub fn the_files_of_a_folder_come_after_those_beside_it() {
     });
     assert_eq!(listed.collect::<Vec<_>>(), order);
     for path in order {
-        lapce.run_command("Review: Next File");
+        send(&mut lapce, &NEXT);
         wait_for_active(&mut lapce, path);
     }
     for path in order.iter().rev().skip(1) {
-        lapce.run_command("Review: Previous File");
+        send(&mut lapce, &PREVIOUS);
         wait_for_active(&mut lapce, path);
     }
 }
@@ -1137,7 +1147,8 @@ pub fn a_row_and_the_head_give_way_in_order_in_a_narrow_panel() {
             let mut last = 10.0 + icon;
             for (text, x, width) in &row.labels {
                 assert!(*x >= last + 4.9, "{what}: {text} at {x}, {last}");
-                last = x + width;
+                // A label is a point wider than its text.
+                last = x + width - 1.0;
             }
             assert!(last <= row.sign.0 - 6.9, "{what}: {last}");
 
@@ -1154,8 +1165,8 @@ pub fn a_row_and_the_head_give_way_in_order_in_a_narrow_panel() {
                 assert!(!has_counts, "{what}");
             } else {
                 let counts =
-                    counts.iter().map(|text| 6.0 + whole.width(text).unwrap());
-                let taken = 21.0 + 2.0 * icon + 13.0 + counts.sum::<f64>();
+                    counts.iter().map(|text| 5.0 + whole.width(text).unwrap());
+                let taken = 21.0 + 2.0 * icon + 12.0 + counts.sum::<f64>();
                 let room = width - taken;
                 assert_eq!(
                     has_counts,

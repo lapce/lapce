@@ -34,8 +34,10 @@ type Config = ReadSignal<Arc<LapceConfig>>;
 
 /// Between the edge of the panel and what is in it.
 const PADDING: f64 = 10.0;
-/// Before the folder, and before each count of lines.
-const GAP: f64 = 6.0;
+/// A label is this much wider than its text, at its end.
+const LABEL_SLACK: f64 = 1.0;
+/// After a label, before the folder and before each count of lines: 6 from text to text.
+const GAP: f64 = 6.0 - LABEL_SLACK;
 
 /// The files that differ from a base, and what the base is.
 pub struct ReviewPanel {
@@ -304,14 +306,14 @@ impl IntoView for Message {
     }
 }
 
-/// How wide `text` is in the font of the panels.
+/// How wide a label of `text` is in the font of the panels.
 fn text_width(text: &str, config: &LapceConfig) -> f64 {
     let family = config.ui.font_family();
     let attrs = Attrs::new()
         .family(&family)
         .font_size(config.ui.font_size() as f32);
     let layout = TextLayout::new_with_text(text, AttrsList::new(attrs), None);
-    layout.size().width
+    layout.size().width + LABEL_SLACK
 }
 
 /// The base, which is a button to choose another, and what the files come to.
@@ -551,11 +553,10 @@ fn total(files: &[ReviewFile]) -> ChangedLines {
 
 /// The room that [`Counts`] take, with the gap before each.
 fn counts_width(lines: &ChangedLines, width: impl Fn(&str) -> f64) -> f64 {
-    [lines.added, lines.removed]
+    [('+', lines.added), ('-', lines.removed)]
         .iter()
-        .filter(|count| **count > 0)
-        // A sign of either kind, "+" being the wider one.
-        .map(|count| GAP + width(&format!("+{count}")))
+        .filter(|(_, count)| *count > 0)
+        .map(|(sign, count)| GAP + width(&format!("{sign}{count}")))
         .sum()
 }
 
@@ -697,8 +698,8 @@ impl RowParts {
     const LEAST_FOR_COUNTS: f64 = 229.0;
     const LEAST_OF_OLD: f64 = 40.0;
     const AFTER_ICON: f64 = 6.0;
-    const BEFORE_SIGN: f64 = 7.0;
-    const BESIDE_ARROW: f64 = 5.0;
+    const BEFORE_SIGN: f64 = 7.0 - LABEL_SLACK;
+    const BESIDE_ARROW: f64 = 5.0 - LABEL_SLACK;
 
     /// The folder gives way first, then the old name, then the counts, and the name last.
     fn that_fit(of: &RowWidths, panel: f64) -> Self {
@@ -819,7 +820,10 @@ impl IntoView for ReviewRow {
             };
             format!("{whole_path}{left_out}")
         })
-        .style(|s| s.min_width(0.0));
+        .style(move |s| {
+            s.min_width(0.0)
+                .apply_if(parts.get().counts, |s| s.flex_shrink(0.0f32))
+        });
         let has_old = old_name.is_some();
         let words = Stack::new()
             .children((
@@ -960,21 +964,21 @@ mod tests {
             let shown = shown.iter().filter(|(_, is_shown)| *is_shown);
             shown.map(|(part, _)| *part).collect::<String>()
         };
-        // 59 go to the edges, the icon and the sign.
+        // 58 go to the edges, the icon and the sign, 8 to the sides of the arrow.
         for (panel, old, name, counts, expected) in [
             (250.0, None, 100.0, 50.0, "fc"),
-            (250.0, None, 127.0, 50.0, "fc"),
-            (250.0, None, 128.0, 50.0, "c"),
-            (250.0, None, 141.9, 50.0, "c"),
-            (250.0, None, 142.0, 50.0, ""),
-            (229.0, None, 120.9, 50.0, "c"),
+            (250.0, None, 129.0, 50.0, "fc"),
+            (250.0, None, 130.0, 50.0, "c"),
+            (250.0, None, 142.9, 50.0, "c"),
+            (250.0, None, 143.0, 50.0, ""),
+            (229.0, None, 121.9, 50.0, "c"),
             (228.0, None, 20.0, 50.0, "f"),
             (420.0, Some(60.0), 100.0, 50.0, "ofc"),
             (250.0, Some(60.0), 61.0, 50.0, "oc"),
-            (250.0, Some(60.0), 81.0, 50.0, "oc"),
-            (250.0, Some(60.0), 82.0, 50.0, "fc"),
-            (250.0, Some(30.0), 91.0, 50.0, "oc"),
-            (250.0, Some(30.0), 92.0, 50.0, "fc"),
+            (250.0, Some(60.0), 84.0, 50.0, "oc"),
+            (250.0, Some(60.0), 85.0, 50.0, "fc"),
+            (250.0, Some(30.0), 94.0, 50.0, "oc"),
+            (250.0, Some(30.0), 95.0, 50.0, "fc"),
             (250.0, Some(60.0), 142.0, 80.0, ""),
             (180.0, Some(60.0), 61.0, 50.0, "o"),
         ] {
