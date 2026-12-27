@@ -2,7 +2,7 @@ use crate::viewport::OnViewport;
 use std::{collections::BTreeMap, rc::Rc, sync::Arc, time::Duration};
 
 use floem::{
-    IntoView, ParentView, Timer, View,
+    HasViewId, IntoView, ParentView, Timer, View, ViewId,
     accesskit::{Role, Toggled},
     event::listener,
     peniko::kurbo::{Point, Rect, Size},
@@ -1270,8 +1270,9 @@ fn dropdown_view(
     let window_origin = RwSignal::new(Point::ZERO);
     let size = RwSignal::new(Size::ZERO);
     let overlay_id = RwSignal::new(None);
-    let dropdown_input_focus = RwSignal::new(false);
-    let dropdown_scroll_focus = RwSignal::new(true);
+    let input = Stack::new();
+    let input_id = input.view_id();
+    let list_id = RwSignal::new(None);
 
     {
         let item = item.to_owned();
@@ -1281,18 +1282,19 @@ fn dropdown_view(
                 let item = item.clone();
                 let dropdown = dropdown.clone();
                 let id = Window::current().add_overlay(move || {
-                    dropdown_scroll(
+                    let list = dropdown_scroll(
                         &item.clone(),
                         current_value,
                         &dropdown.clone(),
                         expanded,
-                        dropdown_scroll_focus,
-                        dropdown_input_focus,
+                        input_id,
                         window_origin,
                         size,
                         window_size,
                         config,
-                    )
+                    );
+                    list_id.set(Some(list.id()));
+                    list
                 });
                 overlay_id.set(id);
             } else if let Some(id) = overlay_id.get_untracked() {
@@ -1302,7 +1304,7 @@ fn dropdown_view(
         });
     }
 
-    Stack::new()
+    input
         .children((
             Label::new(move || current_value.get()).style(move |s| {
                 s.text_ellipsis()
@@ -1355,12 +1357,11 @@ fn dropdown_view(
                 .line_height(1.8)
         })
         .style(move |s| navigable(s, &config.get()))
-        .on_event_stop(listener::FocusGained, move |_, _| {
-            dropdown_input_focus.set(true);
-        })
-        .on_event_stop(listener::FocusLost, move |_, _| {
-            dropdown_input_focus.set(false);
-            if expanded.get_untracked() && !dropdown_scroll_focus.get_untracked() {
+        .on_event_stop(listener::FocusLost, move |cx, _| {
+            let is_in_list = list_id
+                .get_untracked()
+                .is_some_and(|list: ViewId| cx.window_state.is_focus_within(list));
+            if expanded.get_untracked() && !is_in_list {
                 expanded.set(false);
             }
         })
@@ -1377,15 +1378,12 @@ fn dropdown_scroll(
     current_value: RwSignal<String>,
     dropdown: &DropdownInfo,
     expanded: RwSignal<bool>,
-    dropdown_scroll_focus: RwSignal<bool>,
-    dropdown_input_focus: RwSignal<bool>,
+    input_id: ViewId,
     window_origin: RwSignal<Point>,
     input_size: RwSignal<Size>,
     window_size: Memo<Size>,
     config: ReadSignal<Arc<LapceConfig>>,
 ) -> impl View + use<> {
-    dropdown_scroll_focus.set(true);
-
     let kind = item.kind.clone();
     let field = item.field.clone();
     let view_fn = move |item_string: String| {
@@ -1429,12 +1427,10 @@ fn dropdown_scroll(
     })
     .style(|s| s.keyboard_navigable())
     .request_focus(|| {})
-    .on_event_stop(listener::FocusGained, move |_, _| {
-        dropdown_scroll_focus.set(true);
-    })
-    .on_event_stop(listener::FocusLost, move |_, _| {
-        dropdown_scroll_focus.set(false);
-        if expanded.get_untracked() && !dropdown_input_focus.get_untracked() {
+    .on_event_stop(listener::FocusLost, move |cx, _| {
+        // A press on the box gives the focus to its label.
+        let is_in_input = cx.window_state.is_focus_within(input_id);
+        if expanded.get_untracked() && !is_in_input {
             expanded.set(false);
         }
     })

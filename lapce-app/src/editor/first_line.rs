@@ -380,14 +380,6 @@ impl EditorData {
             }
             rows += rows_of(line);
         }
-        // The text ends in the view, which shows lines above the first one if they do not fill it.
-        let mut rows = rows.saturating_sub(above);
-        for line in (0..first).rev() {
-            if rows >= in_view {
-                break;
-            }
-            rows += rows_of(line);
-        }
     }
 
     /// `shown` is the row that the view was last sent to, and `wait` how many looks more it can take

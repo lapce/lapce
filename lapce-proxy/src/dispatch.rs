@@ -15,9 +15,9 @@ use anyhow::{Context, Result, anyhow, bail};
 use crossbeam_channel::Sender;
 use floem_rope::{Rope, find::is_multiline_regex};
 use git2::{
-    DiffFindOptions, DiffOptions, ErrorClass, ErrorCode::NotFound, FileMode,
-    IndexEntry, IndexTime, Oid, Repository, RepositoryOpenFlags, Status,
-    build::CheckoutBuilder,
+    DiffFindOptions, DiffOptions, ErrorClass, ErrorCode::NotFound, FileMode, Index,
+    IndexEntry, IndexEntryExtendedFlag, IndexEntryFlag, IndexTime, Oid, Repository,
+    RepositoryOpenFlags, Status, build::CheckoutBuilder,
 };
 use grep_matcher::{LineTerminator, Matcher};
 use grep_regex::RegexMatcherBuilder;
@@ -2006,6 +2006,71 @@ impl WorkspaceRepository {
         }
         Ok(path.strip_prefix(&self.root)?.to_path_buf())
     }
+
+    /// git's index. As for git itself, a file that a sparse checkout leaves out and that is on disk
+    /// after all is one like any other in it.
+    pub(crate) fn index(&self) -> Result<Index> {
+        let mut index = self.repo.index()?;
+        let config = self.repo.config()?;
+        let is_set = |name| config.get_bool(name).unwrap_or(false);
+        if !is_set("core.sparseCheckout")
+            || is_set("sparse.expectFilesOutsideOfPatterns")
+        {
+            return Ok(index);
+        }
+        let mut there = Vec::new();
+        // Of thousands of files, most are in a few folders that are not there.
+        let mut missing: Option<PathBuf> = None;
+        for mut entry in index.iter() {
+            let skipped = IndexEntryExtendedFlag::SKIP_WORKTREE.bits();
+            if entry.flags_extended & skipped == 0 {
+                continue;
+            }
+            let Some(path) = path_of_bytes(&entry.path) else {
+                continue;
+            };
+            if missing
+                .as_ref()
+                .is_some_and(|folder| path.starts_with(folder))
+            {
+                continue;
+            }
+            let is_there =
+                |path: &Path| self.root.join(path).symlink_metadata().is_ok();
+            if is_there(path) {
+                entry.flags_extended &= !skipped;
+                there.push(entry);
+            } else {
+                missing = path
+                    .ancestors()
+                    .take_while(|path| !is_there(path))
+                    .last()
+                    .map(Path::to_path_buf);
+            }
+        }
+        for entry in there {
+            index.add(&entry)?;
+        }
+        Ok(index)
+    }
+}
+
+fn path_of_bytes(path: &[u8]) -> Option<&Path> {
+    #[cfg(unix)]
+    let path = <std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(path);
+    #[cfg(not(unix))]
+    let path = std::str::from_utf8(path).ok()?;
+    Some(Path::new(path))
+}
+
+/// Whether git takes the file at `path` for unchanged, whatever is on disk: a sparse checkout leaves
+/// it out, or it was marked by `git update-index`.
+pub(crate) fn is_taken_as_unchanged(index: &Index, path: &Path) -> bool {
+    index.get_path(path, 0).is_some_and(|entry| {
+        entry.flags & IndexEntryFlag::VALID.bits() != 0
+            || entry.flags_extended & IndexEntryExtendedFlag::SKIP_WORKTREE.bits()
+                != 0
+    })
 }
 
 fn git_commit(
@@ -2015,11 +2080,18 @@ fn git_commit(
 ) -> Result<()> {
     let files = WorkspaceRepository::of(workspace_path)?;
     let repo = &files.repo;
-    let mut index = repo.index()?;
+    let mut index = files.index()?;
+    // The list can be older than what is left out.
+    let is_left_out = |index: &Index, path: &Path| {
+        let path = files.path_in_git(path);
+        path.is_ok_and(|path| is_taken_as_unchanged(index, &path))
+    };
     // Removals first: another file can be at the old path of a renamed one, and where git ignores
     // case the two names of one can be the same to it.
     for diff in &diffs {
-        if let FileDiff::Deleted(old) | FileDiff::Renamed { old, .. } = diff {
+        if let FileDiff::Deleted(old) | FileDiff::Renamed { old, .. } = diff
+            && !is_left_out(&index, old)
+        {
             files
                 .path_in_git(old)
                 .and_then(|old| Ok(index.remove_path(&old)?))
@@ -2030,11 +2102,15 @@ fn git_commit(
         match diff {
             FileDiff::Modified(new)
             | FileDiff::Added(new)
-            | FileDiff::Renamed { new, .. } => files
-                .path_in_git(new)
-                .and_then(|new| Ok(index.add_path(&new)?))
-                .with_context(|| files.name_of(new))?,
-            FileDiff::Deleted(_) => {}
+            | FileDiff::Renamed { new, .. }
+                if !is_left_out(&index, new) =>
+            {
+                files
+                    .path_in_git(new)
+                    .and_then(|new| Ok(index.add_path(&new)?))
+                    .with_context(|| files.name_of(new))?
+            }
+            _ => {}
         }
     }
     index.write()?;
@@ -2115,9 +2191,9 @@ fn git_discard_files_changes<'a>(
 ) -> Result<()> {
     let repository = WorkspaceRepository::of(workspace_path)?;
     let repo = &repository.repo;
-    let index = repo.index()?;
+    let mut index = repository.index()?;
     for path in files {
-        let discard = || {
+        let mut discard = || {
             let path = repository.path_in_git(path)?;
             let staged_stays = "The change is staged, and a discard leaves that";
             let Some(entry) = index.get_path(&path, 0) else {
@@ -2126,18 +2202,21 @@ fn git_discard_files_changes<'a>(
                 }
                 bail!("Not in git's index, so there is nothing to restore it from");
             };
-            if entry.mode != u32::from(FileMode::Commit) {
-                let is_link = entry.mode == u32::from(FileMode::Link);
-                make_way_for(repo, &path, is_link)?;
+            let is_left_out = is_taken_as_unchanged(&index, &path);
+            if !is_left_out {
+                if entry.mode != u32::from(FileMode::Commit) {
+                    let is_link = entry.mode == u32::from(FileMode::Link);
+                    make_way_for(repo, &path, is_link)?;
+                }
+                // A checkout with no path takes every file.
+                let mut checkout = CheckoutBuilder::new();
+                checkout
+                    .update_only(false)
+                    .force()
+                    .disable_pathspec_match(true)
+                    .path(&path);
+                repo.checkout_index(Some(&mut index), Some(&mut checkout))?;
             }
-            // A checkout with no path takes every file.
-            let mut checkout = CheckoutBuilder::new();
-            checkout
-                .update_only(false)
-                .force()
-                .disable_pathspec_match(true)
-                .path(&path);
-            repo.checkout_index(None, Some(&mut checkout))?;
             // libgit2 passes over a name it can't read, without an error.
             let changed =
                 Status::WT_MODIFIED | Status::WT_DELETED | Status::WT_TYPECHANGE;
@@ -2145,7 +2224,7 @@ fn git_discard_files_changes<'a>(
                 | Status::INDEX_MODIFIED
                 | Status::INDEX_TYPECHANGE;
             let status = repo.status_file(&path)?;
-            if status.intersects(changed) {
+            if status.intersects(changed) && !is_left_out {
                 bail!("The file is still changed");
             }
             if status.intersects(staged) {
@@ -2164,7 +2243,7 @@ fn git_discard_rename(workspace_path: &Path, old: &Path, new: &Path) -> Result<(
     let files = WorkspaceRepository::of(workspace_path)?;
     let (old_in_git, new_in_git) =
         (files.path_in_git(old)?, files.path_in_git(new)?);
-    let mut index = files.repo.index()?;
+    let mut index = files.index()?;
     // Before the look for `old`, which is the same entry where the case alone has changed and git
     // ignores it.
     if index.get_path(&new_in_git, 0).is_some() {
@@ -2176,6 +2255,9 @@ fn git_discard_rename(workspace_path: &Path, old: &Path, new: &Path) -> Result<(
         index.add(&index_entry(&old_in_git, entry.id(), entry.filemode()))?;
     }
     index.write()?;
+    if is_taken_as_unchanged(&index, &old_in_git) {
+        return Ok(());
+    }
     match old.symlink_metadata() {
         // The folder `new` was in, if it was renamed into one of its own old name.
         Ok(found) if found.is_dir() => fs::remove_dir(old)?,
@@ -2289,11 +2371,12 @@ fn git_diff_new(workspace_path: &Path) -> Option<DiffInfo> {
         }
     }
 
+    let index = files.index().ok()?;
     let mut deltas = Vec::new();
     let mut diff_options = DiffOptions::new();
     let diff = repo
         .diff_index_to_workdir(
-            None,
+            Some(&index),
             Some(
                 diff_options
                     .include_untracked(true)
@@ -2302,6 +2385,10 @@ fn git_diff_new(workspace_path: &Path) -> Option<DiffInfo> {
         )
         .ok()?;
     for delta in diff.deltas() {
+        let path = delta.old_file().path();
+        if path.is_some_and(|path| is_taken_as_unchanged(&index, path)) {
+            continue;
+        }
         if let Some(delta) = git_delta_format(&files, &delta) {
             deltas.push(delta);
         }
@@ -2310,7 +2397,9 @@ fn git_diff_new(workspace_path: &Path) -> Option<DiffInfo> {
     let head = repo.head().and_then(|head| head.peel_to_tree()).ok();
     // The new and the deleted ones in it, by git's names.
     let (mut added, mut deleted) = (Vec::new(), Vec::new());
-    if let Ok(staged_diff) = repo.diff_tree_to_index(head.as_ref(), None, None) {
+    if let Ok(staged_diff) =
+        repo.diff_tree_to_index(head.as_ref(), Some(&index), None)
+    {
         for delta in staged_diff.deltas() {
             let of_its_kind = match delta.status() {
                 git2::Delta::Added => Some(&mut added),
@@ -3630,6 +3719,245 @@ mod tests {
             assert_eq!(committed(&repo), ["a.txt", "b.txt"], "{old} to {new}");
             assert_eq!(git_diff_new(root).unwrap().diffs, []);
         }
+    }
+
+    /// Runs the git of this machine, with `index` as its index if one is given.
+    #[track_caller]
+    fn git(root: &Path, args: &[&str], index: Option<&Path>) -> String {
+        let mut command = std::process::Command::new("git");
+        command
+            // `git status` would write what it finds in the index.
+            .arg("--no-optional-locks")
+            .args(args)
+            .current_dir(root)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", root.join("no-such-file"));
+        if let Some(index) = index {
+            command.env("GIT_INDEX_FILE", index);
+        }
+        let output = command.output().unwrap();
+        assert!(output.status.success(), "git {args:?}: {output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    /// The changes that `git status` lists.
+    #[track_caller]
+    fn status(root: &Path) -> Vec<FileDiff> {
+        let args = ["status", "--porcelain", "-z", "-uall", "--no-renames"];
+        let status = git(root, &args, None);
+        let mut diffs: Vec<_> = status
+            .split_terminator('\0')
+            .map(|line| {
+                let (kind, path) = line.split_at(3);
+                let path = root.join(path);
+                match kind {
+                    "?? " | "A  " => FileDiff::Added(path),
+                    " D " | "D  " => FileDiff::Deleted(path),
+                    " M " | "M  " => FileDiff::Modified(path),
+                    _ => panic!("{line}"),
+                }
+            })
+            .collect();
+        diffs.sort_by_key(|diff| diff.path().clone());
+        diffs
+    }
+
+    /// The tree of a commit by git of all that has changed.
+    #[track_caller]
+    fn tree_by_git(root: &Path, repo: &git2::Repository) -> String {
+        let held = tempfile::tempdir().unwrap();
+        let index = held.path().join("index");
+        fs::copy(repo.path().join("index"), &index).unwrap();
+        git(root, &["add", "-A", "--sparse"], Some(&index));
+        git(root, &["write-tree"], Some(&index)).trim().to_string()
+    }
+
+    /// One with d/x, d/y, e/y and e/z, of which git has checked out the folder e alone.
+    fn sparse_repository() -> (tempfile::TempDir, git2::Repository) {
+        let (folder, repo) = repository(&["d/x", "d/y", "e/y", "e/z"]);
+        name_a_committer(&repo);
+        git(folder.path(), &["sparse-checkout", "set", "e"], None);
+        assert!(!folder.path().join("d").exists());
+        (folder, repo)
+    }
+
+    fn write(root: &Path, name: &str, text: &str) {
+        let path = root.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    #[test]
+    fn a_sparse_checkout_has_the_changes_that_git_has() {
+        type Change = fn(&Path);
+        let changes: [(&str, Change); 11] = [
+            ("nothing", |_| {}),
+            ("an edit", |root| write(root, "e/y", "edited")),
+            ("a deleted file", |root| {
+                fs::remove_file(root.join("e/y")).unwrap();
+            }),
+            ("a new file with a text that is left out", |root| {
+                write(root, "e/new", "d/x");
+            }),
+            ("a file left out that is there, edited", |root| {
+                write(root, "d/x", "edited");
+            }),
+            ("a file left out that is there, as committed", |root| {
+                write(root, "d/x", "d/x");
+            }),
+            ("a file left out that is there, and not to be", |root| {
+                let key = "sparse.expectFilesOutsideOfPatterns";
+                git(root, &["config", key, "true"], None);
+                write(root, "d/x", "edited");
+            }),
+            ("a file in the place of the folder left out", |root| {
+                write(root, "d", "a file");
+            }),
+            ("a folder in the place of a file left out", |root| {
+                write(root, "d/x/new", "new");
+            }),
+            ("a staged change of a file left out", |root| {
+                write(root, "d/x", "staged");
+                git(root, &["add", "--sparse", "d/x"], None);
+                git(root, &["sparse-checkout", "reapply"], None);
+                assert!(!root.join("d/x").exists());
+            }),
+            ("sparse no more, by the setting alone", |root| {
+                let args = ["config", "--worktree", "core.sparseCheckout", "false"];
+                git(root, &args, None);
+                write(root, "d/x", "edited");
+            }),
+        ];
+        for (what, change) in changes {
+            let (folder, repo) = sparse_repository();
+            let root = folder.path();
+            change(root);
+            assert_as_git(root, &repo, what);
+        }
+    }
+
+    #[test]
+    fn a_sparse_worktree_has_the_changes_that_git_has() {
+        let (_folder, repo) = repository(&["d/x", "d/y", "e/y"]);
+        name_a_committer(&repo);
+        let beside = tempfile::tempdir().unwrap();
+        let root = beside.path().join("tree");
+        let worktree = repo.worktree("tree", &root, None).unwrap();
+        git(&root, &["sparse-checkout", "set", "e"], None);
+        write(&root, "d/x", "edited");
+        write(&root, "e/y", "edited");
+        let repo = git2::Repository::open_from_worktree(&worktree).unwrap();
+        assert_as_git(&root, &repo, "a worktree");
+    }
+
+    #[test]
+    fn a_file_marked_as_unchanged_is_no_change() {
+        for mark in ["--assume-unchanged", "--skip-worktree"] {
+            let (folder, repo) = repository(&["a", "b", "c"]);
+            let root = folder.path();
+            name_a_committer(&repo);
+            git(root, &["update-index", mark, "a", "b"], None);
+            fs::remove_file(root.join("a")).unwrap();
+            write(root, "b", "edited");
+            write(root, "c", "edited");
+            assert_as_git(root, &repo, mark);
+
+            let tree = tree_by_git(root, &repo);
+            let old = vec![
+                FileDiff::Deleted(root.join("a")),
+                FileDiff::Modified(root.join("b")),
+            ];
+            git_commit(root, "By an old list", old).unwrap();
+            let commit = repo.head().unwrap().peel_to_commit().unwrap();
+            assert_eq!(commit.tree_id().to_string(), tree, "{mark}");
+        }
+    }
+
+    /// The list, a commit of it, and a commit of all files by a list of before.
+    #[track_caller]
+    fn assert_as_git(root: &Path, repo: &git2::Repository, what: &str) {
+        let diffs = git_diff_new(root).unwrap().diffs;
+        assert_eq!(diffs, status(root), "{what}");
+        let tree = tree_by_git(root, repo);
+        git_commit(root, "All of it", diffs).unwrap();
+        let commit = repo.head().unwrap().peel_to_commit().unwrap();
+        assert_eq!(commit.tree_id().to_string(), tree, "{what}");
+        assert_eq!(git_diff_new(root).unwrap().diffs, [], "{what}");
+        assert_eq!(status(root), [], "{what}");
+    }
+
+    #[test]
+    fn a_commit_by_an_old_list_keeps_what_is_left_out() {
+        let kinds: [fn(PathBuf, PathBuf) -> FileDiff; 3] = [
+            |path, _| FileDiff::Deleted(path),
+            |path, _| FileDiff::Modified(path),
+            |old, new| FileDiff::Renamed {
+                old,
+                new,
+                edited: false,
+            },
+        ];
+        for kind in kinds {
+            let (folder, repo) = sparse_repository();
+            let root = folder.path();
+            write(root, "e/new", "d/x");
+            let old = kind(root.join("d/x"), root.join("e/new"));
+            let is_renamed = matches!(old, FileDiff::Renamed { .. });
+            git_commit(root, "By an old list", vec![old.clone()]).unwrap();
+            let mut files = vec!["d/x", "d/y", "e/y", "e/z"];
+            if is_renamed {
+                files.insert(2, "e/new");
+            }
+            assert_eq!(committed(&repo), files, "{old:?}");
+            assert_eq!(git_diff_new(root).unwrap().diffs, status(root), "{old:?}");
+            let marks = git(root, &["ls-files", "-t", "d"], None);
+            assert_eq!(marks, "S d/x\nS d/y\n", "{old:?}");
+        }
+    }
+
+    #[test]
+    fn a_discard_by_an_old_list_leaves_out_what_is_left_out() {
+        let (folder, _repo) = sparse_repository();
+        let root = folder.path();
+        let (left_out, edited) = (root.join("d/x"), root.join("e/y"));
+        write(root, "e/y", "edited");
+        let files = [left_out.as_path(), edited.as_path()];
+        git_discard_files_changes(root, files.into_iter()).unwrap();
+        assert_eq!(fs::read_to_string(&edited).unwrap(), "e/y");
+        assert!(!root.join("d").exists());
+
+        write(root, "e/new", "d/x");
+        git(root, &["add", "e/new"], None);
+        git_discard_rename(root, &left_out, &root.join("e/new")).unwrap();
+        assert!(!root.join("d").exists());
+        assert_eq!(status(root), [FileDiff::Added(root.join("e/new"))]);
+
+        // There after all, so it is as any other.
+        write(root, "d/x", "edited");
+        git_discard_files_changes(root, [left_out.as_path()].into_iter()).unwrap();
+        assert_eq!(fs::read_to_string(&left_out).unwrap(), "d/x");
+    }
+
+    #[test]
+    fn a_commit_with_an_index_that_cannot_be_read_is_not_made() {
+        let (folder, repo) = sparse_repository();
+        let root = folder.path();
+        write(root, "e/y", "edited");
+        let diffs = git_diff_new(root).unwrap().diffs;
+        git(
+            root,
+            &["sparse-checkout", "set", "--sparse-index", "e"],
+            None,
+        );
+        assert!(git(root, &["ls-files", "--sparse"], None).contains("d/\n"));
+        let before = repo.head().unwrap().target();
+        let commit = ProxyRequest::GitCommit {
+            message: "With a sparse index".to_string(),
+            diffs,
+        };
+        let told = messages_after(root, |proxy| proxy.handle_request(1, commit));
+        assert_told(&told, "Git Commit failure: ", "sdir");
+        assert_eq!(repo.head().unwrap().target(), before);
     }
 
     /// A repository where git ignores case, as on macOS and Windows, with Old.txt now old.txt.

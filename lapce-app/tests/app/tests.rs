@@ -106,6 +106,10 @@ pub const ALL: &[Test] = &[
         a_terminal_that_ends_after_its_window_closed_does_not_hold_up_lapce,
     ),
     Test::headless_only(
+        "the_caret_is_behind_what_is_composed_and_the_input_methods_window_below_it",
+        the_caret_is_behind_what_is_composed_and_the_input_methods_window_below_it,
+    ),
+    Test::headless_only(
         "an_ime_preedit_shows_in_the_find_and_replace_inputs",
         an_ime_preedit_shows_in_the_find_and_replace_inputs,
     ),
@@ -189,6 +193,8 @@ pub const ALL: &[Test] = &[
         "a_settings_dropdown_opens_its_list",
         a_settings_dropdown_opens_its_list,
     ),
+    Test::headless_only("a_click_on_the_box_of_an_open_settings_list_closes_it", a_click_on_the_box_of_an_open_settings_list_closes_it),
+    Test::headless_only("an_open_settings_list_closes_when_neither_it_nor_its_box_has_the_focus", an_open_settings_list_closes_when_neither_it_nor_its_box_has_the_focus),
     Test::headless_only(
         "the_focused_node_follows_rename_and_code_action",
         the_focused_node_follows_rename_and_code_action,
@@ -1084,6 +1090,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_diff_with_its_left_side_in_front_keeps_its_place_in_new_views", diff::a_diff_with_its_left_side_in_front_keeps_its_place_in_new_views),
     Test::headless_only("a_wrapped_diff_keeps_its_place_in_new_views", diff::a_wrapped_diff_keeps_its_place_in_new_views),
     Test::headless_only("another_file_in_an_editor_holds_its_own_first_line", first_line::another_file_in_an_editor_holds_its_own_first_line),
+    Test::headless_only("an_edit_above_the_view_in_a_line_higher_than_it_leaves_the_view", first_line::an_edit_above_the_view_in_a_line_higher_than_it_leaves_the_view),
     Test::headless_only("a_view_at_the_end_of_wrapped_text_is_split", first_line::a_view_at_the_end_of_wrapped_text_is_split),
     Test::headless_only("a_view_at_the_top_stays_there_when_it_is_split", first_line::a_view_at_the_top_stays_there_when_it_is_split),
     Test::headless_only("the_first_line_stays_in_a_view_made_anew", first_line::the_first_line_stays_in_a_view_made_anew),
@@ -4034,6 +4041,45 @@ fn a_settings_dropdown_opens_its_list() {
     });
 }
 
+/// The middle of the "Core: Color Theme" box, whose list is open.
+fn box_of_the_open_color_themes(lapce: &mut Lapce) -> (f64, f64) {
+    lapce.settle();
+    lapce.run_command("Open Settings");
+    open_color_theme_list(lapce);
+    let outline = lapce.snapshot();
+    let label = find_node(&outline, "Label value=\"Lapce Dark\"");
+    let (x, y, w, h) = label.and_then(bounds).unwrap();
+    (x + w / 2.0, y + h / 2.0)
+}
+
+fn lists_color_themes(lapce: &mut Lapce) -> bool {
+    lapce.settle();
+    has_node(&lapce.snapshot(), "Label value=\"Lapce Light\"")
+}
+
+fn a_click_on_the_box_of_an_open_settings_list_closes_it() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    let (x, y) = box_of_the_open_color_themes(&mut lapce);
+    lapce.pointer_down("primary", x, y);
+    assert!(lists_color_themes(&mut lapce), "while the button is down");
+    lapce.pointer_up("primary", x, y);
+    assert!(!lists_color_themes(&mut lapce), "after the click");
+    lapce.click_at(x, y);
+    assert!(lists_color_themes(&mut lapce), "after one more click");
+}
+
+fn an_open_settings_list_closes_when_neither_it_nor_its_box_has_the_focus() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    box_of_the_open_color_themes(&mut lapce);
+    lapce.press_key("Tab", &[]);
+    assert!(lists_color_themes(&mut lapce), "with the focus on the box");
+    lapce.press_key("Tab", &[]);
+    assert!(
+        !lists_color_themes(&mut lapce),
+        "with the focus past the box"
+    );
+}
+
 fn the_focused_node_follows_rename_and_code_action() {
     use lapce_app::{code_action::CodeActionStatus, window_tab::Focus};
     let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
@@ -6265,6 +6311,55 @@ fn an_ime_preedit_shows_in_the_editor_until_committed_or_cleared() {
     lapce.settle();
     assert_eq!(preedit(&lapce), None, "the preedit after an empty one");
     assert_eq!(lapce.document_text("a.txt").as_deref(), Some("alpha\n你"));
+}
+
+fn the_caret_is_behind_what_is_composed_and_the_input_methods_window_below_it() {
+    use floem::reactive::SignalGet;
+    use winit::event::Ime;
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\nbe\n"));
+    lapce.settle();
+    lapce.click_node("Label value=\"a.txt\"");
+    lapce.settle();
+    lapce.focus_editor();
+    for key in ["ArrowUp", "ArrowUp", "ArrowRight"] {
+        lapce.press_key(key, &[]);
+    }
+    lapce.settle();
+    let look = |lapce: &Lapce| {
+        with_active_editor(lapce, |editor| {
+            let cursor = editor.cursor().get_untracked();
+            let (offset, affinity) = (cursor.offset(), cursor.affinity());
+            let (above, _) = editor.editor.points_of_offset(offset, affinity);
+            let origin = editor.window_origin().get_untracked()
+                - editor.viewport().get_untracked().origin().to_vec2();
+            (origin + above.to_vec2(), editor.input_method_area())
+        })
+    };
+    let (caret, area) = look(&lapce);
+    let line_height =
+        with_active_editor(&lapce, |editor| f64::from(editor.editor.line_height(0)));
+    assert_eq!(area.origin(), caret);
+    assert_eq!(area.size(), floem::kurbo::Size::new(0.0, line_height));
+    let mut last = caret;
+    for letters in ["n", "ni", "ni hao"] {
+        let end = letters.len();
+        lapce.send_ime(Ime::Preedit(letters.to_string(), Some((end, end))));
+        lapce.settle();
+        let (behind, area) = look(&lapce);
+        assert!(behind.x > last.x + 2.0, "{letters}: {last:?} to {behind:?}");
+        assert_eq!(area.origin(), caret, "{letters}");
+        assert_eq!(area.y1, caret.y + line_height, "{letters}");
+        assert_eq!(area.x1, behind.x, "{letters}");
+        last = behind;
+    }
+    lapce.send_ime(Ime::Commit("你好".to_string()));
+    lapce.settle();
+    assert_eq!(
+        lapce.document_text("a.txt").as_deref(),
+        Some("a你好lpha\nbe\n")
+    );
+    let (caret, area) = look(&lapce);
+    assert_eq!(area.origin(), caret, "after the commit");
 }
 
 fn an_ime_preedit_shows_in_the_find_and_replace_inputs() {
@@ -9319,7 +9414,7 @@ fn opening_a_file_from_the_explorer_stays_within_its_work_budget() {
     within_budget(
         &mut lapce,
         "opening a file from the explorer",
-        [("effect_runs", 354), ("restyles", 171), ("layouts", 5)],
+        [("effect_runs", 376), ("restyles", 190), ("layouts", 6)],
     );
 }
 

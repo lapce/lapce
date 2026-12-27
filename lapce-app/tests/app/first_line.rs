@@ -952,3 +952,37 @@ pub fn a_file_that_is_open_and_is_opened_again_keeps_its_place() {
     });
     assert!(is_focused, "the editor has the focus");
 }
+
+/// The view is deep in a line that is higher than it, and little text is below.
+pub fn an_edit_above_the_view_in_a_line_higher_than_it_leaves_the_view() {
+    let line = |(n, count)| format!("line {n} {}", "and more words ".repeat(count));
+    let counts = [290, 112, 83, 61, 1, 67].into_iter().enumerate();
+    let text = counts.map(line).collect::<Vec<_>>().join("\n");
+    let settings = "[editor]\nwrap-style = \"editor-width\"\n\
+                    scroll-beyond-last-line = false\nsticky-header = false\n";
+    let fixture = Fixture::new().file("a.txt", &text);
+    let mut lapce = Lapce::start(fixture.settings(settings));
+    resized_window_layout(&mut lapce, 1300, 600);
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.focus_editor();
+    let origin = read_first_tab(&lapce, |tab| {
+        editors(tab)[0].window_origin().get_untracked()
+    });
+    turn_wheel(&lapce, origin.x + 60.0, origin.y + 60.0, 0.0, -17.7);
+    lapce.settle();
+    let view_top = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| editors(tab)[0].viewport().get_untracked().y0)
+    };
+    let before = view_top(&lapce);
+    assert!(before > 600.0, "deep in the first line, not at {before}");
+    read_first_tab(&lapce, |tab| {
+        let at = Selection::caret(1678, CursorAffinity::Backward);
+        editors(tab)[0]
+            .doc()
+            .do_raw_edit(&[(at, "y\n")], EditType::Other);
+    });
+    lapce.settle();
+    let moved = (view_top(&lapce) - before).abs();
+    // The rows after the break can be one more or one less.
+    assert!(moved < 40.0, "from {before} to {}", view_top(&lapce));
+}

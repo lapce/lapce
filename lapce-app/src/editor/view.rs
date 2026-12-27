@@ -296,8 +296,7 @@ pub fn editor_view(
         id.request_paint();
     });
 
-    let ed1 = e_data.editor.clone();
-
+    let area_of = e_data.clone();
     let editor_window_origin = e_data.window_origin();
     let cursor = e_data.cursor();
     let find_focus = e_data.find_focus;
@@ -316,15 +315,14 @@ pub fn editor_view(
                     ime_allowed.set(true);
                     Window::current().set_ime_allowed(true);
                 }
-                let (offset, affinity) = cursor.with(|c| (c.offset(), c.affinity()));
-                // The point follows the wrap, which building its layout does not track.
-                ed1.es.with(|es| es.wrap_method());
-                let (_, point_below) = ed1.points_of_offset(offset, affinity);
-                let window_origin = editor_window_origin.get();
-                let viewport = editor_viewport.get();
-                let pos = window_origin
-                    + (point_below.x - viewport.x0, point_below.y - viewport.y0);
-                Window::current().set_ime_cursor_area(pos, Size::new(800.0, 600.0));
+                cursor.track();
+                // The area follows the wrap, which building its layout does not track.
+                area_of.editor.es.with(|es| es.wrap_method());
+                area_of.doc().preedit.preedit.track();
+                editor_window_origin.track();
+                editor_viewport.track();
+                let area = area_of.input_method_area();
+                Window::current().set_ime_cursor_area(area.origin(), area.size());
             }
         }
     });
