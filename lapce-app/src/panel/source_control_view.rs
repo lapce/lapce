@@ -270,6 +270,8 @@ fn file_diffs_view(source_control: SourceControlData) -> impl View {
                             .padding_right(20.0)
                             .items_center()
                             .justify_end()
+                            // It lies on the whole row, over the tick.
+                            .pointer_events_none()
                     }),
             ))
             .on_event_stop(listener::Click, move |_, _| {

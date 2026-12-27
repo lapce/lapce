@@ -1138,6 +1138,8 @@ pub const ALL: &[Test] = &[
     Test::headless_only("the_commit_box_is_edited_by_pointer_and_clipboard", commit_box::the_commit_box_is_edited_by_pointer_and_clipboard),
     Test::headless_only("an_editor_has_its_input_method_after_the_commit_box", commit_box::an_editor_has_its_input_method_after_the_commit_box),
     Test::headless_only("an_editor_in_normal_mode_has_no_input_method_after_the_commit_box", commit_box::an_editor_in_normal_mode_has_no_input_method_after_the_commit_box),
+    Test::headless_only("a_click_on_the_arrow_of_a_file_in_the_problems_folds_it", a_click_on_the_arrow_of_a_file_in_the_problems_folds_it),
+    Test::headless_only("a_file_is_ticked_and_unticked_in_source_control_by_the_pointer", a_file_is_ticked_and_unticked_in_source_control_by_the_pointer),
     Test::headless_only("tab_goes_from_the_commit_box_to_the_ticks_of_the_files_and_back", commit_box::tab_goes_from_the_commit_box_to_the_ticks_of_the_files_and_back),
     Test::headless_only("a_click_beside_the_commit_box_leaves_the_keys_to_it", commit_box::a_click_beside_the_commit_box_leaves_the_keys_to_it),
     Test::headless_only("a_right_click_in_the_commit_box_shows_its_menu", commit_box::a_right_click_in_the_commit_box_shows_its_menu),
@@ -7145,6 +7147,69 @@ fn source_control_files_are_named_with_status_and_their_checkbox_toggles() {
     lapce.wait_for("clicking changed.txt opens its diff in a tab", |o| {
         has_node(o, "Tab \"changed.txt")
     });
+}
+
+fn a_file_is_ticked_and_unticked_in_source_control_by_the_pointer() {
+    let mut lapce = Lapce::start(repository(true));
+    lapce.open_source_control();
+    lapce.wait_for("changed.txt", |o| {
+        has_node(o, "ListBoxOption \"changed.txt\"")
+    });
+    lapce.settle();
+    let (x, y, w, h) = lapce.node_bounds("CheckBox checked");
+    for checked in [false, true] {
+        lapce.pointer_down("primary", x + w / 2.0, y + h / 2.0);
+        lapce.settle();
+        lapce.pointer_up("primary", x + w / 2.0, y + h / 2.0);
+        lapce.settle();
+        let outline = lapce.snapshot();
+        let tick = node_line(&outline, "CheckBox");
+        assert_eq!(has_state(&tick, "checked"), checked, "{tick}");
+        assert!(!has_node(&outline, "Tab \"changed.txt"), "{outline}");
+    }
+    let (x, y, w, h) = lapce.node_bounds("ListBoxOption \"changed.txt\"");
+    lapce.click_at(x + w - 15.0, y + h / 2.0);
+    lapce.wait_for("a click on the status opens the diff", |o| {
+        has_node(o, "Tab \"changed.txt")
+    });
+}
+
+/// The arrow lies on the row.
+fn a_click_on_the_arrow_of_a_file_in_the_problems_folds_it() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    lapce.settle();
+    let path = lapce.fixture.workspace().join("a.txt");
+    lapce.with_headless(move |lapce| {
+        use floem::reactive::SignalUpdate;
+        use lsp_types::{Diagnostic, DiagnosticSeverity};
+        let diagnostic = Diagnostic {
+            severity: Some(DiagnosticSeverity::ERROR),
+            message: "a mistake".to_string(),
+            ..Diagnostic::default()
+        };
+        let data = first_tab(lapce).main_split.get_diagnostic_data(&path);
+        data.diagnostics.set(im::vector![diagnostic.into()].into());
+    });
+    lapce.click_panel_switcher("Problems");
+    let mistake = "Label value=\"a mistake\"";
+    let outline = lapce.wait_for("the mistake", |o| has_node(o, mistake));
+    let under = subtree(&outline, "Group \"Problems\"").unwrap();
+    let file = under
+        .iter()
+        .find(|node| node.starts_with("Label value=\"a.txt\""))
+        .and_then(|node| bounds(node))
+        .unwrap();
+    let arrow = under
+        .iter()
+        .filter(|node| node.starts_with("Image"))
+        .filter_map(|node| bounds(node))
+        .find(|(_, y, ..)| (file.1..file.1 + file.3).contains(y))
+        .unwrap();
+    for is_open in [false, true] {
+        lapce.click_at(arrow.0 + arrow.2 / 2.0, arrow.1 + arrow.3 / 2.0);
+        lapce.settle();
+        assert_eq!(has_node(&lapce.snapshot(), mistake), is_open);
+    }
 }
 
 fn the_panel_switcher_button_shows_its_panel_and_is_selected() {
