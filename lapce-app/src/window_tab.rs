@@ -346,6 +346,10 @@ impl KeyPressFocus for WindowTabData {
     }
 
     fn receive_char(&self, _c: &str) {}
+
+    fn takes_text(&self) -> bool {
+        false
+    }
 }
 
 impl WindowTabData {

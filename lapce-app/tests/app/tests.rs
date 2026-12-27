@@ -227,6 +227,7 @@ pub const ALL: &[Test] = &[
         "tab_from_settings_never_reaches_the_root_editors_terminals_or_panels",
         tab_from_settings_never_reaches_the_root_editors_terminals_or_panels,
     ),
+    Test::headless_only("space_sets_a_checkbox_in_the_settings", space_sets_a_checkbox_in_the_settings),
     Test::headless_only(
         "a_keyboard_focused_checkbox_shows_the_ring_and_a_clicked_one_does_not",
         a_keyboard_focused_checkbox_shows_the_ring_and_a_clicked_one_does_not,
@@ -6021,6 +6022,27 @@ fn tab_through_settings(
         );
     }
     lapce
+}
+
+fn space_sets_a_checkbox_in_the_settings() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    editor_on_a_txt(&mut lapce);
+    lapce.run_command("Open Settings");
+    lapce.scroll_into_view("CheckBox");
+    lapce.settle();
+    let is_checked = |lapce: &mut Lapce| {
+        let outline = lapce.snapshot();
+        let node = nodes(&outline).find(|node| node.starts_with("CheckBox"));
+        node.expect("a checkbox").contains(" checked")
+    };
+    lapce.click_node("CheckBox");
+    lapce.settle();
+    let clicked = is_checked(&mut lapce);
+    for checked in [!clicked, clicked] {
+        lapce.press_key("Space", &[]);
+        lapce.settle();
+        assert_eq!(is_checked(&mut lapce), checked);
+    }
 }
 
 fn a_keyboard_focused_checkbox_shows_the_ring_and_a_clicked_one_does_not() {
