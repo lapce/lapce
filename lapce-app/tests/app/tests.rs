@@ -194,6 +194,7 @@ pub const ALL: &[Test] = &[
         a_settings_dropdown_opens_its_list,
     ),
     Test::headless_only("a_click_on_the_box_of_an_open_settings_list_closes_it", a_click_on_the_box_of_an_open_settings_list_closes_it),
+    Test::headless_only("space_opens_a_list_in_the_settings", space_opens_a_list_in_the_settings),
     Test::headless_only("an_open_settings_list_closes_when_neither_it_nor_its_box_has_the_focus", an_open_settings_list_closes_when_neither_it_nor_its_box_has_the_focus),
     Test::headless_only(
         "the_focused_node_follows_rename_and_code_action",
@@ -4071,6 +4072,15 @@ fn a_click_on_the_box_of_an_open_settings_list_closes_it() {
     assert!(!lists_color_themes(&mut lapce), "after the click");
     lapce.click_at(x, y);
     assert!(lists_color_themes(&mut lapce), "after one more click");
+}
+
+fn space_opens_a_list_in_the_settings() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    let (x, y) = box_of_the_open_color_themes(&mut lapce);
+    lapce.click_at(x, y);
+    assert!(!lists_color_themes(&mut lapce), "after a click on its box");
+    lapce.press_key("Space", &[]);
+    assert!(lists_color_themes(&mut lapce), "after Space");
 }
 
 fn an_open_settings_list_closes_when_neither_it_nor_its_box_has_the_focus() {
