@@ -97,9 +97,9 @@ pub struct ReviewFile {
     pub lines: Option<ChangedLines>,
     /// Whether it is a repository of its own, which is a folder and has no text.
     pub is_repository: bool,
-    /// Whether git's index has it and the disk does not, as where a sparse checkout leaves it out.
-    /// Its text is the one at [`INDEX`].
-    pub is_left_out: bool,
+    /// The id of its text in git's index where the disk does not have it, as where a sparse checkout
+    /// leaves it out. The text is the one at [`INDEX`].
+    pub left_out: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

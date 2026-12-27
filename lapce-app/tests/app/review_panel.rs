@@ -315,7 +315,7 @@ fn open_since_head(lapce: &mut Lapce, path: &str) {
                 old: path.clone(),
                 version: HEAD.to_string(),
                 path,
-                is_left_out: false,
+                left_out: None,
             });
     });
     lapce.settle();
@@ -859,7 +859,7 @@ pub fn only_the_rows_in_view_are_made() {
                 old: path.clone(),
                 version: commit,
                 path,
-                is_left_out: false,
+                left_out: None,
             });
     });
     lapce.wait_for("the active one", |o| {
@@ -1073,6 +1073,9 @@ pub fn a_file_that_a_sparse_checkout_leaves_out_shows_its_text() {
         .git("main", &[]);
     let folder = fixture.workspace().to_path_buf();
     git_in(&folder, &["checkout", "-q", "-b", "work"]);
+    std::fs::write(folder.join("out/a.rs"), "one\nII\n").unwrap();
+    git_in(&folder, &["commit", "-q", "-a", "-m", "middle"]);
+    git_in(&folder, &["tag", "middle"]);
     std::fs::write(folder.join("out/a.rs"), "one\n2\n").unwrap();
     git_in(&folder, &["mv", "out/old.txt", "out/new.txt"]);
     git_in(&folder, &["commit", "-q", "-a", "-m", "work"]);
@@ -1154,13 +1157,42 @@ pub fn a_file_that_a_sparse_checkout_leaves_out_shows_its_text() {
     };
     stays(&mut lapce);
 
-    // The diffs go along with the index. The text has line endings of two kinds.
-    std::fs::write(folder.join("in/other"), "one\r2\n3\n").unwrap();
-    let id = git(&lapce, &["hash-object", "-w", "in/other"]);
-    std::fs::remove_file(folder.join("in/other")).unwrap();
-    let info = format!("100644,{},out/a.rs", id.trim());
-    git(&lapce, &["update-index", "--cacheinfo", &info]);
-    git(&lapce, &["update-index", "--skip-worktree", "out/a.rs"]);
+    // It is the active file of the list, and goes on with another base.
+    send(&mut lapce, &NEXT);
+    let second = of_index("new.txt", old);
+    lapce.wait_until_app("the next file", |lapce| new(lapce) == second);
+    send(&mut lapce, &PREVIOUS);
+    lapce.wait_until_app("the one before", |lapce| new(lapce) == first);
+    let left_is = |lapce: &mut Lapce, text: &'static str| {
+        lapce.wait_until_app(text, move |lapce| {
+            read_first_tab(lapce, move |tab| {
+                text_of(&tab.main_split.active_diff().unwrap(), 0) == text
+            })
+        });
+    };
+    let choose = |lapce: &Lapce, base: ReviewBase| {
+        read_first_tab(lapce, move |tab| tab.review.choose(base));
+    };
+    choose(&lapce, ReviewBase::Named("refs/tags/middle".into()));
+    left_is(&mut lapce, "one\nII\n");
+    assert_eq!(new(&lapce), first);
+    choose(&lapce, ReviewBase::Automatic);
+    left_is(&mut lapce, "one\ntwo\n");
+
+    // The diffs go along with the index, to a text with as many lines, and to one with line endings
+    // of two kinds.
+    let stage = |lapce: &Lapce, text: &str| {
+        std::fs::write(folder.join("in/other"), text).unwrap();
+        let id = git(lapce, &["hash-object", "-w", "in/other"]);
+        std::fs::remove_file(folder.join("in/other")).unwrap();
+        let info = format!("100644,{},out/a.rs", id.trim());
+        git(lapce, &["update-index", "--cacheinfo", &info]);
+        git(lapce, &["update-index", "--skip-worktree", "out/a.rs"]);
+    };
+    stage(&lapce, "one\n5\n");
+    let staged = of_index("a.rs", "one\n5\n");
+    lapce.wait_until_app("as many lines", |lapce| new(lapce) == staged);
+    stage(&lapce, "one\r2\n3\n");
     let staged = of_index("a.rs", "one\n2\n3\n");
     lapce.wait_until_app("what is staged", |lapce| new(lapce) == staged);
     lapce.settle();
@@ -1174,7 +1206,9 @@ pub fn a_file_that_a_sparse_checkout_leaves_out_shows_its_text() {
     git(&lapce, &["sparse-checkout", "disable"]);
     lapce.wait_until_app("an answer to that", |lapce| {
         read_first_tab(lapce, |tab| match tab.review.review() {
-            Some(Ok(review)) => review.files.iter().all(|file| !file.is_left_out),
+            Some(Ok(review)) => {
+                review.files.iter().all(|file| file.left_out.is_none())
+            }
             _ => false,
         })
     });

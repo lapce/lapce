@@ -165,7 +165,7 @@ impl ReviewData {
                     old: old_path(&file.diff).clone(),
                     version,
                     path: file.diff.path().clone(),
-                    is_left_out: file.is_left_out,
+                    is_left_out: file.left_out.is_some(),
                 });
         }
     }
@@ -256,7 +256,7 @@ mod tests {
             diff: FileDiff::Modified(path.trim_end_matches('/').into()),
             lines: None,
             is_repository: path.ends_with('/'),
-            is_left_out: false,
+            left_out: None,
         };
         paths.iter().map(file).collect()
     }

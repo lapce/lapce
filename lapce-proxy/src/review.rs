@@ -595,14 +595,14 @@ fn changed_files(
                 .insert(change.path().to_path_buf(), (sides, count));
         }
         if let Some(diff) = change.file_diff(files, count) {
-            let is_left_out =
-                change.kept.is_some() && diff.path().symlink_metadata().is_err();
+            let is_on_disk = diff.path().symlink_metadata().is_ok();
+            let left_out = change.kept.filter(|_| !is_on_disk);
             let lines = count.lines.filter(|_| is_counted);
             changed.push(ReviewFile {
                 diff,
                 lines,
                 is_repository: change.is_repository,
-                is_left_out,
+                left_out: left_out.map(|id| id.to_string()),
             });
         }
     }
@@ -1414,7 +1414,7 @@ mod tests {
                     let is_there = file.diff.path().symlink_metadata().is_ok();
                     let is_gone = file.diff.kind() == FileDiffKind::Deleted;
                     assert_eq!(
-                        file.is_left_out,
+                        file.left_out.is_some(),
                         !is_there && !is_gone,
                         "{when}, {time}: {file:?}"
                     );
@@ -1976,7 +1976,7 @@ mod tests {
                 diff: FileDiff::Added(repo.folder.path().join("tools/inner")),
                 lines: None,
                 is_repository: true,
-                is_left_out: false,
+                left_out: None,
             }]
         );
         assert!(!format!("{review:?}").contains("inner/"), "{review:?}");

@@ -47,7 +47,7 @@ fn open_since(lapce: &mut Lapce, version: &str) {
             old,
             version,
             path,
-            is_left_out: false,
+            left_out: None,
         };
         tab.common.internal_command.send(command);
     });
