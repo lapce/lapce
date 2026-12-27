@@ -1898,6 +1898,25 @@ command = "goto_definition"
         cx.dispose();
     }
 
+    /// winit takes the Ctrl and Alt of AltGr away on Windows, and X11 reports none for it.
+    #[test]
+    fn a_key_that_types_with_altgr_does_not_turn_review_on() {
+        let data = modal_data("");
+        let ctrl_alt = Modifiers::CONTROL | Modifiers::ALT;
+        for (typed, modifiers, ran) in [
+            ("\u{ae}", Modifiers::ALT_GRAPH, ""),
+            ("\u{ae}", Modifiers::empty(), ""),
+            ("r", ctrl_alt, "toggle_review"),
+        ] {
+            let focus = Focus::new(Mode::Insert);
+            let press = typing(typed, Code::KeyR, "r", modifiers);
+            data.key_press_down(press, &focus);
+            assert_eq!(focus.ran.take().join(" "), ran, "{modifiers:?}");
+            let text = if ran.is_empty() { typed } else { "" };
+            assert_eq!(focus.text.take(), text, "{modifiers:?}");
+        }
+    }
+
     /// The outcomes Lapce on its earlier floem gave for the same presses, in
     /// `key_resolution.txt`. Set `LAPCE_RECORD_KEY_RESOLUTION=1` to write them again.
     #[test]

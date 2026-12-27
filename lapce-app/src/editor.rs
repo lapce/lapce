@@ -75,7 +75,10 @@ use self::{
     location::{EditorLocation, EditorPosition},
 };
 use crate::{
-    command::{CommandKind, InternalCommand, LapceCommand, LapceWorkbenchCommand},
+    caret_note::{CaretNote, ReadOnly},
+    command::{
+        CommandKind, InternalCommand, LapceCommand, LapceWorkbenchCommand, OnText,
+    },
     completion::CompletionStatus,
     config::{LapceConfig, editor::WrapStyle},
     db::LapceDb,
@@ -273,6 +276,8 @@ pub struct EditorData {
     pub first_line: Rc<FirstLine>,
     pub common: Rc<CommonData>,
     pub sticky_header_info: RwSignal<StickyHeaderInfo>,
+    /// The old and the new text, if this is a side of a difference.
+    pub sides: RwSignal<Option<[DocSignal; 2]>>,
 }
 
 impl PartialEq for EditorData {
@@ -315,7 +320,37 @@ impl EditorData {
             show_caret: cx.create_rw_signal(()),
             common,
             sticky_header_info: cx.create_rw_signal(StickyHeaderInfo::default()),
+            sides: cx.create_rw_signal(None),
         }
+    }
+
+    /// Why the text takes no edit, where the person is told.
+    fn read_only(&self) -> Option<ReadOnly> {
+        if self
+            .doc()
+            .content
+            .with_untracked(|content| content.is_local())
+        {
+            return None;
+        }
+        if self.common.is_reviewing_untracked() {
+            return Some(ReadOnly::InReview);
+        }
+        let [old, new] = self.sides.get_untracked()?.map(|doc| doc.get_untracked());
+        let is_of_a_commit = old
+            .content
+            .with_untracked(|content| matches!(content, DocContent::History(_)));
+        let has_no_file = new.loaded()
+            && !new.was_on_disk.get()
+            && new.buffer.with_untracked(|buffer| buffer.is_empty());
+        (is_of_a_commit && has_no_file).then_some(ReadOnly::Deleted)
+    }
+
+    pub fn show_note(&self, why: ReadOnly) {
+        let editor_id = self.id();
+        self.common
+            .caret_note
+            .set(Some(CaretNote { editor_id, why }));
     }
 
     /// Create a new local editor.
@@ -2504,6 +2539,9 @@ impl EditorData {
         let is_pristine = doc.is_pristine();
         let content = doc.content.get_untracked();
 
+        // The text is saved as it is while review is on.
+        let allow_formatting =
+            allow_formatting && !self.common.is_reviewing_untracked();
         if let DocContent::Scratch { .. } = &content {
             self.common
                 .internal_command
@@ -3812,6 +3850,13 @@ impl KeyPressFocus for EditorData {
             }
         }
 
+        if command.kind.on_text() != OnText::Keeps
+            && let Some(why) = self.read_only()
+        {
+            self.show_note(why);
+            return CommandExecuted::Yes;
+        }
+
         match &command.kind {
             crate::command::CommandKind::Workbench(_) => CommandExecuted::No,
             crate::command::CommandKind::Edit(cmd) => self.run_edit_command(cmd),
@@ -3874,6 +3919,10 @@ impl KeyPressFocus for EditorData {
         } else {
             // normal editor receive char
             if self.get_mode() == Mode::Insert {
+                if let Some(why) = self.read_only() {
+                    self.show_note(why);
+                    return;
+                }
                 let mut cursor = self.cursor().get_untracked();
                 let deltas = self.doc().do_insert(
                     &mut cursor,
@@ -3913,6 +3962,8 @@ impl KeyPressFocus for EditorData {
     fn ime_preedit(&self, text: &str, cursor: Option<(usize, usize)>) {
         if text.is_empty() {
             self.editor.clear_preedit();
+        } else if let Some(why) = self.read_only() {
+            self.show_note(why);
         } else {
             let offset = self.cursor().with_untracked(|c| c.offset());
             // The caret stands behind what is composed.

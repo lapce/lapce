@@ -224,6 +224,10 @@ impl DiffEditorData {
         if let Some(of) = of {
             scroll.copy_place(&of.scroll);
         }
+        let docs = [&sides[0], &sides[1]].map(|side| side.doc_signal());
+        for side in &sides {
+            side.sides.set(Some(docs));
+        }
         let [left, right] = sides;
         let data = Self {
             id,

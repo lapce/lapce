@@ -1962,8 +1962,9 @@ fn editor_gutter_code_actions(
     gutter_width: Memo<f64>,
     icon_padding: f32,
 ) -> impl View {
-    let (ed, doc, config) = e_data
-        .with_untracked(|e| (e.editor.clone(), e.doc_signal(), e.common.config));
+    let (ed, doc, common) = e_data
+        .with_untracked(|e| (e.editor.clone(), e.doc_signal(), e.common.clone()));
+    let config = common.config;
     let viewport = ed.viewport;
     let cursor = ed.cursor;
 
@@ -1971,9 +1972,10 @@ fn editor_gutter_code_actions(
         let doc = doc.get();
         let (offset, affinity) =
             cursor.with(|cursor| (cursor.offset(), cursor.affinity()));
-        let has_code_actions = doc
-            .code_actions()
-            .with(|c| c.get(&offset).map(|c| !c.1.is_empty()).unwrap_or(false));
+        let has_code_actions = !common.is_reviewing()
+            && doc
+                .code_actions()
+                .with(|c| c.get(&offset).map(|c| !c.1.is_empty()).unwrap_or(false));
         if has_code_actions {
             let vline = ed.vline_of_offset(offset, affinity);
             Some(vline)
@@ -2585,6 +2587,7 @@ fn find_view(
     let find_visual = common.find.visual;
     let replace_doc = replace_editor.doc_signal();
     let focus = common.focus;
+    let reviewing = common.reviewing;
 
     let find_pos = Memo::new(move |_| {
         let visual = find_visual.get();
@@ -2710,7 +2713,7 @@ fn find_view(
                                     editor.get_untracked().replace_next(&text);
                                 },
                                 move || false,
-                                || false,
+                                move || reviewing.with(Option::is_some),
                                 || "Replace Next",
                                 config,
                             )
@@ -2725,7 +2728,7 @@ fn find_view(
                                     editor.get_untracked().replace_all(&text);
                                 },
                                 move || false,
-                                || false,
+                                move || reviewing.with(Option::is_some),
                                 || "Replace All",
                                 config,
                             )

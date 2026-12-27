@@ -75,6 +75,9 @@ pub enum Condition {
     SearchFocus,
     #[strum(serialize = "replace_focus")]
     ReplaceFocus,
+    /// The field of the Search or of the Plugins panel.
+    #[strum(serialize = "search_panel_focus")]
+    SearchPanelFocus,
 }
 
 #[cfg(test)]

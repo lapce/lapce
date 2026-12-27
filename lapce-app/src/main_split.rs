@@ -2497,6 +2497,11 @@ impl MainSplitData {
 
     /// Perform a workspace edit, which are from the LSP (such as code actions, or symbol renaming)
     pub fn apply_workspace_edit(&self, edit: &WorkspaceEdit) {
+        if self.common.is_reviewing_untracked() {
+            let internal_command = self.common.internal_command;
+            internal_command.send(InternalCommand::RefuseEdit);
+            return;
+        }
         if let Some(DocumentChanges::Operations(_op)) =
             edit.document_changes.as_ref()
         {
