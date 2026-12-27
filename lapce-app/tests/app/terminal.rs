@@ -57,7 +57,7 @@ fn read_terminal<T: Send + 'static>(
     })
 }
 
-fn text(lapce: &Lapce, id: TermId) -> String {
+pub fn text(lapce: &Lapce, id: TermId) -> String {
     read_terminal(lapce, id, |terminal| {
         let raw = terminal.raw.get_untracked();
         let raw = raw.read();

@@ -9,7 +9,7 @@ use crate::{
         CountingListener, Fixture, Lapce, bounds, count_nodes, find_node, has_node,
         logged, node_id, nodes, subtree,
     },
-    extension_search, first_line, line_errors, terminal, wrapped,
+    edit_menu, extension_search, first_line, line_errors, terminal, wrapped,
 };
 
 pub const ALL: &[Test] = &[
@@ -1141,6 +1141,18 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_shortcut_of_two_keys_works_in_the_extension_search", extension_search::a_shortcut_of_two_keys_works_in_the_extension_search),
     Test::headless_only("tab_leaves_the_focus_in_the_extension_search", extension_search::tab_leaves_the_focus_in_the_extension_search),
     Test::headless_only("a_right_click_in_the_extension_search_shows_its_menu", extension_search::a_right_click_in_the_extension_search_shows_its_menu),
+    Test::headless_only("the_edit_menu_edits_the_editor", edit_menu::the_edit_menu_edits_the_editor),
+    Test::headless_only("the_edit_menu_edits_the_commit_message", edit_menu::the_edit_menu_edits_the_commit_message),
+    Test::headless_only("the_edit_menu_edits_the_extension_search", edit_menu::the_edit_menu_edits_the_extension_search),
+    Test::headless_only("the_edit_menu_edits_the_global_search", edit_menu::the_edit_menu_edits_the_global_search),
+    Test::headless_only("the_edit_menu_edits_the_palette", edit_menu::the_edit_menu_edits_the_palette),
+    Test::headless_only("the_edit_menu_edits_find", edit_menu::the_edit_menu_edits_find),
+    Test::headless_only("the_edit_menu_edits_replace", edit_menu::the_edit_menu_edits_replace),
+    Test::headless_only("the_edit_menu_edits_a_settings_field", edit_menu::the_edit_menu_edits_a_settings_field),
+    Test::headless_only("the_edit_menu_edits_a_name_in_the_explorer", edit_menu::the_edit_menu_edits_a_name_in_the_explorer),
+    Test::headless_only("the_edit_menu_pastes_into_the_terminal", edit_menu::the_edit_menu_pastes_into_the_terminal),
+    Test::headless_only("the_edit_menu_does_nothing_where_no_text_has_the_focus", edit_menu::the_edit_menu_does_nothing_where_no_text_has_the_focus),
+    Test::headless_only("the_edit_menu_edits_the_editor_after_a_field_is_closed", edit_menu::the_edit_menu_edits_the_editor_after_a_field_is_closed),
     Test::headless_only("typing_in_prose_that_is_not_wrapped_is_laid_out_once", wrapped::typing_in_prose_that_is_not_wrapped_is_laid_out_once),
     Test::headless_only("typing_in_prose_wrapped_at_the_editor_is_laid_out_once", wrapped::typing_in_prose_wrapped_at_the_editor_is_laid_out_once),
     Test::headless_only("typing_in_prose_wrapped_at_a_width_is_laid_out_once", wrapped::typing_in_prose_wrapped_at_a_width_is_laid_out_once),

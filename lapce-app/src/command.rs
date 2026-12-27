@@ -623,6 +623,10 @@ pub enum InternalCommand {
         path: PathBuf,
     },
     MakeConfirmed,
+    /// Edits what has the focus, as the command's key would.
+    EditInFocus {
+        command: EditCommand,
+    },
     /// Shows the file at `path` beside the one that was at `old` in the last commit.
     OpenFileChanges {
         old: PathBuf,

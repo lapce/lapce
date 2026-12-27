@@ -15,7 +15,7 @@ use lapce_rpc::proxy::ProxyStatus;
 
 use crate::{
     app::{clickable_icon, not_clickable_icon, tooltip_label, window_menu},
-    command::{LapceCommand, LapceWorkbenchCommand, WindowCommand},
+    command::{InternalCommand, LapceCommand, LapceWorkbenchCommand, WindowCommand},
     config::{LapceConfig, color::LapceColor, icon::LapceIcons},
     listener::Listener,
     main_split::MainSplitData,
@@ -28,6 +28,7 @@ fn left(
     workspace: Arc<LapceWorkspace>,
     lapce_command: Listener<LapceCommand>,
     workbench_command: Listener<LapceWorkbenchCommand>,
+    internal_command: Listener<InternalCommand>,
     config: ReadSignal<Arc<LapceConfig>>,
     proxy_status: RwSignal<Option<ProxyStatus>>,
     num_window_tabs: Memo<usize>,
@@ -64,7 +65,9 @@ fn left(
                 || "Menu",
                 config,
             )
-            .popout_menu(move || window_menu(lapce_command, workbench_command))
+            .popout_menu(move || {
+                window_menu(lapce_command, workbench_command, internal_command)
+            })
             .style(move |s| {
                 s.margin_left(4.0)
                     .margin_right(6.0)
@@ -489,6 +492,7 @@ pub fn title(window_tab_data: Rc<WindowTabData>) -> impl View {
                 workspace.clone(),
                 lapce_command,
                 workbench_command,
+                window_tab_data.common.internal_command,
                 config,
                 proxy_status,
                 num_window_tabs,

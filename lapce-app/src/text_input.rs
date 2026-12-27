@@ -28,15 +28,17 @@ use floem::{
 use floem_rope::Rope;
 use lapce_core::{
     buffer::rope_text::RopeText,
+    command::EditCommand,
     cursor::{Cursor, CursorAffinity, CursorMode},
     selection::Selection,
 };
 
 use crate::{
+    command::{CommandKind, LapceCommand},
     config::{LapceConfig, color::LapceColor},
     doc::Doc,
     editor::{DocSignal, EditorData, view::editor_style},
-    focus_target::{FocusTarget, navigable},
+    focus_target::{FocusTarget, FocusedField, navigable},
     keypress::KeyPressFocus,
     main_split::Editors,
     measure::set_measure,
@@ -59,7 +61,7 @@ prop_extractor! {
 pub struct TextInputBuilder {
     is_focused: Option<Memo<bool>>,
     // TODO: it'd be nice to not need to box this
-    key_focus: Option<Box<dyn KeyPressFocus>>,
+    key_focus: Option<Rc<dyn KeyPressFocus>>,
     value: Option<Rope>,
     keyboard_focus: RwSignal<bool>,
     routed: Option<Option<FocusTarget>>,
@@ -137,7 +139,7 @@ impl TextInputBuilder {
     }
 
     pub fn key_focus(mut self, key_focus: impl KeyPressFocus + 'static) -> Self {
-        self.key_focus = Some(Box::new(key_focus));
+        self.key_focus = Some(Rc::new(key_focus));
         self
     }
 
@@ -185,9 +187,9 @@ impl TextInputBuilder {
 /// `supplied_editor`
 /// `key_focus` is what receives the keydown events, leave as `None` to default to editor.  
 /// `is_focused` is a function that returns if the input is focused, used for certain events.
-fn text_input_full<T: KeyPressFocus + 'static>(
+fn text_input_full(
     e_data: EditorData,
-    key_focus: Option<T>,
+    key_focus: Option<Rc<dyn KeyPressFocus>>,
     is_focused: Memo<bool>,
     keyboard_focus: RwSignal<bool>,
     routed: Option<Option<FocusTarget>>,
@@ -332,29 +334,37 @@ fn text_input_full<T: KeyPressFocus + 'static>(
     }
 
     focus_targets.register_input(id);
+    let key_focus = key_focus.unwrap_or_else(|| Rc::new(e_data));
+    let edit: Rc<dyn Fn(EditCommand)> = {
+        let key_focus = key_focus.clone();
+        Rc::new(move |command| {
+            let command = LapceCommand {
+                kind: CommandKind::Edit(command),
+                data: None,
+            };
+            key_focus.run_command(&command, None, Modifiers::empty());
+        })
+    };
     input
-        .on_cleanup(move || focus_targets.unregister_input(id))
+        .on_cleanup(move || {
+            focus_targets.unregister_input(id);
+            FocusedField::leave(common_keyboard_focus, id);
+        })
         .style(move |s| navigable(s, &config.get()))
         .on_event_stop(listener::FocusGained, move |_, _| {
             keyboard_focus.set(true);
-            common_keyboard_focus.set(Some(id));
+            common_keyboard_focus.set(Some(FocusedField::new(id, edit.clone())));
         })
         .on_event_stop(listener::FocusLost, move |_, _| {
             keyboard_focus.set(false);
-            if common_keyboard_focus.get_untracked() == Some(id) {
-                common_keyboard_focus.set(None);
-            }
+            FocusedField::leave(common_keyboard_focus, id);
         })
         .on_event(listener::KeyDown, move |cx, key_event| {
             if let Some(propagation) = tab_key(tab, cx, key_event) {
                 return propagation;
             }
             let keypress = keypress.get_untracked();
-            let key_focus = key_focus
-                .as_ref()
-                .map(|k| k as &dyn KeyPressFocus)
-                .unwrap_or(&e_data);
-            if keypress.key_down(key_event, key_focus).handled {
+            if keypress.key_down(key_event, &*key_focus).handled {
                 cx.prevent_default();
                 EventPropagation::Stop
             } else {
