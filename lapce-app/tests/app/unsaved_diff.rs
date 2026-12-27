@@ -3,8 +3,12 @@
 use floem::reactive::{SignalGet, SignalUpdate, SignalWith};
 use lapce_app::{
     command::InternalCommand,
-    editor::diff::{DiffEditorData, DiffEditorInfo},
+    editor::{
+        EditorInfo,
+        diff::{DiffEditorData, DiffEditorInfo},
+    },
     editor_tab::EditorTabChild,
+    id::EditorTabId,
     main_split::TabCloseKind,
 };
 use lapce_core::{cursor::CursorAffinity, editor::EditType, selection::Selection};
@@ -361,4 +365,42 @@ pub fn a_session_of_an_older_lapce_has_no_text_of_a_diff() {
     });
     let info: DiffEditorInfo = serde_json::from_value(saved).unwrap();
     assert!(info.left_unsaved.is_none() && info.right_unsaved.is_none());
+}
+
+/// An older Lapce kept the text with the file's tab alone, which stands after the diff here.
+pub fn a_diff_of_an_older_session_leaves_the_tab_behind_it_its_text() {
+    let mut lapce = Lapce::start(two_files());
+    lapce.settle();
+    let root = lapce.fixture.workspace().to_path_buf();
+    with_first_tab(&mut lapce, move |tab| {
+        let file = |name: &str| serde_json::json!({ "File": { "path": root.join(name), "read_only": false } });
+        let diff = serde_json::json!({
+            "left_content": file("b.txt"),
+            "right_content": file("a.txt"),
+        });
+        let tab_of_a = serde_json::json!({
+            "content": file("a.txt"),
+            "unsaved": "MINE alpha\n",
+            "was_on_disk": true,
+            "text_from": { "bytes": "00ff" },
+            "offset": 0,
+            "scroll_offset": [0.0, 0.0],
+            "confirmed": true,
+        });
+        let id = EditorTabId::next();
+        let diff: DiffEditorInfo = serde_json::from_value(diff).unwrap();
+        let diff = diff.to_data(tab.main_split.clone(), id);
+        let file: EditorInfo = serde_json::from_value(tab_of_a).unwrap();
+        file.to_data(tab.main_split.clone(), id);
+        // Lapce can be closed again before the files are read.
+        let kept = diff.diff_editor_info().right_unsaved.unwrap();
+        assert_eq!(kept.text, "MINE alpha\n");
+    });
+    wait_loaded(&mut lapce);
+    assert_eq!(texts(&lapce)[1], ("MINE alpha\n".to_string(), true));
+    let marks = diffs(&lapce, |diff| {
+        [&diff.left, &diff.right]
+            .map(|side| side.doc().changed_on_disk.get_untracked())
+    });
+    assert_eq!(marks, [[false, true]], "the text comes from other bytes");
 }

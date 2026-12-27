@@ -784,6 +784,10 @@ impl MainSplitData {
         let cx = self.scope;
         let doc = self.docs.with_untracked(|docs| docs.get(&path).cloned());
         if let Some(doc) = doc {
+            // In a session of an older Lapce a diff before the file's tab does not have the text.
+            if !doc.loaded() && doc.kept.borrow().is_none() {
+                doc.kept.replace(unsaved);
+            }
             (doc, false)
         } else {
             let diagnostic_data = self.get_diagnostic_data(&path);
@@ -796,6 +800,7 @@ impl MainSplitData {
                 self.common.clone(),
             );
             let doc = Rc::new(doc);
+            doc.kept.replace(unsaved);
             self.docs.update(|docs| {
                 docs.insert(path.clone(), doc.clone());
             });
@@ -811,6 +816,7 @@ impl MainSplitData {
                         text_from,
                     }) = result
                     {
+                        let unsaved = local_doc.kept.take();
                         local_doc.was_on_disk.set(on_disk);
                         *local_doc.text_from.borrow_mut() = text_from.clone();
                         local_doc.init_content(Rope::from(content));

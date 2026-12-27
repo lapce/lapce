@@ -308,6 +308,8 @@ pub struct Doc {
     /// What was on disk when this text was read from it or last saved. `None` with a proxy that
     /// does not tell.
     pub text_from: Rc<RefCell<Option<DiskStamp>>>,
+    /// What a session kept of the text, till the file's text is here.
+    pub kept: Rc<RefCell<Option<UnsavedText>>>,
     /// Whether the last autosave failed, which the user has been told.
     autosave_failed: Rc<Cell<bool>>,
     pub buffer: RwSignal<Buffer>,
@@ -402,6 +404,7 @@ impl Doc {
             is_unreadable: Default::default(),
             changed_on_disk: cx.create_rw_signal(false),
             text_from: Default::default(),
+            kept: Default::default(),
             autosave_failed: Default::default(),
             histories: cx.create_rw_signal(im::HashMap::new()),
             head_changes: cx.create_rw_signal(im::Vector::new()),
@@ -465,6 +468,7 @@ impl Doc {
             is_unreadable: Default::default(),
             changed_on_disk: cx.create_rw_signal(false),
             text_from: Default::default(),
+            kept: Default::default(),
             autosave_failed: Default::default(),
             find_result: FindResult::new(cx),
             code_actions: cx.create_rw_signal(im::HashMap::new()),
@@ -560,6 +564,7 @@ impl Doc {
             is_unreadable: Default::default(),
             changed_on_disk: cx.create_rw_signal(false),
             text_from: Default::default(),
+            kept: Default::default(),
             autosave_failed: Default::default(),
             histories: cx.create_rw_signal(im::HashMap::new()),
             head_changes: cx.create_rw_signal(im::Vector::new()),
@@ -1023,6 +1028,10 @@ impl Doc {
 
     /// What a session keeps of the text, if it is not saved.
     pub fn unsaved_text(&self) -> Option<UnsavedText> {
+        // It is as unsaved as it was till the file's text is here.
+        if let Some(kept) = &*self.kept.borrow() {
+            return Some(kept.clone());
+        }
         (!self.is_pristine()).then(|| UnsavedText {
             text: self.buffer.with_untracked(|b| b.to_string()),
             was_on_disk: self.was_on_disk.get(),
