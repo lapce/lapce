@@ -1,16 +1,15 @@
 use crate::viewport::OnViewport;
-use floem::style::CustomStylable;
 use std::{ops::Range, rc::Rc};
 
 use floem::{
     IntoView, ParentView, View,
     event::listener,
-    peniko::kurbo::{Point, Rect, Size},
+    peniko::kurbo::Rect,
     reactive::{Memo, RwSignal, SignalGet, SignalUpdate, SignalWith},
     style::CursorStyle,
     views::{
-        Decorators, Img, Label, Stack, Svg, VirtualStack, VirtualVector,
-        scroll::Scroll,
+        Decorators, Img, Label, PlaceholderTextClass, Stack, Svg, VirtualStack,
+        VirtualVector, scroll::Scroll,
     },
 };
 use indexmap::IndexMap;
@@ -19,16 +18,15 @@ use lapce_rpc::{
     plugin::{VoltID, VoltInfo},
 };
 
-use super::{
-    data::PanelSection, kind::PanelKind, position::PanelPosition, view::PanelBuilder,
-};
+use super::{data::PanelSection, position::PanelPosition, view::PanelBuilder};
 use crate::{
     app::not_clickable_icon,
     command::InternalCommand,
     config::{color::LapceColor, icon::LapceIcons},
+    focus_target::FocusTarget,
     plugin::{AvailableVoltData, InstalledVoltData, PluginData, VoltIcon},
-    text_input::TextInputBuilder,
-    window_tab::{Focus, WindowTabData},
+    text_field::TextField,
+    window_tab::WindowTabData,
 };
 
 pub const VOLT_DEFAULT_PNG: &[u8] = include_bytes!("../../../extra/images/volt.png");
@@ -383,52 +381,10 @@ fn available_view(plugin: PluginData, core_rpc: CoreRpcHandler) -> impl View {
 
     let content_rect = RwSignal::new(Rect::ZERO);
 
-    let editor = plugin.available.query_editor.clone();
-    let focus = plugin.common.focus;
-    let is_focused = move || focus.get() == Focus::Panel(PanelKind::Plugin);
-    let cursor_x = RwSignal::new(0.0);
-
     Stack::new()
         .children((
             Stack::new()
-                .children({
-                    Scroll::new(
-                        TextInputBuilder::new()
-                            .routed()
-                            .tab_does_nothing()
-                            .is_focused(is_focused)
-                            .build_editor(editor.clone())
-                            .placeholder(|| "Search extensions".to_string())
-                            .on_cursor_pos(move |point| {
-                                cursor_x.set(point.x);
-                            })
-                            .style(|s| {
-                                s.padding_vert(4.0)
-                                    .padding_horiz(10.0)
-                                    .min_width_full()
-                            }),
-                    )
-                    .ensure_visible(move || {
-                        Size::new(20.0, 0.0)
-                            .to_rect()
-                            .with_origin(Point::new(cursor_x.get(), 0.0))
-                    })
-                    .on_event_cont(listener::PointerDown, move |_, _| {
-                        focus.set(Focus::Panel(PanelKind::Plugin));
-                    })
-                    .custom_style(|s| s.hide_bars(true))
-                    .style(move |s| {
-                        let config = config.get();
-                        s.width_full()
-                            .scrollbar_width(0.0)
-                            .cursor(CursorStyle::Text)
-                            .items_center()
-                            .background(config.color(LapceColor::EDITOR_BACKGROUND))
-                            .border(1.0)
-                            .border_radius(6.0)
-                            .border_color(config.color(LapceColor::LAPCE_BORDER))
-                    })
-                })
+                .children(search_field(&plugin))
                 .style(|s| s.padding(10.0).width_full()),
             Stack::new()
                 .children({
@@ -465,4 +421,23 @@ fn available_view(plugin: PluginData, core_rpc: CoreRpcHandler) -> impl View {
                 .flex_basis(0.0)
                 .flex_col()
         })
+}
+
+fn search_field(plugin: &PluginData) -> impl View + use<> {
+    let config = plugin.common.config;
+    TextField::new(
+        plugin.available.query,
+        "Search extensions",
+        FocusTarget::ExtensionSearch,
+        plugin.common.clone(),
+    )
+    .style(move |s| {
+        let foreground = config.get().color(LapceColor::EDITOR_FOREGROUND);
+        s.width_full()
+            .padding_horiz(9.0)
+            .padding_vert(4.0)
+            .line_height(1.6)
+            .color(foreground)
+            .class(PlaceholderTextClass, move |s| s.color(foreground))
+    })
 }

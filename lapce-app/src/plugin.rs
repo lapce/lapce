@@ -13,7 +13,7 @@ use floem::{
     window::Window,
 };
 use indexmap::IndexMap;
-use lapce_core::{command::EditCommand, directory::Directory, mode::Mode};
+use lapce_core::{directory::Directory, mode::Mode};
 use lapce_proxy::plugin::{
     install_theme, uninstall_theme, volt_icon,
     wasi::{find_all_volts, reason},
@@ -27,13 +27,11 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    command::{CommandExecuted, CommandKind},
+    command::CommandExecuted,
     config::{LapceConfig, color::LapceColor},
     db::LapceDb,
-    editor::EditorData,
     keyed_stack::keyed_stack,
     keypress::{KeyPressFocus, condition::Condition},
-    main_split::Editors,
     markdown::{MarkdownContent, parse_markdown},
     panel::plugin_view::VOLT_DEFAULT_PNG,
     web_link::web_link,
@@ -88,7 +86,8 @@ pub struct AvailableVoltData {
 pub struct AvailableVoltList {
     pub loading: RwSignal<bool>,
     pub query_id: RwSignal<usize>,
-    pub query_editor: EditorData,
+    /// The text of the field that searches the extensions.
+    pub query: RwSignal<String>,
     pub volts: RwSignal<IndexMap<VoltID, AvailableVoltData>>,
     pub total: RwSignal<usize>,
 }
@@ -114,46 +113,14 @@ impl KeyPressFocus for PluginData {
 
     fn run_command(
         &self,
-        command: &crate::command::LapceCommand,
-        count: Option<usize>,
-        mods: Modifiers,
+        _command: &crate::command::LapceCommand,
+        _count: Option<usize>,
+        _mods: Modifiers,
     ) -> CommandExecuted {
-        match &command.kind {
-            CommandKind::Workbench(_) => {}
-            CommandKind::Scroll(_) => {}
-            CommandKind::Focus(_) => {}
-            CommandKind::Edit(_)
-            | CommandKind::Move(_)
-            | CommandKind::MultiSelection(_) => {
-                #[allow(clippy::single_match)]
-                match command.kind {
-                    CommandKind::Edit(EditCommand::InsertNewLine) => {
-                        return CommandExecuted::Yes;
-                    }
-                    _ => {}
-                }
-
-                return self
-                    .available
-                    .query_editor
-                    .run_command(command, count, mods);
-            }
-            CommandKind::MotionMode(_) => {}
-        }
         CommandExecuted::No
     }
 
-    fn receive_char(&self, c: &str) {
-        self.available.query_editor.receive_char(c);
-    }
-
-    fn ime_preedit(&self, text: &str, cursor: Option<(usize, usize)>) {
-        self.available.query_editor.ime_preedit(text, cursor);
-    }
-
-    fn ime_commit(&self, text: &str) {
-        self.available.query_editor.ime_commit(text);
-    }
+    fn receive_char(&self, _c: &str) {}
 }
 
 impl PluginData {
@@ -161,7 +128,6 @@ impl PluginData {
         cx: Scope,
         disabled: HashSet<VoltID>,
         workspace_disabled: HashSet<VoltID>,
-        editors: Editors,
         common: Rc<CommonData>,
         core_rpc: CoreRpcHandler,
     ) -> Self {
@@ -171,7 +137,7 @@ impl PluginData {
             volts: cx.create_rw_signal(IndexMap::new()),
             total: cx.create_rw_signal(0),
             query_id: cx.create_rw_signal(0),
-            query_editor: editors.make_local(cx, common.clone()),
+            query: cx.create_rw_signal(String::new()),
         };
         let disabled = cx.create_rw_signal(disabled);
         let workspace_disabled = cx.create_rw_signal(workspace_disabled);
@@ -221,13 +187,7 @@ impl PluginData {
         {
             let plugin = plugin.clone();
             cx.create_effect(move |s| {
-                let query = plugin
-                    .available
-                    .query_editor
-                    .doc_signal()
-                    .get()
-                    .buffer
-                    .with(|buffer| buffer.to_string());
+                let query = plugin.available.query.get();
                 if s.as_ref() == Some(&query) {
                     return query;
                 }
@@ -493,12 +453,7 @@ impl PluginData {
             return;
         }
 
-        let query = self
-            .available
-            .query_editor
-            .doc()
-            .buffer
-            .with_untracked(|buffer| buffer.to_string());
+        let query = self.available.query.get_untracked();
         let offset = self.available.volts.with_untracked(|v| v.len());
         self.load_available_volts(&query, offset, core_rpc);
     }

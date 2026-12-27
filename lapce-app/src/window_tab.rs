@@ -612,7 +612,6 @@ impl WindowTabData {
             cx,
             HashSet::from_iter(disabled_volts),
             HashSet::from_iter(workspace_disabled_volts),
-            main_split.editors,
             common.clone(),
             proxy.core_rpc.clone(),
         );
@@ -2472,9 +2471,7 @@ impl WindowTabData {
             Focus::Panel(PanelKind::Search) => {
                 FocusTarget::Editor(self.global_search.editor.id())
             }
-            Focus::Panel(PanelKind::Plugin) => {
-                FocusTarget::Editor(self.plugin.available.query_editor.id())
-            }
+            Focus::Panel(PanelKind::Plugin) => FocusTarget::ExtensionSearch,
             Focus::Panel(PanelKind::SourceControl) => FocusTarget::CommitMessage,
             Focus::Panel(kind) => FocusTarget::Panel(kind),
         })
@@ -2492,11 +2489,6 @@ impl WindowTabData {
             }
             FocusTarget::Editor(id) if *id == self.global_search.editor.id() => {
                 Focus::Panel(PanelKind::Search)
-            }
-            FocusTarget::Editor(id)
-                if *id == self.plugin.available.query_editor.id() =>
-            {
-                Focus::Panel(PanelKind::Plugin)
             }
             FocusTarget::Editor(id) => {
                 if !self.main_split.focus_editor(*id, None) {
@@ -2518,6 +2510,7 @@ impl WindowTabData {
                 Focus::Workbench
             }
             FocusTarget::CommitMessage => Focus::Panel(PanelKind::SourceControl),
+            FocusTarget::ExtensionSearch => Focus::Panel(PanelKind::Plugin),
             FocusTarget::CodeAction => Focus::CodeAction,
             FocusTarget::About => Focus::AboutPopup,
             FocusTarget::Alert => return,
@@ -2547,7 +2540,6 @@ impl WindowTabData {
                 self.palette.input_editor.id(),
                 self.rename.editor.id(),
                 self.global_search.editor.id(),
-                self.plugin.available.query_editor.id(),
             ]
             .contains(id),
             FocusTarget::Terminal(_) => true,
@@ -2589,6 +2581,9 @@ impl WindowTabData {
         let comes_first = match self.common.focus.get_untracked() {
             Focus::Panel(PanelKind::SourceControl) => {
                 keypress.comes_before_a_field(event, &self.source_control)
+            }
+            Focus::Panel(PanelKind::Plugin) => {
+                keypress.comes_before_a_field(event, &self.plugin)
             }
             _ => false,
         };

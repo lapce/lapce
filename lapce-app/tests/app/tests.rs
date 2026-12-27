@@ -9,7 +9,7 @@ use crate::{
         CountingListener, Fixture, Lapce, bounds, count_nodes, find_node, has_node,
         logged, node_id, nodes, subtree,
     },
-    first_line, line_errors, terminal, wrapped,
+    extension_search, first_line, line_errors, terminal, wrapped,
 };
 
 pub const ALL: &[Test] = &[
@@ -1135,6 +1135,12 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_bound_key_with_option_is_lapces_in_the_commit_box", commit_box::a_bound_key_with_option_is_lapces_in_the_commit_box),
     Test::headless_only("an_input_method_writes_in_the_commit_box", commit_box::an_input_method_writes_in_the_commit_box),
     Test::headless_only("a_letter_in_a_long_commit_message_costs_what_it_does_in_a_short_one", commit_box::a_letter_in_a_long_commit_message_costs_what_it_does_in_a_short_one),
+    Test::headless_only("the_extension_search_and_lapce_agree_on_the_focus", extension_search::the_extension_search_and_lapce_agree_on_the_focus),
+    Test::headless_only("the_extension_search_is_edited_by_keys_pointer_and_clipboard", extension_search::the_extension_search_is_edited_by_keys_pointer_and_clipboard),
+    Test::headless_only("an_input_method_writes_in_the_extension_search_and_the_editor_has_its_own_after_it", extension_search::an_input_method_writes_in_the_extension_search_and_the_editor_has_its_own_after_it),
+    Test::headless_only("a_shortcut_of_two_keys_works_in_the_extension_search", extension_search::a_shortcut_of_two_keys_works_in_the_extension_search),
+    Test::headless_only("tab_leaves_the_focus_in_the_extension_search", extension_search::tab_leaves_the_focus_in_the_extension_search),
+    Test::headless_only("a_right_click_in_the_extension_search_shows_its_menu", extension_search::a_right_click_in_the_extension_search_shows_its_menu),
     Test::headless_only("typing_in_prose_that_is_not_wrapped_is_laid_out_once", wrapped::typing_in_prose_that_is_not_wrapped_is_laid_out_once),
     Test::headless_only("typing_in_prose_wrapped_at_the_editor_is_laid_out_once", wrapped::typing_in_prose_wrapped_at_the_editor_is_laid_out_once),
     Test::headless_only("typing_in_prose_wrapped_at_a_width_is_laid_out_once", wrapped::typing_in_prose_wrapped_at_a_width_is_laid_out_once),
@@ -4860,9 +4866,7 @@ fn floem_focus_moved_into_a_panel_sets_lapces_focus_to_it() {
                 PanelKind::Search => {
                     FocusTarget::Editor(tab.global_search.editor.id())
                 }
-                PanelKind::Plugin => {
-                    FocusTarget::Editor(tab.plugin.available.query_editor.id())
-                }
+                PanelKind::Plugin => FocusTarget::ExtensionSearch,
                 _ => FocusTarget::CommitMessage,
             },
             Focus::Panel(kind),
