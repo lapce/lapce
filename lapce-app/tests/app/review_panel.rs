@@ -1,10 +1,10 @@
 //! The panel that lists what a branch changes.
 
-use std::path::Path;
+use std::{path::Path, time::Duration};
 
 use floem::reactive::{SignalGet, SignalUpdate, SignalWith};
 use lapce_app::{
-    command::InternalCommand,
+    command::{InternalCommand, LapceWorkbenchCommand},
     doc::DocContent,
     editor::diff::DiffEditorData,
     panel::{kind::PanelKind, position::PanelPosition},
@@ -15,10 +15,13 @@ use lapce_core::{buffer::rope_text::RopeText, language::LapceLanguage};
 use lapce_rpc::source_control::{HEAD, INDEX, ReviewBase};
 
 use crate::{
-    driver::{Fixture, Lapce, count_nodes, find_node, has_node, node_id, nodes},
+    driver::{
+        Fixture, Lapce, bounds, count_nodes, find_node, has_node, node_id, nodes,
+        subtree,
+    },
     tests::{
-        git_in, read_first_tab, resized_window_layout, restart, turn_wheel,
-        with_first_tab,
+        git_in, move_pointer, read_first_tab, resized_window_layout, restart,
+        turn_wheel, with_first_tab,
     },
 };
 
@@ -27,6 +30,15 @@ fn start(fixture: Fixture) -> Lapce {
     resized_window_layout(&mut lapce, 1200, 900);
     lapce.settle();
     lapce
+}
+
+const NEXT: LapceWorkbenchCommand = LapceWorkbenchCommand::ReviewNextFile;
+const PREVIOUS: LapceWorkbenchCommand = LapceWorkbenchCommand::ReviewPreviousFile;
+
+fn send(lapce: &mut Lapce, command: &LapceWorkbenchCommand) {
+    let command = command.clone();
+    read_first_tab(lapce, |tab| tab.run_workbench_command(command, None));
+    lapce.settle();
 }
 
 /// The branch `work` with one commit on it since `main`.
@@ -53,6 +65,11 @@ fn write(lapce: &Lapce, path: &str, text: &str) {
     std::fs::write(path, text).unwrap();
 }
 
+/// A path of the outline with slashes, on Windows too.
+fn slashed(text: &str) -> String {
+    text.replace("\\\\", "/")
+}
+
 /// The rows by name and by what is said of them, with "*" for the one that is marked.
 fn rows(outline: &str) -> Vec<String> {
     let of = |node: &str| {
@@ -61,7 +78,7 @@ fn rows(outline: &str) -> Vec<String> {
         let (description, rest) =
             rest.strip_prefix(" description=\"")?.split_once('"')?;
         let mark = if rest.contains(" selected ") { "*" } else { "" };
-        Some(format!("{mark}{name}: {description}"))
+        Some(format!("{mark}{name}: {}", slashed(description)))
     };
     nodes(outline).filter_map(of).collect()
 }
@@ -74,11 +91,11 @@ fn wait_for_rows(lapce: &mut Lapce, what: &str, expected: &[&str]) {
 
 fn open_panel(lapce: &mut Lapce) {
     lapce.click_panel_switcher("Review");
-    lapce.wait_for("the panel", |o| has_node(o, "Button \"Compare with\""));
+    lapce.wait_for("the panel", |o| has_node(o, "Button \"Base\""));
 }
 
 fn choose(lapce: &mut Lapce, base: &str) {
-    lapce.click_node("Button \"Compare with\"");
+    lapce.click_node("Button \"Base\"");
     lapce.settle();
     lapce.type_keys(base);
     lapce.settle();
@@ -87,7 +104,7 @@ fn choose(lapce: &mut Lapce, base: &str) {
 }
 
 fn base_in_head(outline: &str) -> &str {
-    let button = find_node(outline, "Button \"Compare with\" value=").unwrap();
+    let button = find_node(outline, "Button \"Base\" value=").unwrap();
     button
         .split("value=\"")
         .nth(1)
@@ -120,8 +137,12 @@ pub fn the_panel_lists_what_a_branch_changes() {
     wait_for_rows(&mut lapce, "what is committed", &[committed]);
     let o = lapce.snapshot();
     let commit = git(&lapce, &["rev-parse", "main"]);
-    let since = format!("Label value=\"since {} - 1 file\"", &commit[..7]);
-    assert!(has_node(&o, &since), "{since}: {o}");
+    for words in ["1 file".to_string(), format!("since {}", &commit[..7])] {
+        assert!(
+            has_node(&o, &format!("Label value=\"{words}\"")),
+            "{words}: {o}"
+        );
+    }
     assert_eq!(base_in_head(&o), "main");
 
     write(&lapce, "src/a.rs", "one\n2\nthree\nfour\n");
@@ -138,12 +159,16 @@ pub fn the_panel_lists_what_a_branch_changes() {
     std::fs::remove_file(folder.join("kept.txt")).unwrap();
     std::fs::rename(folder.join("src/old.rs"), folder.join("src/new.rs")).unwrap();
     let deleted = "kept.txt: deleted, 0 added, 1 removed";
-    let renamed = "new.rs: renamed, was old.rs, 0 added, 0 removed";
+    let renamed = "new.rs: renamed from src/old.rs, src, 0 added, 0 removed";
     wait_for_rows(
         &mut lapce,
         "a delete and a rename",
         &[deleted, new, saved, renamed],
     );
+    set_panel_width(&mut lapce, 600.0);
+    let row = Row::of(&lapce.snapshot(), "new.rs");
+    let old = row.labels.first().map(|(text, ..)| text.as_str());
+    assert_eq!(old, Some("old.rs"), "without the folder, which is the same");
 }
 
 pub fn a_base_is_chosen_and_there_again_after_a_restart() {
@@ -162,7 +187,7 @@ pub fn a_base_is_chosen_and_there_again_after_a_restart() {
     wait_for_rows(&mut lapce, "Automatic", &[new, committed]);
     assert_eq!(base_in_head(&lapce.snapshot()), "main");
 
-    lapce.click_node("Button \"Compare with\"");
+    lapce.click_node("Button \"Base\"");
     // A remote's HEAD is not among them.
     let names = |o: &str| -> Vec<String> {
         let rows = nodes(o).skip_while(|node| !node.contains("\"Automatic\""));
@@ -193,7 +218,7 @@ pub fn a_base_is_chosen_and_there_again_after_a_restart() {
         wait_for_rows(&mut lapce, base, rows);
         assert_eq!(base_in_head(&lapce.snapshot()), base);
     }
-    lapce.click_node("Button \"Compare with\"");
+    lapce.click_node("Button \"Base\"");
     lapce.wait_for("the choice of now is the selected one", |o| {
         nodes(o).any(|node| {
             node.starts_with("ListBoxOption \"side\"") && node.contains(" selected ")
@@ -311,14 +336,15 @@ pub fn the_next_and_the_previous_file_open_from_the_active_one() {
     let focus = |lapce: &Lapce| {
         read_first_tab(lapce, |tab| tab.common.focus.get_untracked())
     };
-    let [next, previous] = ["Review: Next File", "Review: Previous File"];
+    let [next, previous] = [&NEXT, &PREVIOUS];
     let step = |lapce: &mut Lapce, command, path| {
-        lapce.run_command(command);
+        send(lapce, command);
         wait_for_active(lapce, path);
     };
     assert!(!is_shown(&lapce));
     let before = focus(&lapce);
-    step(&mut lapce, previous, "z/last.txt");
+    lapce.run_command("Review: Previous File");
+    wait_for_active(&mut lapce, "z/last.txt");
     assert!(is_shown(&lapce));
     assert!(focus(&lapce) == before && before != Focus::Panel(PanelKind::Review));
 
@@ -394,10 +420,10 @@ pub fn the_steps_go_through_files_beside_the_workspace() {
         .git("work", &[]);
     let fixture = paths.iter().fold(fixture, |f, path| f.file(path, "new\n"));
     let mut lapce = start(fixture.opens("in"));
-    let mut steps = |command: &str| {
+    let mut steps = |command| {
         let mut seen = Vec::new();
         for _ in 0..paths.len() {
-            lapce.run_command(command);
+            send(&mut lapce, command);
             lapce.wait_until_app("a diff", |lapce| {
                 read_first_tab(lapce, |tab| tab.main_split.active_diff().is_some())
             });
@@ -411,9 +437,9 @@ pub fn the_steps_go_through_files_beside_the_workspace() {
         seen
     };
     let next = ["top.txt", "a.txt", "b.txt", "c.txt"];
-    assert_eq!(steps("Review: Next File"), next);
+    assert_eq!(steps(&NEXT), next);
     let previous = ["b.txt", "a.txt", "top.txt", "top.txt"];
-    assert_eq!(steps("Review: Previous File"), previous);
+    assert_eq!(steps(&PREVIOUS), previous);
 }
 
 pub fn a_step_ends_where_there_is_no_list() {
@@ -530,7 +556,7 @@ pub fn an_open_diff_follows_the_choice_and_a_restart() {
 
     let mut lapce = start(fixture);
     open_panel(&mut lapce);
-    let since_main = "third.rs: renamed, was first.txt, 1 added, 0 removed";
+    let since_main = "third.rs: renamed from first.txt, 1 added, 0 removed";
     wait_for_rows(&mut lapce, "since main", &[since_main]);
     lapce.click_node("ListBoxOption \"third.rs\"");
     wait_for_active(&mut lapce, "third.rs");
@@ -556,7 +582,7 @@ pub fn an_open_diff_follows_the_choice_and_a_restart() {
     wait_for_rows(
         &mut lapce,
         "since side",
-        &["*third.rs: renamed, was second.rs, 0 added, 0 removed"],
+        &["*third.rs: renamed from second.rs, 0 added, 0 removed"],
     );
 
     // The old text is in the language of its name then, whichever name the diff began with.
@@ -704,6 +730,11 @@ pub fn the_panel_says_why_there_is_no_list() {
         let label = format!("Label value=\"{text}\"");
         lapce.wait_for(text, |o| has_node(o, &label));
         assert_eq!(rows(&lapce.snapshot()), Vec::<String>::new(), "{text}");
+        has_an_icon(lapce, text, false);
+        let o = lapce.snapshot();
+        for other in ["Label value=\"0 files", "Label value=\"No commit in common"] {
+            assert!(!has_node(&o, other), "{other} beside {text}");
+        }
     };
     says(&mut lapce, "This folder is in no git repository.");
     git(&lapce, &["init", "-q", "--initial-branch", "work"]);
@@ -722,7 +753,8 @@ pub fn the_panel_says_why_there_is_no_list() {
     choose(&mut lapce, "main");
     let new = "b.txt: added, 1 added, 0 removed";
     wait_for_rows(&mut lapce, "a branch of its own", &[new]);
-    assert_whole(&mut lapce, "main and this branch have no commit in common.");
+    has_an_icon(&mut lapce, "No commit in common with ", true);
+    assert_whole(&mut lapce, "No commit in common with ");
 
     let long = "a-name-without-a-space-".repeat(5);
     git(&lapce, &["branch", &long]);
@@ -730,13 +762,58 @@ pub fn the_panel_says_why_there_is_no_list() {
     git(&lapce, &["branch", "-D", &long]);
     let gone = "There is no branch or tag ";
     lapce.wait_for(gone, |o| o.contains(gone));
+    has_an_icon(&mut lapce, gone, true);
     assert_whole(&mut lapce, gone);
+
+    choose(&mut lapce, "main");
+    lapce.wait_for("the list", |o| rows(o).len() == 1);
+    let index = lapce.fixture.workspace().join(".git/index");
+    std::fs::write(index, "broken").unwrap();
+    let failed = "git can't compare.";
+    lapce.wait_for(failed, |o| {
+        has_node(o, &format!("Label value=\"{failed}\""))
+    });
+    lapce.settle();
+    has_an_icon(&mut lapce, failed, true);
+    let o = lapce.snapshot();
+    let mut after = nodes(&o).skip_while(|node| !node.contains(failed));
+    let [text, why] = [after.next().unwrap(), after.next().unwrap()];
+    assert!(
+        why.starts_with("Label value=\"") && !why.contains("=\"\""),
+        "{why}"
+    );
+    assert_eq!(
+        bounds(text).unwrap().0,
+        bounds(why).unwrap().0,
+        "{text}, {why}"
+    );
+}
+
+/// Holds whether the icon of a warning or an error stands before the text that begins with `text`,
+/// beside it.
+#[track_caller]
+fn has_an_icon(lapce: &mut Lapce, text: &str, expected: bool) {
+    let label = format!("Label value=\"{text}");
+    let o = lapce.snapshot();
+    let all: Vec<_> = nodes(&o).collect();
+    let at = all
+        .iter()
+        .position(|node| node.starts_with(&label))
+        .unwrap();
+    let (x, y, ..) = bounds(all[at]).unwrap();
+    let is_beside = |node: &str| {
+        let (icon_x, icon_y, width, height) = bounds(node).unwrap();
+        icon_x + width < x && icon_y + height > y && icon_y - y < height
+    };
+    let before = all[at - 1];
+    let has = before.starts_with("Image ") && is_beside(before);
+    assert_eq!(has, expected, "{text}: {before}");
 }
 
 /// Holds that the text that begins with `text` takes more than one line and stays in the panel.
 #[track_caller]
 fn assert_whole(lapce: &mut Lapce, text: &str) {
-    let (panel_x, _, panel_width, _) = lapce.node_bounds("Button \"Compare with\"");
+    let (panel_x, _, panel_width, _) = lapce.node_bounds("Button \"Base\"");
     let (x, _, width, height) = lapce.node_bounds(&format!("Label value=\"{text}"));
     assert!(x + width <= panel_x + panel_width, "{text}: {x} {width}");
     assert!(height > 30.0, "{text}: {height}");
@@ -751,7 +828,7 @@ pub fn only_the_rows_in_view_are_made() {
     git_in(fixture.workspace(), &["commit", "-q", "-m", "many"]);
     let mut lapce = start(fixture);
     open_panel(&mut lapce);
-    let summary = "- 10001 files\"";
+    let summary = "10001 files\"";
     lapce.wait_for("all of them", |o| o.contains(summary));
     lapce.settle();
     let ids = |outline: &str| -> Vec<(String, u64)> {
@@ -797,7 +874,7 @@ pub fn the_list_stays_where_it_was_scrolled_to() {
     });
     let mut lapce = start(fixture);
     open_panel(&mut lapce);
-    lapce.wait_for("all of them", |o| o.contains("- 301 files\""));
+    lapce.wait_for("all of them", |o| o.contains("301 files\""));
     lapce.settle();
     lapce.click_node("ListBoxOption \"003.txt\"");
     wait_for_active(&mut lapce, "many/003.txt");
@@ -863,11 +940,11 @@ pub fn the_files_of_a_folder_come_after_those_beside_it() {
     });
     assert_eq!(listed.collect::<Vec<_>>(), order);
     for path in order {
-        lapce.run_command("Review: Next File");
+        send(&mut lapce, &NEXT);
         wait_for_active(&mut lapce, path);
     }
     for path in order.iter().rev().skip(1) {
-        lapce.run_command("Review: Previous File");
+        send(&mut lapce, &PREVIOUS);
         wait_for_active(&mut lapce, path);
     }
 }
@@ -1022,7 +1099,7 @@ pub fn a_file_that_a_sparse_checkout_leaves_out_shows_its_text() {
     open_panel(&mut lapce);
     let [edited, renamed] = [
         "a.rs: modified, out, 1 added, 1 removed",
-        "new.txt: renamed, was old.txt, 0 added, 0 removed",
+        "new.txt: renamed from out/old.txt, out, 0 added, 0 removed",
     ];
     wait_for_rows(&mut lapce, "both", &[edited, renamed]);
     lapce.click_node("ListBoxOption \"a.rs\"");
@@ -1111,4 +1188,188 @@ pub fn a_file_that_a_sparse_checkout_leaves_out_shows_its_text() {
     let text = "one\n2\n3\n".to_string();
     let on_disk = Some(("a.rs".to_string(), None, text));
     lapce.wait_until_app("the file on disk", |lapce| new(lapce) == on_disk);
+}
+
+/// What shows of a row: its labels by text with their places, and the sign at its end.
+struct Row {
+    labels: Vec<(String, f64, f64)>,
+    sign: (f64, f64),
+    end: f64,
+}
+
+impl Row {
+    fn of(outline: &str, name: &str) -> Row {
+        let node = format!("ListBoxOption \"{name}\"");
+        let (x, _, width, _) = bounds(find_node(outline, &node).unwrap()).unwrap();
+        let parts = subtree(outline, &node).unwrap();
+        let place = |node: &str| bounds(node).map(|(x, _, w, _)| (x, w)).unwrap();
+        let labels = parts.iter().filter_map(|node| {
+            let text = node.strip_prefix("Label value=\"")?.split('"').next()?;
+            let (x, width) = place(node);
+            Some((slashed(text), x, width))
+        });
+        let sign = parts.last().unwrap();
+        assert!(sign.starts_with("Image "), "{parts:?}");
+        assert!(parts[0].starts_with("Image "), "{parts:?}");
+        Row {
+            labels: labels.collect(),
+            sign: place(sign),
+            end: x + width,
+        }
+    }
+
+    fn width(&self, text: &str) -> Option<f64> {
+        let label = self.labels.iter().find(|(of, ..)| of == text);
+        label.map(|(.., width)| *width)
+    }
+}
+
+fn set_panel_width(lapce: &mut Lapce, width: f64) {
+    read_first_tab(lapce, move |tab| {
+        tab.panel.size.update(|size| size.left = width)
+    });
+    lapce.settle();
+}
+
+/// The widths of letters are those of the system's font, so what fits is told by what each part
+/// takes where there is room.
+pub fn a_row_and_the_head_give_way_in_order_in_a_narrow_panel() {
+    let long = "a_long_name_that_is_not_whole_in_a_narrow_panel_at_all.rs";
+    let text = "a long enough text\nto be known again\n";
+    let fixture = Fixture::new()
+        .file("some/folder/a.rs", "one\n")
+        .file("some/folder/source_control_view.rs", "one\n")
+        .file(&format!("some/folder/{long}"), "one\n")
+        .file("logging/before.rs", text)
+        .git("main", &[]);
+    let folder = fixture.workspace().to_path_buf();
+    for name in ["a.rs", "source_control_view.rs", long] {
+        let file = folder.join("some/folder").join(name);
+        std::fs::write(file, "two\nand three\n").unwrap();
+    }
+    let renamed = "some/folder/after_it.rs";
+    std::fs::rename(folder.join("logging/before.rs"), folder.join(renamed)).unwrap();
+    std::fs::write(folder.join(renamed), format!("{text}more\n")).unwrap();
+    let mut lapce = start(fixture);
+    open_panel(&mut lapce);
+    lapce.wait_for("all four", |o| rows(o).len() == 4);
+
+    // By name, with the old name, the folder and the counts.
+    let files = [
+        ("a.rs", None, &["+2", "-1"][..]),
+        ("source_control_view.rs", None, &["+2", "-1"]),
+        (long, None, &["+2", "-1"]),
+        ("after_it.rs", Some("logging/before.rs"), &["+1"]),
+    ];
+    let folder = "some/folder";
+    set_panel_width(&mut lapce, 900.0);
+    let wide = lapce.snapshot();
+    let head = |o: &str, text: &str| {
+        let label = find_node(o, &format!("Label value=\"{text}"))?;
+        bounds(label).map(|(.., width, _)| width)
+    };
+    let icon = 13.0;
+    for width in [180.0, 229.0, 230.0, 250.0, 420.0, 900.0] {
+        set_panel_width(&mut lapce, width);
+        let o = lapce.snapshot();
+        assert_eq!(head(&o, "4 files\""), head(&wide, "4 files\""), "{width}");
+        let since = head(&o, "since ");
+        assert!(since.is_none() || since == head(&wide, "since "), "{width}");
+        assert!(since.is_some() || width < 420.0);
+        let removed = find_node(&o, "Label value=\"-3\"").unwrap();
+        let (x, _, taken, _) = bounds(removed).unwrap();
+        assert!(x + taken <= width - 9.0, "{width}: {removed}");
+
+        for (name, old, counts) in files {
+            let (row, whole) = (Row::of(&o, name), Row::of(&wide, name));
+            let what = format!("{name} at {width}: {:?}", row.labels);
+            let is_whole = |text: &str| {
+                let widths = [&row, &whole].map(|row| row.width(text).unwrap());
+                (widths[0] - widths[1]).abs() < 1.0
+            };
+            // The panel begins at 0, and its edge takes a point.
+            assert_eq!(row.end, width - 1.0, "{what}");
+            assert_eq!(row.sign, (width - 11.0 - icon, icon), "{what}");
+            let mut last = 10.0 + icon;
+            for (text, x, width) in &row.labels {
+                assert!(*x >= last + 4.9, "{what}: {text} at {x}, {last}");
+                // A label is a point wider than its text.
+                last = x + width - 1.0;
+            }
+            assert!(last <= row.sign.0 - 6.9, "{what}: {last}");
+
+            let shown = counts.iter().filter(|text| row.width(text).is_some());
+            let has_counts = shown.count() > 0;
+            assert!(
+                counts
+                    .iter()
+                    .all(|text| row.width(text).is_some() == has_counts)
+            );
+            let has_folder = row.width(folder).is_some();
+            let has_old = old.is_some_and(|old| row.width(old).is_some());
+            if width < 230.0 {
+                assert!(!has_counts, "{what}");
+            } else {
+                let counts =
+                    counts.iter().map(|text| 5.0 + whole.width(text).unwrap());
+                let taken = 21.0 + 2.0 * icon + 12.0 + counts.sum::<f64>();
+                let room = width - taken;
+                assert_eq!(
+                    has_counts,
+                    whole.width(name).unwrap() - room < 1.0,
+                    "{what}"
+                );
+            }
+            if has_counts || has_old || has_folder {
+                assert!(is_whole(name), "{what}");
+            }
+            if let Some(old) = old.filter(|_| has_old) {
+                assert!(row.width(old).unwrap() >= 40.0, "{what}");
+                assert!(!has_folder || is_whole(old), "{what}");
+            }
+            assert!(!has_folder || has_counts || width < 230.0, "{what}");
+            assert_eq!(row.width("\u{2192}").is_some(), has_old, "{what}");
+        }
+        let parts = |name| {
+            let row = Row::of(&o, name);
+            row.labels
+                .into_iter()
+                .map(|(text, ..)| text)
+                .collect::<Vec<_>>()
+        };
+        if width == 900.0 {
+            assert_eq!(parts("a.rs"), ["a.rs", folder, "+2", "-1"]);
+            let old = "logging/before.rs";
+            let expected = [old, "\u{2192}", "after_it.rs", folder, "+1"];
+            assert_eq!(parts("after_it.rs"), expected);
+        } else if width < 420.0 {
+            assert_eq!(parts(long), [long], "{width}");
+        }
+    }
+}
+
+pub fn the_hover_on_a_name_tells_its_path_and_the_counts_left_out() {
+    let mut lapce = start(a_branch());
+    open_panel(&mut lapce);
+    lapce.wait_for("the file", |o| rows(o).len() == 1);
+    let commit = git(&lapce, &["rev-parse", "main"]);
+    let since = format!("1 file since {}", &commit[..7]);
+    let path = Path::new("src").join("a.rs").display().to_string();
+    for (width, label, told) in [
+        (300.0, "a.rs", path.clone()),
+        (200.0, "a.rs", format!("{path}, 1 added, 1 removed")),
+        (150.0, "1 file", since),
+    ] {
+        set_panel_width(&mut lapce, width);
+        let o = lapce.snapshot();
+        let label = find_node(&o, &format!("Label value=\"{label}\"")).unwrap();
+        let (x, y, ..) = bounds(label).unwrap();
+        move_pointer(&lapce, x + 5.0, y + 5.0);
+        lapce.with_headless(|lapce| lapce.app.advance_clock(Duration::from_secs(1)));
+        lapce.settle();
+        let told = format!("Label value=\"{told}\"");
+        lapce.wait_for(&told, |o| has_node(o, &told.replace('\\', "\\\\")));
+        move_pointer(&lapce, 700.0, 300.0);
+        lapce.settle();
+    }
 }

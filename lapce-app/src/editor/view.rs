@@ -2405,18 +2405,31 @@ fn editor_content(
         let jump_to_middle = biggest_distance > viewport.height()
             && smallest_distance > viewport.height() / 2.0;
 
-        let rect = if jump_to_middle {
-            rect.inflate(0.0, viewport.height() / 2.0)
+        // A scroll shows the top of what is higher than itself, which would be the lines above the
+        // caret alone. Before the first layout the height is not known.
+        let room = if viewport.height() > 0.0 {
+            (viewport.height() - rect.height()).max(0.0)
         } else {
-            let cursor_surrounding_lines = e_data
+            f64::INFINITY
+        };
+        let header = sticky_header_height.get_untracked().min(room);
+        let [above, below] = if jump_to_middle {
+            // The row begins at the middle.
+            let half = viewport.height() / 2.0;
+            let above = half.max(header).min(room);
+            [above, half.min(room - above)]
+        } else {
+            let lines = e_data
                 .editor
                 .es
                 .with_untracked(|s| s.cursor_surrounding_lines());
-            let mut rect = rect;
-            rect.y0 -= (cursor_surrounding_lines * line_height) as f64
-                + sticky_header_height.get_untracked();
-            rect.y1 += (cursor_surrounding_lines * line_height) as f64;
-            rect
+            let around = ((lines * line_height) as f64).min((room - header) / 2.0);
+            [header + around, around]
+        };
+        let rect = Rect {
+            y0: rect.y0 - above,
+            y1: rect.y1 + below,
+            ..rect
         };
         // Worked out all the same, so that the effect tracks the same signals after each run.
         if has_moved_along { NOWHERE } else { rect }

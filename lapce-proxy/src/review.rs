@@ -11,8 +11,8 @@ use std::{
 
 use anyhow::{Context, Result};
 use git2::{
-    Delta, Diff, DiffDelta, DiffFindOptions, DiffOptions, ErrorCode, FileMode,
-    Index, IndexEntryExtendedFlag, IndexEntryFlag, ObjectType, Oid, Patch,
+    Delta, Diff, DiffDelta, DiffFile, DiffFindOptions, DiffOptions, ErrorCode,
+    FileMode, Index, IndexEntryExtendedFlag, IndexEntryFlag, ObjectType, Oid, Patch,
     Repository, Tree,
 };
 use lapce_rpc::{
@@ -482,9 +482,12 @@ fn changed_files(
         (*seen == sides).then_some(*count)
     };
 
-    let mut changes = changes_of(&diff, Place::Diff);
+    let modes = Modes::of(files, &index)?;
+    let mut changes = modes.changes_of(&diff, Place::Diff);
     changes.retain(|change| !is_taken_as_unchanged(&index, change.path()));
-    let of_kept = kept.iter().flat_map(|diff| changes_of(diff, Place::Kept));
+    let of_kept = kept
+        .iter()
+        .flat_map(|diff| modes.changes_of(diff, Place::Kept));
     changes.extend(
         of_kept.filter(|change| is_taken_as_unchanged(&index, change.path())),
     );
@@ -530,7 +533,7 @@ fn changed_files(
                         None
                     });
             let place = |at| Place::Alike { is_kept, at };
-            let found = diff.iter().flat_map(|diff| changes_of(diff, place));
+            let found = diff.iter().flat_map(|diff| modes.changes_of(diff, place));
             renamed.extend(found.filter_map(|change| {
                 let old = change.old.filter(|_| change.kind == Kind::Renamed)?.0;
                 let new = change.new?;
@@ -615,11 +618,67 @@ enum Kind {
     Renamed,
 }
 
-fn changes_of(diff: &Diff, place: impl Fn(usize) -> Place) -> Vec<Change> {
-    diff.deltas()
-        .enumerate()
-        .filter_map(|(at, delta)| Change::of(place(at), &delta))
-        .collect()
+/// The modes of the files that a diff has.
+struct Modes<'a> {
+    files: &'a WorkspaceRepository,
+    index: &'a Index,
+    /// Whether the disk has modes, and links.
+    are_on_disk: bool,
+    has_links: bool,
+}
+
+impl<'a> Modes<'a> {
+    fn of(files: &'a WorkspaceRepository, index: &'a Index) -> Result<Self> {
+        let config = files.repo.config()?;
+        let is_set = |name| config.get_bool(name).unwrap_or(true);
+        Ok(Self {
+            files,
+            index,
+            are_on_disk: is_set("core.fileMode"),
+            has_links: is_set("core.symlinks"),
+        })
+    }
+
+    fn changes_of(
+        &self,
+        diff: &Diff,
+        place: impl Fn(usize) -> Place,
+    ) -> Vec<Change> {
+        diff.deltas()
+            .enumerate()
+            .filter_map(|(at, delta)| Change::of(place(at), &delta, self))
+            .collect()
+    }
+
+    /// That of the new side. Where the disk has no modes, libgit2 takes the kind of file from the
+    /// disk and the rest from the index, which gives a mode that is none of git's where the two are
+    /// of another kind. `DiffFile::mode` panics at that.
+    fn of_new(&self, file: &DiffFile, is_of_index: bool) -> FileMode {
+        if self.are_on_disk || is_of_index {
+            return file.mode();
+        }
+        let Some(path) = file.path() else {
+            return FileMode::Unreadable;
+        };
+        let Ok(on_disk) = self.files.path_of(path).symlink_metadata() else {
+            return FileMode::Unreadable;
+        };
+        if on_disk.is_dir() {
+            return FileMode::Commit;
+        }
+        if on_disk.is_symlink() {
+            return FileMode::Link;
+        }
+        let staged = self.index.get_path(path, 0).map(|entry| entry.mode);
+        let is_staged_as = |mode| staged == Some(u32::from(mode));
+        if is_staged_as(FileMode::BlobExecutable) {
+            FileMode::BlobExecutable
+        } else if !self.has_links && is_staged_as(FileMode::Link) {
+            FileMode::Link
+        } else {
+            FileMode::Blob
+        }
+    }
 }
 
 /// Where the lines of a change are found.
@@ -650,7 +709,7 @@ struct Change {
 }
 
 impl Change {
-    fn of(at: Place, delta: &DiffDelta) -> Option<Self> {
+    fn of(at: Place, delta: &DiffDelta, modes: &Modes) -> Option<Self> {
         let kind = match delta.status() {
             Delta::Added | Delta::Untracked => Kind::Added,
             Delta::Deleted => Kind::Deleted,
@@ -660,9 +719,18 @@ impl Change {
         };
         let (old, new) = (delta.old_file(), delta.new_file());
         // That of a repository in this one ends in a slash.
-        let path = |file: &git2::DiffFile| Some(file.path()?.components().collect());
-        let last = if kind == Kind::Deleted { &old } else { &new };
-        let is_repository = last.mode() == FileMode::Commit
+        let path = |file: &DiffFile| Some(file.path()?.components().collect());
+        let is_of_index =
+            matches!(at, Place::Kept(_) | Place::Alike { is_kept: true, .. });
+        let new_mode = match kind {
+            Kind::Deleted => FileMode::Unreadable,
+            _ => modes.of_new(&new, is_of_index),
+        };
+        let (last, last_mode) = match kind {
+            Kind::Deleted => (&old, old.mode()),
+            _ => (&new, new_mode),
+        };
+        let is_repository = last_mode == FileMode::Commit
             || last.path_bytes().is_some_and(|path| path.ends_with(b"/"));
         Some(Self {
             at: Some(at),
@@ -678,7 +746,7 @@ impl Change {
             is_repository,
             kept: (matches!(at, Place::Kept(_)) && kind != Kind::Deleted)
                 .then(|| new.id()),
-            modes: (old.mode(), new.mode()),
+            modes: (old.mode(), new_mode),
         })
     }
 
@@ -720,11 +788,10 @@ fn count_lines(
     if diff.get_delta(at).map(|delta| delta.status()) == Some(Delta::Typechange) {
         return count_texts(files, change);
     }
-    let is_repository = |delta: DiffDelta| {
-        let modes = [delta.old_file().mode(), delta.new_file().mode()];
-        modes == [FileMode::Commit; 2]
-    };
-    if change.kept.is_none() && diff.get_delta(at).is_some_and(is_repository) {
+    let (old, new) = change.modes;
+    let was_repository = change.old.is_some() && old == FileMode::Commit;
+    let is_repository = change.kind == Kind::Renamed || new == FileMode::Commit;
+    if change.kept.is_none() && was_repository && is_repository {
         // git has the commit alone, whatever else is changed in there.
         let commit = Repository::open(files.path_of(change.path()))
             .and_then(|repo| repo.head()?.peel_to_commit().map(|head| head.id()));
@@ -1569,6 +1636,9 @@ mod tests {
             }
             repo.commit(name);
         }
+        if seed % 3 == 2 {
+            repo.git(&["config", "core.fileMode", "false"]);
+        }
         let mut done = Vec::new();
         for n in 0..25 {
             done.push(step(&repo, &mut random, n));
@@ -1935,6 +2005,82 @@ mod tests {
             }),
             "{review:?}"
         );
+    }
+
+    /// As it is on Windows, where the disk has no modes.
+    fn without_modes(files: &[&str]) -> Repo {
+        let repo = Repo::with(files);
+        repo.git(&["config", "core.fileMode", "false"]);
+        repo
+    }
+
+    #[test]
+    fn a_file_in_the_place_of_a_repository_without_modes() {
+        let mut repo = without_modes(&["a.txt"]);
+        let inner = |repo: &Repo, name: &str| {
+            repo.git(&["init", "-q", name]);
+            repo.write(&format!("{name}/in.txt"), "in\n");
+            repo.git(&["-C", name, "add", "in.txt"]);
+            repo.git(&["-C", name, "commit", "-q", "-m", "in"]);
+        };
+        let make_file = |repo: &Repo, name: &str| {
+            fs::remove_dir_all(repo.folder.path().join(name)).unwrap();
+            repo.write(name, "a file now\n");
+        };
+        // git counts a line of its own for the repository, and here it has none.
+        let as_gits = |repo: &mut Repo, when: &str| {
+            let review = repo.against("HEAD");
+            let head = repo.git(&["rev-parse", "HEAD"]);
+            let kinds = |files: BTreeMap<String, Told>| -> Vec<_> {
+                let files = files.into_iter();
+                files
+                    .map(|(name, (kind, old, _))| (name, kind, old))
+                    .collect()
+            };
+            let of_git = kinds(repo.as_git_has_it(&head));
+            assert_eq!(kinds(repo.told(&review)), of_git, "{when}");
+            review
+        };
+        inner(&repo, "inner");
+        repo.commit("a repository in it");
+        make_file(&repo, "inner");
+        let review = as_gits(&mut repo, "it is a file");
+        assert_eq!(review.files.len(), 1);
+        assert!(!review.files[0].is_repository, "{review:?}");
+        repo.git(&["add", "inner"]);
+        as_gits(&mut repo, "the file is staged");
+
+        inner(&repo, "new");
+        repo.git(&["-c", "advice.addEmbeddedRepo=false", "add", "new"]);
+        make_file(&repo, "new");
+        let review = as_gits(&mut repo, "one that was staged and is a file");
+        let is_repository = |file: &ReviewFile| file.is_repository;
+        assert!(!review.files.iter().any(is_repository), "{review:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_and_a_link_in_each_others_place_without_modes() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let mut repo = without_modes(&["a.txt", "b.txt", "mode.sh", "staged.sh"]);
+        let folder = repo.folder.path().to_path_buf();
+        symlink("b.txt", folder.join("link")).unwrap();
+        repo.commit("a link");
+        repo.remove("link");
+        repo.write("link", "a file now\n");
+        repo.remove("a.txt");
+        symlink("b.txt", folder.join("a.txt")).unwrap();
+        symlink("b.txt", folder.join("new")).unwrap();
+        repo.git(&["add", "new"]);
+        repo.remove("new");
+        repo.write("new", "a file too\n");
+        let mode = fs::Permissions::from_mode(0o755);
+        fs::set_permissions(folder.join("mode.sh"), mode).unwrap();
+        repo.git(&["update-index", "--chmod=+x", "staged.sh"]);
+        let review = repo.assert_is_gits("HEAD", "a link, files and modes");
+        let told = repo.told(&review);
+        let names: Vec<_> = told.keys().map(String::as_str).collect();
+        assert_eq!(names, ["a.txt", "link", "new", "staged.sh"]);
     }
 
     #[test]
