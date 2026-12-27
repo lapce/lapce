@@ -3073,8 +3073,7 @@ fn palette_content(
     let index = window_tab_data.palette.index.read_only();
     let clicked_index = window_tab_data.palette.clicked_index.write_only();
     let config = window_tab_data.common.config;
-    let run_id = window_tab_data.palette.run_id;
-    let input = window_tab_data.palette.input.read_only();
+    let lists = window_tab_data.palette.lists;
     let palette_item_height = 25.0;
     let workspace = window_tab_data.workspace.clone();
     Stack::new()
@@ -3083,9 +3082,7 @@ fn palette_content(
                 let workspace = workspace.clone();
                 VirtualStack::full(
                     move || PaletteItems(items.get()),
-                    move |(i, _item)| {
-                        (run_id.get_untracked(), *i, input.get_untracked().input)
-                    },
+                    move |(i, _item)| (lists.get_untracked(), *i),
                     move |(i, item)| {
                         let workspace = workspace.clone();
                         let keymap = {
