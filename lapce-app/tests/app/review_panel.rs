@@ -315,7 +315,7 @@ fn open_since_head(lapce: &mut Lapce, path: &str) {
                 old: path.clone(),
                 version: HEAD.to_string(),
                 path,
-                left_out: None,
+                is_left_out: false,
             });
     });
     lapce.settle();
@@ -859,7 +859,7 @@ pub fn only_the_rows_in_view_are_made() {
                 old: path.clone(),
                 version: commit,
                 path,
-                left_out: None,
+                is_left_out: false,
             });
     });
     lapce.wait_for("the active one", |o| {
