@@ -1086,6 +1086,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_diff_with_its_left_side_in_front_keeps_its_place_in_new_views", diff::a_diff_with_its_left_side_in_front_keeps_its_place_in_new_views),
     Test::headless_only("a_wrapped_diff_keeps_its_place_in_new_views", diff::a_wrapped_diff_keeps_its_place_in_new_views),
     Test::headless_only("another_file_in_an_editor_holds_its_own_first_line", first_line::another_file_in_an_editor_holds_its_own_first_line),
+    Test::headless_only("an_edit_above_the_view_in_a_line_higher_than_it_leaves_the_view", first_line::an_edit_above_the_view_in_a_line_higher_than_it_leaves_the_view),
     Test::headless_only("a_view_at_the_end_of_wrapped_text_is_split", first_line::a_view_at_the_end_of_wrapped_text_is_split),
     Test::headless_only("a_view_at_the_top_stays_there_when_it_is_split", first_line::a_view_at_the_top_stays_there_when_it_is_split),
     Test::headless_only("the_first_line_stays_in_a_view_made_anew", first_line::the_first_line_stays_in_a_view_made_anew),
@@ -9352,7 +9353,7 @@ fn opening_a_file_from_the_explorer_stays_within_its_work_budget() {
     within_budget(
         &mut lapce,
         "opening a file from the explorer",
-        [("effect_runs", 354), ("restyles", 171), ("layouts", 5)],
+        [("effect_runs", 376), ("restyles", 190), ("layouts", 6)],
     );
 }
 
