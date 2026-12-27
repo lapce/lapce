@@ -34,7 +34,7 @@ use lapce_rpc::{
         ProxyHandler, ProxyNotification, ProxyRequest, ProxyResponse,
         ProxyRpcHandler, SearchMatch,
     },
-    source_control::{DiffInfo, FileDiff, HEAD, OldText},
+    source_control::{DiffInfo, FileDiff, HEAD, INDEX, OldText},
     style::{LineStyle, SemanticStyles},
     terminal::TermId,
 };
@@ -2539,7 +2539,8 @@ pub(crate) fn git_message(err: &anyhow::Error) -> String {
     }
 }
 
-/// The id and the text of the file at `path` in the commit `version`.
+/// The id and the text of the file at `path` in the commit `version`, or in the index for
+/// [`INDEX`].
 fn file_of_commit(
     workspace_path: &Path,
     path: &Path,
@@ -2547,13 +2548,24 @@ fn file_of_commit(
 ) -> Result<(String, String)> {
     let files = WorkspaceRepository::of(workspace_path)?;
     let repo = &files.repo;
-    let tree = commit_of(repo, version)?.tree()?;
-    let tree_entry = tree.get_path(&files.path_in_git(path)?)?;
-    if tree_entry.kind() != Some(git2::ObjectType::Blob) {
-        let message = "it is a folder in that commit";
-        return Err(git2::Error::new(NotFound, ErrorClass::Tree, message).into());
-    }
-    let blob = repo.find_blob(tree_entry.id())?;
+    let path = files.path_in_git(path)?;
+    let id = if version == INDEX {
+        let entry = repo.index()?.get_path(&path, 0).ok_or_else(|| {
+            let message = "it is not in the index";
+            git2::Error::new(NotFound, ErrorClass::Index, message)
+        })?;
+        entry.id
+    } else {
+        let tree = commit_of(repo, version)?.tree()?;
+        let tree_entry = tree.get_path(&path)?;
+        if tree_entry.kind() != Some(git2::ObjectType::Blob) {
+            let message = "it is a folder in that commit";
+            let err = git2::Error::new(NotFound, ErrorClass::Tree, message);
+            return Err(err.into());
+        }
+        tree_entry.id()
+    };
+    let blob = repo.find_blob(id)?;
     let id = blob.id().to_string();
     let content = std::str::from_utf8(blob.content())
         .with_context(|| "it is not in UTF-8")?
@@ -2798,7 +2810,8 @@ mod tests {
             ProxyResponse, ProxyRpcHandler,
         },
         source_control::{
-            DiffInfo, FileDiff, FileDiffKind, OldText, ReviewBase, ReviewError,
+            DiffInfo, FileDiff, FileDiffKind, INDEX, OldText, ReviewBase,
+            ReviewError,
         },
     };
     use lsp_types::{InlineCompletionTriggerKind, Location, Position, Range, Url};
@@ -4700,6 +4713,18 @@ mod tests {
         }
         let why = OldText::Unreadable("it is not in UTF-8".into());
         assert_eq!(of(&latin, "head"), why);
+
+        fs::write(&file, "staged").unwrap();
+        git(folder.path(), &["add", "a.txt"], None);
+        fs::write(&file, "on disk").unwrap();
+        fs::write(folder.path().join("new.txt"), "").unwrap();
+        assert_eq!(of(&file, INDEX), OldText::Text("staged".into()));
+        assert_eq!(of(&file, "head"), OldText::Text("second".into()));
+        assert_eq!(of(&latin, INDEX), why);
+        for name in ["new.txt", "sub"] {
+            let path = folder.path().join(name);
+            assert_eq!(of(&path, INDEX), OldText::Absent, "{name}");
+        }
     }
 
     #[test]

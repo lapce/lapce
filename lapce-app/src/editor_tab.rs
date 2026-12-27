@@ -293,13 +293,12 @@ impl EditorTabChild {
                                     )
                                 });
                             match content {
-                                DocContent::File { path, .. } => {
-                                    Some((path, is_pristine, mark))
-                                }
-                                DocContent::Local => None,
-                                DocContent::History(_) => None,
                                 DocContent::Scratch { name, .. } => {
                                     Some((PathBuf::from(name), is_pristine, ""))
+                                }
+                                content => {
+                                    let path = content.path_now()?.clone();
+                                    Some((path, is_pristine, mark))
                                 }
                             }
                         })
