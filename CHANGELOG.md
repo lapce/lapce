@@ -27,13 +27,13 @@
 
 ### Bug Fixes
 
-- An entry of a list in the Settings, as of the colour theme, can be picked again, by a click and by the keys: Up, Down, Home and End mark one, Enter picks it and Escape closes the list. The list opens at the current entry
-- The Settings show the current place of a tab's close button, and not another one
 - Closing a diff asks whether to save unsaved text that no other tab has, of either side, as closing a file does. The text was lost. A diff keeps it over a restart too, and a tab in italics that has such text does not give way to the next file
 - Typing in a commit message of thousands of lines is as quick as in a short one, and undo after a commit no longer brings the message back
 - Cut, Copy, Paste, Undo and Redo of the window's Edit menu act on the field or terminal that has the focus, and no longer on the file behind it
 - Tab goes from the commit message on to the files' ticks, and Space sets one
 - Tab goes from the open list of a setting on to the next setting, and Shift+Tab back to its box
+- An entry of a list in the Settings, as of the colour theme, can be picked again, by a click and by the keys: Up, Down, Home and End mark one, Enter picks it and Escape closes the list. The list opens at the current entry
+- The Settings show the current place of a tab's close button, and not another one
 - Fix the code in a hover box being in two fonts where only parts of it have a colour
 - Fix a letter typed over selections that touch leaving a single caret, and a closing bracket typed over a selection not taking its place
 - Fix a list going back to a row that was cut off when it is scrolled right after a click on that row
