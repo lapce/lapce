@@ -3707,6 +3707,24 @@ impl EditorData {
     }
 }
 
+impl EditorData {
+    /// Where the input method's window goes round, in the window: the rows of what is composed,
+    /// or of the caret.
+    pub fn input_method_area(&self) -> Rect {
+        let offset = self.cursor().with_untracked(|c| c.offset());
+        let at = |affinity| self.editor.points_of_offset(offset, affinity);
+        let (start, _) = at(CursorAffinity::Backward);
+        let (end, end_below) = at(CursorAffinity::Forward);
+        let (x0, x1) = match start.y == end.y {
+            true => (start.x.min(end.x), start.x.max(end.x)),
+            false => (0.0, end.x),
+        };
+        let viewport = self.viewport().get_untracked();
+        Rect::new(x0, start.y, x1, end_below.y) - viewport.origin().to_vec2()
+            + self.window_origin().get_untracked().to_vec2()
+    }
+}
+
 impl KeyPressFocus for EditorData {
     fn get_mode(&self) -> Mode {
         if self.common.find.visual.get_untracked() && self.find_focus.get_untracked()
@@ -3897,6 +3915,9 @@ impl KeyPressFocus for EditorData {
             self.editor.clear_preedit();
         } else {
             let offset = self.cursor().with_untracked(|c| c.offset());
+            // The caret stands behind what is composed.
+            self.cursor()
+                .update(|c| c.set_latest_affinity(CursorAffinity::Forward));
             self.editor.set_preedit(text.to_string(), cursor, offset);
         }
     }

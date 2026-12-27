@@ -253,13 +253,10 @@ fn text_input_full<T: KeyPressFocus + 'static>(
 
                 let window_origin = window_origin.get();
                 let viewport = editor.viewport.get();
-                let origin = window_origin
-                    + Vec2::new(
-                        cursor_line.p1.x - viewport.x0,
-                        cursor_line.p1.y - viewport.y0,
-                    );
-                Window::current()
-                    .set_ime_cursor_area(origin, Size::new(800.0, 600.0));
+                let area = Rect::from_points(cursor_line.p0, cursor_line.p1)
+                    - viewport.origin().to_vec2()
+                    + window_origin.to_vec2();
+                Window::current().set_ime_cursor_area(area.origin(), area.size());
             }
         });
     }

@@ -28,6 +28,7 @@
 
 - Typing in a commit message of thousands of lines is as quick as in a short one, and undo after a commit no longer brings the message back
 - Tab goes from the commit message on to the files' ticks, and Space sets one
+- With an input method, its list of candidates is right below the line on macOS, and not 600 pixels further down or in the window's corner
 - Fix a crash with "RefCell already borrowed" on typing at the end of a long file whose lines are wrapped
 - Fix a crash on splitting an editor at the end of a long file whose lines are wrapped
 - Fix the two sides of a diff, its line numbers and its colours coming apart where a line wraps, and its last lines being out of reach
