@@ -5,7 +5,8 @@ use lapce_app::{panel::kind::PanelKind, window_tab::Focus};
 use crate::{
     driver::{Fixture, Lapce, has_node, nodes},
     tests::{
-        commit_message, lapce_focus, move_pointer, read_first_tab, with_first_tab,
+        commit_message, lapce_focus, move_pointer, read_first_tab,
+        repository_to_commit_in, with_first_tab,
     },
 };
 
@@ -241,6 +242,35 @@ pub fn tab_goes_from_the_commit_box_to_the_ticks_of_the_files_and_back() {
     lapce.press_key("Tab", &["shift"]);
     box_has_the_focus(&mut lapce, "Shift+Tab");
     assert_eq!(commit_message(&lapce), "");
+}
+
+/// floem gives its focus to a label that is clicked, which has no use for keys.
+pub fn a_click_beside_the_commit_box_leaves_the_keys_to_it() {
+    let mut lapce = Lapce::start(repository_to_commit_in());
+    lapce.wait_for("the change mark", |o| {
+        has_node(o, "Button \"Source Control\" value=\"main*\"")
+    });
+    lapce.open_source_control();
+    lapce.settle();
+    let the_box = lapce.node_bounds("MultilineTextInput \"Commit Message\"");
+    click_the_box(&mut lapce, the_box);
+    lapce.type_keys("a");
+    for text in ["ab", "abb"] {
+        lapce.click_node("Label value=\"Changes\"");
+        lapce.type_keys("b");
+        lapce.settle();
+        assert_eq!(commit_message(&lapce), text);
+        box_has_the_focus(&mut lapce, "a click on the heading");
+    }
+    lapce.click_node("Label value=\"Commit\"");
+    lapce.wait_for("no change mark", |o| {
+        has_node(o, "Button \"Source Control\" value=\"main\"")
+    });
+    assert_eq!(commit_message(&lapce), "");
+    lapce.type_keys("next");
+    lapce.settle();
+    assert_eq!(commit_message(&lapce), "next");
+    box_has_the_focus(&mut lapce, "a click on Commit");
 }
 
 pub fn a_right_click_in_the_commit_box_shows_its_menu() {

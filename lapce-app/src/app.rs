@@ -853,13 +853,18 @@ impl AppData {
                 });
                 let outside_targets =
                     focused != Some(view_id) && tab.is_some() && holder.is_none();
-                // A control beside a field that edits itself, which Tab goes on to from there.
+                // A control beside a field that edits itself, which Tab goes on to from there. A
+                // click gives the focus to a label too, which has no use for keys.
                 let beside_field = tab.as_ref().is_some_and(|tab| {
                     tab.focus_target()
                         .is_some_and(|target| target.edits_itself())
                 }) && holder
                     .as_ref()
-                    .is_some_and(|(_, view)| focused != Some(*view));
+                    .is_some_and(|(_, view)| focused != Some(*view))
+                    && focused.is_some_and(|view| {
+                        view.focus_nav_meta_for_element(view.element_id())
+                            .is_some_and(|meta| meta.keyboard_navigable)
+                    });
                 let nothing_focused = focused.is_none();
                 let pocket = !on_previous
                     && !nothing_focused
