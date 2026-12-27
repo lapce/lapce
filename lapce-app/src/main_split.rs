@@ -11,14 +11,13 @@ use floem::{
     file::{FileDialog, FileInfo},
     peniko::kurbo::{Point, Rect, Vec2},
     reactive::{Effect, Memo, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
-    ui_events::keyboard::Modifiers,
     views::editor::id::EditorId,
 };
 use floem_rope::Rope;
 use itertools::Itertools;
 use lapce_core::{
-    buffer::rope_text::RopeText, command::FocusCommand, cursor::Cursor,
-    rope_text_pos::RopeTextPosition, selection::Selection,
+    buffer::rope_text::RopeText, cursor::Cursor, rope_text_pos::RopeTextPosition,
+    selection::Selection,
 };
 use lapce_rpc::{
     RpcError,
@@ -28,7 +27,7 @@ use lapce_rpc::{
     file::path_after_rename,
     plugin::{PluginId, VoltID},
     proxy::ProxyResponse,
-    source_control::HEAD,
+    source_control::{HEAD, INDEX},
 };
 use lsp_types::{
     CodeAction, CodeActionOrCommand, DiagnosticSeverity, DocumentChangeOperation,
@@ -378,6 +377,7 @@ impl Editors {
 }
 
 /// The text of a document that a session kept, since it was not saved.
+#[derive(Clone, Serialize, Deserialize)]
 pub struct UnsavedText {
     pub text: String,
     pub was_on_disk: bool,
@@ -785,6 +785,10 @@ impl MainSplitData {
         let cx = self.scope;
         let doc = self.docs.with_untracked(|docs| docs.get(&path).cloned());
         if let Some(doc) = doc {
+            // In a session of an older Lapce a diff before the file's tab does not have the text.
+            if !doc.loaded() && doc.kept.borrow().is_none() {
+                doc.kept.replace(unsaved);
+            }
             (doc, false)
         } else {
             let diagnostic_data = self.get_diagnostic_data(&path);
@@ -797,6 +801,7 @@ impl MainSplitData {
                 self.common.clone(),
             );
             let doc = Rc::new(doc);
+            doc.kept.replace(unsaved);
             self.docs.update(|docs| {
                 docs.insert(path.clone(), doc.clone());
             });
@@ -812,6 +817,7 @@ impl MainSplitData {
                         text_from,
                     }) = result
                     {
+                        let unsaved = local_doc.kept.take();
                         local_doc.was_on_disk.set(on_disk);
                         *local_doc.text_from.borrow_mut() = text_from.clone();
                         local_doc.init_content(Rope::from(content));
@@ -851,6 +857,35 @@ impl MainSplitData {
             doc.get_document_symbol();
             (doc, true)
         }
+    }
+
+    /// The untitled document `name`. `unsaved` is what a session kept of it.
+    pub fn get_scratch_doc(
+        &self,
+        name: &str,
+        unsaved: Option<UnsavedText>,
+    ) -> Rc<Doc> {
+        let open = |docs: &im::HashMap<String, Rc<Doc>>| docs.get(name).cloned();
+        if let Some(doc) = self.scratch_docs.with_untracked(open) {
+            return doc;
+        }
+        let content = DocContent::Scratch {
+            id: BufferId::next(),
+            name: name.to_string(),
+        };
+        let doc = Rc::new(Doc::new_content(
+            self.scope,
+            content,
+            self.editors,
+            self.common.clone(),
+        ));
+        if let Some(unsaved) = unsaved {
+            doc.reload(Rope::from(unsaved.text), false);
+        }
+        self.scratch_docs.update(|docs| {
+            docs.insert(name.to_string(), doc.clone());
+        });
+        doc
     }
 
     pub fn go_to_location(
@@ -894,21 +929,35 @@ impl MainSplitData {
         }
     }
 
-    pub fn open_file_changes(&self, old: DocHistory, path: PathBuf) {
-        let (right, _) = self.get_doc(path, None);
-        let left =
-            Doc::of_a_commit(self.scope, old, self.editors, self.common.clone());
+    /// The new side is that of git's index for a file that `is_left_out` of the disk.
+    pub fn open_file_changes(
+        &self,
+        old: DocHistory,
+        path: PathBuf,
+        is_left_out: bool,
+    ) {
+        let of_a_commit = |history| {
+            Doc::of_a_commit(self.scope, history, self.editors, self.common.clone())
+        };
+        let right = if is_left_out {
+            let version = INDEX.to_string();
+            of_a_commit(DocHistory { path, version })
+        } else {
+            self.get_doc(path, None).0
+        };
+        let left = of_a_commit(old);
 
         self.get_editor_tab_child(
             EditorTabChildSource::DiffEditor {
                 left: left.clone(),
-                right,
+                right: right.clone(),
             },
             false,
             false,
         );
         // A diff that was open already has its own.
         self.let_go_of_head(&left);
+        self.let_go_of_head(&right);
     }
 
     /// The diff that is the active tab, tracked.
@@ -928,7 +977,14 @@ impl MainSplitData {
             Some(diff) => diff.right,
             None => self.active_editor.get_untracked()?,
         };
-        editor.doc().content.get_untracked().path().cloned()
+        editor.doc().content.get_untracked().path_now().cloned()
+    }
+
+    /// Reads those texts of diffs anew that are the ones in git's index.
+    pub fn follow_index(&self) {
+        for (_, diff) in self.diff_editors.get_untracked() {
+            diff.right.doc().follow_index();
+        }
     }
 
     /// Has the diffs since a commit go on with that of `to`, in their tabs, but for those since
@@ -941,7 +997,8 @@ impl MainSplitData {
                 continue;
             };
             let new = diff.right.doc().content.get_untracked();
-            let Some(path) = new.path().filter(|_| history.version != HEAD) else {
+            let Some(path) = new.path_now().filter(|_| history.version != HEAD)
+            else {
                 continue;
             };
             let goes_to = DocHistory {
@@ -1056,6 +1113,9 @@ impl MainSplitData {
             editor_tab
         };
 
+        let gives_way = |child: &EditorTabChild| {
+            self.editor_tab_child_close_warning(child, &[]).is_none()
+        };
         let is_same_diff_editor =
             |diff_editor_id: &DiffEditorId, left: &Rc<Doc>, right: &Rc<Doc>| {
                 diff_editors
@@ -1146,6 +1206,7 @@ impl MainSplitData {
                                         .get_unconfirmed_editor_tab_child(
                                             editors,
                                             &diff_editors,
+                                            gives_way,
                                         )
                                         .map(|(i, _)| i)
                                 }
@@ -1174,6 +1235,7 @@ impl MainSplitData {
                                 .get_unconfirmed_editor_tab_child(
                                     editors,
                                     &diff_editors,
+                                    gives_way,
                                 )
                                 .map(|(i, _)| i)
                         })
@@ -1188,6 +1250,7 @@ impl MainSplitData {
                                 .get_unconfirmed_editor_tab_child(
                                     editors,
                                     &diff_editors,
+                                    gives_way,
                                 )
                                 .map(|(i, _)| i)
                         })
@@ -1210,6 +1273,7 @@ impl MainSplitData {
                                 .get_unconfirmed_editor_tab_child(
                                     editors,
                                     &diff_editors,
+                                    gives_way,
                                 )
                                 .map(|(i, _)| i)
                         })
@@ -1235,6 +1299,7 @@ impl MainSplitData {
                                 .get_unconfirmed_editor_tab_child(
                                     editors,
                                     &diff_editors,
+                                    gives_way,
                                 )
                                 .map(|(i, _)| i)
                         })
@@ -1257,6 +1322,7 @@ impl MainSplitData {
                                 .get_unconfirmed_editor_tab_child(
                                     editors,
                                     &diff_editors,
+                                    gives_way,
                                 )
                                 .map(|(i, _)| i)
                         })
@@ -1283,6 +1349,7 @@ impl MainSplitData {
                                 .get_unconfirmed_editor_tab_child(
                                     editors,
                                     &diff_editors,
+                                    gives_way,
                                 )
                                 .map(|(i, _)| i)
                         })
@@ -2146,57 +2213,68 @@ impl MainSplitData {
         let editor_tab = editor_tabs.get(&editor_tab_id).copied()?;
         let editor_tab = editor_tab.get_untracked();
         for (_, _, child) in editor_tab.children {
-            self.editor_tab_child_close(editor_tab_id, child, false);
+            self.editor_tab_child_close(editor_tab_id, child, &[]);
         }
 
         Some(())
     }
 
+    /// The first unsaved text that goes with `child`, since no other tab has it. `given_up` are the
+    /// revisions of documents that need no question any more.
     fn editor_tab_child_close_warning(
         &self,
         child: &EditorTabChild,
+        given_up: &[(BufferId, u64)],
     ) -> Option<(String, Rc<Doc>, EditorData)> {
-        match child {
+        let own = match child {
             EditorTabChild::Editor(editor_id) => {
-                let editor = self.editors.editor_untracked(*editor_id)?;
-                let doc = editor.doc();
-                let doc_content = doc.content.get_untracked();
-                let is_dirty = !doc.is_pristine();
-                if is_dirty {
-                    let exists = self.editors.with_editors_untracked(|editors| {
-                        editors.iter().any(|(id, editor)| {
-                            let Some(doc) = editor.try_doc_untracked() else {
-                                return false;
-                            };
-                            id != editor_id
-                                && doc.content.with_untracked(|content| {
-                                    content == &doc_content
-                                })
-                        })
-                    });
-                    if !exists {
-                        return match doc_content {
-                            DocContent::File { path, .. } => Some((
-                                path.file_name()?.to_str()?.to_string(),
-                                doc,
-                                editor,
-                            )),
-                            DocContent::Local => None,
-                            DocContent::History(_) => None,
-                            DocContent::Scratch { name, .. } => {
-                                Some((name, doc, editor))
-                            }
-                        };
-                    }
-                }
-                None
+                vec![self.editors.editor_untracked(*editor_id)?]
             }
-            EditorTabChild::DiffEditor(_) => None,
-            EditorTabChild::Settings(_) => None,
-            EditorTabChild::ThemeColorSettings(_) => None,
-            EditorTabChild::Keymap(_) => None,
-            EditorTabChild::Volt(_, _) => None,
-        }
+            EditorTabChild::DiffEditor(diff_editor_id) => {
+                self.diff_editors.with_untracked(|diff_editors| {
+                    let diff = diff_editors.get(diff_editor_id)?;
+                    Some(vec![diff.left.clone(), diff.right.clone()])
+                })?
+            }
+            EditorTabChild::Settings(_)
+            | EditorTabChild::ThemeColorSettings(_)
+            | EditorTabChild::Keymap(_)
+            | EditorTabChild::Volt(_, _) => return None,
+        };
+        own.iter().find_map(|editor| {
+            let doc = editor.doc();
+            if doc.is_pristine() || given_up.contains(&(doc.buffer_id, doc.rev())) {
+                return None;
+            }
+            let doc_content = doc.content.get_untracked();
+            let exists = self.editors.with_editors_untracked(|editors| {
+                editors.iter().any(|(id, editor)| {
+                    // The palette's preview keeps the last document it showed.
+                    let is_in_a_tab =
+                        editor.editor_tab_id.with_untracked(Option::is_some)
+                            || editor.diff_editor_id.with_untracked(Option::is_some);
+                    let Some(doc) = editor.try_doc_untracked() else {
+                        return false;
+                    };
+                    is_in_a_tab
+                        && own.iter().all(|own| own.id() != *id)
+                        && doc
+                            .content
+                            .with_untracked(|content| content == &doc_content)
+                })
+            });
+            if exists {
+                return None;
+            }
+            let name = match doc_content {
+                DocContent::File { path, .. } => {
+                    path.file_name()?.to_str()?.to_string()
+                }
+                DocContent::Scratch { name, .. } => name,
+                DocContent::Local | DocContent::History(_) => return None,
+            };
+            Some((name, doc, editor.clone()))
+        })
     }
 
     pub fn split_exchange_active(&self) -> Option<()> {
@@ -2225,7 +2303,7 @@ impl MainSplitData {
         let (_, _, child) = editor_tab.with_untracked(|editor_tab| {
             editor_tab.children.get(editor_tab.active).cloned()
         })?;
-        self.editor_tab_child_close(active_editor_tab, child, false);
+        self.editor_tab_child_close(active_editor_tab, child, &[]);
         Some(())
     }
 
@@ -2278,126 +2356,143 @@ impl MainSplitData {
             }
         };
         for child_tab in tabs_to_close {
-            self.editor_tab_child_close(editor_tab_id, child_tab, false);
+            self.editor_tab_child_close(editor_tab_id, child_tab, &[]);
         }
         Some(())
     }
 
+    /// Asks first about unsaved text that no other tab has, other than `given_up`.
     pub fn editor_tab_child_close(
         &self,
         editor_tab_id: EditorTabId,
         child: EditorTabChild,
-        force: bool,
+        given_up: &[(BufferId, u64)],
     ) -> Option<()> {
-        if !force {
-            if let Some((name, doc, editor)) =
-                self.editor_tab_child_close_warning(&child)
-            {
-                let internal_command = self.common.internal_command;
-                let main_split = self.clone();
+        if let Some((name, doc, editor)) =
+            self.editor_tab_child_close_warning(&child, given_up)
+        {
+            let internal_command = self.common.internal_command;
+            let main_split = self.clone();
 
-                let doc_content = doc.content.get_untracked();
-                let save_button = match doc_content {
-                    DocContent::Scratch { .. } => {
+            let doc_content = doc.content.get_untracked();
+            let save_button = match doc_content {
+                DocContent::Scratch { .. } => {
+                    let child = child.clone();
+                    let doc = doc.clone();
+                    let given_up = given_up.to_vec();
+                    let save_action = Rc::new(move || {
                         let child = child.clone();
+                        let given_up = given_up.clone();
+                        let main_split = main_split.clone();
                         let doc = doc.clone();
-                        let save_action = Rc::new(move || {
-                            let child = child.clone();
-                            let main_split = main_split.clone();
-                            let doc = doc.clone();
-                            internal_command.send(InternalCommand::HideAlert);
-                            FileDialog::new().title("Save File").save(
-                                move |file: Option<FileInfo>| {
-                                    let main_split = main_split.clone();
-                                    let child = child.clone();
-                                    let local_main_split = main_split.clone();
-                                    if let Some(file) = file {
-                                        main_split.save_as(
-                                            doc.clone(),
-                                            if let Some(path) =
-                                                file.paths().last().cloned()
-                                            {
-                                                path
-                                            } else {
-                                                tracing::error!("No path");
-                                                return;
-                                            },
-                                            move || {
-                                                local_main_split
-                                                    .clone()
-                                                    .editor_tab_child_close(
-                                                        editor_tab_id,
-                                                        child.clone(),
-                                                        false,
-                                                    );
-                                            },
-                                        );
-                                    }
-                                },
-                            );
-                        });
-                        Some(AlertButton {
-                            text: "Save".to_string(),
-                            action: save_action,
-                        })
-                    }
-                    DocContent::File { .. } => {
-                        let editor = editor.clone();
-                        let editors = self.editors;
-                        let editor_id = editor.id();
-                        let save_action = Rc::new(move || {
-                            internal_command.send(InternalCommand::HideAlert);
-                            editor.save(false, move || {
-                                if let Some(editor) =
-                                    editors.editor_untracked(editor_id)
-                                {
-                                    editor.clone().run_focus_command(
-                                        &FocusCommand::SplitClose,
-                                        None,
-                                        Modifiers::empty(),
+                        internal_command.send(InternalCommand::HideAlert);
+                        FileDialog::new().title("Save File").save(
+                            move |file: Option<FileInfo>| {
+                                let main_split = main_split.clone();
+                                let child = child.clone();
+                                let given_up = given_up.clone();
+                                let local_main_split = main_split.clone();
+                                if let Some(file) = file {
+                                    main_split.save_as(
+                                        doc.clone(),
+                                        if let Some(path) =
+                                            file.paths().last().cloned()
+                                        {
+                                            path
+                                        } else {
+                                            tracing::error!("No path");
+                                            return;
+                                        },
+                                        move || {
+                                            local_main_split
+                                                .clone()
+                                                .editor_tab_child_close(
+                                                    editor_tab_id,
+                                                    child.clone(),
+                                                    &given_up,
+                                                );
+                                        },
                                     );
                                 }
-                            });
-                        });
-                        Some(AlertButton {
-                            text: "Save".to_string(),
-                            action: save_action,
-                        })
-                    }
-                    DocContent::Local => None,
-                    DocContent::History(_) => None,
-                };
-                if let Some(save_button) = save_button {
-                    let main_split = self.clone();
-                    let child = child.clone();
-                    self.common
-                        .internal_command
-                        .send(InternalCommand::ShowAlert {
-                            title: format!(
-                                "Do you want to save the changes you made to {name}?"
-                            ),
-                            msg: "Your changes will be lost if you don't save them."
-                                .to_string(),
-                            buttons: vec![
-                                save_button,
-                                AlertButton {
-                                    text: "Don't Save".to_string(),
-                                    action: Rc::new(move || {
-                                        internal_command
-                                            .send(InternalCommand::HideAlert);
-                                        main_split.editor_tab_child_close(
-                                            editor_tab_id,
-                                            child.clone(),
-                                            true,
-                                        );
-                                    }),
-                                },
-                            ],
-                        });
+                            },
+                        );
+                    });
+                    Some(AlertButton {
+                        text: "Save".to_string(),
+                        action: save_action,
+                    })
                 }
-
-                return Some(());
+                DocContent::File { .. } => {
+                    let editor = editor.clone();
+                    let editors = self.editors;
+                    let editor_id = editor.id();
+                    let child = child.clone();
+                    let given_up = given_up.to_vec();
+                    let save_action = Rc::new(move || {
+                        internal_command.send(InternalCommand::HideAlert);
+                        let main_split = main_split.clone();
+                        let child = child.clone();
+                        let given_up = given_up.clone();
+                        editor.save(false, move || {
+                            // The tab can have been closed or moved since.
+                            let Some(editor) = editors.editor_untracked(editor_id)
+                            else {
+                                return;
+                            };
+                            let of_diff = editor.diff_editor_id.get_untracked();
+                            let editor_tab_id = editor
+                                .editor_tab_id
+                                .get_untracked()
+                                .or(of_diff.map(|(id, _)| id));
+                            if let Some(editor_tab_id) = editor_tab_id {
+                                main_split.editor_tab_child_close(
+                                    editor_tab_id,
+                                    child.clone(),
+                                    &given_up,
+                                );
+                            }
+                        });
+                    });
+                    Some(AlertButton {
+                        text: "Save".to_string(),
+                        action: save_action,
+                    })
+                }
+                DocContent::Local => None,
+                DocContent::History(_) => None,
+            };
+            if let Some(save_button) = save_button {
+                let main_split = self.clone();
+                let child = child.clone();
+                let mut given_up = given_up.to_vec();
+                given_up.push((doc.buffer_id, doc.rev()));
+                self.common
+                    .internal_command
+                    .send(InternalCommand::ShowAlert {
+                        title: format!(
+                            "Do you want to save the changes you made to {name}?"
+                        ),
+                        msg: "Your changes will be lost if you don't save them."
+                            .to_string(),
+                        buttons: vec![
+                            save_button,
+                            AlertButton {
+                                text: "Don't Save".to_string(),
+                                action: Rc::new(move || {
+                                    internal_command
+                                        .send(InternalCommand::HideAlert);
+                                    main_split.editor_tab_child_close(
+                                        editor_tab_id,
+                                        child.clone(),
+                                        &given_up,
+                                    );
+                                }),
+                            },
+                        ],
+                    });
             }
+
+            return Some(());
         }
 
         let editor_tabs = self.editor_tabs.get_untracked();
@@ -2667,7 +2762,7 @@ impl MainSplitData {
             }
         }
         for (id, child) in tabs {
-            self.editor_tab_child_close(id, child, false);
+            self.editor_tab_child_close(id, child, &[]);
         }
     }
 

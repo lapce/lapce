@@ -32,6 +32,7 @@
 - The arrow keys, Home and End work in a terminal's program that asks for its own form of them, as `less` does
 - Cmd and a click open a file named in a terminal on macOS, as in the editor. It was Ctrl
 - A selection in a terminal is drawn to the end of its lines, over colours too, and right where it began above the first row
+- Closing a diff asks whether to save unsaved text that no other tab has, of either side, as closing a file does. The text was lost. A diff keeps it over a restart too, and a tab in italics that has such text does not give way to the next file
 - Typing in a commit message of thousands of lines is as quick as in a short one, and undo after a commit no longer brings the message back
 - Cut, Copy, Paste, Undo and Redo of the window's Edit menu act on the field or terminal that has the focus, and no longer on the file behind it
 - Tab goes from the commit message on to the files' ticks, and Space sets one
