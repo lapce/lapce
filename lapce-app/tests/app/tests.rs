@@ -1130,6 +1130,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("an_editor_has_its_input_method_after_the_commit_box", commit_box::an_editor_has_its_input_method_after_the_commit_box),
     Test::headless_only("an_editor_in_normal_mode_has_no_input_method_after_the_commit_box", commit_box::an_editor_in_normal_mode_has_no_input_method_after_the_commit_box),
     Test::headless_only("tab_goes_from_the_commit_box_to_the_ticks_of_the_files_and_back", commit_box::tab_goes_from_the_commit_box_to_the_ticks_of_the_files_and_back),
+    Test::headless_only("a_click_beside_the_commit_box_leaves_the_keys_to_it", commit_box::a_click_beside_the_commit_box_leaves_the_keys_to_it),
     Test::headless_only("a_right_click_in_the_commit_box_shows_its_menu", commit_box::a_right_click_in_the_commit_box_shows_its_menu),
     #[cfg(target_os = "macos")]
     Test::headless_only("a_bound_key_with_option_is_lapces_in_the_commit_box", commit_box::a_bound_key_with_option_is_lapces_in_the_commit_box),
@@ -1140,6 +1141,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("an_input_method_writes_in_the_extension_search_and_the_editor_has_its_own_after_it", extension_search::an_input_method_writes_in_the_extension_search_and_the_editor_has_its_own_after_it),
     Test::headless_only("a_shortcut_of_two_keys_works_in_the_extension_search", extension_search::a_shortcut_of_two_keys_works_in_the_extension_search),
     Test::headless_only("tab_leaves_the_focus_in_the_extension_search", extension_search::tab_leaves_the_focus_in_the_extension_search),
+    Test::headless_only("a_click_beside_the_extension_search_leaves_the_keys_to_it", extension_search::a_click_beside_the_extension_search_leaves_the_keys_to_it),
     Test::headless_only("a_right_click_in_the_extension_search_shows_its_menu", extension_search::a_right_click_in_the_extension_search_shows_its_menu),
     Test::headless_only("the_edit_menu_edits_the_editor", edit_menu::the_edit_menu_edits_the_editor),
     Test::headless_only("the_edit_menu_edits_the_commit_message", edit_menu::the_edit_menu_edits_the_commit_message),
@@ -12679,7 +12681,7 @@ fn a_discard_outside_the_folder_of_a_repository_takes_its_row() {
 }
 
 /// A repository that knows who commits, with changed.txt changed.
-fn repository_to_commit_in() -> Fixture {
+pub fn repository_to_commit_in() -> Fixture {
     let fixture = repository(true);
     let folder = fixture.workspace();
     git_in(folder, &["config", "user.name", "Fixture"]);
