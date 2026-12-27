@@ -36,6 +36,7 @@ pub mod plugin;
 pub mod pointer;
 pub mod proxy;
 pub mod rename;
+pub mod review;
 pub mod settings;
 pub mod snippet;
 pub mod source_control;

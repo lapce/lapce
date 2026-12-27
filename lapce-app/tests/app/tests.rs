@@ -9,7 +9,7 @@ use crate::{
         CountingListener, Fixture, Lapce, bounds, count_nodes, find_node, has_node,
         logged, node_id, nodes, subtree,
     },
-    extension_search, first_line, line_errors, terminal, wrapped,
+    extension_search, first_line, line_errors, review, terminal, wrapped,
 };
 
 pub const ALL: &[Test] = &[
@@ -1205,6 +1205,11 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_split_diff_keeps_the_head_until_both_are_closed", diff::a_split_diff_keeps_the_head_until_both_are_closed),
     Test::headless_only("a_diff_asked_for_again_keeps_its_head", diff::a_diff_asked_for_again_keeps_its_head),
     Test::headless_only("another_file_in_a_diffs_tab_lets_go_of_the_firsts_head", diff::another_file_in_a_diffs_tab_lets_go_of_the_firsts_head),
+    Test::headless_only("the_changes_since_a_commit_have_its_text_and_the_live_file", review::the_changes_since_a_commit_have_its_text_and_the_live_file),
+    Test::headless_only("a_saved_diff_opens_at_its_commit", review::a_saved_diff_opens_at_its_commit),
+    Test::headless_only("an_old_text_that_cannot_be_read_is_told", review::an_old_text_that_cannot_be_read_is_told),
+    Test::headless_only("the_remote_url_of_an_old_text_has_its_commit", review::the_remote_url_of_an_old_text_has_its_commit),
+    Test::headless_only("a_review_takes_the_answers_to_the_base_it_has", review::a_review_takes_the_answers_to_the_base_it_has),
     Test::headless_only("a_closed_diff_lets_go_of_the_heads_text", diff::a_closed_diff_lets_go_of_the_heads_text),
     Test::headless_only("a_diff_that_wraps_at_a_fixed_width_stands_level", diff::a_diff_that_wraps_at_a_fixed_width_stands_level),
     Test::headless_only("a_diff_that_does_not_wrap_has_the_rows_of_line_separators", diff::a_diff_that_does_not_wrap_has_the_rows_of_line_separators),
@@ -8613,18 +8618,21 @@ fn a_request_right_after_the_start_finds_the_workspace() {
                 std::sync::mpsc::channel().0,
             );
             let sender = sender.clone();
-            proxy
-                .proxy_rpc
-                .get_buffer_head(path.clone(), move |answer| {
-                    sender.send(answer.unwrap_err().message).unwrap();
-                });
+            proxy.proxy_rpc.get_buffer_head(
+                path.clone(),
+                "head".into(),
+                move |answer| {
+                    sender.send(answer).unwrap();
+                },
+            );
         }
         // Nothing applies what these proxies tell, and a settle would wait for it.
         scope.dispose();
     });
     for _ in 0..20 {
         let answer = answers.recv_timeout(Duration::from_secs(20)).unwrap();
-        assert!(answer.starts_with("can't get file head"), "{answer}");
+        // Without a workspace it is an error.
+        assert!(answer.is_ok(), "{answer:?}");
     }
 }
 
@@ -12913,7 +12921,7 @@ fn inner_discards_a_new_file_above_the_opened_folder() {
 }
 
 /// Runs git in `folder` and answers with what it prints.
-fn git_in(folder: &std::path::Path, args: &[&str]) -> String {
+pub fn git_in(folder: &std::path::Path, args: &[&str]) -> String {
     let output = std::process::Command::new("git")
         .args(["-c", "user.name=Fixture"])
         .args(["-c", "user.email=fixture@example.invalid"])

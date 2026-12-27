@@ -1085,6 +1085,7 @@ pub fn open_changes(lapce: &mut Lapce, file: &str) {
     read_first_tab(lapce, move |tab| {
         let command = InternalCommand::OpenFileChanges {
             old: path.clone(),
+            version: "head".to_string(),
             path,
         };
         tab.common.internal_command.send(command);
@@ -2676,6 +2677,7 @@ pub fn a_heads_text_that_comes_after_the_close_finds_nobody() {
         let send = |command| tab.common.internal_command.send(command);
         send(InternalCommand::OpenFileChanges {
             old: path.clone(),
+            version: "head".to_string(),
             path,
         });
         let diffs = tab.main_split.diff_editors.get_untracked();

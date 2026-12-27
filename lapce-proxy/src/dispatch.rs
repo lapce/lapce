@@ -15,8 +15,9 @@ use anyhow::{Context, Result, anyhow, bail};
 use crossbeam_channel::Sender;
 use floem_rope::{Rope, find::is_multiline_regex};
 use git2::{
-    DiffFindOptions, DiffOptions, ErrorCode::NotFound, FileMode, IndexEntry,
-    IndexTime, Oid, Repository, RepositoryOpenFlags, Status, build::CheckoutBuilder,
+    DiffFindOptions, DiffOptions, ErrorClass, ErrorCode::NotFound, FileMode, Index,
+    IndexEntry, IndexEntryExtendedFlag, IndexEntryFlag, IndexTime, Oid, Repository,
+    RepositoryOpenFlags, Status, build::CheckoutBuilder,
 };
 use grep_matcher::{LineTerminator, Matcher};
 use grep_regex::RegexMatcherBuilder;
@@ -33,7 +34,7 @@ use lapce_rpc::{
         ProxyHandler, ProxyNotification, ProxyRequest, ProxyResponse,
         ProxyRpcHandler, SearchMatch,
     },
-    source_control::{DiffInfo, FileDiff},
+    source_control::{DiffInfo, FileDiff, HEAD, OldText},
     style::{LineStyle, SemanticStyles},
     terminal::TermId,
 };
@@ -49,6 +50,7 @@ use crate::{
     disk,
     plugin::{PluginCatalogRpcHandler, catalog::PluginCatalog},
     quiet_paths::when_quiet,
+    review::Reviews,
     terminal::{Terminal, TerminalSender},
     watcher::{FileWatcher, Notify, WatchToken},
 };
@@ -72,6 +74,7 @@ pub struct Dispatcher {
     file_watcher: FileWatcher,
     /// The state of git that the app was told last.
     last_diff: Arc<Mutex<DiffInfo>>,
+    reviews: Arc<Reviews>,
     window_id: usize,
     tab_id: usize,
 }
@@ -96,6 +99,7 @@ impl ProxyHandler for Dispatcher {
                     self.core_rpc.clone(),
                     self.proxy_rpc.clone(),
                     self.last_diff.clone(),
+                    self.reviews.clone(),
                 ));
                 self.report_git_changes();
                 if let Some(workspace) = self.workspace.as_ref() {
@@ -386,6 +390,14 @@ impl ProxyHandler for Dispatcher {
                     self.report_git_changes();
                 }
             }
+            Review { base } => {
+                self.reviews.want(base);
+                if let Some(workspace) = self.workspace.clone() {
+                    let core_rpc = self.core_rpc.clone();
+                    let reviews = self.reviews.clone();
+                    thread::spawn(move || reviews.look(&workspace, &core_rpc));
+                }
+            }
             GitInit {} => {
                 if let Some(workspace) = self.workspace.as_ref() {
                     match git_init(workspace) {
@@ -432,28 +444,10 @@ impl ProxyHandler for Dispatcher {
                     }),
                 );
             }
-            BufferHead { path } => {
+            BufferHead { path, version } => {
                 let result = if let Some(workspace) = self.workspace.as_ref() {
-                    match file_get_head(workspace, &path) {
-                        Ok((_blob_id, content)) => {
-                            Ok(ProxyResponse::BufferHeadResponse {
-                                version: "head".to_string(),
-                                content,
-                            })
-                        }
-                        Err(err) => {
-                            // No one who asks tells of it.
-                            if has_no_head(&err) {
-                                tracing::debug!("{}: {err}", path.display());
-                            } else {
-                                tracing::error!("{}: {err}", path.display());
-                            }
-                            Err(RpcError {
-                                code: 0,
-                                message: format!("can't get file head: {err}"),
-                            })
-                        }
-                    }
+                    let content = old_text(workspace, &path, &version);
+                    Ok(ProxyResponse::BufferHeadResponse { version, content })
                 } else {
                     tracing::error!("{}: no workspace set", path.display());
                     Err(RpcError {
@@ -572,9 +566,9 @@ impl ProxyHandler for Dispatcher {
                 };
                 self.respond_rpc(id, result);
             }
-            GitGetRemoteFileUrl { file } => {
+            GitGetRemoteFileUrl { file, version } => {
                 if let Some(workspace) = self.workspace.as_ref() {
-                    match git_get_remote_file_url(workspace, &file) {
+                    match git_get_remote_file_url(workspace, &file, &version) {
                         Ok(s) => self.proxy_rpc.handle_response(
                             id,
                             Ok(ProxyResponse::GitGetRemoteFileUrl { file_url: s }),
@@ -1362,6 +1356,7 @@ impl Dispatcher {
             terminals: HashMap::new(),
             file_watcher,
             last_diff: Default::default(),
+            reviews: Default::default(),
             window_id: 1,
             tab_id: 1,
         }
@@ -1393,8 +1388,10 @@ impl Dispatcher {
         };
         let core_rpc = self.core_rpc.clone();
         let last_diff = self.last_diff.clone();
+        let reviews = self.reviews.clone();
         thread::spawn(move || {
             report_git_changes(&workspace, &core_rpc, &last_diff);
+            reviews.look(&workspace, &core_rpc);
         });
     }
 
@@ -1623,6 +1620,7 @@ struct FileWatchNotifier {
     /// The copies of saves that have outlived them, so the explorer can show them.
     copies_that_stay: Arc<Mutex<HashSet<PathBuf>>>,
     last_diff: Arc<Mutex<DiffInfo>>,
+    reviews: Arc<Reviews>,
 }
 
 impl Notify for FileWatchNotifier {
@@ -1637,6 +1635,7 @@ impl FileWatchNotifier {
         core_rpc: CoreRpcHandler,
         proxy_rpc: ProxyRpcHandler,
         last_diff: Arc<Mutex<DiffInfo>>,
+        reviews: Arc<Reviews>,
     ) -> Self {
         let found = workspace
             .as_deref()
@@ -1657,6 +1656,7 @@ impl FileWatchNotifier {
             workspace_fs_change_handler: Arc::new(Mutex::new(None)),
             copies_that_stay: Default::default(),
             last_diff,
+            reviews,
         }
     }
 
@@ -1780,6 +1780,7 @@ impl FileWatchNotifier {
         let local_handler = self.workspace_fs_change_handler.clone();
         let core_rpc = self.core_rpc.clone();
         let last_diff = self.last_diff.clone();
+        let reviews = self.reviews.clone();
         let copies_that_stay = self.copies_that_stay.clone();
         thread::spawn(move || {
             thread::sleep(Duration::from_millis(500));
@@ -1817,6 +1818,7 @@ impl FileWatchNotifier {
             }
             if git_change {
                 report_git_changes(&workspace, &core_rpc, &last_diff);
+                reviews.look(&workspace, &core_rpc);
             }
         });
         *handler = Some(sender);
@@ -1929,9 +1931,13 @@ fn git_init(workspace_path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// How many pairs of a new and a deleted file are compared for a rename. Each is compared with each,
+/// and this runs after every save.
+pub(crate) const COMPARED_AT_MOST: usize = 200 * 200;
+
 /// The repository a workspace is in, with the paths its files have for Lapce.
-struct WorkspaceRepository {
-    repo: Repository,
+pub(crate) struct WorkspaceRepository {
+    pub(crate) repo: Repository,
     workspace: PathBuf,
     /// The workspace's own path in the repository, where it is in the repository's folder.
     inside: Option<PathBuf>,
@@ -1940,7 +1946,7 @@ struct WorkspaceRepository {
 }
 
 impl WorkspaceRepository {
-    fn of(workspace: &Path) -> Result<Self> {
+    pub(crate) fn of(workspace: &Path) -> Result<Self> {
         // `Repository::discover` forgets the folder of a `.git` file that names another.
         let repo = Repository::open_ext(
             workspace,
@@ -1975,7 +1981,7 @@ impl WorkspaceRepository {
     }
 
     /// The path of the file that git knows as `path`.
-    fn path_of(&self, path: &Path) -> PathBuf {
+    pub(crate) fn path_of(&self, path: &Path) -> PathBuf {
         self.inside
             .as_ref()
             .and_then(|inside| path.strip_prefix(inside).ok())
@@ -2000,6 +2006,71 @@ impl WorkspaceRepository {
         }
         Ok(path.strip_prefix(&self.root)?.to_path_buf())
     }
+
+    /// git's index. As for git itself, a file that a sparse checkout leaves out and that is on disk
+    /// after all is one like any other in it.
+    pub(crate) fn index(&self) -> Result<Index> {
+        let mut index = self.repo.index()?;
+        let config = self.repo.config()?;
+        let is_set = |name| config.get_bool(name).unwrap_or(false);
+        if !is_set("core.sparseCheckout")
+            || is_set("sparse.expectFilesOutsideOfPatterns")
+        {
+            return Ok(index);
+        }
+        let mut there = Vec::new();
+        // Of thousands of files, most are in a few folders that are not there.
+        let mut missing: Option<PathBuf> = None;
+        for mut entry in index.iter() {
+            let skipped = IndexEntryExtendedFlag::SKIP_WORKTREE.bits();
+            if entry.flags_extended & skipped == 0 {
+                continue;
+            }
+            let Some(path) = path_of_bytes(&entry.path) else {
+                continue;
+            };
+            if missing
+                .as_ref()
+                .is_some_and(|folder| path.starts_with(folder))
+            {
+                continue;
+            }
+            let is_there =
+                |path: &Path| self.root.join(path).symlink_metadata().is_ok();
+            if is_there(path) {
+                entry.flags_extended &= !skipped;
+                there.push(entry);
+            } else {
+                missing = path
+                    .ancestors()
+                    .take_while(|path| !is_there(path))
+                    .last()
+                    .map(Path::to_path_buf);
+            }
+        }
+        for entry in there {
+            index.add(&entry)?;
+        }
+        Ok(index)
+    }
+}
+
+fn path_of_bytes(path: &[u8]) -> Option<&Path> {
+    #[cfg(unix)]
+    let path = <std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(path);
+    #[cfg(not(unix))]
+    let path = std::str::from_utf8(path).ok()?;
+    Some(Path::new(path))
+}
+
+/// Whether git takes the file at `path` for unchanged, whatever is on disk: a sparse checkout leaves
+/// it out, or it was marked by `git update-index`.
+pub(crate) fn is_taken_as_unchanged(index: &Index, path: &Path) -> bool {
+    index.get_path(path, 0).is_some_and(|entry| {
+        entry.flags & IndexEntryFlag::VALID.bits() != 0
+            || entry.flags_extended & IndexEntryExtendedFlag::SKIP_WORKTREE.bits()
+                != 0
+    })
 }
 
 fn git_commit(
@@ -2009,11 +2080,18 @@ fn git_commit(
 ) -> Result<()> {
     let files = WorkspaceRepository::of(workspace_path)?;
     let repo = &files.repo;
-    let mut index = repo.index()?;
+    let mut index = files.index()?;
+    // The list can be older than what is left out.
+    let is_left_out = |index: &Index, path: &Path| {
+        let path = files.path_in_git(path);
+        path.is_ok_and(|path| is_taken_as_unchanged(index, &path))
+    };
     // Removals first: another file can be at the old path of a renamed one, and where git ignores
     // case the two names of one can be the same to it.
     for diff in &diffs {
-        if let FileDiff::Deleted(old) | FileDiff::Renamed { old, .. } = diff {
+        if let FileDiff::Deleted(old) | FileDiff::Renamed { old, .. } = diff
+            && !is_left_out(&index, old)
+        {
             files
                 .path_in_git(old)
                 .and_then(|old| Ok(index.remove_path(&old)?))
@@ -2024,11 +2102,15 @@ fn git_commit(
         match diff {
             FileDiff::Modified(new)
             | FileDiff::Added(new)
-            | FileDiff::Renamed { new, .. } => files
-                .path_in_git(new)
-                .and_then(|new| Ok(index.add_path(&new)?))
-                .with_context(|| files.name_of(new))?,
-            FileDiff::Deleted(_) => {}
+            | FileDiff::Renamed { new, .. }
+                if !is_left_out(&index, new) =>
+            {
+                files
+                    .path_in_git(new)
+                    .and_then(|new| Ok(index.add_path(&new)?))
+                    .with_context(|| files.name_of(new))?
+            }
+            _ => {}
         }
     }
     index.write()?;
@@ -2109,9 +2191,9 @@ fn git_discard_files_changes<'a>(
 ) -> Result<()> {
     let repository = WorkspaceRepository::of(workspace_path)?;
     let repo = &repository.repo;
-    let index = repo.index()?;
+    let mut index = repository.index()?;
     for path in files {
-        let discard = || {
+        let mut discard = || {
             let path = repository.path_in_git(path)?;
             let staged_stays = "The change is staged, and a discard leaves that";
             let Some(entry) = index.get_path(&path, 0) else {
@@ -2120,18 +2202,21 @@ fn git_discard_files_changes<'a>(
                 }
                 bail!("Not in git's index, so there is nothing to restore it from");
             };
-            if entry.mode != u32::from(FileMode::Commit) {
-                let is_link = entry.mode == u32::from(FileMode::Link);
-                make_way_for(repo, &path, is_link)?;
+            let is_left_out = is_taken_as_unchanged(&index, &path);
+            if !is_left_out {
+                if entry.mode != u32::from(FileMode::Commit) {
+                    let is_link = entry.mode == u32::from(FileMode::Link);
+                    make_way_for(repo, &path, is_link)?;
+                }
+                // A checkout with no path takes every file.
+                let mut checkout = CheckoutBuilder::new();
+                checkout
+                    .update_only(false)
+                    .force()
+                    .disable_pathspec_match(true)
+                    .path(&path);
+                repo.checkout_index(Some(&mut index), Some(&mut checkout))?;
             }
-            // A checkout with no path takes every file.
-            let mut checkout = CheckoutBuilder::new();
-            checkout
-                .update_only(false)
-                .force()
-                .disable_pathspec_match(true)
-                .path(&path);
-            repo.checkout_index(None, Some(&mut checkout))?;
             // libgit2 passes over a name it can't read, without an error.
             let changed =
                 Status::WT_MODIFIED | Status::WT_DELETED | Status::WT_TYPECHANGE;
@@ -2139,7 +2224,7 @@ fn git_discard_files_changes<'a>(
                 | Status::INDEX_MODIFIED
                 | Status::INDEX_TYPECHANGE;
             let status = repo.status_file(&path)?;
-            if status.intersects(changed) {
+            if status.intersects(changed) && !is_left_out {
                 bail!("The file is still changed");
             }
             if status.intersects(staged) {
@@ -2158,7 +2243,7 @@ fn git_discard_rename(workspace_path: &Path, old: &Path, new: &Path) -> Result<(
     let files = WorkspaceRepository::of(workspace_path)?;
     let (old_in_git, new_in_git) =
         (files.path_in_git(old)?, files.path_in_git(new)?);
-    let mut index = files.repo.index()?;
+    let mut index = files.index()?;
     // Before the look for `old`, which is the same entry where the case alone has changed and git
     // ignores it.
     if index.get_path(&new_in_git, 0).is_some() {
@@ -2167,27 +2252,12 @@ fn git_discard_rename(workspace_path: &Path, old: &Path, new: &Path) -> Result<(
     if index.get_path(&old_in_git, 0).is_none() {
         let head = files.repo.head()?.peel_to_tree()?;
         let entry = head.get_path(&old_in_git)?;
-        // git's paths have slashes on Windows too.
-        let names: Vec<_> = old_in_git
-            .components()
-            .map(|name| name.as_os_str().as_encoded_bytes())
-            .collect();
-        index.add(&IndexEntry {
-            ctime: IndexTime::new(0, 0),
-            mtime: IndexTime::new(0, 0),
-            dev: 0,
-            ino: 0,
-            mode: entry.filemode() as u32,
-            uid: 0,
-            gid: 0,
-            file_size: 0,
-            id: entry.id(),
-            flags: 0,
-            flags_extended: 0,
-            path: names.join(&b'/'),
-        })?;
+        index.add(&index_entry(&old_in_git, entry.id(), entry.filemode()))?;
     }
     index.write()?;
+    if is_taken_as_unchanged(&index, &old_in_git) {
+        return Ok(());
+    }
     match old.symlink_metadata() {
         // The folder `new` was in, if it was renamed into one of its own old name.
         Ok(found) if found.is_dir() => fs::remove_dir(old)?,
@@ -2204,6 +2274,29 @@ fn git_discard_rename(workspace_path: &Path, old: &Path, new: &Path) -> Result<(
         .checkout_index(Some(&mut index), Some(&mut checkout))?;
     old.symlink_metadata()?;
     Ok(())
+}
+
+/// An entry that says nothing of the file on disk, so git reads that.
+pub(crate) fn index_entry(path: &Path, id: Oid, mode: i32) -> IndexEntry {
+    // git's paths have slashes on Windows too.
+    let names: Vec<_> = path
+        .components()
+        .map(|name| name.as_os_str().as_encoded_bytes())
+        .collect();
+    IndexEntry {
+        ctime: IndexTime::new(0, 0),
+        mtime: IndexTime::new(0, 0),
+        dev: 0,
+        ino: 0,
+        mode: mode as u32,
+        uid: 0,
+        gid: 0,
+        file_size: 0,
+        id,
+        flags: 0,
+        flags_extended: 0,
+        path: names.join(&b'/'),
+    }
 }
 
 fn git_delta_format(
@@ -2278,11 +2371,12 @@ fn git_diff_new(workspace_path: &Path) -> Option<DiffInfo> {
         }
     }
 
+    let index = files.index().ok()?;
     let mut deltas = Vec::new();
     let mut diff_options = DiffOptions::new();
     let diff = repo
         .diff_index_to_workdir(
-            None,
+            Some(&index),
             Some(
                 diff_options
                     .include_untracked(true)
@@ -2291,6 +2385,10 @@ fn git_diff_new(workspace_path: &Path) -> Option<DiffInfo> {
         )
         .ok()?;
     for delta in diff.deltas() {
+        let path = delta.old_file().path();
+        if path.is_some_and(|path| is_taken_as_unchanged(&index, path)) {
+            continue;
+        }
         if let Some(delta) = git_delta_format(&files, &delta) {
             deltas.push(delta);
         }
@@ -2299,7 +2397,9 @@ fn git_diff_new(workspace_path: &Path) -> Option<DiffInfo> {
     let head = repo.head().and_then(|head| head.peel_to_tree()).ok();
     // The new and the deleted ones in it, by git's names.
     let (mut added, mut deleted) = (Vec::new(), Vec::new());
-    if let Ok(staged_diff) = repo.diff_tree_to_index(head.as_ref(), None, None) {
+    if let Ok(staged_diff) =
+        repo.diff_tree_to_index(head.as_ref(), Some(&index), None)
+    {
         for delta in staged_diff.deltas() {
             let of_its_kind = match delta.status() {
                 git2::Delta::Added => Some(&mut added),
@@ -2343,8 +2443,6 @@ fn git_diff_new(workspace_path: &Path) -> Option<DiffInfo> {
 
     added.retain(|(i, _)| !renamed_deltas.contains(i));
     deleted.retain(|(i, _)| !renamed_deltas.contains(i));
-    // Each is compared with each, and this runs after every save.
-    const COMPARED_AT_MOST: usize = 200 * 200;
     if !added.is_empty()
         && !deleted.is_empty()
         && added.len() * deleted.len() <= COMPARED_AT_MOST
@@ -2396,21 +2494,59 @@ fn git_diff_new(workspace_path: &Path) -> Option<DiffInfo> {
     })
 }
 
-fn file_get_head(workspace_path: &Path, path: &Path) -> Result<(String, String)> {
+/// The commit that the app names `version`: [`HEAD`], or the id of one.
+fn commit_of<'a>(repo: &'a Repository, version: &str) -> Result<git2::Commit<'a>> {
+    Ok(match version {
+        HEAD => repo.head()?.peel_to_commit()?,
+        id => repo.find_commit(Oid::from_str(id)?)?,
+    })
+}
+
+fn old_text(workspace: &Path, path: &Path, version: &str) -> OldText {
+    match file_of_commit(workspace, path, version) {
+        Ok((_, text)) => OldText::Text(text),
+        Err(err) if has_no_head(&err) => {
+            tracing::debug!("{}: {err}", path.display());
+            OldText::Absent
+        }
+        Err(err) => {
+            tracing::error!("{}: {err}", path.display());
+            OldText::Unreadable(git_message(&err))
+        }
+    }
+}
+
+/// What `err` says, without the class and the code that git's own adds.
+pub(crate) fn git_message(err: &anyhow::Error) -> String {
+    match err.downcast_ref::<git2::Error>() {
+        Some(err) => err.message().to_string(),
+        None => err.to_string(),
+    }
+}
+
+/// The id and the text of the file at `path` in the commit `version`.
+fn file_of_commit(
+    workspace_path: &Path,
+    path: &Path,
+    version: &str,
+) -> Result<(String, String)> {
     let files = WorkspaceRepository::of(workspace_path)?;
     let repo = &files.repo;
-    let head = repo.head()?;
-    let tree = head.peel_to_tree()?;
+    let tree = commit_of(repo, version)?.tree()?;
     let tree_entry = tree.get_path(&files.path_in_git(path)?)?;
+    if tree_entry.kind() != Some(git2::ObjectType::Blob) {
+        let message = "it is a folder in that commit";
+        return Err(git2::Error::new(NotFound, ErrorClass::Tree, message).into());
+    }
     let blob = repo.find_blob(tree_entry.id())?;
     let id = blob.id().to_string();
     let content = std::str::from_utf8(blob.content())
-        .with_context(|| "content bytes to string")?
+        .with_context(|| "it is not in UTF-8")?
         .to_string();
     Ok((id, content))
 }
 
-/// Whether `err` of [`file_get_head`] says only that no commit has the file: git does not know it,
+/// Whether `err` of [`file_of_commit`] says only that no commit has the file: git does not know it,
 /// nothing is committed yet, or there is no repository.
 fn has_no_head(err: &anyhow::Error) -> bool {
     if err.is::<std::path::StripPrefixError>() {
@@ -2419,22 +2555,44 @@ fn has_no_head(err: &anyhow::Error) -> bool {
     err.downcast_ref::<git2::Error>().is_some_and(|err| {
         match (err.code(), err.class()) {
             // A file of the commit whose content is lost.
-            (NotFound, git2::ErrorClass::Odb) => false,
+            (NotFound, ErrorClass::Odb) => false,
             (NotFound | git2::ErrorCode::UnbornBranch, _) => true,
             _ => false,
         }
     })
 }
 
-fn git_get_remote_file_url(workspace_path: &Path, file: &Path) -> Result<String> {
+/// The remote of `branch`, or if it has none "origin", or the only one there is.
+fn remote_of<'a>(
+    repo: &'a Repository,
+    branch: &str,
+) -> Result<git2::Remote<'a>, git2::Error> {
+    let own = repo.branch_upstream_remote(branch).and_then(|name| {
+        repo.find_remote(name.as_str().map_err(|_| {
+            git2::Error::from_str("the name of the remote is not in UTF-8")
+        })?)
+    });
+    own.or_else(|err| {
+        if let Ok(origin) = repo.find_remote("origin") {
+            return Ok(origin);
+        }
+        let names = repo.remotes()?;
+        match names.iter().flatten().flatten().collect::<Vec<_>>()[..] {
+            [only] => repo.find_remote(only),
+            _ => Err(err),
+        }
+    })
+}
+
+fn git_get_remote_file_url(
+    workspace_path: &Path,
+    file: &Path,
+    version: &str,
+) -> Result<String> {
     let files = WorkspaceRepository::of(workspace_path)?;
     let repo = &files.repo;
     let head = repo.head()?;
-    let target_remote = repo.find_remote(
-        repo.branch_upstream_remote(head.name().unwrap())?
-            .as_str()
-            .unwrap(),
-    )?;
+    let target_remote = remote_of(repo, head.name()?)?;
 
     // Grab URL part of remote
     let remote = target_remote
@@ -2460,7 +2618,7 @@ fn git_get_remote_file_url(workspace_path: &Path, file: &Path) -> Result<String>
         remote_url.path()
     };
 
-    let commit = head.peel_to_commit()?.id();
+    let commit = commit_of(repo, version)?.id();
 
     let file_path = files.path_in_git(file)?;
     let names: Option<Vec<_>> = file_path
@@ -2590,6 +2748,19 @@ fn search_in_path(
     Ok(ProxyResponse::GlobalSearchResponse { matches })
 }
 
+/// The settings of who runs the tests are not to count.
+#[cfg(test)]
+pub(crate) fn leave_out_settings_of_the_user() {
+    static ALONE: std::sync::Once = std::sync::Once::new();
+    ALONE.call_once(|| {
+        use git2::ConfigLevel::{Global, ProgramData, System, XDG};
+        for level in [ProgramData, System, XDG, Global] {
+            // SAFETY: a test comes here before it opens a repository, which reads them.
+            unsafe { git2::opts::set_search_path(level, "") }.unwrap();
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use std::{
@@ -2611,18 +2782,28 @@ mod tests {
             PathRequest, ProxyHandler, ProxyNotification, ProxyRequest,
             ProxyResponse, ProxyRpcHandler,
         },
-        source_control::{DiffInfo, FileDiff, FileDiffKind},
+        source_control::{
+            DiffInfo, FileDiff, FileDiffKind, OldText, ReviewBase, ReviewError,
+        },
     };
     use lsp_types::{InlineCompletionTriggerKind, Location, Position, Range, Url};
     use parking_lot::Mutex;
 
     use super::{
         Dispatcher, FileWatchNotifier, FileWatcher, GIT_EVENT_TOKEN, Notify,
-        OPEN_FILE_EVENT_TOKEN, WORKSPACE_EVENT_TOKEN, WatchToken, file_get_head,
-        folder_to_await_in, git_commit, git_diff_new, git_discard_files_changes,
-        git_discard_rename, git_folders_outside, git_get_remote_file_url,
-        has_no_head, watch_workspace,
+        OPEN_FILE_EVENT_TOKEN, Reviews, WORKSPACE_EVENT_TOKEN, WatchToken,
+        file_of_commit, folder_to_await_in, git_commit, git_diff_new,
+        git_discard_files_changes, git_discard_rename, git_folders_outside,
+        git_get_remote_file_url, has_no_head, leave_out_settings_of_the_user,
+        old_text, watch_workspace,
     };
+
+    fn file_get_head(
+        workspace: &Path,
+        path: &Path,
+    ) -> anyhow::Result<(String, String)> {
+        file_of_commit(workspace, path, "head")
+    }
 
     /// Runs a proxy that has no plugin and no workspace.
     fn proxy() -> ProxyRpcHandler {
@@ -2668,7 +2849,10 @@ mod tests {
         use ProxyRequest::*;
         let p = || path.clone();
         let mut requests = vec![
-            BufferHead { path: p() },
+            BufferHead {
+                path: p(),
+                version: "head".into(),
+            },
             GetHover {
                 request_id: 1,
                 path: p(),
@@ -2682,7 +2866,10 @@ mod tests {
                 message: String::new(),
                 diffs: vec![FileDiff::Added(p())],
             },
-            GitGetRemoteFileUrl { file: p() },
+            GitGetRemoteFileUrl {
+                file: p(),
+                version: "head".into(),
+            },
             GetReferences {
                 path: p(),
                 position,
@@ -2848,6 +3035,7 @@ mod tests {
                 core_rpc.clone(),
                 ProxyRpcHandler::new(),
                 Default::default(),
+                Default::default(),
             );
             for event in events {
                 notifier.handle_workspace_fs_event(event.add_path(copy.clone()));
@@ -2954,15 +3142,7 @@ mod tests {
 
     /// A repository with one commit of `files`, each with its name as its text.
     fn repository(files: &[&str]) -> (tempfile::TempDir, git2::Repository) {
-        // The settings of who runs the tests are not to count.
-        static ALONE: std::sync::Once = std::sync::Once::new();
-        ALONE.call_once(|| {
-            use git2::ConfigLevel::{Global, ProgramData, System, XDG};
-            for level in [ProgramData, System, XDG, Global] {
-                // SAFETY: a test comes here before it opens a repository, which reads them.
-                unsafe { git2::opts::set_search_path(level, "") }.unwrap();
-            }
-        });
+        leave_out_settings_of_the_user();
         let folder = tempfile::tempdir().unwrap();
         let repo = git2::Repository::init(folder.path()).unwrap();
         let mut config = repo.config().unwrap();
@@ -3175,6 +3355,46 @@ mod tests {
     }
 
     #[test]
+    fn the_remote_url_has_its_commit_whatever_branch_is_checked_out() {
+        let (folder, repo) = repository(&["a.txt"]);
+        let first = repo.head().unwrap().peel_to_commit().unwrap().id();
+        let file = folder.path().join("a.txt");
+        fs::write(&file, "second").unwrap();
+        let diffs = vec![FileDiff::Modified(file.clone())];
+        git_commit(folder.path(), "second", diffs).unwrap();
+        let of = |version: &str| {
+            let url = git_get_remote_file_url(folder.path(), &file, version);
+            url.map_err(|err| err.to_string())
+        };
+        let add = |name: &str| {
+            let url = format!("https://example.invalid/{name}/a.git");
+            repo.remote(name, &url).unwrap();
+        };
+        let first = first.to_string();
+        let link = |name: &str| {
+            Ok(format!(
+                "https://example.invalid/{name}/a/blob/{first}/a.txt"
+            ))
+        };
+        assert!(of(&first).is_err(), "no remote");
+        add("alice");
+        assert_eq!(of(&first), link("alice"), "the only one");
+        add("bob");
+        assert!(of(&first).is_err(), "either of two");
+        add("origin");
+        assert_eq!(of(&first), link("origin"));
+        let branch = repo.head().unwrap().shorthand().unwrap().to_string();
+        let mut config = repo.config().unwrap();
+        config
+            .set_str(&format!("branch.{branch}.remote"), "bob")
+            .unwrap();
+        assert_eq!(of(&first), link("bob"), "the branch's own");
+        repo.set_head_detached(repo.head().unwrap().target().unwrap())
+            .unwrap();
+        assert_eq!(of(&first), link("origin"), "no branch");
+    }
+
+    #[test]
     fn the_remote_url_of_a_file_has_its_path_in_the_repository() {
         let (folder, repo) = repository(&["sub/a.txt"]);
         let branch = repo.head().unwrap().shorthand().unwrap().to_string();
@@ -3185,7 +3405,7 @@ mod tests {
             .set_str(&format!("branch.{branch}.remote"), "origin")
             .unwrap();
         let sub = folder.path().join("sub");
-        let url = git_get_remote_file_url(&sub, &sub.join("a.txt")).unwrap();
+        let url = git_get_remote_file_url(&sub, &sub.join("a.txt"), "head").unwrap();
         let commit = repo.head().unwrap().peel_to_commit().unwrap().id();
         assert_eq!(
             url,
@@ -3499,6 +3719,248 @@ mod tests {
             assert_eq!(committed(&repo), ["a.txt", "b.txt"], "{old} to {new}");
             assert_eq!(git_diff_new(root).unwrap().diffs, []);
         }
+    }
+
+    /// Runs the git of this machine, with `index` as its index if one is given.
+    #[track_caller]
+    fn git(root: &Path, args: &[&str], index: Option<&Path>) -> String {
+        let mut command = std::process::Command::new("git");
+        command
+            // `git status` would write what it finds in the index.
+            .arg("--no-optional-locks")
+            .args(args)
+            .current_dir(root)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", root.join("no-such-file"));
+        if let Some(index) = index {
+            command.env("GIT_INDEX_FILE", index);
+        }
+        let output = command.output().unwrap();
+        assert!(output.status.success(), "git {args:?}: {output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    /// The changes that `git status` lists.
+    #[track_caller]
+    fn status(root: &Path) -> Vec<FileDiff> {
+        let args = ["status", "--porcelain", "-z", "-uall", "--no-renames"];
+        let status = git(root, &args, None);
+        let mut diffs: Vec<_> = status
+            .split_terminator('\0')
+            .map(|line| {
+                let (kind, path) = line.split_at(3);
+                let path = root.join(path);
+                match kind {
+                    "?? " | "A  " => FileDiff::Added(path),
+                    " D " | "D  " => FileDiff::Deleted(path),
+                    " M " | "M  " => FileDiff::Modified(path),
+                    _ => panic!("{line}"),
+                }
+            })
+            .collect();
+        diffs.sort_by_key(|diff| diff.path().clone());
+        diffs
+    }
+
+    /// The tree of a commit by git of all that has changed.
+    #[track_caller]
+    fn tree_by_git(root: &Path, repo: &git2::Repository) -> String {
+        let held = tempfile::tempdir().unwrap();
+        let index = held.path().join("index");
+        fs::copy(repo.path().join("index"), &index).unwrap();
+        git(root, &["add", "-A", "--sparse"], Some(&index));
+        git(root, &["write-tree"], Some(&index)).trim().to_string()
+    }
+
+    /// One with d/x, d/y, e/y and e/z, of which git has checked out the folder e alone.
+    fn sparse_repository() -> (tempfile::TempDir, git2::Repository) {
+        let (folder, repo) = repository(&["d/x", "d/y", "e/y", "e/z"]);
+        name_a_committer(&repo);
+        git(folder.path(), &["sparse-checkout", "set", "e"], None);
+        assert!(!folder.path().join("d").exists());
+        (folder, repo)
+    }
+
+    fn write(root: &Path, name: &str, text: &str) {
+        let path = root.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    #[test]
+    fn a_sparse_checkout_has_the_changes_that_git_has() {
+        type Change = fn(&Path);
+        let changes: [(&str, Change); 12] = [
+            ("nothing", |_| {}),
+            ("an edit", |root| write(root, "e/y", "edited")),
+            ("a deleted file", |root| {
+                fs::remove_file(root.join("e/y")).unwrap();
+            }),
+            ("a new file with a text that is left out", |root| {
+                write(root, "e/new", "d/x");
+            }),
+            ("a file left out that is there, edited", |root| {
+                write(root, "d/x", "edited");
+            }),
+            ("one that is there, after one that is not", |root| {
+                write(root, "d/y", "edited");
+            }),
+            ("a file left out that is there, as committed", |root| {
+                write(root, "d/x", "d/x");
+            }),
+            ("a file left out that is there, and not to be", |root| {
+                let key = "sparse.expectFilesOutsideOfPatterns";
+                git(root, &["config", key, "true"], None);
+                write(root, "d/x", "edited");
+            }),
+            ("a file in the place of the folder left out", |root| {
+                write(root, "d", "a file");
+            }),
+            ("a folder in the place of a file left out", |root| {
+                write(root, "d/x/new", "new");
+            }),
+            ("a staged change of a file left out", |root| {
+                write(root, "d/x", "staged");
+                git(root, &["add", "--sparse", "d/x"], None);
+                git(root, &["sparse-checkout", "reapply"], None);
+                assert!(!root.join("d/x").exists());
+            }),
+            ("sparse no more, by the setting alone", |root| {
+                let args = ["config", "--worktree", "core.sparseCheckout", "false"];
+                git(root, &args, None);
+                write(root, "d/x", "edited");
+            }),
+        ];
+        for (what, change) in changes {
+            let (folder, repo) = sparse_repository();
+            let root = folder.path();
+            change(root);
+            assert_as_git(root, &repo, what);
+        }
+    }
+
+    #[test]
+    fn a_sparse_worktree_has_the_changes_that_git_has() {
+        let (_folder, repo) = repository(&["d/x", "d/y", "e/y"]);
+        name_a_committer(&repo);
+        let beside = tempfile::tempdir().unwrap();
+        let root = beside.path().join("tree");
+        let worktree = repo.worktree("tree", &root, None).unwrap();
+        git(&root, &["sparse-checkout", "set", "e"], None);
+        write(&root, "d/x", "edited");
+        write(&root, "e/y", "edited");
+        let repo = git2::Repository::open_from_worktree(&worktree).unwrap();
+        assert_as_git(&root, &repo, "a worktree");
+    }
+
+    #[test]
+    fn a_file_marked_as_unchanged_is_no_change() {
+        for mark in ["--assume-unchanged", "--skip-worktree"] {
+            let (folder, repo) = repository(&["a", "b", "c"]);
+            let root = folder.path();
+            name_a_committer(&repo);
+            git(root, &["update-index", mark, "a", "b"], None);
+            fs::remove_file(root.join("a")).unwrap();
+            write(root, "b", "edited");
+            write(root, "c", "edited");
+            assert_as_git(root, &repo, mark);
+
+            let tree = tree_by_git(root, &repo);
+            let old = vec![
+                FileDiff::Deleted(root.join("a")),
+                FileDiff::Modified(root.join("b")),
+            ];
+            git_commit(root, "By an old list", old).unwrap();
+            let commit = repo.head().unwrap().peel_to_commit().unwrap();
+            assert_eq!(commit.tree_id().to_string(), tree, "{mark}");
+        }
+    }
+
+    /// The list, a commit of it, and a commit of all files by a list of before.
+    #[track_caller]
+    fn assert_as_git(root: &Path, repo: &git2::Repository, what: &str) {
+        let diffs = git_diff_new(root).unwrap().diffs;
+        assert_eq!(diffs, status(root), "{what}");
+        let tree = tree_by_git(root, repo);
+        git_commit(root, "All of it", diffs).unwrap();
+        let commit = repo.head().unwrap().peel_to_commit().unwrap();
+        assert_eq!(commit.tree_id().to_string(), tree, "{what}");
+        assert_eq!(git_diff_new(root).unwrap().diffs, [], "{what}");
+        assert_eq!(status(root), [], "{what}");
+    }
+
+    #[test]
+    fn a_commit_by_an_old_list_keeps_what_is_left_out() {
+        let kinds: [fn(PathBuf, PathBuf) -> FileDiff; 3] = [
+            |path, _| FileDiff::Deleted(path),
+            |path, _| FileDiff::Modified(path),
+            |old, new| FileDiff::Renamed {
+                old,
+                new,
+                edited: false,
+            },
+        ];
+        for kind in kinds {
+            let (folder, repo) = sparse_repository();
+            let root = folder.path();
+            write(root, "e/new", "d/x");
+            let old = kind(root.join("d/x"), root.join("e/new"));
+            let is_renamed = matches!(old, FileDiff::Renamed { .. });
+            git_commit(root, "By an old list", vec![old.clone()]).unwrap();
+            let mut files = vec!["d/x", "d/y", "e/y", "e/z"];
+            if is_renamed {
+                files.insert(2, "e/new");
+            }
+            assert_eq!(committed(&repo), files, "{old:?}");
+            assert_eq!(git_diff_new(root).unwrap().diffs, status(root), "{old:?}");
+            let marks = git(root, &["ls-files", "-t", "d"], None);
+            assert_eq!(marks, "S d/x\nS d/y\n", "{old:?}");
+        }
+    }
+
+    #[test]
+    fn a_discard_by_an_old_list_leaves_out_what_is_left_out() {
+        let (folder, _repo) = sparse_repository();
+        let root = folder.path();
+        let (left_out, edited) = (root.join("d/x"), root.join("e/y"));
+        write(root, "e/y", "edited");
+        let files = [left_out.as_path(), edited.as_path()];
+        git_discard_files_changes(root, files.into_iter()).unwrap();
+        assert_eq!(fs::read_to_string(&edited).unwrap(), "e/y");
+        assert!(!root.join("d").exists());
+
+        write(root, "e/new", "d/x");
+        git(root, &["add", "e/new"], None);
+        git_discard_rename(root, &left_out, &root.join("e/new")).unwrap();
+        assert!(!root.join("d").exists());
+        assert_eq!(status(root), [FileDiff::Added(root.join("e/new"))]);
+
+        // There after all, so it is as any other.
+        write(root, "d/x", "edited");
+        git_discard_files_changes(root, [left_out.as_path()].into_iter()).unwrap();
+        assert_eq!(fs::read_to_string(&left_out).unwrap(), "d/x");
+    }
+
+    #[test]
+    fn a_commit_with_an_index_that_cannot_be_read_is_not_made() {
+        let (folder, repo) = sparse_repository();
+        let root = folder.path();
+        write(root, "e/y", "edited");
+        let diffs = git_diff_new(root).unwrap().diffs;
+        git(
+            root,
+            &["sparse-checkout", "set", "--sparse-index", "e"],
+            None,
+        );
+        assert!(git(root, &["ls-files", "--sparse"], None).contains("d/\n"));
+        let before = repo.head().unwrap().target();
+        let commit = ProxyRequest::GitCommit {
+            message: "With a sparse index".to_string(),
+            diffs,
+        };
+        let told = messages_after(root, |proxy| proxy.handle_request(1, commit));
+        assert_told(&told, "Git Commit failure: ", "sdir");
+        assert_eq!(repo.head().unwrap().target(), before);
     }
 
     /// A repository where git ignores case, as on macOS and Windows, with Old.txt now old.txt.
@@ -3897,6 +4359,7 @@ mod tests {
                     CoreRpcHandler::new(),
                     ProxyRpcHandler::new(),
                     Default::default(),
+                    Default::default(),
                 );
                 let kind = notify::EventKind::Modify(notify::event::ModifyKind::Any);
                 let mut event = notify::Event::new(kind);
@@ -3951,6 +4414,7 @@ mod tests {
             core_rpc.clone(),
             ProxyRpcHandler::new(),
             last_diff.clone(),
+            Default::default(),
         ));
         watch_workspace(&mut watcher, folder);
         let looked_within = |time| {
@@ -3979,6 +4443,83 @@ mod tests {
         false
     }
 
+    /// The review goes by the same news as the list of what is not committed.
+    #[test]
+    fn a_review_follows_the_disk_and_git_from_before_there_is_a_repository() {
+        leave_out_settings_of_the_user();
+        let folder = tempfile::tempdir().unwrap();
+        let folder = folder.path().canonicalize().unwrap();
+        let core_rpc = CoreRpcHandler::new();
+        let reviews = Arc::new(Reviews::default());
+        let mut watcher = FileWatcher::new();
+        watcher.notify(FileWatchNotifier::new(
+            Some(folder.clone()),
+            core_rpc.clone(),
+            ProxyRpcHandler::new(),
+            Default::default(),
+            reviews.clone(),
+        ));
+        watch_workspace(&mut watcher, &folder);
+        reviews.want(Some(ReviewBase::Automatic));
+        reviews.look(&folder, &core_rpc);
+        let mut listed = Vec::new();
+        let mut reviewed = Err(ReviewError::Git("not told".into()));
+        let mut wait_until = |what: &str, is_so: &dyn Fn(&[_], &_) -> bool| {
+            let end = std::time::Instant::now() + Duration::from_secs(20);
+            while !is_so(&listed, &reviewed) {
+                let Ok(rpc) = core_rpc.rx().recv_deadline(end) else {
+                    panic!("{what}: {listed:?}, {reviewed:?}");
+                };
+                let CoreRpc::Notification(rpc) = rpc else {
+                    continue;
+                };
+                match *rpc {
+                    CoreNotification::DiffInfo { diff } => listed = diff.diffs,
+                    CoreNotification::Review { base, review } => {
+                        assert_eq!(base, ReviewBase::Automatic);
+                        let files = review.map(|review| review.files);
+                        reviewed = files.map(|files| {
+                            files.into_iter().map(|file| file.diff).collect()
+                        });
+                    }
+                    _ => {}
+                }
+            }
+        };
+        type Reviewed = Result<Vec<FileDiff>, ReviewError>;
+        wait_until("no repository", &|_, reviewed: &Reviewed| {
+            *reviewed == Err(ReviewError::NoRepository)
+        });
+
+        let file = folder.join("a.txt");
+        fs::write(&file, "first\n").unwrap();
+        let repo = git2::Repository::init(&folder).unwrap();
+        repo.config().unwrap().set_str("user.name", "Test").unwrap();
+        let mail = "test@example.invalid";
+        repo.config().unwrap().set_str("user.email", mail).unwrap();
+        let added = [FileDiff::Added(file.clone())];
+        wait_until("there is one", &|listed, reviewed: &Reviewed| {
+            *listed == added && reviewed.as_deref() == Ok(&added)
+        });
+
+        git_commit(&folder, "first", added.to_vec()).unwrap();
+        let head = repo.head().unwrap().peel_to_commit().unwrap();
+        repo.branch("work", &head, false).unwrap();
+        repo.set_head("refs/heads/work").unwrap();
+        fs::write(&file, "second\n").unwrap();
+        let modified = [FileDiff::Modified(file.clone())];
+        wait_until("it is changed", &|listed, reviewed: &Reviewed| {
+            *listed == modified && reviewed.as_deref() == Ok(&modified)
+        });
+        git_commit(&folder, "second", modified.to_vec()).unwrap();
+        wait_until("it is committed", &|listed, _| listed.is_empty());
+        fs::write(folder.join("b.txt"), "").unwrap();
+        let both = [modified[0].clone(), FileDiff::Added(folder.join("b.txt"))];
+        wait_until("and stays in the review", &|listed, reviewed: &Reviewed| {
+            *listed == both[1..] && reviewed.as_deref() == Ok(&both)
+        });
+    }
+
     #[test]
     fn a_look_at_git_brings_no_other() {
         for (what, folder, _, _held) in opened() {
@@ -4005,6 +4546,7 @@ mod tests {
                     Some(folder.clone()),
                     CoreRpcHandler::new(),
                     ProxyRpcHandler::new(),
+                    Default::default(),
                     Default::default(),
                 );
                 let event = Event::new(kind).add_path(path.to_path_buf());
@@ -4067,6 +4609,7 @@ mod tests {
             core_rpc.clone(),
             ProxyRpcHandler::new(),
             Default::default(),
+            Default::default(),
         );
         let kind = notify::EventKind::Create(notify::event::CreateKind::Any);
         let path = folder.path().join(".git/objects/ab");
@@ -4111,6 +4654,36 @@ mod tests {
         assert!(!has_none(folder.path(), &file), "its content is lost");
         fs::write(repo.path().join("HEAD"), "?").unwrap();
         assert!(!has_none(folder.path(), &file), "HEAD cannot be read");
+    }
+
+    #[test]
+    fn the_old_text_is_that_of_its_commit_or_says_why_there_is_none() {
+        let (folder, repo) = repository(&["a.txt", "sub/b.txt"]);
+        let file = folder.path().join("a.txt");
+        let first = repo.head().unwrap().peel_to_commit().unwrap().id();
+        fs::write(&file, "second").unwrap();
+        let latin = folder.path().join("latin.txt");
+        fs::write(&latin, [b'a', 0xe9]).unwrap();
+        let diffs = [
+            FileDiff::Modified(file.clone()),
+            FileDiff::Added(latin.clone()),
+        ];
+        git_commit(folder.path(), "second", diffs.into()).unwrap();
+        let of = |path: &Path, version: &str| old_text(folder.path(), path, version);
+        let first = first.to_string();
+        assert_eq!(of(&file, "head"), OldText::Text("second".into()));
+        assert_eq!(of(&file, &first), OldText::Text("a.txt".into()));
+        for name in ["new.txt", "sub", "a.txt/c"] {
+            let path = folder.path().join(name);
+            assert_eq!(of(&path, &first), OldText::Absent, "{name}");
+        }
+        let gone = "1234567890123456789012345678901234567890";
+        for version in [gone, "no id"] {
+            let told = of(&file, version);
+            assert!(matches!(told, OldText::Unreadable(_)), "{told:?}");
+        }
+        let why = OldText::Unreadable("it is not in UTF-8".into());
+        assert_eq!(of(&latin, "head"), why);
     }
 
     #[test]

@@ -132,6 +132,16 @@ impl DiffScroll {
         scroll
     }
 
+    /// Gives up where the sides go and what they hold.
+    pub fn stop(&self) {
+        self.turn.set(self.turn.get() + 1);
+        self.going.set(None);
+        self.held.set(None);
+        self.caret_waits.set(None);
+        self.is_to_go.set(false);
+        self.is_to_open.set(false);
+    }
+
     fn view_origin(&self, side: Side) -> Point {
         self.sides[side as usize]
             .viewport()
@@ -233,6 +243,10 @@ impl DiffScroll {
                 .each_ref()
                 .map(|side| side.viewport().get().origin());
             let before = before.unwrap_or_default();
+            // What the old side says then has no line that stands level with one of the file.
+            if scroll.sides[0].doc().is_unreadable.get() {
+                return now;
+            }
             if scroll.view_height() <= 0.0 {
                 if scroll.held.get().is_some() {
                     scroll.is_to_go.set(true);
