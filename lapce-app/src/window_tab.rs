@@ -497,7 +497,7 @@ impl WindowTabData {
             FileExplorerData::new(cx, main_split.editors, common.clone());
 
         if workspace.path.is_none() {
-            unsaved_tabs::open(db.take_unsaved_tabs(), &main_split);
+            unsaved_tabs::open(db.take_unsaved_tabs(&workspace.kind), &main_split);
         } else if let Some(info) = workspace_info.as_ref() {
             let root_split = main_split.root_split;
             info.split.to_data(main_split.clone(), None, root_split);

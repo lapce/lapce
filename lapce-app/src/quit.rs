@@ -15,8 +15,8 @@ use floem::{
 use itertools::Itertools;
 
 use crate::{
-    alert::AlertButton, app::AppData, doc::DocContent, editor::EditorData,
-    window::WindowData, window_tab::WindowTabData,
+    alert::AlertButton, app::AppData, db::LapceDb, doc::DocContent,
+    editor::EditorData, window::WindowData, window_tab::WindowTabData,
 };
 
 /// A document with unsaved text, in an editor that a tab has.
@@ -33,7 +33,8 @@ struct Unsaved {
 
 impl Unsaved {
     /// Whether the next start has the text. Of two window tabs with one folder the last to be
-    /// stored has the session alone. Those without a folder share a list, with one text of a file.
+    /// stored has the session alone. Those without a folder share a list for each machine, with one
+    /// text of a file.
     fn is_kept(&self, app: &AppData, all: &[Unsaved]) -> bool {
         let folder = |tab: &WindowTabData| {
             let workspace = &tab.workspace;
@@ -44,12 +45,17 @@ impl Unsaved {
         };
         let own = folder(&self.tab);
         if own.is_none() {
-            let same = |other: &&Unsaved| {
-                self.path.is_some()
-                    && other.path == self.path
-                    && other.tab.workspace.path.is_none()
+            let Some(path) = &self.path else {
+                return true;
             };
-            return all.iter().filter(same).count() <= 1;
+            let machine = &self.tab.workspace.kind;
+            let same = |other: &&Unsaved| {
+                other.path.as_ref() == Some(path)
+                    && other.tab.workspace.path.is_none()
+                    && other.tab.workspace.kind == *machine
+            };
+            return all.iter().filter(same).count() == 1
+                && !LapceDb::global().has_unsaved_text_of(machine, path);
         }
         let windows = app.windows.get_untracked();
         let same = windows

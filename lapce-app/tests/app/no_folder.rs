@@ -239,6 +239,33 @@ pub fn a_folder_opened_in_the_window_leaves_its_unsaved_text_to_the_next() {
     assert_eq!(unsaved(&lapce), [texts(&BOTH)]);
 }
 
+pub fn quit_counts_the_text_that_waits() {
+    let mut lapce = Lapce::start(two_files());
+    lapce.settle();
+    new_window(&mut lapce);
+    type_in_new(&mut lapce, Some("a.txt"), "ONE ");
+    new_window(&mut lapce);
+    type_in_new(&mut lapce, Some("a.txt"), "TWO ");
+    let folder = lapce.fixture.workspace().to_path_buf();
+    // The first text waits then, for a window without a folder.
+    lapce.with_app(move |app| {
+        let windows = app.windows.get_untracked();
+        let mut windows: Vec<_> = windows.iter().collect();
+        windows.sort_by_key(|(id, _)| id.into_raw());
+        let workspace = LapceWorkspace {
+            path: Some(folder.join("two")),
+            ..Default::default()
+        };
+        windows[1]
+            .1
+            .run_window_command(WindowCommand::SetWorkspace { workspace });
+    });
+    lapce.settle();
+    assert_eq!(unsaved(&lapce), [texts(&[("a.txt", "TWO alpha\n")])]);
+    quit(&mut lapce);
+    assert_question(&lapce, "a.txt", LOST);
+}
+
 /// Lapce goes on without a window on macOS.
 #[cfg(target_os = "macos")]
 pub fn the_last_window_closed_leaves_its_unsaved_text_to_the_next() {

@@ -1,7 +1,15 @@
 //! The tabs with unsaved text of the windows that have no folder. A folder has a session of its
-//! own; these windows share one list, which the first of them that opens takes.
+//! own; these windows share one list for each machine, which the first of them that opens there
+//! takes.
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+};
+
+use serde::{Deserialize, Serialize};
+
+use floem::reactive::SignalGet;
 
 use crate::{
     app::AppData,
@@ -9,9 +17,56 @@ use crate::{
     editor_tab::{EditorTabChildInfo, EditorTabInfo},
     main_split::{MainSplitData, SplitContentInfo, SplitDirection, SplitInfo},
     window_tab::WindowTabData,
+    workspace::LapceWorkspaceType,
 };
 
 pub type Tabs = Vec<EditorTabChildInfo>;
+
+/// The tabs of each machine: a path is another file on another host.
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct UnsavedTabs(Vec<(LapceWorkspaceType, Tabs)>);
+
+impl UnsavedTabs {
+    /// Adds the unsaved tabs of `tab`, if it has no folder.
+    pub fn add_of(&mut self, tab: &WindowTabData) {
+        self.add(&tab.workspace.kind, of(tab));
+    }
+
+    fn add(&mut self, machine: &LapceWorkspaceType, more: Tabs) {
+        if more.is_empty() {
+            return;
+        }
+        match self.0.iter_mut().find(|(own, _)| own == machine) {
+            Some((_, tabs)) => add(tabs, more),
+            None => self.0.push((machine.clone(), more)),
+        }
+    }
+
+    pub fn take(&mut self, machine: &LapceWorkspaceType) -> Tabs {
+        let index = self.0.iter().position(|(own, _)| own == machine);
+        index.map_or_else(Tabs::new, |index| self.0.remove(index).1)
+    }
+
+    /// Whether there is an unsaved text of the file at `path`.
+    pub fn has_text_of(&self, machine: &LapceWorkspaceType, path: &Path) -> bool {
+        let tabs = self.0.iter().filter(|(own, _)| own == machine);
+        tabs.flat_map(|(_, tabs)| tabs)
+            .any(|tab| tab.unsaved_paths().contains(&path))
+    }
+
+    /// With the tabs of the windows of `app` after these.
+    pub fn with_all_of(mut self, app: &AppData) -> Self {
+        let windows = app.windows.get_untracked();
+        let mut windows: Vec<_> = windows.iter().collect();
+        windows.sort_by_key(|(id, _)| id.into_raw());
+        for (_, window) in windows {
+            for (_, tab) in window.window_tabs.get_untracked() {
+                self.add_of(&tab);
+            }
+        }
+        self
+    }
+}
 
 impl EditorTabChildInfo {
     fn is_unsaved(&self) -> bool {
@@ -22,6 +77,23 @@ impl EditorTabChildInfo {
             }
             _ => false,
         }
+    }
+
+    fn unsaved_paths(&self) -> Vec<&Path> {
+        let sides = match self {
+            EditorTabChildInfo::Editor(info) => {
+                vec![(&info.content, info.unsaved.is_some())]
+            }
+            EditorTabChildInfo::DiffEditor(info) => vec![
+                (&info.left_content, info.left_unsaved.is_some()),
+                (&info.right_content, info.right_unsaved.is_some()),
+            ],
+            _ => Vec::new(),
+        };
+        let unsaved = sides.into_iter().filter(|(_, is_unsaved)| *is_unsaved);
+        unsaved
+            .filter_map(|(content, _)| content.path().map(|path| path.as_path()))
+            .collect()
     }
 
     fn untitled(&mut self) -> Vec<&mut String> {
@@ -41,7 +113,7 @@ impl EditorTabChildInfo {
 }
 
 /// The tabs of `tab` with unsaved text, or none if it has a folder.
-pub fn of(tab: &WindowTabData) -> Tabs {
+fn of(tab: &WindowTabData) -> Tabs {
     fn collect(split: SplitInfo, tabs: &mut Tabs) {
         for child in split.children {
             match child {
@@ -61,8 +133,8 @@ pub fn of(tab: &WindowTabData) -> Tabs {
 }
 
 /// Adds the tabs of another window. Its untitled files whose names `tabs` has get the next free.
-pub fn add(tabs: &mut Tabs, mut more: Tabs) {
-    let mut names = |tabs: &mut Tabs| -> HashSet<String> {
+fn add(tabs: &mut Tabs, mut more: Tabs) {
+    let names = |tabs: &mut Tabs| -> HashSet<String> {
         let names = tabs.iter_mut().flat_map(|tab| tab.untitled());
         names.map(|name| name.clone()).collect()
     };
@@ -84,22 +156,6 @@ pub fn add(tabs: &mut Tabs, mut more: Tabs) {
     tabs.append(&mut more);
 }
 
-/// The whole list: what no window has taken, and the tabs of the windows of `app`.
-pub fn all(app: &AppData, waiting: Tabs) -> Tabs {
-    use floem::reactive::SignalGet;
-
-    let mut tabs = waiting;
-    let windows = app.windows.get_untracked();
-    let mut windows: Vec<_> = windows.iter().collect();
-    windows.sort_by_key(|(id, _)| id.into_raw());
-    for (_, window) in windows {
-        for (_, tab) in window.window_tabs.get_untracked() {
-            add(&mut tabs, of(&tab));
-        }
-    }
-    tabs
-}
-
 /// Opens `tabs` in one group of the window tab's main split.
 pub fn open(tabs: Tabs, main_split: &MainSplitData) {
     let children = match tabs.is_empty() {
@@ -115,4 +171,79 @@ pub fn open(tabs: Tabs, main_split: &MainSplitData) {
         direction: SplitDirection::Horizontal,
     };
     split.to_data(main_split.clone(), None, main_split.root_split);
+}
+
+#[cfg(test)]
+mod tests {
+    use lapce_rpc::buffer::BufferId;
+
+    use super::*;
+    use crate::{editor::EditorInfo, workspace::SshHost};
+
+    fn tab(content: DocContent) -> EditorTabChildInfo {
+        EditorTabChildInfo::Editor(EditorInfo {
+            content,
+            unsaved: Some("MINE".to_string()),
+            was_on_disk: true,
+            text_from: None,
+            offset: 0,
+            scroll_offset: (0.0, 0.0),
+            confirmed: None,
+        })
+    }
+
+    fn hosts() -> EditorTabChildInfo {
+        tab(DocContent::File {
+            path: "/etc/hosts".into(),
+            read_only: false,
+        })
+    }
+
+    fn untitled(name: &str) -> EditorTabChildInfo {
+        tab(DocContent::Scratch {
+            id: BufferId::next(),
+            name: name.to_string(),
+        })
+    }
+
+    fn ssh(host: &str) -> LapceWorkspaceType {
+        LapceWorkspaceType::RemoteSSH(SshHost {
+            user: None,
+            host: host.to_string(),
+            port: None,
+        })
+    }
+
+    #[test]
+    fn a_machine_gets_its_own_tabs_alone() {
+        let local = LapceWorkspaceType::Local;
+        let path = Path::new("/etc/hosts");
+        let mut tabs = UnsavedTabs::default();
+        tabs.add(&ssh("one"), vec![hosts()]);
+        assert!(!tabs.has_text_of(&local, path));
+        assert!(tabs.take(&local).is_empty() && tabs.take(&ssh("two")).is_empty());
+        assert!(tabs.has_text_of(&ssh("one"), path));
+        let stored = serde_json::to_string(&tabs).unwrap();
+        let mut tabs: UnsavedTabs = serde_json::from_str(&stored).unwrap();
+        assert_eq!(tabs.take(&ssh("one")).len(), 1);
+        assert!(tabs.take(&ssh("one")).is_empty(), "taken");
+    }
+
+    #[test]
+    fn untitled_files_of_one_name_get_the_next_free_one() {
+        let local = LapceWorkspaceType::Local;
+        let mut tabs = UnsavedTabs::default();
+        tabs.add(&local, vec![untitled("Untitled-1"), untitled("Untitled-3")]);
+        // The same document in two tabs keeps one name.
+        let more = ["Untitled-1", "Untitled-2", "Untitled-1"].map(untitled);
+        tabs.add(&local, more.into());
+        let mut tabs = tabs.take(&local);
+        let names: Vec<_> = tabs
+            .iter_mut()
+            .flat_map(|tab| tab.untitled())
+            .map(|name| name.clone())
+            .collect();
+        let expected = [1, 3, 4, 2, 4].map(|n| format!("Untitled-{n}"));
+        assert_eq!(names, expected);
+    }
 }

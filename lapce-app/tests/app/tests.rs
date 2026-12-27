@@ -1271,6 +1271,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("untitled_files_of_two_windows_come_back_in_one", no_folder::untitled_files_of_two_windows_come_back_in_one),
     Test::headless_only("quit_says_that_one_of_two_texts_of_a_file_is_lost", no_folder::quit_says_that_one_of_two_texts_of_a_file_is_lost),
     Test::headless_only("a_folder_opened_in_the_window_leaves_its_unsaved_text_to_the_next", no_folder::a_folder_opened_in_the_window_leaves_its_unsaved_text_to_the_next),
+    Test::headless_only("quit_counts_the_text_that_waits", no_folder::quit_counts_the_text_that_waits),
     #[cfg(target_os = "macos")]
     Test::headless_only("the_last_window_closed_leaves_its_unsaved_text_to_the_next", no_folder::the_last_window_closed_leaves_its_unsaved_text_to_the_next),
     Test::headless_only("quit_with_nothing_unsaved_ends_at_once", quit::quit_with_nothing_unsaved_ends_at_once),

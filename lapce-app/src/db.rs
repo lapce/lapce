@@ -16,10 +16,10 @@ use crate::{
     app::{AppData, AppInfo},
     doc::DocInfo,
     panel::{data::PanelOrder, kind::PanelKind},
-    unsaved_tabs::{self, Tabs},
+    unsaved_tabs::{Tabs, UnsavedTabs},
     window::{WindowData, WindowInfo},
     window_tab::WindowTabData,
-    workspace::{LapceWorkspace, WorkspaceInfo},
+    workspace::{LapceWorkspace, LapceWorkspaceType, WorkspaceInfo},
 };
 
 const APP: &str = "app";
@@ -40,7 +40,7 @@ pub enum SaveEvent {
     WorkspaceDisabledVolts(Arc<LapceWorkspace>, Vec<VoltID>),
     PanelOrder(PanelOrder),
     /// The unsaved tabs of the windows without a folder, and which list of them this is.
-    UnsavedTabs(u64, Tabs),
+    UnsavedTabs(u64, UnsavedTabs),
     /// Answered once every event sent before it is written.
     #[cfg(feature = "test-support")]
     Written(Sender<()>),
@@ -53,14 +53,14 @@ pub struct LapceDb {
     folder: PathBuf,
     workspace_folder: PathBuf,
     save_tx: Sender<SaveEvent>,
-    unsaved_tabs: Arc<Mutex<UnsavedTabs>>,
+    unsaved_tabs: Arc<Mutex<UnsavedTabsFile>>,
 }
 
 #[derive(Default)]
-struct UnsavedTabs {
+struct UnsavedTabsFile {
     /// Those that no window has taken. The file has the taken ones too, till it is written with
     /// what their window then has.
-    waiting: Tabs,
+    waiting: UnsavedTabs,
     /// The number of the last list made, and of the last written.
     made: u64,
     written: u64,
@@ -323,26 +323,35 @@ impl LapceDb {
         self.unsaved_tabs.lock().waiting = tabs.unwrap_or_default();
     }
 
-    /// The unsaved tabs for a window without a folder. The next such window gets none.
-    pub fn take_unsaved_tabs(&self) -> Tabs {
-        std::mem::take(&mut self.unsaved_tabs.lock().waiting)
+    /// The unsaved tabs for a window without a folder on `machine`. The next such window gets
+    /// none.
+    pub fn take_unsaved_tabs(&self, machine: &LapceWorkspaceType) -> Tabs {
+        self.unsaved_tabs.lock().waiting.take(machine)
     }
 
     /// Keeps the unsaved tabs of a window tab that ends for the next window without a folder.
     pub fn put_back_unsaved_tabs(&self, tab: &WindowTabData) {
-        let tabs = unsaved_tabs::of(tab);
-        unsaved_tabs::add(&mut self.unsaved_tabs.lock().waiting, tabs);
+        self.unsaved_tabs.lock().waiting.add_of(tab);
+    }
+
+    /// Whether an unsaved text of the file at `path` waits for a window without a folder.
+    pub fn has_unsaved_text_of(
+        &self,
+        machine: &LapceWorkspaceType,
+        path: &Path,
+    ) -> bool {
+        self.unsaved_tabs.lock().waiting.has_text_of(machine, path)
     }
 
     /// The unsaved tabs of all windows without a folder now, with a number to write them by.
-    fn all_unsaved_tabs(&self, data: &AppData) -> (u64, Tabs) {
+    fn all_unsaved_tabs(&self, data: &AppData) -> (u64, UnsavedTabs) {
         let mut own = self.unsaved_tabs.lock();
         own.made += 1;
-        (own.made, unsaved_tabs::all(data, own.waiting.clone()))
+        (own.made, own.waiting.clone().with_all_of(data))
     }
 
     /// Writes the list in one step, unless a later one is there: they come from two threads.
-    fn insert_unsaved_tabs(&self, number: u64, tabs: &Tabs) -> Result<()> {
+    fn insert_unsaved_tabs(&self, number: u64, tabs: &UnsavedTabs) -> Result<()> {
         let mut own = self.unsaved_tabs.lock();
         if number < own.written {
             return Ok(());
