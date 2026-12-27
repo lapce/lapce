@@ -1245,6 +1245,8 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_diffs_file_that_changed_while_lapce_was_closed_is_marked", unsaved_diff::a_diffs_file_that_changed_while_lapce_was_closed_is_marked),
     Test::headless_only("a_tab_behind_a_diff_of_its_file_keeps_its_text_over_a_restart", unsaved_diff::a_tab_behind_a_diff_of_its_file_keeps_its_text_over_a_restart),
     Test::headless_only("a_session_of_an_older_lapce_has_no_text_of_a_diff", unsaved_diff::a_session_of_an_older_lapce_has_no_text_of_a_diff),
+    Test::headless_only("a_file_looked_at_in_the_palette_is_asked_about", unsaved_diff::a_file_looked_at_in_the_palette_is_asked_about),
+    Test::headless_only("a_diffs_file_looked_at_in_the_palette_is_asked_about", unsaved_diff::a_diffs_file_looked_at_in_the_palette_is_asked_about),
     Test::headless_only("a_diff_of_an_older_session_leaves_the_tab_behind_it_its_text", unsaved_diff::a_diff_of_an_older_session_leaves_the_tab_behind_it_its_text),
     Test::headless_only("a_diff_that_wraps_at_a_fixed_width_stands_level", diff::a_diff_that_wraps_at_a_fixed_width_stands_level),
     Test::headless_only("a_diff_that_does_not_wrap_has_the_rows_of_line_separators", diff::a_diff_that_does_not_wrap_has_the_rows_of_line_separators),

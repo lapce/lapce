@@ -404,3 +404,31 @@ pub fn a_diff_of_an_older_session_leaves_the_tab_behind_it_its_text() {
     });
     assert_eq!(marks, [[false, true]], "the text comes from other bytes");
 }
+
+/// Looks at the open file in the palette, which goes on to have it in its preview.
+fn look_in_the_palette(lapce: &mut Lapce) {
+    lapce.run_command("Go To Line");
+    lapce.press_key("ArrowDown", &[]);
+    lapce.settle();
+    lapce.press_key("Escape", &[]);
+    lapce.settle();
+}
+
+pub fn a_file_looked_at_in_the_palette_is_asked_about() {
+    let mut lapce = Lapce::start(two_files());
+    open_confirmed(&mut lapce, "a.txt");
+    type_unsaved(&mut lapce, "MINE ");
+    look_in_the_palette(&mut lapce);
+    close_the_file(&mut lapce);
+    assert_asked(&mut lapce, "a.txt");
+}
+
+pub fn a_diffs_file_looked_at_in_the_palette_is_asked_about() {
+    let mut lapce = Lapce::start(two_files());
+    compare(&mut lapce, "b.txt", "a.txt");
+    lapce.focus_editor();
+    type_in(&mut lapce, true, "MINE ");
+    look_in_the_palette(&mut lapce);
+    close_the_diff(&mut lapce);
+    assert_asked(&mut lapce, "a.txt");
+}

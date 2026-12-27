@@ -2182,10 +2182,15 @@ impl MainSplitData {
             let doc_content = doc.content.get_untracked();
             let exists = self.editors.with_editors_untracked(|editors| {
                 editors.iter().any(|(id, editor)| {
+                    // The palette's preview keeps the last document it showed.
+                    let is_in_a_tab =
+                        editor.editor_tab_id.with_untracked(Option::is_some)
+                            || editor.diff_editor_id.with_untracked(Option::is_some);
                     let Some(doc) = editor.try_doc_untracked() else {
                         return false;
                     };
-                    own.iter().all(|own| own.id() != *id)
+                    is_in_a_tab
+                        && own.iter().all(|own| own.id() != *id)
                         && doc
                             .content
                             .with_untracked(|content| content == &doc_content)
