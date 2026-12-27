@@ -252,6 +252,7 @@ impl AppData {
     ) -> (AppData, floem::Application) {
         let scope = Scope::new();
         LapceDb::set_global(db.clone());
+        LapceDb::global().read_unsaved_tabs();
         let config =
             LapceConfig::load(&LapceWorkspace::default(), &[], &plugin_paths);
         let app_data = AppData {
@@ -279,7 +280,8 @@ impl AppData {
             app.on_event(move |event| match event {
                 floem::AppEvent::WillTerminate => {
                     app_data.app_terminated.set(true);
-                    if let Err(err) = db.insert_app(app_data.clone()) {
+                    if let Err(err) = LapceDb::global().insert_app(app_data.clone())
+                    {
                         tracing::error!("{:?}", err);
                     }
                 }
@@ -367,7 +369,8 @@ impl AppData {
                     return;
                 }
                 let db = LapceDb::global();
-                if self.windows.with_untracked(|w| w.len()) == 1 {
+                let is_last = self.windows.with_untracked(|w| w.len()) == 1;
+                if is_last {
                     if let Err(err) = db.insert_app(self.clone()) {
                         tracing::error!("{:?}", err);
                     }
@@ -377,6 +380,11 @@ impl AppData {
                     .try_update(|windows| windows.remove(&window_id))
                     .unwrap();
                 if let Some(window_data) = window_data {
+                    if is_last {
+                        for (_, tab) in window_data.window_tabs.get_untracked() {
+                            db.put_back_unsaved_tabs(&tab);
+                        }
+                    }
                     window_data.shutdown_proxies();
                     dispose_after_update(window_data.scope);
                 }

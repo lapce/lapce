@@ -32,9 +32,9 @@ struct Unsaved {
 }
 
 impl Unsaved {
-    /// Whether the next start has the text: only a window tab with a folder has a session, and of
-    /// two with one folder the last to be stored has it alone.
-    fn is_kept(&self, app: &AppData) -> bool {
+    /// Whether the next start has the text. Of two window tabs with one folder the last to be
+    /// stored has the session alone. Those without a folder share a list, with one text of a file.
+    fn is_kept(&self, app: &AppData, all: &[Unsaved]) -> bool {
         let folder = |tab: &WindowTabData| {
             let workspace = &tab.workspace;
             workspace
@@ -43,13 +43,21 @@ impl Unsaved {
                 .map(|path| (workspace.kind.clone(), path))
         };
         let own = folder(&self.tab);
+        if own.is_none() {
+            let same = |other: &&Unsaved| {
+                self.path.is_some()
+                    && other.path == self.path
+                    && other.tab.workspace.path.is_none()
+            };
+            return all.iter().filter(same).count() <= 1;
+        }
         let windows = app.windows.get_untracked();
         let same = windows
             .values()
             .flat_map(|window| window.window_tabs.get_untracked())
             .filter(|(_, tab)| folder(tab) == own)
             .count();
-        own.is_some() && same == 1
+        same == 1
     }
 
     /// Shows its window tab, where what a save asks or tells is seen.
@@ -113,7 +121,7 @@ impl AppData {
             [name] => (name.clone(), "Save"),
             _ => (format!("{} files", names.len()), "Save All"),
         };
-        let kept = unsaved.iter().all(|unsaved| unsaved.is_kept(self));
+        let kept = unsaved.iter().all(|one| one.is_kept(self, &unsaved));
         let line = match kept {
             true => "What you don't save is kept for the next start.",
             false => "What you don't save will be lost.",

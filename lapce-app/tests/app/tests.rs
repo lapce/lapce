@@ -9,7 +9,7 @@ use crate::{
         CountingListener, Fixture, Lapce, bounds, count_nodes, find_node, has_node,
         logged, node_id, nodes, subtree,
     },
-    edit_menu, extension_search, first_line, line_errors, quit, review,
+    edit_menu, extension_search, first_line, line_errors, no_folder, quit, review,
     review_panel, terminal, unsaved_diff, wrapped,
 };
 
@@ -1264,6 +1264,14 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_files_tab_closed_after_its_diff_asks", unsaved_diff::a_files_tab_closed_after_its_diff_asks),
     Test::headless_only("closing_the_other_tabs_asks_about_a_diff", unsaved_diff::closing_the_other_tabs_asks_about_a_diff),
     Test::headless_only("a_tab_in_italics_with_unsaved_text_does_not_give_way", unsaved_diff::a_tab_in_italics_with_unsaved_text_does_not_give_way),
+    Test::headless_only("a_window_without_a_folder_has_its_unsaved_text_after_a_restart", no_folder::a_window_without_a_folder_has_its_unsaved_text_after_a_restart),
+    Test::headless_only("unsaved_text_waits_for_a_window_without_a_folder", no_folder::unsaved_text_waits_for_a_window_without_a_folder),
+    Test::headless_only("a_crash_after_the_unsaved_text_is_taken_does_not_lose_it", no_folder::a_crash_after_the_unsaved_text_is_taken_does_not_lose_it),
+    Test::headless_only("untitled_files_of_two_windows_come_back_in_one", no_folder::untitled_files_of_two_windows_come_back_in_one),
+    Test::headless_only("quit_says_that_one_of_two_texts_of_a_file_is_lost", no_folder::quit_says_that_one_of_two_texts_of_a_file_is_lost),
+    Test::headless_only("a_folder_opened_in_the_window_leaves_its_unsaved_text_to_the_next", no_folder::a_folder_opened_in_the_window_leaves_its_unsaved_text_to_the_next),
+    #[cfg(target_os = "macos")]
+    Test::headless_only("the_last_window_closed_leaves_its_unsaved_text_to_the_next", no_folder::the_last_window_closed_leaves_its_unsaved_text_to_the_next),
     Test::headless_only("quit_with_nothing_unsaved_ends_at_once", quit::quit_with_nothing_unsaved_ends_at_once),
     Test::headless_only("quit_asks_about_an_unsaved_file_and_can_be_cancelled", quit::quit_asks_about_an_unsaved_file_and_can_be_cancelled),
     Test::headless_only("quit_can_save_the_file", quit::quit_can_save_the_file),
