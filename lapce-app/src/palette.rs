@@ -647,7 +647,12 @@ impl PaletteData {
     fn get_files_and_prepend(&self, prepend: Option<im::Vector<PaletteItem>>) {
         let workspace = self.workspace.clone();
         let set_items = self.items.write_only();
+        let current_run_id = self.run_id.read_only();
+        let run_id = current_run_id.get_untracked();
         let send = self.common.scope.create_sender(move |items: Vec<PathBuf>| {
+            if current_run_id.get_untracked() != run_id {
+                return;
+            }
             let items = items
                 .into_iter()
                 .map(|full_path| {
