@@ -190,6 +190,19 @@ impl EditorData {
         (held.doc == doc.buffer_id).then(|| doc.buffer.with_untracked(line))
     }
 
+    /// How many rows of the first line's own are above the first row.
+    fn held_row_within(&self, line: usize) -> usize {
+        let Some(held) = self.first_line.held.get() else {
+            return 0;
+        };
+        self.editor.text_layout_trigger(line, false);
+        let buffer = &self.doc().buffer;
+        let offset = held.offset.min(buffer.with_untracked(|b| b.len()));
+        self.editor
+            .rvline_of_offset(offset, CursorAffinity::Forward)
+            .line_index
+    }
+
     /// Lines above the view have more rows than was known, or fewer.
     fn lines_were_laid_out_above(&self) {
         let first = &self.first_line;
@@ -359,9 +372,10 @@ impl EditorData {
         let rows_of =
             |line| self.editor.text_layout_trigger(line, false).line_count();
         let in_view = (height / self.line_height()).ceil() as usize;
+        let above = self.held_row_within(first);
         let mut rows = 0;
         for line in first..=self.editor.last_line() {
-            if rows > in_view {
+            if rows > above + in_view {
                 return;
             }
             rows += rows_of(line);
