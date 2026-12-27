@@ -3790,7 +3790,7 @@ mod tests {
     #[test]
     fn a_sparse_checkout_has_the_changes_that_git_has() {
         type Change = fn(&Path);
-        let changes: [(&str, Change); 11] = [
+        let changes: [(&str, Change); 12] = [
             ("nothing", |_| {}),
             ("an edit", |root| write(root, "e/y", "edited")),
             ("a deleted file", |root| {
@@ -3801,6 +3801,9 @@ mod tests {
             }),
             ("a file left out that is there, edited", |root| {
                 write(root, "d/x", "edited");
+            }),
+            ("one that is there, after one that is not", |root| {
+                write(root, "d/y", "edited");
             }),
             ("a file left out that is there, as committed", |root| {
                 write(root, "d/x", "d/x");
