@@ -1,8 +1,4 @@
-use crate::pointer::{capture_pointer, offset_state};
-use crate::viewport::OnViewport;
-use floem::kurbo::Vec2;
 use floem::ui_events::pointer::PointerButton;
-use floem::views::Scroll;
 use std::{
     path::{Path, PathBuf},
     rc::Rc,
@@ -14,16 +10,12 @@ use floem::{
     event::listener,
     menu::Menu,
     peniko::kurbo::Rect,
-    prelude::SignalTrack,
     reactive::{Memo, RwSignal, SignalGet, SignalUpdate, SignalWith},
     style::{CursorStyle, Style},
-    views::{
-        Decorators, Label, Stack, Svg,
-        editor::view::{LineRegion, cursor_caret},
-    },
+    text::LineHeightValue,
+    views::{Decorators, Label, PlaceholderTextClass, Scroll, Stack, Svg},
     window::Window,
 };
-use lapce_core::buffer::rope_text::RopeText;
 use lapce_rpc::source_control::{FileDiff, HEAD};
 
 use super::{
@@ -34,10 +26,11 @@ use crate::{
     app::tooltip_label,
     command::{CommandKind, InternalCommand, LapceCommand, LapceWorkbenchCommand},
     config::{color::LapceColor, icon::LapceIcons},
-    editor::{EditorData, first_line::keep_first_line, view::editor_view},
+    focus_target::{FocusTarget, navigable},
     keyed_stack::keyed_stack,
     settings::checkbox,
     source_control::SourceControlData,
+    text_field::TextField,
     window_tab::{Focus, WindowTabData},
 };
 
@@ -48,204 +41,39 @@ pub fn source_control_panel(
     let config = window_tab_data.common.config;
     let source_control = window_tab_data.source_control.clone();
     let focus = source_control.common.focus;
-    let editor = source_control.editor.clone();
-    let doc = editor.doc_signal();
-    let cursor = editor.cursor();
-    let viewport = editor.viewport();
-    let window_origin = editor.window_origin();
-    let scroll_to = editor.scroll_to();
-    let editor = RwSignal::new(editor);
-    let is_active = move |tracked| {
-        let focus = if tracked {
-            focus.get()
-        } else {
-            focus.get_untracked()
-        };
-        focus == Focus::Panel(PanelKind::SourceControl)
-    };
-    let is_empty = Memo::new(move |_| {
-        let doc = doc.get();
-        doc.buffer.with(|b| b.len() == 0)
-    });
-    let debug_breakline = Memo::new(move |_| None);
-
     Stack::new()
         .children((
             Stack::new()
-                .children((
-                    Stack::new()
-                        .children({
-                            Scroll::new({
-                                let message = editor_view(
-                                    editor.get_untracked(),
-                                    debug_breakline,
-                                    is_active,
-                                )
-                                .style(|s| s.flex_grow(1.0));
-                                editor
-                                    .get_untracked()
-                                    .editor
-                                    .editor_view_id
-                                    .set(Some(message.id()));
-                                keep_first_line(editor);
-                                let view = Stack::new()
-                                    .children((
-                                        message,
-                                        Label::new(|| "Commit Message".to_string())
-                                            .style(move |s| {
-                                                let config = config.get();
-                                                s.absolute()
-                                                    .items_center()
-                                                    .height(
-                                                        config.editor.line_height()
-                                                            as f32,
-                                                    )
-                                                    .color(config.color(
-                                                        LapceColor::EDITOR_DIM,
-                                                    ))
-                                                    .apply_if(!is_empty.get(), |s| {
-                                                        s.hide()
-                                                    })
-                                                    .selectable(false)
-                                            }),
-                                    ))
-                                    .style(|s| {
-                                        s.absolute()
-                                            .min_size_full()
-                                            .padding_horiz(10.0)
-                                            .padding_vert(6.0)
-                                            .hover(|s| s.cursor(CursorStyle::Text))
-                                    });
-                                view.on_event_cont(
-                                    listener::PointerDown,
-                                    move |cx, event| {
-                                        let mut pointer_event = event.clone();
-                                        offset_state(
-                                            &mut pointer_event.state,
-                                            Vec2::new(10.0, 6.0),
-                                        );
-                                        capture_pointer(cx, event);
-                                        editor
-                                            .get_untracked()
-                                            .pointer_down(&pointer_event);
-                                    },
-                                )
-                                .on_event_stop(
-                                    listener::PointerMove,
-                                    move |_, event| {
-                                        let mut pointer_event = event.clone();
-                                        offset_state(
-                                            &mut pointer_event.current,
-                                            Vec2::new(10.0, 6.0),
-                                        );
-                                        editor
-                                            .get_untracked()
-                                            .pointer_move(&pointer_event);
-                                    },
-                                )
-                                .on_event_stop(
-                                    listener::PointerUp,
-                                    move |_, event| {
-                                        let mut pointer_event = event.clone();
-                                        offset_state(
-                                            &mut pointer_event.state,
-                                            Vec2::new(10.0, 6.0),
-                                        );
-                                        editor
-                                            .get_untracked()
-                                            .pointer_up(&pointer_event);
-                                    },
-                                )
-                            })
-                            .on_event_stop(
-                                floem::event::listener::VisualChanged,
-                                move |_, e| {
-                                    let pos = e.visual_window_origin();
-                                    window_origin.set(pos + (10.0, 6.0));
-                                },
-                            )
-                            .on_viewport(move |rect| {
-                                // Text is wrapped at its width, and has room on both sides.
-                                let x1 = rect.x1 - 20.0;
-                                viewport.set(Rect { x1, ..rect });
-                                editor.with_untracked(EditorData::note_first_line);
-                            })
-                            .scroll_to(move || {
-                                scroll_to.get().map(|to| to.to_point())
-                            })
-                            .ensure_visible(move || {
-                                let cursor = cursor.get();
-                                let offset = cursor.offset();
-                                let e_data = editor.get_untracked();
-                                e_data.doc_signal().track();
-                                e_data.kind.track();
-                                e_data.show_caret.track();
-                                let height = viewport
-                                    .with_untracked(|viewport| viewport.height());
-                                e_data.lay_out_from_first_line(height);
-                                let LineRegion { x, width, rvline } = cursor_caret(
-                                    &e_data.editor,
-                                    offset,
-                                    !cursor.is_insert(),
-                                    cursor.affinity(),
-                                );
-                                let config = config.get_untracked();
-                                let line_height = config.editor.line_height();
-                                // TODO: is there a way to avoid the calculation of the vline here?
-                                let vline = e_data.editor.vline_of_rvline(rvline);
-                                Rect::from_origin_size(
-                                    (x, (vline.get() * line_height) as f64),
-                                    (width, line_height as f64),
-                                )
-                                .inflate(30.0, 10.0)
-                            })
-                            .style(|s| s.absolute().size_full())
+                .children((message_field(source_control.clone()), {
+                    let source_control = source_control.clone();
+                    Label::new(|| "Commit".to_string())
+                        .on_event_stop(listener::Click, move |_, _| {
+                            source_control.commit();
                         })
                         .style(move |s| {
                             let config = config.get();
-                            s.width_full()
-                                .height(120.0)
+                            s.margin_top(10.0)
+                                .line_height(1.6)
+                                .width_full()
+                                .justify_center()
                                 .border(1.0)
-                                .padding(-1.0)
                                 .border_radius(6.0)
                                 .border_color(config.color(LapceColor::LAPCE_BORDER))
-                                .background(
-                                    config.color(LapceColor::EDITOR_BACKGROUND),
-                                )
-                        }),
-                    {
-                        let source_control = source_control.clone();
-                        Label::new(|| "Commit".to_string())
-                            .on_event_stop(listener::Click, move |_, _| {
-                                source_control.commit();
-                            })
-                            .style(move |s| {
-                                let config = config.get();
-                                s.margin_top(10.0)
-                                    .line_height(1.6)
-                                    .width_full()
-                                    .justify_center()
-                                    .border(1.0)
-                                    .border_radius(6.0)
-                                    .border_color(
-                                        config.color(LapceColor::LAPCE_BORDER),
+                                .hover(|s| {
+                                    s.cursor(CursorStyle::Pointer).background(
+                                        config.color(
+                                            LapceColor::PANEL_HOVERED_BACKGROUND,
+                                        ),
                                     )
-                                    .hover(|s| {
-                                        s.cursor(CursorStyle::Pointer).background(
-                                            config.color(
-                                                LapceColor::PANEL_HOVERED_BACKGROUND,
-                                            ),
-                                        )
-                                    })
-                                    .active(|s| {
-                                        s.background(config.color(
-                                    LapceColor::PANEL_HOVERED_ACTIVE_BACKGROUND,
-                                ))
-                                    })
-                                    .selectable(false)
-                            })
-                    },
-                ))
+                                })
+                                .active(|s| {
+                                    s.background(config.color(
+                                        LapceColor::PANEL_HOVERED_ACTIVE_BACKGROUND,
+                                    ))
+                                })
+                                .selectable(false)
+                        })
+                }))
                 .style(|s| s.flex_col().width_full().padding(10.0)),
             foldable_panel_section(
                 Label::new("Changes"),
@@ -264,6 +92,33 @@ pub fn source_control_panel(
         .debug_name("Source Control Panel")
 }
 
+fn message_field(source_control: SourceControlData) -> impl View {
+    let config = source_control.common.config;
+    TextField::new(
+        source_control.message,
+        "Commit Message",
+        FocusTarget::CommitMessage,
+        source_control.common.clone(),
+    )
+    .multiline()
+    .style(move |s| {
+        let config = config.get();
+        let dim = config.color(LapceColor::EDITOR_DIM);
+        let ui_font = config.ui.font_family.clone();
+        s.width_full()
+            .height(120.0)
+            .padding_horiz(9.0)
+            .padding_vert(5.0)
+            .color(config.color(LapceColor::EDITOR_FOREGROUND))
+            .font_family(config.editor.font_family.clone())
+            .font_size(config.editor.font_size() as f32)
+            .line_height(LineHeightValue::Pt(config.editor.line_height() as f32))
+            .class(PlaceholderTextClass, move |s| {
+                s.color(dim).font_family(ui_font.clone())
+            })
+    })
+}
+
 fn file_diffs_view(source_control: SourceControlData) -> impl View {
     let file_diffs = source_control.file_diffs;
     let config = source_control.common.config;
@@ -273,9 +128,15 @@ fn file_diffs_view(source_control: SourceControlData) -> impl View {
     let lapce_command = source_control.common.lapce_command;
     let internal_command = source_control.common.internal_command;
 
-    let view_fn = move |(path, (diff, checked)): (PathBuf, (FileDiff, bool))| {
+    let view_fn = move |(path, (diff, _)): (PathBuf, (FileDiff, bool))| {
         let diff_for_style = diff.clone();
         let full_path = path.clone();
+        let ticked_path = path.clone();
+        let is_checked = Memo::new(move |_| {
+            file_diffs.with(|diffs| {
+                diffs.get(&ticked_path).is_some_and(|(_, checked)| *checked)
+            })
+        });
         let diff_for_menu = diff.clone();
         let path_for_click = full_path.clone();
         let old_for_click = match &diff {
@@ -324,16 +185,15 @@ fn file_diffs_view(source_control: SourceControlData) -> impl View {
         };
         let row = Stack::new()
             .children((
-                checkbox(move || checked, config).on_event_stop(
-                    listener::Click,
-                    move |_, _| {
+                checkbox(move || is_checked.get(), config)
+                    .style(move |s| navigable(s, &config.get()))
+                    .on_event_stop(listener::Click, move |_, _| {
                         file_diffs.update(|diffs| {
                             if let Some((_, checked)) = diffs.get_mut(&full_path) {
                                 *checked = !*checked;
                             }
                         });
-                    },
-                ),
+                    }),
                 Svg::new(move || config.get().file_svg(&path).0).style(move |s| {
                     let config = config.get();
                     let size = config.ui.icon_size() as f32;
@@ -472,9 +332,8 @@ fn file_diffs_view(source_control: SourceControlData) -> impl View {
             Scroll::new({
                 keyed_stack(
                     move || file_diffs.get(),
-                    |(path, (diff, checked))| {
-                        (path.to_path_buf(), diff.clone(), *checked)
-                    },
+                    // A row that is made anew for its tick would lose the focus.
+                    |(path, (diff, _))| (path.to_path_buf(), diff.clone()),
                     view_fn,
                 )
                 .accessible_role(Role::ListBox)

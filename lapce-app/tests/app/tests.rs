@@ -4,7 +4,7 @@ use lapce_rpc::terminal::TermId;
 use serde_json::json;
 
 use crate::{
-    Test, brackets, caret, diff,
+    Test, brackets, caret, commit_box, diff,
     driver::{
         CountingListener, Fixture, Lapce, bounds, count_nodes, find_node, has_node,
         logged, node_id, nodes, subtree,
@@ -194,6 +194,7 @@ pub const ALL: &[Test] = &[
         a_settings_dropdown_opens_its_list,
     ),
     Test::headless_only("a_click_on_the_box_of_an_open_settings_list_closes_it", a_click_on_the_box_of_an_open_settings_list_closes_it),
+    Test::headless_only("space_opens_a_list_in_the_settings", space_opens_a_list_in_the_settings),
     Test::headless_only("an_open_settings_list_closes_when_neither_it_nor_its_box_has_the_focus", an_open_settings_list_closes_when_neither_it_nor_its_box_has_the_focus),
     Test::headless_only(
         "the_focused_node_follows_rename_and_code_action",
@@ -227,6 +228,7 @@ pub const ALL: &[Test] = &[
         "tab_from_settings_never_reaches_the_root_editors_terminals_or_panels",
         tab_from_settings_never_reaches_the_root_editors_terminals_or_panels,
     ),
+    Test::headless_only("space_sets_a_checkbox_in_the_settings", space_sets_a_checkbox_in_the_settings),
     Test::headless_only(
         "a_keyboard_focused_checkbox_shows_the_ring_and_a_clicked_one_does_not",
         a_keyboard_focused_checkbox_shows_the_ring_and_a_clicked_one_does_not,
@@ -1123,14 +1125,23 @@ pub const ALL: &[Test] = &[
     Test::headless_only("scope_lines_are_shown_without_the_brackets", brackets::scope_lines_are_shown_without_the_brackets),
     Test::headless_only("brackets_far_away_are_not_looked_for_in_plain_text", brackets::brackets_far_away_are_not_looked_for_in_plain_text),
     Test::headless_only("wrapped_text_does_not_scroll_sideways", wrapped::wrapped_text_does_not_scroll_sideways),
-    Test::headless_only("a_wrapped_commit_message_stays_in_its_box", wrapped::a_wrapped_commit_message_stays_in_its_box),
-    Test::headless_only("a_commit_message_higher_than_its_box_shows_its_caret", wrapped::a_commit_message_higher_than_its_box_shows_its_caret),
     Test::headless_only("wrapped_text_is_as_high_as_the_rows_that_are_known", wrapped::wrapped_text_is_as_high_as_the_rows_that_are_known),
     Test::headless_only("a_caret_line_below_the_view_counts_with_all_its_rows", wrapped::a_caret_line_below_the_view_counts_with_all_its_rows),
     Test::headless_only("a_scroll_through_rows_that_are_known_lays_nothing_out", wrapped::a_scroll_through_rows_that_are_known_lays_nothing_out),
     Test::headless_only("the_end_of_the_scroll_goes_along_with_its_setting", wrapped::the_end_of_the_scroll_goes_along_with_its_setting),
-    Test::headless_only("a_letter_in_a_scrolled_commit_message_leaves_its_place", wrapped::a_letter_in_a_scrolled_commit_message_leaves_its_place),
-    Test::headless_only("a_letter_in_a_long_commit_message_lays_out_what_is_near_it", wrapped::a_letter_in_a_long_commit_message_lays_out_what_is_near_it),
+    Test::headless_only("the_commit_box_and_lapce_agree_on_the_focus", commit_box::the_commit_box_and_lapce_agree_on_the_focus),
+    Test::headless_only("typing_leaves_the_commit_box_with_lapces_focus", commit_box::typing_leaves_the_commit_box_with_lapces_focus),
+    Test::headless_only("a_shortcut_of_two_keys_works_in_the_commit_box", commit_box::a_shortcut_of_two_keys_works_in_the_commit_box),
+    Test::headless_only("the_commit_box_is_edited_by_pointer_and_clipboard", commit_box::the_commit_box_is_edited_by_pointer_and_clipboard),
+    Test::headless_only("an_editor_has_its_input_method_after_the_commit_box", commit_box::an_editor_has_its_input_method_after_the_commit_box),
+    Test::headless_only("an_editor_in_normal_mode_has_no_input_method_after_the_commit_box", commit_box::an_editor_in_normal_mode_has_no_input_method_after_the_commit_box),
+    Test::headless_only("tab_goes_from_the_commit_box_to_the_ticks_of_the_files_and_back", commit_box::tab_goes_from_the_commit_box_to_the_ticks_of_the_files_and_back),
+    Test::headless_only("a_click_beside_the_commit_box_leaves_the_keys_to_it", commit_box::a_click_beside_the_commit_box_leaves_the_keys_to_it),
+    Test::headless_only("a_right_click_in_the_commit_box_shows_its_menu", commit_box::a_right_click_in_the_commit_box_shows_its_menu),
+    #[cfg(target_os = "macos")]
+    Test::headless_only("a_bound_key_with_option_is_lapces_in_the_commit_box", commit_box::a_bound_key_with_option_is_lapces_in_the_commit_box),
+    Test::headless_only("an_input_method_writes_in_the_commit_box", commit_box::an_input_method_writes_in_the_commit_box),
+    Test::headless_only("a_letter_in_a_long_commit_message_costs_what_it_does_in_a_short_one", commit_box::a_letter_in_a_long_commit_message_costs_what_it_does_in_a_short_one),
     Test::headless_only("typing_in_prose_that_is_not_wrapped_is_laid_out_once", wrapped::typing_in_prose_that_is_not_wrapped_is_laid_out_once),
     Test::headless_only("typing_in_prose_wrapped_at_the_editor_is_laid_out_once", wrapped::typing_in_prose_wrapped_at_the_editor_is_laid_out_once),
     Test::headless_only("typing_in_prose_wrapped_at_a_width_is_laid_out_once", wrapped::typing_in_prose_wrapped_at_a_width_is_laid_out_once),
@@ -1576,8 +1587,8 @@ pub const ALL: &[Test] = &[
         a_renamed_files_tooltip_tells_the_old_name,
     ),
     Test::headless_only(
-        "a_refused_commit_keeps_its_message_and_a_made_one_gives_it_back_by_undo",
-        a_refused_commit_keeps_its_message_and_a_made_one_gives_it_back_by_undo,
+        "a_refused_commit_keeps_its_message_and_undo_does_not_bring_a_made_ones_back",
+        a_refused_commit_keeps_its_message_and_undo_does_not_bring_a_made_ones_back,
     ),
     Test::headless_only(
         "a_second_commit_before_the_first_is_made_is_not_sent",
@@ -3683,7 +3694,7 @@ fn the_focused_node_follows_lapce_focus_through_the_palette() {
 }
 
 /// Lapce's focus in the first window tab. Headless only.
-fn lapce_focus(lapce: &Lapce) -> lapce_app::window_tab::Focus {
+pub fn lapce_focus(lapce: &Lapce) -> lapce_app::window_tab::Focus {
     use floem::reactive::SignalGet;
     lapce.with_app(|app| {
         let windows = app.windows.get_untracked();
@@ -4066,6 +4077,15 @@ fn a_click_on_the_box_of_an_open_settings_list_closes_it() {
     assert!(!lists_color_themes(&mut lapce), "after the click");
     lapce.click_at(x, y);
     assert!(lists_color_themes(&mut lapce), "after one more click");
+}
+
+fn space_opens_a_list_in_the_settings() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    let (x, y) = box_of_the_open_color_themes(&mut lapce);
+    lapce.click_at(x, y);
+    assert!(!lists_color_themes(&mut lapce), "after a click on its box");
+    lapce.press_key("Space", &[]);
+    assert!(lists_color_themes(&mut lapce), "after Space");
 }
 
 fn an_open_settings_list_closes_when_neither_it_nor_its_box_has_the_focus() {
@@ -4857,12 +4877,14 @@ fn floem_focus_moved_into_a_panel_sets_lapces_focus_to_it() {
         assert_floem_move_sets(
             &mut lapce,
             &format!("a move into the {switcher} panel's input"),
-            move |tab| {
-                FocusTarget::Editor(match kind {
-                    PanelKind::Search => tab.global_search.editor.id(),
-                    PanelKind::Plugin => tab.plugin.available.query_editor.id(),
-                    _ => tab.source_control.editor.id(),
-                })
+            move |tab| match kind {
+                PanelKind::Search => {
+                    FocusTarget::Editor(tab.global_search.editor.id())
+                }
+                PanelKind::Plugin => {
+                    FocusTarget::Editor(tab.plugin.available.query_editor.id())
+                }
+                _ => FocusTarget::CommitMessage,
             },
             Focus::Panel(kind),
         );
@@ -6012,6 +6034,27 @@ fn tab_through_settings(
     lapce
 }
 
+fn space_sets_a_checkbox_in_the_settings() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    editor_on_a_txt(&mut lapce);
+    lapce.run_command("Open Settings");
+    lapce.scroll_into_view("CheckBox");
+    lapce.settle();
+    let is_checked = |lapce: &mut Lapce| {
+        let outline = lapce.snapshot();
+        let node = nodes(&outline).find(|node| node.starts_with("CheckBox"));
+        node.expect("a checkbox").contains(" checked")
+    };
+    lapce.click_node("CheckBox");
+    lapce.settle();
+    let clicked = is_checked(&mut lapce);
+    for checked in [!clicked, clicked] {
+        lapce.press_key("Space", &[]);
+        lapce.settle();
+        assert_eq!(is_checked(&mut lapce), checked);
+    }
+}
+
 fn a_keyboard_focused_checkbox_shows_the_ring_and_a_clicked_one_does_not() {
     let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
     editor_on_a_txt(&mut lapce);
@@ -6172,8 +6215,7 @@ fn typing_reaches_the_rename_global_search_and_commit_inputs() {
     lapce.settle();
     lapce.type_keys("msg");
     lapce.settle();
-    let text = tab_editor_text(&lapce, |tab| tab.source_control.editor.clone());
-    assert_eq!(text, "msg", "the commit message editor");
+    assert_eq!(commit_message(&lapce), "msg", "the commit message");
     with_first_tab(&mut lapce, |tab| {
         use floem::reactive::SignalUpdate;
         tab.rename.active.set(true);
@@ -12572,10 +12614,8 @@ fn a_commit_of_a_folder_of_a_repository_clears_the_list() {
         &["config", "user.email", "fixture@example.invalid"],
     );
     with_first_tab(&mut lapce, |tab| {
-        let editor = &tab.source_control.editor;
-        editor
-            .doc()
-            .reload(floem_rope::Rope::from("Changes"), false);
+        use floem::reactive::SignalUpdate;
+        tab.source_control.message.set("Changes".to_string());
         tab.source_control.commit();
     });
     lapce.wait_for("no changes", |o| {
@@ -12717,7 +12757,7 @@ fn a_discard_outside_the_folder_of_a_repository_takes_its_row() {
 }
 
 /// A repository that knows who commits, with changed.txt changed.
-fn repository_to_commit_in() -> Fixture {
+pub fn repository_to_commit_in() -> Fixture {
     let fixture = repository(true);
     let folder = fixture.workspace();
     git_in(folder, &["config", "user.name", "Fixture"]);
@@ -12726,11 +12766,10 @@ fn repository_to_commit_in() -> Fixture {
 }
 
 /// The text in the field for the commit's message.
-fn commit_message(lapce: &Lapce) -> String {
+pub fn commit_message(lapce: &Lapce) -> String {
     read_first_tab(lapce, |tab| {
-        use floem::reactive::SignalWith;
-        let doc = tab.source_control.editor.doc();
-        doc.buffer.with_untracked(|buffer| buffer.to_string())
+        use floem::reactive::SignalGet;
+        tab.source_control.message.get_untracked()
     })
 }
 
@@ -12743,8 +12782,8 @@ fn commit_and(
         has_node(o, "Button \"Source Control\" value=\"main*\"")
     });
     with_first_tab(lapce, move |tab| {
-        let doc = tab.source_control.editor.doc();
-        doc.reload(floem_rope::Rope::from("Mine\n"), false);
+        use floem::reactive::SignalUpdate;
+        tab.source_control.message.set("Mine\n".to_string());
         tab.source_control.commit();
         then(&tab.source_control);
     });
@@ -12754,7 +12793,7 @@ fn commits(lapce: &Lapce) -> String {
     git_in(lapce.fixture.workspace(), &["log", "--format=%s"])
 }
 
-fn a_refused_commit_keeps_its_message_and_a_made_one_gives_it_back_by_undo() {
+fn a_refused_commit_keeps_its_message_and_undo_does_not_bring_a_made_ones_back() {
     let mut lapce = Lapce::start(repository_to_commit_in());
     let lock = lapce.fixture.workspace().join(".git/index.lock");
     std::fs::write(&lock, "").unwrap();
@@ -12777,9 +12816,10 @@ fn a_refused_commit_keeps_its_message_and_a_made_one_gives_it_back_by_undo() {
         use lapce_app::{panel::kind::PanelKind, window_tab::Focus};
         tab.common.focus.set(Focus::Panel(PanelKind::SourceControl));
     });
+    lapce.settle();
     lapce.press_command_key("z", &[]);
     lapce.settle();
-    assert_eq!(commit_message(&lapce), "Mine\n");
+    assert_eq!(commit_message(&lapce), "");
 }
 
 fn a_second_commit_before_the_first_is_made_is_not_sent() {
@@ -12795,12 +12835,10 @@ fn a_second_commit_before_the_first_is_made_is_not_sent() {
 fn what_is_typed_while_a_commit_is_made_stays() {
     let mut lapce = Lapce::start(repository_to_commit_in());
     commit_and(&mut lapce, |source_control| {
-        use lapce_core::{
-            cursor::CursorAffinity, editor::EditType, selection::Selection,
-        };
-        let doc = source_control.editor.doc();
-        let end = Selection::region(5, 5, CursorAffinity::Backward);
-        doc.do_raw_edit(&[(end, "Next")], EditType::InsertChars);
+        use floem::reactive::SignalUpdate;
+        source_control
+            .message
+            .update(|message| message.push_str("Next"));
     });
     lapce.wait_for("no change mark", |o| {
         has_node(o, "Button \"Source Control\" value=\"main\"")
@@ -12970,8 +13008,8 @@ fn a_commit_of_a_renamed_file_has_both_its_names() {
         &["config", "user.email", "fixture@example.invalid"],
     );
     with_first_tab(&mut lapce, |tab| {
-        let doc = tab.source_control.editor.doc();
-        doc.reload(floem_rope::Rope::from("Rename"), false);
+        use floem::reactive::SignalUpdate;
+        tab.source_control.message.set("Rename".to_string());
         tab.source_control.commit();
     });
     lapce.wait_for("no change mark", |o| {

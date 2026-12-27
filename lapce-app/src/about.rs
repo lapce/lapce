@@ -89,6 +89,10 @@ impl KeyPressFocus for AboutData {
 
     fn receive_char(&self, _c: &str) {}
 
+    fn takes_text(&self) -> bool {
+        false
+    }
+
     fn focus_only(&self) -> bool {
         true
     }

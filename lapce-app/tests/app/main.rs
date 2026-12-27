@@ -9,6 +9,7 @@
 
 mod brackets;
 mod caret;
+mod commit_box;
 mod diff;
 mod driver;
 mod first_line;

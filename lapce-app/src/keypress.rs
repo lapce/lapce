@@ -69,6 +69,12 @@ pub trait KeyPressFocus: std::fmt::Debug {
 
     fn receive_char(&self, c: &str);
 
+    /// Whether [`KeyPressFocus::receive_char`] has a use for text. The keys of text are left to
+    /// floem where it has none: there Space presses the button that has the focus.
+    fn takes_text(&self) -> bool {
+        true
+    }
+
     /// Shows an input method's uncommitted text at the cursor, or clears it when `text` is
     /// empty. `cursor` is the byte range of the input method's cursor within `text`.
     fn ime_preedit(&self, _text: &str, _cursor: Option<(usize, usize)>) {}
@@ -105,6 +111,10 @@ impl KeyPressFocus for () {
     }
 
     fn receive_char(&self, _c: &str) {}
+
+    fn takes_text(&self) -> bool {
+        false
+    }
 }
 impl KeyPressFocus for Box<dyn KeyPressFocus> {
     fn get_mode(&self) -> Mode {
@@ -138,6 +148,10 @@ impl KeyPressFocus for Box<dyn KeyPressFocus> {
 
     fn receive_char(&self, c: &str) {
         (**self).receive_char(c)
+    }
+
+    fn takes_text(&self) -> bool {
+        (**self).takes_text()
     }
 
     fn ime_preedit(&self, text: &str, cursor: Option<(usize, usize)>) {
@@ -344,6 +358,39 @@ impl KeyPressData {
         handle
     }
 
+    /// Whether `event` is a shortcut's that a field would take for its text: one that goes on with
+    /// the shortcut that the keys before it began, or a bound one with Alt. A key that does not
+    /// go on with a shortcut ends it.
+    pub fn comes_before_a_field<'a, T: KeyPressFocus + ?Sized>(
+        &self,
+        event: impl Into<EventRef<'a>>,
+        focus: &T,
+    ) -> bool {
+        let Some(keypress) = Self::keypress(event) else {
+            return false;
+        };
+        let with_alt = keypress.mods.contains(Modifiers::ALT)
+            && !keypress
+                .mods
+                .intersects(Modifiers::CONTROL | Modifiers::META);
+        let bound = |presses: &[KeyPress]| {
+            self.match_keymap(presses, focus) != KeymapMatch::None
+        };
+        let (mut presses, last_time) =
+            self.pending_keypress.with_untracked(Clone::clone);
+        if !presses.is_empty() {
+            let is_late = last_time.is_some_and(|last_time| {
+                last_time.elapsed().is_ok_and(|x| x.as_millis() > 1000)
+            });
+            presses.push(keypress.clone());
+            if !is_late && bound(&presses) {
+                return true;
+            }
+            self.pending_keypress.set((Vec::new(), None));
+        }
+        with_alt && bound(&[keypress])
+    }
+
     /// Resolves one key or button press against the keymaps and the focus.
     fn key_press_down<T: KeyPressFocus + ?Sized>(
         &self,
@@ -483,7 +530,7 @@ impl KeyPressData {
             mods.set(Modifiers::SHIFT, false);
             mods.set(Modifiers::ALT_GRAPH, false);
         }
-        if mods.is_empty() {
+        if mods.is_empty() && focus.takes_text() {
             if let KeyInput::Keyboard { logical, .. } = &keypress.key {
                 if let Key::Character(c) = logical {
                     focus.receive_char(c);
