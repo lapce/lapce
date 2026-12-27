@@ -25,7 +25,7 @@ use crate::{
     },
 };
 
-fn start(fixture: Fixture) -> Lapce {
+pub fn start(fixture: Fixture) -> Lapce {
     let mut lapce = Lapce::start(fixture);
     resized_window_layout(&mut lapce, 1200, 900);
     lapce.settle();
@@ -42,7 +42,7 @@ fn send(lapce: &mut Lapce, command: &LapceWorkbenchCommand) {
 }
 
 /// The branch `work` with one commit on it since `main`.
-fn a_branch() -> Fixture {
+pub fn a_branch() -> Fixture {
     let fixture = Fixture::new()
         .file("kept.txt", "kept\n")
         .file("src/a.rs", "one\ntwo\nthree\n")
@@ -89,7 +89,7 @@ fn wait_for_rows(lapce: &mut Lapce, what: &str, expected: &[&str]) {
     lapce.wait_for(&format!("{what}: {expected:?}"), is_so);
 }
 
-fn open_panel(lapce: &mut Lapce) {
+pub fn open_panel(lapce: &mut Lapce) {
     lapce.click_panel_switcher("Review");
     lapce.wait_for("the panel", |o| has_node(o, "Button \"Base\""));
 }
@@ -125,7 +125,7 @@ fn active(lapce: &Lapce) -> Option<String> {
     })
 }
 
-fn wait_for_active(lapce: &mut Lapce, path: &str) {
+pub fn wait_for_active(lapce: &mut Lapce, path: &str) {
     lapce.wait_until_app(path, |lapce| active(lapce).as_deref() == Some(path));
     lapce.settle();
 }

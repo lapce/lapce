@@ -1944,7 +1944,7 @@ impl WindowTabData {
                 child,
             } => {
                 self.main_split
-                    .editor_tab_child_close(editor_tab_id, child, false);
+                    .editor_tab_child_close(editor_tab_id, child, &[]);
             }
             InternalCommand::EditorTabCloseByKind {
                 editor_tab_id,
