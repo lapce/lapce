@@ -9,8 +9,10 @@
 
 mod brackets;
 mod caret;
+mod commit_box;
 mod diff;
 mod driver;
+mod extension_search;
 mod first_line;
 mod language_server;
 mod line_errors;

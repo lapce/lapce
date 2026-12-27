@@ -32,6 +32,10 @@ pub enum FocusTarget {
     Replace(EditorId),
     /// A tab that is not an editor: settings, keymap, theme colours, a plugin.
     EditorTabChild(EditorTabChild),
+    /// The field for the commit's message, which edits its text itself.
+    CommitMessage,
+    /// The field that searches the extensions, which edits its text itself.
+    ExtensionSearch,
     CodeAction,
     About,
     Alert,
@@ -45,6 +49,16 @@ pub enum FocusTarget {
 pub struct FocusTargets {
     views: RwSignal<HashMap<FocusTarget, ViewId>>,
     inputs: RwSignal<HashSet<ViewId>>,
+}
+
+impl FocusTarget {
+    /// Whether it is a field that takes the keys of editing before Lapce hears them.
+    pub fn edits_itself(&self) -> bool {
+        matches!(
+            self,
+            FocusTarget::CommitMessage | FocusTarget::ExtensionSearch
+        )
+    }
 }
 
 impl FocusTargets {

@@ -23,7 +23,7 @@ use clap::Parser;
 use floem::{
     IntoView, ParentView, View,
     accesskit::Role,
-    event::{EventPropagation, listener},
+    event::{EventCallbackConfig, EventPropagation, Phases, listener},
     menu::Menu,
     peniko::{
         Color,
@@ -586,6 +586,7 @@ impl AppData {
         let config = window_data.config;
         // The KeyDown and PointerDown event handlers both need ownership of a WindowData object.
         let key_down_window_data = window_data.clone();
+        let capture_window_data = window_data.clone();
         let view = Stack::new()
             .children((
                 workspace_tab_header(window_data.clone()),
@@ -747,9 +748,33 @@ impl AppData {
         let last_target = Cell::new(None::<floem::ViewId>);
         let last_focused = Cell::new(None::<floem::ViewId>);
         let complete_window_data = window_data.clone();
+        let ime_allowed = window_data.common.ime_allowed;
 
         view.window_scale(move || window_scale.get())
             .style(|s| s.focusable())
+            .on_event_with_config(
+                listener::KeyDown,
+                EventCallbackConfig {
+                    phases: Phases::CAPTURE,
+                },
+                move |cx, key_event| {
+                    let tab = capture_window_data.active_window_tab();
+                    let taken = tab.is_some_and(|tab| {
+                        let holder =
+                            tab.common.focus_targets.holding_focus(|view| {
+                                cx.window_state.is_focus_within(view.element_id())
+                            });
+                        holder.is_some_and(|(target, _)| target.edits_itself())
+                            && tab.key_down_before_field(key_event)
+                    });
+                    if taken {
+                        cx.prevent_default();
+                        EventPropagation::Stop
+                    } else {
+                        EventPropagation::Continue
+                    }
+                },
+            )
             .on_event_stop(listener::KeyDown, move |cx, key_event| {
                 // floem's default for a key (Tab and Alt+arrow focus moves, Enter and Space
                 // clicks) acts only where Lapce neither handles the key nor routes every key.
@@ -781,6 +806,14 @@ impl AppData {
                 });
                 let focused = window_state.focused_view();
                 let moved = last_focused.replace(focused) != focused;
+                // A field that edits itself turns input methods on for itself, and off as it
+                // loses the focus.
+                let edits_itself = holder
+                    .as_ref()
+                    .is_some_and(|(target, _)| target.edits_itself());
+                if moved && !edits_itself {
+                    Window::current().set_ime_allowed(ime_allowed.get_untracked());
+                }
                 let written = focus_written.replace(false);
                 // A Lapce focus write earlier in this update wins over floem's move.
                 if moved
@@ -800,7 +833,10 @@ impl AppData {
                     requested.set(None);
                 }
                 let previous = last_target.replace(Some(target));
-                if window_state.is_focus_within(target.element_id()) {
+                // The root holds every target, and is the one only for a focus in none of them.
+                let on_target = window_state.is_focus_within(target.element_id())
+                    && (target != view_id || holder.is_none());
+                if on_target {
                     requested.set(None);
                     pocket_before.set(false);
                     return;
@@ -818,12 +854,31 @@ impl AppData {
                 });
                 let outside_targets =
                     focused != Some(view_id) && tab.is_some() && holder.is_none();
+                // A control beside a field that edits itself, which Tab goes on to from there. A
+                // click gives the focus to a label too, which has no use for keys.
+                let beside_field = tab.as_ref().is_some_and(|tab| {
+                    tab.focus_target()
+                        .is_some_and(|target| target.edits_itself())
+                }) && holder
+                    .as_ref()
+                    .is_some_and(|(_, view)| focused != Some(*view))
+                    && focused.is_some_and(|view| {
+                        view.focus_nav_meta_for_element(view.element_id())
+                            .is_some_and(|meta| meta.keyboard_navigable)
+                    });
                 let nothing_focused = focused.is_none();
-                let pocket =
-                    !on_previous && !nothing_focused && (input || outside_targets);
+                let pocket = !on_previous
+                    && !nothing_focused
+                    && (input || outside_targets || beside_field);
                 let keep = pocket && !(changed && pocket_before.get());
                 pocket_before.set(keep);
-                if !keep && requested.get() != Some(target) {
+                // A hidden view takes no focus: it is asked again once it is shown.
+                let hidden =
+                    std::iter::successors(Some(target), floem::ViewId::parent)
+                        .any(|view| view.is_hidden());
+                if hidden {
+                    requested.set(None);
+                } else if !keep && requested.get() != Some(target) {
                     requested.set(Some(target));
                     target.request_focus();
                 }
