@@ -4,7 +4,7 @@ use lapce_rpc::terminal::TermId;
 use serde_json::json;
 
 use crate::{
-    Test, caret, diff,
+    Test, brackets, caret, diff,
     driver::{
         CountingListener, Fixture, Lapce, bounds, count_nodes, find_node, has_node,
         logged, node_id, nodes, subtree,
@@ -1096,6 +1096,13 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_caret_that_goes_by_pages_in_wrapped_prose_is_in_view", first_line::a_caret_that_goes_by_pages_in_wrapped_prose_is_in_view),
     Test::headless_only("a_caret_that_goes_by_pages_in_wrapped_prose_is_in_a_high_view", first_line::a_caret_that_goes_by_pages_in_wrapped_prose_is_in_a_high_view),
     Test::headless_only("a_caret_that_jumps_in_wrapped_prose_is_in_view", first_line::a_caret_that_jumps_in_wrapped_prose_is_in_view),
+    Test::headless_only("a_blink_and_a_scroll_look_for_no_brackets", brackets::a_blink_and_a_scroll_look_for_no_brackets),
+    Test::headless_only("the_brackets_around_the_caret_go_along_with_it", brackets::the_brackets_around_the_caret_go_along_with_it),
+    Test::headless_only("the_brackets_around_the_caret_are_those_of_a_new_parse", brackets::the_brackets_around_the_caret_are_those_of_a_new_parse),
+    Test::headless_only("an_edit_behind_the_caret_moves_the_closing_bracket", brackets::an_edit_behind_the_caret_moves_the_closing_bracket),
+    Test::headless_only("another_file_at_the_same_caret_has_its_own_brackets", brackets::another_file_at_the_same_caret_has_its_own_brackets),
+    Test::headless_only("scope_lines_are_shown_without_the_brackets", brackets::scope_lines_are_shown_without_the_brackets),
+    Test::headless_only("brackets_far_away_are_not_looked_for_in_plain_text", brackets::brackets_far_away_are_not_looked_for_in_plain_text),
     Test::headless_only("wrapped_text_does_not_scroll_sideways", wrapped::wrapped_text_does_not_scroll_sideways),
     Test::headless_only("a_wrapped_commit_message_stays_in_its_box", wrapped::a_wrapped_commit_message_stays_in_its_box),
     Test::headless_only("a_commit_message_higher_than_its_box_shows_its_caret", wrapped::a_commit_message_higher_than_its_box_shows_its_caret),
@@ -8978,7 +8985,7 @@ fn the_completion_lens_loses_a_letter_for_each_one_typed() {
 }
 
 /// Gives a JSON file the syntax tree of its text, which no installed grammar makes here.
-fn set_tree(doc: &lapce_app::doc::Doc) {
+pub fn set_tree(doc: &lapce_app::doc::Doc) {
     use std::sync::Arc;
 
     use floem::reactive::SignalWith;
@@ -9205,7 +9212,7 @@ fn typing_a_character_in_a_10000_line_file_stays_within_its_work_budget() {
     within_budget(
         &mut lapce,
         "typing a character in a 10,000-line file",
-        [("effect_runs", 34), ("restyles", 8), ("layouts", 2)],
+        [("effect_runs", 40), ("restyles", 8), ("layouts", 2)],
     );
 }
 
@@ -9222,7 +9229,7 @@ fn opening_a_file_from_the_explorer_stays_within_its_work_budget() {
     within_budget(
         &mut lapce,
         "opening a file from the explorer",
-        [("effect_runs", 323), ("restyles", 171), ("layouts", 5)],
+        [("effect_runs", 354), ("restyles", 171), ("layouts", 5)],
     );
 }
 

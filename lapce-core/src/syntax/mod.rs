@@ -20,7 +20,7 @@ use std::{
 };
 
 use ahash::RandomState;
-use floem_editor_core::util::{matching_bracket_general, matching_pair_direction};
+use floem_editor_core::util::matching_bracket_general;
 use floem_rope::{
     Interval, Rope,
     spans::{Spans, SpansBuilder},
@@ -1215,42 +1215,108 @@ impl Syntax {
         }
     }
 
+    /// The nearest pair of brackets with `offset` between them, or right before the closing one.
     pub fn find_enclosing_pair(&self, offset: usize) -> Option<(usize, usize)> {
+        self.enclosing_pair(offset, &mut 0)
+    }
+
+    /// `looked_at` counts the nodes it looks at.
+    fn enclosing_pair(
+        &self,
+        offset: usize,
+        looked_at: &mut usize,
+    ) -> Option<(usize, usize)> {
         if self.language == LapceLanguage::Markdown {
-            // TODO: fix the issue that sometimes node.prev_sibling can stuck for markdown
+            // Its tree is of blocks, and the brackets in their text are not in it.
             return None;
         }
-
         if offset >= self.text.len() {
             return None;
         }
 
+        // Both brackets of a pair are children of one node, which holds the offset too. Down from
+        // the root, since a node finds its parent from there each time.
         let tree = self.layers.as_ref()?.try_tree()?;
-        let mut node = tree.root_node().descendant_for_byte_range(offset, offset)?;
+        let mut cursor = tree.walk();
+        let mut around = vec![cursor.node()];
+        while cursor.goto_first_child_for_byte(offset).is_some() {
+            *looked_at += 1;
+            around.push(cursor.node());
+        }
+        let mut pairs = around.into_iter().rev();
+        pairs.find_map(|node| pair_in(node, offset, looked_at))
+    }
+}
 
-        loop {
-            let start = node.start_byte();
-            if start >= self.text.len() {
-                return None;
+/// How many children on each side of the caret are looked at for a bracket, and how many at the
+/// ends of the node, where most brackets are. A node can have as many as the text has lines.
+const NEAR: usize = 100;
+const AT_THE_ENDS: usize = 8;
+
+/// The nearest pair of brackets around `offset` that are children of `node`.
+fn pair_in(
+    node: Node,
+    offset: usize,
+    looked_at: &mut usize,
+) -> Option<(usize, usize)> {
+    const PAIRS: [(&str, &str); 3] = [("(", ")"), ("[", "]"), ("{", "}")];
+    let count = node.child_count();
+    let mut child = |n: usize| {
+        *looked_at += 1;
+        node.child(n)
+    };
+    let (mut before, mut end) = (0, count);
+    while before < end {
+        let middle = before + (end - before) / 2;
+        if child(middle)?.start_byte() < offset {
+            before = middle + 1;
+        } else {
+            end = middle;
+        }
+    }
+
+    let near = before.saturating_sub(NEAR);
+    let backwards = (near..before).rev().chain((0..near.min(AT_THE_ENDS)).rev());
+    let mut closed = [0usize; 3];
+    for n in backwards {
+        let bracket = child(n)?;
+        if bracket.is_missing() {
+            continue;
+        }
+        let kind = bracket.kind();
+        let Some(pair) = PAIRS.iter().position(|(a, b)| kind == *a || kind == *b)
+        else {
+            continue;
+        };
+        let (open, close) = PAIRS[pair];
+        if kind == close {
+            closed[pair] += 1;
+            continue;
+        }
+        if closed[pair] > 0 {
+            closed[pair] -= 1;
+            continue;
+        }
+        let near = (before + NEAR).min(count);
+        let forwards =
+            (before..near).chain(near.max(count.saturating_sub(AT_THE_ENDS))..count);
+        let mut opened = 0;
+        for n in forwards {
+            let other = child(n)?;
+            if other.is_missing() {
+                continue;
             }
-            if start < offset {
-                let c = self.text.byte_at(start) as char;
-                if matching_pair_direction(c) == Some(true) {
-                    let end = self.find_matching_pair(start)?;
-                    if end >= offset {
-                        return Some((start, end));
-                    }
+            if other.kind() == open {
+                opened += 1;
+            } else if other.kind() == close {
+                if opened == 0 {
+                    return Some((bracket.start_byte(), other.start_byte()));
                 }
-            }
-            if let Some(sibling) = node.prev_sibling() {
-                node = sibling;
-            } else if let Some(parent) = node.parent() {
-                node = parent;
-            } else {
-                return None;
+                opened -= 1;
             }
         }
     }
+    None
 }
 
 #[cfg(test)]
@@ -1476,5 +1542,108 @@ mod tests {
         slow.layers.as_mut().unwrap().limit = Duration::from_micros(1);
         slow.parse(2, Rope::from(&as_long), None).unwrap();
         assert_eq!(coloured(&slow, "constant"), "");
+    }
+
+    /// The nearest pair of brackets around `offset` in a text with no bracket in a string.
+    fn pair_around(text: &str, offset: usize) -> Option<(usize, usize)> {
+        let mut open = Vec::new();
+        for (at, byte) in text.bytes().enumerate() {
+            match byte {
+                b'[' | b'{' => open.push(at),
+                b']' | b'}' => {
+                    let start = open.pop()?;
+                    if start < offset && offset <= at {
+                        return Some((start, at));
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn the_enclosing_pair_is_the_nearest_around_the_offset() {
+        let mut state = 5u64;
+        let mut below = move |n: u64| {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695);
+            (state >> 33) % n
+        };
+        fn value(depth: usize, below: &mut impl FnMut(u64) -> u64) -> String {
+            let many = below(4) as usize;
+            match below(if depth == 0 { 1 } else { 3 }) {
+                0 => "12".to_string(),
+                1 => {
+                    let all: Vec<_> =
+                        (0..many).map(|_| value(depth - 1, below)).collect();
+                    format!("[{}]", all.join(", "))
+                }
+                _ => {
+                    let entry = |_| format!("\"a\": {}", value(depth - 1, below));
+                    let all: Vec<_> = (0..many).map(entry).collect();
+                    format!("{{{}}}", all.join(","))
+                }
+            }
+        }
+        for _ in 0..200 {
+            let text = format!("[{}]", value(5, &mut below));
+            let syntax = json(&text);
+            for offset in 0..text.len() {
+                let expected = pair_around(&text, offset);
+                let found = syntax.find_enclosing_pair(offset);
+                assert_eq!(found, expected, "{offset} in {text}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_enclosing_pair_is_found_in_a_text_with_an_error() {
+        let text = "{\"a\": [1, 2, \"b\": {\"c\": 3}}";
+        let syntax = json(text);
+        let at = |what: &str| text.find(what).unwrap();
+        let found = syntax.find_enclosing_pair(at("3"));
+        assert_eq!(found, Some((at("{\"c"), text.len() - 2)));
+    }
+
+    /// The parser puts a bracket that it misses into the tree, where the text has none.
+    #[test]
+    fn a_missing_bracket_is_half_of_no_pair() {
+        let text = "{\"a\": [1, 2}";
+        assert_eq!(json(text).find_enclosing_pair(9), Some((0, text.len() - 1)));
+    }
+
+    /// The caret is in a pair that is not whole, beside one that is.
+    #[test]
+    fn a_bracket_is_no_half_of_a_pair_that_another_has() {
+        assert_eq!(json("}1[{]],[").find_enclosing_pair(5), None);
+        assert_eq!(json("[[{]").find_enclosing_pair(1), None);
+    }
+
+    #[test]
+    fn the_enclosing_pair_costs_no_more_in_a_longer_text() {
+        let looked_at = |rows: usize| {
+            let row = "[1, {\"a\": 2}],\n";
+            let text = format!("[\n{}3]", row.repeat(rows));
+            let syntax = json(&text);
+            let at = 2 + rows / 2 * row.len();
+            [(at, 0), (at + 7, at + 4), (text.len() - 1, 0)].map(
+                |(offset, start)| {
+                    let mut looked_at = 0;
+                    let pair = syntax.enclosing_pair(offset, &mut looked_at);
+                    assert_eq!(
+                        pair.map(|(start, _)| start),
+                        Some(start),
+                        "{offset}"
+                    );
+                    looked_at
+                },
+            )
+        };
+        let (short, long) = (looked_at(300), looked_at(2_000));
+        for (short, long) in short.into_iter().zip(long) {
+            assert!(long < 2 * short, "{short} nodes, {long} in the longer text");
+        }
     }
 }
