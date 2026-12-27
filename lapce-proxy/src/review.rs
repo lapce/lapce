@@ -2,14 +2,14 @@
 //! committed or not.
 
 use std::{
-    collections::{HashMap, HashSet},
-    fs,
+    collections::{BTreeSet, HashMap, HashSet},
+    fs::{self, FileType},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
     time::{Duration, SystemTime},
 };
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use git2::{
     Delta, Diff, DiffDelta, DiffFindOptions, DiffOptions, ErrorCode, FileMode,
     Index, ObjectType, Oid, Patch, Repository, Tree,
@@ -313,6 +313,8 @@ struct Seen {
     /// The new and the deleted files that were compared for renames, and those that are one.
     unpaired: Vec<Side>,
     renamed: Vec<(PathBuf, PathBuf)>,
+    /// The texts of the new files that can be deleted ones.
+    texts: HashMap<PathBuf, (Stamp, Oid)>,
     /// By the path that a file has now, or had.
     counts: HashMap<PathBuf, (Sides, Count)>,
     #[cfg(test)]
@@ -322,7 +324,7 @@ struct Seen {
 /// A file as the commit has it, or as it is on disk.
 #[derive(Clone, PartialEq, Eq)]
 enum Side {
-    Old(PathBuf, Oid),
+    Old(PathBuf, Oid, FileMode),
     New(PathBuf, Option<Stamp>),
 }
 
@@ -334,7 +336,7 @@ const ROUNDED_TO: Duration = Duration::from_millis(20);
 /// What tells of a file that it was written.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Stamp {
-    is_folder: bool,
+    kind: FileType,
     len: u64,
     modified: Option<SystemTime>,
     /// The time of its last change of any kind, and its mode.
@@ -346,7 +348,7 @@ impl Stamp {
     fn of(path: &Path) -> Option<Self> {
         let file = path.symlink_metadata().ok()?;
         Some(Self {
-            is_folder: file.is_dir(),
+            kind: file.file_type(),
             len: file.len(),
             modified: file.modified().ok(),
             #[cfg(unix)]
@@ -361,7 +363,7 @@ impl Stamp {
     /// says nothing of what is in it.
     fn can_mislead(&self) -> bool {
         let since = self.modified.and_then(|modified| modified.elapsed().ok());
-        self.is_folder || since.is_none_or(|since| since < ROUNDED_TO)
+        self.kind.is_dir() || since.is_none_or(|since| since < ROUNDED_TO)
     }
 }
 
@@ -412,10 +414,11 @@ fn changed_files(
         (*seen == sides).then_some(*count)
     };
 
+    let mut changes = changes_of(&diff, false);
     let unpaired = unpaired(files, &diff);
     let is_seen = unpaired == seen.unpaired && {
         let old_files = unpaired.iter().filter_map(|side| match side {
-            Side::Old(path, id) => Some((path, *id)),
+            Side::Old(path, id, _) => Some((path, *id)),
             Side::New(..) => None,
         });
         let ids: HashMap<_, _> = old_files.collect();
@@ -424,31 +427,32 @@ fn changed_files(
             count_of(new, sides).is_some()
         })
     };
-    let changes_of = |diff: &Diff| -> Vec<Change> {
-        let deltas = diff.deltas().enumerate();
-        deltas
-            .filter_map(|(at, delta)| Change::of(at, &delta))
-            .collect()
-    };
-    let mut changes;
+    let mut alike = None;
     if is_seen {
-        changes = changes_of(&diff);
-        pair(&mut changes, &seen.renamed);
+        let renamed = seen.renamed.iter().cloned();
+        pair(&mut changes, renamed.map(|pair| (pair, None)).collect());
     } else {
+        let texts = std::mem::take(&mut seen.texts);
+        seen.texts = texts_of_the_new(files, &unpaired, texts);
+        let same = same_texts(&unpaired, &seen.texts);
         // One file that cannot be read is no reason to have no review.
-        if let Err(err) = find_renames(repo, &unpaired, &mut diff) {
-            tracing::debug!("no renames: {err}");
-        }
-        changes = changes_of(&diff);
-        part_from_their_links(&mut changes);
-        seen.renamed = changes
-            .iter()
-            .filter(|change| change.kind == Kind::Renamed)
-            .filter_map(|change| {
-                Some((change.old.as_ref()?.0.clone(), change.new.clone()?))
-            })
+        alike = diff_of_those_alike(repo, tree.as_ref(), &index, &unpaired, &same)
+            .unwrap_or_else(|err| {
+                tracing::debug!("no renames: {err}");
+                None
+            });
+        let mut renamed: Vec<_> = same
+            .into_iter()
+            .map(|pair| (pair, Some(Place::SameText)))
             .collect();
+        let of_alike = alike.iter().flat_map(|diff| changes_of(diff, true));
+        renamed.extend(of_alike.filter_map(|change| {
+            let old = change.old.filter(|_| change.kind == Kind::Renamed)?.0;
+            Some(((old, change.new?), change.at))
+        }));
+        seen.renamed = renamed.iter().map(|(pair, _)| pair.clone()).collect();
         seen.unpaired = unpaired;
+        pair(&mut changes, renamed);
     }
     changes.sort_by(|a, b| a.path().cmp(b.path()));
 
@@ -470,9 +474,15 @@ fn changed_files(
                     _ if !is_counted => Ok(Count {
                         is_counted,
                         lines: None,
-                        is_same_text: is_on_disk(files, old, change.new.as_deref()),
+                        is_same_text: matches!(change.at, Some(Place::SameText))
+                            || is_on_disk(files, old, change.new.as_deref()),
                     }),
-                    Some(at) => count_lines(files, &diff, at, change),
+                    Some(Place::Diff(at)) => count_lines(files, &diff, at, change),
+                    Some(Place::Alike(at)) => {
+                        let alike = alike.as_ref().expect("it was found in it");
+                        count_lines(files, alike, at, change)
+                    }
+                    Some(Place::SameText) => count_same_text(files, change),
                     None => count_texts(files, change),
                 }
                 .unwrap_or_else(|err| {
@@ -502,10 +512,29 @@ enum Kind {
     Renamed,
 }
 
+fn changes_of(diff: &Diff, is_alike: bool) -> Vec<Change> {
+    let place = if is_alike { Place::Alike } else { Place::Diff };
+    diff.deltas()
+        .enumerate()
+        .filter_map(|(at, delta)| Change::of(place(at), &delta))
+        .collect()
+}
+
+/// Where the lines of a change are found.
+#[derive(Clone, Copy)]
+enum Place {
+    /// In the diff of all files, by its place there.
+    Diff(usize),
+    /// In that of the new and the deleted files with texts alike.
+    Alike(usize),
+    /// Nowhere, as the new file has the text of the old one.
+    SameText,
+}
+
 /// A file that is another, by the paths that git has for it.
 struct Change {
-    /// Its place in the diff, if that has it as one.
-    at: Option<usize>,
+    /// None if the two files have to be read.
+    at: Option<Place>,
     kind: Kind,
     old: Option<(PathBuf, Oid)>,
     new: Option<PathBuf>,
@@ -513,7 +542,7 @@ struct Change {
 }
 
 impl Change {
-    fn of(at: usize, delta: &DiffDelta) -> Option<Self> {
+    fn of(at: Place, delta: &DiffDelta) -> Option<Self> {
         let kind = match delta.status() {
             Delta::Added | Delta::Untracked => Kind::Added,
             Delta::Deleted => Kind::Deleted,
@@ -625,10 +654,30 @@ fn count_lines(
     })
 }
 
+/// None are changed, but it tells of a file that has no lines to count.
+fn count_same_text(files: &WorkspaceRepository, change: &Change) -> Result<Count> {
+    let old = change.old.as_ref().context("It is renamed")?.1;
+    let (size, _) = files.repo.odb()?.read_header(old)?;
+    let has_lines = size as i64 <= LARGEST_COUNTED
+        && !is_binary(files.repo.find_blob(old)?.content());
+    Ok(Count {
+        is_counted: true,
+        lines: has_lines.then_some(ChangedLines {
+            added: 0,
+            removed: 0,
+        }),
+        is_same_text: true,
+    })
+}
+
+/// As git has it.
+fn is_binary(text: &[u8]) -> bool {
+    text.iter().take(8000).any(|byte| *byte == 0)
+}
+
 /// Counts the lines of a file that libgit2 has no patch of: one that has become a link, or was one.
 fn count_texts(files: &WorkspaceRepository, change: &Change) -> Result<Count> {
     let is_large = |size: u64| size > LARGEST_COUNTED as u64;
-    let is_binary = |text: &[u8]| text.iter().take(8000).any(|byte| *byte == 0);
     let old = match &change.old {
         None => Vec::new(),
         Some((_, id)) => match files.repo.odb()?.read_header(*id)? {
@@ -683,52 +732,27 @@ fn is_on_disk(
         })
 }
 
+/// A file that was renamed, by the paths it had and has, and where its lines are found.
+type Renamed = ((PathBuf, PathBuf), Option<Place>);
+
 /// Makes one entry of the deleted and the new file of each pair in `renamed`.
-fn pair(changes: &mut Vec<Change>, renamed: &[(PathBuf, PathBuf)]) {
-    let new_of: HashMap<&Path, &PathBuf> = renamed
-        .iter()
-        .map(|(old, new)| (old.as_path(), new))
+fn pair(changes: &mut Vec<Change>, renamed: Vec<Renamed>) {
+    let news: HashSet<PathBuf> =
+        renamed.iter().map(|((_, new), _)| new.clone()).collect();
+    let mut new_of: HashMap<PathBuf, _> = renamed
+        .into_iter()
+        .map(|((old, new), at)| (old, (new, at)))
         .collect();
-    let news: HashSet<&Path> =
-        renamed.iter().map(|(_, new)| new.as_path()).collect();
     changes.retain(|change| {
         change.kind != Kind::Added || !news.contains(change.path())
     });
     for change in changes {
         if change.kind == Kind::Deleted
-            && let Some(new) = new_of.get(change.path())
+            && let Some((new, at)) = new_of.remove(change.path())
         {
             change.kind = Kind::Renamed;
-            change.new = Some(new.to_path_buf());
-            change.at = None;
-        }
-    }
-}
-
-/// libgit2 takes a file that has become a link for one that was renamed, if a new one is like it. To
-/// git its path is not free, so the two are a changed file and a new one.
-fn part_from_their_links(changes: &mut [Change]) {
-    let there: HashSet<PathBuf> = changes
-        .iter()
-        .filter_map(|change| change.new.clone())
-        .collect();
-    let mut became_links = HashMap::new();
-    for change in changes.iter_mut() {
-        if change.kind == Kind::Renamed
-            && let Some((path, id)) =
-                change.old.take_if(|(path, _)| there.contains(path))
-        {
-            change.kind = Kind::Added;
-            change.at = None;
-            became_links.insert(path, id);
-        }
-    }
-    for change in changes {
-        if let Some((path, id)) = became_links.remove_entry(change.path()) {
-            change.kind = Kind::Modified;
-            change.old = Some((path, id));
-            change.is_mode_same = false;
-            change.at = None;
+            change.new = Some(new);
+            change.at = at;
         }
     }
 }
@@ -743,7 +767,11 @@ fn unpaired(files: &WorkspaceRepository, diff: &Diff) -> Vec<Side> {
         .filter_map(|delta| match delta.status() {
             Delta::Deleted => {
                 let file = delta.old_file();
-                Some(Side::Old(file.path()?.to_path_buf(), file.id()))
+                Some(Side::Old(
+                    file.path()?.to_path_buf(),
+                    file.id(),
+                    file.mode(),
+                ))
             }
             Delta::Added | Delta::Untracked => {
                 let path = delta.new_file().path()?.to_path_buf();
@@ -755,54 +783,176 @@ fn unpaired(files: &WorkspaceRepository, diff: &Diff) -> Vec<Side> {
         .collect()
 }
 
-/// Pairs the new files with the deleted ones: those with the same text first, of which there can be
-/// thousands, and then those with texts alike.
-fn find_renames(
-    repo: &Repository,
+/// The text of each new file that can be one of the deleted ones by its size. Those that nobody
+/// ignored can be many, and are not to be read.
+fn texts_of_the_new(
+    files: &WorkspaceRepository,
     unpaired: &[Side],
-    diff: &mut Diff,
-) -> Result<(), git2::Error> {
-    // Each new file is read to find one of the same text, and there can be many that nobody
-    // ignored.
-    let odb = repo.odb()?;
-    let sizes: HashSet<u64> = unpaired
+    mut seen: HashMap<PathBuf, (Stamp, Oid)>,
+) -> HashMap<PathBuf, (Stamp, Oid)> {
+    let Ok(odb) = files.repo.odb() else {
+        return HashMap::new();
+    };
+    let sizes: BTreeSet<u64> = unpaired
         .iter()
         .filter_map(|side| match side {
-            Side::Old(_, id) => Some(odb.read_header(*id).ok()?.0 as u64),
+            Side::Old(_, id, _) => Some(odb.read_header(*id).ok()?.0 as u64),
             Side::New(..) => None,
         })
         .collect();
-    let has_same_size = unpaired.iter().any(|side| {
-        matches!(side, Side::New(_, Some(stamp)) if sizes.contains(&stamp.len))
-    });
-    let options = |is_exact| {
-        let mut options = DiffFindOptions::new();
-        options
-            .renames(true)
-            .for_untracked(true)
-            .exact_match_only(is_exact)
-            .rename_limit(i32::MAX as usize);
-        options
+    let config = files.repo.config();
+    // On Windows by default. The text in git is shorter by a byte for each line.
+    let has_crlf = config
+        .and_then(|config| config.get_string("core.autocrlf"))
+        .is_ok_and(|value| value == "input" || value == "true");
+    let read = |path: &Path, stamp: Stamp| -> Option<Oid> {
+        let on_disk = files.path_of(path);
+        if stamp.kind.is_symlink() {
+            let to = fs::read_link(on_disk).ok()?.into_os_string();
+            return Oid::hash_object(ObjectType::Blob, to.as_encoded_bytes()).ok();
+        }
+        if !stamp.kind.is_file() {
+            return None;
+        }
+        let can_be_shorter = has_crlf
+            && stamp.len <= LARGEST_COUNTED as u64
+            && sizes.range(stamp.len / 2..stamp.len).next().is_some();
+        if can_be_shorter {
+            let text = fs::read(&on_disk).ok()?;
+            if !is_binary(&text) {
+                return Oid::hash_object(ObjectType::Blob, &without_cr(&text)).ok();
+            }
+        }
+        let has_a_size = sizes.contains(&stamp.len);
+        has_a_size.then(|| Oid::hash_file(ObjectType::Blob, on_disk).ok())?
     };
-    if has_same_size {
-        diff.find_similar(Some(&mut options(true)))?;
-    }
-    let count = |kinds: &[Delta]| {
-        let of_kinds = diff.deltas().filter(|d| kinds.contains(&d.status()));
-        of_kinds.count()
-    };
-    let pairs = count(&[Delta::Added, Delta::Untracked]) * count(&[Delta::Deleted]);
-    if pairs > 0 && pairs <= COMPARED_AT_MOST {
-        diff.find_similar(Some(&mut options(false)))?;
-    }
-    Ok(())
+    unpaired
+        .iter()
+        .filter_map(|side| {
+            let Side::New(path, Some(stamp)) = side else {
+                return None;
+            };
+            let known = seen.remove(path).filter(|(seen, _)| seen == stamp);
+            let id = match known {
+                Some((_, id)) if !stamp.can_mislead() => id,
+                _ => read(path, *stamp)?,
+            };
+            Some((path.clone(), (*stamp, id)))
+        })
+        .collect()
 }
 
-/// The index with the files of `tree` that `git add` would put back, in memory alone: those staged
-/// as deleted, or in a conflict, that are on disk and not ignored.
+/// `text` with the line ends that git keeps.
+fn without_cr(text: &[u8]) -> Vec<u8> {
+    let next = text.iter().skip(1).map(Some).chain([None]);
+    text.iter()
+        .zip(next)
+        .filter(|both| *both != (&b'\r', Some(&b'\n')))
+        .map(|(byte, _)| *byte)
+        .collect()
+}
+
+/// Pairs each new file with a deleted one that has its text, and its name if there is one. There can
+/// be thousands.
+fn same_texts(
+    unpaired: &[Side],
+    texts: &HashMap<PathBuf, (Stamp, Oid)>,
+) -> Vec<(PathBuf, PathBuf)> {
+    // The last to be taken first.
+    let mut by_text: HashMap<(bool, Oid), Vec<&Path>> = HashMap::new();
+    let mut by_name: HashMap<_, Vec<&Path>> = HashMap::new();
+    for side in unpaired.iter().rev() {
+        let Side::Old(path, id, mode) = side else {
+            continue;
+        };
+        if *mode == FileMode::Commit {
+            continue;
+        }
+        let text = (*mode == FileMode::Link, *id);
+        by_text.entry(text).or_default().push(path);
+        by_name
+            .entry((text, path.file_name()))
+            .or_default()
+            .push(path);
+    }
+    let mut taken: HashSet<&Path> = HashSet::new();
+    let mut pairs = Vec::new();
+    for side in unpaired {
+        if let Side::New(new, _) = side
+            && let Some((stamp, id)) = texts.get(new)
+        {
+            let text = (stamp.kind.is_symlink(), *id);
+            let old = by_name
+                .get_mut(&(text, new.file_name()))
+                .and_then(|olds| first_free(olds, &mut taken))
+                .or_else(|| first_free(by_text.get_mut(&text)?, &mut taken));
+            pairs.extend(old.map(|old| (old.to_path_buf(), new.clone())));
+        }
+    }
+    pairs
+}
+
+/// The last of `olds` that is not in `taken`, where it is from now on.
+fn first_free<'a>(
+    olds: &mut Vec<&'a Path>,
+    taken: &mut HashSet<&'a Path>,
+) -> Option<&'a Path> {
+    std::iter::from_fn(|| olds.pop()).find(|old| taken.insert(old))
+}
+
+/// The diff of the files that are in no pair of `same`, with those that are alike as renamed. None if
+/// there are too many to compare each with each.
+fn diff_of_those_alike<'a>(
+    repo: &'a Repository,
+    tree: Option<&Tree>,
+    index: &Index,
+    unpaired: &[Side],
+    same: &[(PathBuf, PathBuf)],
+) -> Result<Option<Diff<'a>>, git2::Error> {
+    let mut options = DiffOptions::new();
+    options
+        .include_untracked(true)
+        .recurse_untracked_dirs(true)
+        .show_untracked_content(true)
+        .context_lines(0)
+        .max_size(LARGEST_COUNTED)
+        .disable_pathspec_match(true);
+    let paired: HashSet<&PathBuf> =
+        same.iter().flat_map(|(old, new)| [old, new]).collect();
+    let (mut old, mut new) = (0, 0);
+    for side in unpaired {
+        let (path, count) = match side {
+            Side::Old(path, ..) => (path, &mut old),
+            Side::New(path, _) => (path, &mut new),
+        };
+        if !paired.contains(path) {
+            *count += 1;
+            options.pathspec(path);
+        }
+    }
+    if old * new == 0 || old * new > COMPARED_AT_MOST {
+        return Ok(None);
+    }
+    let mut diff = repo.diff_tree_to_index(tree, Some(index), Some(&mut options))?;
+    diff.merge(&repo.diff_index_to_workdir(Some(index), Some(&mut options))?)?;
+    let mut options = DiffFindOptions::new();
+    options
+        .renames(true)
+        .for_untracked(true)
+        .rename_limit(i32::MAX as usize);
+    diff.find_similar(Some(&mut options))?;
+    Ok(Some(diff))
+}
+
+/// The index with the files that `git add` would put back, in memory alone: those of `tree` that are
+/// staged as deleted and not ignored, and those in a conflict, if they are on disk.
 fn index_of_the_disk(repo: &Repository, tree: Option<&Tree>) -> Result<Index> {
     let mut index = repo.index()?;
-    let mut absent: Vec<PathBuf> = Vec::new();
+    let is_on_disk = |path: &Path| {
+        let path = repo.workdir().map(|folder| folder.join(path));
+        path.and_then(|path| path.symlink_metadata().ok())
+            .is_some_and(|file| !file.is_dir())
+    };
     if index.has_conflicts() {
         let conflicts: Vec<_> = index.conflicts()?.collect::<Result<_, _>>()?;
         for conflict in conflicts {
@@ -812,30 +962,27 @@ fn index_of_the_disk(repo: &Repository, tree: Option<&Tree>) -> Result<Index> {
             {
                 let path = PathBuf::from(path);
                 index.conflict_remove(&path)?;
-                absent.push(path);
+                if is_on_disk(&path) {
+                    let (id, mode) = tree
+                        .and_then(|tree| tree.get_path(&path).ok())
+                        .map_or((entry.id, entry.mode as i32), |entry| {
+                            (entry.id(), entry.filemode())
+                        });
+                    index.add(&index_entry(&path, id, mode))?;
+                }
             }
         }
     }
     let staged = repo.diff_tree_to_index(tree, Some(&index), None)?;
-    absent.extend(
-        staged
-            .deltas()
-            .filter(|delta| delta.status() == Delta::Deleted)
-            .filter_map(|delta| Some(delta.old_file().path()?.to_path_buf())),
-    );
-    let (Some(tree), Some(folder)) = (tree, repo.workdir()) else {
-        return Ok(index);
-    };
-    for path in absent {
-        let is_on_disk = folder
-            .join(&path)
-            .symlink_metadata()
-            .is_ok_and(|file| !file.is_dir());
-        if !is_on_disk || repo.is_path_ignored(&path).unwrap_or(false) {
-            continue;
-        }
-        if let Ok(entry) = tree.get_path(&path) {
-            index.add(&index_entry(&path, entry.id(), entry.filemode()))?;
+    for delta in staged.deltas() {
+        let file = delta.old_file();
+        if delta.status() == Delta::Deleted
+            && let Some(path) = file.path()
+            && is_on_disk(path)
+            && !repo.is_path_ignored(path).unwrap_or(false)
+        {
+            let mode = u32::from(file.mode()) as i32;
+            index.add(&index_entry(path, file.id(), mode))?;
         }
     }
     Ok(index)
@@ -857,7 +1004,9 @@ mod tests {
         source_control::{FileDiff, Review, ReviewBase, ReviewError, ReviewFile},
     };
 
-    use super::{COUNTED_AT_MOST, LARGEST_COUNTED, Reviews, Work, review};
+    use super::{
+        COMPARED_AT_MOST, COUNTED_AT_MOST, LARGEST_COUNTED, Reviews, Work, review,
+    };
     use crate::dispatch::leave_out_settings_of_the_user;
 
     struct Repo {
@@ -946,8 +1095,12 @@ mod tests {
         fn as_git_has_it(&self, commit: &str) -> BTreeMap<String, Told> {
             let git = self.folder.path().join(".git");
             let index = git.join("index-of-the-test");
-            if git.join("index").exists() {
+            if let Ok(of_git) = fs::metadata(git.join("index")) {
                 fs::copy(git.join("index"), &index).unwrap();
+                // git looks again at a file that was written in the second of its index, and a copy
+                // has a later one.
+                let copy = fs::File::options().write(true).open(&index).unwrap();
+                copy.set_modified(of_git.modified().unwrap()).unwrap();
             }
             let git = |args: &[&str]| {
                 let output = self.run(args, Some(&index));
@@ -1084,7 +1237,7 @@ mod tests {
             )
         };
         let is_free = |name: &str| folder.join(name).symlink_metadata().is_err();
-        match random.below(16) {
+        match random.below(18) {
             0..=2 => {
                 let name = new_name(random);
                 repo.write(&name, lines(&format!("text {n}")));
@@ -1172,6 +1325,16 @@ mod tests {
                 let staged = ["commit", "-q", "--allow-empty", "-m", "staged"];
                 repo.run(&staged, None);
                 format!("commit, all: {is_all}")
+            }
+            // One of several with the same text.
+            15 | 16 => {
+                let new = new_name(random);
+                let text = random.of(&texts).filter(|_| random.below(3) > 0);
+                let text = text.map(|name| fs::read(folder.join(name)).unwrap());
+                if is_free(&new) {
+                    repo.write(&new, text.unwrap_or_default());
+                }
+                format!("copy to {new}")
             }
             _ => {
                 repo.run(&["merge", "-q", "-m", "merged", "main"], None);
@@ -1279,6 +1442,104 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_file_in_a_conflict_is_gits_though_it_is_ignored() {
+        let mut repo = Repo::with(&["a.log", "keep.txt"]);
+        let first = repo.git(&["rev-parse", "HEAD"]);
+        for name in ["other", "main"] {
+            repo.git(&["checkout", "-q", "-B", name, &first]);
+            repo.write("a.log", lines("a.log") + name + "\n");
+            // The commit to compare with has no file of this name.
+            repo.write("new.log", lines(name));
+            repo.commit(name);
+        }
+        repo.run(&["merge", "-q", "other"], None);
+        repo.write(".gitignore", "*.log\n");
+        let status = repo.git(&["status", "--porcelain"]);
+        assert!(status.contains("UU a.log\nAA new.log"), "{status}");
+        let review = repo.assert_is_gits(&first, "ignored and in a conflict");
+        let told = repo.told(&review);
+        assert_eq!((told["a.log"].0, told["new.log"].0), ('M', 'A'));
+        repo.remove("a.log");
+        repo.remove("new.log");
+        repo.assert_is_gits(&first, "and gone from the disk");
+    }
+
+    #[test]
+    fn a_rename_is_found_after_another() {
+        let mut repo = Repo::with(&["a.txt", "b.txt", "c.txt"]);
+        let folder = repo.folder.path().to_path_buf();
+        for name in ["a", "b", "c"] {
+            let name = |of| folder.join(format!("{name}.{of}"));
+            fs::rename(name("txt"), name("md")).unwrap();
+            repo.assert_is_gits("HEAD", "one more is renamed");
+        }
+        // By now it is known what text each has.
+        thread::sleep(super::ROUNDED_TO * 2);
+        repo.against("HEAD");
+        // One of them is no more like the old one, and nothing is new or gone.
+        repo.write("b.md", lines("another"));
+        thread::sleep(super::ROUNDED_TO * 2);
+        let review = repo.assert_is_gits("HEAD", "b.md has another text");
+        assert_eq!(review.files.len(), 4);
+    }
+
+    /// More than are compared with each other.
+    #[test]
+    fn many_files_that_moved_at_once_are_renamed() {
+        const MOVED: usize = 300;
+        const { assert!(MOVED * MOVED > COMPARED_AT_MOST) };
+        let mut repo = Repo::new();
+        for n in 0..MOVED {
+            // Some have one text, of which each goes to the one with its name.
+            let text = if n % 10 == 0 {
+                "one".into()
+            } else {
+                format!("{n}")
+            };
+            repo.write(&format!("old/{n}"), lines(&text));
+        }
+        repo.write("old/empty", "");
+        repo.commit("many");
+        let folder = repo.folder.path().to_path_buf();
+        // Those before sort first, so the first that is free is seldom the one with the name.
+        fs::rename(folder.join("old"), folder.join("new")).unwrap();
+        fs::rename(folder.join("new/0"), folder.join("new/a")).unwrap();
+        let review = repo.assert_is_gits("HEAD", "a folder has moved");
+        assert_eq!(review.files.len(), MOVED + 1);
+        repo.write("another", "another\n");
+        repo.write("new/1", lines("1") + "more\n");
+        let told = repo.against("HEAD");
+        // Of the few that are left each is compared.
+        assert_eq!(repo.told(&told)["new/1"].0, 'R');
+        repo.assert_is_gits("HEAD", "one is edited");
+        for n in 0..MOVED {
+            repo.write(&format!("new/{n}"), lines(&n.to_string()) + "more\n");
+        }
+        let told = repo.against("HEAD");
+        let has_edited = repo.told(&told).values().any(|file| file.0 == 'R');
+        assert!(!has_edited, "too many are left to compare them all");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_that_moved_is_renamed() {
+        let mut repo = Repo::with(&["a.txt"]);
+        let link = |repo: &Repo, to: &str, name: &str| {
+            std::os::unix::fs::symlink(to, repo.folder.path().join(name)).unwrap();
+        };
+        link(&repo, "a.txt", "link");
+        repo.write("text", "nowhere");
+        repo.commit("a link");
+        repo.remove("link");
+        repo.remove("text");
+        link(&repo, "a.txt", "moved");
+        // The words are those of the file, and it is none.
+        link(&repo, "nowhere", "no-text");
+        let review = repo.assert_is_gits("HEAD", "a link");
+        assert_eq!(repo.told(&review)["moved"].0, 'r');
+    }
+
     /// Its path is not free, so the file with its text is a new one to git.
     #[cfg(unix)]
     #[test]
@@ -1336,6 +1597,15 @@ mod tests {
         repo.write("new.txt", crlf("old.txt"));
         let review = repo.assert_is_gits("HEAD", "with autocrlf");
         assert_eq!(review.files.len(), 2);
+        // Too many to compare each with each.
+        for n in 0..300 {
+            repo.write(&format!("old/{n}"), crlf(&n.to_string()));
+        }
+        repo.commit("many");
+        let folder = repo.folder.path().to_path_buf();
+        fs::rename(folder.join("old"), folder.join("new")).unwrap();
+        let review = repo.assert_is_gits("HEAD", "with autocrlf, and many");
+        assert_eq!(review.files.len(), 300);
     }
 
     #[test]
@@ -1413,6 +1683,13 @@ mod tests {
             let old = Some("z/moved.txt".to_string());
             assert_eq!(told["z/new.txt"], ('r', old, None), "{time}");
         }
+        for n in 0..3 {
+            repo.remove(&format!("many/{n}"));
+        }
+        thread::sleep(super::ROUNDED_TO * 2);
+        repo.against("HEAD");
+        let review = repo.assert_is_gits("HEAD", "within the bound now");
+        assert_eq!(review.files.len(), COUNTED_AT_MOST - 1);
     }
 
     /// The name and the commit that automatic comes to.
