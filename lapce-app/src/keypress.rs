@@ -386,6 +386,9 @@ impl KeyPressData {
             if !is_late && bound(&presses) {
                 return true;
             }
+            if keypress.is_modifier() {
+                return false;
+            }
             self.pending_keypress.set((Vec::new(), None));
         }
         with_alt && bound(&[keypress])
@@ -403,6 +406,23 @@ impl KeyPressData {
                 keymatch: KeymapMatch::None,
                 keypress,
             };
+        }
+
+        // Shift, held for the next key of a sequence, does not end it.
+        if keypress.is_modifier() {
+            let mut presses = self
+                .pending_keypress
+                .with_untracked(|(presses, _)| presses.clone());
+            if !presses.is_empty() {
+                presses.push(keypress.clone());
+                if self.match_keymap(&presses, focus) == KeymapMatch::None {
+                    return KeyPressHandle {
+                        handled: false,
+                        keymatch: KeymapMatch::None,
+                        keypress,
+                    };
+                }
+            }
         }
 
         self.pending_keypress
@@ -1261,6 +1281,32 @@ command = "goto_definition"
             ["toggle_line_comment"]
         );
         assert_eq!(ran_in_normal(&data, vec![us_dollar]), ["line_end"]);
+        cx.dispose();
+    }
+
+    #[test]
+    fn shift_held_for_the_next_key_does_not_end_a_sequence() {
+        let cx = Scope::new();
+        let shift = |code| {
+            let shift = Key::Named(NamedKey::Shift);
+            let left = Location::Left;
+            key(shift.clone(), code, left, shift, false, Modifiers::empty())
+        };
+        let data = modal_data("");
+        let bracket = typing("]", Code::BracketRight, "]", Modifiers::empty());
+        let brace = typing("}", Code::BracketRight, "]", Modifiers::SHIFT);
+        let presses = vec![bracket.clone(), shift(Code::ShiftLeft), brace];
+        let ran = ran_in_normal(&data, presses);
+        assert_eq!(ran, ["next_unmatched_right_curly_bracket"]);
+
+        // A binding that goes on with it runs, and one on it alone.
+        let data = user_data(
+            "[[keymaps]]\nkey = \"] shift\"\ncommand = \"down\"\n\n\
+             [[keymaps]]\nkey = \"shift\"\ncommand = \"up\"\n",
+        );
+        let one = || shift(Code::ShiftLeft);
+        let ran = ran_in_normal(&data, vec![bracket, one(), one()]);
+        assert_eq!(ran, ["down", "up"]);
         cx.dispose();
     }
 

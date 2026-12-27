@@ -162,6 +162,23 @@ impl KeyPress {
         }
     }
 
+    /// Whether the key is one that is held for another, as Shift is.
+    pub fn is_modifier(&self) -> bool {
+        matches!(
+            &self.key,
+            KeyInput::Keyboard {
+                logical: Key::Named(
+                    NamedKey::Meta
+                        | NamedKey::Shift
+                        | NamedKey::Alt
+                        | NamedKey::AltGraph
+                        | NamedKey::Control
+                ),
+                ..
+            }
+        )
+    }
+
     fn repeated_modifier(&self) -> bool {
         matches!(
             &self.key,
