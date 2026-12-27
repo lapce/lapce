@@ -18,7 +18,10 @@ use floem::{
     prelude::SignalTrack,
     reactive::{Effect, ReadSignal, RwSignal, SignalGet, SignalWith},
     text::{Attrs, AttrsList, FamilyOwned, FontWeight, TextLayout},
-    ui_events::pointer::{PointerButton, PointerEvent},
+    ui_events::{
+        keyboard::Modifiers,
+        pointer::{PointerButton, PointerEvent},
+    },
     views::{
         Decorators,
         editor::{core::register::Clipboard, text::SystemClipboard},
@@ -159,6 +162,15 @@ pub fn terminal_view(
     .style(|s| s.focusable())
 }
 
+/// Whether a click with these modifiers opens the file named there, as in the editor.
+fn opens_a_file(modifiers: Modifiers) -> bool {
+    if cfg!(target_os = "macos") {
+        modifiers.meta()
+    } else {
+        modifiers.ctrl()
+    }
+}
+
 impl TerminalView {
     fn resize(&mut self, size: Size) {
         if size.is_zero_area() || size == self.size {
@@ -194,8 +206,9 @@ impl TerminalView {
     }
 
     fn click(&self, pos: Point) -> Option<()> {
-        let raw = self.raw.read();
+        // Before the lock: a second read of it waits for a write that waits for the first.
         let (position, _) = self.cell_at(pos);
+        let raw = self.raw.read();
         let start_point = raw.term.semantic_search_left(position);
         let end_point = raw.term.semantic_search_right(position);
         let mut selection =
@@ -531,9 +544,11 @@ impl View for TerminalView {
             Event::Pointer(PointerEvent::Up(e))
                 if e.button == Some(PointerButton::Primary) =>
             {
+                let was_pressed_here = self.drag.is_some();
                 self.release();
                 let pos = e.state.logical_point();
-                if e.state.modifiers.ctrl()
+                if was_pressed_here
+                    && opens_a_file(e.state.modifiers)
                     && self.raw.read().term.selection.is_none()
                     && self.click(pos).is_some()
                 {
