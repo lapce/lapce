@@ -27,6 +27,7 @@
 
 ### Bug Fixes
 
+- A paste of an empty text no longer stops a terminal from taking keys
 - Typing in a commit message of thousands of lines is as quick as in a short one, and undo after a commit no longer brings the message back
 - Cut, Copy, Paste, Undo and Redo of the window's Edit menu act on the field or terminal that has the focus, and no longer on the file behind it
 - Tab goes from the commit message on to the files' ticks, and Space sets one

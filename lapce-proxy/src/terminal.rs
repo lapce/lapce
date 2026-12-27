@@ -236,6 +236,8 @@ impl Terminal {
     fn drain_recv_channel(&mut self, state: &mut State) -> bool {
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
+                // `pty_write` takes a write of nothing for a terminal that is full.
+                Msg::Input(input) if input.is_empty() => {}
                 Msg::Input(input) => state.write_list.push_back(input),
                 Msg::Shutdown => return false,
                 Msg::Resize(size) => self.pty.on_resize(size),
@@ -471,5 +473,22 @@ mod tests {
             let end = thread::spawn(move || terminal.run(CoreRpcHandler::new()));
             wait_until(script, || end.is_finished());
         }
+    }
+
+    /// A paste of nothing is one, and what is written after it is still read.
+    #[test]
+    fn an_empty_text_does_not_hold_up_what_comes_after() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = "read line; echo $line > \"$0.got\"";
+        let mut terminal = start(dir.path(), script);
+        let sender =
+            TerminalSender::new(terminal.tx.clone(), terminal.poller.clone());
+        for text in ["", "wo", "", "rd\n", ""] {
+            sender.send(Msg::Input(text.as_bytes().to_vec().into()));
+        }
+        let got = dir.path().join("started.got");
+        let end = thread::spawn(move || terminal.run(CoreRpcHandler::new()));
+        wait_until("the shell ends", || end.is_finished());
+        assert_eq!(fs::read_to_string(got).unwrap(), "word\n");
     }
 }
