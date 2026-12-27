@@ -635,7 +635,10 @@ impl Lapce {
             .unwrap_or_else(|| {
                 panic!("no {role_and_name} with bounds; outline:\n{outline}")
             });
-        self.click_at(x + w / 2.0, y + h / 2.0);
+        let (x, y) = (x + w / 2.0, y + h / 2.0);
+        self.pointer_down("primary", x, y);
+        self.settle();
+        self.pointer_up("primary", x, y);
     }
 
     /// The text of the open document for `path`, relative to the workspace. Headless only.
