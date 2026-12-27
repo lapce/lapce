@@ -69,6 +69,12 @@ pub trait KeyPressFocus: std::fmt::Debug {
 
     fn receive_char(&self, c: &str);
 
+    /// Whether [`KeyPressFocus::receive_char`] has a use for text. The keys of text are left to
+    /// floem where it has none: there Space presses the button that has the focus.
+    fn takes_text(&self) -> bool {
+        true
+    }
+
     /// Shows an input method's uncommitted text at the cursor, or clears it when `text` is
     /// empty. `cursor` is the byte range of the input method's cursor within `text`.
     fn ime_preedit(&self, _text: &str, _cursor: Option<(usize, usize)>) {}
@@ -105,6 +111,10 @@ impl KeyPressFocus for () {
     }
 
     fn receive_char(&self, _c: &str) {}
+
+    fn takes_text(&self) -> bool {
+        false
+    }
 }
 impl KeyPressFocus for Box<dyn KeyPressFocus> {
     fn get_mode(&self) -> Mode {
@@ -138,6 +148,10 @@ impl KeyPressFocus for Box<dyn KeyPressFocus> {
 
     fn receive_char(&self, c: &str) {
         (**self).receive_char(c)
+    }
+
+    fn takes_text(&self) -> bool {
+        (**self).takes_text()
     }
 
     fn ime_preedit(&self, text: &str, cursor: Option<(usize, usize)>) {
@@ -516,7 +530,7 @@ impl KeyPressData {
             mods.set(Modifiers::SHIFT, false);
             mods.set(Modifiers::ALT_GRAPH, false);
         }
-        if mods.is_empty() {
+        if mods.is_empty() && focus.takes_text() {
             if let KeyInput::Keyboard { logical, .. } = &keypress.key {
                 if let Key::Character(c) = logical {
                     focus.receive_char(c);
