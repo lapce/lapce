@@ -277,6 +277,7 @@ fn file_diffs_view(source_control: SourceControlData) -> impl View {
                     old: old_for_click.clone(),
                     version: HEAD.to_string(),
                     path: path_for_click.clone(),
+                    is_left_out: false,
                 });
             })
             .semantics(move |node| {
