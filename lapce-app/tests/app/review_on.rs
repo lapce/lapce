@@ -10,6 +10,7 @@ use lapce_app::{
         CommandKind, InternalCommand, LapceCommand, LapceWorkbenchCommand, OnText,
     },
     completion::CompletionStatus,
+    config::color::LapceColor,
     editor::EditorData,
     keypress::KeyPressFocus,
     palette::kind::PaletteKind,
@@ -35,7 +36,7 @@ use crate::{
     diff::open_changes,
     driver::{Fixture, Lapce, bounds, count_nodes, find_node, has_node},
     tests::{
-        active_editor_text, commit_and, commit_message, commits, git_in,
+        Screenshot, active_editor_text, commit_and, commit_message, commits, git_in,
         lapce_focus, move_pointer, on_disk, open_confirmed, pass_autosaves,
         read_first_tab, repository_to_commit_in, resized_window_layout, restart,
         save, save_untitled_as, type_unsaved, unsaved_with_a_formatter,
@@ -808,7 +809,7 @@ pub fn a_file_left_out_of_the_disk_says_why_it_takes_no_edit_in_review() {
     });
     lapce.settle();
     press_in_side(&mut lapce, true);
-    assert_eq!(note(&lapce), None, "with review off");
+    assert_eq!(note(&lapce), Some(ReadOnly::NotOnDisk), "with review off");
     turn_on(&mut lapce);
     press_in_side(&mut lapce, true);
     let outline = lapce.snapshot();
@@ -914,10 +915,51 @@ pub fn a_new_file_is_grey_in_the_palette_in_review() {
     let outline = lapce.snapshot();
     let row = find_node(&outline, "ListBoxOption \"New File\"").unwrap();
     assert!(row.contains(" disabled"), "{row}");
+    let messages = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| {
+            let messages = tab.messages.get_untracked();
+            let words = messages.iter().map(|m| m.message.message.clone());
+            words.collect::<Vec<_>>()
+        })
+    };
+    assert!(messages(&lapce).is_empty());
     lapce.press_key("Enter", &[]);
     lapce.settle();
     assert_eq!(lapce_focus(&lapce), Focus::Palette, "it stays open");
+    assert_eq!(messages(&lapce), [ReadOnly::InReview.words()]);
     assert_eq!(active_editor_text(&lapce), "alpha\nchanged\n");
+}
+
+/// All of the name is typed, so each of its letters is a match.
+pub fn the_matched_letters_of_a_new_file_are_grey_too_in_review() {
+    let mut lapce = start(repository());
+    open_confirmed(&mut lapce, "a.rs");
+    let brightest = |lapce: &mut Lapce| {
+        lapce.press_command_key("p", &["shift"]);
+        lapce.settle();
+        lapce.type_keys("New File");
+        lapce.settle();
+        let (x, y, _, h) = lapce.node_bounds("ListBoxOption \"New File\"");
+        let image = Screenshot::take(lapce);
+        lapce.press_key("Escape", &[]);
+        lapce.settle();
+        let pixels = (0..60 * h as usize).filter_map(|i| {
+            let (across, down) = (i % 60, i / 60);
+            image.at(x + across as f64, y + down as f64)
+        });
+        pixels.map(|[_, green, _]| green).max().unwrap()
+    };
+    let config = |lapce: &Lapce, name: &'static str| {
+        read_first_tab(lapce, move |tab| {
+            tab.common.config.get_untracked().color(name).to_rgba8().g
+        })
+    };
+    let dim = config(&lapce, LapceColor::EDITOR_DIM);
+    let off = brightest(&mut lapce);
+    assert!(off > dim + 20, "{off} with review off, dim is {dim}");
+    turn_on(&mut lapce);
+    let on = brightest(&mut lapce);
+    assert!(on <= dim + 5, "{on} in review, dim is {dim}");
 }
 
 /// In vim's modes: a command that leads to typing leaves normal mode as it is.
@@ -1132,6 +1174,55 @@ pub fn text_that_an_ime_composes_brings_the_note() {
     });
     assert!(!preedit);
     assert_eq!(note(&lapce), Some(ReadOnly::InReview));
+}
+
+fn takes_an_input_method(lapce: &Lapce) -> bool {
+    read_first_tab(lapce, |tab| {
+        tab.common.window_common.ime_allowed.get_untracked()
+    })
+}
+
+pub fn an_input_method_is_off_in_an_editor_in_review_and_on_in_a_field() {
+    let mut lapce = start(repository());
+    open_confirmed(&mut lapce, "a.rs");
+    assert!(takes_an_input_method(&lapce));
+    turn_on(&mut lapce);
+    assert!(!takes_an_input_method(&lapce), "in review");
+    lapce.press_command_key("f", &[]);
+    lapce.settle();
+    assert!(takes_an_input_method(&lapce), "in the field of Find");
+    lapce.press_key("Escape", &[]);
+    lapce.settle();
+    assert!(!takes_an_input_method(&lapce), "in the editor again");
+    press_the_key(&mut lapce);
+    assert!(!is_on(&lapce));
+    assert!(takes_an_input_method(&lapce), "with review off again");
+}
+
+pub fn an_input_method_is_off_in_old_text() {
+    let mut lapce = start(repository());
+    open_changes(&mut lapce, "a.rs");
+    both_sides_come(&mut lapce);
+    press_in_side(&mut lapce, true);
+    assert!(takes_an_input_method(&lapce), "the file");
+    press_in_side(&mut lapce, false);
+    assert!(!takes_an_input_method(&lapce), "its old text");
+    press_in_side(&mut lapce, true);
+    assert!(takes_an_input_method(&lapce), "the file again");
+}
+
+pub fn an_input_method_is_off_in_a_deleted_file_until_it_is_back() {
+    let mut lapce = start(repository());
+    let gone = lapce.fixture.workspace().join("gone.txt");
+    let text = std::fs::read_to_string(&gone).unwrap();
+    std::fs::remove_file(&gone).unwrap();
+    open_changes(&mut lapce, "gone.txt");
+    both_sides_come(&mut lapce);
+    press_in_side(&mut lapce, true);
+    assert_eq!(note(&lapce), Some(ReadOnly::Deleted));
+    assert!(!takes_an_input_method(&lapce));
+    std::fs::write(&gone, text).unwrap();
+    lapce.wait_until_app("an input method", takes_an_input_method);
 }
 
 pub fn the_menu_of_a_changed_file_discards_nothing_in_review() {

@@ -305,7 +305,7 @@ pub fn editor_view(
     Effect::new(move |_| {
         let active = is_active.get();
         if active && !find_focus.get() {
-            if !cursor.with(|c| c.is_insert()) {
+            if !cursor.with(|c| c.is_insert()) || !area_of.takes_text() {
                 if ime_allowed.get_untracked() {
                     ime_allowed.set(false);
                     Window::current().set_ime_allowed(false);

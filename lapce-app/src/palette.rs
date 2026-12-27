@@ -1354,6 +1354,9 @@ impl PaletteData {
         let index = self.index.get_untracked();
         let items = self.filtered_items.get_untracked();
         if items.get(index).is_some_and(|item| !self.is_enabled(item)) {
+            self.common
+                .internal_command
+                .send(InternalCommand::RefuseEdit);
             return;
         }
         if self.common.focus.get_untracked() == Focus::Palette {

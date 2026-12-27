@@ -1277,6 +1277,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_file_beside_another_one_can_be_begun", review_on::a_file_beside_another_one_can_be_begun),
     Test::headless_only("the_buttons_that_replace_are_grey_in_review", review_on::the_buttons_that_replace_are_grey_in_review),
     Test::headless_only("a_new_file_is_grey_in_the_palette_in_review", review_on::a_new_file_is_grey_in_the_palette_in_review),
+    Test::headless_only("the_matched_letters_of_a_new_file_are_grey_too_in_review", review_on::the_matched_letters_of_a_new_file_are_grey_too_in_review),
     Test::headless_only("vims_keys_bring_the_note_and_stay_in_normal_mode", review_on::vims_keys_bring_the_note_and_stay_in_normal_mode),
     Test::headless_only("a_commit_is_made_while_review_is_on", review_on::a_commit_is_made_while_review_is_on),
     Test::headless_only("an_untitled_file_is_saved_while_review_is_on", review_on::an_untitled_file_is_saved_while_review_is_on),
@@ -1286,6 +1287,9 @@ pub const ALL: &[Test] = &[
     Test::headless_only("no_run_toml_is_filled_in_review", review_on::no_run_toml_is_filled_in_review),
     Test::headless_only("there_is_no_light_bulb_in_review", review_on::there_is_no_light_bulb_in_review),
     Test::headless_only("text_that_an_ime_composes_brings_the_note", review_on::text_that_an_ime_composes_brings_the_note),
+    Test::headless_only("an_input_method_is_off_in_an_editor_in_review_and_on_in_a_field", review_on::an_input_method_is_off_in_an_editor_in_review_and_on_in_a_field),
+    Test::headless_only("an_input_method_is_off_in_old_text", review_on::an_input_method_is_off_in_old_text),
+    Test::headless_only("an_input_method_is_off_in_a_deleted_file_until_it_is_back", review_on::an_input_method_is_off_in_a_deleted_file_until_it_is_back),
     Test::headless_only("the_menu_of_a_changed_file_discards_nothing_in_review", review_on::the_menu_of_a_changed_file_discards_nothing_in_review),
     Test::headless_only("the_focus_goes_to_the_editors_when_its_panel_closes", review_on::the_focus_goes_to_the_editors_when_its_panel_closes),
     Test::headless_only("an_emptied_file_can_be_typed_in_beside_its_old_text", review_on::an_emptied_file_can_be_typed_in_beside_its_old_text),
@@ -5774,7 +5778,7 @@ fn node_by_id(outline: &str, id: u64) -> String {
 }
 
 /// The window's pixels. Headless only.
-struct Screenshot {
+pub struct Screenshot {
     width: usize,
     height: usize,
     channels: usize,
@@ -5782,7 +5786,7 @@ struct Screenshot {
 }
 
 impl Screenshot {
-    fn take(lapce: &mut Lapce) -> Screenshot {
+    pub fn take(lapce: &mut Lapce) -> Screenshot {
         let path = lapce.fixture.profile().join("screenshot.png");
         lapce.save_screenshot(&path);
         let decoder = png::Decoder::new(std::fs::File::open(&path).unwrap());
@@ -5798,7 +5802,7 @@ impl Screenshot {
     }
 
     /// The pixel at `x`, `y`, rounded, or `None` outside the window.
-    fn at(&self, x: f64, y: f64) -> Option<[u8; 3]> {
+    pub fn at(&self, x: f64, y: f64) -> Option<[u8; 3]> {
         let (x, y) = (x.round() as usize, y.round() as usize);
         if x >= self.width || y >= self.height {
             return None;

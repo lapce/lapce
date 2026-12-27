@@ -302,13 +302,12 @@ impl EditorData {
         if self.is_of_a_deleted_file() {
             return Some(ReadOnly::Deleted);
         }
-        if !self.common.is_reviewing_untracked() {
-            return None;
-        }
+        let is_reviewing = self.common.is_reviewing_untracked();
         self.doc().content.with_untracked(|content| match content {
             DocContent::History(history) if history.version == INDEX => {
                 Some(ReadOnly::NotOnDisk)
             }
+            _ if !is_reviewing => None,
             DocContent::History(_) => Some(ReadOnly::Old),
             // Nothing can be written in one that is no text.
             DocContent::File {
@@ -319,6 +318,17 @@ impl EditorData {
                 Some(ReadOnly::InReview)
             }
         })
+    }
+
+    /// Whether typed text goes in. Tracks what that goes by.
+    pub fn takes_text(&self) -> bool {
+        self.common.reviewing.track();
+        self.sides.track();
+        let doc = self.doc_signal().get();
+        doc.loaded.track();
+        doc.buffer.track();
+        !doc.content.with(|content| content.read_only())
+            && self.read_only().is_none()
     }
 
     /// Whether this is a side of the difference of a file that is deleted, with no text typed since.
