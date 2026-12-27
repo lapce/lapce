@@ -10,7 +10,7 @@ use floem::{
     Application,
     file::{FileDialog, FileInfo},
     reactive::{SignalGet, SignalUpdate, SignalWith},
-    window::Window,
+    window::{Window, WindowId},
 };
 use itertools::Itertools;
 
@@ -57,10 +57,7 @@ impl Unsaved {
         if self.window.active.get_untracked() != self.index {
             self.window.active.set(self.index);
         }
-        let id = self.window.window_id;
-        if app.active_window.get_untracked() != id {
-            Window::from(id).focus();
-        }
+        app.bring_forward(self.window.window_id);
     }
 
     /// What the file can be called, from its name alone to its whole path.
@@ -96,6 +93,7 @@ impl AppData {
                 let asks = alert.active.get_untracked()
                     && alert.enter_answers.get_untracked();
                 if asks && tab.window_tab_id == front.window_tab_id {
+                    self.bring_forward(window.window_id);
                     return;
                 }
                 if asks {
@@ -150,6 +148,21 @@ impl AppData {
             buttons,
         );
         front.alert_data.enter_answers.set(true);
+        if let Some(window) = self.active_window() {
+            self.bring_forward(window.window_id);
+        }
+    }
+
+    /// Puts the window in front, out of the Dock or the taskbar too.
+    fn bring_forward(&self, id: WindowId) {
+        let window = Window::from(id);
+        let is_minimized = window.is_minimized();
+        if is_minimized {
+            window.set_minimized(false);
+        }
+        if is_minimized || self.active_window.get_untracked() != id {
+            window.focus();
+        }
     }
 
     /// Each document with unsaved text once, by name.

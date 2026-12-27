@@ -231,7 +231,7 @@ impl AppData {
         None
     }
 
-    fn active_window(&self) -> Option<WindowData> {
+    pub(crate) fn active_window(&self) -> Option<WindowData> {
         let windows = self.windows.get_untracked();
         let active_window = self.active_window.get_untracked();
         windows
