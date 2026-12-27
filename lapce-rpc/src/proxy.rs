@@ -31,7 +31,7 @@ use crate::{
     file::{FileNodeItem, PathObject},
     file_line::FileLine,
     plugin::{PluginId, VoltInfo, VoltMetadata},
-    source_control::{FileDiff, OldText, ReviewBase},
+    source_control::{FileDiff, OldText, Reference, ReviewBase},
     style::SemanticStyles,
     terminal::{TermId, TerminalProfile},
 };
@@ -115,6 +115,7 @@ pub enum ProxyRequest {
         /// The commit of the link, as in `BufferHead`.
         version: String,
     },
+    GitReferences {},
     GetReferences {
         path: PathBuf,
         position: Position,
@@ -417,6 +418,9 @@ fn on_disk() -> bool {
 pub enum ProxyResponse {
     GitGetRemoteFileUrl {
         file_url: String,
+    },
+    GitReferences {
+        references: Vec<Reference>,
     },
     NewBufferResponse {
         content: String,
@@ -1224,6 +1228,11 @@ impl ProxyRpcHandler {
         f: impl ProxyCallback + 'static,
     ) {
         self.request_async(ProxyRequest::GitGetRemoteFileUrl { file, version }, f);
+    }
+
+    /// The branches and the tags.
+    pub fn git_references(&self, f: impl ProxyCallback + 'static) {
+        self.request_async(ProxyRequest::GitReferences {}, f);
     }
 
     pub fn rename(

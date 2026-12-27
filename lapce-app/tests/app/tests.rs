@@ -9,7 +9,8 @@ use crate::{
         CountingListener, Fixture, Lapce, bounds, count_nodes, find_node, has_node,
         logged, node_id, nodes, subtree,
     },
-    edit_menu, extension_search, first_line, line_errors, review, terminal, wrapped,
+    edit_menu, extension_search, first_line, line_errors, review, review_panel,
+    terminal, wrapped,
 };
 
 pub const ALL: &[Test] = &[
@@ -1227,6 +1228,27 @@ pub const ALL: &[Test] = &[
     Test::headless_only("an_old_text_that_cannot_be_read_is_told", review::an_old_text_that_cannot_be_read_is_told),
     Test::headless_only("the_remote_url_of_an_old_text_has_its_commit", review::the_remote_url_of_an_old_text_has_its_commit),
     Test::headless_only("a_review_takes_the_answers_to_the_base_it_has", review::a_review_takes_the_answers_to_the_base_it_has),
+    Test::headless_only("the_panel_lists_what_a_branch_changes", review_panel::the_panel_lists_what_a_branch_changes),
+    Test::headless_only("a_base_is_chosen_and_there_again_after_a_restart", review_panel::a_base_is_chosen_and_there_again_after_a_restart),
+    Test::headless_only("a_branch_with_the_name_of_a_tag_can_be_chosen", review_panel::a_branch_with_the_name_of_a_tag_can_be_chosen),
+    Test::headless_only("a_click_on_a_row_opens_its_diff_and_marks_the_row", review_panel::a_click_on_a_row_opens_its_diff_and_marks_the_row),
+    Test::headless_only("the_next_and_the_previous_file_open_from_the_active_one", review_panel::the_next_and_the_previous_file_open_from_the_active_one),
+    Test::headless_only("a_step_ends_where_there_is_no_list", review_panel::a_step_ends_where_there_is_no_list),
+    Test::headless_only("open_diffs_go_along_when_the_commit_moves", review_panel::open_diffs_go_along_when_the_commit_moves),
+    Test::headless_only("an_open_diff_follows_the_choice_and_a_restart", review_panel::an_open_diff_follows_the_choice_and_a_restart),
+    Test::headless_only("nothing_is_compared_while_the_panel_is_hidden", review_panel::nothing_is_compared_while_the_panel_is_hidden),
+    Test::headless_only("a_saved_order_of_the_panels_gets_the_review", review_panel::a_saved_order_of_the_panels_gets_the_review),
+    Test::headless_only("the_panel_says_why_there_is_no_list", review_panel::the_panel_says_why_there_is_no_list),
+    Test::headless_only("only_the_rows_in_view_are_made", review_panel::only_the_rows_in_view_are_made),
+    Test::headless_only("a_row_and_the_head_give_way_in_order_in_a_narrow_panel", review_panel::a_row_and_the_head_give_way_in_order_in_a_narrow_panel),
+    Test::headless_only("the_hover_on_a_name_tells_its_path_and_the_counts_left_out", review_panel::the_hover_on_a_name_tells_its_path_and_the_counts_left_out),
+    Test::headless_only("the_list_stays_where_it_was_scrolled_to", review_panel::the_list_stays_where_it_was_scrolled_to),
+    Test::headless_only("an_old_text_goes_from_one_that_cannot_be_read_to_one_that_can", review_panel::an_old_text_goes_from_one_that_cannot_be_read_to_one_that_can),
+    Test::headless_only("a_key_takes_the_focus_to_the_panel_and_then_hides_it", review_panel::a_key_takes_the_focus_to_the_panel_and_then_hides_it),
+    Test::headless_only("a_step_waits_for_the_list_and_ends_with_the_review", review_panel::a_step_waits_for_the_list_and_ends_with_the_review),
+    Test::headless_only("the_list_goes_with_the_base_it_is_of", review_panel::the_list_goes_with_the_base_it_is_of),
+    Test::headless_only("the_files_of_a_folder_come_after_those_beside_it", review_panel::the_files_of_a_folder_come_after_those_beside_it),
+    Test::headless_only("the_steps_go_through_files_beside_the_workspace", review_panel::the_steps_go_through_files_beside_the_workspace),
     Test::headless_only("a_closed_diff_lets_go_of_the_heads_text", diff::a_closed_diff_lets_go_of_the_heads_text),
     Test::headless_only("a_diff_that_wraps_at_a_fixed_width_stands_level", diff::a_diff_that_wraps_at_a_fixed_width_stands_level),
     Test::headless_only("a_diff_that_does_not_wrap_has_the_rows_of_line_separators", diff::a_diff_that_does_not_wrap_has_the_rows_of_line_separators),
@@ -13824,7 +13846,7 @@ fn type_new_name(lapce: &mut Lapce, name: &str) {
     lapce.settle();
 }
 
-fn restart(lapce: Lapce) -> Lapce {
+pub fn restart(lapce: Lapce) -> Lapce {
     let fixture = lapce.fixture.clone();
     drop(lapce);
     let mut lapce = Lapce::start(fixture);

@@ -1,5 +1,6 @@
 use std::{collections::HashMap, fmt::Display, path::PathBuf};
 
+use lapce_rpc::source_control::ReviewBase;
 use serde::{Deserialize, Serialize};
 
 use crate::{debug::LapceBreakpoint, main_split::SplitInfo, panel::data::PanelInfo};
@@ -156,4 +157,10 @@ pub struct WorkspaceInfo {
     pub split: SplitInfo,
     pub panel: PanelInfo,
     pub breakpoints: HashMap<PathBuf, Vec<LapceBreakpoint>>,
+    #[serde(default = "automatic")]
+    pub review_base: ReviewBase,
+}
+
+fn automatic() -> ReviewBase {
+    ReviewBase::Automatic
 }

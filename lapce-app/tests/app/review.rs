@@ -5,6 +5,7 @@ use lapce_app::{
     command::InternalCommand,
     editor::diff::{DiffEditorData, DiffEditorInfo},
     id::EditorTabId,
+    review::ReviewAnswer,
 };
 use lapce_core::buffer::rope_text::RopeText;
 use lapce_rpc::source_control::{HEAD, Review, ReviewBase, ReviewError};
@@ -208,8 +209,8 @@ pub fn a_review_takes_the_answers_to_the_base_it_has() {
     };
     let review = |lapce: &Lapce| read_first_tab(lapce, |tab| tab.review.review());
     let named = |name: &str| ReviewBase::Named(name.to_string());
-    let commit_of = |answer: Option<Result<Review, ReviewError>>| {
-        answer.and_then(|answer| answer.ok()?.commit)
+    let commit_of = |answer: Option<ReviewAnswer>| {
+        answer.and_then(|answer| answer.ok()?.commit.clone())
     };
     assert_eq!(review(&lapce), None);
     set(&lapce, Some(named(&ids[0])));
@@ -217,7 +218,7 @@ pub fn a_review_takes_the_answers_to_the_base_it_has() {
     lapce.wait_until_app("the review of the first", move |lapce| {
         commit_of(review(lapce)).as_ref() == Some(&first)
     });
-    let late = review(&lapce).unwrap();
+    let late = review(&lapce).unwrap().map(|review| Review::clone(&review));
     assert_eq!(late.as_ref().unwrap().files.len(), 1);
 
     set(&lapce, Some(ReviewBase::Automatic));
@@ -237,6 +238,7 @@ pub fn a_review_takes_the_answers_to_the_base_it_has() {
     lapce.wait_until_app("there is no such base", move |lapce| {
         review(lapce) == Some(Err(ReviewError::UnknownBase("gone".into())))
     });
+    let last = review(&lapce);
     set(&lapce, None);
     let answers = [ReviewBase::Automatic, named("gone")];
     read_first_tab(&lapce, move |tab| {
@@ -244,5 +246,5 @@ pub fn a_review_takes_the_answers_to_the_base_it_has() {
             tab.review.receive(&base, &late);
         }
     });
-    assert_eq!(review(&lapce), None, "it has ended");
+    assert_eq!(review(&lapce), last, "an answer after the end");
 }

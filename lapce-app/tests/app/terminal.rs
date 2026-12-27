@@ -497,6 +497,7 @@ pub fn every_panel_can_be_moved() {
         PanelKind::FileExplorer,
         PanelKind::Plugin,
         PanelKind::SourceControl,
+        PanelKind::Review,
         PanelKind::Debug,
     ] {
         let title: &'static str = kind.title();

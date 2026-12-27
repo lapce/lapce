@@ -491,31 +491,73 @@ impl Doc {
         common: Rc<CommonData>,
     ) -> Rc<Doc> {
         let cx = cx.create_child();
+        let content = DocContent::History(history.clone());
+        let doc = Rc::new(Doc::new_history(cx, content, editors, common));
+        doc.read_version(history);
+        doc
+    }
+
+    /// Goes on with the text of another commit, whose text comes later.
+    pub fn show_version(self: &Rc<Self>, history: DocHistory) {
+        let language = LapceLanguage::from_path(&history.path);
+        let old = self.content.with_untracked(|content| match content {
+            DocContent::History(old) => Some(LapceLanguage::from_path(&old.path)),
+            _ => None,
+        });
+        self.content.set(DocContent::History(history.clone()));
+        // A language the user chose stays with a name of the same kind.
+        if old != Some(language) && !self.is_unreadable.get() {
+            self.set_syntax(Syntax::from_language(language));
+            self.parse_anew();
+        }
+        self.read_version(history);
+    }
+
+    fn read_version(self: &Rc<Self>, history: DocHistory) {
         let DocHistory { path, version } = history.clone();
         let content = DocContent::History(history);
-        let doc = Rc::new(Doc::new_history(cx, content, editors, common.clone()));
         let send = {
-            let doc = doc.clone();
-            cx.create_sender(move |result: Result<_, RpcError>| {
-                let content = match result {
-                    Ok(ProxyResponse::BufferHeadResponse { content, .. }) => content,
-                    Ok(_) => return,
-                    Err(err) => OldText::Unreadable(err.message),
-                };
-                match content {
-                    OldText::Text(text) => doc.init_content(Rope::from(text)),
-                    OldText::Absent => doc.init_content(Rope::from("")),
-                    OldText::Unreadable(why) => {
-                        doc.is_unreadable.set(true);
+            let doc = self.clone();
+            let path = path.clone();
+            self.scope
+                .create_sender(move |result: Result<_, RpcError>| {
+                    // It can be at yet another version by now.
+                    if doc.content.with_untracked(|now| *now != content) {
+                        return;
+                    }
+                    let content = match result {
+                        Ok(ProxyResponse::BufferHeadResponse {
+                            content, ..
+                        }) => content,
+                        Ok(_) => return,
+                        Err(err) => OldText::Unreadable(err.message),
+                    };
+                    let was_unreadable = doc.is_unreadable.replace(false);
+                    let text = match content {
+                        OldText::Text(text) => text,
+                        OldText::Absent => String::new(),
+                        OldText::Unreadable(why) => {
+                            doc.is_unreadable.set(true);
+                            format!("Can't read this version: {why}")
+                        }
+                    };
+                    let is_unreadable = doc.is_unreadable.get();
+                    if is_unreadable {
                         doc.syntax.set(Syntax::plaintext());
-                        let text = format!("Can't read this version: {why}");
+                    } else if was_unreadable {
+                        doc.syntax.set(Syntax::init(&path));
+                    }
+                    if doc.loaded() {
+                        doc.reload(Rope::from(text), true);
+                        if is_unreadable != was_unreadable {
+                            doc.parse_anew();
+                        }
+                    } else {
                         doc.init_content(Rope::from(text));
                     }
-                }
-            })
+                })
         };
-        common.proxy.get_buffer_head(path, version, send);
-        doc
+        self.common.proxy.get_buffer_head(path, version, send);
     }
 
     pub fn new_history(
