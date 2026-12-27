@@ -9014,6 +9014,14 @@ fn type_z_for_completion(lapce: &mut Lapce) {
             .filter(|m| m["method"] == "textDocument/completion")
             .count()
     };
+    // A server that has not started yet is asked for nothing.
+    let fixture = lapce.fixture.clone();
+    lapce.wait_until("the server has the file", move || {
+        let received = fixture.server_received();
+        received
+            .iter()
+            .any(|m| m["method"] == "textDocument/didOpen")
+    });
     let before = asked(&lapce.fixture);
     lapce.type_keys("z");
     let fixture = lapce.fixture.clone();
