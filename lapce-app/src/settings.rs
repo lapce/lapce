@@ -4,15 +4,18 @@ use std::{collections::BTreeMap, rc::Rc, sync::Arc, time::Duration};
 use floem::{
     HasViewId, IntoView, ParentView, Timer, View, ViewId,
     accesskit::{Role, Toggled},
-    event::listener,
-    peniko::kurbo::{Point, Rect, Size},
+    event::{Event, EventPropagation, KeyEvent, listener},
+    peniko::{
+        Color,
+        kurbo::{Point, Rect, Size},
+    },
     reactive::{
         Effect, Memo, ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate,
         SignalWith,
     },
     style::CursorStyle,
     text::{Attrs, AttrsList, FamilyOwned, TextBoxEdge, TextLayout},
-    ui_events::keyboard::Modifiers,
+    ui_events::keyboard::{Key, Modifiers, NamedKey},
     views::{
         Decorators, Empty, Label, Stack, Svg, VirtualStack, VirtualVector,
         scroll::{PropagatePointerWheel, Scroll},
@@ -210,11 +213,10 @@ impl SettingsData {
                     let (value, serde_value) = if let Some(dropdown) =
                         config.get_dropdown_info(&kind.to_lowercase(), &field)
                     {
-                        let index = dropdown.active_index;
-                        (
-                            SettingsValue::Dropdown(dropdown),
-                            Value::Number(index.into()),
-                        )
+                        // By its entries alone: the box follows the value itself, and
+                        // keeps the focus as an entry is picked.
+                        let entries = dropdown.items.iter().cloned().collect();
+                        (SettingsValue::Dropdown(dropdown), entries)
                     } else {
                         let value = settings_map.remove(&field).unwrap();
                         (SettingsValue::from(value.clone()), value)
@@ -690,13 +692,19 @@ fn settings_item_view(
                     .into_any()
             } else if let SettingsValue::Dropdown(dropdown) = &item.value {
                 let expanded = RwSignal::new(false);
-                let current_value = dropdown
-                    .items
-                    .get(dropdown.active_index)
-                    .or_else(|| dropdown.items.last())
-                    .map(|s| s.to_string())
-                    .unwrap_or_default();
-                let current_value = RwSignal::new(current_value);
+                let current_value = RwSignal::new(String::new());
+                {
+                    let (kind, field) = (item.kind.clone(), item.field.clone());
+                    Effect::new(move |_| {
+                        let info =
+                            config.with(|c| c.get_dropdown_info(&kind, &field));
+                        let current = info.and_then(|info| {
+                            let items = info.items;
+                            items.get(info.active_index).or(items.last()).cloned()
+                        });
+                        current_value.set(current.unwrap_or_default());
+                    });
+                }
 
                 dropdown_view(
                     &item,
@@ -1336,6 +1344,15 @@ fn dropdown_view(
                 )
                 .style(|s| s.padding_right(4.0)),
         ))
+        .semantics({
+            let name = item.name.clone();
+            move |node| {
+                node.set_role(Role::ComboBox);
+                node.set_label(name.clone());
+                node.set_value(current_value.get());
+                node.set_expanded(expanded.get());
+            }
+        })
         .on_event_stop(listener::Click, move |_, _| {
             expanded.update(|expanded| {
                 *expanded = !*expanded;
@@ -1390,40 +1407,84 @@ fn dropdown_scroll(
     window_size: Memo<Size>,
     config: ReadSignal<Arc<LapceConfig>>,
 ) -> impl View + use<> {
-    let kind = item.kind.clone();
-    let field = item.field.clone();
-    let view_fn = move |item_string: String| {
-        let kind = kind.clone();
-        let field = field.clone();
-        let local_item_string = item_string.clone();
-        Label::new(move || local_item_string.clone())
-            .on_event_stop(listener::Click, move |_, _| {
-                current_value.set(item_string.clone());
-                if let Ok(value) = serde::Serialize::serialize(
-                    &item_string,
-                    toml_edit::ser::ValueSerializer::new(),
-                ) {
-                    LapceConfig::update_file(&kind, &field, value);
-                }
-                expanded.set(false);
+    let items = dropdown.items.clone();
+    let current = items
+        .iter()
+        .position(|item| *item == current_value.get_untracked());
+    let marked = RwSignal::new(current.unwrap_or(0));
+    let close = move || {
+        input_id.request_focus();
+        expanded.set(false);
+    };
+    let pick: Rc<dyn Fn(usize)> = {
+        let items = items.clone();
+        let kind = item.kind.clone();
+        let field = item.field.clone();
+        Rc::new(move |index| {
+            let Some(item) = items.get(index) else {
+                return;
+            };
+            current_value.set(item.clone());
+            if let Ok(value) = serde::Serialize::serialize(
+                item,
+                toml_edit::ser::ValueSerializer::new(),
+            ) {
+                LapceConfig::update_file(&kind, &field, value);
+            }
+            close();
+        })
+    };
+    let entry = |(index, name): (usize, &String)| {
+        let pick = pick.clone();
+        let label = Label::new(name.clone()).style(|s| {
+            s.text_ellipsis()
+                .width_full()
+                .padding_left(8.0)
+                .padding_right(10.0)
+                .selectable(false)
+        });
+        let name = name.clone();
+        Stack::new()
+            .children(label)
+            .semantics(move |node| {
+                node.set_role(Role::ListBoxOption);
+                node.set_label(name.clone());
+                node.set_selected(marked.get() == index);
             })
+            .on_event_stop(listener::Click, move |_, _| pick(index))
             .style(move |s| {
-                s.text_ellipsis().padding_horiz(10.0).hover(|s| {
-                    s.cursor(CursorStyle::Pointer).background(
-                        config.get().color(LapceColor::PANEL_HOVERED_BACKGROUND),
-                    )
-                })
+                let config = config.get();
+                s.width_full()
+                    .cursor(CursorStyle::Pointer)
+                    .border_left(2.0)
+                    .border_color(Color::TRANSPARENT)
+                    .apply_if(marked.get() == index, |s| {
+                        s.background(
+                            config.color(LapceColor::PANEL_CURRENT_BACKGROUND),
+                        )
+                        .border_color(
+                            config.color(LapceColor::LAPCE_TAB_ACTIVE_UNDERLINE),
+                        )
+                    })
+                    .hover(|s| {
+                        s.background(
+                            config.color(LapceColor::PANEL_HOVERED_BACKGROUND),
+                        )
+                    })
             })
     };
-
-    let items = dropdown.items.clone();
+    let entries: Vec<_> = items.iter().enumerate().map(entry).collect();
+    let entry_ids: Vec<_> = entries.iter().map(|entry| entry.view_id()).collect();
+    let last = items.len().saturating_sub(1);
 
     let scroll_size = RwSignal::new(Size::ZERO);
 
-    Scroll::new({
-        keyed_stack(move || items.clone(), |item| item.to_string(), view_fn)
-            .style(|s| s.flex_col().width_full().cursor(CursorStyle::Pointer))
-    })
+    Scroll::new(
+        Stack::new()
+            .children(entries)
+            .style(|s| s.flex_col().width_full().cursor(CursorStyle::Pointer)),
+    )
+    .scroll_to_view(move || entry_ids.get(marked.get()).copied())
     .style(|s| s.overflow_x(floem::taffy::Overflow::Hidden))
     .style(move |s| {
         s.width_full()
@@ -1431,8 +1492,39 @@ fn dropdown_scroll(
             .set(PropagatePointerWheel, false)
             .text_center_edge(TextBoxEdge::Cap)
     })
+    .semantics({
+        let name = item.name.clone();
+        move |node| {
+            node.set_role(Role::ListBox);
+            node.set_label(name.clone());
+        }
+    })
     .style(|s| s.keyboard_navigable())
     .request_focus(|| {})
+    .on_event(listener::KeyDown, move |_, KeyEvent { event, .. }| {
+        let Key::Named(key) = event.key else {
+            return EventPropagation::Continue;
+        };
+        let to = match key {
+            NamedKey::ArrowDown => marked.get_untracked() + 1,
+            NamedKey::ArrowUp => marked.get_untracked().saturating_sub(1),
+            NamedKey::Home => 0,
+            NamedKey::End => last,
+            NamedKey::Escape => {
+                close();
+                return EventPropagation::Stop;
+            }
+            _ => return EventPropagation::Continue,
+        };
+        marked.set(to.min(last));
+        EventPropagation::Stop
+    })
+    .on_event_stop(listener::Click, move |cx, _| {
+        // A click on the scroll bar comes here too.
+        if matches!(cx.triggered_by, Some(Event::Key(_))) {
+            pick(marked.get_untracked());
+        }
+    })
     .on_event_stop(listener::FocusLost, move |cx, _| {
         // A press on the box gives the focus to its label.
         let is_in_input = cx.window_state.is_focus_within(input_id);
@@ -1441,7 +1533,8 @@ fn dropdown_scroll(
         }
     })
     .on_event_stop(listener::PointerMove, move |_, _| {})
-    .on_event_stop(listener::PointerDown, move |_, _| {})
+    // The list closes without the focus, which the press would give to an entry's label.
+    .on_event_stop(listener::PointerDown, move |cx, _| cx.prevent_default())
     .on_event_stop(floem::event::listener::LayoutChanged, move |_, e| {
         let rect = e.new_box;
         scroll_size.set(rect.size());

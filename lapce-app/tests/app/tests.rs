@@ -10,7 +10,7 @@ use crate::{
         logged, node_id, nodes, subtree,
     },
     edit_menu, extension_search, first_line, line_errors, review, review_panel,
-    terminal, wrapped,
+    settings_list, terminal, wrapped,
 };
 
 pub const ALL: &[Test] = &[
@@ -1246,6 +1246,12 @@ pub const ALL: &[Test] = &[
     Test::headless_only("an_old_text_goes_from_one_that_cannot_be_read_to_one_that_can", review_panel::an_old_text_goes_from_one_that_cannot_be_read_to_one_that_can),
     Test::headless_only("a_key_takes_the_focus_to_the_panel_and_then_hides_it", review_panel::a_key_takes_the_focus_to_the_panel_and_then_hides_it),
     Test::headless_only("a_step_waits_for_the_list_and_ends_with_the_review", review_panel::a_step_waits_for_the_list_and_ends_with_the_review),
+    Test::headless_only("a_click_on_an_entry_of_a_settings_list_picks_it", settings_list::a_click_on_an_entry_of_a_settings_list_picks_it),
+    Test::headless_only("an_entry_of_the_close_buttons_list_is_picked", settings_list::an_entry_of_the_close_buttons_list_is_picked),
+    Test::headless_only("a_press_on_an_entry_let_go_elsewhere_picks_nothing", settings_list::a_press_on_an_entry_let_go_elsewhere_picks_nothing),
+    Test::headless_only("the_keys_pick_an_entry_of_a_settings_list", settings_list::the_keys_pick_an_entry_of_a_settings_list),
+    Test::headless_only("escape_closes_a_settings_list_without_a_change", settings_list::escape_closes_a_settings_list_without_a_change),
+    Test::headless_only("a_long_settings_list_shows_what_is_marked", settings_list::a_long_settings_list_shows_what_is_marked),
     Test::headless_only("the_list_goes_with_the_base_it_is_of", review_panel::the_list_goes_with_the_base_it_is_of),
     Test::headless_only("the_files_of_a_folder_come_after_those_beside_it", review_panel::the_files_of_a_folder_come_after_those_beside_it),
     Test::headless_only("the_steps_go_through_files_beside_the_workspace", review_panel::the_steps_go_through_files_beside_the_workspace),
@@ -4336,6 +4342,8 @@ fn picking_a_settings_dropdown_item_hands_focus_to_the_settings_tab() {
     lapce.click_node("Label value=\"Lapce Light\"");
     lapce.settle();
     let outline = lapce.snapshot();
+    let picked = "ComboBox \"Core: Color Theme\" value=\"Lapce Light\"";
+    assert!(has_node(&outline, picked), "{picked} in:\n{outline}");
     let in_settings = focused(&outline).is_some_and(|node| {
         node.starts_with("Group \"Settings\"")
             || subtree(&outline, "Group \"Settings\"")
@@ -10294,10 +10302,10 @@ fn open_color_theme_list(lapce: &mut Lapce) -> (f64, f64) {
     lapce.click_node("Label value=\"Lapce Dark\"");
     lapce.settle();
     let outline = lapce.snapshot();
-    let (x, _, w, _) = find_node(&outline, "Label value=\"Lapce Light\"")
+    let (x, _, w, _) = find_node(&outline, "ListBox \"Core: Color Theme\"")
         .and_then(bounds)
         .unwrap_or_else(|| panic!("the open list; outline:\n{outline}"));
-    (x - 1.0, x + w + 1.0)
+    (x, x + w)
 }
 
 fn settings_controls_fit_a_narrow_settings_list() {
@@ -10676,8 +10684,7 @@ fn scroll_bar_handles_have_round_corners() {
     lapce.run_command("Open Settings");
     lapce.settle();
     open_color_theme_list(&mut lapce);
-    let outline = lapce.snapshot();
-    let list = scroll_view_of(&outline, "Label value=\"Lapce Light\"");
+    let list = lapce.node_bounds("ListBox \"Core: Color Theme\"");
     check(&mut lapce, "the settings dropdown", list);
     assert!(square.is_empty(), "{}", square.join("\n"));
 }
