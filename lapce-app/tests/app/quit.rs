@@ -520,3 +520,27 @@ pub fn the_menu_bar_has_the_key_that_quit_was_given() {
     .expect("a key");
     assert!(key.contains("KeyX") && key.contains("SHIFT"), "{key}");
 }
+
+/// The menu bar would take the key before the keymap sees it.
+#[cfg(target_os = "macos")]
+#[track_caller]
+fn assert_left_to_another(key: &str) {
+    let command = "command = \"toggle_panel_left_visual\"";
+    let keymaps = format!("[[keymaps]]\n{command}\n{key}\n");
+    assert_eq!(quit_key(&keymaps), None);
+}
+
+#[cfg(target_os = "macos")]
+pub fn the_menu_bar_leaves_the_key_to_the_command_it_was_given_to() {
+    assert_left_to_another("key = \"Meta+q\"");
+}
+
+#[cfg(target_os = "macos")]
+pub fn the_menu_bar_leaves_the_key_to_a_command_under_a_condition() {
+    assert_left_to_another("key = \"Meta+q\"\nwhen = \"editor_focus\"");
+}
+
+#[cfg(target_os = "macos")]
+pub fn the_menu_bar_leaves_the_key_to_a_command_of_two_presses() {
+    assert_left_to_another("key = \"Meta+q x\"");
+}

@@ -1284,6 +1284,12 @@ pub const ALL: &[Test] = &[
     Test::headless_only("enter_on_another_answer_gives_that_one", quit::enter_on_another_answer_gives_that_one),
     Test::headless_only("a_question_about_many_files_names_as_many_as_fit", quit::a_question_about_many_files_names_as_many_as_fit),
     #[cfg(target_os = "macos")]
+    Test::headless_only("the_menu_bar_leaves_the_key_to_the_command_it_was_given_to", quit::the_menu_bar_leaves_the_key_to_the_command_it_was_given_to),
+    #[cfg(target_os = "macos")]
+    Test::headless_only("the_menu_bar_leaves_the_key_to_a_command_under_a_condition", quit::the_menu_bar_leaves_the_key_to_a_command_under_a_condition),
+    #[cfg(target_os = "macos")]
+    Test::headless_only("the_menu_bar_leaves_the_key_to_a_command_of_two_presses", quit::the_menu_bar_leaves_the_key_to_a_command_of_two_presses),
+    #[cfg(target_os = "macos")]
     Test::headless_only("the_menu_bar_has_the_key_of_quit", quit::the_menu_bar_has_the_key_of_quit),
     #[cfg(target_os = "macos")]
     Test::headless_only("the_menu_bar_has_the_key_that_quit_was_given", quit::the_menu_bar_has_the_key_that_quit_was_given),
