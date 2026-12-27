@@ -1305,7 +1305,7 @@ mod tests {
         let _held = std::os::unix::net::UnixListener::bind(&socket).unwrap();
         repo.write("locked.txt", lines("gone.txt"));
         use std::os::unix::fs::PermissionsExt;
-        let none = fs::Permissions::from_mode(0);
+        let none = fs::Permissions::from_mode(0o0);
         let locked = repo.folder.path().join("locked.txt");
         fs::set_permissions(&locked, none).unwrap();
         let told = repo.against("HEAD");
