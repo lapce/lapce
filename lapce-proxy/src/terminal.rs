@@ -204,6 +204,30 @@ impl Terminal {
         if let Err(err) = self.pty.deregister(&self.poller) {
             tracing::error!("{:?}", err);
         }
+        #[cfg(unix)]
+        self.hang_up();
+    }
+
+    /// Closes this side of the terminal, and leaves `/dev/null` in its place.
+    ///
+    /// The drop of `Pty` waits for the shell before it closes its file, and a shell with output
+    /// that nobody reads cannot end while that is open. On macOS one letter is enough.
+    #[cfg(unix)]
+    fn hang_up(&self) {
+        use std::os::fd::AsRawFd;
+
+        let closed = std::fs::File::open("/dev/null").and_then(|null| {
+            // SAFETY: both are open files, and `Pty` goes on owning its descriptor.
+            match unsafe {
+                libc::dup2(null.as_raw_fd(), self.pty.file().as_raw_fd())
+            } {
+                -1 => Err(io::Error::last_os_error()),
+                _ => Ok(()),
+            }
+        });
+        if let Err(err) = closed {
+            tracing::error!("{:?}", err);
+        }
     }
 
     /// Drain the channel.
@@ -380,5 +404,72 @@ fn set_locale_environment() {
         .replace('-', "_");
     unsafe {
         std::env::set_var("LC_ALL", locale + ".UTF-8");
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::{
+        fs,
+        path::Path,
+        thread,
+        time::{Duration, Instant},
+    };
+
+    use alacritty_terminal::event_loop::Msg;
+    use lapce_rpc::{
+        core::CoreRpcHandler,
+        terminal::{TermId, TerminalProfile},
+    };
+
+    use super::{Terminal, TerminalSender};
+
+    fn start(dir: &Path, script: &str) -> Terminal {
+        let started = dir.join("started");
+        let script = script.replace("read line", "touch \"$0\"; read line");
+        let profile = TerminalProfile {
+            name: "test".to_string(),
+            command: Some("/bin/sh".to_string()),
+            arguments: Some(vec![
+                "-c".to_string(),
+                script,
+                started.to_str().unwrap().to_string(),
+            ]),
+            workdir: None,
+            environment: None,
+        };
+        let terminal = Terminal::new(TermId::next(), profile, 50, 10).unwrap();
+        wait_until("the shell starts", || fs::exists(&started).unwrap());
+        fs::remove_file(&started).unwrap();
+        terminal
+    }
+
+    fn wait_until(what: &str, done: impl Fn() -> bool) {
+        let bound = Instant::now() + Duration::from_secs(20);
+        while !done() {
+            assert!(Instant::now() < bound, "not in time: {what}");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// The end of a terminal waits for its shell, which can have written what nobody reads.
+    #[test]
+    fn a_closed_terminal_ends_with_a_shell_that_still_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        for script in [
+            "read line",
+            "echo word; read line",
+            "trap 'head -c 1000000 /dev/zero; exit' HUP; read line",
+            "trap '' HUP; echo word; read line",
+        ] {
+            let mut terminal = start(dir.path(), script);
+            // A shell started later must not hold the first one's terminal open.
+            let _later = start(dir.path(), "read line");
+            // Closed before anything is read.
+            TerminalSender::new(terminal.tx.clone(), terminal.poller.clone())
+                .send(Msg::Shutdown);
+            let end = thread::spawn(move || terminal.run(CoreRpcHandler::new()));
+            wait_until(script, || end.is_finished());
+        }
     }
 }
