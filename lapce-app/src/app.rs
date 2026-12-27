@@ -745,7 +745,7 @@ impl AppData {
         let pocket_before = Cell::new(false);
         let requested = Cell::new(None::<floem::ViewId>);
         let last_target = Cell::new(None::<floem::ViewId>);
-        let last_focused = Cell::new(None::<floem::ViewId>);
+        let last_focused = window_data.common.last_focused.clone();
         let complete_window_data = window_data.clone();
         let ime_allowed = window_data.common.ime_allowed;
 
@@ -4296,7 +4296,10 @@ fn window(window_data: WindowData) -> impl View {
             window_tab.common.keypress.track();
             let workbench_command = window_tab.common.workbench_command;
             let lapce_command = window_tab.common.lapce_command;
-            window_menu(lapce_command, workbench_command)
+            let internal_command = window_tab.common.internal_command;
+            window_menu(lapce_command, workbench_command, move |command| {
+                internal_command.send(InternalCommand::EditInFocus { command })
+            })
         } else {
             Menu::new()
         }
@@ -4782,9 +4785,19 @@ fn listen_local_socket(tx: SyncSender<CoreNotification>) -> Result<()> {
     Ok(())
 }
 
+/// The entries of the window menu's Edit menu that edit what has the focus.
+pub const EDIT_MENU: [(&str, EditCommand); 5] = [
+    ("Cut", EditCommand::ClipboardCut),
+    ("Copy", EditCommand::ClipboardCopy),
+    ("Paste", EditCommand::ClipboardPaste),
+    ("Undo", EditCommand::Undo),
+    ("Redo", EditCommand::Redo),
+];
+
 pub fn window_menu(
     lapce_command: Listener<LapceCommand>,
     workbench_command: Listener<LapceWorkbenchCommand>,
+    edit: impl Fn(EditCommand) + Clone + 'static,
 ) -> Menu {
     Menu::new()
         .submenu("Lapce", |s| {
@@ -4869,56 +4882,26 @@ pub fn window_menu(
             })
         })
         .submenu("Edit", |s| {
-            s.item("Cut", |i| {
-                i.action(move || {
-                    lapce_command.send(LapceCommand {
-                        kind: CommandKind::Edit(EditCommand::ClipboardCut),
-                        data: None,
-                    });
+            EDIT_MENU
+                .into_iter()
+                .fold(s, |s, (name, command)| {
+                    let s = if command == EditCommand::Undo {
+                        s.separator()
+                    } else {
+                        s
+                    };
+                    let edit = edit.clone();
+                    s.item(name, |i| i.action(move || edit(command.clone())))
                 })
-            })
-            .item("Copy", |i| {
-                i.action(move || {
-                    lapce_command.send(LapceCommand {
-                        kind: CommandKind::Edit(EditCommand::ClipboardCopy),
-                        data: None,
-                    });
+                .separator()
+                .item("Find", |i| {
+                    i.action(move || {
+                        lapce_command.send(LapceCommand {
+                            kind: CommandKind::Focus(FocusCommand::Search),
+                            data: None,
+                        });
+                    })
                 })
-            })
-            .item("Paste", |i| {
-                i.action(move || {
-                    lapce_command.send(LapceCommand {
-                        kind: CommandKind::Edit(EditCommand::ClipboardPaste),
-                        data: None,
-                    });
-                })
-            })
-            .separator()
-            .item("Undo", |i| {
-                i.action(move || {
-                    lapce_command.send(LapceCommand {
-                        kind: CommandKind::Edit(EditCommand::Undo),
-                        data: None,
-                    });
-                })
-            })
-            .item("Redo", |i| {
-                i.action(move || {
-                    lapce_command.send(LapceCommand {
-                        kind: CommandKind::Edit(EditCommand::Redo),
-                        data: None,
-                    });
-                })
-            })
-            .separator()
-            .item("Find", |i| {
-                i.action(move || {
-                    lapce_command.send(LapceCommand {
-                        kind: CommandKind::Focus(FocusCommand::Search),
-                        data: None,
-                    });
-                })
-            })
         })
 }
 fn tab_secondary_click(

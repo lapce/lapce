@@ -1,6 +1,9 @@
 //! The views Lapce sends keys to, so floem's focus can follow Lapce's.
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
 
 use floem::{
     AnyView, IntoView, View, ViewId,
@@ -9,6 +12,7 @@ use floem::{
     style::{FocusScope, Style},
     views::Decorators,
 };
+use lapce_core::command::EditCommand;
 use lapce_rpc::terminal::TermId;
 
 use floem::views::editor::id::EditorId;
@@ -49,6 +53,45 @@ pub enum FocusTarget {
 pub struct FocusTargets {
     views: RwSignal<HashMap<FocusTarget, ViewId>>,
     inputs: RwSignal<HashSet<ViewId>>,
+}
+
+/// The field that has floem's focus and hears the keys of editing itself.
+#[derive(Clone)]
+pub struct FocusedField {
+    view: ViewId,
+    edit: Rc<dyn Fn(EditCommand)>,
+}
+
+impl FocusedField {
+    /// The field `view`, on which `edit` does what the command's key does there.
+    pub fn new(view: ViewId, edit: Rc<dyn Fn(EditCommand)>) -> Self {
+        Self { view, edit }
+    }
+
+    /// Asks for the focus, unless the field was removed. Returns whether it was there.
+    pub fn request_focus(&self) -> bool {
+        let is_there = self.view.is_valid();
+        if is_there {
+            self.view.request_focus();
+        }
+        is_there
+    }
+
+    pub fn edit(&self, command: EditCommand) {
+        (self.edit)(command)
+    }
+
+    /// Empties `focused` if it holds `view`: it lost the focus, or is removed.
+    pub fn leave(focused: RwSignal<Option<FocusedField>>, view: ViewId) {
+        let is_view = focused
+            .try_with_untracked(|field| {
+                field.and_then(|field| field.as_ref().map(|f| f.view == view))
+            })
+            .unwrap_or(false);
+        if is_view {
+            focused.set(None);
+        }
+    }
 }
 
 impl FocusTarget {
