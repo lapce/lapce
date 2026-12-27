@@ -65,6 +65,11 @@ fn write(lapce: &Lapce, path: &str, text: &str) {
     std::fs::write(path, text).unwrap();
 }
 
+/// A path of the outline with slashes, on Windows too.
+fn slashed(text: &str) -> String {
+    text.replace("\\\\", "/")
+}
+
 /// The rows by name and by what is said of them, with "*" for the one that is marked.
 fn rows(outline: &str) -> Vec<String> {
     let of = |node: &str| {
@@ -73,7 +78,7 @@ fn rows(outline: &str) -> Vec<String> {
         let (description, rest) =
             rest.strip_prefix(" description=\"")?.split_once('"')?;
         let mark = if rest.contains(" selected ") { "*" } else { "" };
-        Some(format!("{mark}{name}: {description}"))
+        Some(format!("{mark}{name}: {}", slashed(description)))
     };
     nodes(outline).filter_map(of).collect()
 }
@@ -160,6 +165,10 @@ pub fn the_panel_lists_what_a_branch_changes() {
         "a delete and a rename",
         &[deleted, new, saved, renamed],
     );
+    set_panel_width(&mut lapce, 600.0);
+    let row = Row::of(&lapce.snapshot(), "new.rs");
+    let old = row.labels.first().map(|(text, ..)| text.as_str());
+    assert_eq!(old, Some("old.rs"), "without the folder, which is the same");
 }
 
 pub fn a_base_is_chosen_and_there_again_after_a_restart() {
@@ -721,6 +730,10 @@ pub fn the_panel_says_why_there_is_no_list() {
         lapce.wait_for(text, |o| has_node(o, &label));
         assert_eq!(rows(&lapce.snapshot()), Vec::<String>::new(), "{text}");
         has_an_icon(lapce, text, false);
+        let o = lapce.snapshot();
+        for other in ["Label value=\"0 files", "Label value=\"No commit in common"] {
+            assert!(!has_node(&o, other), "{other} beside {text}");
+        }
     };
     says(&mut lapce, "This folder is in no git repository.");
     git(&lapce, &["init", "-q", "--initial-branch", "work"]);
@@ -775,8 +788,8 @@ pub fn the_panel_says_why_there_is_no_list() {
     );
 }
 
-/// Holds that the text that begins with `text` takes more than one line and stays in the panel.
-/// The icon of a warning or an error stands before its text.
+/// Holds whether the icon of a warning or an error stands before the text that begins with `text`,
+/// beside it.
 #[track_caller]
 fn has_an_icon(lapce: &mut Lapce, text: &str, expected: bool) {
     let label = format!("Label value=\"{text}");
@@ -796,6 +809,7 @@ fn has_an_icon(lapce: &mut Lapce, text: &str, expected: bool) {
     assert_eq!(has, expected, "{text}: {before}");
 }
 
+/// Holds that the text that begins with `text` takes more than one line and stays in the panel.
 #[track_caller]
 fn assert_whole(lapce: &mut Lapce, text: &str) {
     let (panel_x, _, panel_width, _) = lapce.node_bounds("Button \"Base\"");
@@ -1063,7 +1077,7 @@ impl Row {
         let labels = parts.iter().filter_map(|node| {
             let text = node.strip_prefix("Label value=\"")?.split('"').next()?;
             let (x, width) = place(node);
-            Some((text.to_string(), x, width))
+            Some((slashed(text), x, width))
         });
         let sign = parts.last().unwrap();
         assert!(sign.starts_with("Image "), "{parts:?}");
@@ -1133,6 +1147,9 @@ pub fn a_row_and_the_head_give_way_in_order_in_a_narrow_panel() {
         let since = head(&o, "since ");
         assert!(since.is_none() || since == head(&wide, "since "), "{width}");
         assert!(since.is_some() || width < 420.0);
+        let removed = find_node(&o, "Label value=\"-3\"").unwrap();
+        let (x, _, taken, _) = bounds(removed).unwrap();
+        assert!(x + taken <= width - 9.0, "{width}: {removed}");
 
         for (name, old, counts) in files {
             let (row, whole) = (Row::of(&o, name), Row::of(&wide, name));

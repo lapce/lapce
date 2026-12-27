@@ -682,7 +682,8 @@ struct RowWidths {
     name: f64,
     folder: f64,
     counts: f64,
-    dots: f64,
+    /// Its first letters and "\u{2026}", the least that tells of it.
+    folder_cut: f64,
 }
 
 /// The parts of a row that show beside its name.
@@ -720,7 +721,7 @@ impl RowParts {
             old: old.is_some(),
             folder: is_wide
                 && of.folder > 0.0
-                && room - GAP >= of.folder.min(of.dots),
+                && room - GAP >= of.folder.min(of.folder_cut),
             counts,
         }
     }
@@ -785,6 +786,7 @@ impl IntoView for ReviewRow {
         let parts = {
             let (name, old, folder) =
                 (name.clone(), old_name.clone(), folder.clone());
+            let folder_start: String = folder.chars().take(3).collect();
             let widths = Memo::new(move |_| {
                 let config = config.get();
                 let width = |text: &str| text_width(text, &config);
@@ -800,7 +802,7 @@ impl IntoView for ReviewRow {
                     name: width(&name),
                     folder: width(&folder),
                     counts,
-                    dots: width("\u{2026}"),
+                    folder_cut: width(&format!("{folder_start}\u{2026}")),
                 }
             });
             Memo::new(move |_| {
@@ -957,7 +959,7 @@ mod tests {
                 name,
                 folder: 90.0,
                 counts,
-                dots: 8.0,
+                folder_cut: 8.0,
             };
             let parts = RowParts::that_fit(&widths, panel);
             let shown = [('o', parts.old), ('f', parts.folder), ('c', parts.counts)];
