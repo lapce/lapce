@@ -4297,7 +4297,9 @@ fn window(window_data: WindowData) -> impl View {
             let workbench_command = window_tab.common.workbench_command;
             let lapce_command = window_tab.common.lapce_command;
             let internal_command = window_tab.common.internal_command;
-            window_menu(lapce_command, workbench_command, internal_command)
+            window_menu(lapce_command, workbench_command, move |command| {
+                internal_command.send(InternalCommand::EditInFocus { command })
+            })
         } else {
             Menu::new()
         }
@@ -4795,7 +4797,7 @@ pub const EDIT_MENU: [(&str, EditCommand); 5] = [
 pub fn window_menu(
     lapce_command: Listener<LapceCommand>,
     workbench_command: Listener<LapceWorkbenchCommand>,
-    internal_command: Listener<InternalCommand>,
+    edit: impl Fn(EditCommand) + Clone + 'static,
 ) -> Menu {
     Menu::new()
         .submenu("Lapce", |s| {
@@ -4888,14 +4890,8 @@ pub fn window_menu(
                     } else {
                         s
                     };
-                    s.item(name, |i| {
-                        let command = command.clone();
-                        i.action(move || {
-                            internal_command.send(InternalCommand::EditInFocus {
-                                command: command.clone(),
-                            })
-                        })
-                    })
+                    let edit = edit.clone();
+                    s.item(name, |i| i.action(move || edit(command.clone())))
                 })
                 .separator()
                 .item("Find", |i| {

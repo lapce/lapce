@@ -1,7 +1,17 @@
 //! The entries of the window menu's Edit menu, which edit what has the focus.
 
-use floem::menu::items::{MenuItemKind, Submenu};
-use lapce_app::{app::EDIT_MENU, command::InternalCommand};
+use std::cell::{Cell, RefCell};
+
+use floem::{
+    HasViewId, ViewId,
+    menu::items::{MenuItemKind, Submenu},
+    views::{Decorators, Empty},
+    window::Window,
+};
+use lapce_app::{
+    app::EDIT_MENU, command::InternalCommand, title::edit_what_has_the_focus,
+};
+use lapce_core::command::EditCommand;
 
 use crate::{
     driver::{Fixture, Lapce, has_node, nodes},
@@ -300,4 +310,78 @@ pub fn the_edit_menu_edits_the_editor_after_a_field_is_closed() {
     lapce.click_node("TextInput \"Search extensions\"");
     lapce.open_file_explorer();
     edits_the_editor(&mut lapce, "the extensions");
+}
+
+/// On Linux the menu in the title is a view that takes the focus as it opens. A headless window
+/// shows none, so another view takes it here.
+pub fn the_menu_in_the_title_edits_the_field_it_took_the_focus_from() {
+    type Edit = Box<dyn Fn(EditCommand)>;
+    thread_local! {
+        static EDIT: RefCell<Option<Edit>> = const { RefCell::new(None) };
+        static MENU: Cell<Option<ViewId>> = const { Cell::new(None) };
+    }
+    let mut lapce = with_file(
+        Fixture::new()
+            .file("changed.txt", "before\n")
+            .git("main", &[("changed.txt", "after\n")]),
+    );
+    let pastes = |lapce: &mut Lapce, node: &str| {
+        lapce.click_node(node);
+        lapce.type_keys("one");
+        set_clipboard(lapce, "pasted");
+        with_first_tab(lapce, |tab| {
+            let edit = edit_what_has_the_focus(&tab.common);
+            EDIT.set(Some(Box::new(edit)));
+            let menu = Window::current().add_overlay(|| {
+                let menu = Empty::new().style(|s| s.size(9.0, 9.0).focusable());
+                menu.view_id().request_focus();
+                menu
+            });
+            MENU.set(menu);
+        });
+        let menu = focused(lapce);
+        assert!(!menu.starts_with(node), "the focus in the menu: {menu}");
+        with_first_tab(lapce, |_| {
+            Window::current().remove_overlay(MENU.take().unwrap());
+            EDIT.take().unwrap()(EditCommand::ClipboardPaste)
+        });
+        lapce.settle();
+        lapce.type_keys("d");
+        let field = focused(lapce);
+        assert!(
+            field.starts_with(node) && field.contains("value=\"onepastedd\""),
+            "{node}: {field}"
+        );
+        assert_file_unchanged(lapce, node);
+    };
+    lapce.open_source_control();
+    pastes(&mut lapce, "MultilineTextInput \"Commit Message\"");
+    lapce.click_panel_switcher("Plugins");
+    pastes(&mut lapce, "TextInput \"Search extensions\"");
+    lapce.focus_editor();
+    lapce.run_command("Split Vertical");
+    lapce.run_command("Open Settings");
+    pastes(&mut lapce, "TextInput \"Search Settings\"");
+}
+
+pub fn the_edit_menu_does_nothing_behind_an_alert() {
+    let mut lapce = with_file(Fixture::new());
+    lapce.press_command_key("a", &[]);
+    set_clipboard(&lapce, "pasted");
+    with_first_tab(&mut lapce, |tab| {
+        tab.common
+            .internal_command
+            .send(InternalCommand::ShowAlert {
+                title: "An alert".to_string(),
+                msg: String::new(),
+                buttons: Vec::new(),
+            });
+    });
+    lapce.settle();
+    for command in [EditCommand::ClipboardPaste, EditCommand::ClipboardCut] {
+        with_first_tab(&mut lapce, move |tab| tab.edit_in_focus(command));
+        lapce.settle();
+        assert_file_unchanged(&lapce, "an entry behind an alert");
+    }
+    assert_eq!(clipboard(&lapce), "pasted");
 }

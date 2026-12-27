@@ -68,6 +68,15 @@ impl FocusedField {
         Self { view, edit }
     }
 
+    /// Asks for the focus, unless the field was removed. Returns whether it was there.
+    pub fn request_focus(&self) -> bool {
+        let is_there = self.view.is_valid();
+        if is_there {
+            self.view.request_focus();
+        }
+        is_there
+    }
+
     pub fn edit(&self, command: EditCommand) {
         (self.edit)(command)
     }

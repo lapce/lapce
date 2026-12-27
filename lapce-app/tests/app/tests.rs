@@ -1161,6 +1161,8 @@ pub const ALL: &[Test] = &[
     Test::headless_only("the_edit_menu_edits_a_name_in_the_explorer", edit_menu::the_edit_menu_edits_a_name_in_the_explorer),
     Test::headless_only("the_edit_menu_pastes_into_the_terminal", edit_menu::the_edit_menu_pastes_into_the_terminal),
     Test::headless_only("the_edit_menu_does_nothing_where_no_text_has_the_focus", edit_menu::the_edit_menu_does_nothing_where_no_text_has_the_focus),
+    Test::headless_only("the_menu_in_the_title_edits_the_field_it_took_the_focus_from", edit_menu::the_menu_in_the_title_edits_the_field_it_took_the_focus_from),
+    Test::headless_only("the_edit_menu_does_nothing_behind_an_alert", edit_menu::the_edit_menu_does_nothing_behind_an_alert),
     Test::headless_only("the_edit_menu_edits_the_editor_after_a_field_is_closed", edit_menu::the_edit_menu_edits_the_editor_after_a_field_is_closed),
     Test::headless_only("typing_in_prose_that_is_not_wrapped_is_laid_out_once", wrapped::typing_in_prose_that_is_not_wrapped_is_laid_out_once),
     Test::headless_only("typing_in_prose_wrapped_at_the_editor_is_laid_out_once", wrapped::typing_in_prose_wrapped_at_the_editor_is_laid_out_once),

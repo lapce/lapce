@@ -10,12 +10,12 @@ use floem::{
     views::{Decorators, DragWindowArea, Empty, Label, Stack, Svg},
     window::Window,
 };
-use lapce_core::meta;
+use lapce_core::{command::EditCommand, meta};
 use lapce_rpc::proxy::ProxyStatus;
 
 use crate::{
     app::{clickable_icon, not_clickable_icon, tooltip_label, window_menu},
-    command::{LapceWorkbenchCommand, WindowCommand},
+    command::{InternalCommand, LapceWorkbenchCommand, WindowCommand},
     config::{LapceConfig, color::LapceColor, icon::LapceIcons},
     listener::Listener,
     main_split::MainSplitData,
@@ -24,10 +24,28 @@ use crate::{
     workspace::LapceWorkspace,
 };
 
+/// Edits by a menu what has the focus as the menu opens, and gives it the focus back. On Linux
+/// the menu is a view that has the focus while it is open.
+pub fn edit_what_has_the_focus(
+    common: &CommonData,
+) -> impl Fn(EditCommand) + Clone + 'static {
+    let keyboard_focus = common.keyboard_focus;
+    let internal_command = common.internal_command;
+    let field = keyboard_focus.get_untracked();
+    move |command| {
+        if let Some(field) = &field
+            && field.request_focus()
+        {
+            keyboard_focus.set(Some(field.clone()));
+        }
+        internal_command.send(InternalCommand::EditInFocus { command });
+    }
+}
+
 fn left(workspace: Arc<LapceWorkspace>, common: Rc<CommonData>) -> impl View {
     let lapce_command = common.lapce_command;
     let workbench_command = common.workbench_command;
-    let internal_command = common.internal_command;
+    let menu_common = common.clone();
     let config = common.config;
     let proxy_status = common.proxy_status;
     let num_window_tabs = common.window_common.num_window_tabs;
@@ -65,7 +83,8 @@ fn left(workspace: Arc<LapceWorkspace>, common: Rc<CommonData>) -> impl View {
                 config,
             )
             .popout_menu(move || {
-                window_menu(lapce_command, workbench_command, internal_command)
+                let edit = edit_what_has_the_focus(&menu_common);
+                window_menu(lapce_command, workbench_command, edit)
             })
             // The press takes the focus from what the entries of Edit are meant for.
             .on_event_cont(listener::PointerDown, move |_, _| {
