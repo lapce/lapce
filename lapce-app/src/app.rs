@@ -871,7 +871,13 @@ impl AppData {
                     && (input || outside_targets || beside_field);
                 let keep = pocket && !(changed && pocket_before.get());
                 pocket_before.set(keep);
-                if !keep && requested.get() != Some(target) {
+                // A hidden view takes no focus: it is asked again once it is shown.
+                let hidden =
+                    std::iter::successors(Some(target), floem::ViewId::parent)
+                        .any(|view| view.is_hidden());
+                if hidden {
+                    requested.set(None);
+                } else if !keep && requested.get() != Some(target) {
                     requested.set(Some(target));
                     target.request_focus();
                 }
