@@ -50,6 +50,10 @@ impl KeyPressFocus for SourceControlData {
     }
 
     fn receive_char(&self, _c: &str) {}
+
+    fn takes_text(&self) -> bool {
+        false
+    }
 }
 
 impl SourceControlData {
