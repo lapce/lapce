@@ -1270,6 +1270,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("an_edit_of_a_language_server_opens_no_file_in_review", review_on::an_edit_of_a_language_server_opens_no_file_in_review),
     Test::headless_only("what_would_change_a_file_is_grey_in_review", review_on::what_would_change_a_file_is_grey_in_review),
     Test::headless_only("a_deleted_file_says_why_it_takes_no_edit", review_on::a_deleted_file_says_why_it_takes_no_edit),
+    Test::headless_only("a_file_left_out_of_the_disk_says_why_it_takes_no_edit_in_review", review_on::a_file_left_out_of_the_disk_says_why_it_takes_no_edit_in_review),
     Test::headless_only("the_old_text_says_why_it_takes_no_edit_in_review", review_on::the_old_text_says_why_it_takes_no_edit_in_review),
     Test::headless_only("a_file_that_is_no_text_brings_no_note", review_on::a_file_that_is_no_text_brings_no_note),
     Test::headless_only("a_deleted_file_with_unsaved_text_can_be_typed_in", review_on::a_deleted_file_with_unsaved_text_can_be_typed_in),

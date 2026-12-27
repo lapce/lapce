@@ -35,11 +35,11 @@ use crate::{
     diff::open_changes,
     driver::{Fixture, Lapce, bounds, count_nodes, find_node, has_node},
     tests::{
-        active_editor_text, commit_and, commit_message, commits, lapce_focus,
-        move_pointer, on_disk, open_confirmed, pass_autosaves, read_first_tab,
-        repository_to_commit_in, resized_window_layout, restart, save,
-        save_untitled_as, type_unsaved, unsaved_with_a_formatter, with_first_tab,
-        write_from_outside,
+        active_editor_text, commit_and, commit_message, commits, git_in,
+        lapce_focus, move_pointer, on_disk, open_confirmed, pass_autosaves,
+        read_first_tab, repository_to_commit_in, resized_window_layout, restart,
+        save, save_untitled_as, type_unsaved, unsaved_with_a_formatter,
+        with_first_tab, write_from_outside,
     },
 };
 
@@ -781,6 +781,45 @@ pub fn the_old_text_says_why_it_takes_no_edit_in_review() {
     assert!(!has_node(&outline, "Button \"Turn Off\""), "{outline}");
     press_in_side(&mut lapce, true);
     assert_eq!(note(&lapce), Some(ReadOnly::InReview));
+}
+
+/// Its new side is the text in git's index, which is not old, and nobody deleted the file.
+pub fn a_file_left_out_of_the_disk_says_why_it_takes_no_edit_in_review() {
+    let fixture = Fixture::new()
+        .file("in/kept.txt", "kept\n")
+        .file("out/a.rs", "alpha\n")
+        .git("main", &[]);
+    let folder = fixture.workspace().to_path_buf();
+    git_in(&folder, &["checkout", "-q", "-b", "work"]);
+    std::fs::write(folder.join("out/a.rs"), "").unwrap();
+    git_in(&folder, &["commit", "-q", "-a", "-m", "empty"]);
+    git_in(&folder, &["sparse-checkout", "set", "in"]);
+    assert!(!folder.join("out/a.rs").exists());
+    let mut lapce = start(fixture);
+    lapce.click_panel_switcher("Review");
+    lapce.wait_for("the file", |o| has_node(o, "ListBoxOption \"a.rs\""));
+    lapce.click_node("ListBoxOption \"a.rs\"");
+    lapce.wait_until_app("both sides", |lapce| {
+        read_first_tab(lapce, |tab| {
+            tab.main_split.active_diff().is_some_and(|diff| {
+                diff.left.doc().loaded() && diff.right.doc().loaded()
+            })
+        })
+    });
+    lapce.settle();
+    press_in_side(&mut lapce, true);
+    assert_eq!(note(&lapce), None, "with review off");
+    turn_on(&mut lapce);
+    press_in_side(&mut lapce, true);
+    let outline = lapce.snapshot();
+    assert!(
+        has_words(&outline, ReadOnly::NotOnDisk.words()),
+        "{:?} in:\n{outline}",
+        note(&lapce)
+    );
+    assert!(!has_node(&outline, "Button \"Turn Off\""), "{outline}");
+    press_in_side(&mut lapce, false);
+    assert_eq!(note(&lapce), Some(ReadOnly::Old));
 }
 
 pub fn a_file_that_is_no_text_brings_no_note() {

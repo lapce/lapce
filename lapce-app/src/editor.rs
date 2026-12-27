@@ -59,6 +59,7 @@ use lapce_rpc::{
     disk::{DiskStamp, Overwrite},
     plugin::PluginId,
     proxy::ProxyResponse,
+    source_control::INDEX,
 };
 use lsp_types::{
     CodeActionResponse, CompletionItem, CompletionTextEdit, GotoDefinitionResponse,
@@ -305,6 +306,9 @@ impl EditorData {
             return None;
         }
         self.doc().content.with_untracked(|content| match content {
+            DocContent::History(history) if history.version == INDEX => {
+                Some(ReadOnly::NotOnDisk)
+            }
             DocContent::History(_) => Some(ReadOnly::Old),
             // Nothing can be written in one that is no text.
             DocContent::File {
