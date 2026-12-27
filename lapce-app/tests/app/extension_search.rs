@@ -166,6 +166,18 @@ pub fn tab_leaves_the_focus_in_the_extension_search() {
     assert_eq!(query(&lapce), "");
 }
 
+pub fn a_click_beside_the_extension_search_leaves_the_keys_to_it() {
+    let (mut lapce, search) = with_search(Fixture::new());
+    click_the_search(&mut lapce, search);
+    for text in ["a", "aa"] {
+        lapce.click_node("Label value=\"Installed\"");
+        lapce.type_keys("a");
+        lapce.settle();
+        assert_eq!(query(&lapce), text);
+        search_has_the_focus(&mut lapce, "a click on the heading");
+    }
+}
+
 pub fn a_right_click_in_the_extension_search_shows_its_menu() {
     use floem::menu::items::MenuItemKind;
     let (mut lapce, search) = with_search(Fixture::new());

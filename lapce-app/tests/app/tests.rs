@@ -1141,6 +1141,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("an_input_method_writes_in_the_extension_search_and_the_editor_has_its_own_after_it", extension_search::an_input_method_writes_in_the_extension_search_and_the_editor_has_its_own_after_it),
     Test::headless_only("a_shortcut_of_two_keys_works_in_the_extension_search", extension_search::a_shortcut_of_two_keys_works_in_the_extension_search),
     Test::headless_only("tab_leaves_the_focus_in_the_extension_search", extension_search::tab_leaves_the_focus_in_the_extension_search),
+    Test::headless_only("a_click_beside_the_extension_search_leaves_the_keys_to_it", extension_search::a_click_beside_the_extension_search_leaves_the_keys_to_it),
     Test::headless_only("a_right_click_in_the_extension_search_shows_its_menu", extension_search::a_right_click_in_the_extension_search_shows_its_menu),
     Test::headless_only("typing_in_prose_that_is_not_wrapped_is_laid_out_once", wrapped::typing_in_prose_that_is_not_wrapped_is_laid_out_once),
     Test::headless_only("typing_in_prose_wrapped_at_the_editor_is_laid_out_once", wrapped::typing_in_prose_wrapped_at_the_editor_is_laid_out_once),
