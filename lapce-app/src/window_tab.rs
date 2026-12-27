@@ -490,8 +490,7 @@ impl WindowTabData {
         }
         let code_action =
             cx.create_rw_signal(CodeActionData::new(cx, common.clone()));
-        let source_control =
-            SourceControlData::new(cx, main_split.editors, common.clone());
+        let source_control = SourceControlData::new(cx, common.clone());
         let file_explorer =
             FileExplorerData::new(cx, main_split.editors, common.clone());
 
@@ -2476,9 +2475,7 @@ impl WindowTabData {
             Focus::Panel(PanelKind::Plugin) => {
                 FocusTarget::Editor(self.plugin.available.query_editor.id())
             }
-            Focus::Panel(PanelKind::SourceControl) => {
-                FocusTarget::Editor(self.source_control.editor.id())
-            }
+            Focus::Panel(PanelKind::SourceControl) => FocusTarget::CommitMessage,
             Focus::Panel(kind) => FocusTarget::Panel(kind),
         })
     }
@@ -2501,9 +2498,6 @@ impl WindowTabData {
             {
                 Focus::Panel(PanelKind::Plugin)
             }
-            FocusTarget::Editor(id) if *id == self.source_control.editor.id() => {
-                Focus::Panel(PanelKind::SourceControl)
-            }
             FocusTarget::Editor(id) => {
                 if !self.main_split.focus_editor(*id, None) {
                     return;
@@ -2523,6 +2517,7 @@ impl WindowTabData {
                 }
                 Focus::Workbench
             }
+            FocusTarget::CommitMessage => Focus::Panel(PanelKind::SourceControl),
             FocusTarget::CodeAction => Focus::CodeAction,
             FocusTarget::About => Focus::AboutPopup,
             FocusTarget::Alert => return,
@@ -2583,6 +2578,21 @@ impl WindowTabData {
     pub fn focus_target_view(&self) -> Option<ViewId> {
         let target = self.focus_target()?;
         self.common.focus_targets.view(&target)
+    }
+
+    /// Takes a key of a shortcut that a field that edits its text itself would take for its text.
+    pub fn key_down_before_field<'a>(
+        &self,
+        event: impl Into<EventRef<'a>> + Copy,
+    ) -> bool {
+        let keypress = self.common.keypress.get_untracked();
+        let comes_first = match self.common.focus.get_untracked() {
+            Focus::Panel(PanelKind::SourceControl) => {
+                keypress.comes_before_a_field(event, &self.source_control)
+            }
+            _ => false,
+        };
+        comes_first && self.key_down(event)
     }
 
     pub fn key_down<'a>(&self, event: impl Into<EventRef<'a>> + Copy) -> bool {

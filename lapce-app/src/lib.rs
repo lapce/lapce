@@ -44,6 +44,7 @@ pub mod terminal;
 #[cfg(feature = "test-support")]
 pub mod test_support;
 pub mod text_area;
+pub mod text_field;
 pub mod text_input;
 pub mod title;
 pub mod tracing;
