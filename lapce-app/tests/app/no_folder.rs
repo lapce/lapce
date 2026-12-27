@@ -13,7 +13,7 @@ use lapce_core::{cursor::CursorAffinity, editor::EditType, selection::Selection}
 use crate::{
     driver::Lapce,
     quit::{KEPT, LOST, answer, assert_question, quit, wait_ended},
-    tests::{restart, two_files},
+    tests::{open_confirmed, restart, two_files, type_unsaved},
 };
 
 /// The window tabs without a folder, the oldest window's first.
@@ -264,6 +264,73 @@ pub fn quit_counts_the_text_that_waits() {
     assert_eq!(unsaved(&lapce), [texts(&[("a.txt", "TWO alpha\n")])]);
     quit(&mut lapce);
     assert_question(&lapce, "a.txt", LOST);
+}
+
+/// Closes the oldest window as its button does, while others are open.
+fn close_the_first(lapce: &mut Lapce) {
+    lapce.with_headless(|lapce| {
+        let window = lapce.app.windows().into_iter().min_by_key(|w| w.into_raw());
+        let close = winit::event::WindowEvent::CloseRequested;
+        lapce.app.send_window_event(window.unwrap(), close);
+        lapce.app.settle().unwrap();
+        assert!(!lapce.app.windows().is_empty());
+    });
+}
+
+pub fn a_folders_window_closed_beside_another_keeps_its_unsaved_text() {
+    let mut lapce = Lapce::start(two_files());
+    open_confirmed(&mut lapce, "a.txt");
+    type_unsaved(&mut lapce, "MINE ");
+    lapce.with_app(|app| {
+        app.run_app_command(AppCommand::NewWindow { folder: None });
+    });
+    lapce.settle();
+    let folder = lapce.with_app(|app| {
+        let windows = app.windows.get_untracked();
+        let mut windows = windows.values().map(|w| w.active_window_tab().unwrap());
+        windows.find_map(|tab| tab.workspace.path.clone()).unwrap()
+    });
+    close_the_first(&mut lapce);
+    let sessions = lapce.fixture.profile().join("config/db/workspaces");
+    lapce.wait_until("the session is stored", || {
+        let folders = std::fs::read_dir(&sessions).unwrap();
+        let mut sessions = folders.map(|f| f.unwrap().path().join("workspace_info"));
+        sessions.any(|info| {
+            std::fs::read_to_string(info).is_ok_and(|info| info.contains("MINE"))
+        })
+    });
+    lapce.with_headless(|lapce| {
+        let folder = Some(folder);
+        let app = &lapce.app_data;
+        app.run_app_command(AppCommand::NewWindow { folder });
+    });
+    lapce.wait_until_app("the text is there", |lapce| {
+        lapce.with_app(|app| {
+            let windows = app.windows.get_untracked();
+            let tabs = windows.values().flat_map(|w| w.window_tabs.get_untracked());
+            let docs = tabs.flat_map(|(_, tab)| tab.main_split.editors.in_tabs());
+            docs.map(|editor| editor.doc()).any(|doc| {
+                doc.unsaved_text().is_some_and(|u| u.text == "MINE alpha\n")
+            })
+        })
+    });
+}
+
+pub fn a_window_without_a_folder_closed_beside_another_leaves_its_unsaved_text() {
+    let mut lapce = two_unsaved();
+    new_window(&mut lapce);
+    let first = lapce.with_app(|app| {
+        let windows = app.windows.get_untracked();
+        let mut windows: Vec<_> = windows.iter().collect();
+        windows.sort_by_key(|(id, _)| id.into_raw());
+        *windows[1].0
+    });
+    lapce.close_by_request(first);
+    lapce.wait_until_app("the window closes", |lapce| {
+        in_tabs(lapce, |_| ()).len() == 1
+    });
+    new_window(&mut lapce);
+    assert_eq!(unsaved(&lapce), [vec![], texts(&BOTH)]);
 }
 
 /// Lapce goes on without a window on macOS.

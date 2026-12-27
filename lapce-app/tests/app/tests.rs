@@ -1272,6 +1272,8 @@ pub const ALL: &[Test] = &[
     Test::headless_only("quit_says_that_one_of_two_texts_of_a_file_is_lost", no_folder::quit_says_that_one_of_two_texts_of_a_file_is_lost),
     Test::headless_only("a_folder_opened_in_the_window_leaves_its_unsaved_text_to_the_next", no_folder::a_folder_opened_in_the_window_leaves_its_unsaved_text_to_the_next),
     Test::headless_only("quit_counts_the_text_that_waits", no_folder::quit_counts_the_text_that_waits),
+    Test::headless_only("a_folders_window_closed_beside_another_keeps_its_unsaved_text", no_folder::a_folders_window_closed_beside_another_keeps_its_unsaved_text),
+    Test::headless_only("a_window_without_a_folder_closed_beside_another_leaves_its_unsaved_text", no_folder::a_window_without_a_folder_closed_beside_another_leaves_its_unsaved_text),
     #[cfg(target_os = "macos")]
     Test::headless_only("the_last_window_closed_leaves_its_unsaved_text_to_the_next", no_folder::the_last_window_closed_leaves_its_unsaved_text_to_the_next),
     Test::headless_only("quit_with_nothing_unsaved_ends_at_once", quit::quit_with_nothing_unsaved_ends_at_once),
