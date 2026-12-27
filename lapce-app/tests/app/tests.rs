@@ -106,6 +106,10 @@ pub const ALL: &[Test] = &[
         a_terminal_that_ends_after_its_window_closed_does_not_hold_up_lapce,
     ),
     Test::headless_only(
+        "the_caret_is_behind_what_is_composed_and_the_input_methods_window_below_it",
+        the_caret_is_behind_what_is_composed_and_the_input_methods_window_below_it,
+    ),
+    Test::headless_only(
         "an_ime_preedit_shows_in_the_find_and_replace_inputs",
         an_ime_preedit_shows_in_the_find_and_replace_inputs,
     ),
@@ -6317,6 +6321,55 @@ fn an_ime_preedit_shows_in_the_editor_until_committed_or_cleared() {
     lapce.settle();
     assert_eq!(preedit(&lapce), None, "the preedit after an empty one");
     assert_eq!(lapce.document_text("a.txt").as_deref(), Some("alpha\n你"));
+}
+
+fn the_caret_is_behind_what_is_composed_and_the_input_methods_window_below_it() {
+    use floem::reactive::SignalGet;
+    use winit::event::Ime;
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\nbe\n"));
+    lapce.settle();
+    lapce.click_node("Label value=\"a.txt\"");
+    lapce.settle();
+    lapce.focus_editor();
+    for key in ["ArrowUp", "ArrowUp", "ArrowRight"] {
+        lapce.press_key(key, &[]);
+    }
+    lapce.settle();
+    let look = |lapce: &Lapce| {
+        with_active_editor(lapce, |editor| {
+            let cursor = editor.cursor().get_untracked();
+            let (offset, affinity) = (cursor.offset(), cursor.affinity());
+            let (above, _) = editor.editor.points_of_offset(offset, affinity);
+            let origin = editor.window_origin().get_untracked()
+                - editor.viewport().get_untracked().origin().to_vec2();
+            (origin + above.to_vec2(), editor.input_method_area())
+        })
+    };
+    let (caret, area) = look(&lapce);
+    let line_height =
+        with_active_editor(&lapce, |editor| f64::from(editor.editor.line_height(0)));
+    assert_eq!(area.origin(), caret);
+    assert_eq!(area.size(), floem::kurbo::Size::new(0.0, line_height));
+    let mut last = caret;
+    for letters in ["n", "ni", "ni hao"] {
+        let end = letters.len();
+        lapce.send_ime(Ime::Preedit(letters.to_string(), Some((end, end))));
+        lapce.settle();
+        let (behind, area) = look(&lapce);
+        assert!(behind.x > last.x + 2.0, "{letters}: {last:?} to {behind:?}");
+        assert_eq!(area.origin(), caret, "{letters}");
+        assert_eq!(area.y1, caret.y + line_height, "{letters}");
+        assert_eq!(area.x1, behind.x, "{letters}");
+        last = behind;
+    }
+    lapce.send_ime(Ime::Commit("你好".to_string()));
+    lapce.settle();
+    assert_eq!(
+        lapce.document_text("a.txt").as_deref(),
+        Some("a你好lpha\nbe\n")
+    );
+    let (caret, area) = look(&lapce);
+    assert_eq!(area.origin(), caret, "after the commit");
 }
 
 fn an_ime_preedit_shows_in_the_find_and_replace_inputs() {
