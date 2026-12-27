@@ -189,6 +189,8 @@ pub const ALL: &[Test] = &[
         "a_settings_dropdown_opens_its_list",
         a_settings_dropdown_opens_its_list,
     ),
+    Test::headless_only("a_click_on_the_box_of_an_open_settings_list_closes_it", a_click_on_the_box_of_an_open_settings_list_closes_it),
+    Test::headless_only("an_open_settings_list_closes_when_neither_it_nor_its_box_has_the_focus", an_open_settings_list_closes_when_neither_it_nor_its_box_has_the_focus),
     Test::headless_only(
         "the_focused_node_follows_rename_and_code_action",
         the_focused_node_follows_rename_and_code_action,
@@ -4027,6 +4029,45 @@ fn a_settings_dropdown_opens_its_list() {
     lapce.wait_for("the colour theme list shows Lapce Light", |o| {
         has_node(o, "Label value=\"Lapce Light\"")
     });
+}
+
+/// The middle of the "Core: Color Theme" box, whose list is open.
+fn box_of_the_open_color_themes(lapce: &mut Lapce) -> (f64, f64) {
+    lapce.settle();
+    lapce.run_command("Open Settings");
+    open_color_theme_list(lapce);
+    let outline = lapce.snapshot();
+    let label = find_node(&outline, "Label value=\"Lapce Dark\"");
+    let (x, y, w, h) = label.and_then(bounds).unwrap();
+    (x + w / 2.0, y + h / 2.0)
+}
+
+fn lists_color_themes(lapce: &mut Lapce) -> bool {
+    lapce.settle();
+    has_node(&lapce.snapshot(), "Label value=\"Lapce Light\"")
+}
+
+fn a_click_on_the_box_of_an_open_settings_list_closes_it() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    let (x, y) = box_of_the_open_color_themes(&mut lapce);
+    lapce.pointer_down("primary", x, y);
+    assert!(lists_color_themes(&mut lapce), "while the button is down");
+    lapce.pointer_up("primary", x, y);
+    assert!(!lists_color_themes(&mut lapce), "after the click");
+    lapce.click_at(x, y);
+    assert!(lists_color_themes(&mut lapce), "after one more click");
+}
+
+fn an_open_settings_list_closes_when_neither_it_nor_its_box_has_the_focus() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    box_of_the_open_color_themes(&mut lapce);
+    lapce.press_key("Tab", &[]);
+    assert!(lists_color_themes(&mut lapce), "with the focus on the box");
+    lapce.press_key("Tab", &[]);
+    assert!(
+        !lists_color_themes(&mut lapce),
+        "with the focus past the box"
+    );
 }
 
 fn the_focused_node_follows_rename_and_code_action() {
