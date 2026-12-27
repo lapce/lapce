@@ -97,6 +97,9 @@ pub struct ReviewFile {
     pub lines: Option<ChangedLines>,
     /// Whether it is a repository of its own, which is a folder and has no text.
     pub is_repository: bool,
+    /// The id of its text in git's index where the disk does not have it, as where a sparse checkout
+    /// leaves it out. The text is the one at [`INDEX`].
+    pub left_out: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -118,7 +121,10 @@ pub enum ReviewError {
 /// The version of a file that the last commit has. Any other goes by the id of its commit.
 pub const HEAD: &str = "head";
 
-/// The text that a commit has of a file.
+/// The version of a file that git's index has.
+pub const INDEX: &str = "index";
+
+/// The text that a commit has of a file, or git's index.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum OldText {
     Text(String),

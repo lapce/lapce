@@ -74,7 +74,8 @@ pub enum ProxyRequest {
         buffer_id: BufferId,
         path: PathBuf,
     },
-    /// The text of the file at `path` in the commit `version`: [`HEAD`](crate::source_control::HEAD) or an id.
+    /// The text of the file at `path` in the commit `version`: [`HEAD`](crate::source_control::HEAD) or
+    /// an id. Or [`INDEX`](crate::source_control::INDEX) for that of git's index.
     BufferHead {
         path: PathBuf,
         version: String,
