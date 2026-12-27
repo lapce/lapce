@@ -826,6 +826,83 @@ pub fn a_view_at_the_end_of_wrapped_text_is_split() {
     }
 }
 
+/// The last line stood first with room below it, and there is none now: the view ends with it.
+pub fn an_edit_above_the_end_of_wrapped_text_leaves_the_view() {
+    let settings = "[editor]\nwrap-style = \"editor-width\"\nsticky-header = false\nscroll-beyond-last-line = true\n";
+    let fixture = Fixture::new().file("a.txt", &prose()).settings(settings);
+    let mut lapce = Lapce::start(fixture);
+    resized_window_layout(&mut lapce, 700, 800);
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.settle();
+    for _ in 0..200 {
+        turn_wheel(&lapce, 500.0, 200.0, 0.0, -50.0);
+        lapce.settle();
+    }
+    let file = lapce.fixture.profile().join("config/settings.toml");
+    let set = std::fs::read_to_string(&file).unwrap();
+    let set = set.replace("last-line = true", "last-line = false");
+    std::fs::write(&file, set).unwrap();
+    read_first_tab(&lapce, |tab| tab.reload_config());
+    lapce.settle();
+    let shown = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| {
+            let editor = &editors(tab)[0];
+            let y0 = editor.viewport().get_untracked().y0;
+            let lines = editor.screen_lines().get_untracked();
+            let row = lines.iter_line_info().find(|row| row.vline_y >= y0);
+            let row = row.unwrap().vline_info.rvline;
+            (editor.editor.last_line() - row.line, row.line_index)
+        })
+    };
+    let before = shown(&lapce);
+    assert!(
+        before.0 > 0,
+        "the last line is not the first one: {before:?}"
+    );
+    for _ in 0..3 {
+        read_first_tab(&lapce, |tab| {
+            let doc = editors(tab)[0].doc();
+            let edit = (Selection::caret(0, CursorAffinity::Backward), "new\n");
+            doc.do_raw_edit(&[edit], EditType::Other);
+        });
+        lapce.settle();
+        assert_eq!(shown(&lapce), before);
+    }
+}
+
+/// Rows of the lines above the view are not known in a new view, and it lays out some on its way.
+pub fn a_view_deep_in_wrapped_text_is_split_at_its_first_line() {
+    let line = |n: usize| {
+        format!(
+            "u{n:06} {}\n",
+            "words that go on and on ".repeat(1 + n * 7 % 16)
+        )
+    };
+    let text: String = (0..1200).map(line).collect();
+    let settings = "[editor]\nwrap-style = \"wrap-width\"\nwrap-width = 339\nfont-size = 21\nsticky-header = false\n";
+    let fixture = Fixture::new().file("a.txt", &text).settings(settings);
+    let mut lapce = Lapce::start(fixture);
+    resized_window_layout(&mut lapce, 1500, 950);
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.settle();
+    let mut wrong = Wrong::default();
+    for line in [428, 1110, 60, 777, 1105] {
+        jump(&lapce, line, 3);
+        lapce.settle();
+        for wheel in [-3.0, 2.0] {
+            turn_wheel(&lapce, 600.0, 180.0, 0.0, wheel);
+            lapce.settle();
+            let before = top(&lapce);
+            lapce.press_command_key("\\", &[]);
+            lapce.settle();
+            wrong.check(&lapce, &before, 2, &format!("{line} {wheel}"));
+            lapce.press_command_key("w", &[]);
+            lapce.settle();
+        }
+    }
+    wrong.assert_none();
+}
+
 /// The caret and the view's place of each editor of `a.txt`, from the left.
 fn places(lapce: &Lapce) -> Vec<(usize, f64)> {
     read_first_tab(lapce, |tab| {

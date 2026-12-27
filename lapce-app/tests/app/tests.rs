@@ -840,6 +840,10 @@ pub const ALL: &[Test] = &[
         a_rename_edits_every_file_it_opens,
     ),
     Test::headless_only(
+        "a_rename_edits_the_file_that_one_is_in",
+        a_rename_edits_the_file_that_one_is_in,
+    ),
+    Test::headless_only(
         "a_rename_edits_every_file_it_opens_with_tabs_off",
         a_rename_edits_every_file_it_opens_with_tabs_off,
     ),
@@ -1115,6 +1119,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_wrapped_commit_message_stays_in_its_box", wrapped::a_wrapped_commit_message_stays_in_its_box),
     Test::headless_only("a_commit_message_higher_than_its_box_shows_its_caret", wrapped::a_commit_message_higher_than_its_box_shows_its_caret),
     Test::headless_only("wrapped_text_is_as_high_as_the_rows_that_are_known", wrapped::wrapped_text_is_as_high_as_the_rows_that_are_known),
+    Test::headless_only("a_caret_line_below_the_view_counts_with_all_its_rows", wrapped::a_caret_line_below_the_view_counts_with_all_its_rows),
     Test::headless_only("a_scroll_through_rows_that_are_known_lays_nothing_out", wrapped::a_scroll_through_rows_that_are_known_lays_nothing_out),
     Test::headless_only("the_end_of_the_scroll_goes_along_with_its_setting", wrapped::the_end_of_the_scroll_goes_along_with_its_setting),
     Test::headless_only("a_letter_in_a_scrolled_commit_message_leaves_its_place", wrapped::a_letter_in_a_scrolled_commit_message_leaves_its_place),
@@ -1123,6 +1128,8 @@ pub const ALL: &[Test] = &[
     Test::headless_only("typing_in_prose_wrapped_at_the_editor_is_laid_out_once", wrapped::typing_in_prose_wrapped_at_the_editor_is_laid_out_once),
     Test::headless_only("typing_in_prose_wrapped_at_a_width_is_laid_out_once", wrapped::typing_in_prose_wrapped_at_a_width_is_laid_out_once),
     Test::headless_only("the_first_line_stays_whenever_the_rows_above_it_change", first_line::the_first_line_stays_whenever_the_rows_above_it_change),
+    Test::headless_only("an_edit_above_the_end_of_wrapped_text_leaves_the_view", first_line::an_edit_above_the_end_of_wrapped_text_leaves_the_view),
+    Test::headless_only("a_view_deep_in_wrapped_text_is_split_at_its_first_line", first_line::a_view_deep_in_wrapped_text_is_split_at_its_first_line),
     Test::headless_only("a_file_that_is_open_and_is_opened_again_keeps_its_place", first_line::a_file_that_is_open_and_is_opened_again_keeps_its_place),
     Test::headless_only("an_edit_in_one_pane_leaves_the_other_where_it_is", caret::an_edit_in_one_pane_leaves_the_other_where_it_is),
     Test::headless_only("an_edit_in_a_pane_goes_to_its_caret_after_one_in_the_other", caret::an_edit_in_a_pane_goes_to_its_caret_after_one_in_the_other),
@@ -8286,6 +8293,14 @@ fn a_rename_edits_every_file_it_opens() {
     rename_in_three_files(Fixture::new());
 }
 
+/// Its edits come with no position, as to a file that is there already.
+fn a_rename_edits_the_file_that_one_is_in() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "old a\n"));
+    open_confirmed(&mut lapce, "a.txt");
+    rename_in(&mut lapce, &["a.txt"]);
+    assert_eq!(lapce.document_text("a.txt").as_deref(), Some("new a\n"));
+}
+
 fn a_rename_edits_every_file_it_opens_with_tabs_off() {
     rename_in_three_files(Fixture::new().settings("[editor]\nshow-tab = false\n"));
 }
@@ -8299,6 +8314,20 @@ fn rename_in_three_files(fixture: Fixture) {
             .file("b.txt", "old b\n")
             .file("c.txt", "old c\n"),
     );
+    rename_in(&mut lapce, &["a.txt", "b.txt", "c.txt"]);
+    let mut texts = lapce.with_app(|app| {
+        let docs = app.active_window_tab().unwrap().main_split.docs;
+        docs.get_untracked()
+            .values()
+            .map(|doc| doc.buffer.with_untracked(|b| b.to_string()))
+            .collect::<Vec<_>>()
+    });
+    texts.sort();
+    assert_eq!(texts, ["new a\n", "new b\n", "new c\n"]);
+}
+
+/// As the edit of a language server, all of it before anything else happens.
+fn rename_in(lapce: &mut Lapce, names: &'static [&'static str]) {
     lapce.settle();
     let workspace = lapce.fixture.workspace().to_path_buf();
     lapce.with_app(move |app| {
@@ -8310,26 +8339,15 @@ fn rename_in_three_files(fixture: Fixture) {
         };
         let url =
             |name| lsp_types::Url::from_file_path(workspace.join(name)).unwrap();
-        let changes = ["a.txt", "b.txt", "c.txt"]
-            .map(|name| (url(name), vec![edit.clone()]))
-            .into();
+        let changes = names.iter().map(|name| (url(*name), vec![edit.clone()]));
         let edit = lsp_types::WorkspaceEdit {
-            changes: Some(changes),
+            changes: Some(changes.collect()),
             ..Default::default()
         };
         let main_split = &app.active_window_tab().unwrap().main_split;
         floem::reactive::Effect::batch(|| main_split.apply_workspace_edit(&edit));
     });
     lapce.settle();
-    let mut texts = lapce.with_app(|app| {
-        let docs = app.active_window_tab().unwrap().main_split.docs;
-        docs.get_untracked()
-            .values()
-            .map(|doc| doc.buffer.with_untracked(|b| b.to_string()))
-            .collect::<Vec<_>>()
-    });
-    texts.sort();
-    assert_eq!(texts, ["new a\n", "new b\n", "new c\n"]);
 }
 
 const RUN_TOML: &str = "[[configs]]\nname = \"git\"\nprogram = \"git\"\n\
