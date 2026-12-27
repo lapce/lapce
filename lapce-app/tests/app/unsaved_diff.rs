@@ -3,15 +3,17 @@
 use floem::reactive::{SignalGet, SignalUpdate, SignalWith};
 use lapce_app::{
     command::InternalCommand,
+    doc::DocContent,
     editor::{
         EditorInfo,
         diff::{DiffEditorData, DiffEditorInfo},
     },
     editor_tab::EditorTabChild,
     id::EditorTabId,
-    main_split::TabCloseKind,
+    main_split::{SplitDirection, SplitMoveDirection, TabCloseKind},
 };
 use lapce_core::{cursor::CursorAffinity, editor::EditType, selection::Selection};
+use lapce_rpc::buffer::BufferId;
 
 use crate::{
     driver::{Lapce, has_node, nodes},
@@ -235,6 +237,44 @@ pub fn a_diffs_close_cancelled_at_the_second_file_loses_nothing() {
     answer_for_both(["Don't Save", "Cancel"], ["alpha\n", "beta\n"], false);
 }
 
+pub fn a_file_typed_in_after_its_answer_is_asked_about_again() {
+    let mut lapce = both_unsaved();
+    close_the_diff(&mut lapce);
+    assert_asked(&mut lapce, "a.txt");
+    give_answer(&mut lapce, "Don't Save");
+    assert_asked(&mut lapce, "b.txt");
+    type_in(&mut lapce, false, "MORE ");
+    give_answer(&mut lapce, "Don't Save");
+    assert_asked(&mut lapce, "a.txt");
+    assert_eq!(texts(&lapce)[0], ("MORE MINE alpha\n".to_string(), true));
+}
+
+pub fn a_diff_moved_while_it_is_asked_about_closes_from_its_new_group() {
+    let mut lapce = both_unsaved();
+    close_the_diff(&mut lapce);
+    assert_asked(&mut lapce, "a.txt");
+    read_first_tab(&lapce, |tab| {
+        let main_split = &tab.main_split;
+        let diffs = main_split.diff_editors.get_untracked();
+        let diff = diffs.values().next().unwrap();
+        let group = diff.editor_tab_id.get_untracked();
+        main_split.move_editor_tab_child_to_new_split(
+            &EditorTabChild::DiffEditor(diff.id),
+            group,
+            group,
+            SplitMoveDirection::Right,
+        );
+        assert_ne!(diff.editor_tab_id.get_untracked(), group);
+    });
+    lapce.settle();
+    give_answer(&mut lapce, "Save");
+    lapce.wait_for("b.txt's question", |o| o.contains("made to b.txt?"));
+    give_answer(&mut lapce, "Save");
+    lapce.wait_until_app("the tab goes", |lapce| count(lapce) == 0);
+    assert_eq!(on_disk(&lapce, "a.txt").unwrap(), "MINE alpha\n");
+    assert_eq!(on_disk(&lapce, "b.txt").unwrap(), "OURS beta\n");
+}
+
 pub fn a_file_compared_with_itself_is_asked_about_once() {
     let mut lapce = Lapce::start(two_files());
     compare(&mut lapce, "a.txt", "a.txt");
@@ -309,6 +349,71 @@ pub fn a_tab_in_italics_with_unsaved_text_does_not_give_way() {
     lapce.settle();
     assert_eq!(editors_on(&lapce, "c.txt").len(), 1, "c.txt is open");
     assert_eq!(texts(&lapce)[1], ("MINE alpha\n".to_string(), true));
+}
+
+/// The diff the text was typed in closed unasked, since the file's tab had the text too.
+pub fn a_files_tab_in_italics_with_unsaved_text_does_not_give_way() {
+    let mut lapce = Lapce::start(two_files().file("c.txt", "gamma\n"));
+    compare(&mut lapce, "b.txt", "a.txt");
+    diffs(&lapce, |diff| diff.confirmed.set(true));
+    lapce.click_node("Label value=\"a.txt\"");
+    lapce.settle();
+    assert_eq!(editors_on(&lapce, "a.txt").len(), 1, "a.txt is open");
+    type_in(&mut lapce, true, "MINE ");
+    close_the_diff(&mut lapce);
+    assert_nothing_asked(&mut lapce);
+    assert_eq!(count(&lapce), 0);
+    lapce.click_node("Label value=\"c.txt\"");
+    lapce.settle();
+    assert_eq!(editors_on(&lapce, "c.txt").len(), 1, "c.txt is open");
+    let kept: Vec<String> = editors_on(&lapce, "a.txt")
+        .into_iter()
+        .map(|e| e.text)
+        .collect();
+    assert_eq!(kept, ["MINE alpha\n"]);
+}
+
+/// The document of each tab of an untitled file: its text, and whether it is unsaved.
+fn untitled(lapce: &Lapce) -> Vec<(BufferId, String, bool)> {
+    read_first_tab(lapce, |tab| {
+        let main_split = &tab.main_split;
+        let mut found = Vec::new();
+        for tabs in main_split.editor_tabs.get_untracked().values() {
+            for (_, _, child) in tabs.get_untracked().children {
+                let EditorTabChild::Editor(id) = child else {
+                    continue;
+                };
+                let editor = main_split.editors.editor_untracked(id).unwrap();
+                let doc = editor.doc();
+                if matches!(doc.content.get_untracked(), DocContent::Scratch { .. })
+                {
+                    let text = doc.buffer.with_untracked(|b| b.to_string());
+                    found.push((doc.buffer_id, text, !doc.is_pristine()));
+                }
+            }
+        }
+        found
+    })
+}
+
+pub fn an_untitled_files_text_is_there_after_a_restart_in_both_its_tabs() {
+    let mut lapce = Lapce::start(two_files());
+    lapce.settle();
+    lapce.run_command("New File");
+    lapce.focus_editor();
+    lapce.type_text("MINE");
+    with_first_tab(&mut lapce, |tab| {
+        tab.main_split.split_active(SplitDirection::Vertical);
+    });
+    lapce.settle();
+    assert_eq!(untitled(&lapce).len(), 2);
+    let lapce = restart(lapce);
+    let found = untitled(&lapce);
+    let [(one, text, unsaved), (other, ..)] = &found[..] else {
+        panic!("two tabs: {found:?}");
+    };
+    assert_eq!((text.as_str(), *unsaved), ("MINE", true));
+    assert_eq!(one, other, "both have one document");
 }
 
 pub fn a_diffs_unsaved_text_is_there_after_a_restart() {
@@ -392,10 +497,14 @@ pub fn a_diff_of_an_older_session_leaves_the_tab_behind_it_its_text() {
         let diff: DiffEditorInfo = serde_json::from_value(diff).unwrap();
         let diff = diff.to_data(tab.main_split.clone(), id);
         let file: EditorInfo = serde_json::from_value(tab_of_a).unwrap();
-        file.to_data(tab.main_split.clone(), id);
+        let file = file.to_data(tab.main_split.clone(), id);
         // Lapce can be closed again before the files are read.
         let kept = diff.diff_editor_info().right_unsaved.unwrap();
         assert_eq!(kept.text, "MINE alpha\n");
+        let file = tab.main_split.editors.editor_untracked(file).unwrap();
+        let kept = file.editor_info(tab);
+        assert_eq!(kept.unsaved.as_deref(), Some("MINE alpha\n"));
+        assert!(kept.was_on_disk, "a.txt was on disk");
     });
     wait_loaded(&mut lapce);
     assert_eq!(texts(&lapce)[1], ("MINE alpha\n".to_string(), true));

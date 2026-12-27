@@ -411,15 +411,17 @@ impl EditorData {
         let offset = self.cursor().get_untracked().offset();
         let scroll_offset = self.viewport().get_untracked().origin();
         let doc = self.doc();
-        let (unsaved, text_from) = match doc.unsaved_text() {
-            Some(unsaved) => (Some(unsaved.text), unsaved.text_from),
-            None => (None, None),
+        let (unsaved, was_on_disk, text_from) = match doc.unsaved_text() {
+            Some(unsaved) => {
+                (Some(unsaved.text), unsaved.was_on_disk, unsaved.text_from)
+            }
+            None => (None, doc.was_on_disk.get(), None),
         };
         EditorInfo {
             content: doc.content.get_untracked(),
             text_from,
             unsaved,
-            was_on_disk: doc.was_on_disk.get(),
+            was_on_disk,
             offset,
             scroll_offset: (scroll_offset.x, scroll_offset.y),
             confirmed: Some(self.confirmed.get_untracked()),
