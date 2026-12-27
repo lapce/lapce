@@ -63,6 +63,7 @@ use lapce_rpc::{
     RpcMessage,
     core::{CoreMessage, CoreNotification},
     file::PathObject,
+    source_control::ReferenceKind,
 };
 use lsp_types::{CompletionItemKind, MessageType};
 use notify::Watcher;
@@ -2966,6 +2967,33 @@ fn palette_item(
                     move || config.get().color(LapceColor::EDITOR_FOCUS),
                 )
                 .style(|s| s.align_items(AlignItems::CENTER).max_width_full()),
+            )
+        }
+        PaletteItemContent::ReviewBase { kind, .. } => {
+            let text = item.filter_text;
+            let indices = item.indices;
+            let kind = match kind {
+                None => "",
+                Some(ReferenceKind::Branch) => "branch",
+                Some(ReferenceKind::RemoteBranch) => "remote branch",
+                Some(ReferenceKind::Tag) => "tag",
+            };
+            Stack::new().children(
+                Stack::new()
+                    .children((
+                        focus_text(
+                            move || text.clone(),
+                            move || indices.clone(),
+                            move || config.get().color(LapceColor::EDITOR_FOCUS),
+                        )
+                        .style(|s| s.min_width(0.0).margin_right(6.0)),
+                        Label::new(kind).style(move |s| {
+                            s.flex_shrink(0.0f32)
+                                .color(config.get().color(LapceColor::EDITOR_DIM))
+                                .selectable(false)
+                        }),
+                    ))
+                    .style(|s| s.items_center().max_width_full()),
             )
         }
         PaletteItemContent::FileChooserEntry { is_dir, .. } => {

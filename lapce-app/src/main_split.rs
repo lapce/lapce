@@ -27,6 +27,7 @@ use lapce_rpc::{
     file::path_after_rename,
     plugin::{PluginId, VoltID},
     proxy::ProxyResponse,
+    source_control::HEAD,
 };
 use lsp_types::{
     CodeAction, CodeActionOrCommand, DiagnosticSeverity, DocumentChangeOperation,
@@ -943,6 +944,50 @@ impl MainSplitData {
         );
         // A diff that was open already has its own.
         self.let_go_of_head(&left);
+    }
+
+    /// The diff that is the active tab, tracked.
+    pub fn active_diff(&self) -> Option<DiffEditorData> {
+        let active = self.active_editor_tab.get()?;
+        let tab = self.editor_tabs.with(|tabs| tabs.get(&active).copied())?;
+        let id = tab.with(|tab| match tab.children.get(tab.active)? {
+            (_, _, EditorTabChild::DiffEditor(id)) => Some(*id),
+            _ => None,
+        })?;
+        self.diff_editors.with(|diffs| diffs.get(&id).cloned())
+    }
+
+    /// The file that the active tab shows, alone or in a diff.
+    pub fn active_path(&self) -> Option<PathBuf> {
+        let editor = match Effect::untrack(|| self.active_diff()) {
+            Some(diff) => diff.right,
+            None => self.active_editor.get_untracked()?,
+        };
+        editor.doc().content.get_untracked().path().cloned()
+    }
+
+    /// Has the diffs since a commit go on with that of `to`, in their tabs, but for those since
+    /// the last one. `old_path` gives the path that a file had at `to`, by its path now.
+    pub fn move_diffs(&self, to: &str, old_path: impl Fn(&Path) -> PathBuf) {
+        for (_, diff) in self.diff_editors.get_untracked() {
+            let old = diff.left.doc();
+            let Some(DocContent::History(history)) = old.content.try_get_untracked()
+            else {
+                continue;
+            };
+            let new = diff.right.doc().content.get_untracked();
+            let Some(path) = new.path().filter(|_| history.version != HEAD) else {
+                continue;
+            };
+            let goes_to = DocHistory {
+                path: old_path(path),
+                version: to.to_string(),
+            };
+            // The copies of a split diff have one document.
+            if goes_to != history {
+                old.show_version(goes_to);
+            }
+        }
     }
 
     /// Ends the scope of the head's document `doc` if no editor shows it any more. A split diff

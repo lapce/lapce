@@ -1,24 +1,98 @@
-//! What the window's workspace is reviewed against, and what the proxy says of that.
+//! What the window's workspace is reviewed against, and the files that differ.
 
-use floem::reactive::{RwSignal, Scope, SignalGet, SignalUpdate, SignalWith};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use floem::reactive::{Memo, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith};
 use lapce_rpc::{
     proxy::ProxyRpcHandler,
-    source_control::{Review, ReviewBase, ReviewError},
+    source_control::{FileDiff, HEAD, Review, ReviewBase, ReviewError, ReviewFile},
 };
+
+use crate::{
+    command::InternalCommand, doc::DocContent, listener::Listener,
+    main_split::MainSplitData,
+};
+
+/// The name that stands for what is not committed.
+pub const UNCOMMITTED: &str = "HEAD";
+
+pub type ReviewAnswer = Result<Arc<Review>, ReviewError>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    Next,
+    Previous,
+}
 
 #[derive(Clone)]
 pub struct ReviewData {
+    /// What to review against while the panel shows.
+    choice: RwSignal<ReviewBase>,
     base: RwSignal<Option<ReviewBase>>,
-    review: RwSignal<Option<Result<Review, ReviewError>>>,
+    /// The last answer to the choice, which stays while there is no review.
+    review: RwSignal<Option<ReviewAnswer>>,
+    /// Whether an answer has come since there is a review.
+    is_answered: RwSignal<bool>,
+    /// One that waits for the list.
+    step: RwSignal<Option<Step>>,
+    active_file: Memo<Option<PathBuf>>,
+    main_split: MainSplitData,
     proxy: ProxyRpcHandler,
+    internal_command: Listener<InternalCommand>,
 }
 
 impl ReviewData {
-    pub fn new(cx: Scope, proxy: ProxyRpcHandler) -> Self {
+    pub fn new(cx: Scope, base: ReviewBase, main_split: MainSplitData) -> Self {
+        let review: RwSignal<Option<ReviewAnswer>> = cx.create_rw_signal(None);
+        let version = cx.create_memo(move |_| {
+            review.with(|review| match review {
+                Some(Ok(review)) => Some(version_of(review)),
+                _ => None,
+            })
+        });
+        let active_file = {
+            let main_split = main_split.clone();
+            cx.create_memo(move |_| {
+                let version = version.get()?;
+                let diff = main_split.active_diff()?;
+                let [old, new] = [diff.left, diff.right]
+                    .map(|side| side.doc_signal().get().content.get());
+                match old {
+                    DocContent::History(old) if old.version == version => {
+                        new.path().cloned()
+                    }
+                    _ => None,
+                }
+            })
+        };
         Self {
+            choice: cx.create_rw_signal(base),
             base: cx.create_rw_signal(None),
-            review: cx.create_rw_signal(None),
-            proxy,
+            review,
+            is_answered: cx.create_rw_signal(false),
+            step: cx.create_rw_signal(None),
+            active_file,
+            proxy: main_split.common.proxy.clone(),
+            internal_command: main_split.common.internal_command,
+            main_split,
+        }
+    }
+
+    pub fn choice(&self) -> ReviewBase {
+        self.choice.get()
+    }
+
+    pub fn choice_untracked(&self) -> ReviewBase {
+        self.choice.get_untracked()
+    }
+
+    pub fn choose(&self, base: ReviewBase) {
+        if self.choice.with_untracked(|now| *now != base) {
+            self.review.set(None);
+            self.choice.set(base);
         }
     }
 
@@ -27,9 +101,14 @@ impl ReviewData {
         self.base.get()
     }
 
-    /// None until the first answer for the base has come.
-    pub fn review(&self) -> Option<Result<Review, ReviewError>> {
+    /// None until the first answer to the choice has come.
+    pub fn review(&self) -> Option<ReviewAnswer> {
         self.review.get()
+    }
+
+    /// The file whose diff of this review is the active tab.
+    pub fn active_file(&self) -> Memo<Option<PathBuf>> {
+        self.active_file
     }
 
     /// Reviews against `base`, or ends the review.
@@ -37,15 +116,178 @@ impl ReviewData {
         if self.base.with_untracked(|now| *now == base) {
             return;
         }
-        self.review.set(None);
+        if base.is_none() {
+            self.step.set(None);
+        }
+        self.is_answered.set(false);
         self.base.set(base.clone());
         self.proxy.review(base);
     }
 
     /// Takes an answer of the proxy, which can be to a base that was left since.
     pub fn receive(&self, base: &ReviewBase, review: &Result<Review, ReviewError>) {
-        if self.base.with_untracked(|now| now.as_ref() == Some(base)) {
-            self.review.set(Some(review.clone()));
+        if self.base.with_untracked(|now| now.as_ref() != Some(base)) {
+            return;
         }
+        let mut review = review.clone();
+        if let Ok(review) = &mut review {
+            review
+                .files
+                .sort_by(|a, b| place(a.diff.path()).cmp(&place(b.diff.path())));
+            if let Some(commit) = &review.commit {
+                self.main_split.move_diffs(commit, |path| {
+                    match find(&review.files, path) {
+                        Ok(at) => old_path(&review.files[at].diff).clone(),
+                        Err(_) => path.to_path_buf(),
+                    }
+                });
+            }
+        }
+        self.review.set(Some(review.map(Arc::new)));
+        self.is_answered.set(true);
+        if let Some(step) = self.step.get_untracked() {
+            self.step.set(None);
+            self.step(step);
+        }
+    }
+
+    pub fn open(&self, file: &ReviewFile) {
+        let version = self.review.with_untracked(|review| match review {
+            Some(Ok(review)) => Some(version_of(review)),
+            _ => None,
+        });
+        if let Some(version) = version
+            && !file.is_repository
+        {
+            self.internal_command
+                .send(InternalCommand::OpenFileChanges {
+                    old: old_path(&file.diff).clone(),
+                    version,
+                    path: file.diff.path().clone(),
+                });
+        }
+    }
+
+    /// Opens the file beside the active one in the list, once there is an answer.
+    pub fn step(&self, step: Step) {
+        if !self.is_answered.get_untracked() {
+            self.step.set(Some(step));
+            return;
+        }
+        let active = self.main_split.active_path();
+        let file = self.review.with_untracked(|review| {
+            let files = &review.as_ref()?.as_ref().ok()?.files;
+            // The list can have files from beside the workspace, which is a folder of a repository.
+            let active = active.filter(|path| {
+                find(files, path).is_ok() || self.is_in_workspace(path)
+            });
+            Some(files[beside(files, active.as_deref(), step)?].clone())
+        });
+        if let Some(file) = file {
+            self.open(&file);
+        }
+    }
+
+    fn is_in_workspace(&self, path: &Path) -> bool {
+        let workspace = &self.main_split.common.workspace.path;
+        workspace.as_ref().is_some_and(|of| path.starts_with(of))
+    }
+
+    /// The place of the active file in the list. Tells of another active file, and not of another
+    /// list.
+    pub fn active_index(&self) -> Option<usize> {
+        let active = self.active_file.get()?;
+        self.review.with_untracked(|review| match review {
+            Some(Ok(review)) => find(&review.files, &active).ok(),
+            _ => None,
+        })
+    }
+}
+
+fn version_of(review: &Review) -> String {
+    review.commit.clone().unwrap_or_else(|| HEAD.to_string())
+}
+
+/// By folder and then by name.
+fn place(path: &Path) -> impl Ord + '_ {
+    (path.parent(), path.file_name())
+}
+
+fn find(files: &[ReviewFile], path: &Path) -> Result<usize, usize> {
+    files.binary_search_by(|file| place(file.diff.path()).cmp(&place(path)))
+}
+
+fn old_path(diff: &FileDiff) -> &PathBuf {
+    match diff {
+        FileDiff::Renamed { old, .. } => old,
+        _ => diff.path(),
+    }
+}
+
+/// The file that opens which is next to `active`, or to where that would stand. With none it is the
+/// first one or the last.
+fn beside(files: &[ReviewFile], active: Option<&Path>, step: Step) -> Option<usize> {
+    let at = active.map(|active| find(files, active));
+    let is_file = |at: &usize| !files[*at].is_repository;
+    match step {
+        Step::Next => {
+            let from = at.map_or(0, |at| at.map_or_else(|at| at, |at| at + 1));
+            (from..files.len()).find(is_file)
+        }
+        Step::Previous => {
+            let to = at.map_or(files.len(), |at| at.unwrap_or_else(|at| at));
+            (0..to).rev().find(is_file)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use lapce_rpc::source_control::{FileDiff, ReviewFile};
+
+    use super::{Step, beside, place};
+
+    fn files(paths: &[&str]) -> Vec<ReviewFile> {
+        let file = |path: &&str| ReviewFile {
+            diff: FileDiff::Modified(path.trim_end_matches('/').into()),
+            lines: None,
+            is_repository: path.ends_with('/'),
+        };
+        paths.iter().map(file).collect()
+    }
+
+    #[test]
+    fn files_stand_by_folder_and_then_by_name() {
+        let sorted = ["/w/b", "/w/z", "/w/a/z", "/w/a/b/c", "/w/a-b/a", "/w/c/a"];
+        let mut paths = sorted;
+        paths.sort();
+        assert_ne!(paths, sorted);
+        paths.sort_by(|a, b| place(Path::new(a)).cmp(&place(Path::new(b))));
+        assert_eq!(paths, sorted);
+    }
+
+    #[test]
+    fn a_step_goes_past_what_does_not_open_and_stops_at_the_ends() {
+        let files = files(&["/w/a/", "/w/b", "/w/c/", "/w/d", "/w/f", "/w/g/"]);
+        let step = |active: Option<&str>, step| {
+            let at = beside(&files, active.map(Path::new), step)?;
+            files[at].diff.path().to_str()
+        };
+        for (active, previous, next) in [
+            (None, Some("/w/f"), Some("/w/b")),
+            (Some("/w/b"), None, Some("/w/d")),
+            (Some("/w/d"), Some("/w/b"), Some("/w/f")),
+            (Some("/w/f"), Some("/w/d"), None),
+            // Those that have left the list.
+            (Some("/w/aa"), None, Some("/w/b")),
+            (Some("/w/e"), Some("/w/d"), Some("/w/f")),
+            (Some("/w/z"), Some("/w/f"), None),
+        ] {
+            assert_eq!(step(active, Step::Previous), previous, "before {active:?}");
+            assert_eq!(step(active, Step::Next), next, "after {active:?}");
+        }
+        assert_eq!(beside(&[], None, Step::Next), None);
     }
 }

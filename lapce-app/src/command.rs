@@ -14,6 +14,7 @@ use lapce_rpc::{
     dap_types::{DapId, RunDebugConfig},
     plugin::{PluginId, VoltID},
     proxy::ProxyStatus,
+    source_control::ReviewBase,
     terminal::{TermId, TerminalProfile},
 };
 use lsp_types::{CodeActionOrCommand, Position, WorkspaceEdit};
@@ -458,6 +459,10 @@ pub enum LapceWorkbenchCommand {
     #[strum(serialize = "toggle_source_control_focus")]
     ToggleSourceControlFocus,
 
+    #[strum(message = "Toggle Review Focus")]
+    #[strum(serialize = "toggle_review_focus")]
+    ToggleReviewFocus,
+
     #[strum(message = "Toggle Plugin Focus")]
     #[strum(serialize = "toggle_plugin_focus")]
     TogglePluginFocus,
@@ -480,6 +485,10 @@ pub enum LapceWorkbenchCommand {
 
     #[strum(serialize = "toggle_source_control_visual")]
     ToggleSourceControlVisual,
+
+    #[strum(message = "Toggle Review")]
+    #[strum(serialize = "toggle_review_visual")]
+    ToggleReviewVisual,
 
     #[strum(serialize = "toggle_plugin_visual")]
     TogglePluginVisual,
@@ -519,6 +528,18 @@ pub enum LapceWorkbenchCommand {
 
     #[strum(serialize = "source_control_discard_target_file_changes")]
     SourceControlDiscardTargetFileChanges,
+
+    #[strum(message = "Review: Choose Base")]
+    #[strum(serialize = "review_choose_base")]
+    ReviewChooseBase,
+
+    #[strum(message = "Review: Next File")]
+    #[strum(serialize = "review_next_file")]
+    ReviewNextFile,
+
+    #[strum(message = "Review: Previous File")]
+    #[strum(serialize = "review_previous_file")]
+    ReviewPreviousFile,
 
     #[strum(serialize = "export_current_theme_settings")]
     #[strum(message = "Export current settings to a theme file")]
@@ -633,6 +654,9 @@ pub enum InternalCommand {
         old: PathBuf,
         version: String,
         path: PathBuf,
+    },
+    SetReviewBase {
+        base: ReviewBase,
     },
     ReloadFileExplorer,
     /// Test whether a file/directory can be created at that path

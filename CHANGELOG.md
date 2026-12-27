@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Features/Changes
+- A Review panel lists the files that differ from a branch, a tag or the last commit, whether committed or not, and opens each beside its old text. "Review: Next File" and "Review: Previous File" go through them
 - Add file type detection for jinja2 (syntax highlighting added previously)
 - Add file type detection and syntax highlighting for Verilog, SystemVerilog and VHDL
 - Added document highlight for LSPs which support this feature
@@ -38,6 +39,7 @@
 - Fix lines of a diff being hidden again at every edit after they were expanded
 - Fix a scroll bar under text that is wrapped to the editor's width
 - Fix the caret being out of sight at every other letter in a commit message higher than its box
+- Fix the caret being out of sight in a split that is lower than `cursor-surrounding-lines` asks for
 - Fix the scroll bar and the end of a file whose lines are wrapped lagging behind while it is scrolled
 - Fix a diff that stood far down being blank, or going to other lines, after a change of the font size or the line height
 - Fix carets, errors, breakpoints and the view losing their lines when a formatter, a paste or its undo replaces the whole text of a file

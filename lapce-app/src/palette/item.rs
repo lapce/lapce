@@ -1,7 +1,10 @@
 use std::{ops::Range, path::PathBuf};
 
 use lapce_core::line_ending::LineEnding;
-use lapce_rpc::dap_types::RunDebugConfig;
+use lapce_rpc::{
+    dap_types::RunDebugConfig,
+    source_control::{ReferenceKind, ReviewBase},
+};
 use lsp_types::SymbolKind;
 
 use crate::{
@@ -130,6 +133,10 @@ pub enum PaletteItemContent {
     },
     SCMReference {
         name: String,
+    },
+    ReviewBase {
+        base: ReviewBase,
+        kind: Option<ReferenceKind>,
     },
     TerminalProfile {
         name: String,

@@ -221,6 +221,118 @@ fn caret_out_of_view(editor: &EditorData) -> (f64, f64) {
     )
 }
 
+/// Where the caret's row begins, from the top of the view.
+fn caret_from_the_top(lapce: &mut Lapce, line: usize) -> f64 {
+    in_editor(lapce, move |editor| {
+        let buffer = editor.doc().buffer;
+        let offset = buffer.with_untracked(|b| b.offset_of_line(line));
+        editor.cursor().update(|cursor| {
+            cursor.set_offset(offset, CursorAffinity::Forward, false, false)
+        });
+    });
+    lapce.settle();
+    in_editor(lapce, move |editor| {
+        line as f64 * 20.0 - editor.viewport().get_untracked().y0
+    })
+}
+
+pub fn a_far_jump_puts_the_carets_row_at_the_middle_and_a_near_one_leaves_the_lines()
+{
+    let text: String = (0..400).map(|n| format!("line {n}\n")).collect();
+    let settings = "[editor]\ncursor-surrounding-lines = 5\n";
+    let mut lapce =
+        Lapce::start(Fixture::new().file("a.txt", &text).settings(settings));
+    open_confirmed(&mut lapce, "a.txt");
+    for window in [900, 1100, 1111] {
+        resized_window_layout(&mut lapce, 1300, window);
+        lapce.settle();
+        let height =
+            in_editor(&lapce, |editor| editor.viewport().get_untracked().height());
+        assert!(height > 300.0, "{height}");
+        // The row begins at the middle. A scroll goes by whole pixels.
+        for line in [200, 60, 300] {
+            let top = caret_from_the_top(&mut lapce, line);
+            assert!((top - height / 2.0).abs() < 1.0, "{line}: {top}, {height}");
+        }
+        let first = 300 - (height / 40.0) as usize;
+        let above = caret_from_the_top(&mut lapce, first + 1);
+        assert!((above - 100.0).abs() < 1.0, "{above} above");
+        let last = first + 1 + (height / 20.0) as usize - 6;
+        let below = height - caret_from_the_top(&mut lapce, last) - 20.0;
+        assert!((below - 100.0).abs() < 1.0, "{below} below");
+    }
+}
+
+/// The lines asked for around the caret are more than the view is high.
+pub fn the_caret_is_in_a_view_lower_than_the_lines_around_it() {
+    let text: String = (0..150)
+        .map(|n| match n % 10 {
+            0 => format!("fn line_{n}() {{\n"),
+            9 => "}\n".to_string(),
+            _ => format!("    {n} {}\n", "word ".repeat(n * 37 % 40)),
+        })
+        .collect();
+    let settings = "[editor]\ncursor-surrounding-lines = 5\n";
+    let mut lapce =
+        Lapce::start(Fixture::new().file("a.txt", &text).settings(settings));
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.focus_editor();
+    let file = lapce.fixture.profile().join("config/settings.toml");
+    let base = std::fs::read_to_string(&file).unwrap();
+    let mut wrong = Vec::new();
+    for wrap in ["none", "editor-width"] {
+        let set = format!("[editor]\nwrap-style = \"{wrap}\"\n");
+        std::fs::write(&file, base.replacen("[editor]\n", &set, 1)).unwrap();
+        read_first_tab(&lapce, |tab| tab.reload_config());
+        for window in [520, 480, 440] {
+            resized_window_layout(&mut lapce, 900, window);
+            let height = in_editor(&lapce, |editor| {
+                editor.viewport().get_untracked().height()
+            });
+            if height < 20.0 {
+                continue;
+            }
+            let lines = [1, 2, 9, 8, 30, 31, 28, 149, 0];
+            for (line, header) in lines.map(|n| (n, 0.0)).into_iter().chain(
+                // No grammar is there that gives plain text a header.
+                lines.map(|n| (n, 40.0)),
+            ) {
+                in_editor(&lapce, move |editor| {
+                    editor.sticky_header_height.set(header);
+                    let buffer = editor.doc().buffer;
+                    let offset = buffer.with_untracked(|b| b.offset_of_line(line));
+                    editor.cursor().update(|cursor| {
+                        cursor.set_offset(
+                            offset,
+                            CursorAffinity::Forward,
+                            false,
+                            false,
+                        )
+                    });
+                });
+                lapce.settle();
+                let (_, out) = in_editor(&lapce, caret_out_of_view);
+                let covered = in_editor(&lapce, move |editor| {
+                    let cursor = editor.cursor().get_untracked();
+                    let row = editor
+                        .editor
+                        .vline_of_offset(cursor.offset(), cursor.affinity());
+                    let view = editor.viewport().get_untracked();
+                    let top = row.get() as f64 * 20.0;
+                    let is_free = view.y0 == 0.0 || height < header + 20.0;
+                    if is_free { 0.0 } else { view.y0 + header - top }
+                });
+                // A scroll goes by whole pixels, and the view has a part of one.
+                if out > 0.5 || covered > 0.5 {
+                    let told = format!("{out} out, {covered} under {header}");
+                    wrong.push(format!("{wrap}, {height} high, {line}: {told}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// Letters and breaks at the end and in the middle of prose, in three windows and with room below
 /// the last line and without. The last is narrower than the text is wrapped at.
 fn type_in_prose(wrap_style: &str) {

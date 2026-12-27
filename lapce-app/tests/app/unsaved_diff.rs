@@ -15,6 +15,7 @@ use lapce_core::{cursor::CursorAffinity, editor::EditType, selection::Selection}
 
 use crate::{
     driver::{Lapce, has_node, nodes},
+    review_panel,
     tests::{
         assert_nothing_asked, close_focused_editor, editors_on, give_answer,
         on_disk, open_a_diff_editor, open_confirmed, read_first_tab, repository,
@@ -431,4 +432,31 @@ pub fn a_diffs_file_looked_at_in_the_palette_is_asked_about() {
     look_in_the_palette(&mut lapce);
     close_the_diff(&mut lapce);
     assert_asked(&mut lapce, "a.txt");
+}
+
+pub fn a_diff_of_the_review_with_unsaved_text_asks_and_keeps_it_over_a_restart() {
+    let mut lapce = review_panel::start(review_panel::a_branch());
+    review_panel::open_panel(&mut lapce);
+    let row = "ListBoxOption \"a.rs\"";
+    lapce.wait_for("the row", |o| has_node(o, row));
+    lapce.click_node(row);
+    review_panel::wait_for_active(&mut lapce, "src/a.rs");
+    wait_loaded(&mut lapce);
+    let right = diffs(&lapce, |diff| diff.right.window_origin().get_untracked());
+    lapce.click_at(right[0].x + 1.0, right[0].y + 5.0);
+    lapce.settle();
+    lapce.type_text("MINE ");
+    lapce.settle();
+    let typed = texts(&lapce);
+    let new = ("MINE one\n2\nthree\n".to_string(), true);
+    assert_eq!(typed, [("one\ntwo\nthree\n".to_string(), false), new]);
+    lapce.press_command_key("w", &[]);
+    lapce.settle();
+    assert_asked(&mut lapce, "a.rs");
+    give_answer(&mut lapce, "Cancel");
+    let mut lapce = restart(lapce);
+    wait_loaded(&mut lapce);
+    assert_eq!(texts(&lapce), typed);
+    close_the_diff(&mut lapce);
+    assert_asked(&mut lapce, "a.rs");
 }
