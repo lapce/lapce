@@ -296,11 +296,10 @@ impl KeyPressFocus for TerminalData {
             self.common
                 .proxy
                 .terminal_write(self.term_id, c.to_string());
-            self.raw
-                .get_untracked()
-                .write()
-                .term
-                .scroll_display(Scroll::Bottom);
+            let raw = self.raw.get_untracked();
+            let term = &mut raw.write().term;
+            term.selection = None;
+            term.scroll_display(Scroll::Bottom);
         }
     }
 }

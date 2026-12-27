@@ -23,11 +23,13 @@
 - Typing and scrolling in a large file are quicker: the brackets around the caret are looked for once for each place of it, and within 100,000 bytes where a file has no highlighting
 - Typing after thousands of edits without a save is quicker
 - "Go to Next Difference" and "Go to Previous Difference" work again, in a diff
+- A selection by the mouse in a terminal shows while it is dragged and scrolls the terminal at its edges. Three clicks select a line, and a key ends the selection
 - When Lapce hits an internal error (a panic), it writes a `crash-*.log` file with a backtrace to its logs folder and shows a notice with the file's path
 
 ### Bug Fixes
 
 - A paste of an empty text no longer stops a terminal from taking keys
+- A selection in a terminal is drawn to the end of its lines, over colours too, and right where it began above the first row
 - Typing in a commit message of thousands of lines is as quick as in a short one, and undo after a commit no longer brings the message back
 - Cut, Copy, Paste, Undo and Redo of the window's Edit menu act on the field or terminal that has the focus, and no longer on the file behind it
 - Tab goes from the commit message on to the files' ticks, and Space sets one
