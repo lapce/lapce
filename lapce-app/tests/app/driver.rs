@@ -459,7 +459,6 @@ impl Lapce {
     }
 
     /// Presses a key that closes the current window, which may be gone before the press replies.
-    #[cfg(feature = "automation")]
     pub fn press_key_closing_window(&mut self, key: &str, modifiers: &[&str]) {
         if let Err(err) = self
             .mcp

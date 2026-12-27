@@ -355,7 +355,7 @@ pub fn a_second_quit_asks_no_second_time() {
     quit(&mut lapce);
     assert_question(&lapce, "a.txt", KEPT);
     assert!(!ended(&lapce));
-    lapce.press_key("Enter", &[]);
+    lapce.press_key_closing_window("Enter", &[]);
     wait_ended(&mut lapce);
 }
 
@@ -421,7 +421,7 @@ pub fn escape_cancels_a_question() {
 pub fn enter_saves_and_quits() {
     let mut lapce = one_unsaved();
     quit(&mut lapce);
-    lapce.press_key("Enter", &[]);
+    lapce.press_key_closing_window("Enter", &[]);
     wait_ended(&mut lapce);
     assert_eq!(on_disk(&lapce, "a.txt").as_deref(), Some("MINE alpha\n"));
 }
