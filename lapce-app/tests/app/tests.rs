@@ -4164,14 +4164,34 @@ fn space_opens_a_list_in_the_settings() {
 
 fn an_open_settings_list_closes_when_neither_it_nor_its_box_has_the_focus() {
     let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
-    box_of_the_open_color_themes(&mut lapce);
-    lapce.press_key("Tab", &[]);
+    let on_the_box = box_of_the_open_color_themes(&mut lapce);
+    let list = focused_id(&mut lapce);
+    lapce.press_key("Tab", &["shift"]);
     assert!(lists_color_themes(&mut lapce), "with the focus on the box");
+    let (x, y, w, h) = focused_bounds(&mut lapce);
+    let the_box = floem::kurbo::Rect::new(x, y, x + w, y + h);
+    assert!(
+        the_box.contains(floem::kurbo::Point::from(on_the_box)),
+        "{the_box}"
+    );
+    lapce.press_key("Tab", &[]);
+    lapce.settle();
+    assert_eq!(focused_id(&mut lapce), list, "Tab from the box");
     lapce.press_key("Tab", &[]);
     assert!(
         !lists_color_themes(&mut lapce),
-        "with the focus past the box"
+        "with the focus past the list"
     );
+    let next = focused_id(&mut lapce);
+    assert!(in_settings(&lapce.snapshot(), next), "Tab from the list");
+    let below = focused_bounds(&mut lapce).1 - the_box.y1;
+    assert!((0.0..200.0).contains(&below), "{below} below the box");
+}
+
+fn focused_bounds(lapce: &mut Lapce) -> (f64, f64, f64, f64) {
+    let id = focused_id(lapce);
+    let outline = lapce.snapshot();
+    bounds(&node_by_id(&outline, id)).unwrap()
 }
 
 fn the_focused_node_follows_rename_and_code_action() {
