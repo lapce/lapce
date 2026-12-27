@@ -29,6 +29,8 @@
 ### Bug Fixes
 
 - A paste of an empty text no longer stops a terminal from taking keys
+- The arrow keys, Home and End work in a terminal's program that asks for its own form of them, as `less` does
+- Cmd and a click open a file named in a terminal on macOS, as in the editor. It was Ctrl
 - A selection in a terminal is drawn to the end of its lines, over colours too, and right where it began above the first row
 - Typing in a commit message of thousands of lines is as quick as in a short one, and undo after a commit no longer brings the message back
 - Cut, Copy, Paste, Undo and Redo of the window's Edit menu act on the field or terminal that has the focus, and no longer on the file behind it

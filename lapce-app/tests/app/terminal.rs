@@ -726,14 +726,100 @@ pub fn a_drag_past_the_edge_of_a_terminal_scrolls_it() {
     assert_eq!(offset(&shown), left, "with the button up");
 }
 
+/// The key that opens a file with a click: Cmd on macOS, as in the editor.
+const OPENS: &str = if cfg!(target_os = "macos") {
+    "meta"
+} else {
+    "ctrl"
+};
+
+fn hold_the_key_that_opens(lapce: &Lapce, held: bool) {
+    use winit::keyboard::ModifiersState;
+    lapce.with_headless(move |lapce| {
+        let window = lapce.app.windows()[0];
+        let state = match held {
+            false => ModifiersState::empty(),
+            true if cfg!(target_os = "macos") => ModifiersState::META,
+            true => ModifiersState::CONTROL,
+        };
+        let event = winit::event::WindowEvent::ModifiersChanged(state.into());
+        lapce.app.send_window_event(window, event);
+    });
+}
+
 pub fn ctrl_and_a_click_in_a_terminal_open_the_file_named_there() {
     let fixture = Fixture::new().file("src/a.rs", "one\ntwo\nthree\n");
     let mut shown = Shown::new(fixture, "error at src/a.rs:2:2 here");
+    let is_open =
+        |shown: &mut Shown| has_node(&shown.lapce.snapshot(), "Tab \"a.rs\"");
+    shown.click(12.5, 0.0);
+    assert!(!is_open(&mut shown), "a click alone");
+    pass_time(&mut shown.lapce, 2000);
+
+    hold_the_key_that_opens(&shown.lapce, true);
+    shown.press(12.5, -1.0);
+    shown.move_to(12.5, 0.0);
+    shown.release(12.5, 0.0);
+    assert!(!is_open(&mut shown), "a press beside the terminal");
+    pass_time(&mut shown.lapce, 2000);
+
+    shown.press(9.1, 0.0);
+    shown.move_to(14.9, 0.0);
+    shown.release(14.9, 0.0);
+    assert_eq!(shown.selected(), some("src/a."));
+    assert!(!is_open(&mut shown), "a drag");
+    hold_the_key_that_opens(&shown.lapce, false);
+    pass_time(&mut shown.lapce, 2000);
+
     let (x, y) = shown.place(12.5, 0.0);
-    shown.lapce.click_at_holding("primary", &["ctrl"], x, y);
+    shown.lapce.click_at_holding("primary", &[OPENS], x, y);
     shown
         .lapce
         .wait_for("a.rs", |o| has_node(o, "Tab \"a.rs\""));
+}
+
+/// A program that asks for it gets the cursor keys as the application keys of a terminal.
+pub fn the_cursor_keys_go_by_what_the_terminals_program_asks_for() {
+    if cfg!(windows) {
+        // Its console reads the keys, and says them in its own way.
+        return;
+    }
+    let mut lapce = Lapce::start(two_files());
+    lapce.settle();
+    let id = terminals(&lapce).0[0][0];
+    answers(&mut lapce, id, "ready");
+    // It leaves the keys to the terminal, which writes back what is typed.
+    lapce.type_keys("cat >/dev/null");
+    lapce.press_key("Enter", &[]);
+    lapce.type_keys("typed");
+    lapce.wait_until_app("what is typed comes back", move |lapce| {
+        text(lapce, id).trim_end().ends_with("typed")
+    });
+    for (mode, plain) in [("\x1b[?1h", 'O'), ("\x1b[?1l", '[')] {
+        read_terminal(&lapce, id, move |terminal| {
+            let raw = terminal.raw.get_untracked();
+            raw.write().update_content(mode.into());
+        });
+        for (key, letter) in [
+            ("ArrowUp", 'A'),
+            ("ArrowDown", 'B'),
+            ("ArrowRight", 'C'),
+            ("ArrowLeft", 'D'),
+            ("Home", 'H'),
+            ("End", 'F'),
+        ] {
+            for (modifiers, sent) in [
+                (&[][..], format!("^[{plain}{letter}")),
+                (&["shift"][..], format!("^[[1;2{letter}")),
+            ] {
+                lapce.press_key(key, modifiers);
+                let what = format!("{sent} for {key}");
+                lapce.wait_until_app(&what, move |lapce| {
+                    text(lapce, id).trim_end().ends_with(&sent)
+                });
+            }
+        }
+    }
 }
 
 pub fn a_right_click_on_what_is_selected_in_a_terminal_copies_it() {
@@ -741,7 +827,10 @@ pub fn a_right_click_on_what_is_selected_in_a_terminal_copies_it() {
     let copied = |shown: &Shown| {
         read_first_tab(&shown.lapce, |_| floem::Clipboard::get_contents().unwrap())
     };
-    for (column, expected) in [(8.5, "beta"), (20.5, "beta")] {
+    for (column, expected) in [(8.5, "beta"), (20.5, "before")] {
+        read_first_tab(&shown.lapce, |_| {
+            floem::Clipboard::set_contents("before".to_string()).unwrap()
+        });
         shown.click(8.3, 0.0);
         shown.click(8.3, 0.0);
         assert_eq!(shown.selected(), some("beta"));
@@ -787,4 +876,73 @@ pub fn a_single_line_field_is_edited_by_the_pointer() {
     lapce.type_text("x");
     lapce.settle();
     assert_eq!(written(&lapce), "x");
+}
+
+pub fn two_clicks_select_a_word_in_a_single_line_field_and_three_all() {
+    let mut lapce = Lapce::start(two_files());
+    lapce.settle();
+    lapce.press_command_key("p", &[]);
+    lapce.settle();
+    lapce.type_text("alpha beta gamma");
+    lapce.settle();
+    let selected = |lapce: &mut Lapce| {
+        lapce.settle();
+        read_first_tab(lapce, |tab| {
+            let editor = &tab.palette.input_editor;
+            let cursor = editor.cursor().get_untracked();
+            editor.doc().buffer.with_untracked(|buffer| {
+                let region = cursor.edit_selection(buffer);
+                let text = buffer.to_string();
+                let region = region.min_offset()..region.max_offset();
+                (cursor.offset(), text[region].to_string())
+            })
+        })
+    };
+    let outline = lapce.snapshot();
+    let field = nodes(&outline)
+        .find(|node| node.starts_with("TextInput") && node.contains(" focused "))
+        .and_then(bounds)
+        .expect("the field");
+    let row = field.1 + field.3 / 2.0;
+    // Where the caret goes to each offset.
+    let mut places = vec![0.0; 17];
+    lapce.pointer_down("primary", field.0 + 10.0, row);
+    for x in (0..300).rev().map(|x| field.0 + 10.0 + f64::from(x)) {
+        move_pointer(&lapce, x, row);
+        let offset = selected(&mut lapce).0;
+        places[offset] = x;
+    }
+    lapce.pointer_up("primary", field.0 + 10.0, row);
+    pass_time(&mut lapce, 2000);
+    let click = |lapce: &mut Lapce, at: f64| {
+        lapce.click_at(at, row);
+        lapce.settle();
+    };
+    let press = |lapce: &mut Lapce, at: f64| {
+        lapce.pointer_down("primary", at, row);
+        move_pointer(lapce, at, row);
+        lapce.settle();
+    };
+
+    let beta = places[8] + 1.0;
+    click(&mut lapce, beta);
+    press(&mut lapce, beta);
+    assert_eq!(selected(&mut lapce).1, "beta", "a move at the same place");
+    move_pointer(&lapce, beta + 2.0, row);
+    assert_eq!(selected(&mut lapce).1, "beta", "a small move");
+    for (offset, expected) in [
+        (13, "beta gamma"),
+        (2, "alpha beta"),
+        (10, "beta"),
+        (6, "beta"),
+    ] {
+        move_pointer(&lapce, places[offset] + 1.0, row);
+        assert_eq!(selected(&mut lapce).1, expected, "at {offset}");
+    }
+    lapce.pointer_up("primary", beta, row);
+    press(&mut lapce, beta);
+    assert_eq!(selected(&mut lapce).1, "alpha beta gamma");
+    move_pointer(&lapce, places[2], row);
+    assert_eq!(selected(&mut lapce).1, "alpha beta gamma", "a drag");
+    lapce.pointer_up("primary", places[2], row);
 }
