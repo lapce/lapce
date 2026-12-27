@@ -2198,7 +2198,7 @@ fn editor_breadcrumbs(
                         Label::new(move || {
                             let doc = doc.get();
                             if let DocContent::History(history) = doc.content.get() {
-                                format!("({})", history.version)
+                                format!("({})", history.short_version())
                             } else {
                                 "".to_string()
                             }

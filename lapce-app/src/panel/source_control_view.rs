@@ -24,7 +24,7 @@ use floem::{
     window::Window,
 };
 use lapce_core::buffer::rope_text::RopeText;
-use lapce_rpc::source_control::FileDiff;
+use lapce_rpc::source_control::{FileDiff, HEAD};
 
 use super::{
     data::PanelSection, kind::PanelKind, position::PanelPosition,
@@ -415,6 +415,7 @@ fn file_diffs_view(source_control: SourceControlData) -> impl View {
             .on_event_stop(listener::Click, move |_, _| {
                 internal_command.send(InternalCommand::OpenFileChanges {
                     old: old_for_click.clone(),
+                    version: HEAD.to_string(),
                     path: path_for_click.clone(),
                 });
             })

@@ -1,0 +1,1641 @@
+//! What a branch would change if all that is on disk were committed now: the work since it began,
+//! committed or not.
+
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+    time::{Duration, SystemTime},
+};
+
+use anyhow::Result;
+use git2::{
+    Delta, Diff, DiffDelta, DiffFindOptions, DiffOptions, ErrorCode, FileMode,
+    Index, ObjectType, Oid, Patch, Repository, Tree,
+};
+use lapce_rpc::{
+    core::{CoreNotification, CoreRpcHandler},
+    source_control::{
+        ChangedLines, FileDiff, Review, ReviewBase, ReviewError, ReviewFile,
+    },
+};
+use parking_lot::Mutex;
+
+use crate::dispatch::{
+    COMPARED_AT_MOST, WorkspaceRepository, git_message, index_entry,
+};
+
+/// The lines of a file with more bytes than this on a side are not counted.
+const LARGEST_COUNTED: i64 = 2_000_000;
+
+/// No more files than this are counted.
+const COUNTED_AT_MOST: usize = 5_000;
+
+#[derive(Default)]
+pub struct Reviews {
+    wanted: Mutex<Wanted>,
+    /// How many looks have been asked for.
+    looks: AtomicU64,
+    work: Mutex<Work>,
+}
+
+#[derive(Default, Clone)]
+struct Wanted {
+    base: Option<ReviewBase>,
+    /// How often the app has asked. It is told at first, whatever it was told before.
+    times: u64,
+}
+
+#[derive(Default)]
+struct Work {
+    /// What the app was told last, for which time it had asked.
+    told: Option<(u64, Result<Review, ReviewError>)>,
+    partings: Partings,
+    seen: Seen,
+    #[cfg(test)]
+    runs: usize,
+}
+
+impl Reviews {
+    pub fn want(&self, base: Option<ReviewBase>) {
+        let mut wanted = self.wanted.lock();
+        wanted.base = base;
+        wanted.times += 1;
+    }
+
+    /// Tells the app of the review, if it wants one and it is another than it was told last.
+    pub fn look(&self, workspace: &Path, core_rpc: &CoreRpcHandler) {
+        if self.wanted.lock().base.is_none() {
+            return;
+        }
+        let look = self.looks.fetch_add(1, Ordering::SeqCst) + 1;
+        let mut work = self.work.lock();
+        // One that was asked for since waits for the lock, and sees all that this one would.
+        if self.looks.load(Ordering::SeqCst) != look {
+            return;
+        }
+        let wanted = self.wanted.lock().clone();
+        let Some(base) = wanted.base else {
+            return;
+        };
+        let review = review(workspace, &base, &mut work);
+        let told = Some((wanted.times, review));
+        if work.told == told {
+            return;
+        }
+        // Held until it is told, so that nothing comes for a base the app has left.
+        let now = self.wanted.lock();
+        if now.times != wanted.times {
+            return;
+        }
+        if let Some((_, review)) = &told {
+            core_rpc.notification(CoreNotification::Review {
+                base,
+                review: review.clone(),
+            });
+        }
+        drop(now);
+        work.told = told;
+    }
+}
+
+fn review(
+    workspace: &Path,
+    base: &ReviewBase,
+    work: &mut Work,
+) -> Result<Review, ReviewError> {
+    #[cfg(test)]
+    {
+        work.runs += 1;
+    }
+    let told = |err: anyhow::Error| ReviewError::Git(git_message(&err));
+    let files = WorkspaceRepository::of(workspace).map_err(|err| match err
+        .downcast_ref::<git2::Error>(
+    ) {
+        Some(git) if git.code() == ErrorCode::NotFound => ReviewError::NoRepository,
+        _ => told(err),
+    })?;
+    let found = find_base(&files.repo, base, &mut work.partings)
+        .map_err(|err| told(err.into()))?;
+    let Found {
+        name,
+        commit,
+        is_related,
+    } = found.map_err(ReviewError::UnknownBase)?;
+    Ok(Review {
+        base: name,
+        commit: commit.map(|commit| commit.to_string()),
+        is_related,
+        files: changed_files(&files, commit, &mut work.seen).map_err(told)?,
+    })
+}
+
+/// Where HEAD parts from other commits, by HEAD and the other. This holds for as long as the two
+/// are what they are.
+#[derive(Default)]
+struct Partings {
+    known: HashMap<(Oid, Oid), Option<Parting>>,
+    #[cfg(test)]
+    found: usize,
+}
+
+#[derive(Clone, Copy)]
+struct Parting {
+    /// A last commit that both have.
+    commit: Oid,
+    /// How many commits HEAD has and the other lacks.
+    lacks: usize,
+}
+
+struct Found {
+    name: String,
+    commit: Option<Oid>,
+    is_related: bool,
+}
+
+/// What `base` comes to, or its name if git does not know that.
+fn find_base(
+    repo: &Repository,
+    base: &ReviewBase,
+    partings: &mut Partings,
+) -> Result<Result<Found, String>, git2::Error> {
+    let head = match repo.head() {
+        Ok(head) => Some(head.peel_to_commit()?.id()),
+        Err(err)
+            if matches!(
+                err.code(),
+                ErrorCode::UnbornBranch | ErrorCode::NotFound
+            ) =>
+        {
+            None
+        }
+        Err(err) => return Err(err),
+    };
+    let before = std::mem::take(&mut partings.known);
+    let mut part_from = |tip: Oid| {
+        let Some(head) = head else {
+            return Ok(None);
+        };
+        let parting = match before.get(&(head, tip)) {
+            Some(parting) => *parting,
+            None => {
+                #[cfg(test)]
+                {
+                    partings.found += 1;
+                }
+                parting(repo, head, tip)?
+            }
+        };
+        partings.known.insert((head, tip), parting);
+        Ok::<_, git2::Error>(parting)
+    };
+    let of_head = |name: &str| Found {
+        name: name.to_string(),
+        commit: head,
+        is_related: true,
+    };
+
+    let ReviewBase::Named(name) = base else {
+        let mut nearest: Option<(String, Parting)> = None;
+        for (name, tip) in default_branches(repo)? {
+            let Some(parting) = part_from(tip)? else {
+                continue;
+            };
+            let is_nearer = nearest
+                .as_ref()
+                .is_none_or(|(_, nearest)| parting.lacks < nearest.lacks);
+            if is_nearer {
+                nearest = Some((name, parting));
+            }
+        }
+        return Ok(Ok(match nearest {
+            Some((name, parting)) => Found {
+                name,
+                commit: Some(parting.commit),
+                is_related: true,
+            },
+            None => of_head("HEAD"),
+        }));
+    };
+    if head.is_none() && name == "HEAD" {
+        return Ok(Ok(of_head(name)));
+    }
+    let tip = repo
+        .revparse_single(name)
+        .and_then(|object| object.peel_to_commit());
+    match tip {
+        Ok(tip) => {
+            let parting = part_from(tip.id())?;
+            Ok(Ok(Found {
+                name: name.clone(),
+                commit: Some(parting.map_or(tip.id(), |parting| parting.commit)),
+                is_related: parting.is_some(),
+            }))
+        }
+        Err(err)
+            if matches!(
+                err.code(),
+                ErrorCode::NotFound
+                    | ErrorCode::InvalidSpec
+                    | ErrorCode::Ambiguous
+                    | ErrorCode::Peel
+            ) =>
+        {
+            Ok(Err(name.clone()))
+        }
+        Err(err) => Err(err),
+    }
+}
+
+/// None for two that have no commit in common.
+fn parting(
+    repo: &Repository,
+    head: Oid,
+    tip: Oid,
+) -> Result<Option<Parting>, git2::Error> {
+    match repo.merge_base(head, tip) {
+        Ok(commit) => Ok(Some(Parting {
+            commit,
+            lacks: repo.graph_ahead_behind(head, tip)?.0,
+        })),
+        Err(err) if err.code() == ErrorCode::NotFound => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
+/// The branches that can be the default one, but for the one that is checked out: those that the
+/// remotes say are theirs, and those with a usual name. Each with its last commit, the one to take
+/// first where several are as near.
+fn default_branches(repo: &Repository) -> Result<Vec<(String, Oid)>, git2::Error> {
+    let remotes = repo.remotes()?;
+    let mut remotes: Vec<_> = remotes.iter().flatten().flatten().collect();
+    remotes.sort_by_key(|name| *name != "origin");
+    let mut names = Vec::new();
+    for remote in &remotes {
+        let head = format!("refs/remotes/{remote}/HEAD");
+        if let Ok(head) = repo.find_reference(&head)
+            && let Ok(Some(target)) = head.symbolic_target()
+        {
+            names.push(target.to_string());
+        }
+    }
+    for name in ["main", "master"] {
+        let of = |remote| format!("refs/remotes/{remote}/{name}");
+        names.extend(remotes.iter().map(of));
+        names.push(format!("refs/heads/{name}"));
+    }
+    let checked_out = repo
+        .find_reference("HEAD")
+        .ok()
+        .and_then(|head| Some(head.symbolic_target().ok()??.to_string()));
+    let mut found: Vec<(String, Oid)> = Vec::new();
+    for name in names {
+        if checked_out.as_ref() == Some(&name) {
+            continue;
+        }
+        let Ok(branch) = repo.find_reference(&name) else {
+            continue;
+        };
+        let short = branch.shorthand()?.to_string();
+        if found.iter().all(|(known, _)| *known != short)
+            && let Ok(tip) = branch.peel_to_commit()
+        {
+            found.push((short, tip.id()));
+        }
+    }
+    Ok(found)
+}
+
+/// What earlier looks found of files that are the same since.
+#[derive(Default)]
+struct Seen {
+    /// The new and the deleted files that were compared for renames, and those that are one.
+    unpaired: Vec<Side>,
+    renamed: Vec<(PathBuf, PathBuf)>,
+    /// By the path that a file has now, or had.
+    counts: HashMap<PathBuf, (Sides, Count)>,
+    #[cfg(test)]
+    counted: usize,
+}
+
+/// A file as the commit has it, or as it is on disk.
+#[derive(Clone, PartialEq, Eq)]
+enum Side {
+    Old(PathBuf, Oid),
+    New(PathBuf, Option<Stamp>),
+}
+
+type Sides = (Option<Oid>, Option<Stamp>);
+
+/// A file that is written twice within this can keep its time.
+const ROUNDED_TO: Duration = Duration::from_millis(20);
+
+/// What tells of a file that it was written.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Stamp {
+    is_folder: bool,
+    len: u64,
+    modified: Option<SystemTime>,
+    /// The time of its last change of any kind, and its mode.
+    #[cfg(unix)]
+    changed: (i64, i64, u32),
+}
+
+impl Stamp {
+    fn of(path: &Path) -> Option<Self> {
+        let file = path.symlink_metadata().ok()?;
+        Some(Self {
+            is_folder: file.is_dir(),
+            len: file.len(),
+            modified: file.modified().ok(),
+            #[cfg(unix)]
+            changed: {
+                use std::os::unix::fs::MetadataExt;
+                (file.ctime(), file.ctime_nsec(), file.mode())
+            },
+        })
+    }
+
+    /// Whether the file can be another and have this stamp. The folder of a repository in this one
+    /// says nothing of what is in it.
+    fn can_mislead(&self) -> bool {
+        let since = self.modified.and_then(|modified| modified.elapsed().ok());
+        self.is_folder || since.is_none_or(|since| since < ROUNDED_TO)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Count {
+    /// Whether it was within the bound on how many are counted.
+    is_counted: bool,
+    lines: Option<ChangedLines>,
+    is_same_text: bool,
+}
+
+const NOT_COUNTED: Count = Count {
+    is_counted: true,
+    lines: None,
+    is_same_text: false,
+};
+
+/// What `git add -A` would change of `commit`, or of nothing.
+fn changed_files(
+    files: &WorkspaceRepository,
+    commit: Option<Oid>,
+    seen: &mut Seen,
+) -> Result<Vec<ReviewFile>> {
+    let repo = &files.repo;
+    let tree = commit
+        .map(|commit| repo.find_commit(commit)?.tree())
+        .transpose()?;
+    let index = index_of_the_disk(repo, tree.as_ref())?;
+    let mut options = DiffOptions::new();
+    options
+        .include_untracked(true)
+        .recurse_untracked_dirs(true)
+        .show_untracked_content(true)
+        .include_typechange(true)
+        .context_lines(0)
+        .max_size(LARGEST_COUNTED);
+    let mut diff =
+        repo.diff_tree_to_index(tree.as_ref(), Some(&index), Some(&mut options))?;
+    let on_disk = repo.diff_index_to_workdir(Some(&index), Some(&mut options))?;
+    diff.merge(&on_disk)?;
+
+    let counts = std::mem::take(&mut seen.counts);
+    let sides_of = |old: Option<Oid>, new: Option<&Path>| -> Sides {
+        (old, new.and_then(|new| Stamp::of(&files.path_of(new))))
+    };
+    let count_of = |path: &Path, sides: Sides| {
+        let (seen, count) = counts.get(path)?;
+        (*seen == sides).then_some(*count)
+    };
+
+    let unpaired = unpaired(files, &diff);
+    let is_seen = unpaired == seen.unpaired && {
+        let old_files = unpaired.iter().filter_map(|side| match side {
+            Side::Old(path, id) => Some((path, *id)),
+            Side::New(..) => None,
+        });
+        let ids: HashMap<_, _> = old_files.collect();
+        seen.renamed.iter().all(|(old, new)| {
+            let sides = sides_of(ids.get(old).copied(), Some(new));
+            count_of(new, sides).is_some()
+        })
+    };
+    let changes_of = |diff: &Diff| -> Vec<Change> {
+        let deltas = diff.deltas().enumerate();
+        deltas
+            .filter_map(|(at, delta)| Change::of(at, &delta))
+            .collect()
+    };
+    let mut changes;
+    if is_seen {
+        changes = changes_of(&diff);
+        pair(&mut changes, &seen.renamed);
+    } else {
+        // One file that cannot be read is no reason to have no review.
+        if let Err(err) = find_renames(repo, &unpaired, &mut diff) {
+            tracing::debug!("no renames: {err}");
+        }
+        changes = changes_of(&diff);
+        part_from_their_links(&mut changes);
+        seen.renamed = changes
+            .iter()
+            .filter(|change| change.kind == Kind::Renamed)
+            .filter_map(|change| {
+                Some((change.old.as_ref()?.0.clone(), change.new.clone()?))
+            })
+            .collect();
+        seen.unpaired = unpaired;
+    }
+    changes.sort_by(|a, b| a.path().cmp(b.path()));
+
+    let mut changed = Vec::new();
+    for (n, change) in changes.iter().enumerate() {
+        let old = change.old.as_ref().map(|(_, id)| *id);
+        let sides = sides_of(old, change.new.as_deref());
+        let is_counted = n < COUNTED_AT_MOST;
+        let known = count_of(change.path(), sides)
+            .filter(|count| count.is_counted || !is_counted);
+        let count = match known {
+            Some(count) => count,
+            None => {
+                #[cfg(test)]
+                {
+                    seen.counted += 1;
+                }
+                match change.at {
+                    _ if !is_counted => Ok(Count {
+                        is_counted,
+                        lines: None,
+                        is_same_text: is_on_disk(files, old, change.new.as_deref()),
+                    }),
+                    Some(at) => count_lines(files, &diff, at, change),
+                    None => count_texts(files, change),
+                }
+                .unwrap_or_else(|err| {
+                    tracing::debug!("{}: {err}", change.path().display());
+                    NOT_COUNTED
+                })
+            }
+        };
+        if !sides.1.is_some_and(|stamp| stamp.can_mislead()) {
+            seen.counts
+                .insert(change.path().to_path_buf(), (sides, count));
+        }
+        if let Some(diff) = change.file_diff(files, count) {
+            let lines = count.lines.filter(|_| is_counted);
+            changed.push(ReviewFile { diff, lines });
+        }
+    }
+    changed.sort_by(|a, b| a.diff.path().cmp(b.diff.path()));
+    Ok(changed)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Added,
+    Deleted,
+    Modified,
+    Renamed,
+}
+
+/// A file that is another, by the paths that git has for it.
+struct Change {
+    /// Its place in the diff, if that has it as one.
+    at: Option<usize>,
+    kind: Kind,
+    old: Option<(PathBuf, Oid)>,
+    new: Option<PathBuf>,
+    is_mode_same: bool,
+}
+
+impl Change {
+    fn of(at: usize, delta: &DiffDelta) -> Option<Self> {
+        let kind = match delta.status() {
+            Delta::Added | Delta::Untracked => Kind::Added,
+            Delta::Deleted => Kind::Deleted,
+            Delta::Modified | Delta::Typechange => Kind::Modified,
+            Delta::Renamed => Kind::Renamed,
+            _ => return None,
+        };
+        let (old, new) = (delta.old_file(), delta.new_file());
+        // That of a repository in this one ends in a slash.
+        let path = |file: &git2::DiffFile| Some(file.path()?.components().collect());
+        Some(Self {
+            at: Some(at),
+            kind,
+            old: match kind {
+                Kind::Added => None,
+                _ => Some((path(&old)?, old.id())),
+            },
+            new: match kind {
+                Kind::Deleted => None,
+                _ => Some(path(&new)?),
+            },
+            is_mode_same: old.mode() == new.mode(),
+        })
+    }
+
+    /// The path that the file has now, or had.
+    fn path(&self) -> &Path {
+        let old = self.old.as_ref().map(|(path, _)| path);
+        self.new.as_ref().or(old).expect("it has one of the two")
+    }
+
+    fn file_diff(
+        &self,
+        files: &WorkspaceRepository,
+        count: Count,
+    ) -> Option<FileDiff> {
+        let path = files.path_of(self.path());
+        match self.kind {
+            Kind::Added => Some(FileDiff::Added(path)),
+            Kind::Deleted => Some(FileDiff::Deleted(path)),
+            // It can be staged and then taken back on disk.
+            Kind::Modified if self.is_mode_same && count.is_same_text => None,
+            Kind::Modified => Some(FileDiff::Modified(path)),
+            Kind::Renamed => Some(FileDiff::Renamed {
+                old: files.path_of(&self.old.as_ref()?.0),
+                new: path,
+                edited: !count.is_same_text,
+            }),
+        }
+    }
+}
+
+fn count_lines(
+    files: &WorkspaceRepository,
+    diff: &Diff,
+    at: usize,
+    change: &Change,
+) -> Result<Count> {
+    if diff.get_delta(at).map(|delta| delta.status()) == Some(Delta::Typechange) {
+        return count_texts(files, change);
+    }
+    let is_repository = |delta: DiffDelta| {
+        let modes = [delta.old_file().mode(), delta.new_file().mode()];
+        modes == [FileMode::Commit; 2]
+    };
+    if diff.get_delta(at).is_some_and(is_repository) {
+        // git has the commit alone, whatever else is changed in there.
+        let commit = Repository::open(files.path_of(change.path()))
+            .and_then(|repo| repo.head()?.peel_to_commit().map(|head| head.id()));
+        let old = change.old.as_ref().map(|(_, id)| *id);
+        let is_same = commit.ok() == old;
+        let changed = usize::from(!is_same);
+        return Ok(Count {
+            is_counted: true,
+            lines: Some(ChangedLines {
+                added: changed,
+                removed: changed,
+            }),
+            is_same_text: is_same,
+        });
+    }
+    let patch = Patch::from_diff(diff, at)?;
+    // Known once the patch is made.
+    let is_binary = diff
+        .get_delta(at)
+        .is_some_and(|delta| delta.flags().is_binary());
+    if is_binary {
+        let old = change.old.as_ref().map(|(_, id)| *id);
+        return Ok(Count {
+            is_counted: true,
+            lines: None,
+            is_same_text: is_on_disk(files, old, change.new.as_deref()),
+        });
+    }
+    let (added, removed) = match &patch {
+        Some(patch) => {
+            let (_, added, removed) = patch.line_stats()?;
+            (added, removed)
+        }
+        None => (0, 0),
+    };
+    // A repository in this one is a folder.
+    let is_folder = change.kind == Kind::Added
+        && files.path_of(change.path()).symlink_metadata()?.is_dir();
+    Ok(Count {
+        is_counted: true,
+        lines: (!is_folder).then_some(ChangedLines { added, removed }),
+        is_same_text: added + removed == 0,
+    })
+}
+
+/// Counts the lines of a file that libgit2 has no patch of: one that has become a link, or was one.
+fn count_texts(files: &WorkspaceRepository, change: &Change) -> Result<Count> {
+    let is_large = |size: u64| size > LARGEST_COUNTED as u64;
+    let is_binary = |text: &[u8]| text.iter().take(8000).any(|byte| *byte == 0);
+    let old = match &change.old {
+        None => Vec::new(),
+        Some((_, id)) => match files.repo.odb()?.read_header(*id)? {
+            (size, ObjectType::Blob) if !is_large(size as u64) => {
+                files.repo.find_blob(*id)?.content().to_vec()
+            }
+            _ => return Ok(NOT_COUNTED),
+        },
+    };
+    let new = match &change.new {
+        None => Vec::new(),
+        Some(new) => {
+            let new = files.path_of(new);
+            let on_disk = new.symlink_metadata()?;
+            if on_disk.is_symlink() {
+                fs::read_link(&new)?.into_os_string().into_encoded_bytes()
+            } else if on_disk.is_file() && !is_large(on_disk.len()) {
+                fs::read(&new)?
+            } else {
+                return Ok(NOT_COUNTED);
+            }
+        }
+    };
+    if is_binary(&old) || is_binary(&new) {
+        return Ok(NOT_COUNTED);
+    }
+    let patch = Patch::from_buffers(&old, None, &new, None, None)?;
+    let (_, added, removed) = patch.line_stats()?;
+    Ok(Count {
+        is_counted: true,
+        lines: Some(ChangedLines { added, removed }),
+        is_same_text: old == new,
+    })
+}
+
+/// Whether the file that git knows as `path` has the bytes of the blob `id`.
+fn is_on_disk(
+    files: &WorkspaceRepository,
+    id: Option<Oid>,
+    path: Option<&Path>,
+) -> bool {
+    let (Some(id), Some(path)) = (id, path.map(|path| files.path_of(path))) else {
+        return false;
+    };
+    let size = files.repo.odb().and_then(|odb| odb.read_header(id));
+    let (Ok((size, _)), Ok(file)) = (size, fs::metadata(&path)) else {
+        return false;
+    };
+    file.len() == size as u64
+        && files.repo.find_blob(id).is_ok_and(|blob| {
+            fs::read(&path).is_ok_and(|text| text == blob.content())
+        })
+}
+
+/// Makes one entry of the deleted and the new file of each pair in `renamed`.
+fn pair(changes: &mut Vec<Change>, renamed: &[(PathBuf, PathBuf)]) {
+    let new_of: HashMap<&Path, &PathBuf> = renamed
+        .iter()
+        .map(|(old, new)| (old.as_path(), new))
+        .collect();
+    let news: HashSet<&Path> =
+        renamed.iter().map(|(_, new)| new.as_path()).collect();
+    changes.retain(|change| {
+        change.kind != Kind::Added || !news.contains(change.path())
+    });
+    for change in changes {
+        if change.kind == Kind::Deleted
+            && let Some(new) = new_of.get(change.path())
+        {
+            change.kind = Kind::Renamed;
+            change.new = Some(new.to_path_buf());
+            change.at = None;
+        }
+    }
+}
+
+/// libgit2 takes a file that has become a link for one that was renamed, if a new one is like it. To
+/// git its path is not free, so the two are a changed file and a new one.
+fn part_from_their_links(changes: &mut [Change]) {
+    let there: HashSet<PathBuf> = changes
+        .iter()
+        .filter_map(|change| change.new.clone())
+        .collect();
+    let mut became_links = HashMap::new();
+    for change in changes.iter_mut() {
+        if change.kind == Kind::Renamed
+            && let Some((path, id)) =
+                change.old.take_if(|(path, _)| there.contains(path))
+        {
+            change.kind = Kind::Added;
+            change.at = None;
+            became_links.insert(path, id);
+        }
+    }
+    for change in changes {
+        if let Some((path, id)) = became_links.remove_entry(change.path()) {
+            change.kind = Kind::Modified;
+            change.old = Some((path, id));
+            change.is_mode_same = false;
+            change.at = None;
+        }
+    }
+}
+
+/// The new and the deleted files, or none if there are not both.
+fn unpaired(files: &WorkspaceRepository, diff: &Diff) -> Vec<Side> {
+    let has = |kinds: &[Delta]| diff.deltas().any(|d| kinds.contains(&d.status()));
+    if !has(&[Delta::Added, Delta::Untracked]) || !has(&[Delta::Deleted]) {
+        return Vec::new();
+    }
+    diff.deltas()
+        .filter_map(|delta| match delta.status() {
+            Delta::Deleted => {
+                let file = delta.old_file();
+                Some(Side::Old(file.path()?.to_path_buf(), file.id()))
+            }
+            Delta::Added | Delta::Untracked => {
+                let path = delta.new_file().path()?.to_path_buf();
+                let stamp = Stamp::of(&files.path_of(&path));
+                Some(Side::New(path, stamp))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Pairs the new files with the deleted ones: those with the same text first, of which there can be
+/// thousands, and then those with texts alike.
+fn find_renames(
+    repo: &Repository,
+    unpaired: &[Side],
+    diff: &mut Diff,
+) -> Result<(), git2::Error> {
+    // Each new file is read to find one of the same text, and there can be many that nobody
+    // ignored.
+    let odb = repo.odb()?;
+    let sizes: HashSet<u64> = unpaired
+        .iter()
+        .filter_map(|side| match side {
+            Side::Old(_, id) => Some(odb.read_header(*id).ok()?.0 as u64),
+            Side::New(..) => None,
+        })
+        .collect();
+    let has_same_size = unpaired.iter().any(|side| {
+        matches!(side, Side::New(_, Some(stamp)) if sizes.contains(&stamp.len))
+    });
+    let options = |is_exact| {
+        let mut options = DiffFindOptions::new();
+        options
+            .renames(true)
+            .for_untracked(true)
+            .exact_match_only(is_exact)
+            .rename_limit(i32::MAX as usize);
+        options
+    };
+    if has_same_size {
+        diff.find_similar(Some(&mut options(true)))?;
+    }
+    let count = |kinds: &[Delta]| {
+        let of_kinds = diff.deltas().filter(|d| kinds.contains(&d.status()));
+        of_kinds.count()
+    };
+    let pairs = count(&[Delta::Added, Delta::Untracked]) * count(&[Delta::Deleted]);
+    if pairs > 0 && pairs <= COMPARED_AT_MOST {
+        diff.find_similar(Some(&mut options(false)))?;
+    }
+    Ok(())
+}
+
+/// The index with the files of `tree` that `git add` would put back, in memory alone: those staged
+/// as deleted, or in a conflict, that are on disk and not ignored.
+fn index_of_the_disk(repo: &Repository, tree: Option<&Tree>) -> Result<Index> {
+    let mut index = repo.index()?;
+    let mut absent: Vec<PathBuf> = Vec::new();
+    if index.has_conflicts() {
+        let conflicts: Vec<_> = index.conflicts()?.collect::<Result<_, _>>()?;
+        for conflict in conflicts {
+            let of = [conflict.our, conflict.their, conflict.ancestor];
+            if let Some(entry) = of.into_iter().flatten().next()
+                && let Ok(path) = String::from_utf8(entry.path)
+            {
+                let path = PathBuf::from(path);
+                index.conflict_remove(&path)?;
+                absent.push(path);
+            }
+        }
+    }
+    let staged = repo.diff_tree_to_index(tree, Some(&index), None)?;
+    absent.extend(
+        staged
+            .deltas()
+            .filter(|delta| delta.status() == Delta::Deleted)
+            .filter_map(|delta| Some(delta.old_file().path()?.to_path_buf())),
+    );
+    let (Some(tree), Some(folder)) = (tree, repo.workdir()) else {
+        return Ok(index);
+    };
+    for path in absent {
+        let is_on_disk = folder
+            .join(&path)
+            .symlink_metadata()
+            .is_ok_and(|file| !file.is_dir());
+        if !is_on_disk || repo.is_path_ignored(&path).unwrap_or(false) {
+            continue;
+        }
+        if let Ok(entry) = tree.get_path(&path) {
+            index.add(&index_entry(&path, entry.id(), entry.filemode()))?;
+        }
+    }
+    Ok(index)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        collections::BTreeMap,
+        fs,
+        path::Path,
+        process::{Command, Output},
+        sync::atomic::Ordering,
+        thread,
+    };
+
+    use lapce_rpc::{
+        core::{CoreNotification, CoreRpc, CoreRpcHandler},
+        source_control::{FileDiff, Review, ReviewBase, ReviewError, ReviewFile},
+    };
+
+    use super::{COUNTED_AT_MOST, LARGEST_COUNTED, Reviews, Work, review};
+    use crate::dispatch::leave_out_settings_of_the_user;
+
+    struct Repo {
+        folder: tempfile::TempDir,
+        /// What the looks before have found, as in a proxy that runs.
+        work: Work,
+    }
+
+    /// A changed file as git tells of it: its letter, the path it had if that is another, and its
+    /// lines if they can be counted.
+    type Told = (char, Option<String>, Option<(usize, usize)>);
+
+    impl Repo {
+        fn new() -> Self {
+            leave_out_settings_of_the_user();
+            let repo = Self {
+                folder: tempfile::tempdir().unwrap(),
+                work: Work::default(),
+            };
+            repo.git(&["init", "-q", "-b", "main"]);
+            repo.git(&["config", "core.autocrlf", "false"]);
+            repo
+        }
+
+        /// One with a commit that has these files, each with 40 lines of its own.
+        fn with(files: &[&str]) -> Self {
+            let repo = Self::new();
+            for name in files {
+                repo.write(name, lines(name));
+            }
+            repo.commit("first");
+            repo
+        }
+
+        fn run(&self, args: &[&str], index: Option<&Path>) -> Output {
+            let mut command = Command::new("git");
+            command
+                .args(args)
+                .current_dir(self.folder.path())
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", self.folder.path().join(".git/none"));
+            for who in ["AUTHOR", "COMMITTER"] {
+                command
+                    .env(format!("GIT_{who}_NAME"), "Fixture")
+                    .env(format!("GIT_{who}_EMAIL"), "fixture@example.invalid");
+            }
+            if let Some(index) = index {
+                command.env("GIT_INDEX_FILE", index);
+            }
+            command.output().unwrap()
+        }
+
+        #[track_caller]
+        fn git(&self, args: &[&str]) -> String {
+            let output = self.run(args, None);
+            assert!(output.status.success(), "git {args:?}: {output:?}");
+            String::from_utf8(output.stdout).unwrap().trim().to_string()
+        }
+
+        fn write(&self, name: &str, text: impl AsRef<[u8]>) {
+            let path = self.folder.path().join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+
+        fn remove(&self, name: &str) {
+            fs::remove_file(self.folder.path().join(name)).unwrap();
+        }
+
+        fn commit(&self, message: &str) -> String {
+            self.git(&["add", "-A"]);
+            self.git(&["commit", "-q", "--allow-empty", "-m", message]);
+            self.git(&["rev-parse", "HEAD"])
+        }
+
+        fn review(&mut self, base: &ReviewBase) -> Result<Review, ReviewError> {
+            review(self.folder.path(), base, &mut self.work)
+        }
+
+        #[track_caller]
+        fn against(&mut self, base: &str) -> Review {
+            self.review(&ReviewBase::Named(base.into())).unwrap()
+        }
+
+        /// What `git add -A` in a copy of the index would change of `commit`.
+        fn as_git_has_it(&self, commit: &str) -> BTreeMap<String, Told> {
+            let git = self.folder.path().join(".git");
+            let index = git.join("index-of-the-test");
+            if git.join("index").exists() {
+                fs::copy(git.join("index"), &index).unwrap();
+            }
+            let git = |args: &[&str]| {
+                let output = self.run(args, Some(&index));
+                assert!(output.status.success(), "git {args:?}: {output:?}");
+                String::from_utf8(output.stdout).unwrap()
+            };
+            git(&["-c", "advice.addEmbeddedRepo=false", "add", "-A"]);
+            let diff = |what: &str| {
+                git(&["diff", "--cached", "-M", "-l0", "-z", what, commit])
+            };
+            let mut files = BTreeMap::new();
+            let kinds = diff("--name-status");
+            let mut words = kinds.split_terminator('\0');
+            while let Some(kind) = words.next() {
+                let mut path = || words.next().unwrap().to_string();
+                let first = path();
+                let (letter, old, path) = match kind.chars().next().unwrap() {
+                    'R' if kind == "R100" => ('r', Some(first), path()),
+                    'R' => ('R', Some(first), path()),
+                    'T' => ('M', None, first),
+                    letter => (letter, None, first),
+                };
+                files.insert(path, (letter, old, None));
+            }
+            let counts = diff("--numstat");
+            let mut words = counts.split_terminator('\0');
+            while let Some(line) = words.next() {
+                let mut parts = line.splitn(3, '\t');
+                let mut part = || parts.next().unwrap();
+                let (added, removed) = (part().parse(), part().parse());
+                let path = match part() {
+                    "" => words.nth(1).unwrap(),
+                    path => path,
+                };
+                let lines = added.ok().zip(removed.ok());
+                files.get_mut(path).unwrap().2 = lines;
+            }
+            fs::remove_file(index).unwrap();
+            files
+        }
+
+        fn told(&self, review: &Review) -> BTreeMap<String, Told> {
+            let name = |path: &Path| {
+                let path = path.strip_prefix(self.folder.path()).unwrap();
+                path.to_str().unwrap().replace('\\', "/")
+            };
+            let mut files = BTreeMap::new();
+            for file in &review.files {
+                let (letter, old) = match &file.diff {
+                    FileDiff::Added(_) => ('A', None),
+                    FileDiff::Deleted(_) => ('D', None),
+                    FileDiff::Modified(_) => ('M', None),
+                    FileDiff::Renamed { old, edited, .. } => {
+                        (if *edited { 'R' } else { 'r' }, Some(name(old)))
+                    }
+                };
+                let lines = file.lines.map(|lines| (lines.added, lines.removed));
+                let path = name(file.diff.path());
+                let before = files.insert(path, (letter, old, lines));
+                assert!(before.is_none(), "one entry for a path: {review:?}");
+            }
+            files
+        }
+
+        /// Claims that the list against `base` is git's own, twice, of which the second time has
+        /// what the first has found.
+        #[track_caller]
+        fn assert_is_gits(&mut self, base: &str, when: &str) -> Review {
+            let index = self.folder.path().join(".git/index");
+            let index = || fs::read(&index).ok();
+            let status = self.git(&["status", "--porcelain"]);
+            let index_before = index();
+            let mut last = None;
+            for time in ["first", "again"] {
+                let review = self.against(base);
+                let commit = review.commit.clone().unwrap();
+                let bases = self.run(&["merge-base", "--all", "HEAD", base], None);
+                let bases = String::from_utf8(bases.stdout).unwrap();
+                match review.is_related {
+                    true => assert!(bases.contains(&commit), "{when}, {time}"),
+                    false => assert_eq!(bases, "", "{when}, {time}"),
+                }
+                assert_eq!(
+                    self.told(&review),
+                    self.as_git_has_it(&commit),
+                    "{when}, {time}: here, then git's own. git status:\n{status}"
+                );
+                last = Some(review);
+            }
+            assert!(index() == index_before, "{when}: the index is written");
+            last.unwrap()
+        }
+    }
+
+    /// 40 lines that no other `name` has.
+    fn lines(name: &str) -> String {
+        (0..40).map(|n| format!("{name} has line {n}\n")).collect()
+    }
+
+    struct Random(u64);
+
+    impl Random {
+        fn below(&mut self, n: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 % n as u64) as usize
+        }
+
+        fn of<T: Clone>(&mut self, all: &[T]) -> Option<T> {
+            (!all.is_empty()).then(|| all[self.below(all.len())].clone())
+        }
+    }
+
+    /// Does one thing to the files or in git, and says which.
+    fn step(repo: &Repo, random: &mut Random, n: usize) -> String {
+        let folder = repo.folder.path();
+        let files: Vec<String> = walk(folder);
+        let texts: Vec<String> = files
+            .iter()
+            .filter(|name| {
+                let path = folder.join(name);
+                !path.is_symlink()
+                    && fs::read(path).is_ok_and(|text| text.contains(&b'\n'))
+            })
+            .cloned()
+            .collect();
+        let new_name = |random: &mut Random| {
+            let of = ["", "sub/", "deep/er/", "out/"][random.below(4)];
+            format!(
+                "{of}{}.{}",
+                random.below(12),
+                ["txt", "log"][random.below(2)]
+            )
+        };
+        let is_free = |name: &str| folder.join(name).symlink_metadata().is_err();
+        match random.below(16) {
+            0..=2 => {
+                let name = new_name(random);
+                repo.write(&name, lines(&format!("text {n}")));
+                format!("write {name}")
+            }
+            // Always in the first lines, so that much stays as it was.
+            3..=5 => {
+                let Some(name) = random.of(&texts) else {
+                    return String::new();
+                };
+                let text = fs::read_to_string(folder.join(&name)).unwrap();
+                let mut lines: Vec<_> = text.lines().map(String::from).collect();
+                let at = random.below(if lines.len() < 36 { 1 } else { 6 });
+                match random.below(3) {
+                    0 if lines.len() > 36 => drop(lines.remove(at)),
+                    1 if (36..44).contains(&lines.len()) => {
+                        lines.insert(at, format!("new {n}"))
+                    }
+                    _ => lines[at] = format!("edited {n}"),
+                }
+                repo.write(&name, lines.join("\n") + "\n");
+                format!("edit {name}")
+            }
+            6 => {
+                let Some(name) = random.of(&files) else {
+                    return String::new();
+                };
+                repo.remove(&name);
+                format!("remove {name}")
+            }
+            7 | 8 => {
+                let (Some(old), new) = (random.of(&files), new_name(random)) else {
+                    return String::new();
+                };
+                if is_free(&new) {
+                    let to = folder.join(&new);
+                    fs::create_dir_all(to.parent().unwrap()).unwrap();
+                    fs::rename(folder.join(&old), to).unwrap();
+                }
+                format!("rename {old} {new}")
+            }
+            9 | 10 => {
+                let Some(name) = random.of(&files) else {
+                    return String::new();
+                };
+                repo.run(&["add", &name], None);
+                format!("add {name}")
+            }
+            11 => {
+                let Some(name) = random.of(&files) else {
+                    return String::new();
+                };
+                repo.run(&["rm", "-q", "--cached", "-f", &name], None);
+                format!("take {name} out of git")
+            }
+            12 => {
+                repo.write(&format!("{}.bin", random.below(3)), [0, n as u8]);
+                "a binary file".into()
+            }
+            13 => {
+                #[cfg(unix)]
+                if let Some(name) = random.of(&files) {
+                    use std::os::unix::fs::PermissionsExt;
+                    let path = folder.join(&name);
+                    if random.below(2) == 0 {
+                        fs::remove_file(&path).unwrap();
+                        let to = format!("nowhere {n}");
+                        std::os::unix::fs::symlink(to, &path).unwrap();
+                        return format!("link {name}");
+                    }
+                    if !path.is_symlink() {
+                        let mode = [0o644, 0o755][random.below(2)];
+                        let mode = fs::Permissions::from_mode(mode);
+                        fs::set_permissions(path, mode).unwrap();
+                        return format!("mode {name}");
+                    }
+                }
+                String::new()
+            }
+            14 => {
+                let is_all = random.below(2) == 0;
+                if is_all {
+                    repo.git(&["add", "-A"]);
+                }
+                let staged = ["commit", "-q", "--allow-empty", "-m", "staged"];
+                repo.run(&staged, None);
+                format!("commit, all: {is_all}")
+            }
+            _ => {
+                repo.run(&["merge", "-q", "-m", "merged", "main"], None);
+                "merge main".into()
+            }
+        }
+    }
+
+    /// The files in `folder` that are not git's.
+    fn walk(folder: &Path) -> Vec<String> {
+        let mut names = Vec::new();
+        let mut folders = vec![folder.to_path_buf()];
+        while let Some(next) = folders.pop() {
+            for entry in fs::read_dir(next).unwrap() {
+                let path = entry.unwrap().path();
+                if path.ends_with(".git") || path.ends_with(".gitignore") {
+                    continue;
+                }
+                match path.is_dir() && !path.is_symlink() {
+                    true => folders.push(path),
+                    false => {
+                        let name = path.strip_prefix(folder).unwrap();
+                        names.push(name.to_str().unwrap().replace('\\', "/"));
+                    }
+                }
+            }
+        }
+        names.sort();
+        names
+    }
+
+    fn walk_through(seed: u64) {
+        let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+        let mut repo = Repo::with(&["0.txt", "1.txt", "sub/2.txt", "3.log"]);
+        repo.write(".gitignore", "*.log\nout/\n");
+        repo.git(&["add", "-f", "3.log"]);
+        repo.commit("ignores");
+        for name in ["main", "work"] {
+            if name == "work" {
+                repo.git(&["checkout", "-q", "-b", "work", "HEAD~1"]);
+            }
+            for n in 0..3 {
+                // Short, so that a file in conflict is still much like the one of main.
+                let text = lines(&format!("{name} {n}"));
+                let kept = if name == "work" { 10 } else { 40 };
+                let text: String = text.split_inclusive('\n').take(kept).collect();
+                repo.write(&format!("{n}.txt"), text);
+            }
+            repo.commit(name);
+        }
+        let mut done = Vec::new();
+        for n in 0..25 {
+            done.push(step(&repo, &mut random, n));
+            repo.assert_is_gits("main", &format!("seed {seed}: {done:#?}"));
+        }
+    }
+
+    #[test]
+    fn the_list_is_that_of_git_whatever_was_done() {
+        let seeds = std::env::var("REVIEW_SEEDS").ok();
+        let seeds = seeds.map_or(12, |seeds| seeds.parse().unwrap());
+        thread::scope(|scope| {
+            for part in 0..4 {
+                scope.spawn(move || {
+                    (part..seeds).step_by(4).for_each(walk_through);
+                });
+            }
+        });
+    }
+
+    /// A file that was taken out of git and one that is ignored too, a mode, a link, a conflict.
+    #[test]
+    fn each_path_has_one_entry_whatever_became_of_it() {
+        let files = ["both.txt", "out.txt", "ignored.txt", "mode.sh", "link.txt"];
+        let mut repo = Repo::with(&files);
+        let first = repo.git(&["rev-parse", "HEAD"]);
+        for name in ["other", "main"] {
+            repo.git(&["checkout", "-q", "-B", name, &first]);
+            repo.write("both.txt", lines("both.txt") + name + "\n");
+            repo.commit(name);
+        }
+        repo.run(&["merge", "-q", "other"], None);
+        assert!(repo.git(&["status", "--porcelain"]).contains("UU both.txt"));
+        repo.write(".gitignore", "ignored.txt\n");
+        repo.git(&["rm", "-q", "--cached", "out.txt", "ignored.txt"]);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let folder = repo.folder.path();
+            let mode = fs::Permissions::from_mode(0o755);
+            fs::set_permissions(folder.join("mode.sh"), mode).unwrap();
+            repo.remove("link.txt");
+            std::os::unix::fs::symlink("mode.sh", folder.join("link.txt")).unwrap();
+        }
+        let review = repo.assert_is_gits(&first, "in a conflict");
+        let told = repo.told(&review);
+        // The two lines and git's three marks.
+        assert_eq!(told["both.txt"], ('M', None, Some((5, 0))));
+        assert_eq!(told["ignored.txt"], ('D', None, Some((0, 40))));
+        assert!(!told.contains_key("out.txt"), "it is on disk as it was");
+        #[cfg(unix)]
+        {
+            assert_eq!(told["mode.sh"], ('M', None, Some((0, 0))));
+            assert_eq!(told["link.txt"], ('M', None, Some((1, 40))));
+        }
+    }
+
+    /// Its path is not free, so the file with its text is a new one to git.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_left_a_link_in_its_place_was_not_renamed() {
+        let mut repo = Repo::with(&["a.txt", "c.txt"]);
+        let folder = repo.folder.path().to_path_buf();
+        // Renames are looked for where a file is gone.
+        repo.remove("c.txt");
+        fs::rename(folder.join("a.txt"), folder.join("b.txt")).unwrap();
+        std::os::unix::fs::symlink("b.txt", folder.join("a.txt")).unwrap();
+        let review = repo.assert_is_gits("HEAD", "a link to the new name");
+        assert_eq!(review.files.len(), 3);
+    }
+
+    /// git gives up at such a file, and the others are to be reviewed all the same.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_cannot_be_read_is_told_without_counts() {
+        let mut repo = Repo::with(&["a.txt", "gone.txt"]);
+        repo.write("a.txt", "");
+        repo.remove("gone.txt");
+        // Nobody can read it, root neither.
+        let socket = repo.folder.path().join("a-socket");
+        let _held = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        repo.write("locked.txt", lines("gone.txt"));
+        use std::os::unix::fs::PermissionsExt;
+        let none = fs::Permissions::from_mode(0);
+        let locked = repo.folder.path().join("locked.txt");
+        fs::set_permissions(&locked, none).unwrap();
+        let told = repo.against("HEAD");
+        let told = repo.told(&told);
+        assert_eq!(told["a.txt"], ('M', None, Some((0, 40))));
+        if fs::read(&locked).is_err() {
+            assert_eq!(told["locked.txt"], ('A', None, None));
+        }
+    }
+
+    #[test]
+    fn a_change_that_was_staged_and_taken_back_is_none() {
+        let mut repo = Repo::with(&["a.txt"]);
+        repo.write("a.txt", "staged\n");
+        repo.git(&["add", "a.txt"]);
+        repo.write("a.txt", lines("a.txt"));
+        assert_eq!(repo.assert_is_gits("HEAD", "taken back").files, []);
+    }
+
+    #[test]
+    fn the_ends_of_lines_are_as_git_has_them() {
+        let mut repo = Repo::with(&["a.txt", "b.txt", "old.txt"]);
+        repo.git(&["config", "core.autocrlf", "true"]);
+        let crlf = |name: &str| lines(name).replace('\n', "\r\n");
+        repo.write("a.txt", crlf("a.txt"));
+        repo.write("b.txt", crlf("b.txt") + "more\r\n");
+        repo.remove("old.txt");
+        repo.write("new.txt", crlf("old.txt"));
+        let review = repo.assert_is_gits("HEAD", "with autocrlf");
+        assert_eq!(review.files.len(), 2);
+    }
+
+    #[test]
+    fn a_repository_in_the_repository_is_one_new_entry() {
+        let mut repo = Repo::with(&["a.txt"]);
+        repo.git(&["init", "-q", "tools/inner"]);
+        repo.write("tools/inner/b.txt", "b\n");
+        let commit = ["-C", "tools/inner", "commit", "-q", "-m", "b"];
+        repo.git(&["-C", "tools/inner", "add", "b.txt"]);
+        repo.git(&commit);
+        let review = repo.against("HEAD");
+        assert_eq!(
+            review.files,
+            [ReviewFile {
+                diff: FileDiff::Added(repo.folder.path().join("tools/inner")),
+                lines: None,
+            }]
+        );
+        assert!(!format!("{review:?}").contains("inner/"), "{review:?}");
+
+        repo.commit("it is git's now");
+        repo.write("tools/inner/b.txt", "changed\n");
+        repo.assert_is_gits("HEAD", "a change in it that is not committed");
+        repo.git(&["-C", "tools/inner", "commit", "-q", "-a", "-m", "b2"]);
+        let review = repo.assert_is_gits("HEAD", "a commit in it");
+        assert_eq!(review.files.len(), 1);
+        fs::remove_dir_all(repo.folder.path().join("tools/inner")).unwrap();
+        fs::create_dir(repo.folder.path().join("tools/inner")).unwrap();
+        repo.assert_is_gits("HEAD", "not there, as after a clone");
+    }
+
+    #[test]
+    fn a_large_or_binary_file_has_no_counts() {
+        let mut repo = Repo::with(&["a.txt"]);
+        let line = "a line that is there many times\n";
+        let large = line.repeat(LARGEST_COUNTED as usize / line.len() + 1);
+        repo.write("large.txt", &large);
+        repo.write("less.txt", &large[line.len()..]);
+        repo.write("a.bin", [0, 1, 2]);
+        let review = repo.against("HEAD");
+        let told = repo.told(&review);
+        assert_eq!(told["large.txt"], ('A', None, None));
+        assert_eq!(told["a.bin"], ('A', None, None));
+        let lines = LARGEST_COUNTED as usize / line.len();
+        assert_eq!(told["less.txt"], ('A', None, Some((lines, 0))));
+        repo.commit("they are git's now");
+        repo.write("large.txt", large.replacen("many", "some", 1));
+        let review = repo.against("HEAD");
+        assert_eq!(repo.told(&review)["large.txt"], ('M', None, None));
+        repo.write("large.txt", &large);
+        assert_eq!(repo.against("HEAD").files, []);
+    }
+
+    /// Those with no counts are told right too.
+    #[test]
+    fn no_more_than_so_many_files_are_counted() {
+        let mut repo = Repo::with(&["z/moved.txt", "z/edited.txt", "z/back.txt"]);
+        repo.write("z/back.txt", "staged\n");
+        repo.git(&["add", "-A"]);
+        repo.write("z/back.txt", lines("z/back.txt"));
+        for n in 0..COUNTED_AT_MOST {
+            repo.write(&format!("many/{n}"), format!("{n}\n"));
+        }
+        let folder = repo.folder.path().join("z");
+        fs::rename(folder.join("moved.txt"), folder.join("new.txt")).unwrap();
+        repo.write("z/edited.txt", lines("z/edited.txt") + "more\n");
+        for time in ["first", "again"] {
+            let review = repo.against("HEAD");
+            let told = repo.told(&review);
+            assert_eq!(told.len(), COUNTED_AT_MOST + 2, "{time}");
+            let (many, z) = review.files.split_at(COUNTED_AT_MOST);
+            assert!(many.iter().all(|file| file.lines.is_some()), "{time}");
+            assert!(z.iter().all(|file| file.lines.is_none()), "{time}");
+            assert_eq!(told["z/edited.txt"], ('M', None, None), "{time}");
+            let old = Some("z/moved.txt".to_string());
+            assert_eq!(told["z/new.txt"], ('r', old, None), "{time}");
+        }
+    }
+
+    /// The name and the commit that automatic comes to.
+    #[track_caller]
+    fn assert_automatic(repo: &mut Repo, name: &str, commit: &str, when: &str) {
+        let review = repo.review(&ReviewBase::Automatic).unwrap();
+        let commit = repo.git(&["rev-parse", commit]);
+        assert!(review.is_related, "{when}");
+        assert_eq!(
+            (&review.base[..], review.commit),
+            (name, Some(commit)),
+            "{when}"
+        );
+    }
+
+    /// One with a commit on `main`, and a remote that has it as its `HEAD`.
+    fn with_a_remote() -> Repo {
+        let repo = Repo::with(&["a.txt"]);
+        repo.git(&["remote", "add", "origin", "https://example.invalid/a.git"]);
+        repo.git(&["update-ref", "refs/remotes/origin/main", "main"]);
+        let head = "refs/remotes/origin/HEAD";
+        repo.git(&["symbolic-ref", head, "refs/remotes/origin/main"]);
+        repo
+    }
+
+    #[test]
+    fn automatic_takes_the_default_branch_that_is_nearest() {
+        let mut repo = with_a_remote();
+        assert_automatic(&mut repo, "origin/main", "main", "all are the same");
+        repo.commit("not pushed");
+        assert_automatic(&mut repo, "origin/main", "main~1", "main is ahead");
+
+        repo.git(&["checkout", "-q", "-b", "work", "origin/main"]);
+        repo.commit("of main, in another clone");
+        repo.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        repo.commit("work");
+        assert_automatic(&mut repo, "origin/main", "work~1", "main is stale");
+        repo.git(&["checkout", "-q", "--detach"]);
+        assert_automatic(&mut repo, "origin/main", "work~1", "detached");
+        repo.git(&["branch", "-f", "main", "HEAD~1"]);
+        assert_automatic(&mut repo, "origin/main", "work~1", "a tie");
+        repo.commit("more");
+        repo.git(&["branch", "-f", "main", "HEAD~1"]);
+        assert_automatic(&mut repo, "main", "HEAD~1", "main is nearer");
+    }
+
+    #[test]
+    fn automatic_goes_by_what_the_remote_says() {
+        let mut repo = with_a_remote();
+        repo.git(&["branch", "-m", "main", "trunk"]);
+        repo.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+        repo.git(&["update-ref", "refs/remotes/origin/trunk", "HEAD"]);
+        let head = "refs/remotes/origin/HEAD";
+        repo.git(&["symbolic-ref", head, "refs/remotes/origin/trunk"]);
+        repo.commit("work");
+        assert_automatic(&mut repo, "origin/trunk", "HEAD~1", "another name");
+        repo.git(&["update-ref", "refs/remotes/origin/master", "HEAD~1"]);
+        repo.git(&["update-ref", "refs/remotes/origin/main", "HEAD~1"]);
+        assert_automatic(&mut repo, "origin/trunk", "HEAD~1", "a tie");
+        repo.git(&["symbolic-ref", "-d", head]);
+        assert_automatic(&mut repo, "origin/main", "HEAD~1", "main, then master");
+
+        repo.git(&["remote", "add", "alice", "https://example.invalid/b.git"]);
+        repo.git(&["update-ref", "refs/remotes/alice/main", "HEAD~1"]);
+        assert_automatic(&mut repo, "origin/main", "HEAD~1", "origin goes first");
+    }
+
+    #[test]
+    fn automatic_does_without_a_remote_and_without_a_branch() {
+        let mut repo = Repo::with(&["a.txt"]);
+        assert_automatic(&mut repo, "HEAD", "HEAD", "main alone");
+        repo.git(&["checkout", "-q", "-b", "work"]);
+        repo.commit("work");
+        assert_automatic(&mut repo, "main", "main", "no remote");
+        repo.git(&["checkout", "-q", "--orphan", "alone"]);
+        repo.commit("alone");
+        assert_automatic(&mut repo, "HEAD", "HEAD", "nothing in common with main");
+        let review = repo.assert_is_gits("main", "by its name");
+        assert!(!review.is_related);
+        assert_eq!(review.commit.unwrap(), repo.git(&["rev-parse", "main"]));
+    }
+
+    #[test]
+    fn without_a_commit_every_file_is_new() {
+        let mut repo = Repo::new();
+        repo.write("a.txt", "one\ntwo\n");
+        repo.write("b.txt", "one\n");
+        repo.git(&["add", "a.txt"]);
+        for base in [ReviewBase::Automatic, ReviewBase::Named("HEAD".into())] {
+            let review = repo.review(&base).unwrap();
+            assert_eq!((&review.base[..], &review.commit), ("HEAD", &None));
+            let told = repo.told(&review);
+            let new = |lines| ('A', None, Some((lines, 0)));
+            let names = [("a.txt".to_string(), new(2)), ("b.txt".into(), new(1))];
+            assert_eq!(told, BTreeMap::from(names));
+        }
+    }
+
+    #[test]
+    fn a_base_is_any_name_that_git_knows() {
+        let mut repo = Repo::with(&["a.txt"]);
+        repo.git(&["tag", "-a", "v1", "-m", "v1"]);
+        repo.git(&["branch", "side"]);
+        let first = repo.commit("second");
+        let parted = repo.git(&["rev-parse", "side"]);
+        repo.commit("third");
+        for (base, commit) in [
+            ("v1", &parted),
+            ("side", &parted),
+            ("HEAD~1", &first),
+            (&first[..9], &first),
+        ] {
+            let review = repo.against(base);
+            assert_eq!(review.base, base);
+            assert_eq!(review.commit.as_ref(), Some(commit), "{base}");
+        }
+        repo.git(&["branch", "-D", "side"]);
+        for gone in ["side", "", "no such name", "HEAD:a.txt"] {
+            let gone = gone.to_string();
+            let told = repo.review(&ReviewBase::Named(gone.clone()));
+            assert_eq!(told, Err(ReviewError::UnknownBase(gone)));
+        }
+    }
+
+    #[test]
+    fn a_workspace_can_be_a_folder_of_the_repository() {
+        let repo = Repo::with(&["in/a.txt", "b.txt"]);
+        repo.write("in/a.txt", "");
+        repo.write("b.txt", "");
+        let workspace = repo.folder.path().join("in");
+        let base = ReviewBase::Automatic;
+        let review = review(&workspace, &base, &mut Work::default()).unwrap();
+        let paths: Vec<_> = review.files.iter().map(|f| f.diff.path()).collect();
+        let is_there = |path: &&std::path::PathBuf| path.exists();
+        assert!(paths.len() == 2 && paths.iter().all(is_there), "{paths:?}");
+        assert!(paths.contains(&&workspace.join("a.txt")), "{paths:?}");
+    }
+
+    /// The reviews that `core_rpc` was told of since.
+    fn heard(core_rpc: &CoreRpcHandler) -> Vec<(ReviewBase, usize)> {
+        let of = |rpc| match rpc {
+            CoreRpc::Notification(rpc) => match *rpc {
+                CoreNotification::Review { base, review } => {
+                    Some((base, review.unwrap().files.len()))
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        core_rpc.rx().try_iter().filter_map(of).collect()
+    }
+
+    #[test]
+    fn the_app_is_told_at_first_and_when_the_answer_is_another() {
+        let repo = Repo::with(&["a.txt"]);
+        let core_rpc = CoreRpcHandler::new();
+        let reviews = Reviews::default();
+        let look = || {
+            reviews.look(repo.folder.path(), &core_rpc);
+            heard(&core_rpc)
+        };
+        let automatic = ReviewBase::Automatic;
+        assert_eq!(look(), []);
+        assert_eq!(reviews.work.lock().runs, 0, "no base, no work");
+        reviews.want(Some(automatic.clone()));
+        assert_eq!(look(), [(automatic.clone(), 0)]);
+        assert_eq!(look(), []);
+        repo.write("a.txt", "");
+        assert_eq!(look(), [(automatic.clone(), 1)]);
+        reviews.want(Some(automatic.clone()));
+        assert_eq!(look(), [(automatic, 1)], "asked for anew");
+        reviews.want(None);
+        repo.write("b.txt", "");
+        let runs = reviews.work.lock().runs;
+        assert_eq!(look(), []);
+        assert_eq!(reviews.work.lock().runs, runs, "it has ended");
+    }
+
+    #[test]
+    fn a_burst_of_news_makes_two_runs_at_most() {
+        let repo = Repo::with(&["a.txt"]);
+        let core_rpc = CoreRpcHandler::new();
+        let reviews = Reviews::default();
+        reviews.want(Some(ReviewBase::Automatic));
+        thread::scope(|scope| {
+            // As one that runs.
+            let runs = reviews.work.lock();
+            let look = || reviews.look(repo.folder.path(), &core_rpc);
+            let looks: Vec<_> = (0..20).map(|_| scope.spawn(look)).collect();
+            while reviews.looks.load(Ordering::SeqCst) < 20 {
+                thread::yield_now();
+            }
+            repo.write("a.txt", "");
+            drop(runs);
+            looks.into_iter().for_each(|look| look.join().unwrap());
+        });
+        assert_eq!(reviews.work.lock().runs, 1);
+        assert_eq!(heard(&core_rpc), [(ReviewBase::Automatic, 1)]);
+    }
+
+    /// The parting commit is worked out again only when one of the two is another.
+    #[test]
+    fn what_was_found_is_kept_for_as_long_as_it_holds() {
+        let mut repo = Repo::with(&["a.txt", "b.txt"]);
+        repo.git(&["checkout", "-q", "-b", "work"]);
+        repo.write("a.txt", "one\n");
+        repo.write("b.txt", "one\n");
+        let commit = repo.commit("work");
+        thread::sleep(super::ROUNDED_TO * 2);
+        repo.against("main");
+        let of = |repo: &Repo| (repo.work.partings.found, repo.work.seen.counted);
+        let first = of(&repo);
+        assert_eq!(first, (1, 2));
+        repo.against("main");
+        assert_eq!(of(&repo), first);
+        repo.write("a.txt", "two\n");
+        repo.against("main");
+        assert_eq!(of(&repo), (1, 3), "one file was written");
+        repo.git(&["commit", "-q", "--allow-empty", "-m", "more"]);
+        repo.against("main");
+        assert_eq!(of(&repo).0, 2, "HEAD has moved");
+        repo.git(&["branch", "-f", "main", &commit]);
+        repo.against("main");
+        assert_eq!(of(&repo).0, 3, "main has moved");
+    }
+}

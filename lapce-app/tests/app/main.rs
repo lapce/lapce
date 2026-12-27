@@ -14,6 +14,7 @@ mod driver;
 mod first_line;
 mod language_server;
 mod line_errors;
+mod review;
 mod terminal;
 mod tests;
 mod wrapped;
