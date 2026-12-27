@@ -6,6 +6,7 @@ pub mod disk;
 pub mod dispatch;
 pub mod plugin;
 mod quiet_paths;
+mod review;
 pub mod terminal;
 pub mod watcher;
 
