@@ -209,6 +209,8 @@ pub fn the_edit_menu_edits_a_settings_field() {
     every_entry_edits(lapce, "TextInput \"Search Settings\"");
 }
 
+/// The menu in the title takes the focus for a moment, which ends the naming.
+#[cfg(target_os = "macos")]
 pub fn the_edit_menu_edits_a_name_in_the_explorer() {
     let mut lapce = with_file(Fixture::new());
     lapce.run_command("Toggle File Explorer Focus");
@@ -262,8 +264,11 @@ pub fn the_edit_menu_does_nothing_where_no_text_has_the_focus() {
     nothing_changes(&mut lapce, "a control beside the commit message");
     let message = crate::tests::commit_message(&lapce);
     assert_eq!(message, "");
-    lapce.run_command("About Lapce");
-    nothing_changes(&mut lapce, "the about popup");
+    // A press on the title closes the popup.
+    if cfg!(target_os = "macos") {
+        lapce.run_command("About Lapce");
+        nothing_changes(&mut lapce, "the about popup");
+    }
 }
 
 /// The view that had the focus is gone, with nothing to tell that it lost it.

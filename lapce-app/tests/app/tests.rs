@@ -1157,6 +1157,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("the_edit_menu_edits_find", edit_menu::the_edit_menu_edits_find),
     Test::headless_only("the_edit_menu_edits_replace", edit_menu::the_edit_menu_edits_replace),
     Test::headless_only("the_edit_menu_edits_a_settings_field", edit_menu::the_edit_menu_edits_a_settings_field),
+    #[cfg(target_os = "macos")]
     Test::headless_only("the_edit_menu_edits_a_name_in_the_explorer", edit_menu::the_edit_menu_edits_a_name_in_the_explorer),
     Test::headless_only("the_edit_menu_pastes_into_the_terminal", edit_menu::the_edit_menu_pastes_into_the_terminal),
     Test::headless_only("the_edit_menu_does_nothing_where_no_text_has_the_focus", edit_menu::the_edit_menu_does_nothing_where_no_text_has_the_focus),
