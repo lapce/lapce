@@ -848,6 +848,10 @@ pub const ALL: &[Test] = &[
         run_and_debug_waits_for_the_text_of_run_toml,
     ),
     Test::headless_only(
+        "the_palette_shows_items_that_come_after_its_input_and_opens_what_it_shows",
+        the_palette_shows_items_that_come_after_its_input_and_opens_what_it_shows,
+    ),
+    Test::headless_only(
         "a_late_run_toml_leaves_another_palettes_items",
         a_late_run_toml_leaves_another_palettes_items,
     ),
@@ -8355,6 +8359,47 @@ fn a_late_run_toml_leaves_another_palettes_items() {
         !has_node(&outline, "ListBoxOption \"Run git\""),
         "{outline}"
     );
+}
+
+/// The files can come after a letter that was typed for them, while the commands still show.
+fn the_palette_shows_items_that_come_after_its_input_and_opens_what_it_shows() {
+    use floem::reactive::SignalUpdate;
+    use lapce_app::palette::item::{PaletteItem, PaletteItemContent};
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    lapce.settle();
+    lapce.press_command_key("p", &["shift"]);
+    lapce.settle();
+    lapce.type_text("a");
+    lapce.settle();
+    let commands = lapce.snapshot();
+    assert!(has_node(&commands, "ListBoxOption"), "{commands}");
+    let full_path = lapce.fixture.workspace().join("a.txt");
+    read_first_tab(&lapce, move |tab| {
+        let content = PaletteItemContent::File {
+            path: "a.txt".into(),
+            full_path,
+        };
+        let item = PaletteItem {
+            content,
+            filter_text: "a.txt".to_string(),
+            score: 0,
+            indices: Vec::new(),
+        };
+        tab.palette.items.set(im::vector![item]);
+    });
+    lapce.settle();
+    let outline = lapce.snapshot();
+    let rows: Vec<&str> = nodes(&outline)
+        .filter(|node| node.starts_with("ListBoxOption"))
+        .collect();
+    assert!(
+        rows.len() == 1 && rows[0].starts_with("ListBoxOption \"a.txt\""),
+        "{rows:?}"
+    );
+    lapce.press_key("Enter", &[]);
+    lapce.settle();
+    let outline = lapce.snapshot();
+    assert!(has_node(&outline, "Tab \"a.txt\""), "{outline}");
 }
 
 fn a_restarted_run_asks_for_run_toml_and_waits() {
