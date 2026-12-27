@@ -750,7 +750,7 @@ impl View for TextInput {
         }
     }
 
-    fn event_capture(&mut self, cx: &mut EventCx) -> EventPropagation {
+    fn event(&mut self, cx: &mut EventCx) -> EventPropagation {
         self.sync_layout();
         let text_offset = self.text_viewport.origin().to_vec2();
         let event = cx.event.clone();

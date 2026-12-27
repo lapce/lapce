@@ -753,3 +753,38 @@ pub fn a_right_click_on_what_is_selected_in_a_terminal_copies_it() {
         pass_time(&mut shown.lapce, 2000);
     }
 }
+
+pub fn a_single_line_field_is_edited_by_the_pointer() {
+    let mut lapce = Lapce::start(two_files());
+    lapce.settle();
+    lapce.press_command_key("p", &[]);
+    lapce.settle();
+    lapce.type_text("alpha beta");
+    lapce.settle();
+    let written = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| {
+            tab.palette
+                .input_editor
+                .doc()
+                .buffer
+                .with_untracked(|b| b.to_string())
+        })
+    };
+    let outline = lapce.snapshot();
+    let field = nodes(&outline)
+        .find(|node| node.starts_with("TextInput") && node.contains(" focused "))
+        .and_then(bounds)
+        .expect("the field");
+    let (left, row) = (field.0 + 10.0, field.1 + field.3 / 2.0);
+    lapce.click_at(left + 1.0, row);
+    lapce.settle();
+    lapce.type_text(">");
+    lapce.settle();
+    assert_eq!(written(&lapce), ">alpha beta");
+    lapce.pointer_down("primary", left + 1.0, row);
+    move_pointer(&lapce, left + field.2 / 2.0, row);
+    lapce.pointer_up("primary", left + field.2 / 2.0, row);
+    lapce.type_text("x");
+    lapce.settle();
+    assert_eq!(written(&lapce), "x");
+}
