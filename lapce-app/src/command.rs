@@ -644,6 +644,10 @@ pub enum InternalCommand {
         path: PathBuf,
     },
     MakeConfirmed,
+    /// Edits what has the focus, as the command's key would.
+    EditInFocus {
+        command: EditCommand,
+    },
     /// Shows the file at `path` beside the one that was at `old` in the commit `version`, which is
     /// [`HEAD`](lapce_rpc::source_control::HEAD) or an id.
     OpenFileChanges {

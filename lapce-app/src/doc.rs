@@ -11,7 +11,7 @@ use std::{
 };
 
 use floem::{
-    Timer, ViewId,
+    Timer,
     peniko::Color,
     reactive::{
         Effect, ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith,
@@ -84,6 +84,7 @@ use crate::{
     diagnostics::{DiagnosticData, Diagnostics, EditorDiagnostic},
     editor::{EditorData, compute_screen_lines, gutter::FoldingRanges},
     find::{Find, FindProgress, FindResult},
+    focus_target::FocusedField,
     history::DocumentHistory,
     keypress::KeyPressFocus,
     main_split::Editors,
@@ -2952,7 +2953,7 @@ fn syntax_prev_unmatched(
 
 fn should_blink(
     focus: RwSignal<Focus>,
-    keyboard_focus: RwSignal<Option<ViewId>>,
+    keyboard_focus: RwSignal<Option<FocusedField>>,
 ) -> impl Fn() -> bool {
     move || {
         let Some(focus) = focus.try_get_untracked() else {
@@ -2969,7 +2970,7 @@ fn should_blink(
             return true;
         }
 
-        if keyboard_focus.get_untracked().is_some() {
+        if keyboard_focus.with_untracked(|field| field.is_some()) {
             return true;
         }
         false

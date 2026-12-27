@@ -3,8 +3,9 @@ use std::rc::Rc;
 use floem::{
     AnyView, IntoView,
     accesskit::Role,
+    event::listener,
     menu::Menu,
-    reactive::{RwSignal, SignalGet},
+    reactive::{RwSignal, SignalGet, SignalUpdate},
     style::{CursorColor, CursorStyle, SelectionColor},
     views::{Decorators, TextArea, TextFieldHandle, TextInput},
 };
@@ -13,7 +14,7 @@ use lapce_core::command::EditCommand;
 use crate::{
     command::{CommandKind, LapceCommand, LapceWorkbenchCommand},
     config::color::LapceColor,
-    focus_target::{FocusTarget, focus_target_view},
+    focus_target::{FocusTarget, FocusedField, focus_target_view},
     window_tab::CommonData,
 };
 
@@ -68,6 +69,10 @@ impl IntoView for TextField {
         let config = self.common.config;
         let common = self.common.clone();
         let name = self.name;
+        let id = field.id();
+        let keyboard_focus = common.keyboard_focus;
+        let edit: Rc<dyn Fn(EditCommand)> =
+            Rc::new(move |command| run_edit(&handle, command));
         focus_target_view(
             field,
             common.focus_targets,
@@ -75,6 +80,13 @@ impl IntoView for TextField {
             role,
             move || name.to_string(),
         )
+        .on_event_cont(listener::FocusGained, move |_, _| {
+            keyboard_focus.set(Some(FocusedField::new(id, edit.clone())));
+        })
+        .on_event_cont(listener::FocusLost, move |_, _| {
+            FocusedField::leave(keyboard_focus, id);
+        })
+        .on_cleanup(move || FocusedField::leave(keyboard_focus, id))
         .context_menu(move || edit_menu(handle, &common))
         .style(move |s| {
             let config = config.get();
@@ -91,17 +103,28 @@ impl IntoView for TextField {
     }
 }
 
+fn run_edit(field: &TextFieldHandle, command: EditCommand) {
+    match command {
+        EditCommand::ClipboardCut => field.cut(),
+        EditCommand::ClipboardCopy => field.copy(),
+        EditCommand::ClipboardPaste => field.paste(),
+        EditCommand::Undo => field.undo(),
+        EditCommand::Redo => field.redo(),
+        _ => {}
+    }
+}
+
 fn edit_menu(field: TextFieldHandle, common: &CommonData) -> Menu {
     let lapce_command = common.lapce_command;
     let label = |kind: &CommandKind| kind.desc().unwrap_or(kind.str());
-    let edits: [(_, fn(&TextFieldHandle)); 3] = [
-        (EditCommand::ClipboardCut, TextFieldHandle::cut),
-        (EditCommand::ClipboardCopy, TextFieldHandle::copy),
-        (EditCommand::ClipboardPaste, TextFieldHandle::paste),
+    let edits = [
+        EditCommand::ClipboardCut,
+        EditCommand::ClipboardCopy,
+        EditCommand::ClipboardPaste,
     ];
-    let menu = edits.into_iter().fold(Menu::new(), |menu, (edit, run)| {
-        menu.item(label(&CommandKind::Edit(edit)), |item| {
-            item.action(move || run(&field))
+    let menu = edits.into_iter().fold(Menu::new(), |menu, edit| {
+        menu.item(label(&CommandKind::Edit(edit.clone())), |item| {
+            item.action(move || run_edit(&field, edit.clone()))
         })
     });
     let palette = CommandKind::Workbench(LapceWorkbenchCommand::PaletteCommand);

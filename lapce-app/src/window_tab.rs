@@ -32,7 +32,7 @@ use im::HashMap;
 use indexmap::IndexMap;
 use itertools::Itertools;
 use lapce_core::{
-    command::FocusCommand,
+    command::{EditCommand, FocusCommand},
     cursor::CursorAffinity,
     directory::Directory,
     meta,
@@ -77,7 +77,7 @@ use crate::{
     editor_tab::EditorTabChild,
     file_explorer::data::FileExplorerData,
     find::Find,
-    focus_target::{FocusTarget, FocusTargets},
+    focus_target::{FocusTarget, FocusTargets, FocusedField},
     global_search::GlobalSearchData,
     hover::HoverData,
     id::{WindowMessageId, WindowTabId},
@@ -164,7 +164,7 @@ pub struct CommonData {
     pub mouse_hover_timer: RwSignal<Option<Timer>>,
     pub breakpoints: RwSignal<BTreeMap<PathBuf, BTreeMap<usize, LapceBreakpoint>>>,
     // the current focused view which will receive keyboard events
-    pub keyboard_focus: RwSignal<Option<ViewId>>,
+    pub keyboard_focus: RwSignal<Option<FocusedField>>,
     pub focus_targets: FocusTargets,
     pub window_common: Rc<WindowCommonData>,
 }
@@ -1739,6 +1739,9 @@ impl WindowTabData {
             InternalCommand::ReloadConfig => {
                 self.reload_config();
             }
+            InternalCommand::EditInFocus { command } => {
+                self.edit_in_focus(command);
+            }
             InternalCommand::UpdateLogLevel { level } => {
                 // TODO: implement logging panel, runtime log level change
                 debug!("{level}");
@@ -2642,6 +2645,45 @@ impl WindowTabData {
         comes_first && self.key_down(event)
     }
 
+    /// Runs `run` with what Lapce sends keys to for its focus, untracked.
+    fn with_key_focus<R>(
+        &self,
+        run: impl FnOnce(&dyn KeyPressFocus) -> R,
+    ) -> Option<R> {
+        Some(match self.common.focus.get_untracked() {
+            Focus::Workbench => run(&self.main_split.key_editor()?),
+            Focus::Palette => run(&self.palette),
+            Focus::CodeAction => run(&self.code_action.get_untracked()),
+            Focus::Rename => run(&self.rename),
+            Focus::AboutPopup => run(&self.about_data),
+            Focus::Panel(PanelKind::Terminal) => {
+                run(&self.terminal.active_tab(false)?.active_terminal(false)?)
+            }
+            Focus::Panel(PanelKind::Search) => run(&self.global_search),
+            Focus::Panel(PanelKind::Plugin) => run(&self.plugin),
+            Focus::Panel(PanelKind::SourceControl) => run(&self.source_control),
+            Focus::Panel(_) => return None,
+        })
+    }
+
+    /// Edits what has the focus as the command's key would, and nothing if that has no text.
+    pub fn edit_in_focus(&self, command: EditCommand) {
+        if self.alert_data.active.get_untracked() {
+            return;
+        }
+        if let Some(field) = self.common.keyboard_focus.get_untracked() {
+            field.edit(command);
+            return;
+        }
+        let command = LapceCommand {
+            kind: CommandKind::Edit(command),
+            data: None,
+        };
+        self.with_key_focus(|focus| {
+            focus.run_command(&command, None, Modifiers::empty())
+        });
+    }
+
     pub fn key_down<'a>(&self, event: impl Into<EventRef<'a>> + Copy) -> bool {
         if self.alert_data.active.get_untracked() {
             return false;
@@ -2650,26 +2692,10 @@ impl WindowTabData {
         let keypress = self.common.keypress.get_untracked();
         let handle = match focus {
             Focus::Workbench => self.main_split.key_down(event, &keypress),
-            Focus::Palette => Some(keypress.key_down(event, &self.palette)),
-            Focus::CodeAction => {
-                let code_action = self.code_action.get_untracked();
-                Some(keypress.key_down(event, &code_action))
-            }
-            Focus::Rename => Some(keypress.key_down(event, &self.rename)),
-            Focus::AboutPopup => Some(keypress.key_down(event, &self.about_data)),
             Focus::Panel(PanelKind::Terminal) => {
                 self.terminal.key_down(event, &keypress)
             }
-            Focus::Panel(PanelKind::Search) => {
-                Some(keypress.key_down(event, &self.global_search))
-            }
-            Focus::Panel(PanelKind::Plugin) => {
-                Some(keypress.key_down(event, &self.plugin))
-            }
-            Focus::Panel(PanelKind::SourceControl) => {
-                Some(keypress.key_down(event, &self.source_control))
-            }
-            _ => None,
+            _ => self.with_key_focus(|focus| keypress.key_down(event, focus)),
         };
 
         if let Some(handle) = &handle {

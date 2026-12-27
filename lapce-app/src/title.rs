@@ -10,28 +10,46 @@ use floem::{
     views::{Decorators, DragWindowArea, Empty, Label, Stack, Svg},
     window::Window,
 };
-use lapce_core::meta;
+use lapce_core::{command::EditCommand, meta};
 use lapce_rpc::proxy::ProxyStatus;
 
 use crate::{
     app::{clickable_icon, not_clickable_icon, tooltip_label, window_menu},
-    command::{LapceCommand, LapceWorkbenchCommand, WindowCommand},
+    command::{InternalCommand, LapceWorkbenchCommand, WindowCommand},
     config::{LapceConfig, color::LapceColor, icon::LapceIcons},
     listener::Listener,
     main_split::MainSplitData,
     update::ReleaseInfo,
-    window_tab::WindowTabData,
+    window_tab::{CommonData, WindowTabData},
     workspace::LapceWorkspace,
 };
 
-fn left(
-    workspace: Arc<LapceWorkspace>,
-    lapce_command: Listener<LapceCommand>,
-    workbench_command: Listener<LapceWorkbenchCommand>,
-    config: ReadSignal<Arc<LapceConfig>>,
-    proxy_status: RwSignal<Option<ProxyStatus>>,
-    num_window_tabs: Memo<usize>,
-) -> impl View {
+/// Edits by a menu what has the focus as the menu opens, and gives it the focus back. On Linux
+/// the menu is a view that has the focus while it is open.
+pub fn edit_what_has_the_focus(
+    common: &CommonData,
+) -> impl Fn(EditCommand) + Clone + 'static {
+    let keyboard_focus = common.keyboard_focus;
+    let internal_command = common.internal_command;
+    let field = keyboard_focus.get_untracked();
+    move |command| {
+        if let Some(field) = &field
+            && field.request_focus()
+        {
+            keyboard_focus.set(Some(field.clone()));
+        }
+        internal_command.send(InternalCommand::EditInFocus { command });
+    }
+}
+
+fn left(workspace: Arc<LapceWorkspace>, common: Rc<CommonData>) -> impl View {
+    let lapce_command = common.lapce_command;
+    let workbench_command = common.workbench_command;
+    let menu_common = common.clone();
+    let config = common.config;
+    let proxy_status = common.proxy_status;
+    let num_window_tabs = common.window_common.num_window_tabs;
+    let last_focused = common.window_common.last_focused.clone();
     let is_local = workspace.kind.is_local();
     let is_macos = cfg!(target_os = "macos");
     Stack::new()
@@ -64,7 +82,16 @@ fn left(
                 || "Menu",
                 config,
             )
-            .popout_menu(move || window_menu(lapce_command, workbench_command))
+            .popout_menu(move || {
+                let edit = edit_what_has_the_focus(&menu_common);
+                window_menu(lapce_command, workbench_command, edit)
+            })
+            // The press takes the focus from what the entries of Edit are meant for.
+            .on_event_cont(listener::PointerDown, move |_, _| {
+                if let Some(view) = last_focused.get() {
+                    view.request_focus();
+                }
+            })
             .style(move |s| {
                 s.margin_left(4.0)
                     .margin_right(6.0)
@@ -473,11 +500,9 @@ fn right(
 
 pub fn title(window_tab_data: Rc<WindowTabData>) -> impl View {
     let workspace = window_tab_data.workspace.clone();
-    let lapce_command = window_tab_data.common.lapce_command;
     let workbench_command = window_tab_data.common.workbench_command;
     let window_command = window_tab_data.common.window_common.window_command;
     let latest_release = window_tab_data.common.window_common.latest_release;
-    let proxy_status = window_tab_data.common.proxy_status;
     let num_window_tabs = window_tab_data.common.window_common.num_window_tabs;
     let window_maximized = window_tab_data.common.window_common.window_maximized;
     let title_height = window_tab_data.title_height;
@@ -485,14 +510,7 @@ pub fn title(window_tab_data: Rc<WindowTabData>) -> impl View {
     let config = window_tab_data.common.config;
     Stack::new()
         .children((
-            left(
-                workspace.clone(),
-                lapce_command,
-                workbench_command,
-                config,
-                proxy_status,
-                num_window_tabs,
-            ),
+            left(workspace.clone(), window_tab_data.common.clone()),
             middle(
                 workspace,
                 window_tab_data.main_split.clone(),
