@@ -27,6 +27,7 @@
 ### Bug Fixes
 
 - With an input method, its list of candidates is right below the line on macOS, and not 600 pixels further down or in the window's corner
+- Fix a commit in a sparse checkout deleting the files that are not checked out. They are no longer in the list of changes either
 - Fix a crash with "RefCell already borrowed" on typing at the end of a long file whose lines are wrapped
 - Fix a crash on splitting an editor at the end of a long file whose lines are wrapped
 - Fix the two sides of a diff, its line numbers and its colours coming apart where a line wraps, and its last lines being out of reach
