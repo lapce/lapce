@@ -47,7 +47,7 @@ use lapce_rpc::{
     file::{Naming, PathObject},
     plugin::PluginId,
     proxy::{ProxyResponse, ProxyRpcHandler, ProxyStatus},
-    source_control::FileDiff,
+    source_control::{FileDiff, HEAD},
     terminal::TermId,
 };
 use lsp_types::{
@@ -96,6 +96,7 @@ use crate::{
     plugin::PluginData,
     proxy::{ProxyData, new_proxy},
     rename::RenameData,
+    review::ReviewData,
     source_control::SourceControlData,
     terminal::{
         event::{TermEvent, TermNotification, terminal_update_process},
@@ -236,6 +237,7 @@ pub struct WindowTabData {
     pub code_action: RwSignal<CodeActionData>,
     pub code_lens: RwSignal<Option<ViewId>>,
     pub source_control: SourceControlData,
+    pub review: ReviewData,
     pub rename: RenameData,
     pub global_search: GlobalSearchData,
     pub call_hierarchy_data: CallHierarchyData,
@@ -656,6 +658,7 @@ impl WindowTabData {
             code_action,
             code_lens: cx.create_rw_signal(None),
             source_control,
+            review: ReviewData::new(cx, common.proxy.clone()),
             plugin,
             rename,
             global_search,
@@ -1749,7 +1752,8 @@ impl WindowTabData {
                     None,
                 );
             }
-            InternalCommand::OpenFileChanges { old, path } => {
+            InternalCommand::OpenFileChanges { old, version, path } => {
+                let old = DocHistory { path: old, version };
                 self.main_split.open_file_changes(old, path);
             }
             InternalCommand::ReloadFileExplorer => {
@@ -2178,6 +2182,9 @@ impl WindowTabData {
                 for (_, doc) in docs {
                     doc.retrieve_head();
                 }
+            }
+            CoreNotification::Review { base, review } => {
+                self.review.receive(base, review);
             }
             CoreNotification::CompletionResponse {
                 request_id,
@@ -3176,10 +3183,13 @@ impl WindowTabData {
             return;
         };
         let doc = editor.doc();
-        // The old text of a diff is the last commit's, as the link is, by the name it has there.
-        let path = match doc.content.get_untracked() {
-            DocContent::File { path, .. }
-            | DocContent::History(DocHistory { path, .. }) => path,
+        // The old text of a diff is a commit's, as the link is, by the name it has there.
+        let DocHistory { path, version } = match doc.content.get_untracked() {
+            DocContent::File { path, .. } => DocHistory {
+                path,
+                version: HEAD.to_string(),
+            },
+            DocContent::History(history) => history,
             DocContent::Local | DocContent::Scratch { .. } => return,
         };
         let (start, end, ends_before) = editor.cursor().with_untracked(|cursor| {
@@ -3208,7 +3218,9 @@ impl WindowTabData {
                 f(format!("{file_url}#{lines}"));
             }
         });
-        self.common.proxy.git_get_remote_file_url(path, send);
+        self.common
+            .proxy
+            .git_get_remote_file_url(path, version, send);
     }
 
     fn discard_active_file_changes(&self) {

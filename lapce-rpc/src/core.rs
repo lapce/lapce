@@ -24,7 +24,7 @@ use crate::{
     file::PathObject,
     plugin::{PluginId, VoltInfo, VoltMetadata},
     proxy::ProxyStatus,
-    source_control::DiffInfo,
+    source_control::{DiffInfo, Review, ReviewBase, ReviewError},
     terminal::TermId,
 };
 
@@ -112,6 +112,11 @@ pub enum CoreNotification {
     },
     DiffInfo {
         diff: DiffInfo,
+    },
+    /// The review against `base`, the one asked for last.
+    Review {
+        base: ReviewBase,
+        review: Result<Review, ReviewError>,
     },
     UpdateTerminal {
         term_id: TermId,

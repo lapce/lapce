@@ -94,9 +94,9 @@ impl DiffEditorInfo {
                 DocContent::Local => {
                     Rc::new(Doc::new_local(cx, data.editors, common.clone()))
                 }
-                DocContent::History(history) => Doc::of_the_head(
+                DocContent::History(history) => Doc::of_a_commit(
                     cx,
-                    history.path.clone(),
+                    history.clone(),
                     data.editors,
                     common.clone(),
                 ),
@@ -311,6 +311,18 @@ impl DiffEditorData {
         cx.create_effect(move |_| {
             revs.iter().for_each(|rev| rev.track());
             let docs = sides.each_ref().map(|side| side.doc());
+            if docs.iter().any(|doc| doc.is_unreadable.get()) {
+                latest.set(latest.get() + 1);
+                shown_of.replace(None);
+                scroll.stop();
+                Effect::batch(|| {
+                    shown.set(Vec::new());
+                    for side in &sides {
+                        side.kind.set(EditorViewKind::Normal);
+                    }
+                });
+                return;
+            }
             let both_loaded = docs.iter().all(|doc| doc.loaded());
             let [
                 (left, left_rev, left_atomic),

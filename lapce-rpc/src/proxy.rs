@@ -31,7 +31,7 @@ use crate::{
     file::{FileNodeItem, PathObject},
     file_line::FileLine,
     plugin::{PluginId, VoltInfo, VoltMetadata},
-    source_control::FileDiff,
+    source_control::{FileDiff, OldText, ReviewBase},
     style::SemanticStyles,
     terminal::{TermId, TerminalProfile},
 };
@@ -74,8 +74,10 @@ pub enum ProxyRequest {
         buffer_id: BufferId,
         path: PathBuf,
     },
+    /// The text of the file at `path` in the commit `version`: [`HEAD`](crate::source_control::HEAD) or an id.
     BufferHead {
         path: PathBuf,
+        version: String,
     },
     GlobalSearch {
         pattern: String,
@@ -110,6 +112,8 @@ pub enum ProxyRequest {
     },
     GitGetRemoteFileUrl {
         file: PathBuf,
+        /// The commit of the link, as in `BufferHead`.
+        version: String,
     },
     GetReferences {
         path: PathBuf,
@@ -337,6 +341,10 @@ pub enum ProxyNotification {
         new: PathBuf,
     },
     GitInit {},
+    /// Asks to be told of the review against `base`, now and as it changes, or of none any more.
+    Review {
+        base: Option<ReviewBase>,
+    },
     LspCancel {
         id: i32,
     },
@@ -422,7 +430,7 @@ pub enum ProxyResponse {
     },
     BufferHeadResponse {
         version: String,
-        content: String,
+        content: OldText,
     },
     ReadDirResponse {
         dir: FileNodeItem,
@@ -715,6 +723,10 @@ impl ProxyRpcHandler {
         self.notification(ProxyNotification::GitInit {});
     }
 
+    pub fn review(&self, base: Option<ReviewBase>) {
+        self.notification(ProxyNotification::Review { base });
+    }
+
     pub fn git_commit(
         &self,
         message: String,
@@ -831,8 +843,13 @@ impl ProxyRpcHandler {
         self.request_async(ProxyRequest::NewBuffer { buffer_id, path }, f);
     }
 
-    pub fn get_buffer_head(&self, path: PathBuf, f: impl ProxyCallback + 'static) {
-        self.request_async(ProxyRequest::BufferHead { path }, f);
+    pub fn get_buffer_head(
+        &self,
+        path: PathBuf,
+        version: String,
+        f: impl ProxyCallback + 'static,
+    ) {
+        self.request_async(ProxyRequest::BufferHead { path, version }, f);
     }
 
     pub fn create_file(&self, path: PathBuf, f: impl ProxyCallback + 'static) {
@@ -1203,9 +1220,10 @@ impl ProxyRpcHandler {
     pub fn git_get_remote_file_url(
         &self,
         file: PathBuf,
+        version: String,
         f: impl ProxyCallback + 'static,
     ) {
-        self.request_async(ProxyRequest::GitGetRemoteFileUrl { file }, f);
+        self.request_async(ProxyRequest::GitGetRemoteFileUrl { file, version }, f);
     }
 
     pub fn rename(
@@ -1415,6 +1433,7 @@ mod tests {
         let (rpc, live) = counted();
         let request = || ProxyRequest::BufferHead {
             path: "a.txt".into(),
+            version: "head".into(),
         };
         rpc.request_async(request(), |_| {});
         rpc.shutdown();
@@ -1434,6 +1453,7 @@ mod tests {
         rpc.request_async(
             ProxyRequest::BufferHead {
                 path: "a.txt".into(),
+                version: "head".into(),
             },
             move |_| seen.store(counter.load(Ordering::SeqCst), Ordering::SeqCst),
         );
