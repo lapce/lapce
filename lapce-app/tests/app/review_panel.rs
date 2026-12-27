@@ -8,6 +8,7 @@ use lapce_app::{
     doc::DocContent,
     editor::diff::DiffEditorData,
     panel::{kind::PanelKind, position::PanelPosition},
+    review::Step,
     window_tab::Focus,
 };
 use lapce_core::{buffer::rope_text::RopeText, language::LapceLanguage};
@@ -839,4 +840,146 @@ pub fn the_list_stays_where_it_was_scrolled_to() {
     wait_for_active(&mut lapce, "many/004.txt");
     let now = names(&mut lapce);
     assert!(now.contains(&"*004.txt".to_string()), "{now:?}");
+}
+
+/// git has the files of a folder where its name stands among those beside it.
+pub fn the_files_of_a_folder_come_after_those_beside_it() {
+    let paths = ["a/z.txt", "b.txt", "z.txt", "a/b/c.txt", "a-b/a.txt"];
+    let mut lapce = start(Fixture::new().file("kept.txt", "").git("work", &[]));
+    paths.iter().for_each(|path| write(&lapce, path, "new\n"));
+    open_panel(&mut lapce);
+    lapce.wait_for("all of them", |o| rows(o).len() == paths.len());
+    let order = ["b.txt", "z.txt", "a/z.txt", "a/b/c.txt", "a-b/a.txt"];
+    let listed = lapce.snapshot();
+    let listed = rows(&listed).into_iter().map(|row| {
+        let (name, rest) = row.split_once(": added, ").unwrap();
+        let folder = rest.split(", ").next().unwrap();
+        match folder.contains(" added") {
+            true => name.to_string(),
+            false => format!("{folder}/{name}").replace('\\', "/"),
+        }
+    });
+    assert_eq!(listed.collect::<Vec<_>>(), order);
+    for path in order {
+        lapce.run_command("Review: Next File");
+        wait_for_active(&mut lapce, path);
+    }
+    for path in order.iter().rev().skip(1) {
+        lapce.run_command("Review: Previous File");
+        wait_for_active(&mut lapce, path);
+    }
+}
+
+pub fn the_list_goes_with_the_base_it_is_of() {
+    let mut lapce = start(a_branch());
+    open_panel(&mut lapce);
+    lapce.wait_for("the list", |o| rows(o).len() == 1);
+    let left = read_first_tab(&lapce, |tab| {
+        tab.review
+            .choose(ReviewBase::Named("refs/heads/work".into()));
+        tab.review.review()
+    });
+    assert_eq!(left, None);
+}
+
+pub fn a_step_waits_for_the_list_and_ends_with_the_review() {
+    let mut lapce = start(a_branch());
+    open_panel(&mut lapce);
+    let committed = "a.rs: modified, src, 1 added, 1 removed";
+    wait_for_rows(&mut lapce, "shown", &[committed]);
+    lapce.open_source_control();
+    write(&lapce, "first.txt", "new\n");
+    lapce.wait_for("Source Control has it", |o| {
+        has_node(o, "ListBoxOption \"first.txt\"")
+    });
+    // The list from before it was hidden lacks the file.
+    lapce.run_command("Review: Next File");
+    wait_for_active(&mut lapce, "first.txt");
+
+    lapce.open_source_control();
+    lapce.settle();
+    read_first_tab(&lapce, |tab| {
+        tab.review.set_base(Some(ReviewBase::Automatic));
+        tab.review.step(Step::Next);
+        tab.review.set_base(None);
+    });
+    write(&lapce, "second.txt", "new\n");
+    open_panel(&mut lapce);
+    lapce.wait_for("another answer", |o| rows(o).len() == 3);
+    lapce.settle();
+    assert_eq!(active(&lapce).as_deref(), Some("first.txt"));
+}
+
+pub fn a_key_takes_the_focus_to_the_panel_and_then_hides_it() {
+    let keys = "[[keymaps]]\nkey = \"f7\"\ncommand = \"toggle_review_focus\"\n";
+    let mut lapce = start(a_branch().keymaps(keys));
+    open_panel(&mut lapce);
+    open_since_head(&mut lapce, "src/a.rs");
+    lapce.focus_editor();
+    let state = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| {
+            let has_focus =
+                tab.common.focus.get_untracked() == Focus::Panel(PanelKind::Review);
+            (tab.panel.is_panel_visible(&PanelKind::Review), has_focus)
+        })
+    };
+    assert_eq!(state(&lapce), (true, false));
+    for expected in [(true, true), (false, false), (true, true)] {
+        lapce.press_key("F7", &[]);
+        lapce.settle();
+        assert_eq!(state(&lapce), expected);
+    }
+}
+
+pub fn an_old_text_goes_from_one_that_cannot_be_read_to_one_that_can() {
+    let fixture = Fixture::new().file("a.rs", "");
+    let folder = fixture.workspace().to_path_buf();
+    std::fs::write(folder.join("a.rs"), b"caff\xe8\n").unwrap();
+    let fixture = fixture.git("main", &[]);
+    let commit = |text: &str| {
+        std::fs::write(folder.join("a.rs"), text).unwrap();
+        git_in(&folder, &["commit", "-q", "-a", "-m", text.trim()]);
+    };
+    git_in(&folder, &["checkout", "-q", "-b", "side"]);
+    commit("side\n");
+    git_in(&folder, &["checkout", "-q", "-b", "work"]);
+    commit("work\n");
+
+    let mut lapce = start(fixture);
+    open_panel(&mut lapce);
+    choose(&mut lapce, "main");
+    lapce.wait_for("the file", |o| rows(o).len() == 1);
+    lapce.click_node("ListBoxOption \"a.rs\"");
+    wait_for_active(&mut lapce, "a.rs");
+    for (base, text, language) in [
+        (
+            "main",
+            "Can't read this version: ",
+            LapceLanguage::PlainText,
+        ),
+        ("side", "side\n", LapceLanguage::Rust),
+        (
+            "main",
+            "Can't read this version: ",
+            LapceLanguage::PlainText,
+        ),
+        ("side", "side\n", LapceLanguage::Rust),
+    ] {
+        choose(&mut lapce, base);
+        lapce.wait_until_app(&format!("{base}, {text}"), |lapce| {
+            read_first_tab(lapce, move |tab| {
+                let diff = tab.main_split.active_diff().unwrap();
+                text_of(&diff, 0).starts_with(text)
+            })
+        });
+        lapce.settle();
+        let (is_in, is_a_diff) = read_first_tab(&lapce, |tab| {
+            let diff = tab.main_split.active_diff().unwrap();
+            let syntax = diff.left.doc().syntax;
+            let is_a_diff = !diff.left.kind.with_untracked(|kind| kind.is_normal());
+            (syntax.with_untracked(|s| s.language), is_a_diff)
+        });
+        assert_eq!(is_in, language, "{base}");
+        assert_eq!(is_a_diff, base == "side", "{base}");
+    }
 }

@@ -1987,6 +1987,8 @@ mod tests {
         assert_eq!(references(folder.path()).unwrap(), []);
         repo.git(&["branch", "same"]);
         repo.git(&["tag", "same"]);
+        // git has the packed ones after the others.
+        repo.git(&["pack-refs", "--all"]);
         repo.git(&["tag", "-a", "-m", "told", "a-tag"]);
         repo.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
         let head = ["refs/remotes/origin/HEAD", "refs/remotes/origin/main"];
