@@ -34,6 +34,8 @@ pub enum FocusTarget {
     EditorTabChild(EditorTabChild),
     /// The field for the commit's message, which edits its text itself.
     CommitMessage,
+    /// The field that searches the extensions, which edits its text itself.
+    ExtensionSearch,
     CodeAction,
     About,
     Alert,
@@ -52,7 +54,10 @@ pub struct FocusTargets {
 impl FocusTarget {
     /// Whether it is a field that takes the keys of editing before Lapce hears them.
     pub fn edits_itself(&self) -> bool {
-        matches!(self, FocusTarget::CommitMessage)
+        matches!(
+            self,
+            FocusTarget::CommitMessage | FocusTarget::ExtensionSearch
+        )
     }
 }
 
