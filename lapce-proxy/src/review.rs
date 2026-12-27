@@ -489,7 +489,10 @@ fn changed_files(
             let found = diff.iter().flat_map(|diff| changes_of(diff, place));
             renamed.extend(found.filter_map(|change| {
                 let old = change.old.filter(|_| change.kind == Kind::Renamed)?.0;
-                Some(((old, change.new?), change.at))
+                let new = change.new?;
+                // The diff has all that is in a folder with the name of a deleted file.
+                let is_free = !paired.contains(&old) && !paired.contains(&new);
+                is_free.then_some(((old, new), change.at))
             }));
             alike[usize::from(is_kept)] = diff;
         }
@@ -1661,6 +1664,40 @@ mod tests {
         assert_eq!(review.files.len(), 4);
     }
 
+    /// The folder has the name of a deleted file, which another in it is like.
+    #[test]
+    fn a_file_is_the_new_name_of_one_alone() {
+        let mut repo = Repo::new();
+        for name in ["a", "b"] {
+            repo.write(name, lines("same") + name + "\n");
+        }
+        repo.commit("two alike");
+        let folder = repo.folder.path().to_path_buf();
+        repo.remove("a");
+        fs::create_dir(folder.join("a")).unwrap();
+        fs::rename(folder.join("b"), folder.join("a/in")).unwrap();
+        repo.write("a/in2", lines("another"));
+        let review = repo.assert_is_gits("HEAD", "a folder in the place of a");
+        assert_eq!(review.files.len(), 3);
+    }
+
+    #[test]
+    fn a_name_that_is_a_pattern_too_is_renamed() {
+        let mut repo = Repo::new();
+        for name in ["[id].tsx", "b.tsx"] {
+            repo.write(name, lines("same") + name + "\n");
+        }
+        repo.commit("two alike");
+        // This one is taken, though the other is more like it, and has a name for the pattern.
+        let folder = repo.folder.path().to_path_buf();
+        fs::create_dir(folder.join("app")).unwrap();
+        fs::rename(folder.join("b.tsx"), folder.join("app/i.tsx")).unwrap();
+        repo.remove("[id].tsx");
+        repo.write("app/[id].tsx", lines("same") + "many\nmore\n");
+        let review = repo.assert_is_gits("HEAD", "moved and edited");
+        assert_eq!(review.files.len(), 2);
+    }
+
     /// More than are compared with each other.
     #[test]
     fn many_files_that_moved_at_once_are_renamed() {
@@ -1679,9 +1716,9 @@ mod tests {
         repo.write("old/empty", "");
         repo.commit("many");
         let folder = repo.folder.path().to_path_buf();
-        // Those before sort first, so the first that is free is seldom the one with the name.
+        // The one with another name is to have the one that is left, behind many that are taken.
         fs::rename(folder.join("old"), folder.join("new")).unwrap();
-        fs::rename(folder.join("new/0"), folder.join("new/a")).unwrap();
+        fs::rename(folder.join("new/290"), folder.join("new/a")).unwrap();
         let review = repo.assert_is_gits("HEAD", "a folder has moved");
         assert_eq!(review.files.len(), MOVED + 1);
         repo.write("another", "another\n");
