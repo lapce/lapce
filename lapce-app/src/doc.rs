@@ -87,7 +87,7 @@ use crate::{
     focus_target::FocusedField,
     history::DocumentHistory,
     keypress::KeyPressFocus,
-    main_split::Editors,
+    main_split::{Editors, UnsavedText},
     panel::{
         document_symbol::{SymbolData, SymbolInformationItemData},
         kind::PanelKind,
@@ -1019,6 +1019,15 @@ impl Doc {
 
     pub fn is_pristine(&self) -> bool {
         self.buffer.with_untracked(|b| b.is_pristine())
+    }
+
+    /// What a session keeps of the text, if it is not saved.
+    pub fn unsaved_text(&self) -> Option<UnsavedText> {
+        (!self.is_pristine()).then(|| UnsavedText {
+            text: self.buffer.with_untracked(|b| b.to_string()),
+            was_on_disk: self.was_on_disk.get(),
+            text_from: self.text_from.borrow().clone(),
+        })
     }
 
     /// Get the buffer's current revision. This is used to track whether the buffer has changed.

@@ -2596,6 +2596,7 @@ fn heads_alive(lapce: &Lapce) -> Vec<bool> {
 }
 
 /// Closes one of the diffs that are open.
+/// Gives up what is not saved.
 fn close_a_diff(lapce: &mut Lapce) {
     diff_editor(lapce, |diff| {
         let close = InternalCommand::EditorTabChildClose {
@@ -2605,6 +2606,10 @@ fn close_a_diff(lapce: &mut Lapce) {
         diff.left.common.internal_command.send(close);
     });
     lapce.settle();
+    if has_node(&lapce.snapshot(), "AlertDialog") {
+        lapce.click_node("Label value=\"Don't Save\"");
+        lapce.settle();
+    }
 }
 
 /// a.txt's changes, opened and noted.

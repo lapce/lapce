@@ -9,7 +9,8 @@ use crate::{
         CountingListener, Fixture, Lapce, bounds, count_nodes, find_node, has_node,
         logged, node_id, nodes, subtree,
     },
-    edit_menu, extension_search, first_line, line_errors, review, terminal, wrapped,
+    edit_menu, extension_search, first_line, line_errors, review, terminal,
+    unsaved_diff, wrapped,
 };
 
 pub const ALL: &[Test] = &[
@@ -1226,6 +1227,24 @@ pub const ALL: &[Test] = &[
     Test::headless_only("the_remote_url_of_an_old_text_has_its_commit", review::the_remote_url_of_an_old_text_has_its_commit),
     Test::headless_only("a_review_takes_the_answers_to_the_base_it_has", review::a_review_takes_the_answers_to_the_base_it_has),
     Test::headless_only("a_closed_diff_lets_go_of_the_heads_text", diff::a_closed_diff_lets_go_of_the_heads_text),
+    Test::headless_only("closing_a_diff_with_unsaved_text_can_save_it", unsaved_diff::closing_a_diff_with_unsaved_text_can_save_it),
+    Test::headless_only("closing_a_diff_with_unsaved_text_can_give_it_up", unsaved_diff::closing_a_diff_with_unsaved_text_can_give_it_up),
+    Test::headless_only("closing_a_diff_with_unsaved_text_can_be_cancelled", unsaved_diff::closing_a_diff_with_unsaved_text_can_be_cancelled),
+    Test::headless_only("a_diff_with_no_unsaved_text_closes_unasked", unsaved_diff::a_diff_with_no_unsaved_text_closes_unasked),
+    Test::headless_only("both_files_of_a_diff_can_be_saved_at_its_close", unsaved_diff::both_files_of_a_diff_can_be_saved_at_its_close),
+    Test::headless_only("the_first_file_of_a_diff_alone_can_be_saved_at_its_close", unsaved_diff::the_first_file_of_a_diff_alone_can_be_saved_at_its_close),
+    Test::headless_only("the_second_file_of_a_diff_alone_can_be_saved_at_its_close", unsaved_diff::the_second_file_of_a_diff_alone_can_be_saved_at_its_close),
+    Test::headless_only("neither_file_of_a_diff_has_to_be_saved_at_its_close", unsaved_diff::neither_file_of_a_diff_has_to_be_saved_at_its_close),
+    Test::headless_only("a_diffs_close_cancelled_at_the_second_file_loses_nothing", unsaved_diff::a_diffs_close_cancelled_at_the_second_file_loses_nothing),
+    Test::headless_only("a_file_compared_with_itself_is_asked_about_once", unsaved_diff::a_file_compared_with_itself_is_asked_about_once),
+    Test::headless_only("a_diff_closed_after_its_files_tab_asks", unsaved_diff::a_diff_closed_after_its_files_tab_asks),
+    Test::headless_only("a_files_tab_closed_after_its_diff_asks", unsaved_diff::a_files_tab_closed_after_its_diff_asks),
+    Test::headless_only("closing_the_other_tabs_asks_about_a_diff", unsaved_diff::closing_the_other_tabs_asks_about_a_diff),
+    Test::headless_only("a_tab_in_italics_with_unsaved_text_does_not_give_way", unsaved_diff::a_tab_in_italics_with_unsaved_text_does_not_give_way),
+    Test::headless_only("a_diffs_unsaved_text_is_there_after_a_restart", unsaved_diff::a_diffs_unsaved_text_is_there_after_a_restart),
+    Test::headless_only("a_diffs_file_that_changed_while_lapce_was_closed_is_marked", unsaved_diff::a_diffs_file_that_changed_while_lapce_was_closed_is_marked),
+    Test::headless_only("a_tab_behind_a_diff_of_its_file_keeps_its_text_over_a_restart", unsaved_diff::a_tab_behind_a_diff_of_its_file_keeps_its_text_over_a_restart),
+    Test::headless_only("a_session_of_an_older_lapce_has_no_text_of_a_diff", unsaved_diff::a_session_of_an_older_lapce_has_no_text_of_a_diff),
     Test::headless_only("a_diff_that_wraps_at_a_fixed_width_stands_level", diff::a_diff_that_wraps_at_a_fixed_width_stands_level),
     Test::headless_only("a_diff_that_does_not_wrap_has_the_rows_of_line_separators", diff::a_diff_that_does_not_wrap_has_the_rows_of_line_separators),
     Test::headless_only("a_diff_stays_level_over_lines_that_come_into_view", diff::a_diff_stays_level_over_lines_that_come_into_view),
@@ -2505,7 +2524,7 @@ pub fn open_confirmed(lapce: &mut Lapce, name: &str) {
 }
 
 /// Closes the focused editor tab child, as the user's Cmd/Ctrl+W does.
-fn close_focused_editor(lapce: &mut Lapce) {
+pub fn close_focused_editor(lapce: &mut Lapce) {
     lapce.focus_editor();
     lapce.press_command_key("w", &[]);
     lapce.settle();
@@ -3384,7 +3403,7 @@ fn a_workspace_without_git_shows_no_branch() {
 
 /// A git repository on branch `main` with `kept.txt` and `changed.txt` committed, and, if
 /// `change`, `changed.txt` edited since.
-fn repository(change: bool) -> Fixture {
+pub fn repository(change: bool) -> Fixture {
     let edits: &[(&str, &str)] = if change {
         &[("changed.txt", "after\n")]
     } else {
@@ -10731,14 +10750,14 @@ fn gone(name: &str) -> String {
 
 /// An editor's state, as far as a deletion must leave it alone.
 #[derive(Clone, Debug, PartialEq)]
-struct OpenEditor {
-    text: String,
+pub struct OpenEditor {
+    pub text: String,
     caret: usize,
     changed: bool,
 }
 
 /// The editors on `name` that are tabs, in no order.
-fn editors_on(lapce: &Lapce, name: &str) -> Vec<OpenEditor> {
+pub fn editors_on(lapce: &Lapce, name: &str) -> Vec<OpenEditor> {
     let name = name.to_string();
     read_first_tab(lapce, move |tab| {
         use floem::reactive::{SignalGet, SignalWith};
@@ -10791,7 +10810,7 @@ fn save_doc(doc: &lapce_app::doc::Doc) {
 }
 
 /// Types at the start of the active editor's text.
-fn type_unsaved(lapce: &mut Lapce, text: &str) {
+pub fn type_unsaved(lapce: &mut Lapce, text: &str) {
     lapce.focus_editor();
     with_first_tab(lapce, |tab| {
         use floem::reactive::{SignalGet, SignalUpdate};
@@ -10811,12 +10830,12 @@ pub fn save(lapce: &mut Lapce) {
     lapce.settle();
 }
 
-fn on_disk(lapce: &Lapce, name: &str) -> Option<String> {
+pub fn on_disk(lapce: &Lapce, name: &str) -> Option<String> {
     std::fs::read_to_string(lapce.fixture.workspace().join(name)).ok()
 }
 
 /// Waits until `name` is on disk with `text` and its tab has no mark.
-fn wait_saved(lapce: &mut Lapce, name: &str, text: &str) {
+pub fn wait_saved(lapce: &mut Lapce, name: &str, text: &str) {
     let path = lapce.fixture.workspace().join(name);
     lapce.wait_until(&format!("{name} on disk with {text:?}"), || {
         std::fs::read_to_string(&path).is_ok_and(|found| found == text)
@@ -10825,7 +10844,7 @@ fn wait_saved(lapce: &mut Lapce, name: &str, text: &str) {
     lapce.wait_for(&format!("{name} without its mark"), |o| !has_node(o, &gone));
 }
 
-fn assert_nothing_asked(lapce: &mut Lapce) {
+pub fn assert_nothing_asked(lapce: &mut Lapce) {
     let outline = lapce.snapshot();
     assert!(
         !has_node(&outline, "AlertDialog"),
@@ -11092,7 +11111,7 @@ fn save_and_answer(lapce: &mut Lapce, name: &str, answer: &str) {
     give_answer(lapce, answer);
 }
 
-fn give_answer(lapce: &mut Lapce, answer: &str) {
+pub fn give_answer(lapce: &mut Lapce, answer: &str) {
     lapce.click_node(&format!("Label value=\"{answer}\""));
     lapce.settle();
 }
@@ -13822,7 +13841,7 @@ fn type_new_name(lapce: &mut Lapce, name: &str) {
     lapce.settle();
 }
 
-fn restart(lapce: Lapce) -> Lapce {
+pub fn restart(lapce: Lapce) -> Lapce {
     let fixture = lapce.fixture.clone();
     drop(lapce);
     let mut lapce = Lapce::start(fixture);
