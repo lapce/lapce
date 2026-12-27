@@ -1204,6 +1204,8 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_saved_order_of_the_panels_gets_the_review", review_panel::a_saved_order_of_the_panels_gets_the_review),
     Test::headless_only("the_panel_says_why_there_is_no_list", review_panel::the_panel_says_why_there_is_no_list),
     Test::headless_only("only_the_rows_in_view_are_made", review_panel::only_the_rows_in_view_are_made),
+    Test::headless_only("the_list_stays_where_it_was_scrolled_to", review_panel::the_list_stays_where_it_was_scrolled_to),
+    Test::headless_only("the_steps_go_through_files_beside_the_workspace", review_panel::the_steps_go_through_files_beside_the_workspace),
     Test::headless_only("a_closed_diff_lets_go_of_the_heads_text", diff::a_closed_diff_lets_go_of_the_heads_text),
     Test::headless_only("a_diff_that_wraps_at_a_fixed_width_stands_level", diff::a_diff_that_wraps_at_a_fixed_width_stands_level),
     Test::headless_only("a_diff_that_does_not_wrap_has_the_rows_of_line_separators", diff::a_diff_that_does_not_wrap_has_the_rows_of_line_separators),

@@ -10,7 +10,7 @@ use lapce_app::{
     panel::{kind::PanelKind, position::PanelPosition},
     window_tab::Focus,
 };
-use lapce_core::buffer::rope_text::RopeText;
+use lapce_core::{buffer::rope_text::RopeText, language::LapceLanguage};
 use lapce_rpc::source_control::{HEAD, ReviewBase};
 
 use crate::{
@@ -385,6 +385,35 @@ pub fn the_next_and_the_previous_file_open_from_the_active_one() {
     wait_for_active(&mut lapce, "z/last.txt");
 }
 
+pub fn the_steps_go_through_files_beside_the_workspace() {
+    let paths = ["top.txt", "in/a.txt", "in/b.txt", "z/c.txt"];
+    let fixture = Fixture::new()
+        .file("in/kept.txt", "kept\n")
+        .git("work", &[]);
+    let fixture = paths.iter().fold(fixture, |f, path| f.file(path, "new\n"));
+    let mut lapce = start(fixture.opens("in"));
+    let mut steps = |command: &str| {
+        let mut seen = Vec::new();
+        for _ in 0..paths.len() {
+            lapce.run_command(command);
+            lapce.wait_until_app("a diff", |lapce| {
+                read_first_tab(lapce, |tab| tab.main_split.active_diff().is_some())
+            });
+            lapce.settle();
+            seen.push(read_first_tab(&lapce, |tab| {
+                let content = tab.main_split.active_diff().unwrap().right.doc();
+                let path = content.content.get_untracked().path().unwrap().clone();
+                path.file_name().unwrap().to_str().unwrap().to_string()
+            }));
+        }
+        seen
+    };
+    let next = ["top.txt", "a.txt", "b.txt", "c.txt"];
+    assert_eq!(steps("Review: Next File"), next);
+    let previous = ["b.txt", "a.txt", "top.txt", "top.txt"];
+    assert_eq!(steps("Review: Previous File"), previous);
+}
+
 pub fn a_step_ends_where_there_is_no_list() {
     let mut lapce = start(Fixture::new().file("a.txt", "a\n"));
     lapce.run_command("Review: Next File");
@@ -490,19 +519,19 @@ pub fn an_open_diff_follows_the_choice_and_a_restart() {
     };
     let first = git_in(&folder, &["rev-parse", "HEAD"]).trim().to_string();
     git_in(&folder, &["checkout", "-q", "-b", "work"]);
-    git_in(&folder, &["mv", "first.txt", "second.txt"]);
-    std::fs::write(folder.join("second.txt"), format!("{text}more\n")).unwrap();
+    git_in(&folder, &["mv", "first.txt", "second.rs"]);
+    std::fs::write(folder.join("second.rs"), format!("{text}more\n")).unwrap();
     let second = commit("renamed");
     git_in(&folder, &["branch", "side"]);
-    git_in(&folder, &["mv", "second.txt", "third.txt"]);
+    git_in(&folder, &["mv", "second.rs", "third.rs"]);
     commit("renamed again");
 
     let mut lapce = start(fixture);
     open_panel(&mut lapce);
-    let since_main = "third.txt: renamed, was first.txt, 1 added, 0 removed";
+    let since_main = "third.rs: renamed, was first.txt, 1 added, 0 removed";
     wait_for_rows(&mut lapce, "since main", &[since_main]);
-    lapce.click_node("ListBoxOption \"third.txt\"");
-    wait_for_active(&mut lapce, "third.txt");
+    lapce.click_node("ListBoxOption \"third.rs\"");
+    wait_for_active(&mut lapce, "third.rs");
     let old = |lapce: &Lapce| {
         read_first_tab(lapce, |tab| {
             let diffs = tab.main_split.diff_editors.get_untracked();
@@ -518,15 +547,31 @@ pub fn an_open_diff_follows_the_choice_and_a_restart() {
     };
     let at_first = (first.clone(), "first.txt".to_string(), text.to_string());
     let more = format!("{text}more\n");
-    let at_second = (second.clone(), "second.txt".to_string(), more);
+    let at_second = (second.clone(), "second.rs".to_string(), more);
     lapce.wait_until_app("the first", |lapce| old(lapce) == at_first);
     choose(&mut lapce, "side");
     lapce.wait_until_app("the second", |lapce| old(lapce) == at_second);
     wait_for_rows(
         &mut lapce,
         "since side",
-        &["*third.txt: renamed, was second.txt, 0 added, 0 removed"],
+        &["*third.rs: renamed, was second.rs, 0 added, 0 removed"],
     );
+
+    // The old text is in the language of its name then, whichever name the diff began with.
+    let is_in = |lapce: &Lapce, language: LapceLanguage| {
+        read_first_tab(lapce, move |tab| {
+            let old = tab.main_split.active_diff().unwrap().left.doc();
+            old.syntax
+                .with_untracked(|syntax| syntax.language == language)
+        })
+    };
+    let [rust, plain] = [LapceLanguage::Rust, LapceLanguage::PlainText];
+    lapce.wait_until_app("second.rs in Rust", |lapce| is_in(lapce, rust));
+    choose(&mut lapce, "main");
+    lapce.wait_until_app("the first once more", |lapce| old(lapce) == at_first);
+    lapce.wait_until_app("first.txt as plain text", |lapce| is_in(lapce, plain));
+    choose(&mut lapce, "side");
+    lapce.wait_until_app("the second once more", |lapce| old(lapce) == at_second);
 
     // The branch moves while Lapce is closed.
     let folder = lapce.fixture.workspace().to_path_buf();
@@ -551,7 +596,7 @@ pub fn an_open_diff_follows_the_choice_and_a_restart() {
                 1,
             )
         });
-        name == "third.txt" && text == new
+        name == "third.rs" && text == new
     });
 }
 
@@ -740,4 +785,58 @@ pub fn only_the_rows_in_view_are_made() {
     lapce.wait_for("the active one", |o| {
         rows(o).iter().any(|row| row.starts_with("*07000.txt"))
     });
+}
+
+/// The files change while someone reads the list.
+pub fn the_list_stays_where_it_was_scrolled_to() {
+    let fixture = (0..300).fold(a_branch(), |fixture, n| {
+        fixture.file(&format!("many/{n:03}.txt"), "new\n")
+    });
+    let mut lapce = start(fixture);
+    open_panel(&mut lapce);
+    lapce.wait_for("all of them", |o| o.contains("- 301 files\""));
+    lapce.settle();
+    lapce.click_node("ListBoxOption \"003.txt\"");
+    wait_for_active(&mut lapce, "many/003.txt");
+    let (x, y, ..) = lapce.node_bounds("ListBoxOption \"003.txt\"");
+    let names = |lapce: &mut Lapce| -> Vec<String> {
+        let rows = rows(&lapce.snapshot());
+        let name = |row: &String| row.split(':').next().unwrap().to_string();
+        rows.iter().map(name).collect()
+    };
+    turn_wheel(&lapce, x + 20.0, y + 5.0, 0.0, -20.0);
+    lapce.settle();
+    let before = names(&mut lapce);
+    assert!(!before.contains(&"*003.txt".to_string()), "{before:?}");
+
+    let place = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| {
+            let answer = tab.review.review().unwrap().unwrap();
+            let is_it = |path: &Path| path.ends_with("200.txt");
+            let file = answer.files.iter().find(|f| is_it(f.diff.path()));
+            file.unwrap().lines.unwrap().added
+        })
+    };
+    write(&lapce, "many/200.txt", "new\nlines\n");
+    lapce.wait_until_app("a new count", |lapce| place(lapce) == 2);
+    lapce.settle();
+    assert_eq!(names(&mut lapce), before, "after a save");
+
+    // Another base moves the commit that all is since.
+    git(&lapce, &["commit", "-q", "--allow-empty", "-m", "next"]);
+    let same = git(
+        &lapce,
+        &["commit-tree", "main^{tree}", "-p", "main", "-m", "m"],
+    );
+    git(&lapce, &["merge", "-q", same.trim(), "-m", "merge"]);
+    git(&lapce, &["branch", "-f", "main", same.trim()]);
+    let since = format!("since {}", &same[..7]);
+    lapce.wait_for("since the new commit", |o| o.contains(&since));
+    lapce.settle();
+    assert_eq!(names(&mut lapce), before, "after the commit moved");
+
+    lapce.run_command("Review: Next File");
+    wait_for_active(&mut lapce, "many/004.txt");
+    let now = names(&mut lapce);
+    assert!(now.contains(&"*004.txt".to_string()), "{now:?}");
 }

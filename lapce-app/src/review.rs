@@ -5,9 +5,7 @@ use std::{
     sync::Arc,
 };
 
-use floem::reactive::{
-    Memo, RwSignal, Scope, SignalGet, SignalTrack, SignalUpdate, SignalWith,
-};
+use floem::reactive::{Memo, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith};
 use lapce_rpc::{
     proxy::ProxyRpcHandler,
     source_control::{FileDiff, HEAD, Review, ReviewBase, ReviewError, ReviewFile},
@@ -179,6 +177,10 @@ impl ReviewData {
         let active = self.main_split.active_path();
         let file = self.review.with_untracked(|review| {
             let files = &review.as_ref()?.as_ref().ok()?.files;
+            // The list can have files from beside the workspace, which is a folder of a repository.
+            let active = active.filter(|path| {
+                find(files, path).is_ok() || self.is_in_workspace(path)
+            });
             Some(files[beside(files, active.as_deref(), step)?].clone())
         });
         if let Some(file) = file {
@@ -186,9 +188,14 @@ impl ReviewData {
         }
     }
 
-    /// The place of the active file in the list.
+    fn is_in_workspace(&self, path: &Path) -> bool {
+        let workspace = &self.main_split.common.workspace.path;
+        workspace.as_ref().is_some_and(|of| path.starts_with(of))
+    }
+
+    /// The place of the active file in the list. Tells of another active file, and not of another
+    /// list.
     pub fn active_index(&self) -> Option<usize> {
-        self.review.track();
         let active = self.active_file.get()?;
         self.review.with_untracked(|review| match review {
             Some(Ok(review)) => find(&review.files, &active).ok(),

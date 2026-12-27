@@ -922,18 +922,13 @@ impl MainSplitData {
         self.diff_editors.with(|diffs| diffs.get(&id).cloned())
     }
 
-    /// The file of the workspace that the active tab shows, alone or in a diff.
+    /// The file that the active tab shows, alone or in a diff.
     pub fn active_path(&self) -> Option<PathBuf> {
         let editor = match Effect::untrack(|| self.active_diff()) {
             Some(diff) => diff.right,
             None => self.active_editor.get_untracked()?,
         };
-        let content = editor.doc().content.get_untracked();
-        let workspace = self.common.workspace.path.as_ref()?;
-        content
-            .path()
-            .filter(|path| path.starts_with(workspace))
-            .cloned()
+        editor.doc().content.get_untracked().path().cloned()
     }
 
     /// Has the diffs since a commit go on with that of `to`, in their tabs, but for those since

@@ -498,7 +498,17 @@ impl Doc {
 
     /// Goes on with the text of another commit, whose text comes later.
     pub fn show_version(self: &Rc<Self>, history: DocHistory) {
+        let language = LapceLanguage::from_path(&history.path);
+        let old = self.content.with_untracked(|content| match content {
+            DocContent::History(old) => Some(LapceLanguage::from_path(&old.path)),
+            _ => None,
+        });
         self.content.set(DocContent::History(history.clone()));
+        // A language the user chose stays with a name of the same kind.
+        if old != Some(language) && !self.is_unreadable.get() {
+            self.set_syntax(Syntax::from_language(language));
+            self.parse_anew();
+        }
         self.read_version(history);
     }
 
