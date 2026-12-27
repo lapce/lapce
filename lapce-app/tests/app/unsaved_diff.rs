@@ -21,7 +21,7 @@ use crate::{
     tests::{
         assert_nothing_asked, close_focused_editor, editors_on, give_answer,
         on_disk, open_a_diff_editor, open_confirmed, read_first_tab, repository,
-        restart, two_files, type_unsaved, wait_saved, with_first_tab,
+        restart, save, two_files, type_unsaved, wait_saved, with_first_tab,
     },
 };
 
@@ -424,6 +424,47 @@ pub fn a_diffs_unsaved_text_is_there_after_a_restart() {
     assert_eq!(texts(&lapce), before);
     close_the_diff(&mut lapce);
     assert_asked(&mut lapce, "a.txt");
+}
+
+/// a.txt with "MINE " typed before a restart, and read from disk since.
+fn unsaved_and_read_again() -> Lapce {
+    let mut lapce = Lapce::start(two_files());
+    open_confirmed(&mut lapce, "a.txt");
+    type_unsaved(&mut lapce, "MINE ");
+    let mut lapce = restart(lapce);
+    wait_for_a_txt(&mut lapce, "MINE alpha\n");
+    lapce
+}
+
+fn wait_for_a_txt(lapce: &mut Lapce, text: &str) {
+    lapce.wait_until_app("a.txt is read", |lapce| {
+        read_first_tab(lapce, |tab| {
+            let docs = tab.main_split.docs.get_untracked();
+            !docs.is_empty() && docs.values().all(|doc| doc.loaded())
+        })
+    });
+    lapce.settle();
+    assert_eq!(editors_on(lapce, "a.txt")[0].text, text);
+}
+
+pub fn what_is_typed_after_a_restart_is_there_after_the_next() {
+    let mut lapce = unsaved_and_read_again();
+    type_unsaved(&mut lapce, "MORE ");
+    let mut lapce = restart(lapce);
+    wait_for_a_txt(&mut lapce, "MORE MINE alpha\n");
+}
+
+pub fn a_text_saved_after_a_restart_is_not_unsaved_after_the_next() {
+    let mut lapce = unsaved_and_read_again();
+    save(&mut lapce);
+    wait_saved(&mut lapce, "a.txt", "MINE alpha\n");
+    let fixture = lapce.fixture.clone();
+    drop(lapce);
+    std::fs::write(fixture.workspace().join("a.txt"), "theirs\n").unwrap();
+    let mut lapce = Lapce::start(fixture);
+    wait_for_a_txt(&mut lapce, "theirs\n");
+    close_the_file(&mut lapce);
+    assert_nothing_asked(&mut lapce);
 }
 
 pub fn a_diffs_file_that_changed_while_lapce_was_closed_is_marked() {
