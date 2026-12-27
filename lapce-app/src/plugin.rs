@@ -121,6 +121,10 @@ impl KeyPressFocus for PluginData {
     }
 
     fn receive_char(&self, _c: &str) {}
+
+    fn takes_text(&self) -> bool {
+        false
+    }
 }
 
 impl PluginData {
