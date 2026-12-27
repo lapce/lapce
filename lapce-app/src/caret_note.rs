@@ -1,22 +1,25 @@
 //! A line under the caret for a command that can't do what it is for.
 
-use std::rc::Rc;
+use std::{path::PathBuf, rc::Rc, sync::Arc};
 
 use floem::{
     IntoView, ParentView,
     accesskit::{Live, Role},
     event::listener,
     peniko::kurbo::{Point, Size, Vec2},
-    reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith},
+    reactive::{ReadSignal, RwSignal, SignalGet, SignalUpdate, SignalWith},
     style::CursorStyle,
     taffy::FlexWrap,
     views::{Decorators, Label, Stack, editor::id::EditorId},
 };
-use lapce_core::cursor::CursorAffinity;
+use lapce_core::{command::FocusCommand, cursor::CursorAffinity};
 
 use crate::{
-    command::LapceWorkbenchCommand, config::color::LapceColor,
-    window_tab::WindowTabData,
+    command::LapceWorkbenchCommand,
+    config::{LapceConfig, color::LapceColor},
+    keypress::KeyPressData,
+    review::Step,
+    window_tab::{CommonData, WindowTabData},
 };
 
 /// Why a text takes no edit.
@@ -40,10 +43,121 @@ impl ReadOnly {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Why {
+    ReadOnly(ReadOnly),
+    /// There is no change further on in the file. `file` is the one that has the next.
+    NoChange {
+        step: Step,
+        file: Option<PathBuf>,
+    },
+}
+
+impl Why {
+    pub const fn words(&self) -> &'static str {
+        match self {
+            Why::ReadOnly(why) => why.words(),
+            Why::NoChange {
+                step: Step::Next, ..
+            } => "Last change in this file.",
+            Why::NoChange {
+                step: Step::Previous,
+                ..
+            } => "First change in this file.",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CaretNote {
     pub editor_id: EditorId,
-    pub why: ReadOnly,
+    pub why: Why,
+}
+
+struct NoteAction {
+    name: String,
+    /// The one whose key does the same.
+    command: &'static str,
+}
+
+/// A button of the note with its key, while there is an action for it.
+struct NoteButton<A> {
+    keypress: RwSignal<KeyPressData>,
+    config: ReadSignal<Arc<LapceConfig>>,
+    action: A,
+    on_press: Box<dyn Fn()>,
+}
+
+impl<A: Fn() -> Option<NoteAction> + Copy + 'static> NoteButton<A> {
+    fn new(common: &CommonData, action: A) -> Self {
+        Self {
+            keypress: common.keypress,
+            config: common.config,
+            action,
+            on_press: Box::new(|| {}),
+        }
+    }
+
+    fn on_press(mut self, on_press: impl Fn() + 'static) -> Self {
+        self.on_press = Box::new(on_press);
+        self
+    }
+}
+
+impl<A: Fn() -> Option<NoteAction> + Copy + 'static> IntoView for NoteButton<A> {
+    type V = Stack;
+    type Intermediate = Stack;
+
+    fn into_intermediate(self) -> Self::Intermediate {
+        let Self {
+            keypress,
+            config,
+            action,
+            on_press,
+        } = self;
+        let name = move || action().map(|action| action.name).unwrap_or_default();
+        let key = Label::new(move || {
+            let Some(action) = action() else {
+                return String::new();
+            };
+            keypress.with(|keypress| {
+                let keymaps = keypress.command_keymaps.get(action.command);
+                let keymap = keymaps.and_then(|keymaps| keymaps.first());
+                let keys = keymap.map(|keymap| {
+                    let keys = keymap.key.iter().map(|key| key.label());
+                    keys.collect::<Vec<_>>().join(" ")
+                });
+                keys.unwrap_or_default()
+            })
+        })
+        .style(move |s| {
+            s.margin_left(6.0)
+                .color(config.get().color(LapceColor::PANEL_FOREGROUND_DIM))
+        });
+        Stack::horizontal()
+            .children((Label::new(name), key))
+            .on_event_stop(listener::Click, move |_, _| on_press())
+            .semantics(move |node| {
+                node.set_role(Role::Button);
+                node.set_label(name());
+            })
+            .style(move |s| {
+                let config = config.get();
+                s.padding_horiz(8.0)
+                    .padding_vert(2.0)
+                    .border(1.0)
+                    .border_radius(6.0)
+                    .border_color(config.color(LapceColor::LAPCE_BORDER))
+                    .selectable(false)
+                    .cursor(CursorStyle::Pointer)
+                    .hover(|s| {
+                        s.background(
+                            config.color(LapceColor::PANEL_HOVERED_BACKGROUND),
+                        )
+                    })
+                    .apply_if(action().is_none(), |s| s.hide())
+            })
+    }
 }
 
 /// The [`CaretNote`] of a window tab, while there is one.
@@ -108,53 +222,40 @@ impl IntoView for CaretNoteView {
             note.get().map(|note| note.why.words()).unwrap_or_default()
         })
         .style(|s| s.selectable(false));
-        let keypress = tab.common.keypress;
-        let key = Label::new(move || {
-            keypress.with(|keypress| {
-                let command: &str = (&LapceWorkbenchCommand::ToggleReview).into();
-                let keymaps = keypress.command_keymaps.get(command);
-                let keymap = keymaps.and_then(|keymaps| keymaps.first());
-                keymap
-                    .map(|keymap| {
-                        let keys: Vec<_> =
-                            keymap.key.iter().map(|key| key.label()).collect();
-                        keys.join(" ")
-                    })
-                    .unwrap_or_default()
+        let turn_off = {
+            let tab = tab.clone();
+            NoteButton::new(&tab.clone().common, move || {
+                let is_in_review =
+                    note.get()?.why == Why::ReadOnly(ReadOnly::InReview);
+                is_in_review.then(|| NoteAction {
+                    name: "Turn Off".to_string(),
+                    command: LapceWorkbenchCommand::ToggleReview.into(),
+                })
+            })
+            .on_press(move || tab.turn_review_off(false))
+        };
+        let go_on = NoteButton::new(&tab.clone().common, move || {
+            let Why::NoChange { step, file } = note.get()?.why else {
+                return None;
+            };
+            let name = file?.file_name()?.to_string_lossy().into_owned();
+            Some(NoteAction {
+                name: format!("Go to {name}"),
+                command: match step {
+                    Step::Next => FocusCommand::NextDiff.into(),
+                    Step::Previous => FocusCommand::PreviousDiff.into(),
+                },
             })
         })
-        .style(move |s| {
-            s.margin_left(6.0)
-                .color(config.get().color(LapceColor::PANEL_FOREGROUND_DIM))
+        .on_press(move || {
+            let note = tab.common.caret_note.get_untracked();
+            if let Some(Why::NoChange { step, .. }) = note.map(|note| note.why) {
+                tab.leave_caret_note();
+                tab.go_to_change_beside(step);
+            }
         });
-        let turn_off = Stack::horizontal()
-            .children((Label::new("Turn Off"), key))
-            .on_event_stop(listener::Click, move |_, _| tab.turn_review_off(false))
-            .semantics(|node| {
-                node.set_role(Role::Button);
-                node.set_label("Turn Off");
-            })
-            .style(move |s| {
-                let config = config.get();
-                let is_in_review = note
-                    .get()
-                    .is_some_and(|note| note.why == ReadOnly::InReview);
-                s.padding_horiz(8.0)
-                    .padding_vert(2.0)
-                    .border(1.0)
-                    .border_radius(6.0)
-                    .border_color(config.color(LapceColor::LAPCE_BORDER))
-                    .selectable(false)
-                    .cursor(CursorStyle::Pointer)
-                    .hover(|s| {
-                        s.background(
-                            config.color(LapceColor::PANEL_HOVERED_BACKGROUND),
-                        )
-                    })
-                    .apply_if(!is_in_review, |s| s.hide())
-            });
         Stack::new()
-            .children((words, turn_off))
+            .children((words, turn_off, go_on))
             .on_event_stop(listener::LayoutChanged, move |_, event| {
                 size.set(event.new_box.size());
             })

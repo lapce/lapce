@@ -41,7 +41,7 @@ use super::{
     },
     diff_rows::{DiffRows, Place, Side},
     diff_scroll::DiffScroll,
-    view::MIN_WRAPPED_WIDTH,
+    view::{MIN_WRAPPED_WIDTH, after_layout},
 };
 use crate::{
     config::{color::LapceColor, icon::LapceIcons},
@@ -49,6 +49,7 @@ use crate::{
     id::{DiffEditorId, EditorTabId},
     keyed_stack::keyed_stack,
     main_split::{Editors, MainSplitData},
+    review::Step,
     wave::wave_box,
     window_tab::CommonData,
 };
@@ -155,6 +156,8 @@ pub struct DiffEditorData {
     /// The texts that `changes` is of, once both have been loaded.
     shown_of: Rc<RefCell<Option<[Text; 2]>>>,
     scroll: DiffScroll,
+    /// Which of its differences it shows first once they are known, if not the first one.
+    starts_at: Rc<Cell<Option<Step>>>,
 }
 
 /// A text, and the document and the revision it is of.
@@ -241,6 +244,7 @@ impl DiffEditorData {
             right,
             confirmed,
             focus_right: cx.create_rw_signal(right_in_front),
+            starts_at: Rc::default(),
         };
         data.listen_diff_changes();
         data
@@ -249,6 +253,54 @@ impl DiffEditorData {
     /// The views of the two sides are about to be made, for the first time or again.
     pub fn views_are_new(&self) {
         self.scroll.views_are_new();
+    }
+
+    fn side_in_front(&self) -> &EditorData {
+        match self.focus_right.get_untracked() {
+            true => &self.right,
+            false => &self.left,
+        }
+    }
+
+    /// Goes to the difference that one comes to first with `step`, now or once they are known.
+    pub fn start_at(&self, step: Step) {
+        let is_known = !self.right.kind.with_untracked(EditorViewKind::is_normal);
+        if is_known {
+            go_to_first_once_laid_out(self.side_in_front().clone(), step);
+        } else {
+            self.starts_at.set(Some(step));
+        }
+    }
+
+    /// Has the caret on the other side, beside the line it is in. Not where that side has no line.
+    pub fn go_to_other_side(&self) {
+        let is_right = self.focus_right.get_untracked();
+        let side = Side::right(is_right);
+        let from = self.side_in_front();
+        let to = if is_right { &self.left } else { &self.right };
+        if from.kind.with_untracked(EditorViewKind::is_normal) {
+            return;
+        }
+        let offset = from.cursor().with_untracked(|cursor| cursor.offset());
+        let (line, col) = from.editor.offset_to_line_col(offset);
+        let rows = self.rows.get_untracked();
+        let beside = rows
+            .row_of_line(side, line)
+            .map(|row| rows.at(side.other(), row));
+        let line = match beside {
+            Some(Place::Line { line, .. }) => line,
+            Some(
+                Place::Hatch { line: Some(line) }
+                | Place::Beside { line: Some(line) },
+            ) => line,
+            _ => return,
+        };
+        let offset = to.editor.offset_of_line_col(line, col);
+        self.focus_right.set(!is_right);
+        to.cursor().update(|cursor| {
+            cursor.set_offset(offset, CursorAffinity::Backward, false, false)
+        });
+        to.end_visual_mode();
     }
 
     pub fn diff_editor_info(&self) -> DiffEditorInfo {
@@ -308,6 +360,8 @@ impl DiffEditorData {
         });
 
         let shown_of = self.shown_of.clone();
+        let starts_at = self.starts_at.clone();
+        let focus_right = self.focus_right;
         let latest = Rc::new(Cell::new(0_u64));
         let scroll = self.scroll.clone();
         self.keep_caret_shown(shown_of.clone(), scroll.leaves_view.clone());
@@ -354,6 +408,7 @@ impl DiffEditorData {
                     (left_atomic.clone(), right_atomic.clone());
                 let latest = latest.clone();
                 let shown_of = shown_of.clone();
+                let starts_at = starts_at.clone();
                 let scroll = scroll.clone();
                 let sides = sides.clone();
                 let texts = texts.clone();
@@ -384,11 +439,13 @@ impl DiffEditorData {
                         if opens {
                             scroll.leaves_view.set(true);
                         }
+                        let starts_at = if opens { starts_at.take() } else { None };
+                        let starts_at_last = starts_at == Some(Step::Previous);
                         let mut opens_at_difference = false;
                         Effect::batch(|| {
                             shown.set(changes);
                             show_as_diff(&sides, shown, rows);
-                            if opens {
+                            if opens && !starts_at_last {
                                 let rows = rows.get_untracked();
                                 let sides = sides.iter().zip(Side::BOTH);
                                 if sides
@@ -411,6 +468,15 @@ impl DiffEditorData {
                         scroll.changes_have_come();
                         if opens_at_difference {
                             scroll.open_at_first_difference();
+                        }
+                        if starts_at_last {
+                            let [left, right] = &sides;
+                            let is_right = focus_right.get_untracked();
+                            let editor = if is_right { right } else { left };
+                            go_to_first_once_laid_out(
+                                editor.clone(),
+                                Step::Previous,
+                            );
                         }
                     },
                 )
@@ -507,6 +573,14 @@ fn is_at_the_start(editor: &EditorData) -> bool {
     let is_at_the_start =
         |cursor: &Cursor| cursor.offset() == 0 && cursor.start_offset() == 0;
     editor.cursor().with_untracked(is_at_the_start)
+}
+
+/// What is in view can only be told of a diff that is laid out.
+fn go_to_first_once_laid_out(editor: EditorData, step: Step) {
+    let to = editor.clone();
+    if !after_layout(&editor, move || to.go_to_first_difference(step)) {
+        editor.go_to_first_difference(step);
+    }
 }
 
 /// Puts the caret of a diff that has just opened on the first change, if it was not put anywhere.

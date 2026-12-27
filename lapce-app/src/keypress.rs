@@ -23,7 +23,7 @@ pub use self::press::KeyPress;
 use self::{
     key::KeyInput,
     keymap::{KeyMap, KeyMapKey, KeyMapPress},
-    loader::{KeyMapLoader, KeyMaps},
+    loader::{KeyMapLoader, KeyMaps, is_only_modal},
 };
 use crate::{
     command::{CommandExecuted, CommandKind, LapceCommand, lapce_internal_commands},
@@ -68,6 +68,11 @@ pub trait KeyPressFocus: std::fmt::Debug {
     }
 
     fn receive_char(&self, c: &str);
+
+    /// Whether a person without modal editing reads here, with the keys of the modal modes.
+    fn only_reads(&self) -> bool {
+        false
+    }
 
     /// Whether [`KeyPressFocus::receive_char`] has a use for text. The keys of text are left to
     /// floem where it has none: there Space presses the button that has the focus.
@@ -150,6 +155,10 @@ impl KeyPressFocus for Box<dyn KeyPressFocus> {
         (**self).receive_char(c)
     }
 
+    fn only_reads(&self) -> bool {
+        (**self).only_reads()
+    }
+
     fn takes_text(&self) -> bool {
         (**self).takes_text()
     }
@@ -206,6 +215,7 @@ pub struct KeyPressData {
     pub commands_without_keymap: Rc<Vec<LapceCommand>>,
     /// `core.shortcuts-by-position`: match the 47 US character keys by their US character.
     by_position: bool,
+    modal: bool,
 }
 
 impl KeyPressData {
@@ -221,6 +231,7 @@ impl KeyPressData {
             commands_with_keymap: Rc::new(Vec::new()),
             commands_without_keymap: Rc::new(Vec::new()),
             by_position: false,
+            modal: false,
         };
         keypress.read_settings(config);
         keypress.load_commands();
@@ -239,6 +250,7 @@ impl KeyPressData {
     /// Takes the settings that change how presses match.
     fn read_settings(&mut self, config: &LapceConfig) {
         self.by_position = config.core.shortcuts_by_position;
+        self.modal = config.core.modal;
     }
 
     fn load_commands(&mut self) {
@@ -392,6 +404,51 @@ impl KeyPressData {
             self.pending_keypress.set((Vec::new(), None));
         }
         with_alt && bound(&[keypress])
+    }
+
+    /// Whether a sequence of keys has begun that the next one can go on with.
+    pub fn is_in_a_sequence(&self) -> bool {
+        self.first_of_sequence().is_some()
+    }
+
+    fn first_of_sequence(&self) -> Option<KeyPress> {
+        self.pending_keypress
+            .with_untracked(|(presses, last_time)| {
+                let is_late = last_time.is_some_and(|last_time| {
+                    last_time.elapsed().is_ok_and(|x| x.as_millis() > 1000)
+                });
+                presses.first().filter(|_| !is_late).cloned()
+            })
+    }
+
+    /// Whether `event` types a character, or goes on with a sequence whose first key does. With
+    /// AltGr or Option it does not where `reader` has no use for the character and `other`, which
+    /// takes what types none, has a binding on the key.
+    pub fn types_a_character<'a, T: KeyPressFocus + ?Sized>(
+        &self,
+        event: impl Into<EventRef<'a>>,
+        reader: &T,
+        other: &T,
+    ) -> bool {
+        let first = self.first_of_sequence().or_else(|| Self::keypress(event));
+        first.is_some_and(|press| self.is_a_character(&press, reader, other))
+    }
+
+    fn is_a_character<T: KeyPressFocus + ?Sized>(
+        &self,
+        press: &KeyPress,
+        reader: &T,
+        other: &T,
+    ) -> bool {
+        let is_bound = |focus| {
+            let press = std::slice::from_ref(press);
+            self.match_keymap(press, focus) != KeymapMatch::None
+        };
+        press.types_a_character(self.by_position)
+            && (press.gives_a_character()
+                || reader.expect_char()
+                || is_bound(reader)
+                || !is_bound(other))
     }
 
     /// Resolves one key or button press against the keymaps and the focus.
@@ -638,6 +695,10 @@ impl KeyPressData {
             })
             .flatten()
             .filter(|(_, keymap)| {
+                if !self.modal && is_only_modal(keymap.modes) && !check.only_reads()
+                {
+                    return false;
+                }
                 if !keymap.modes.is_empty() && !check.is_in_modes(keymap.modes) {
                     return false;
                 }
@@ -1157,6 +1218,7 @@ command = "goto_definition"
             commands_with_keymap: Default::default(),
             commands_without_keymap: Default::default(),
             by_position: false,
+            modal: false,
         };
         let mut out = String::new();
         for (name, mode, press) in presses() {
@@ -1193,6 +1255,7 @@ command = "goto_definition"
             commands_with_keymap: Default::default(),
             commands_without_keymap: Default::default(),
             by_position: false,
+            modal: true,
         }
     }
 
@@ -1258,6 +1321,7 @@ command = "goto_definition"
             commands_with_keymap: Default::default(),
             commands_without_keymap: Default::default(),
             by_position: false,
+            modal: true,
         }
     }
 
@@ -1307,6 +1371,31 @@ command = "goto_definition"
         let one = || shift(Code::ShiftLeft);
         let ran = ran_in_normal(&data, vec![bracket, one(), one()]);
         assert_eq!(ran, ["down", "up"]);
+        cx.dispose();
+    }
+
+    /// A character typed with Option is a letter unless its key is bound with Option.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_character_of_option_is_a_shortcut_where_it_is_bound_as_one() {
+        let cx = Scope::new();
+        let data = user_data(
+            "[[keymaps]]\nkey = \"] c\"\ncommand = \"down\"\nmode = \"n\"\n\n\
+             [[keymaps]]\nkey = \"alt+shift+i\"\ncommand = \"up\"\nmode = \"i\"\n",
+        );
+        let [reader, other] = [Mode::Normal, Mode::Insert].map(Focus::new);
+        let is_letter =
+            |press: &KeyPress| data.is_a_character(press, &reader, &other);
+        let shifted = Modifiers::ALT | Modifiers::SHIFT;
+        // On a German layout.
+        let bracket = typing("]", Code::Digit6, "6", Modifiers::ALT);
+        let euro = typing("€", Code::KeyE, "e", Modifiers::ALT);
+        let bound = typing("ˆ", Code::KeyI, "i", shifted);
+        assert!(is_letter(&bracket));
+        assert!(is_letter(&euro), "bound to nothing");
+        assert!(!is_letter(&bound));
+        reader.expect_char.set(true);
+        assert!(is_letter(&bound), "a character is waited for");
         cx.dispose();
     }
 
@@ -1621,6 +1710,7 @@ command = "goto_definition"
     fn by_position(mut data: KeyPressData) -> KeyPressData {
         let mut config = crate::config::LapceConfig::default();
         config.core.shortcuts_by_position = true;
+        config.core.modal = data.modal;
         data.read_settings(&config);
         data
     }
@@ -1722,6 +1812,7 @@ command = "goto_definition"
         assert_eq!(ran_in_normal(&data, vec![german_y()]), ["save"]);
         let mut config = crate::config::LapceConfig::default();
         config.core.shortcuts_by_position = true;
+        config.core.modal = data.modal;
         data.read_settings(&config);
         assert_eq!(ran_in_normal(&data, vec![german_y()]), ["down"]);
         config.core.shortcuts_by_position = false;

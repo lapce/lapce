@@ -48,6 +48,7 @@ use crate::{
         EditorData, EditorViewKind,
         diff::DiffEditorData,
         location::{EditorLocation, EditorPosition},
+        reading::Reading,
     },
     editor_tab::{
         EditorTabChild, EditorTabChildSource, EditorTabData, EditorTabInfo,
@@ -556,7 +557,18 @@ impl MainSplitData {
         keypress: &KeyPressData,
     ) -> Option<KeyPressHandle> {
         let editor = self.key_editor()?;
-        let handle = keypress.key_down(event, &editor);
+        let handle = if editor.is_read() {
+            let event = event.into();
+            let [reader, other] = [true, false].map(|is_character| Reading {
+                editor: &editor,
+                is_character,
+            });
+            let is_character = keypress.types_a_character(event, &reader, &other);
+            let focus = if is_character { reader } else { other };
+            keypress.key_down(event, &focus)
+        } else {
+            keypress.key_down(event, &editor)
+        };
         editor.get_code_actions();
         Some(handle)
     }

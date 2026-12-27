@@ -30,6 +30,7 @@ use crate::{
     editor_tab::EditorTabChild,
     id::EditorTabId,
     main_split::{SplitDirection, SplitMoveDirection, TabCloseKind},
+    review::Step,
     workspace::LapceWorkspace,
 };
 
@@ -683,6 +684,10 @@ pub enum LapceWorkbenchCommand {
     #[strum(serialize = "review_previous_file")]
     ReviewPreviousFile,
 
+    #[strum(message = "Go to Other Side of Difference")]
+    #[strum(serialize = "other_side_of_diff")]
+    OtherSideOfDiff,
+
     #[strum(serialize = "export_current_theme_settings")]
     #[strum(message = "Export current settings to a theme file")]
     ExportCurrentThemeSettings,
@@ -817,6 +822,10 @@ pub enum InternalCommand {
     },
     SetReviewBase {
         base: ReviewBase,
+    },
+    /// Goes on in review from the last change of a file, or with [`Step::Previous`] the first.
+    LeaveLastChange {
+        step: Step,
     },
     ReloadFileExplorer,
     /// Test whether a file/directory can be created at that path

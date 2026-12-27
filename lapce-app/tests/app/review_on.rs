@@ -5,7 +5,7 @@ use std::time::Duration;
 use floem::reactive::{SignalGet, SignalUpdate, SignalWith};
 use floem_rope::Rope;
 use lapce_app::{
-    caret_note::ReadOnly,
+    caret_note::{ReadOnly, Why},
     command::{
         CommandKind, InternalCommand, LapceCommand, LapceWorkbenchCommand, OnText,
     },
@@ -53,7 +53,7 @@ fn repository() -> Fixture {
         .git("main", &[("a.rs", "alpha\nchanged\n")])
 }
 
-fn start(fixture: Fixture) -> Lapce {
+pub fn start(fixture: Fixture) -> Lapce {
     let mut lapce = Lapce::start(fixture);
     resized_window_layout(&mut lapce, 1200, 900);
     lapce.wait_until_app("the head is told", |lapce| {
@@ -63,16 +63,16 @@ fn start(fixture: Fixture) -> Lapce {
     lapce
 }
 
-fn is_on(lapce: &Lapce) -> bool {
+pub fn is_on(lapce: &Lapce) -> bool {
     read_first_tab(lapce, |tab| tab.common.is_reviewing_untracked())
 }
 
-fn press_the_button(lapce: &mut Lapce) {
+pub fn press_the_button(lapce: &mut Lapce) {
     lapce.click_node("Button \"Review Changes\"");
     lapce.settle();
 }
 
-fn press_the_key(lapce: &mut Lapce) {
+pub fn press_the_key(lapce: &mut Lapce) {
     let key = if cfg!(target_os = "macos") {
         ["meta", "alt"]
     } else {
@@ -83,27 +83,30 @@ fn press_the_key(lapce: &mut Lapce) {
 }
 
 /// Turns it on from an editor, which keeps the focus.
-fn turn_on(lapce: &mut Lapce) {
+pub fn turn_on(lapce: &mut Lapce) {
     assert!(!is_on(lapce));
     press_the_key(lapce);
     assert!(is_on(lapce));
 }
 
-fn note(lapce: &Lapce) -> Option<ReadOnly> {
+pub fn note(lapce: &Lapce) -> Option<ReadOnly> {
     read_first_tab(lapce, |tab| {
-        tab.common.caret_note.get_untracked().map(|note| note.why)
+        match tab.common.caret_note.get_untracked()?.why {
+            Why::ReadOnly(why) => Some(why),
+            Why::NoChange { .. } => None,
+        }
     })
 }
 
-fn has_words(outline: &str, words: &str) -> bool {
+pub fn has_words(outline: &str, words: &str) -> bool {
     has_node(outline, &format!("Label value=\"{words}\""))
 }
 
-fn send(lapce: &mut Lapce, command: LapceWorkbenchCommand) {
+pub fn send(lapce: &mut Lapce, command: LapceWorkbenchCommand) {
     with_first_tab(lapce, |tab| tab.run_workbench_command(command, None));
 }
 
-fn active(tab: &WindowTabData) -> EditorData {
+pub fn active(tab: &WindowTabData) -> EditorData {
     tab.main_split.active_editor.get_untracked().unwrap()
 }
 
@@ -244,8 +247,24 @@ fn no_command_edits(open: fn(&mut Lapce)) {
             let (_, n, before, after, has_note) = on;
             assert_eq!(*has_note, group != OnText::Keeps, "{kind:?} from {n}");
             assert!(!off.4, "{kind:?} from {n} with review off");
-            if group == OnText::Keeps {
-                assert_eq!(after, &off.3, "{kind:?} from {n}");
+            let begins_visual_mode = matches!(
+                kind,
+                CommandKind::Edit(
+                    EditCommand::ToggleVisualMode
+                        | EditCommand::ToggleLinewiseVisualMode
+                        | EditCommand::ToggleBlockwiseVisualMode
+                )
+            );
+            if begins_visual_mode && before.1.is_normal() {
+                assert!(after.1.is_visual(), "{kind:?} from {n}");
+            } else if group == OnText::Keeps {
+                let mut wanted = off.3.clone();
+                // Without modal editing a caret of normal mode goes to insert mode.
+                if let CursorMode::Normal { offset, affinity } = wanted.1.mode {
+                    let caret = Selection::caret(offset, affinity);
+                    wanted.1.mode = CursorMode::Insert(caret);
+                }
+                assert_eq!(after, &wanted, "{kind:?} from {n}");
             } else {
                 assert_eq!(after, before, "{kind:?} from {n}");
             }
