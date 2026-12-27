@@ -1362,6 +1362,7 @@ fn dropdown_view(
             let point = e.visual_window_origin();
             window_origin.set(point);
             if expanded.get_untracked() {
+                input_id.request_focus();
                 expanded.set(false);
             }
         })

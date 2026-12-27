@@ -5,7 +5,7 @@ use lapce_app::config::LapceConfig;
 
 use crate::{
     driver::{Fixture, Lapce, bounds, find_node, has_node, nodes},
-    tests::{read_first_tab, resized_window_layout},
+    tests::{read_first_tab, resized_window_layout, turn_wheel},
 };
 
 const COLOR_THEME: &str = "Core: Color Theme";
@@ -238,4 +238,31 @@ pub fn a_long_settings_list_shows_what_is_marked() {
     assert_eq!(value(&mut lapce, COLOR_THEME), "Theme 7");
     lapce.press_key("Home", &[]);
     assert_marked_is_in_view(&mut lapce, &name(0));
+}
+
+pub fn the_box_of_a_settings_list_follows_the_file() {
+    let mut lapce = start(Fixture::new());
+    assert_eq!(value(&mut lapce, COLOR_THEME), "Lapce Dark");
+    assert_eq!(value(&mut lapce, CLOSE_BUTTON), "Right");
+    let settings = lapce.fixture.profile().join("config/settings.toml");
+    let text = "[core]\ncolor-theme = \"Lapce Light\"\n\
+        [ui]\ntab-close-button = \"Off\"\n";
+    std::fs::write(settings, text).unwrap();
+    assert_eq!(color_theme(&mut lapce), "Lapce Light");
+    assert_eq!(value(&mut lapce, COLOR_THEME), "Lapce Light");
+    assert_eq!(value(&mut lapce, CLOSE_BUTTON), "Off");
+}
+
+pub fn a_page_scrolled_under_a_settings_list_leaves_the_focus_on_its_box() {
+    let mut lapce = start(Fixture::new());
+    open(&mut lapce, COLOR_THEME);
+    let the_box = "ComboBox \"Core: Color Theme\"";
+    let (x, y, w, _) = lapce.node_bounds(the_box);
+    turn_wheel(&lapce, x + w + 100.0, y + 60.0, 0.0, -1.0);
+    assert!(!is_open(&mut lapce, COLOR_THEME));
+    let scrolled = lapce.node_bounds(the_box).1;
+    assert!(scrolled < y - 30.0, "{y} to {scrolled}");
+    assert_focused(&mut lapce, the_box);
+    lapce.press_key("Space", &[]);
+    assert!(is_open(&mut lapce, COLOR_THEME), "Space on the box");
 }

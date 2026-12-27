@@ -1252,6 +1252,8 @@ pub const ALL: &[Test] = &[
     Test::headless_only("the_keys_pick_an_entry_of_a_settings_list", settings_list::the_keys_pick_an_entry_of_a_settings_list),
     Test::headless_only("escape_closes_a_settings_list_without_a_change", settings_list::escape_closes_a_settings_list_without_a_change),
     Test::headless_only("a_long_settings_list_shows_what_is_marked", settings_list::a_long_settings_list_shows_what_is_marked),
+    Test::headless_only("the_box_of_a_settings_list_follows_the_file", settings_list::the_box_of_a_settings_list_follows_the_file),
+    Test::headless_only("a_page_scrolled_under_a_settings_list_leaves_the_focus_on_its_box", settings_list::a_page_scrolled_under_a_settings_list_leaves_the_focus_on_its_box),
     Test::headless_only("the_list_goes_with_the_base_it_is_of", review_panel::the_list_goes_with_the_base_it_is_of),
     Test::headless_only("the_files_of_a_folder_come_after_those_beside_it", review_panel::the_files_of_a_folder_come_after_those_beside_it),
     Test::headless_only("the_steps_go_through_files_beside_the_workspace", review_panel::the_steps_go_through_files_beside_the_workspace),
