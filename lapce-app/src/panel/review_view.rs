@@ -10,7 +10,8 @@ use floem::{
     accesskit::Role,
     event::listener,
     reactive::{Memo, ReadSignal, RwSignal, SignalGet, SignalUpdate, SignalWith},
-    style::CursorStyle,
+    style::{CursorStyle, Style},
+    text::{Attrs, AttrsList, TextLayout},
     views::{Decorators, Label, Scroll, Stack, Svg, VirtualStack, VirtualVector},
 };
 use lapce_rpc::source_control::{
@@ -21,6 +22,7 @@ use lapce_rpc::source_control::{
 use super::kind::PanelKind;
 use crate::{
     alert::wrapped,
+    app::tooltip_label,
     command::LapceWorkbenchCommand,
     config::{LapceConfig, color::LapceColor, icon::LapceIcons},
     listener::Listener,
@@ -29,6 +31,11 @@ use crate::{
 };
 
 type Config = ReadSignal<Arc<LapceConfig>>;
+
+/// Between the edge of the panel and what is in it.
+const PADDING: f64 = 10.0;
+/// Before the folder, and before each count of lines.
+const GAP: f64 = 6.0;
 
 /// The files that differ from a base, and what the base is.
 pub struct ReviewPanel {
@@ -67,9 +74,12 @@ impl IntoView for ReviewPanel {
             line_height,
             config,
         } = self;
-        let head = ReviewHead::new(review.clone(), config).on_choose(move || {
-            command.send(LapceWorkbenchCommand::ReviewChooseBase)
-        });
+        let width = RwSignal::new(0.0);
+        let head = ReviewHead::new(review.clone(), config)
+            .panel_width(width)
+            .on_choose(move || {
+                command.send(LapceWorkbenchCommand::ReviewChooseBase)
+            });
         let in_place_of_list = {
             let review = review.clone();
             let is_folder_open = workspace.is_some();
@@ -77,15 +87,9 @@ impl IntoView for ReviewPanel {
                 in_place_of_list(is_folder_open, review.review().as_ref())
             })
         };
-        let message = Label::new(move || in_place_of_list.get().unwrap_or_default())
-            .style(move |s| {
-                wrapped(s)
-                    .line_height(1.4)
-                    .padding(10.0)
-                    .width_full()
-                    .color(config.get().color(LapceColor::PANEL_FOREGROUND_DIM))
-                    .apply_if(in_place_of_list.with(Option::is_none), |s| s.hide())
-            });
+        let message = Message::new(move || in_place_of_list.get(), config)
+            .into_view()
+            .style(|s| s.padding(PADDING));
         let active = review.active_file();
         let row = {
             let review = review.clone();
@@ -95,6 +99,7 @@ impl IntoView for ReviewPanel {
                 let opened = file.clone();
                 ReviewRow::new(file, config)
                     .workspace(workspace.as_deref())
+                    .panel_width(width)
                     .selected(move || {
                         active.with(|active| active.as_ref() == Some(&path))
                     })
@@ -126,6 +131,12 @@ impl IntoView for ReviewPanel {
         });
         Stack::new()
             .children((head, message, list))
+            .on_event_cont(listener::LayoutChanged, move |_, event| {
+                let now = event.new_box.width();
+                if width.get_untracked() != now {
+                    width.set(now);
+                }
+            })
             .on_event_stop(listener::PointerDown, move |_, _| {
                 let here = Focus::Panel(PanelKind::Review);
                 if focus.get_untracked() != here {
@@ -156,39 +167,157 @@ impl VirtualVector<ReviewFile> for Files {
     }
 }
 
+/// Something the panel says, with `more` in a paragraph of its own.
+#[derive(Clone, Debug, PartialEq)]
+struct Said {
+    kind: Kind,
+    text: String,
+    more: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Kind {
+    Plain,
+    Warning,
+    Error,
+}
+
+impl Said {
+    fn new(kind: Kind, text: impl Into<String>) -> Self {
+        Self {
+            kind,
+            text: text.into(),
+            more: None,
+        }
+    }
+
+    fn more(mut self, more: impl Into<String>) -> Self {
+        self.more = Some(more.into());
+        self
+    }
+}
+
 /// What the panel says where there is no list.
 fn in_place_of_list(
     is_folder_open: bool,
     answer: Option<&ReviewAnswer>,
-) -> Option<String> {
+) -> Option<Said> {
+    let plain = |text: &str| Some(Said::new(Kind::Plain, text));
     if !is_folder_open {
-        return Some("No folder is open.".to_string());
+        return plain("No folder is open.");
     }
     let Some(answer) = answer else {
-        return Some("Looking at the changes.".to_string());
+        return plain("Looking at the changes.");
     };
     match answer {
         Ok(review) if !review.files.is_empty() => None,
         Ok(review) if review.base == UNCOMMITTED => {
-            Some("There are no uncommitted changes.".to_string())
+            plain("There are no uncommitted changes.")
         }
         Ok(review) => {
-            Some(format!("No changes since {}.", short_name(&review.base)))
+            plain(&format!("No changes since {}.", short_name(&review.base)))
         }
         Err(ReviewError::NoRepository) => {
-            Some("This folder is in no git repository.".to_string())
+            plain("This folder is in no git repository.")
         }
         Err(ReviewError::UnknownBase(name)) => {
             let name = short_name(name);
-            Some(format!("There is no branch or tag \"{name}\"."))
+            let text = format!("There is no branch or tag \"{name}\".");
+            Some(Said::new(Kind::Warning, text))
         }
-        Err(ReviewError::Git(why)) => Some(format!("git can't compare: {why}")),
+        Err(ReviewError::Git(why)) => {
+            Some(Said::new(Kind::Error, "git can't compare.").more(why))
+        }
     }
+}
+
+/// Shows what is said, beside the icon of its kind, and nothing where nothing is.
+struct Message {
+    said: Rc<dyn Fn() -> Option<Said>>,
+    config: Config,
+}
+
+impl Message {
+    fn new(said: impl Fn() -> Option<Said> + 'static, config: Config) -> Self {
+        let said = Rc::new(said);
+        Self { said, config }
+    }
+}
+
+impl IntoView for Message {
+    type V = Stack;
+    type Intermediate = Stack;
+
+    fn into_intermediate(self) -> Stack {
+        let Self { said, config } = self;
+        let said = Memo::new(move |_| said());
+        let icon = move || match said.get()?.kind {
+            Kind::Plain => None,
+            Kind::Warning => Some((LapceIcons::WARNING, LapceColor::LAPCE_WARN)),
+            Kind::Error => Some((LapceIcons::ERROR, LapceColor::LAPCE_ERROR)),
+        };
+        let paragraph = move |of: fn(Said) -> Option<String>| {
+            let text = move || said.get().and_then(of);
+            Label::new(move || text().unwrap_or_default()).style(move |s| {
+                wrapped(s)
+                    .line_height(1.4)
+                    .width_full()
+                    .apply_if(text().is_none(), |s| s.hide())
+            })
+        };
+        Stack::new()
+            .children((
+                Svg::new(move || {
+                    let (icon, _) = icon().unwrap_or((LapceIcons::WARNING, ""));
+                    config.get().ui_svg(icon)
+                })
+                .style(move |s| {
+                    let config = config.get();
+                    let size = config.ui.icon_size() as f32;
+                    let Some((_, color)) = icon() else {
+                        return s.hide();
+                    };
+                    s.size(size, size)
+                        .flex_shrink(0.0f32)
+                        .margin_top(2.5)
+                        .margin_right(8.0)
+                        .color(config.color(color))
+                }),
+                Stack::new()
+                    .children((
+                        paragraph(|said| Some(said.text)),
+                        paragraph(|said| said.more).style(|s| s.margin_top(4.0)),
+                    ))
+                    .style(|s| {
+                        s.flex_col()
+                            .flex_grow(1.0f32)
+                            .flex_basis(0.0)
+                            .min_width(0.0)
+                    }),
+            ))
+            .style(move |s| {
+                s.width_full()
+                    .items_start()
+                    .color(config.get().color(LapceColor::PANEL_FOREGROUND))
+                    .apply_if(said.with(Option::is_none), |s| s.hide())
+            })
+    }
+}
+
+/// How wide `text` is in the font of the panels.
+fn text_width(text: &str, config: &LapceConfig) -> f64 {
+    let family = config.ui.font_family();
+    let attrs = Attrs::new()
+        .family(&family)
+        .font_size(config.ui.font_size() as f32);
+    let layout = TextLayout::new_with_text(text, AttrsList::new(attrs), None);
+    layout.size().width
 }
 
 /// The base, which is a button to choose another, and what the files come to.
 struct ReviewHead {
     review: ReviewData,
+    panel_width: RwSignal<f64>,
     config: Config,
     on_choose: Box<dyn Fn()>,
 }
@@ -197,9 +326,15 @@ impl ReviewHead {
     fn new(review: ReviewData, config: Config) -> Self {
         Self {
             review,
+            panel_width: RwSignal::new(f64::INFINITY),
             config,
             on_choose: Box::new(|| {}),
         }
+    }
+
+    fn panel_width(mut self, width: RwSignal<f64>) -> Self {
+        self.panel_width = width;
+        self
     }
 
     fn on_choose(mut self, on_choose: impl Fn() + 'static) -> Self {
@@ -215,6 +350,7 @@ impl IntoView for ReviewHead {
     fn into_intermediate(self) -> Stack {
         let Self {
             review,
+            panel_width,
             config,
             on_choose,
         } = self;
@@ -225,14 +361,22 @@ impl IntoView for ReviewHead {
                 base_name(&review.choice(), answer.as_ref())
             })
         };
-        let found = Memo::new(move |_| {
-            let review = review.review()?.ok()?;
-            Some((summary(&review), total(&review.files), !review.is_related))
+        let found = {
+            let review = review.clone();
+            Memo::new(move |_| {
+                let review = review.review()?.ok()?;
+                let has_files = !review.files.is_empty();
+                has_files.then(|| Summary::of(&review))
+            })
+        };
+        let is_unrelated = Memo::new(move |_| {
+            let answer = review.review().and_then(Result::ok);
+            answer.is_some_and(|review| !review.is_related)
         });
         let dim = move || config.get().color(LapceColor::PANEL_FOREGROUND_DIM);
         let button = Stack::new()
             .children((
-                Label::new("Compare with:").style(move |s| {
+                Label::new("Base:").style(move |s| {
                     s.color(dim()).margin_right(6.0).flex_shrink(0.0f32)
                 }),
                 Label::new(move || base.get())
@@ -250,7 +394,7 @@ impl IntoView for ReviewHead {
             .on_event_stop(listener::Click, move |_, _| on_choose())
             .semantics(move |node| {
                 node.set_role(Role::Button);
-                node.set_label("Compare with");
+                node.set_label("Base");
                 node.set_value(base.get());
             })
             .style(move |s| {
@@ -258,53 +402,76 @@ impl IntoView for ReviewHead {
                     config.get().color(LapceColor::PANEL_HOVERED_BACKGROUND);
                 s.items_center()
                     .width_full()
-                    .padding_horiz(10.0)
+                    .padding_horiz(PADDING)
                     .padding_vert(6.0)
                     .selectable(false)
                     .cursor(CursorStyle::Pointer)
                     .hover(|s| s.background(hovered))
             });
+        let part = move |of: fn(Summary) -> Option<String>| {
+            Label::new(move || found.get().and_then(of).unwrap_or_default())
+        };
+        let shows_since = Memo::new(move |_| {
+            found.with(|found| {
+                let Some(Summary {
+                    files,
+                    since: Some(since),
+                    lines,
+                }) = found
+                else {
+                    return false;
+                };
+                let config = config.get();
+                let width = |text: &str| text_width(text, &config);
+                let taken = width(files) + width(since) + counts_width(lines, width);
+                taken + 4.0 + 2.0 * PADDING <= panel_width.get()
+            })
+        });
+        let words = Stack::new()
+            .children((
+                part(|found| Some(found.files)).style(|s| s.flex_shrink(0.0f32)),
+                part(|found| found.since).style(move |s| {
+                    s.color(dim())
+                        .margin_left(4.0)
+                        .flex_shrink(0.0f32)
+                        .apply_if(!shows_since.get(), |s| s.hide())
+                }),
+            ))
+            .style(|s| s.flex_grow(1.0f32));
+        let words = tooltip_label(config, words, move || {
+            let found = found.get_untracked();
+            found.map(|found| found.whole()).unwrap_or_default()
+        })
+        .style(|s| s.flex_grow(1.0f32).flex_shrink(0.0f32));
         let summary = Stack::new()
             .children((
-                Label::new(move || {
-                    found
-                        .with(|found| found.as_ref().map(|(text, ..)| text.clone()))
-                        .unwrap_or_default()
-                })
-                .style(move |s| {
-                    s.color(dim())
-                        .min_width(0.0)
-                        .flex_grow(1.0f32)
-                        .text_ellipsis()
-                }),
+                words,
                 Counts::new(
-                    move || found.with(|found| found.as_ref().map(|(_, t, _)| *t)),
+                    move || found.with(|found| found.as_ref().map(|f| f.lines)),
                     config,
                 ),
             ))
             .style(move |s| {
                 s.width_full()
                     .items_center()
-                    .padding_horiz(10.0)
+                    .padding_horiz(PADDING)
                     .padding_top(2.0)
                     .padding_bottom(6.0)
+                    .color(config.get().color(LapceColor::PANEL_FOREGROUND))
                     .selectable(false)
                     .apply_if(found.with(Option::is_none), |s| s.hide())
             });
-        let unrelated = Label::new(move || {
+        let unrelated = move || {
             let base = base.get();
-            format!("{base} and this branch have no commit in common. It is compared as it stands.")
-        })
-        .style(move |s| {
-            let is_related =
-                found.with(|found| !matches!(found, Some((_, _, true))));
-            wrapped(s)
-                .line_height(1.4)
-                .width_full()
-                .padding_horiz(10.0)
-                .padding_bottom(6.0)
-                .color(config.get().color(LapceColor::LAPCE_WARN))
-                .apply_if(is_related, |s| s.hide())
+            let text = format!(
+                "No commit in common with \"{base}\". All differences from it are listed."
+            );
+            is_unrelated.get().then(|| Said::new(Kind::Warning, text))
+        };
+        let unrelated = Message::new(unrelated, config).into_view().style(|s| {
+            s.padding_horiz(PADDING)
+                .padding_top(2.0)
+                .padding_bottom(8.0)
         });
         Stack::new()
             .children((button, summary, unrelated))
@@ -337,16 +504,34 @@ fn short_name(name: &str) -> &str {
         .unwrap_or(name)
 }
 
-fn summary(review: &Review) -> String {
-    let files = match review.files.len() {
-        1 => "1 file".to_string(),
-        files => format!("{files} files"),
-    };
-    match &review.commit {
-        Some(commit) => {
-            format!("since {} - {files}", commit.get(..7).unwrap_or(commit))
+/// What the files of a review come to.
+#[derive(Clone, PartialEq)]
+struct Summary {
+    files: String,
+    since: Option<String>,
+    lines: ChangedLines,
+}
+
+impl Summary {
+    fn of(review: &Review) -> Self {
+        let commit = review.commit.as_deref();
+        Self {
+            files: match review.files.len() {
+                1 => "1 file".to_string(),
+                files => format!("{files} files"),
+            },
+            since: commit.map(|commit| {
+                format!("since {}", commit.get(..7).unwrap_or(commit))
+            }),
+            lines: total(&review.files),
         }
-        None => files,
+    }
+
+    fn whole(&self) -> String {
+        match &self.since {
+            Some(since) => format!("{} {since}", self.files),
+            None => self.files.clone(),
+        }
     }
 }
 
@@ -362,6 +547,16 @@ fn total(files: &[ReviewFile]) -> ChangedLines {
             removed: all.removed + lines.removed,
         },
     )
+}
+
+/// The room that [`Counts`] take, with the gap before each.
+fn counts_width(lines: &ChangedLines, width: impl Fn(&str) -> f64) -> f64 {
+    [lines.added, lines.removed]
+        .iter()
+        .filter(|count| **count > 0)
+        // A sign of either kind, "+" being the wider one.
+        .map(|count| GAP + width(&format!("+{count}")))
+        .sum()
 }
 
 /// The lines that were added and removed, which are never cut short. A side without any is left
@@ -395,7 +590,7 @@ impl IntoView for Counts {
                 None => String::new(),
             })
             .style(move |s| {
-                s.margin_left(6.0)
+                s.margin_left(GAP)
                     .flex_shrink(0.0f32)
                     .color(config.get().color(color))
                     .selectable(false)
@@ -411,10 +606,11 @@ impl IntoView for Counts {
     }
 }
 
-/// One file: what became of it, its name and folder, and its lines.
+/// One file: its icon, its name and folder, its lines, and the sign of what became of it.
 struct ReviewRow {
     file: ReviewFile,
     workspace: Option<PathBuf>,
+    panel_width: RwSignal<f64>,
     selected: Rc<dyn Fn() -> bool>,
     on_open: Box<dyn Fn()>,
     config: Config,
@@ -425,6 +621,7 @@ impl ReviewRow {
         Self {
             file,
             workspace: None,
+            panel_width: RwSignal::new(f64::INFINITY),
             selected: Rc::new(|| false),
             on_open: Box::new(|| {}),
             config,
@@ -434,6 +631,11 @@ impl ReviewRow {
     /// The folder that its paths are shown from.
     fn workspace(mut self, workspace: Option<&Path>) -> Self {
         self.workspace = workspace.map(Path::to_path_buf);
+        self
+    }
+
+    fn panel_width(mut self, width: RwSignal<f64>) -> Self {
+        self.panel_width = width;
         self
     }
 
@@ -454,19 +656,71 @@ impl ReviewRow {
             .unwrap_or(path)
     }
 
-    /// The folder, or what a renamed file was: its name, with the folder if that is another.
-    fn beside_name(&self) -> String {
-        let path = self.file.diff.path();
-        let folder = self.shown(path).parent().unwrap_or("".as_ref());
-        match &self.file.diff {
-            FileDiff::Renamed { old, .. } => {
-                let old = match old.file_name() {
-                    Some(name) if old.parent() == path.parent() => name.as_ref(),
-                    _ => self.shown(old),
-                };
-                format!("was {}", old.display())
-            }
-            _ => folder.display().to_string(),
+    /// The name that a renamed file had, after the last part of its folder if that is another.
+    fn old_name(&self) -> Option<String> {
+        let FileDiff::Renamed { old, new, .. } = &self.file.diff else {
+            return None;
+        };
+        let name: &Path = old.file_name()?.as_ref();
+        let folder = old.parent().filter(|folder| Some(*folder) != new.parent());
+        let folder = folder.map(|folder| self.shown(folder));
+        let old = match folder.and_then(Path::file_name) {
+            Some(folder) => Path::new(folder).join(name),
+            None => name.to_path_buf(),
+        };
+        Some(old.display().to_string())
+    }
+}
+
+/// How wide the parts of a row are where nothing cuts them.
+#[derive(Clone, PartialEq)]
+struct RowWidths {
+    icon: f64,
+    old: Option<f64>,
+    arrow: f64,
+    name: f64,
+    folder: f64,
+    counts: f64,
+    dots: f64,
+}
+
+/// The parts of a row that show beside its name.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct RowParts {
+    old: bool,
+    folder: bool,
+    counts: bool,
+}
+
+impl RowParts {
+    /// Below this no row has counts. The line at the edge of the panel makes it 230.
+    const LEAST_FOR_COUNTS: f64 = 229.0;
+    const LEAST_OF_OLD: f64 = 40.0;
+    const AFTER_ICON: f64 = 6.0;
+    const BEFORE_SIGN: f64 = 7.0;
+    const BESIDE_ARROW: f64 = 5.0;
+
+    /// The folder gives way first, then the old name, then the counts, and the name last.
+    fn that_fit(of: &RowWidths, panel: f64) -> Self {
+        let icons = 2.0 * of.icon + Self::AFTER_ICON + Self::BEFORE_SIGN;
+        let all = panel - 2.0 * PADDING - icons;
+        // Less than a point is not seen.
+        let is_whole = |room: f64| of.name - room < 1.0;
+        let counts = panel >= Self::LEAST_FOR_COUNTS && is_whole(all - of.counts);
+        let mut room = all - of.name - if counts { of.counts } else { 0.0 };
+        // Where the counts have gone for the name, the two others have gone before them.
+        let is_wide = panel < Self::LEAST_FOR_COUNTS || counts;
+        let arrow = of.arrow + 2.0 * Self::BESIDE_ARROW;
+        let old = of
+            .old
+            .filter(|old| is_wide && room - arrow >= old.min(Self::LEAST_OF_OLD));
+        room -= old.map_or(0.0, |old| arrow + old);
+        Self {
+            old: old.is_some(),
+            folder: is_wide
+                && of.folder > 0.0
+                && room - GAP >= of.folder.min(of.dots),
+            counts,
         }
     }
 }
@@ -477,60 +731,154 @@ impl IntoView for ReviewRow {
 
     fn into_intermediate(self) -> Stack {
         let config = self.config;
-        let path = self.file.diff.path();
+        let panel_width = self.panel_width;
+        let path = self.file.diff.path().clone();
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         let name = name.into_owned();
-        let beside_name = self.beside_name();
+        let old_name = self.old_name();
+        let folder = self.shown(&path).parent().unwrap_or("".as_ref());
+        let folder = folder.display().to_string();
         let opens = !self.file.is_repository;
-        let (mark, kind, color) = match self.file.diff.kind() {
-            FileDiffKind::Modified => {
-                ("M", "modified", LapceColor::SOURCE_CONTROL_MODIFIED)
-            }
-            FileDiffKind::Added => ("A", "added", LapceColor::SOURCE_CONTROL_ADDED),
-            FileDiffKind::Deleted => {
-                ("D", "deleted", LapceColor::SOURCE_CONTROL_REMOVED)
-            }
-            FileDiffKind::Renamed => {
-                ("R", "renamed", LapceColor::SOURCE_CONTROL_MODIFIED)
-            }
+        let (sign, kind, color) = match self.file.diff.kind() {
+            FileDiffKind::Modified => (
+                LapceIcons::SCM_DIFF_MODIFIED,
+                "modified",
+                LapceColor::SOURCE_CONTROL_MODIFIED,
+            ),
+            FileDiffKind::Added => (
+                LapceIcons::SCM_DIFF_ADDED,
+                "added",
+                LapceColor::SOURCE_CONTROL_ADDED,
+            ),
+            FileDiffKind::Deleted => (
+                LapceIcons::SCM_DIFF_REMOVED,
+                "deleted",
+                LapceColor::SOURCE_CONTROL_REMOVED,
+            ),
+            FileDiffKind::Renamed => (
+                LapceIcons::SCM_DIFF_RENAMED,
+                "renamed",
+                LapceColor::SOURCE_CONTROL_MODIFIED,
+            ),
         };
         let lines = self.file.lines;
-        let description = {
-            let kind = if opens {
-                kind
-            } else {
-                "a repository of its own"
-            };
-            let lines = lines.map(|lines| {
+        let told_lines = lines
+            .map(|lines| {
                 format!(", {} added, {} removed", lines.added, lines.removed)
-            });
-            let beside_name = match beside_name.as_str() {
-                "" => String::new(),
-                name => format!(", {name}"),
+            })
+            .unwrap_or_default();
+        let description = {
+            let what = match &self.file.diff {
+                _ if !opens => "a repository of its own".to_string(),
+                FileDiff::Renamed { old, .. } => {
+                    format!("renamed from {}", self.shown(old).display())
+                }
+                _ => kind.to_string(),
             };
-            format!("{kind}{beside_name}{}", lines.unwrap_or_default())
+            let folder = match folder.as_str() {
+                "" => String::new(),
+                folder => format!(", {folder}"),
+            };
+            format!("{what}{folder}{told_lines}")
         };
+        let parts = {
+            let (name, old, folder) =
+                (name.clone(), old_name.clone(), folder.clone());
+            let widths = Memo::new(move |_| {
+                let config = config.get();
+                let width = |text: &str| text_width(text, &config);
+                let counts = lines.map_or(0.0, |lines| counts_width(&lines, width));
+                RowWidths {
+                    icon: config.ui.icon_size() as f64,
+                    old: old.as_deref().map(width),
+                    arrow: if old.is_some() {
+                        width("\u{2192}")
+                    } else {
+                        0.0
+                    },
+                    name: width(&name),
+                    folder: width(&folder),
+                    counts,
+                    dots: width("\u{2026}"),
+                }
+            });
+            Memo::new(move |_| {
+                widths.with(|widths| RowParts::that_fit(widths, panel_width.get()))
+            })
+        };
+        let dim = move |s: Style| {
+            s.color(config.get().color(LapceColor::PANEL_FOREGROUND_DIM))
+        };
+        let whole_path = self.shown(&path).display().to_string();
+        let name_label =
+            Label::new(name.clone()).style(|s| s.width_full().text_ellipsis());
+        let name_label = tooltip_label(config, name_label, move || {
+            let left_out = match parts.get_untracked().counts {
+                true => "",
+                false => told_lines.as_str(),
+            };
+            format!("{whole_path}{left_out}")
+        })
+        .style(|s| s.min_width(0.0));
+        let has_old = old_name.is_some();
+        let words = Stack::new()
+            .children((
+                Label::new(old_name.unwrap_or_default()).style(move |s| {
+                    // All that is cut is cut from this, and nothing from the name.
+                    dim(s)
+                        .min_width(0.0)
+                        .flex_shrink(1000.0f32)
+                        .text_ellipsis()
+                        .apply_if(!parts.get().old, |s| s.hide())
+                }),
+                Label::new("\u{2192}").style(move |s| {
+                    dim(s)
+                        .flex_shrink(0.0f32)
+                        .margin_horiz(RowParts::BESIDE_ARROW)
+                        .apply_if(!has_old || !parts.get().old, |s| s.hide())
+                }),
+                name_label,
+                Label::new(folder).style(move |s| {
+                    dim(s)
+                        .margin_left(GAP)
+                        .min_width(0.0)
+                        .flex_grow(1.0f32)
+                        .flex_basis(0.0)
+                        .text_ellipsis()
+                        .apply_if(!parts.get().folder, |s| s.hide())
+                }),
+            ))
+            .style(|s| {
+                s.items_center()
+                    .flex_grow(1.0f32)
+                    .flex_basis(0.0)
+                    .min_width(0.0)
+            });
+        let icon_path = path.clone();
         let Self {
             selected, on_open, ..
         } = self;
         let is_selected = selected.clone();
         Stack::new()
             .children((
-                Label::new(mark).style(move |s| {
-                    s.width(16.0)
+                Svg::new(move || config.get().file_svg(&path).0).style(move |s| {
+                    let config = config.get();
+                    let size = config.ui.icon_size() as f32;
+                    s.size(size, size)
                         .flex_shrink(0.0f32)
-                        .color(config.get().color(color))
+                        .margin_right(RowParts::AFTER_ICON)
+                        .apply_opt(config.file_svg(&icon_path).1, Style::color)
                 }),
-                Label::new(name.clone()).style(|s| s.min_width(0.0).text_ellipsis()),
-                Label::new(beside_name).style(move |s| {
-                    s.margin_left(6.0)
-                        .min_width(0.0)
-                        .flex_grow(1.0f32)
-                        .flex_basis(0.0)
-                        .text_ellipsis()
-                        .color(config.get().color(LapceColor::PANEL_FOREGROUND_DIM))
+                words,
+                Counts::new(move || lines.filter(|_| parts.get().counts), config),
+                Svg::new(move || config.get().ui_svg(sign)).style(move |s| {
+                    let config = config.get();
+                    let size = config.ui.icon_size() as f32;
+                    s.size(size, size)
+                        .flex_shrink(0.0f32)
+                        .margin_left(RowParts::BEFORE_SIGN)
+                        .color(config.color(color))
                 }),
-                Counts::new(move || lines, config),
             ))
             .on_event_stop(listener::Click, move |_, _| on_open())
             .semantics(move |node| {
@@ -543,7 +891,7 @@ impl IntoView for ReviewRow {
                 let config = config.get();
                 s.width_full()
                     .items_center()
-                    .padding_horiz(10.0)
+                    .padding_horiz(PADDING)
                     .selectable(false)
                     .apply_if(is_selected(), |s| {
                         s.background(
@@ -567,12 +915,13 @@ mod tests {
 
     use lapce_rpc::source_control::{Review, ReviewError};
 
-    use super::in_place_of_list;
+    use super::{Kind, RowParts, RowWidths, Said, in_place_of_list};
 
     #[test]
     fn it_says_no_changes_only_once_there_is_an_answer() {
         let says = |answer| in_place_of_list(true, answer).unwrap();
-        assert_eq!(says(None), "Looking at the changes.");
+        let plain = |text: &str| Said::new(Kind::Plain, text);
+        assert_eq!(says(None), plain("Looking at the changes."));
         let review = Review {
             base: "refs/heads/main".to_string(),
             commit: None,
@@ -580,12 +929,57 @@ mod tests {
             files: Vec::new(),
         };
         let answer = Ok(Arc::new(review));
-        assert_eq!(says(Some(&answer)), "No changes since main.");
+        assert_eq!(says(Some(&answer)), plain("No changes since main."));
         let failed = Err(ReviewError::Git("it is locked".to_string()));
-        assert_eq!(says(Some(&failed)), "git can't compare: it is locked");
+        let told = Said::new(Kind::Error, "git can't compare.").more("it is locked");
+        assert_eq!(says(Some(&failed)), told);
+        let gone = Err(ReviewError::UnknownBase("refs/tags/v1".to_string()));
+        let told = Said::new(Kind::Warning, "There is no branch or tag \"v1\".");
+        assert_eq!(says(Some(&gone)), told);
         for answer in [None, Some(&answer)] {
             let says = in_place_of_list(false, answer).unwrap();
-            assert_eq!(says, "No folder is open.");
+            assert_eq!(says, plain("No folder is open."));
+        }
+    }
+
+    /// By the width of the panel, "o" for the old name, "f" for the folder and "c" for the counts.
+    #[test]
+    fn a_row_gives_way_by_its_folder_its_old_name_and_its_counts() {
+        let parts = |panel: f64, old: Option<f64>, name: f64, counts: f64| {
+            let widths = RowWidths {
+                icon: 13.0,
+                old,
+                arrow: 10.0,
+                name,
+                folder: 90.0,
+                counts,
+                dots: 8.0,
+            };
+            let parts = RowParts::that_fit(&widths, panel);
+            let shown = [('o', parts.old), ('f', parts.folder), ('c', parts.counts)];
+            let shown = shown.iter().filter(|(_, is_shown)| *is_shown);
+            shown.map(|(part, _)| *part).collect::<String>()
+        };
+        // 59 go to the edges, the icon and the sign.
+        for (panel, old, name, counts, expected) in [
+            (250.0, None, 100.0, 50.0, "fc"),
+            (250.0, None, 127.0, 50.0, "fc"),
+            (250.0, None, 128.0, 50.0, "c"),
+            (250.0, None, 141.9, 50.0, "c"),
+            (250.0, None, 142.0, 50.0, ""),
+            (229.0, None, 120.9, 50.0, "c"),
+            (228.0, None, 20.0, 50.0, "f"),
+            (420.0, Some(60.0), 100.0, 50.0, "ofc"),
+            (250.0, Some(60.0), 61.0, 50.0, "oc"),
+            (250.0, Some(60.0), 81.0, 50.0, "oc"),
+            (250.0, Some(60.0), 82.0, 50.0, "fc"),
+            (250.0, Some(30.0), 91.0, 50.0, "oc"),
+            (250.0, Some(30.0), 92.0, 50.0, "fc"),
+            (250.0, Some(60.0), 142.0, 80.0, ""),
+            (180.0, Some(60.0), 61.0, 50.0, "o"),
+        ] {
+            let told = format!("{panel}, {old:?}, {name}, {counts}");
+            assert_eq!(parts(panel, old, name, counts), expected, "{told}");
         }
     }
 }
