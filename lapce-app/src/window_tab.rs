@@ -3019,6 +3019,11 @@ impl WindowTabData {
     /// Shows the Review panel, and leaves the focus where it is.
     fn turn_review_on(&self) {
         if !Effect::untrack(|| self.can_review()) {
+            let message = ShowMessageParams {
+                typ: lsp_types::MessageType::INFO,
+                message: "There is no Git repository to review.".to_string(),
+            };
+            self.show_message("Review Changes", &message);
             return;
         }
         let review = PanelKind::Review;

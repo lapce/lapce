@@ -326,24 +326,42 @@ impl EditorData {
 
     /// Why the text takes no edit, where the person is told.
     fn read_only(&self) -> Option<ReadOnly> {
-        if self
-            .doc()
-            .content
-            .with_untracked(|content| content.is_local())
-        {
+        if self.is_of_a_deleted_file() {
+            return Some(ReadOnly::Deleted);
+        }
+        if !self.common.is_reviewing_untracked() {
             return None;
         }
-        if self.common.is_reviewing_untracked() {
-            return Some(ReadOnly::InReview);
-        }
-        let [old, new] = self.sides.get_untracked()?.map(|doc| doc.get_untracked());
+        self.doc().content.with_untracked(|content| match content {
+            DocContent::History(_) => Some(ReadOnly::Old),
+            // Nothing can be written in one that is no text.
+            DocContent::File {
+                read_only: true, ..
+            }
+            | DocContent::Local => None,
+            DocContent::File { .. } | DocContent::Scratch { .. } => {
+                Some(ReadOnly::InReview)
+            }
+        })
+    }
+
+    /// Whether this is a side of the difference of a file that is deleted, with no text typed since.
+    fn is_of_a_deleted_file(&self) -> bool {
+        let Some(sides) = self.sides.get_untracked() else {
+            return false;
+        };
+        let [old, new] = sides.map(|doc| doc.get_untracked());
         let is_of_a_commit = old
             .content
             .with_untracked(|content| matches!(content, DocContent::History(_)));
-        let has_no_file = new.loaded()
+        let is_file = new
+            .content
+            .with_untracked(|content| matches!(content, DocContent::File { .. }));
+        is_of_a_commit
+            && is_file
+            && new.loaded()
             && !new.was_on_disk.get()
-            && new.buffer.with_untracked(|buffer| buffer.is_empty());
-        (is_of_a_commit && has_no_file).then_some(ReadOnly::Deleted)
+            && new.buffer.with_untracked(|buffer| buffer.is_empty())
     }
 
     pub fn show_note(&self, why: ReadOnly) {

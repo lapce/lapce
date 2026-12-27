@@ -26,6 +26,8 @@ pub enum ReadOnly {
     InReview,
     /// The text is a side of the difference of a file that is deleted.
     Deleted,
+    /// The text is the old side of a difference, which takes no edit with review off either.
+    Old,
 }
 
 impl ReadOnly {
@@ -33,6 +35,7 @@ impl ReadOnly {
         match self {
             ReadOnly::InReview => "Read only in review.",
             ReadOnly::Deleted => "Read only: this file is deleted.",
+            ReadOnly::Old => "Read only: this is the old text.",
         }
     }
 }

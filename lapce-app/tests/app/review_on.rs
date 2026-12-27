@@ -414,6 +414,8 @@ pub fn there_is_no_review_without_a_repository() {
     assert!(node.contains("disabled"), "{node}");
     press_the_key(&mut lapce);
     assert!(!is_on(&lapce), "by the key");
+    let why = "There is no Git repository to review.";
+    assert!(lapce.snapshot().contains(why), "it says why");
     press_the_button(&mut lapce);
     assert!(!is_on(&lapce), "by the button");
 }
@@ -727,6 +729,22 @@ pub fn a_deleted_file_says_why_it_takes_no_edit() {
     let gone = lapce.fixture.workspace().join("gone.txt");
     std::fs::remove_file(&gone).unwrap();
     open_changes(&mut lapce, "gone.txt");
+    both_sides_come(&mut lapce);
+    for is_in_review in [false, true] {
+        if is_in_review {
+            turn_on(&mut lapce);
+        }
+        for is_right in [true, false] {
+            press_in_side(&mut lapce, is_right);
+            let outline = lapce.snapshot();
+            let words = ReadOnly::Deleted.words();
+            assert!(has_words(&outline, words), "{is_right}: {outline}");
+            assert!(!has_node(&outline, "Button \"Turn Off\""), "{outline}");
+        }
+    }
+}
+
+fn both_sides_come(lapce: &mut Lapce) {
     lapce.wait_until_app("both sides", |lapce| {
         read_first_tab(lapce, |tab| {
             tab.main_split.active_diff().is_some_and(|diff| {
@@ -735,21 +753,91 @@ pub fn a_deleted_file_says_why_it_takes_no_edit() {
         })
     });
     lapce.settle();
-    for is_right in [true, false] {
-        let at = read_first_tab(&lapce, move |tab| {
-            let diff = tab.main_split.active_diff().unwrap();
-            let side = if is_right { &diff.right } else { &diff.left };
-            side.window_origin().get_untracked()
-        });
-        lapce.click_at(at.x + 40.0, at.y + 8.0);
-        lapce.settle();
-        lapce.press_key("x", &[]);
-        lapce.settle();
-        let outline = lapce.snapshot();
-        let words = ReadOnly::Deleted.words();
-        assert!(has_words(&outline, words), "{is_right}: {outline}");
-        assert!(!has_node(&outline, "Button \"Turn Off\""), "{outline}");
-    }
+}
+
+/// Clicks into a side of the difference in front and presses x.
+fn press_in_side(lapce: &mut Lapce, is_right: bool) {
+    let at = read_first_tab(lapce, move |tab| {
+        let diff = tab.main_split.active_diff().unwrap();
+        let side = if is_right { &diff.right } else { &diff.left };
+        side.window_origin().get_untracked()
+    });
+    lapce.click_at(at.x + 40.0, at.y + 8.0);
+    lapce.settle();
+    lapce.press_key("x", &[]);
+    lapce.settle();
+}
+
+pub fn the_old_text_says_why_it_takes_no_edit_in_review() {
+    let mut lapce = start(repository());
+    open_changes(&mut lapce, "a.rs");
+    both_sides_come(&mut lapce);
+    press_in_side(&mut lapce, false);
+    assert_eq!(note(&lapce), None, "with review off");
+    turn_on(&mut lapce);
+    press_in_side(&mut lapce, false);
+    let outline = lapce.snapshot();
+    assert!(has_words(&outline, ReadOnly::Old.words()), "{outline}");
+    assert!(!has_node(&outline, "Button \"Turn Off\""), "{outline}");
+    press_in_side(&mut lapce, true);
+    assert_eq!(note(&lapce), Some(ReadOnly::InReview));
+}
+
+pub fn a_file_that_is_no_text_brings_no_note() {
+    let fixture = repository();
+    std::fs::write(fixture.workspace().join("b.bin"), [0xff, 0xfe, 0]).unwrap();
+    let mut lapce = start(fixture);
+    open_confirmed(&mut lapce, "b.bin");
+    lapce.wait_until_app("what it is", |lapce| {
+        let is_read_only = |tab: &WindowTabData| {
+            let content = active(tab).doc().content;
+            content.with_untracked(|content| content.read_only())
+        };
+        read_first_tab(lapce, is_read_only)
+    });
+    lapce.focus_editor();
+    lapce.press_key("x", &[]);
+    lapce.settle();
+    assert_eq!(note(&lapce), None);
+    turn_on(&mut lapce);
+    lapce.press_key("x", &[]);
+    lapce.settle();
+    assert_eq!(note(&lapce), None, "in review");
+}
+
+/// A deleted file that has been typed in has text to go on with.
+pub fn a_deleted_file_with_unsaved_text_can_be_typed_in() {
+    let mut lapce = start(repository());
+    let gone = lapce.fixture.workspace().join("gone.txt");
+    std::fs::remove_file(&gone).unwrap();
+    with_first_tab(&mut lapce, move |tab| {
+        let open = InternalCommand::OpenFile { path: gone };
+        tab.common.internal_command.send(open);
+    });
+    lapce.focus_editor();
+    lapce.press_key("x", &[]);
+    lapce.settle();
+    assert_eq!(lapce.document_text("gone.txt").as_deref(), Some("x"));
+    open_changes(&mut lapce, "gone.txt");
+    both_sides_come(&mut lapce);
+    press_in_side(&mut lapce, true);
+    assert_eq!(note(&lapce), None);
+    let text = lapce.document_text("gone.txt").unwrap();
+    assert_eq!(text.len(), 2, "{text}");
+}
+
+/// The new one of two files to compare is not there yet.
+pub fn a_file_beside_another_one_can_be_begun() {
+    let mut lapce = start(repository());
+    let folder = lapce.fixture.workspace().to_path_buf();
+    with_first_tab(&mut lapce, move |tab| {
+        let [old, new] = ["a.rs", "new.txt"].map(|name| folder.join(name));
+        tab.main_split.open_diff_files(old, new);
+    });
+    both_sides_come(&mut lapce);
+    press_in_side(&mut lapce, true);
+    assert_eq!(note(&lapce), None);
+    assert_eq!(lapce.document_text("new.txt").as_deref(), Some("x"));
 }
 
 pub fn the_buttons_that_replace_are_grey_in_review() {
@@ -1059,22 +1147,8 @@ pub fn an_emptied_file_can_be_typed_in_beside_its_old_text() {
     let folder = lapce.fixture.workspace().to_path_buf();
     std::fs::write(folder.join("gone.txt"), "").unwrap();
     open_changes(&mut lapce, "gone.txt");
-    lapce.wait_until_app("both sides", |lapce| {
-        read_first_tab(lapce, |tab| {
-            tab.main_split.active_diff().is_some_and(|diff| {
-                diff.left.doc().loaded() && diff.right.doc().loaded()
-            })
-        })
-    });
-    lapce.settle();
-    let at = read_first_tab(&lapce, |tab| {
-        let diff = tab.main_split.active_diff().unwrap();
-        diff.right.window_origin().get_untracked()
-    });
-    lapce.click_at(at.x + 40.0, at.y + 8.0);
-    lapce.settle();
-    lapce.press_key("x", &[]);
-    lapce.settle();
+    both_sides_come(&mut lapce);
+    press_in_side(&mut lapce, true);
     assert_eq!(note(&lapce), None);
     assert_eq!(lapce.document_text("gone.txt").as_deref(), Some("x"));
 }
