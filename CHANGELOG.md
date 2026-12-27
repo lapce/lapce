@@ -58,6 +58,8 @@
 - Tell a file that is renamed and edited as one change in Source Control, and compare a renamed file with its old one: it was shown as all new
 - Fix a renamed file in Source Control and the explorer: it goes by its new name and tells the old one, and Discard Changes takes it back to the old name. It did nothing, or put another file in the trash that had come to the old path
 - Fix Source Control with a folder open that is inside a repository: files were listed under wrong paths, Discard Changes could put another file in the trash, and an editor's change marks could compare with another file. Its list now also follows what is saved and discarded above the folder, and commits and branches made in a terminal
+- Fix the old side of a diff that looked like an empty file, with every line as new, when git could not read the file's old text: it says so now
+- Copy Remote File Url works on a branch without an upstream, and on the old side of a diff it links to the commit that is shown
 - Fix a rename that missed files that were not open, or froze Lapce, with `show-tab` off
 - Fix an open file read half written when another program empties it before writing it
 - Fix a save that rust-analyzer was not told of, so that it never ran `cargo check` after one
