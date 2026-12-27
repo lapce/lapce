@@ -361,6 +361,18 @@ impl Editors {
         self.0.with_untracked(|editors| editors.get(&id).cloned())
     }
 
+    /// The editors that a tab has, alone or as a side of a diff. The palette's preview is none.
+    pub fn in_tabs(&self) -> Vec<EditorData> {
+        self.with_editors_untracked(|editors| {
+            let has_a_tab = |editor: &&EditorData| {
+                editor.try_doc_untracked().is_some()
+                    && (editor.editor_tab_id.with_untracked(Option::is_some)
+                        || editor.diff_editor_id.with_untracked(Option::is_some))
+            };
+            editors.values().filter(has_a_tab).cloned().collect()
+        })
+    }
+
     pub fn with_editors<O>(
         &self,
         f: impl FnOnce(&im::HashMap<EditorId, EditorData>) -> O,
@@ -2225,21 +2237,13 @@ impl MainSplitData {
                 return None;
             }
             let doc_content = doc.content.get_untracked();
-            let exists = self.editors.with_editors_untracked(|editors| {
-                editors.iter().any(|(id, editor)| {
-                    // The palette's preview keeps the last document it showed.
-                    let is_in_a_tab =
-                        editor.editor_tab_id.with_untracked(Option::is_some)
-                            || editor.diff_editor_id.with_untracked(Option::is_some);
-                    let Some(doc) = editor.try_doc_untracked() else {
-                        return false;
-                    };
-                    is_in_a_tab
-                        && own.iter().all(|own| own.id() != *id)
-                        && doc
-                            .content
-                            .with_untracked(|content| content == &doc_content)
-                })
+            // The palette's preview, which is in no tab, keeps the last document it showed.
+            let exists = self.editors.in_tabs().iter().any(|editor| {
+                own.iter().all(|own| own.id() != editor.id())
+                    && editor
+                        .doc()
+                        .content
+                        .with_untracked(|content| content == &doc_content)
             });
             if exists {
                 return None;

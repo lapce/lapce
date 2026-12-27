@@ -9,6 +9,7 @@ use std::{path::PathBuf, rc::Rc, str::FromStr, time::SystemTime};
 use anyhow::Result;
 use floem::{
     event::KeyEvent,
+    menu::Accelerator,
     reactive::{RwSignal, Scope, SignalUpdate, SignalWith},
     ui_events::{
         keyboard::{Key, Modifiers, NamedKey},
@@ -225,6 +226,16 @@ impl KeyPressData {
         keypress.read_settings(config);
         keypress.load_commands();
         keypress
+    }
+
+    /// The key for `command`'s entry in a menu bar, which takes it whatever has the focus: its
+    /// first that is one press and holds everywhere.
+    pub fn menu_key(&self, command: &str) -> Option<Accelerator> {
+        let keymaps = self.command_keymaps.get(command)?;
+        let keymap = keymaps.iter().find(|keymap| {
+            keymap.key.len() == 1 && keymap.when.is_none() && keymap.modes.is_empty()
+        })?;
+        keymap.text().replace("Meta+", "Cmd+").parse().ok()
     }
 
     pub fn update_keymaps(&mut self, config: &LapceConfig) {

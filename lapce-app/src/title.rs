@@ -84,7 +84,7 @@ fn left(workspace: Arc<LapceWorkspace>, common: Rc<CommonData>) -> impl View {
             )
             .popout_menu(move || {
                 let edit = edit_what_has_the_focus(&menu_common);
-                window_menu(lapce_command, workbench_command, edit)
+                window_menu(lapce_command, workbench_command, edit, None)
             })
             // The press takes the focus from what the entries of Edit are meant for.
             .on_event_cont(listener::PointerDown, move |_, _| {

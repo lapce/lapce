@@ -9,8 +9,8 @@ use crate::{
         CountingListener, Fixture, Lapce, bounds, count_nodes, find_node, has_node,
         logged, node_id, nodes, subtree,
     },
-    edit_menu, extension_search, first_line, line_errors, review, review_panel,
-    terminal, unsaved_diff, wrapped,
+    edit_menu, extension_search, first_line, line_errors, quit, review,
+    review_panel, terminal, unsaved_diff, wrapped,
 };
 
 pub const ALL: &[Test] = &[
@@ -1264,6 +1264,29 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_files_tab_closed_after_its_diff_asks", unsaved_diff::a_files_tab_closed_after_its_diff_asks),
     Test::headless_only("closing_the_other_tabs_asks_about_a_diff", unsaved_diff::closing_the_other_tabs_asks_about_a_diff),
     Test::headless_only("a_tab_in_italics_with_unsaved_text_does_not_give_way", unsaved_diff::a_tab_in_italics_with_unsaved_text_does_not_give_way),
+    Test::headless_only("quit_with_nothing_unsaved_ends_at_once", quit::quit_with_nothing_unsaved_ends_at_once),
+    Test::headless_only("quit_asks_about_an_unsaved_file_and_can_be_cancelled", quit::quit_asks_about_an_unsaved_file_and_can_be_cancelled),
+    Test::headless_only("quit_can_save_the_file", quit::quit_can_save_the_file),
+    Test::headless_only("quit_without_saving_keeps_the_text_for_the_next_start", quit::quit_without_saving_keeps_the_text_for_the_next_start),
+    Test::headless_only("quit_asks_once_about_a_file_a_diff_and_a_second_window", quit::quit_asks_once_about_a_file_a_diff_and_a_second_window),
+    Test::headless_only("quit_tells_two_files_of_one_name_apart", quit::quit_tells_two_files_of_one_name_apart),
+    Test::headless_only("quit_tells_files_of_one_name_in_two_folders_apart", quit::quit_tells_files_of_one_name_in_two_folders_apart),
+    Test::headless_only("quit_says_what_is_lost_of_a_folder_open_in_two_windows", quit::quit_says_what_is_lost_of_a_folder_open_in_two_windows),
+    Test::headless_only("quit_stays_open_when_a_save_fails", quit::quit_stays_open_when_a_save_fails),
+    Test::headless_only("quit_asks_about_a_file_that_changed_on_disk_and_goes_on", quit::quit_asks_about_a_file_that_changed_on_disk_and_goes_on),
+    Test::headless_only("quit_saves_an_untitled_file_by_its_new_name", quit::quit_saves_an_untitled_file_by_its_new_name),
+    Test::headless_only("quit_stays_open_when_an_untitled_file_gets_no_name", quit::quit_stays_open_when_an_untitled_file_gets_no_name),
+    Test::headless_only("a_second_quit_asks_no_second_time", quit::a_second_quit_asks_no_second_time),
+    Test::headless_only("the_question_goes_to_the_window_that_quits", quit::the_question_goes_to_the_window_that_quits),
+    Test::headless_only("a_quit_cancelled_while_it_saves_does_not_end_lapce", quit::a_quit_cancelled_while_it_saves_does_not_end_lapce),
+    Test::headless_only("escape_cancels_a_question", quit::escape_cancels_a_question),
+    Test::headless_only("enter_saves_and_quits", quit::enter_saves_and_quits),
+    Test::headless_only("enter_on_another_answer_gives_that_one", quit::enter_on_another_answer_gives_that_one),
+    Test::headless_only("a_question_about_many_files_names_as_many_as_fit", quit::a_question_about_many_files_names_as_many_as_fit),
+    #[cfg(target_os = "macos")]
+    Test::headless_only("the_menu_bar_has_the_key_of_quit", quit::the_menu_bar_has_the_key_of_quit),
+    #[cfg(target_os = "macos")]
+    Test::headless_only("the_menu_bar_has_the_key_that_quit_was_given", quit::the_menu_bar_has_the_key_that_quit_was_given),
     Test::headless_only("a_diffs_unsaved_text_is_there_after_a_restart", unsaved_diff::a_diffs_unsaved_text_is_there_after_a_restart),
     Test::headless_only("what_is_typed_after_a_restart_is_there_after_the_next", unsaved_diff::what_is_typed_after_a_restart_is_there_after_the_next),
     Test::headless_only("a_text_saved_after_a_restart_is_not_unsaved_after_the_next", unsaved_diff::a_text_saved_after_a_restart_is_not_unsaved_after_the_next),
@@ -2573,7 +2596,7 @@ fn split_a_file(lapce: &mut Lapce) {
     lapce.run_command("Split Vertical");
 }
 
-fn open_an_untitled_file(lapce: &mut Lapce) {
+pub fn open_an_untitled_file(lapce: &mut Lapce) {
     lapce.settle();
     lapce.run_command("New File");
 }
@@ -3742,7 +3765,7 @@ fn focused(outline: &str) -> Option<&str> {
 }
 
 /// Asserts the focused node starts with `role_and_name`, printing the outline if not.
-fn assert_focused(lapce: &mut Lapce, role_and_name: &str, after: &str) {
+pub fn assert_focused(lapce: &mut Lapce, role_and_name: &str, after: &str) {
     let outline = lapce.snapshot();
     assert!(
         focused(&outline).is_some_and(|node| node.starts_with(role_and_name)),
@@ -12289,7 +12312,7 @@ fn a_double_click_on_a_messages_text_closes_that_one() {
     assert_eq!(messages(&lapce), ["one", "three"]);
 }
 
-fn messages(lapce: &Lapce) -> Vec<String> {
+pub fn messages(lapce: &Lapce) -> Vec<String> {
     read_first_tab(lapce, |tab| {
         use floem::reactive::SignalGet;
         let messages = tab.messages.get_untracked();
@@ -13214,7 +13237,7 @@ fn a_git_stash_and_its_pop_keep_the_tabs_and_their_text() {
 }
 
 /// Puts a folder in the file's place, so that no save of it can be written.
-fn replace_with_a_folder(lapce: &mut Lapce, name: &str) {
+pub fn replace_with_a_folder(lapce: &mut Lapce, name: &str) {
     let path = lapce.fixture.workspace().join(name);
     std::fs::remove_file(&path).unwrap();
     std::fs::create_dir(&path).unwrap();
