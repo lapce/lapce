@@ -745,7 +745,7 @@ impl AppData {
         let pocket_before = Cell::new(false);
         let requested = Cell::new(None::<floem::ViewId>);
         let last_target = Cell::new(None::<floem::ViewId>);
-        let last_focused = Cell::new(None::<floem::ViewId>);
+        let last_focused = window_data.common.last_focused.clone();
         let complete_window_data = window_data.clone();
         let ime_allowed = window_data.common.ime_allowed;
 

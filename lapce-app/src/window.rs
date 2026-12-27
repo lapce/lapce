@@ -1,4 +1,4 @@
-use std::{path::PathBuf, rc::Rc, sync::Arc};
+use std::{cell::Cell, path::PathBuf, rc::Rc, sync::Arc};
 
 use floem::{
     Timer, ViewId,
@@ -55,6 +55,8 @@ pub struct WindowCommonData {
     // the value to be update by cursor blinking
     pub hide_cursor: RwSignal<bool>,
     pub app_view_id: RwSignal<ViewId>,
+    /// The view that had floem's focus as the last update finished.
+    pub last_focused: Rc<Cell<Option<ViewId>>>,
     pub extra_plugin_paths: Arc<Vec<PathBuf>>,
 }
 
@@ -139,6 +141,7 @@ impl WindowData {
             cursor_blink_timer,
             hide_cursor,
             app_view_id,
+            last_focused: Rc::default(),
             extra_plugin_paths,
         });
 

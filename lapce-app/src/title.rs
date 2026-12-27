@@ -1,13 +1,12 @@
-use std::{rc::Rc, sync::Arc};
+use std::{cell::Cell, rc::Rc, sync::Arc};
 
 use floem::{
-    ParentView, View,
+    ParentView, View, ViewId,
     event::listener,
     menu::Menu,
-    peniko::{Color, kurbo::Point},
+    peniko::Color,
     reactive::{Memo, ReadSignal, RwSignal, SignalGet, SignalUpdate, SignalWith},
     style::{AlignItems, CursorStyle, JustifyContent},
-    ui_events::pointer::PointerButton,
     views::{Decorators, DragWindowArea, Empty, Label, Stack, Svg},
     window::Window,
 };
@@ -30,38 +29,13 @@ fn left(
     lapce_command: Listener<LapceCommand>,
     workbench_command: Listener<LapceWorkbenchCommand>,
     internal_command: Listener<InternalCommand>,
+    last_focused: Rc<Cell<Option<ViewId>>>,
     config: ReadSignal<Arc<LapceConfig>>,
     proxy_status: RwSignal<Option<ProxyStatus>>,
     num_window_tabs: Memo<usize>,
 ) -> impl View {
     let is_local = workspace.kind.is_local();
     let is_macos = cfg!(target_os = "macos");
-    let menu_button = not_clickable_icon(
-        || LapceIcons::MENU,
-        || false,
-        || false,
-        || "Menu",
-        config,
-    )
-    .style(move |s| {
-        s.margin_left(4.0)
-            .margin_right(6.0)
-            .apply_if(is_macos, |s| s.hide())
-    });
-    let button_id = menu_button.id();
-    // floem's own menu of a button comes with a move of the focus, and the entries of Edit act on
-    // what has it.
-    let menu_button =
-        menu_button.on_event_stop(listener::PointerDown, move |cx, press| {
-            if press.button == Some(PointerButton::Primary) {
-                cx.prevent_default();
-                let menu =
-                    window_menu(lapce_command, workbench_command, internal_command);
-                let button = button_id.visual_rect();
-                Window::current()
-                    .show_context_menu(menu, Some(Point::new(button.x0, button.y1)));
-            }
-        });
     Stack::new()
         .children((
             Empty::new().style(move |s| {
@@ -85,7 +59,27 @@ fn left(
                 .style(move |s| {
                     s.margin_horiz(10.0).apply_if(is_macos, |s| s.hide())
                 }),
-            menu_button,
+            not_clickable_icon(
+                || LapceIcons::MENU,
+                || false,
+                || false,
+                || "Menu",
+                config,
+            )
+            .popout_menu(move || {
+                window_menu(lapce_command, workbench_command, internal_command)
+            })
+            // The press takes the focus from what the entries of Edit are meant for.
+            .on_event_cont(listener::PointerDown, move |_, _| {
+                if let Some(view) = last_focused.get() {
+                    view.request_focus();
+                }
+            })
+            .style(move |s| {
+                s.margin_left(4.0)
+                    .margin_right(6.0)
+                    .apply_if(is_macos, |s| s.hide())
+            }),
             tooltip_label(
                 config,
                 Stack::new().children(
@@ -506,6 +500,7 @@ pub fn title(window_tab_data: Rc<WindowTabData>) -> impl View {
                 lapce_command,
                 workbench_command,
                 window_tab_data.common.internal_command,
+                window_tab_data.common.window_common.last_focused.clone(),
                 config,
                 proxy_status,
                 num_window_tabs,
