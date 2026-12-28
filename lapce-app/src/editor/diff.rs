@@ -81,7 +81,6 @@ pub struct DiffEditorInfo {
     pub right_unsaved: Option<UnsavedText>,
     #[serde(default, skip_serializing_if = "DiffOrigin::is_elsewhere")]
     pub origin: DiffOrigin,
-    /// How the file was open that it is in the place of.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) file: Option<OpenFile>,
 }
@@ -89,8 +88,13 @@ pub struct DiffEditorInfo {
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct OpenFile {
     confirmed: bool,
+    /// The caret of the new side.
     caret: usize,
-    place: FilePlace,
+    /// None for one that is not compared yet, and opens at its first difference then.
+    place: Option<FilePlace>,
+    /// The caret of the old side, if that one is in front.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    old_side: Option<usize>,
 }
 
 impl DiffEditorInfo {
@@ -192,6 +196,9 @@ pub struct FilePlace {
     row: Option<(usize, f64)>,
     /// The start of the first row in view.
     first: Option<usize>,
+    /// How far it is scrolled sideways.
+    #[serde(default)]
+    across: f64,
 }
 
 impl FilePlace {
@@ -199,6 +206,7 @@ impl FilePlace {
         FilePlace {
             row: file.row_that_stays(),
             first: file.first_row().map(|(offset, _)| offset),
+            across: file.viewport().with_untracked(|view| view.x0),
         }
     }
 
@@ -210,6 +218,7 @@ impl FilePlace {
                 .row
                 .map(|(offset, into_row)| (within(offset), into_row)),
             first: self.first.map(within),
+            across: self.across,
         }
     }
 }
@@ -351,19 +360,22 @@ impl DiffEditorData {
     }
 
     fn go_on_from_a_session(&self, file: &OpenFile) {
-        let Some(path) = self.right.doc().file_path() else {
+        self.confirmed.set(file.confirmed);
+        let Some(place) = file.place else {
             return;
         };
-        self.confirmed.set(file.confirmed);
-        self.starts_at.set(Some(Start::Place(file.place)));
-        let location = EditorLocation {
-            path,
-            position: Some(EditorPosition::Offset(file.caret)),
-            scroll_offset: None,
-            ignore_unconfirmed: false,
-            same_editor_tab: false,
-        };
-        self.right.go_to_location(location, None);
+        self.starts_at.set(Some(Start::Place(place)));
+        self.focus_right.set(file.old_side.is_none());
+        let carets = [(&self.left, file.old_side), (&self.right, Some(file.caret))];
+        for (side, caret) in carets {
+            let Some(caret) = caret else {
+                continue;
+            };
+            let editor = side.clone();
+            side.doc().when_loaded(side.scope, move || {
+                editor.go_to_position(EditorPosition::Offset(caret), None, None);
+            });
+        }
     }
 
     /// Has `file`, a new editor of the new side's text, show what is shown here.
@@ -404,7 +416,7 @@ impl DiffEditorData {
     /// The caret of the new side, or the place there beside the one of the old side.
     fn caret_in_the_file(&self) -> usize {
         let own = self.right.cursor().with_untracked(Cursor::offset);
-        if self.focus_right.get_untracked() {
+        if self.focus_right.get_untracked() || !self.is_compared() {
             return own;
         }
         let rows = self.rows.get_untracked();
@@ -440,6 +452,7 @@ impl DiffEditorData {
         FilePlace {
             row: self.right.row_in_view(caret, affinity, view).or(first),
             first: first.map(|(offset, _)| offset),
+            across: self.scroll.across(),
         }
     }
 
@@ -525,19 +538,24 @@ impl DiffEditorData {
             left_unsaved: self.left.doc().unsaved_text(),
             right_unsaved: self.right.doc().unsaved_text(),
             origin: self.origin.get(),
-            file: (self.origin.get() == DiffOrigin::File).then(|| self.open_file()),
+            file: Some(self.open_file()),
         }
     }
 
     fn open_file(&self) -> OpenFile {
         let caret = self.caret_in_the_file();
+        let old_side = (!self.focus_right.get_untracked())
+            .then(|| self.left.cursor().with_untracked(Cursor::offset));
         OpenFile {
             confirmed: self.confirmed.get_untracked(),
             caret,
             place: match self.start() {
-                Some(Start::Place(place)) => place,
-                _ => self.file_place(caret),
+                Some(Start::Place(place)) => Some(place),
+                Some(Start::Difference(_)) => None,
+                None if self.is_to_be_compared() => None,
+                _ => Some(self.file_place(caret)),
             },
+            old_side,
         }
     }
 
@@ -727,7 +745,8 @@ impl DiffEditorData {
                             if keeps_caret {
                                 let rows = rows.get_untracked();
                                 let beside =
-                                    beside_caret(&rows, Side::Right, right, left);
+                                    beside_caret(&rows, Side::Right, right, left)
+                                        .filter(|_| focus_right.get_untracked());
                                 if let Some(offset) = beside {
                                     let mut cursor = left.cursor().get_untracked();
                                     let affinity = CursorAffinity::Backward;
@@ -781,7 +800,7 @@ impl DiffEditorData {
                                         into_row,
                                     }
                                 });
-                                scroll.open_at_row(row);
+                                scroll.open_at_row(row, place.across);
                             }
                             _ => {}
                         }
