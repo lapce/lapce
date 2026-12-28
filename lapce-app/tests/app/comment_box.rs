@@ -8,13 +8,21 @@ use floem::{
 };
 use lapce_app::{
     caret_note::{CaretNote, Why},
-    editor::{diff_rows::Side, location::EditorLocation, unified::DiffView},
-    review::{comment::Comment, commented::NoComment},
+    editor::{
+        diff::DiffEditorData, diff_rows::Side, location::EditorLocation,
+        unified::DiffView,
+    },
+    review::{
+        comment::{About, Comment, CommentSide},
+        commented::NoComment,
+    },
 };
+use lapce_rpc::source_control::ReviewFile;
 
 use crate::{
     comment_rows::boxes,
-    driver::{Fixture, Lapce, bounds, find_node},
+    diff::open_changes,
+    driver::{Fixture, Lapce, bounds, count_nodes, find_node},
     review_files::{
         files, go_to, line_height, turn_off, wait_for_kind, wait_for_the_answer,
     },
@@ -585,4 +593,196 @@ pub fn c_says_why_there_is_no_box() {
     lapce.run_command("Comment");
     lapce.settle();
     assert_eq!(said(&lapce), Some(NoComment::NotInReview));
+}
+
+fn count_of_boxes(lapce: &Lapce) -> usize {
+    rows_of_boxes(lapce).len()
+}
+
+/// It shows those of the file with review off, which can be written on. New ones it takes in review.
+pub fn the_difference_of_source_control_shows_the_comments_of_its_file() {
+    let mut lapce = in_review(files(&["a.txt"], &[]));
+    put(&mut lapce, DiffView::SideBySide, Side::Right, 18);
+    press(&mut lapce, "c");
+    lapce.type_keys("why");
+    press(&mut lapce, "Escape");
+    turn_off(&mut lapce);
+    let mut lapce = restart(lapce);
+    resized_window_layout(&mut lapce, 1200, 900);
+    open_changes(&mut lapce, "a.txt");
+    lapce.wait_until_app("the box", |lapce| {
+        read_first_tab(lapce, |tab| {
+            let diff = tab.main_split.active_diff();
+            diff.is_some_and(|diff| {
+                diff.right.diff_rows().is_some_and(|(rows, _)| {
+                    rows.with_untracked(|rows| rows.boxes().count()) == 1
+                })
+            })
+        })
+    });
+    lapce.settle();
+    assert!(!read_first_tab(&lapce, |tab| tab
+        .common
+        .is_reviewing_untracked()));
+    lapce.click_node("Button \"Edit Comment\"");
+    lapce.settle();
+    assert!(is_open(&lapce));
+    lapce.type_keys("x");
+    press(&mut lapce, "Escape");
+    assert!(!is_open(&lapce));
+    assert_eq!(texts(&lapce)[0].len(), 4);
+    lapce.click_node("Button \"Delete Comment\"");
+    lapce.settle();
+    assert_eq!(texts(&lapce), [""; 0]);
+    lapce.click_node("Button \"Undo\"");
+    lapce.settle();
+    assert_eq!(texts(&lapce).len(), 1);
+    // Another branch has its own.
+    let folder = lapce.fixture.workspace().to_path_buf();
+    git_in(&folder, &["symbolic-ref", "HEAD", "refs/heads/other"]);
+    lapce.wait_until_app("no box", |lapce| texts_if_read(lapce) == Some(0));
+}
+
+fn texts_if_read(lapce: &Lapce) -> Option<usize> {
+    read_first_tab(lapce, |tab| {
+        let all = tab.review.comments()?.all().get_untracked()?;
+        Some(all.iter().filter(|of| !of.is_deleted).count())
+    })
+}
+
+pub fn comments_go_along_with_a_renamed_file_and_stay_in_a_deleted_one() {
+    let mut lapce = in_review(files(&["a.txt", "b.txt"], &[]));
+    for (name, line) in [("a.txt", 18), ("b.txt", 22)] {
+        go_to(&mut lapce, name, None, true);
+        wait_for_kind(&mut lapce, name, true);
+        put(&mut lapce, DiffView::SideBySide, Side::Right, line);
+        press(&mut lapce, "c");
+        lapce.type_keys(name);
+        press(&mut lapce, "Escape");
+        assert_eq!(count_of_boxes(&lapce), 1, "{name}");
+    }
+    let folder = lapce.fixture.workspace().to_path_buf();
+    git_in(&folder, &["mv", "a.txt", "c.txt"]);
+    std::fs::remove_file(folder.join("b.txt")).unwrap();
+    lapce.wait_until_app("the list", |lapce| {
+        read_first_tab(lapce, |tab| {
+            let review = tab.review.review().and_then(Result::ok);
+            review.is_some_and(|review| {
+                let is_c = |path: &std::path::Path| path.ends_with("c.txt");
+                review.files.iter().any(|file| is_c(file.diff.path()))
+            })
+        })
+    });
+    go_to(&mut lapce, "c.txt", None, true);
+    wait_for_kind(&mut lapce, "c.txt", true);
+    lapce.wait_until_app("the box", |lapce| count_of_boxes(lapce) == 1);
+    // It is open with its text, and after a restart there is the old side alone.
+    for side in [Side::Right, Side::Left] {
+        lapce.wait_until_app("the list", |lapce| {
+            read_first_tab(lapce, |tab| {
+                matches!(tab.review.review(), Some(Ok(_)))
+                    && tab.review.comments().is_some()
+            })
+        });
+        with_first_tab(&mut lapce, |tab| {
+            let review = tab.review.review().unwrap().unwrap();
+            let of_b = |file: &&ReviewFile| file.diff.path().ends_with("b.txt");
+            tab.review.open(review.files.iter().find(of_b).unwrap());
+        });
+        lapce.wait_until_app(&format!("{side:?}"), move |lapce| {
+            read_first_tab(lapce, move |tab| {
+                let Some(diff) = tab.main_split.active_diff() else {
+                    return false;
+                };
+                let path = diff.right.doc().content.get_untracked();
+                let is_b =
+                    path.path_now().is_some_and(|path| path.ends_with("b.txt"));
+                let editor = match side {
+                    Side::Left => &diff.left,
+                    Side::Right => &diff.right,
+                };
+                let sides = editor.diff_rows().map(|(rows, _)| {
+                    rows.with_untracked(|rows| {
+                        rows.boxes().map(|at| at.side).collect::<Vec<_>>()
+                    })
+                });
+                is_b && sides == Some(vec![side])
+            })
+        });
+        if side == Side::Right {
+            lapce = restart(lapce);
+        }
+    }
+}
+
+pub fn a_box_is_open_in_one_of_two_splits() {
+    let mut lapce = in_review(files(&["a.txt"], &[]));
+    put(&mut lapce, DiffView::SideBySide, Side::Right, 18);
+    press(&mut lapce, "c");
+    lapce.type_keys("why");
+    press(&mut lapce, "Escape");
+    lapce.run_command("Split Vertical");
+    lapce.settle();
+    let fields = |lapce: &mut Lapce| {
+        let outline = lapce.snapshot();
+        let field = "MultilineTextInput \"Comment\"";
+        let comment = "Group \"Comment 1 on line 18\"";
+        (count_nodes(&outline, field), count_nodes(&outline, comment))
+    };
+    lapce.wait_until_app("the number", |lapce| kept(lapce)[0].number.is_some());
+    lapce.settle();
+    assert_eq!(fields(&mut lapce), (0, 2));
+    press(&mut lapce, "c");
+    assert_eq!(fields(&mut lapce), (1, 2));
+    lapce.type_keys("x");
+    lapce.settle();
+    assert_eq!(texts(&lapce)[0].len(), 4);
+}
+
+pub fn a_letter_in_one_of_many_boxes_in_a_long_file_is_quick() {
+    let line = |n: usize, is_new: bool| match n % 250 {
+        100 if is_new => format!("new {n}\n"),
+        _ => format!("line {n}\n"),
+    };
+    let [old, new] =
+        [false, true].map(|is| (0..50_000).map(|n| line(n, is)).collect::<String>());
+    let fixture = Fixture::new()
+        .file("a.txt", &old)
+        .git("main", &[("a.txt", &new)]);
+    let mut lapce = in_review(fixture);
+    with_first_tab(&mut lapce, |tab| {
+        let comments = tab.review.comments().unwrap();
+        let text = comments.keep_text(&active_diff(tab).right.text().to_string());
+        for n in 0..200 {
+            let about = About {
+                side: CommentSide::New,
+                lines: n * 250 + 100..n * 250 + 101,
+                path: "a.txt".to_string(),
+                base_path: Some("a.txt".to_string()),
+                text: text.clone(),
+            };
+            comments.add(Comment::new(format!("why {n}"), vec![about], true));
+        }
+    });
+    lapce.wait_until_app("the boxes", |lapce| count_of_boxes(lapce) == 200);
+    lapce.settle();
+    put(&mut lapce, DiffView::SideBySide, Side::Right, 101);
+    press(&mut lapce, "c");
+    assert!(is_open(&lapce));
+    read_first_tab(&lapce, |tab| {
+        let (rows, _) = active(tab).diff_rows().unwrap();
+        Scope::new().create_effect(move |_| {
+            rows.track();
+            RAN.with_borrow_mut(|ran| ran.push("rows"));
+        });
+        RAN.take();
+    });
+    for _ in 0..10 {
+        lapce.type_keys("x");
+    }
+    lapce.settle();
+    assert_eq!(lapce.with_app(|_| RAN.take()), [""; 0]);
+    assert_eq!(texts(&lapce)[0].len(), "why 0".len() + 10);
+    let drawn = count_nodes(&lapce.snapshot(), "Group \"Comment");
+    assert!(drawn < 10, "{drawn} boxes are drawn");
 }

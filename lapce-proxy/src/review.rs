@@ -47,6 +47,8 @@ pub struct Reviews {
 #[derive(Default, Clone)]
 struct Wanted {
     base: Option<ReviewBase>,
+    /// The one of the last review, by which a branch is told from the one it was made of.
+    last_base: Option<ReviewBase>,
     /// The files whose texts it is told of, from the root of the repository.
     commented: Vec<String>,
     /// How often the app has asked. It is told at first, whatever it was told before.
@@ -71,6 +73,9 @@ struct Work {
 impl Reviews {
     pub fn want(&self, base: Option<ReviewBase>) {
         let mut wanted = self.wanted.lock();
+        if base.is_some() {
+            wanted.last_base = base.clone();
+        }
         wanted.base = base;
         wanted.times += 1;
     }
@@ -80,11 +85,9 @@ impl Reviews {
         self.wanted.lock().commented = files;
     }
 
-    /// Tells the app of the review, if it wants one and it is another than it was told last.
+    /// Tells the app of the piece of work and of the review, if it wants one, where they are others
+    /// than it was told last.
     pub fn look(&self, workspace: &Path, core_rpc: &CoreRpcHandler) {
-        if self.wanted.lock().base.is_none() {
-            return;
-        }
         let look = self.looks.fetch_add(1, Ordering::SeqCst) + 1;
         let mut work = self.work.lock();
         // One that was asked for since waits for the lock, and sees all that this one would.
@@ -92,11 +95,9 @@ impl Reviews {
             return;
         }
         let wanted = self.wanted.lock().clone();
-        let Some(base) = wanted.base else {
-            return;
-        };
         // What was told holds if the work cannot be read now.
-        let told_work = match piece_of_work(workspace, &base) {
+        let last_base = wanted.last_base.unwrap_or(ReviewBase::Automatic);
+        let told_work = match piece_of_work(workspace, &last_base) {
             Ok(piece) => Some((wanted.times, piece)),
             Err(err) => {
                 tracing::error!("{err:?}");
@@ -117,6 +118,9 @@ impl Reviews {
             drop(now);
             work.told_work = told_work;
         }
+        let Some(base) = wanted.base else {
+            return;
+        };
         let review = review(workspace, &base, &mut work);
         let root = match &work.told_work {
             Some((_, Some(piece))) => piece.root.clone(),
@@ -2431,6 +2435,22 @@ mod tests {
         assert_eq!(reviews.work.lock().runs, runs, "it has ended");
     }
 
+    #[test]
+    fn the_piece_of_work_is_told_before_there_was_any_review() {
+        let repo = Repo::with(&["a.txt"]);
+        let core_rpc = CoreRpcHandler::new();
+        let reviews = Reviews::default();
+        reviews.look(repo.folder.path(), &core_rpc);
+        let told = core_rpc.rx().try_iter().filter(|rpc| match rpc {
+            CoreRpc::Notification(rpc) => {
+                matches!(**rpc, CoreNotification::PieceOfWork { work: Some(_), .. })
+            }
+            _ => false,
+        });
+        assert_eq!(told.count(), 1);
+        assert_eq!(reviews.work.lock().runs, 0, "nothing is compared");
+    }
+
     /// It is told before the comparison, which can fail.
     #[test]
     fn the_piece_of_work_is_told_before_any_answer() {
@@ -2463,6 +2483,15 @@ mod tests {
         assert!(look().is_empty(), "it is the same work");
         repo.git(&["switch", "-q", "-c", "other"]);
         assert_eq!(look(), ["refs/heads/other"]);
+        reviews.want(Some(ReviewBase::Automatic));
+        assert_eq!(look(), ["refs/heads/other", "answer, true"]);
+        // Without a review the comments of the work are there to read.
+        reviews.want(None);
+        look();
+        repo.git(&["switch", "-q", "main"]);
+        assert_eq!(look(), ["refs/heads/main"]);
+        assert!(look().is_empty());
+        repo.git(&["switch", "-q", "other"]);
         reviews.want(Some(ReviewBase::Automatic));
         assert_eq!(look(), ["refs/heads/other", "answer, true"]);
         // Nothing is said of a work that cannot be read, and it is the same afterwards.

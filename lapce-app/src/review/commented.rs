@@ -794,7 +794,8 @@ fn sides_of(
     about: &[About],
 ) -> Vec<(usize, Side)> {
     let names = |about: &About| match about.side {
-        CommentSide::New => work.file_of(about),
+        // One that is gone from the disk can still be open.
+        CommentSide::New => work.file_of(about).or_else(|| Some(about.path.clone())),
         CommentSide::Old => about.base_path.clone(),
     };
     let abouts = about.iter().enumerate();
