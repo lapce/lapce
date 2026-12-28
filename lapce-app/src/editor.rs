@@ -1816,6 +1816,31 @@ impl EditorData {
         self.doc().clear_inline_completion();
     }
 
+    /// Asks the servers that run now for the completions that none has answered yet.
+    pub fn ask_again_for_completions(&self) {
+        let is_waiting = self.common.completion.with_untracked(|completion| {
+            completion.status == CompletionStatus::Started
+                && completion.latest_editor_id == Some(self.id())
+                && completion
+                    .input_items
+                    .values()
+                    .all(|items| items.is_empty())
+        });
+        if is_waiting {
+            self.cancel_completion();
+            self.update_completion(false);
+        }
+        let offset = self.cursor().with_untracked(|c| c.offset());
+        let at = (self.id(), self.doc().rev(), offset);
+        let unanswered = self
+            .common
+            .inline_completion
+            .with_untracked(|c| c.unanswered_at(at));
+        if let Some(kind) = unanswered {
+            self.update_inline_completion(kind);
+        }
+    }
+
     /// Update the current inline completion
     fn update_inline_completion(&self, trigger_kind: InlineCompletionTriggerKind) {
         if self.get_mode() != Mode::Insert {
@@ -1840,7 +1865,9 @@ impl EditorData {
 
         let inline_completion = self.common.inline_completion;
         let rev = doc.rev();
-        let request_id = inline_completion.try_update(|c| c.request()).unwrap();
+        let request_id = inline_completion
+            .try_update(|c| c.request((self.id(), rev, offset), trigger_kind))
+            .unwrap();
         let config = self.common.config;
 
         let path2 = path.clone();
