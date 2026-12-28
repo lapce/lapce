@@ -3270,7 +3270,7 @@ impl EditorData {
             self.common.focus.set(Focus::Workbench);
             self.find_focus.set(false);
         }
-        if self.is_on_a_bar(pointer_event.state.logical_point()) {
+        if self.is_on_no_line(pointer_event.state.logical_point()) {
             return;
         }
         match pointer_event.button {
@@ -3775,6 +3775,7 @@ impl EditorData {
                 }
                 Place::Hatch { line }
                 | Place::Beside { line }
+                | Place::Comment { line }
                 | Place::Bar { line, .. } => last_row(line?),
                 Place::End => last_row(rows.shown(side, usize::MAX, false)?),
             };
@@ -4001,12 +4002,12 @@ impl EditorData {
         })
     }
 
-    /// Whether `point` is on the bar that stands for a diff's hidden lines.
-    fn is_on_a_bar(&self, point: Point) -> bool {
+    /// Whether `point` is on the bar that stands for a diff's hidden lines, or beside a comment.
+    fn is_on_no_line(&self, point: Point) -> bool {
         self.diff_rows().is_some_and(|(rows, side)| {
             let row = (point.y / self.line_height()).max(0.0) as usize;
             let place = rows.with_untracked(|rows| rows.at(side, row));
-            matches!(place, Place::Bar { .. })
+            matches!(place, Place::Bar { .. } | Place::Comment { .. })
         })
     }
 

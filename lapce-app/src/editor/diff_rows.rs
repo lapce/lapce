@@ -46,6 +46,27 @@ struct Block {
     height: usize,
     lines: [Range<usize>; 2],
     kind: Kind,
+    /// Whether it is of the same run of lines as the block above it. A box parts a run.
+    goes_on: bool,
+}
+
+/// A box with a comment, which stands under the last line it is about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BoxUnder {
+    pub side: Side,
+    pub line: usize,
+    /// Its rows, at least one.
+    pub height: usize,
+}
+
+/// Where the rows of a box are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BoxAt {
+    /// Which one it is of those that the table was made with.
+    pub index: usize,
+    pub side: Side,
+    pub top: usize,
+    pub height: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,10 +76,16 @@ enum Kind {
     /// can lack the last line, if its text has no line break at the end.
     Alike { tops: Vec<usize> },
     /// Lines of one side or both, with the rows each of them starts at, and at their end the rows
-    /// the side has in all.
-    Changed { tops: [Vec<usize>; 2] },
+    /// the side has in all. `free` is the side that has a box under these lines and waits for the
+    /// end of a line on the other one.
+    Changed {
+        tops: [Vec<usize>; 2],
+        free: Option<Side>,
+    },
     /// Hidden lines, one row in all.
     Hidden,
+    /// A box, by its number among those that were given, and on the other side as many rows.
+    Box { side: Side, index: usize },
 }
 
 /// What stands at a row of one side.
@@ -78,6 +105,9 @@ pub enum Place {
         line: Option<usize>,
         below: Option<usize>,
     },
+    /// A box with a comment, the space beside it, or the space above it where the other side is in
+    /// the middle of a line. `line` is the shown one above, or the one below if there is none.
+    Comment { line: Option<usize> },
     /// Below the last row.
     End,
 }
@@ -107,33 +137,29 @@ impl DiffRows {
     /// `rows` tells how many rows a line has on a side. It is asked for the lines that are shown.
     pub fn new(
         changes: &[DiffLines],
+        rows: impl FnMut(Side, usize) -> usize,
+    ) -> Self {
+        Self::with_boxes(changes, &[], rows)
+    }
+
+    /// With `boxes`, of which those under the same line stand in the order they have here. One
+    /// under a hidden line has no rows.
+    pub fn with_boxes(
+        changes: &[DiffLines],
+        boxes: &[BoxUnder],
         mut rows: impl FnMut(Side, usize) -> usize,
     ) -> Self {
-        let mut blocks = Vec::new();
-        let mut top = 0;
-        let mut add = |height: usize, lines: [Range<usize>; 2], kind: Kind| {
-            if lines.iter().all(|lines| lines.is_empty()) {
-                return;
-            }
-            blocks.push(Block {
-                top,
-                height,
-                lines,
-                kind,
-            });
-            top += height;
-        };
+        let mut table = Self::default();
         // Where each side is at a block that has no lines of it.
         let mut at = [0, 0];
         let mut changes = changes.iter().peekable();
         while let Some(change) = changes.next() {
             let mut changed = |lines: [Range<usize>; 2]| {
-                let tops = Side::BOTH.map(|side| {
-                    tops(side.of(&lines).clone().map(|line| rows(side, line)))
+                let heights = Side::BOTH.map(|side| {
+                    let lines = side.of(&lines).clone();
+                    lines.map(|line| rows(side, line)).collect()
                 });
-                let height = tops.iter().filter_map(|tops| tops.last()).max();
-                let height = height.copied().unwrap_or(0);
-                add(height, lines, Kind::Changed { tops });
+                table.add_changed(lines, heights, boxes);
             };
             match change {
                 DiffLines::Left(left) => {
@@ -165,7 +191,7 @@ impl DiffRows {
                     let hidden = hidden.start.min(len)..hidden.end.min(len);
                     for shown in [0..hidden.start, hidden.end..len] {
                         let lines = part(shown.clone());
-                        let tops = tops(shown.clone().map(|n| {
+                        let heights = shown.clone().map(|n| {
                             let mut height = 0;
                             for side in Side::BOTH {
                                 let of = side.of(&lines);
@@ -175,21 +201,156 @@ impl DiffRows {
                                 }
                             }
                             height
-                        }));
-                        let height = tops.last().copied().unwrap_or(0);
-                        add(height, lines, Kind::Alike { tops });
+                        });
+                        let heights: Vec<_> = heights.collect();
+                        table.add_alike(lines, &heights, boxes);
                         if shown.start == 0 && !hidden.is_empty() {
-                            add(1, part(hidden.clone()), Kind::Hidden);
+                            table.add(1, part(hidden.clone()), Kind::Hidden);
                         }
                     }
                     at = [both.left.end, both.right.end];
                 }
             }
         }
-        Self { blocks }
+        table
     }
 
-    /// All rows of a side.
+    fn add(&mut self, height: usize, lines: [Range<usize>; 2], kind: Kind) {
+        let is_box = matches!(kind, Kind::Box { .. });
+        if is_box || lines.iter().any(|lines| !lines.is_empty()) {
+            self.blocks.push(Block {
+                top: self.height(),
+                height,
+                lines,
+                kind,
+                goes_on: false,
+            });
+        }
+    }
+
+    fn add_box(&mut self, (index, of): (usize, &BoxUnder), at: [usize; 2]) {
+        let side = of.side;
+        let lines = at.map(|at| at..at);
+        self.add(of.height, lines, Kind::Box { side, index });
+    }
+
+    /// Says of the blocks from `first` on that they are one run, but for boxes below its last line.
+    fn is_one_run(&mut self, first: usize) {
+        let is_box = |block: &Block| matches!(block.kind, Kind::Box { .. });
+        let run = &mut self.blocks[first..];
+        let end = run.iter().rposition(|block| !is_box(block));
+        for block in run.iter_mut().take(end.map_or(0, |end| end + 1)).skip(1) {
+            block.goes_on = true;
+        }
+    }
+
+    fn add_alike(
+        &mut self,
+        lines: [Range<usize>; 2],
+        heights: &[usize],
+        boxes: &[BoxUnder],
+    ) {
+        let first = self.blocks.len();
+        let at = |n: usize| {
+            lines
+                .each_ref()
+                .map(|lines| (lines.start + n).min(lines.end))
+        };
+        // Each box with the number of the line that it stands under.
+        let under = |of: &BoxUnder| {
+            let lines = of.side.of(&lines);
+            lines.contains(&of.line).then(|| of.line - lines.start)
+        };
+        let mut under: Vec<_> = boxes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, of)| Some((under(of)?, i)))
+            .collect();
+        under.sort();
+        let mut start = 0;
+        for (n, i) in under {
+            self.add_alike_part([at(start), at(n + 1)], &heights[start..n + 1]);
+            start = n + 1;
+            self.add_box((i, &boxes[i]), at(start));
+        }
+        self.add_alike_part([at(start), at(heights.len())], &heights[start..]);
+        self.is_one_run(first);
+    }
+
+    fn add_alike_part(&mut self, [from, to]: [[usize; 2]; 2], heights: &[usize]) {
+        let tops = tops(heights.iter().copied());
+        let height = tops.last().copied().unwrap_or(0);
+        let lines = [from[0]..to[0], from[1]..to[1]];
+        self.add(height, lines, Kind::Alike { tops });
+    }
+
+    fn add_changed(
+        &mut self,
+        lines: [Range<usize>; 2],
+        heights: [Vec<usize>; 2],
+        boxes: &[BoxUnder],
+    ) {
+        let first = self.blocks.len();
+        let mut left: Vec<_> = boxes
+            .iter()
+            .enumerate()
+            .filter(|(_, of)| of.side.of(&lines).contains(&of.line))
+            .collect();
+        // The lines that stand above already.
+        let mut done = [0, 0];
+        while !left.is_empty() {
+            let stops = left.iter().enumerate().map(|(i, (index, of))| {
+                let n = of.line - of.side.of(&lines).start;
+                (Stop::under(n, of.side, done, &heights), *index, i)
+            });
+            let (stop, _, i) = stops
+                .min_by_key(|(stop, index, _)| (stop.row, stop.end, *index))
+                .expect("there is one");
+            let next = left.remove(i);
+            let free = (stop.end < stop.row).then_some(next.1.side);
+            self.add_changed_part([done, stop.done], &lines, &heights, free);
+            done = stop.done;
+            let at = [0, 1].map(|side| lines[side].start + done[side]);
+            self.add_box(next, at);
+        }
+        let all = heights.each_ref().map(Vec::len);
+        self.add_changed_part([done, all], &lines, &heights, None);
+        self.is_one_run(first);
+    }
+
+    fn add_changed_part(
+        &mut self,
+        [from, to]: [[usize; 2]; 2],
+        lines: &[Range<usize>; 2],
+        heights: &[Vec<usize>; 2],
+        free: Option<Side>,
+    ) {
+        let tops = [0, 1].map(|i| tops(heights[i][from[i]..to[i]].iter().copied()));
+        let height = tops.iter().filter_map(|tops| tops.last()).max();
+        let height = height.copied().unwrap_or(0);
+        let lines = [0, 1].map(|i| lines[i].start + from[i]..lines[i].start + to[i]);
+        self.add(height, lines, Kind::Changed { tops, free });
+    }
+
+    /// The boxes, from the top.
+    pub fn boxes(&self) -> impl Iterator<Item = BoxAt> + '_ {
+        self.blocks.iter().filter_map(|block| match block.kind {
+            Kind::Box { side, index } => Some(BoxAt {
+                index,
+                side,
+                top: block.top,
+                height: block.height,
+            }),
+            _ => None,
+        })
+    }
+
+    /// The blocks of each run of changed lines, with the boxes between them.
+    fn changed_runs(&self) -> impl DoubleEndedIterator<Item = &[Block]> + '_ {
+        let runs = self.blocks.chunk_by(|_, next| next.goes_on);
+        runs.filter(|run| matches!(run[0].kind, Kind::Changed { .. }))
+    }
+
     pub fn height(&self) -> usize {
         self.blocks
             .last()
@@ -244,6 +405,11 @@ impl DiffRows {
         if row >= block.height {
             return Place::End;
         }
+        if let Kind::Box { .. } = block.kind {
+            let first = side.of(&block.lines).start;
+            let line = self.shown(side, first.saturating_sub(1), false);
+            return Place::Comment { line };
+        }
         let Some(tops) = block.tops(side) else {
             let first = side.of(&block.lines).start;
             let line = self.shown(side, first, false);
@@ -255,6 +421,9 @@ impl DiffRows {
         if n >= lines.len() {
             let line = self.shown(side, lines.end.saturating_sub(1), false);
             return match block.kind {
+                Kind::Changed { free, .. } if free == Some(side) => {
+                    Place::Comment { line }
+                }
                 Kind::Changed { .. } => Place::Hatch { line },
                 _ => Place::Beside { line },
             };
@@ -305,18 +474,20 @@ impl DiffRows {
             .iter()
             .take_while(move |block| block.top < rows.end)
             .flat_map(move |block| {
-                let own = match &block.kind {
-                    Kind::Changed { tops } => {
-                        side.of(tops).last().copied().unwrap_or(0)
-                    }
-                    Kind::Alike { .. } | Kind::Hidden => return [None, None],
+                let Kind::Changed { tops, free } = &block.kind else {
+                    return [None, None];
+                };
+                let own = side.of(tops).last().copied().unwrap_or(0);
+                let hatched = match *free == Some(side) {
+                    true => 0,
+                    false => block.height - own,
                 };
                 let section = |top: usize, height: usize, kind| {
                     (height > 0).then_some(Section { top, height, kind })
                 };
                 [
                     section(block.top, own, SectionKind::Changed),
-                    section(block.top + own, block.height - own, SectionKind::Hatch),
+                    section(block.top + own, hatched, SectionKind::Hatch),
                 ]
             })
             .flatten()
@@ -334,25 +505,28 @@ impl DiffRows {
             })
     }
 
-    /// The rows of each changed block.
+    /// The rows of each run of changed lines, with the boxes in it.
     pub fn changes(&self) -> impl DoubleEndedIterator<Item = Range<usize>> + '_ {
-        self.blocks
-            .iter()
-            .filter(|block| matches!(block.kind, Kind::Changed { .. }))
-            .map(|block| block.top..block.top + block.height)
+        self.changed_runs().map(rows_of)
     }
 }
 
 impl DiffRows {
     /// Whether the same lines are shown and hidden as in `other`, on as many rows or not.
     pub fn has_the_lines_of(&self, other: &DiffRows) -> bool {
-        let lines = |block: &Block| {
-            (block.lines.clone(), std::mem::discriminant(&block.kind))
+        let runs = |of: &'_ DiffRows| -> Vec<_> {
+            let runs = of.blocks.chunk_by(|_, next| next.goes_on);
+            let lines = runs.map(|run| {
+                let lines = Side::BOTH.map(|side| lines_of(run, side));
+                (lines, std::mem::discriminant(&run[0].kind), run)
+            });
+            let is_box = |run: &[Block]| matches!(run[0].kind, Kind::Box { .. });
+            lines
+                .filter(|(_, _, run)| !is_box(run))
+                .map(|(lines, kind, _)| (lines, kind))
+                .collect()
         };
-        self.blocks
-            .iter()
-            .map(lines)
-            .eq(other.blocks.iter().map(lines))
+        runs(self) == runs(other)
     }
 }
 
@@ -368,9 +542,8 @@ pub struct Difference {
 impl DiffRows {
     /// The changed blocks of a side that shows any line, from the top.
     pub fn differences(&self, side: Side) -> impl Iterator<Item = Difference> + '_ {
-        let changed = |block: &&Block| matches!(block.kind, Kind::Changed { .. });
-        self.blocks.iter().filter(changed).filter_map(move |block| {
-            let lines = side.of(&block.lines);
+        self.changed_runs().filter_map(move |run| {
+            let lines = lines_of(run, side);
             let lines = match lines.is_empty() {
                 false => (lines.start, lines.end - 1),
                 true if lines.start == 0 => {
@@ -382,7 +555,7 @@ impl DiffRows {
                     (above, above)
                 }
             };
-            let rows = block.top..block.top + block.height;
+            let rows = rows_of(run);
             Some(Difference { lines, rows })
         })
     }
@@ -393,9 +566,53 @@ impl Block {
     fn tops(&self, side: Side) -> Option<&[usize]> {
         match &self.kind {
             Kind::Alike { tops } => Some(tops),
-            Kind::Changed { tops } => Some(side.of(tops)),
-            Kind::Hidden => None,
+            Kind::Changed { tops, .. } => Some(side.of(tops)),
+            Kind::Hidden | Kind::Box { .. } => None,
         }
+    }
+}
+
+fn rows_of(run: &[Block]) -> Range<usize> {
+    let last = &run[run.len() - 1];
+    run[0].top..last.top + last.height
+}
+
+fn lines_of(run: &[Block], side: Side) -> Range<usize> {
+    let [first, last] = [0, run.len() - 1].map(|n| side.of(&run[n].lines));
+    first.start..last.end
+}
+
+/// Where a box can stand in changed lines whose first ones, `done`, stand above already.
+struct Stop {
+    /// Where the line ends that it stands under.
+    end: usize,
+    /// The first row from there on that is in the middle of no line of the other side.
+    row: usize,
+    /// The lines that stand above that row.
+    done: [usize; 2],
+}
+
+impl Stop {
+    fn under(
+        n: usize,
+        side: Side,
+        mut done: [usize; 2],
+        heights: &[Vec<usize>; 2],
+    ) -> Self {
+        let own = done[side as usize]..(n + 1).max(done[side as usize]);
+        let end = side.of(heights)[own.clone()].iter().sum();
+        done[side as usize] = own.end;
+        let other = side.other();
+        let mut row = 0;
+        for height in &other.of(heights)[done[other as usize]..] {
+            if row >= end {
+                break;
+            }
+            row += height;
+            done[other as usize] += 1;
+        }
+        let row = row.max(end);
+        Self { end, row, done }
     }
 }
 
@@ -489,9 +706,84 @@ mod tests {
         below: None,
     };
 
+    /// Some boxes, also under lines that are hidden.
+    fn random_boxes(random: &mut Random, rows: &[Vec<usize>; 2]) -> Vec<BoxUnder> {
+        let mut boxes = Vec::new();
+        for _ in 0..random.below(6) {
+            let side = Side::right(random.below(2) == 0);
+            let lines = side.of(rows).len();
+            if lines > 0 {
+                boxes.push(BoxUnder {
+                    side,
+                    line: random.below(lines),
+                    height: 1 + random.below(3),
+                });
+            }
+        }
+        boxes
+    }
+
+    const COMMENT: Place = Place::Comment { line: None };
+
+    /// The rows of changed lines, as one would write them from the top: a side that has a box to
+    /// put waits till the other one has ended its line.
+    fn changed_row_by_row(
+        lines: [Range<usize>; 2],
+        rows: &[Vec<usize>; 2],
+        boxes: &[BoxUnder],
+    ) -> [Vec<Place>; 2] {
+        let last = lines.clone().map(|lines| lines.last());
+        let mut to_come = lines.map(|lines| lines.peekable());
+        let mut sides = [Vec::new(), Vec::new()];
+        // The line that each side is in, and how many rows of it are there.
+        let mut within: [Option<(usize, usize)>; 2] = [None, None];
+        let mut waiting: Vec<usize> = Vec::new();
+        loop {
+            if within == [None, None] && !waiting.is_empty() {
+                for index in waiting.drain(..) {
+                    let more = [COMMENT].repeat(boxes[index].height);
+                    sides.iter_mut().for_each(|side| side.extend(&more));
+                }
+            }
+            for i in 0..2 {
+                let is_free = waiting.iter().any(|n| boxes[*n].side as usize == i);
+                if within[i].is_none() && !is_free && waiting.is_empty() {
+                    within[i] = to_come[i].next().map(|line| (line, 0));
+                }
+            }
+            if within == [None, None] {
+                return sides;
+            }
+            let mut ended = Vec::new();
+            for i in 0..2 {
+                let is_free = waiting.iter().any(|n| boxes[*n].side as usize == i);
+                sides[i].push(match within[i] {
+                    Some((line, index)) => Place::Line { line, index },
+                    None if is_free => COMMENT,
+                    None => Place::Hatch { line: last[i] },
+                });
+                if let Some((line, index)) = &mut within[i] {
+                    *index += 1;
+                    if *index == rows[i][*line] {
+                        ended.push((i, *line));
+                        within[i] = None;
+                    }
+                }
+            }
+            waiting.extend((0..boxes.len()).filter(|n| {
+                let of = &boxes[*n];
+                ended.contains(&(of.side as usize, of.line))
+            }));
+        }
+    }
+
     /// What stands at each row of the two sides, put there row by row. The hatched area says `None`
-    /// for a block without lines of its side, and a bar always.
-    fn row_by_row(changes: &[DiffLines], rows: &[Vec<usize>; 2]) -> [Vec<Place>; 2] {
+    /// for a block without lines of its side, and a bar and a comment always.
+    fn row_by_row(
+        changes: &[DiffLines],
+        rows: &[Vec<usize>; 2],
+        boxes: &[BoxUnder],
+    ) -> [Vec<Place>; 2] {
         let mut sides = [Vec::new(), Vec::new()];
         let line = |side: usize, line: usize, height: usize| {
             (0..height.max(rows[side][line]))
@@ -525,29 +817,27 @@ mod tests {
                                 ),
                             }
                         }
+                        for of in boxes {
+                            if lines[of.side as usize] == Some(of.line) {
+                                let more = [COMMENT].repeat(of.height);
+                                sides.iter_mut().for_each(|s| s.extend(&more));
+                            }
+                        }
                     }
                 }
                 (first, second) => {
-                    let mut last = [None, None];
-                    let mut add = |side: usize, range: &Range<usize>| {
-                        last[side] = range.clone().last();
-                        for n in range.clone() {
-                            sides[side].extend(line(side, n, 0));
-                        }
-                    };
-                    match (first, second) {
+                    let lines = match (first, second) {
                         (DiffLines::Left(left), Some(DiffLines::Right(right))) => {
-                            add(0, left);
-                            add(1, right);
                             i += 1;
+                            [left.clone(), right.clone()]
                         }
-                        (DiffLines::Left(left), _) => add(0, left),
-                        (DiffLines::Right(right), _) => add(1, right),
+                        (DiffLines::Left(left), _) => [left.clone(), 0..0],
+                        (DiffLines::Right(right), _) => [0..0, right.clone()],
                         (DiffLines::Both(_), _) => unreachable!(),
-                    }
-                    let height = sides[0].len().max(sides[1].len());
-                    for (side, line) in sides.iter_mut().zip(last) {
-                        side.resize(height, Place::Hatch { line });
+                    };
+                    let more = changed_row_by_row(lines, rows, boxes);
+                    for (side, more) in sides.iter_mut().zip(more) {
+                        side.extend(more);
                     }
                 }
             }
@@ -561,8 +851,10 @@ mod tests {
         let mut random = Random(0x2545_f491_4f6c_dd1d);
         for _ in 0..3000 {
             let (changes, rows) = random_diff(&mut random);
-            let expected = row_by_row(&changes, &rows);
-            let table = DiffRows::new(&changes, |side, line| side.of(&rows)[line]);
+            let boxes = random_boxes(&mut random, &rows);
+            let expected = row_by_row(&changes, &rows, &boxes);
+            let rows_of = |side: Side, line: usize| side.of(&rows)[line];
+            let table = DiffRows::with_boxes(&changes, &boxes, rows_of);
             assert_eq!([table.height(); 2], [expected[0].len(), expected[1].len()]);
             for side in Side::BOTH {
                 let expected = side.of(&expected);
@@ -578,6 +870,7 @@ mod tests {
                     match (*place, got) {
                         (Place::Hatch { line: None }, Place::Hatch { line })
                         | (Place::Beside { .. }, Place::Beside { line })
+                        | (Place::Comment { .. }, Place::Comment { line })
                         | (Place::Bar { .. }, Place::Bar { line, .. }) => {
                             let above = expected[..row].iter().rev();
                             let above = above
@@ -637,7 +930,9 @@ mod tests {
         let mut random = Random(0x9e37_79b9_7f4a_7c15);
         for _ in 0..3000 {
             let (changes, rows) = random_diff(&mut random);
-            let table = DiffRows::new(&changes, |side, line| side.of(&rows)[line]);
+            let boxes = random_boxes(&mut random, &rows);
+            let rows_of = |side: Side, line: usize| side.of(&rows)[line];
+            let table = DiffRows::with_boxes(&changes, &boxes, rows_of);
             for side in Side::BOTH {
                 let changed = |line: usize| {
                     changes.iter().any(|change| match (side, change) {
@@ -666,6 +961,54 @@ mod tests {
                     assert_eq!(here.next().map(|section| section.kind), kind);
                     assert!(here.next().is_none());
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn a_box_parts_no_run_of_lines_and_stands_by_its_line() {
+        let mut random = Random(0x5851_f42d_4c95_7f2d);
+        for _ in 0..3000 {
+            let (changes, rows) = random_diff(&mut random);
+            let boxes = random_boxes(&mut random, &rows);
+            let rows_of = |side: Side, line: usize| side.of(&rows)[line];
+            let table = DiffRows::with_boxes(&changes, &boxes, rows_of);
+            let without = DiffRows::new(&changes, rows_of);
+            assert!(table.has_the_lines_of(&without));
+            assert_eq!(table.changes().count(), without.changes().count());
+            for side in Side::BOTH {
+                let lines = |of: &DiffRows| -> Vec<_> {
+                    of.differences(side).map(|of| of.lines).collect()
+                };
+                assert_eq!(lines(&table), lines(&without));
+            }
+            let mut shown: Vec<_> = table.boxes().map(|at| at.index).collect();
+            shown.sort();
+            let is_shown = |n: &usize| {
+                without
+                    .row_of_line(boxes[*n].side, boxes[*n].line)
+                    .is_some()
+            };
+            let wanted: Vec<_> = (0..boxes.len()).filter(is_shown).collect();
+            assert_eq!(shown, wanted, "each once, if its line is shown");
+            for at in table.boxes() {
+                let of = &boxes[at.index];
+                assert_eq!((at.side, at.height), (of.side, of.height));
+                for side in Side::BOTH {
+                    for row in at.top..at.top + at.height {
+                        let place = table.at(side, row);
+                        assert!(matches!(place, Place::Comment { .. }));
+                    }
+                }
+                // Between it and its line there is at most the room that the other side needs, and
+                // other boxes.
+                let line = table.rows_or_bar(of.side, of.line).unwrap();
+                for row in line.end..at.top {
+                    let place = table.at(of.side, row);
+                    assert!(matches!(place, Place::Comment { .. }), "{place:?}");
+                }
+                let next = table.row_of_line(of.side, of.line + 1);
+                assert!(next.is_none_or(|next| next >= at.top + at.height));
             }
         }
     }
