@@ -910,6 +910,9 @@ pub const ALL: &[Test] = &[
     ),
     Test::headless_only("a_server_that_is_ready_after_a_letter_is_asked_for_its_completion", a_server_that_is_ready_after_a_letter_is_asked_for_its_completion),
     Test::headless_only("a_server_that_is_ready_after_the_caret_has_left_is_asked_nothing", a_server_that_is_ready_after_the_caret_has_left_is_asked_nothing),
+    Test::headless_only("a_list_of_completions_stays_as_another_server_starts", a_list_of_completions_stays_as_another_server_starts),
+    Test::headless_only("an_inline_completion_stays_as_another_server_starts", an_inline_completion_stays_as_another_server_starts),
+    Test::headless_only("an_inline_completion_asked_for_by_key_is_asked_for_so_once_the_server_is_ready", an_inline_completion_asked_for_by_key_is_asked_for_so_once_the_server_is_ready),
     Test::both(
         "a_scripted_servers_completion_opens_on_typing_and_inserts_the_accepted_item",
         a_scripted_servers_completion_opens_on_typing_and_inserts_the_accepted_item,
@@ -9010,16 +9013,20 @@ fn type_before_the_server_is_ready(then: impl FnOnce(&mut Lapce)) -> Lapce {
     lapce
 }
 
-fn a_server_that_is_ready_after_a_letter_is_asked_for_its_completion() {
+fn wait_for_completions(lapce: &mut Lapce) {
     use floem::reactive::SignalWith;
-    let mut lapce = type_before_the_server_is_ready(|_| {});
-    wait_for_inline_completion(&lapce, "ebra", (1, 1));
     lapce.wait_until_app("the completion is there", |lapce| {
         with_active_editor(lapce, |editor| {
             let completion = editor.common.completion;
             completion.with_untracked(|c| !c.filtered_items.is_empty())
         })
     });
+}
+
+fn a_server_that_is_ready_after_a_letter_is_asked_for_its_completion() {
+    let mut lapce = type_before_the_server_is_ready(|_| {});
+    wait_for_inline_completion(&lapce, "ebra", (1, 1));
+    wait_for_completions(&mut lapce);
     lapce.press_key("Enter", &[]);
     lapce.settle();
     assert_eq!(active_editor_text(&lapce), "alpha\nzero_inserted");
@@ -9034,6 +9041,101 @@ fn a_server_that_is_ready_after_the_caret_has_left_is_asked_nothing() {
     let asked: Vec<_> = received.iter().map(|m| m["method"].to_string()).collect();
     let completions = asked.iter().filter(|m| m.contains("ompletion"));
     assert_eq!(completions.count(), 0, "{asked:?}");
+}
+
+/// Types `z` with a server that answers and another that is not ready, does `then`, and has the
+/// other start. Claims that this one is not asked `of`.
+fn answers_stay_as_another_server_starts(
+    answers: crate::language_server::Script,
+    of: &str,
+    then: impl FnOnce(&mut Lapce),
+) -> Lapce {
+    use crate::language_server::Script;
+    let late = Script::new().inline_completion("eta").starts_on_signal();
+    let fixture = Fixture::new()
+        .file("a.txt", "alpha\n")
+        .language_server_named("answers", answers)
+        .language_server(late);
+    let mut lapce = Lapce::start(fixture);
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.focus_editor();
+    lapce.wait_until_app("the late server is asked to start", |lapce| {
+        lapce.fixture.server_received().len() == 1
+    });
+    lapce.type_keys("z");
+    then(&mut lapce);
+    lapce.fixture.signal_server();
+    let fixture = lapce.fixture.clone();
+    lapce.wait_until("the late server has the file", move || {
+        let received = fixture.server_received();
+        received
+            .iter()
+            .any(|m| m["method"] == "textDocument/didOpen")
+    });
+    lapce.settle();
+    let received = lapce.fixture.server_received();
+    let asked: Vec<_> = received.iter().map(|m| m["method"].to_string()).collect();
+    assert!(!asked.iter().any(|method| method.contains(of)), "{asked:?}");
+    lapce
+}
+
+fn a_list_of_completions_stays_as_another_server_starts() {
+    let answers = crate::language_server::Script::new()
+        .completion("zero", "zero_inserted")
+        .completion("zebra", "zebra_inserted")
+        .inline_completion("ebra");
+    let of = "textDocument/completion";
+    let mut lapce = answers_stay_as_another_server_starts(answers, of, |lapce| {
+        wait_for_completions(lapce);
+        wait_for_inline_completion(lapce, "ebra", (1, 1));
+        lapce.press_key("ArrowDown", &[]);
+        lapce.settle();
+    });
+    lapce.press_key("Enter", &[]);
+    lapce.settle();
+    assert_eq!(active_editor_text(&lapce), "alpha\nzebra_inserted");
+}
+
+fn an_inline_completion_stays_as_another_server_starts() {
+    use floem::reactive::SignalUpdate;
+    let answers = crate::language_server::Script::new().inline_completion("ebra");
+    let of = "textDocument/inlineCompletion";
+    let lapce = answers_stay_as_another_server_starts(answers, of, |lapce| {
+        wait_for_inline_completion(lapce, "ebra", (1, 1));
+        with_active_editor(lapce, |editor| {
+            editor.common.inline_completion.update(|completion| {
+                let mut second = completion.items[0].clone();
+                second.insert_text = "one".to_string();
+                completion.items.push_back(second);
+            })
+        });
+        lapce.press_key("]", &["alt"]);
+        wait_for_inline_completion(lapce, "one", (1, 1));
+    });
+    let shown = Some(("one".to_string(), (1, 1)));
+    assert_eq!(inline_completion(&lapce), shown);
+}
+
+/// A server may offer more to one who asks for it than to one who types.
+fn an_inline_completion_asked_for_by_key_is_asked_for_so_once_the_server_is_ready() {
+    let lapce = type_before_the_server_is_ready(|lapce| {
+        lapce.press_key("ArrowUp", &[]);
+        lapce.press_key("\\", &["alt"]);
+        lapce.settle();
+    });
+    let fixture = lapce.fixture.clone();
+    let asked = move || {
+        let received = fixture.server_received();
+        let asked =
+            |m: &&serde_json::Value| m["method"] == "textDocument/inlineCompletion";
+        received.iter().find(asked).cloned()
+    };
+    poll("the server is asked", || asked().is_some());
+    let invoked = 1;
+    assert_eq!(
+        asked().unwrap()["params"]["context"]["triggerKind"],
+        invoked
+    );
 }
 
 fn a_scripted_servers_completion_opens_on_typing_and_inserts_the_accepted_item() {

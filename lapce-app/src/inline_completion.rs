@@ -10,7 +10,7 @@ use lapce_core::{
     rope_text_pos::RopeTextPosition,
     selection::Selection,
 };
-use lsp_types::InsertTextFormat;
+use lsp_types::{InlineCompletionTriggerKind, InsertTextFormat};
 
 use crate::{config::LapceConfig, doc::Doc, editor::EditorData, snippet::Snippet};
 
@@ -145,8 +145,9 @@ pub struct InlineCompletionData {
     pub path: PathBuf,
     /// The last request's. An answer to an earlier one comes too late.
     request_id: usize,
-    /// The editor of the last request, with its text's revision and its caret's offset.
-    asked_at: Option<(EditorId, u64, usize)>,
+    /// The editor of the last request, with its text's revision and its caret's offset, and why the
+    /// request was made.
+    asked: Option<((EditorId, u64, usize), InlineCompletionTriggerKind)>,
 }
 impl InlineCompletionData {
     pub fn new(cx: Scope) -> Self {
@@ -156,7 +157,7 @@ impl InlineCompletionData {
             items: im::vector![],
             path: PathBuf::new(),
             request_id: 0,
-            asked_at: None,
+            asked: None,
         }
     }
 
@@ -193,10 +194,14 @@ impl InlineCompletionData {
     }
 
     /// Notes that a server is asked, and returns the number to give to [`Self::receive`].
-    /// `at` is where, as in [`Self::has_no_answer_at`].
-    pub fn request(&mut self, at: (EditorId, u64, usize)) -> usize {
+    /// `at` is where, as in [`Self::unanswered_at`].
+    pub fn request(
+        &mut self,
+        at: (EditorId, u64, usize),
+        kind: InlineCompletionTriggerKind,
+    ) -> usize {
         self.status = InlineCompletionStatus::Started;
-        self.asked_at = Some(at);
+        self.asked = Some((at, kind));
         self.request_id += 1;
         self.request_id
     }
@@ -207,10 +212,15 @@ impl InlineCompletionData {
             && self.request_id == request_id
     }
 
-    /// Whether no server has answered the last request, which was for this editor, revision of its
-    /// text and offset.
-    pub fn has_no_answer_at(&self, at: (EditorId, u64, usize)) -> bool {
-        self.status == InlineCompletionStatus::Started && self.asked_at == Some(at)
+    /// Why the last request was made, if no server has answered it and it was for this editor,
+    /// revision of its text and offset.
+    pub fn unanswered_at(
+        &self,
+        at: (EditorId, u64, usize),
+    ) -> Option<InlineCompletionTriggerKind> {
+        let (asked_at, kind) = self.asked?;
+        let is_waiting = self.status == InlineCompletionStatus::Started;
+        (is_waiting && asked_at == at).then_some(kind)
     }
 
     /// Takes `items` for the file at `path`, the first as the active one.
@@ -257,7 +267,7 @@ mod tests {
 
     use floem::{reactive::Scope, views::editor::id::EditorId};
     use floem_rope::{Rope, RopeDelta};
-    use lsp_types::InsertTextFormat;
+    use lsp_types::{InlineCompletionTriggerKind, InsertTextFormat};
 
     use super::{InlineCompletionData, InlineCompletionItem};
 
@@ -328,12 +338,12 @@ mod tests {
     fn an_answer_is_waited_for_until_the_next_request_or_a_cancel() {
         let mut data = InlineCompletionData::new(Scope::new());
         let at = (EditorId::next(), 1, 0);
-        let first = data.request(at);
+        let first = data.request(at, InlineCompletionTriggerKind::Automatic);
         assert!(data.waits_for(first));
-        let second = data.request(at);
+        let second = data.request(at, InlineCompletionTriggerKind::Automatic);
         assert!(!data.waits_for(first) && data.waits_for(second));
         data.cancel();
         assert!(!data.waits_for(second));
-        assert!(data.request(at) != second);
+        assert!(data.request(at, InlineCompletionTriggerKind::Automatic) != second);
     }
 }

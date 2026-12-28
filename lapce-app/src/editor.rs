@@ -1752,12 +1752,12 @@ impl EditorData {
         }
         let offset = self.cursor().with_untracked(|c| c.offset());
         let at = (self.id(), self.doc().rev(), offset);
-        let is_waiting = self
+        let unanswered = self
             .common
             .inline_completion
-            .with_untracked(|c| c.has_no_answer_at(at));
-        if is_waiting {
-            self.update_inline_completion(InlineCompletionTriggerKind::Automatic);
+            .with_untracked(|c| c.unanswered_at(at));
+        if let Some(kind) = unanswered {
+            self.update_inline_completion(kind);
         }
     }
 
@@ -1786,7 +1786,7 @@ impl EditorData {
         let inline_completion = self.common.inline_completion;
         let rev = doc.rev();
         let request_id = inline_completion
-            .try_update(|c| c.request((self.id(), rev, offset)))
+            .try_update(|c| c.request((self.id(), rev, offset), trigger_kind))
             .unwrap();
         let config = self.common.config;
 
