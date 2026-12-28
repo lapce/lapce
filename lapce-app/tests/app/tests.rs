@@ -218,8 +218,8 @@ pub const ALL: &[Test] = &[
         the_editor_and_terminal_keep_tab_and_alt_arrows,
     ),
     Test::both(
-        "tab_does_nothing_in_the_search_input_and_the_naming_box",
-        tab_does_nothing_in_the_search_input_and_the_naming_box,
+        "tab_writes_nothing_in_the_search_input_and_the_naming_box",
+        tab_writes_nothing_in_the_search_input_and_the_naming_box,
     ),
     Test::headless_only(
         "popups_keep_tab_inside",
@@ -821,6 +821,12 @@ pub const ALL: &[Test] = &[
     Test::headless_only("enter_in_the_replace_field_replaces_and_goes_to_the_next", crate::find_bar::enter_in_the_replace_field_replaces_and_goes_to_the_next),
     Test::headless_only("the_match_that_is_found_is_the_one_that_is_replaced", crate::find_bar::the_match_that_is_found_is_the_one_that_is_replaced),
     Test::headless_only("replace_next_is_a_command", crate::find_bar::replace_next_is_a_command),
+    Test::headless_only("tab_goes_through_the_find_bar_and_back", crate::find_bar::tab_goes_through_the_find_bar_and_back),
+    Test::headless_only("tab_goes_by_the_replace_field_where_it_is_open", crate::find_bar::tab_goes_by_the_replace_field_where_it_is_open),
+    Test::headless_only("a_button_of_the_find_bar_is_pressed_by_key", crate::find_bar::a_button_of_the_find_bar_is_pressed_by_key),
+    Test::headless_only("tab_goes_from_the_search_field_to_its_results", crate::find_bar::tab_goes_from_the_search_field_to_its_results),
+    Test::headless_only("the_results_of_a_search_are_gone_through_by_key", crate::find_bar::the_results_of_a_search_are_gone_through_by_key),
+    Test::headless_only("a_click_on_a_switch_leaves_the_keys_to_the_field", crate::find_bar::a_click_on_a_switch_leaves_the_keys_to_the_field),
     Test::headless_only("matches_that_touch_are_replaced_one_by_one", crate::find_bar::matches_that_touch_are_replaced_one_by_one),
     Test::headless_only("the_next_occurrence_shows_its_text_in_the_find_bar", crate::find_bar::the_next_occurrence_shows_its_text_in_the_find_bar),
     Test::headless_only("the_search_field_has_one_line", crate::find_bar::the_search_field_has_one_line),
@@ -3836,12 +3842,12 @@ fn the_focused_node_follows_find_open_and_close() {
         "TextInput \"Replace\"",
         "Tab to the replace input",
     );
-    lapce.press_key("Tab", &[]);
+    lapce.press_key("Tab", &["shift"]);
     lapce.settle();
     assert_focused(
         &mut lapce,
         "TextInput \"Find\"",
-        "Tab back to the find input",
+        "Shift+Tab back to the find input",
     );
     lapce.press_key("Escape", &[]);
     lapce.settle();
@@ -5956,7 +5962,7 @@ fn the_editor_and_terminal_keep_tab_and_alt_arrows() {
     );
 }
 
-fn tab_does_nothing_in_the_search_input_and_the_naming_box() {
+fn tab_writes_nothing_in_the_search_input_and_the_naming_box() {
     let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
     editor_on_a_txt(&mut lapce);
     lapce.run_command("Rename File");
@@ -5994,11 +6000,8 @@ fn tab_does_nothing_in_the_search_input_and_the_naming_box() {
     for key in [&[][..], &["shift"][..]] {
         lapce.press_key("Tab", key);
         lapce.settle();
-        assert_eq!(
-            focused_id(&mut lapce),
-            search,
-            "Tab {key:?} leaves focus in the search input"
-        );
+        let is_there = focused_id(&mut lapce) == search;
+        assert_eq!(is_there, !key.is_empty(), "Tab {key:?}");
         assert_eq!(
             value_of(&node_by_id(&lapce.snapshot(), search)).as_deref(),
             Some("al"),

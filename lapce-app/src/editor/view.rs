@@ -19,8 +19,13 @@ use floem::{
         Effect, Memo, ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate,
         SignalWith,
     },
-    style::{CursorColor, CursorStyle, PropExtractorExt, Style, TextColor},
-    taffy,
+    style::{
+        AlignItems, CursorColor, CursorStyle, PropExtractorExt, Style, TextColor,
+    },
+    taffy::{
+        self,
+        style_helpers::{self, auto, length, minmax, zero},
+    },
     ui_events::keyboard::Modifiers,
     unit::LengthAuto,
     views::{
@@ -59,12 +64,13 @@ use super::{
     DocSignal, EditorData, first_line::keep_first_line, gutter::editor_gutter_view,
 };
 use crate::{
-    app::clickable_icon,
+    app::field_icon,
     command::InternalCommand,
     config::{LapceConfig, color::LapceColor, editor::WrapStyle, icon::LapceIcons},
     debug::{DapData, LapceBreakpoint},
     doc::DocContent,
     editor::gutter::FoldingDisplayItem,
+    find::Find,
     focus_target::FocusTarget,
     keyed_stack::keyed_stack,
     main_split::dispose_after_update,
@@ -2433,39 +2439,17 @@ fn editor_content(
     .debug_name("Editor Content")
 }
 
-fn search_editor_view(
-    owner: floem::views::editor::id::EditorId,
-    find_editor: EditorData,
-    find_focus: RwSignal<bool>,
-    is_active: impl Fn(bool) -> bool + 'static + Copy,
-    replace_focus: RwSignal<bool>,
-) -> impl View {
-    let config = find_editor.common.config;
-
-    let case_matching = find_editor.common.find.case_matching;
-    let whole_word = find_editor.common.find.whole_words;
-    let is_regex = find_editor.common.find.is_regex;
-    let visual = find_editor.common.find.visual;
-
+/// The switches of a search, which are at the end of its field.
+pub fn search_switches(
+    find: &Find,
+    config: ReadSignal<Arc<LapceConfig>>,
+) -> impl View + use<> {
+    let case_matching = find.case_matching;
+    let whole_word = find.whole_words;
+    let is_regex = find.is_regex;
     Stack::new()
         .children((
-            TextInputBuilder::new()
-                .routed_as(FocusTarget::Find(owner))
-                .tab_by_keymap()
-                .is_focused(move || {
-                    is_active(true)
-                        && visual.get()
-                        && find_focus.get()
-                        && !replace_focus.get()
-                })
-                .build_editor(find_editor)
-                .accessible_label("Find")
-                .on_event_cont(listener::PointerDown, move |_, _| {
-                    find_focus.set(true);
-                    replace_focus.set(false);
-                })
-                .style(|s| s.width_full()),
-            clickable_icon(
+            field_icon(
                 || LapceIcons::SEARCH_CASE_SENSITIVE,
                 move || {
                     let new = match case_matching.get_untracked() {
@@ -2475,96 +2459,47 @@ fn search_editor_view(
                     case_matching.set(new);
                 },
                 move || case_matching.get() == CaseMatching::Exact,
-                || false,
-                || "Case Sensitive",
+                "Case Sensitive",
                 config,
             )
             .style(|s| s.padding_vert(4.0)),
-            clickable_icon(
+            field_icon(
                 || LapceIcons::SEARCH_WHOLE_WORD,
-                move || {
-                    whole_word.update(|whole_word| {
-                        *whole_word = !*whole_word;
-                    });
-                },
+                move || whole_word.update(|whole_word| *whole_word = !*whole_word),
                 move || whole_word.get(),
-                || false,
-                || "Whole Word",
+                "Whole Word",
                 config,
             )
             .style(|s| s.padding_left(6.0)),
-            clickable_icon(
+            field_icon(
                 || LapceIcons::SEARCH_REGEX,
-                move || {
-                    is_regex.update(|is_regex| {
-                        *is_regex = !*is_regex;
-                    });
-                },
+                move || is_regex.update(|is_regex| *is_regex = !*is_regex),
                 move || is_regex.get(),
-                || false,
-                || "Use Regex",
+                "Use Regex",
                 config,
             )
             .style(|s| s.padding_horiz(6.0)),
         ))
-        .style(move |s| {
-            let config = config.get();
-            s.width(200.0)
-                .min_width(0.0)
-                .items_center()
-                .border(1.0)
-                .border_radius(6.0)
-                .border_color(config.color(LapceColor::LAPCE_BORDER))
-                .background(config.color(LapceColor::EDITOR_BACKGROUND))
-        })
+        .style(|s| s.items_center())
 }
 
-fn replace_editor_view(
-    owner: floem::views::editor::id::EditorId,
-    replace_editor: EditorData,
-    replace_active: RwSignal<bool>,
-    replace_focus: RwSignal<bool>,
-    is_active: impl Fn(bool) -> bool + 'static + Copy,
-    find_focus: RwSignal<bool>,
-) -> impl View {
-    let config = replace_editor.common.config;
-    let visual = replace_editor.common.find.visual;
+/// How wide [`search_switches`] are.
+fn switches_width(config: &LapceConfig) -> f32 {
+    3.0 * icon_width(config) + 3.0 * 6.0
+}
 
-    Stack::new()
-        .children((
-            TextInputBuilder::new()
-                .routed_as(FocusTarget::Replace(owner))
-                .tab_by_keymap()
-                .is_focused(move || {
-                    is_active(true)
-                        && visual.get()
-                        && find_focus.get()
-                        && replace_active.get()
-                        && replace_focus.get()
-                })
-                .build_editor(replace_editor)
-                .accessible_label("Replace")
-                .on_event_cont(listener::PointerDown, move |_, _| {
-                    find_focus.set(true);
-                    replace_focus.set(true);
-                })
-                .style(|s| s.width_full()),
-            Empty::new().style(move |s| {
-                let config = config.get();
-                let size = config.ui.icon_size() as f32 + 10.0;
-                s.size(0.0, size).padding_vert(4.0)
-            }),
-        ))
-        .style(move |s| {
-            let config = config.get();
-            s.width(200.0)
-                .min_width(0.0)
-                .items_center()
-                .border(1.0)
-                .border_radius(6.0)
-                .border_color(config.color(LapceColor::LAPCE_BORDER))
-                .background(config.color(LapceColor::EDITOR_BACKGROUND))
-        })
+/// How wide a button with an icon is, without the space beside it.
+fn icon_width(config: &LapceConfig) -> f32 {
+    config.ui.icon_size() as f32 + 10.0
+}
+
+/// The place in the find bar's grid, which can have more than one view.
+fn in_cell(s: Style, column: i16, row: i16) -> Style {
+    let one = |at| taffy::Line {
+        start: style_helpers::line(at),
+        end: style_helpers::span(1),
+    };
+    s.grid_column(one(column)).grid_row(one(row))
 }
 
 /// The bar to find and replace in `editor`, at the top right of the view it is in.
@@ -2605,137 +2540,149 @@ pub fn find_view(
         })
     });
 
+    let field = move |s: Style| {
+        let config = config.get();
+        s.min_width(0.0)
+            .items_center()
+            .border(1.0)
+            .border_radius(6.0)
+            .border_color(config.color(LapceColor::LAPCE_BORDER))
+            .background(config.color(LapceColor::EDITOR_BACKGROUND))
+    };
+    let of_replace = move |s: Style| {
+        s.margin_top(4.0)
+            .apply_if(!replace_active.get(), |s| s.hide())
+    };
+    let is_field_focused = move |replace: bool| {
+        is_active(true)
+            && find_visual.get()
+            && find_focus.get()
+            && replace_focus.get() == replace
+    };
+    let replace_text = move || {
+        let doc = replace_doc.get_untracked();
+        doc.buffer.with_untracked(|buffer| buffer.to_string())
+    };
+
+    let find_field = Stack::new()
+        .children(
+            TextInputBuilder::new()
+                .routed_as(FocusTarget::Find(owner))
+                .tab_by_keymap()
+                .is_focused(move || is_field_focused(false))
+                .build_editor(find_editor)
+                .accessible_label("Find")
+                .on_event_cont(listener::PointerDown, move |_, _| {
+                    find_focus.set(true);
+                    replace_focus.set(false);
+                })
+                .style(|s| s.width_full()),
+        )
+        .style(move |s| {
+            in_cell(field(s), 2, 1)
+                .min_height(icon_width(&config.get()) + 10.0)
+                .padding_right(switches_width(&config.get()))
+        });
+    let replace_field = Stack::new()
+        .children(
+            TextInputBuilder::new()
+                .routed_as(FocusTarget::Replace(owner))
+                .tab_by_keymap()
+                .is_focused(move || replace_active.get() && is_field_focused(true))
+                .build_editor(replace_editor)
+                .accessible_label("Replace")
+                .on_event_cont(listener::PointerDown, move |_, _| {
+                    find_focus.set(true);
+                    replace_focus.set(true);
+                })
+                .style(|s| s.width_full()),
+        )
+        .style(move |s| of_replace(in_cell(field(s), 2, 2)));
+    let toggle_replace = field_icon(
+        move || match replace_active.get() {
+            true => LapceIcons::ITEM_OPENED,
+            false => LapceIcons::ITEM_CLOSED,
+        },
+        move || replace_active.update(|active| *active = !*active),
+        || false,
+        "Toggle Replace",
+        config,
+    )
+    .style(|s| in_cell(s, 1, 1).padding_horiz(6.0));
+    let matches = Stack::new()
+        .children((
+            Label::new(move || {
+                let (current, all) = find_pos.get();
+                if all == 0 {
+                    "No Results".to_string()
+                } else {
+                    format!("{current} of {all}")
+                }
+            })
+            .style(|s| s.margin_left(6.0).min_width(70.0)),
+            field_icon(
+                || LapceIcons::SEARCH_BACKWARD,
+                move || editor.get_untracked().search_backward(Modifiers::empty()),
+                || false,
+                "Previous Match",
+                config,
+            )
+            .style(|s| s.padding_left(6.0)),
+            field_icon(
+                || LapceIcons::SEARCH_FORWARD,
+                move || editor.get_untracked().search_forward(Modifiers::empty()),
+                || false,
+                "Next Match",
+                config,
+            )
+            .style(|s| s.padding_left(6.0)),
+        ))
+        .style(|s| in_cell(s, 3, 1).items_center());
+    let replace_buttons = Stack::new()
+        .children((
+            field_icon(
+                || LapceIcons::SEARCH_REPLACE,
+                move || editor.get_untracked().replace_next(&replace_text()),
+                || false,
+                "Replace Next",
+                config,
+            )
+            .style(|s| s.padding_left(6.0)),
+            field_icon(
+                || LapceIcons::SEARCH_REPLACE_ALL,
+                move || editor.get_untracked().replace_all(&replace_text()),
+                || false,
+                "Replace All",
+                config,
+            )
+            .style(|s| s.padding_left(6.0)),
+        ))
+        .style(move |s| of_replace(in_cell(s, 3, 2)).items_center());
+    let close = field_icon(
+        || LapceIcons::CLOSE,
+        move || editor.get_untracked().clear_search(),
+        || false,
+        "Close",
+        config,
+    )
+    .style(|s| in_cell(s, 4, 1).padding_horiz(6.0));
+
     Stack::new()
         .children((
+            // Tab goes by this order.
             Stack::new()
                 .children((
-                    Stack::new()
-                        .children((
-                            clickable_icon(
-                                move || {
-                                    if replace_active.get() {
-                                        LapceIcons::ITEM_OPENED
-                                    } else {
-                                        LapceIcons::ITEM_CLOSED
-                                    }
-                                },
-                                move || {
-                                    replace_active
-                                        .update(|active| *active = !*active);
-                                },
-                                move || false,
-                                || false,
-                                || "Toggle Replace",
-                                config,
-                            )
-                            .style(|s| s.padding_horiz(6.0)),
-                            search_editor_view(
-                                owner,
-                                find_editor,
-                                find_focus,
-                                is_active,
-                                replace_focus,
-                            ),
-                            Label::new(move || {
-                                let (current, all) = find_pos.get();
-                                if all == 0 {
-                                    "No Results".to_string()
-                                } else {
-                                    format!("{current} of {all}")
-                                }
-                            })
-                            .style(|s| s.margin_left(6.0).min_width(70.0)),
-                            clickable_icon(
-                                || LapceIcons::SEARCH_BACKWARD,
-                                move || {
-                                    editor
-                                        .get_untracked()
-                                        .search_backward(Modifiers::empty());
-                                },
-                                move || false,
-                                || false,
-                                || "Previous Match",
-                                config,
-                            )
-                            .style(|s| s.padding_left(6.0)),
-                            clickable_icon(
-                                || LapceIcons::SEARCH_FORWARD,
-                                move || {
-                                    editor
-                                        .get_untracked()
-                                        .search_forward(Modifiers::empty());
-                                },
-                                move || false,
-                                || false,
-                                || "Next Match",
-                                config,
-                            )
-                            .style(|s| s.padding_left(6.0)),
-                            clickable_icon(
-                                || LapceIcons::CLOSE,
-                                move || {
-                                    editor.get_untracked().clear_search();
-                                },
-                                move || false,
-                                || false,
-                                || "Close",
-                                config,
-                            )
-                            .style(|s| s.padding_horiz(6.0)),
-                        ))
-                        .style(|s| s.items_center()),
-                    Stack::new()
-                        .children((
-                            Empty::new().style(move |s| {
-                                let config = config.get();
-                                let width =
-                                    config.ui.icon_size() as f32 + 10.0 + 6.0 * 2.0;
-                                s.width(width)
-                            }),
-                            replace_editor_view(
-                                owner,
-                                replace_editor,
-                                replace_active,
-                                replace_focus,
-                                is_active,
-                                find_focus,
-                            ),
-                            clickable_icon(
-                                || LapceIcons::SEARCH_REPLACE,
-                                move || {
-                                    let text = replace_doc
-                                        .get_untracked()
-                                        .buffer
-                                        .with_untracked(|b| b.to_string());
-                                    editor.get_untracked().replace_next(&text);
-                                },
-                                move || false,
-                                || false,
-                                || "Replace Next",
-                                config,
-                            )
-                            .style(|s| s.padding_left(6.0)),
-                            clickable_icon(
-                                || LapceIcons::SEARCH_REPLACE_ALL,
-                                move || {
-                                    let text = replace_doc
-                                        .get_untracked()
-                                        .buffer
-                                        .with_untracked(|b| b.to_string());
-                                    editor.get_untracked().replace_all(&text);
-                                },
-                                move || false,
-                                || false,
-                                || "Replace All",
-                                config,
-                            )
-                            .style(|s| s.padding_left(6.0)),
-                        ))
-                        .style(move |s| {
-                            s.items_center()
-                                .margin_top(4.0)
-                                .apply_if(!replace_active.get(), |s| s.hide())
-                        }),
+                    toggle_replace,
+                    find_field,
+                    replace_field,
+                    search_switches(&common.find, config).style(|s| {
+                        in_cell(s, 2, 1)
+                            .justify_self(AlignItems::END)
+                            .margin_right(1.0)
+                    }),
+                    matches,
+                    replace_buttons,
+                    close,
                 ))
                 .style(move |s| {
                     let config = config.get();
@@ -2748,7 +2695,14 @@ pub fn find_view(
                         .border_color(config.color(LapceColor::LAPCE_BORDER))
                         .padding_vert(4.0)
                         .cursor(CursorStyle::Default)
-                        .flex_col()
+                        .grid()
+                        .grid_template_columns(vec![
+                            auto(),
+                            minmax(zero(), length(200.0)),
+                            auto(),
+                            auto(),
+                        ])
+                        .items_center()
                 })
                 .on_event_stop(listener::PointerDown, move |_, _| {
                     // Shift the editor tab focus to the editor the find search is attached to

@@ -32,6 +32,7 @@
 - Typing in a commit message of thousands of lines is as quick as in a short one, and undo after a commit no longer brings the message back
 - Cut, Copy, Paste, Undo and Redo of the window's Edit menu act on the field or terminal that has the focus, and no longer on the file behind it
 - Tab goes from the commit message on to the files' ticks, and Space sets one
+- Tab goes from the fields of the find bar and the Search panel on to their switches and buttons, which Enter and Space press, and to the results of the panel, where Up, Down and Enter go through them. From the replace field it no longer goes back to the find field, which Shift+Tab does
 - Tab goes from the open list of a setting on to the next setting, and Shift+Tab back to its box
 - Fix the code in a hover box being in two fonts where only parts of it have a colour
 - Fix a letter typed over selections that touch leaving a single caret, and a closing bracket typed over a selection not taking its place
