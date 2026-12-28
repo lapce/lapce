@@ -428,7 +428,14 @@ impl DiffEditorData {
             };
             (offset, row.into_row)
         });
-        let affinity = CursorAffinity::Backward;
+        let own = self
+            .right
+            .cursor()
+            .with_untracked(|c| (c.offset(), c.affinity()));
+        let affinity = match own {
+            (offset, affinity) if offset == caret => affinity,
+            _ => CursorAffinity::Backward,
+        };
         let view = self.scroll.view();
         FilePlace {
             row: self.right.row_in_view(caret, affinity, view).or(first),
@@ -728,6 +735,15 @@ impl DiffEditorData {
                                         .set_offset(offset, affinity, false, false);
                                     left.move_caret_along(cursor);
                                 }
+                            } else if let Some(Start::Difference(step)) = start
+                                && !opens_at_difference
+                            {
+                                let rows = rows.get_untracked();
+                                for (editor, side) in sides.iter().zip(Side::BOTH) {
+                                    put_caret_on_difference(
+                                        editor, &rows, side, step,
+                                    );
+                                }
                             } else if opens_at_difference || opens && start.is_none()
                             {
                                 let rows = rows.get_untracked();
@@ -750,13 +766,6 @@ impl DiffEditorData {
                             Some(Start::Difference(step))
                                 if !opens_at_difference =>
                             {
-                                let side = Side::right(focus_right.get_untracked());
-                                put_caret_on_difference(
-                                    &sides[side as usize],
-                                    &rows.get_untracked(),
-                                    side,
-                                    step,
-                                );
                                 scroll.open_at_difference(step);
                             }
                             Some(Start::Caret) => scroll.open_at_caret(Side::Right),

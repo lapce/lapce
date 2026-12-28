@@ -169,7 +169,7 @@ impl EditorData {
     }
 
     /// The row that stays at its height when the lines around it become others: the caret's if it is
-    /// in view, and the first one else. By where it starts, and how far the view's top is below the
+    /// in view, and the first one else. By a letter of it, and how far the view's top is below the
     /// row's. None at the top.
     pub fn row_that_stays(&self) -> Option<(usize, f64)> {
         let (offset, affinity) =
@@ -182,7 +182,7 @@ impl EditorData {
         caret.or_else(|| self.first_row())
     }
 
-    /// The row that a place is in, as [`Self::row_that_stays`] tells one, if `view` shows it.
+    /// The row that a caret is in, as [`Self::row_that_stays`] tells one, if `view` shows it.
     pub fn row_in_view(
         &self,
         offset: usize,
@@ -194,8 +194,18 @@ impl EditorData {
         let top = self.drawn_row(row)? as f64 * self.line_height();
         let is_in_view = top > view.start - ROUNDING
             && top + self.line_height() < view.end + ROUNDING;
-        // Its row begins at another letter in another width.
-        is_in_view.then(|| (offset, view.start - top))
+        // Its row begins at another letter in another width. Where a line wraps, a caret is behind
+        // the last letter of a row or before the first of the next.
+        let is_behind_a_letter = affinity == CursorAffinity::Backward
+            && offset > self.editor.offset_of_line(row.line);
+        let letter = match is_behind_a_letter {
+            true => self
+                .doc()
+                .buffer
+                .with_untracked(|buffer| buffer.prev_grapheme_offset(offset, 1, 0)),
+            false => offset,
+        };
+        is_in_view.then(|| (letter, view.start - top))
     }
 
     /// Has the first line be the one of another editor of the same text.
