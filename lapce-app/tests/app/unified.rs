@@ -901,11 +901,13 @@ pub fn the_keys_of_a_find_field_go_along_and_leave_the_view_before() {
         show_as(&mut lapce, DiffView::Unified);
         lapce.press_command_key("f", &[]);
         lapce.settle();
-        turn_off(&mut lapce);
+        // On macOS a find field has the key of review for its own.
+        send(&mut lapce, LapceWorkbenchCommand::ToggleReview);
+        wait_for_kind(&mut lapce, "a.txt", false);
         lapce.type_keys("new");
         lapce.settle();
         assert_eq!(looked_for(&lapce), "new");
-        turn_on(&mut lapce);
+        send(&mut lapce, LapceWorkbenchCommand::ToggleReview);
         wait_for_kind(&mut lapce, "a.txt", true);
         lapce.type_keys("er");
         lapce.settle();
