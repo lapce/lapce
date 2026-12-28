@@ -2298,7 +2298,7 @@ impl WindowTabData {
                     doc.retrieve_head();
                 }
             }
-            CoreNotification::Review { base, review } => {
+            CoreNotification::Review { base, review, .. } => {
                 self.review.receive(base, review);
             }
             CoreNotification::CompletionResponse {

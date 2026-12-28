@@ -24,7 +24,7 @@ use crate::{
     file::PathObject,
     plugin::{PluginId, VoltInfo, VoltMetadata},
     proxy::ProxyStatus,
-    source_control::{DiffInfo, Review, ReviewBase, ReviewError},
+    source_control::{DiffInfo, PieceOfWork, Review, ReviewBase, ReviewError},
     terminal::TermId,
 };
 
@@ -117,6 +117,15 @@ pub enum CoreNotification {
     Review {
         base: ReviewBase,
         review: Result<Review, ReviewError>,
+        /// The files that have comments, each with the id of its text on disk if it has one.
+        texts: Vec<(PathBuf, Option<String>)>,
+    },
+    /// What the comments of the review belong to, told before anything is compared.
+    PieceOfWork {
+        /// None where there is no repository.
+        work: Option<PieceOfWork>,
+        /// The clock of the repository's machine, in seconds since 1970.
+        now: i64,
     },
     UpdateTerminal {
         term_id: TermId,

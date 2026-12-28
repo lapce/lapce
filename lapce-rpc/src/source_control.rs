@@ -77,6 +77,38 @@ pub enum ReferenceKind {
     Tag,
 }
 
+/// What the comments of a review belong to: the worktrees of a repository that have the same branch
+/// are at the same work.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PieceOfWork {
+    /// The folder that all worktrees of the repository have in common.
+    pub repository: PathBuf,
+    /// The folder of this worktree.
+    pub root: PathBuf,
+    pub name: WorkName,
+    /// What it came from, the nearest first.
+    pub before: Vec<WorkBefore>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
+pub enum WorkName {
+    /// A branch by its full name, as "refs/heads/main". While git rebases it is the one that is
+    /// rebased.
+    Branch(String),
+    /// The commit that HEAD is at without a branch.
+    Commit(String),
+}
+
+/// Work that went on under another name.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WorkBefore {
+    pub name: WorkName,
+    /// When it went on, in seconds since 1970 by the clock of the repository's machine.
+    pub until: i64,
+    /// Whether it was begun on the base's own branch, which goes on without it.
+    pub is_of_base: bool,
+}
+
 /// What a branch would change if all that is on disk were committed now.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Review {
