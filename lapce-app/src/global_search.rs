@@ -11,8 +11,11 @@ use lapce_core::{command::EditCommand, mode::Mode, selection::Selection};
 use lapce_rpc::proxy::{ProxyResponse, SearchMatch};
 
 use crate::{
-    command::{CommandExecuted, CommandKind},
-    editor::EditorData,
+    command::{CommandExecuted, CommandKind, InternalCommand},
+    editor::{
+        EditorData,
+        location::{EditorLocation, EditorPosition},
+    },
     keypress::{KeyPressFocus, condition::Condition},
     main_split::MainSplitData,
     window_tab::CommonData,
@@ -37,10 +40,19 @@ impl SearchMatchData {
     }
 }
 
+/// A row of the results: a file, or a match in it by its line and where it starts there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResultRow {
+    pub path: PathBuf,
+    pub found: Option<(usize, usize)>,
+}
+
 #[derive(Clone, Debug)]
 pub struct GlobalSearchData {
     pub editor: EditorData,
     pub search_result: RwSignal<IndexMap<PathBuf, SearchMatchData>>,
+    /// The row that the keys of the results act on, which can have gone since.
+    pub selected: RwSignal<Option<ResultRow>>,
     pub main_split: MainSplitData,
     pub common: Rc<CommonData>,
 }
@@ -113,6 +125,14 @@ impl VirtualVector<(PathBuf, SearchMatchData)> for GlobalSearchData {
     }
 }
 
+/// How many rows a file has that show, with its own.
+fn rows_of(file: &SearchMatchData) -> usize {
+    match file.expanded.get_untracked() {
+        true => 1 + file.matches.with_untracked(|matches| matches.len()),
+        false => 1,
+    }
+}
+
 impl GlobalSearchData {
     pub fn new(cx: Scope, main_split: MainSplitData) -> Self {
         let common = main_split.common.clone();
@@ -122,6 +142,7 @@ impl GlobalSearchData {
         let global_search = Self {
             editor,
             search_result,
+            selected: cx.create_rw_signal(None),
             main_split,
             common,
         };
@@ -197,6 +218,84 @@ impl GlobalSearchData {
                 })
                 .collect(),
         );
+    }
+
+    /// The place of the selected row among those that show, untracked.
+    pub fn selected_index(&self) -> Option<usize> {
+        let selected = self.selected.get_untracked()?;
+        self.search_result.with_untracked(|files| {
+            let at = files.get_index_of(&selected.path)?;
+            let before: usize = files.values().take(at).map(rows_of).sum();
+            let Some(found) = selected.found else {
+                return Some(before);
+            };
+            let file = &files[at];
+            if !file.expanded.get_untracked() {
+                return None;
+            }
+            let place = file.matches.with_untracked(|matches| {
+                matches.iter().position(|m| (m.line, m.start) == found)
+            })?;
+            Some(before + 1 + place)
+        })
+    }
+
+    /// The row at `index` of those that show, or the last one, untracked.
+    fn row_at(&self, mut index: usize) -> Option<ResultRow> {
+        self.search_result.with_untracked(|files| {
+            let mut last = None;
+            for (path, file) in files {
+                let rows = rows_of(file);
+                last = Some((path, file, index.min(rows - 1)));
+                if index < rows {
+                    break;
+                }
+                index -= rows;
+            }
+            let (path, file, at) = last?;
+            let found = at.checked_sub(1).map(|at| {
+                file.matches.with_untracked(|m| (m[at].line, m[at].start))
+            });
+            Some(ResultRow {
+                path: path.clone(),
+                found,
+            })
+        })
+    }
+
+    /// Selects the row below the selected one, or above it, and the first where none is.
+    pub fn select_beside(&self, below: bool) {
+        let index = match (self.selected_index(), below) {
+            (None, _) => 0,
+            (Some(index), true) => index + 1,
+            (Some(index), false) => index.saturating_sub(1),
+        };
+        self.selected.set(self.row_at(index));
+    }
+
+    /// Does what a click on the row does: goes to a match, and shows or hides a file's.
+    pub fn press(&self, row: &ResultRow) {
+        self.selected.set(Some(row.clone()));
+        let Some((line, _)) = row.found else {
+            let file = self
+                .search_result
+                .with_untracked(|files| files.get(&row.path).cloned());
+            if let Some(file) = file {
+                file.expanded.update(|expanded| *expanded = !*expanded);
+            }
+            return;
+        };
+        self.common
+            .internal_command
+            .send(InternalCommand::JumpToLocation {
+                location: EditorLocation {
+                    path: row.path.clone(),
+                    position: Some(EditorPosition::Line(line.saturating_sub(1))),
+                    scroll_offset: None,
+                    ignore_unconfirmed: false,
+                    same_editor_tab: false,
+                },
+            });
     }
 
     pub fn set_pattern(&self, pattern: String) {

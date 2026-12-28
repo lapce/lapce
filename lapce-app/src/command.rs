@@ -30,6 +30,7 @@ use crate::{
     editor_tab::EditorTabChild,
     id::EditorTabId,
     main_split::{SplitDirection, SplitMoveDirection, TabCloseKind},
+    review::Step,
     workspace::LapceWorkspace,
 };
 
@@ -687,6 +688,10 @@ pub enum LapceWorkbenchCommand {
     #[strum(serialize = "review_previous_file")]
     ReviewPreviousFile,
 
+    #[strum(message = "Go to Other Side of Difference")]
+    #[strum(serialize = "other_side_of_diff")]
+    OtherSideOfDiff,
+
     #[strum(serialize = "export_current_theme_settings")]
     #[strum(message = "Export current settings to a theme file")]
     ExportCurrentThemeSettings,
@@ -785,12 +790,125 @@ impl LapceWorkbenchCommand {
             | FileExplorerRename
             | FileExplorerTrash
             | ChangeFileLineEnding
+            | ReplaceNext
             | PaletteSCMReferences
             | CheckoutReference
             | SourceControlDiscardActiveFileChanges
             | SourceControlDiscardTargetFileChanges
             | AddRunDebugConfig => OnText::Edits,
-            _ => OnText::Keeps,
+            EnableModal
+            | DisableModal
+            | OpenFolder
+            | CloseFolder
+            | OpenFile
+            | ShowCallHierarchy
+            | FindReferences
+            | GoToImplementation
+            | RevealInPanel
+            | SourceControlOpenActiveFileRemoteUrl
+            | RevealInFileExplorer
+            | RunInTerminal
+            | RevealActiveFileInFileExplorer
+            | OpenUIInspector
+            | ShowEnvironment
+            | ChangeColorTheme
+            | ChangeIconTheme
+            | OpenSettings
+            | OpenSettingsFile
+            | OpenSettingsDirectory
+            | OpenThemeColorSettings
+            | OpenKeyboardShortcuts
+            | OpenKeyboardShortcutsFile
+            | OpenLogFile
+            | OpenLogsDirectory
+            | OpenProxyDirectory
+            | OpenThemesDirectory
+            | OpenPluginsDirectory
+            | OpenGrammarsDirectory
+            | OpenQueriesDirectory
+            | ZoomIn
+            | ZoomOut
+            | ZoomReset
+            | CloseWindowTab
+            | NewWindowTab
+            | NewTerminalTab
+            | CloseTerminalTab
+            | NextTerminalTab
+            | PreviousTerminalTab
+            | NextWindowTab
+            | PreviousWindowTab
+            | ReloadWindow
+            | NewWindow
+            | CloseWindow
+            | ConnectSshHost
+            | DisconnectRemote
+            | PaletteLine
+            | Palette
+            | PaletteSymbol
+            | PaletteWorkspaceSymbol
+            | PaletteCommand
+            | PaletteWorkspace
+            | PaletteRunAndDebug
+            | PaletteHelp
+            | PaletteHelpAndFile
+            | RunAndDebugRestart
+            | RunAndDebugStop
+            | ToggleMaximizedPanel
+            | HidePanel
+            | ShowPanel
+            | TogglePanelFocus
+            | TogglePanelVisual
+            | TogglePanelLeftVisual
+            | TogglePanelRightVisual
+            | TogglePanelBottomVisual
+            | ToggleTerminalFocus
+            | ToggleSourceControlFocus
+            | ToggleReviewFocus
+            | TogglePluginFocus
+            | ToggleFileExplorerFocus
+            | ToggleProblemFocus
+            | ToggleSearchFocus
+            | ToggleTerminalVisual
+            | ToggleSourceControlVisual
+            | ToggleReviewVisual
+            | TogglePluginVisual
+            | ToggleFileExplorerVisual
+            | ToggleProblemVisual
+            | ToggleDebugVisual
+            | ToggleSearchVisual
+            | FocusEditor
+            | FocusTerminal
+            | SourceControlInit
+            | SourceControlCommit
+            | SourceControlCopyActiveFileRemoteUrl
+            | ToggleReview
+            | ReviewChooseBase
+            | ReviewNextFile
+            | ReviewPreviousFile
+            | OtherSideOfDiff
+            | ExportCurrentThemeSettings
+            | ChangeFileLanguage
+            | NextEditorTab
+            | PreviousEditorTab
+            | ToggleInlayHints
+            | RestartToUpdate
+            | ShowAbout
+            | SaveAll
+            | JumpLocationBackward
+            | JumpLocationForward
+            | JumpLocationBackwardLocal
+            | JumpLocationForwardLocal
+            | NextError
+            | PreviousError
+            | DiffFiles
+            | Quit
+            | GoToLocation
+            | JumpHighlightNext
+            | JumpHighlightPrev => OnText::Keeps,
+            #[cfg(windows)]
+            ConnectWslHost => OnText::Keeps,
+            #[cfg(target_os = "macos")]
+            InstallToPATH | UninstallFromPATH => OnText::Keeps,
         }
     }
 }
@@ -823,6 +941,10 @@ pub enum InternalCommand {
     },
     SetReviewBase {
         base: ReviewBase,
+    },
+    /// Goes on in review from the last change of a file, or with [`Step::Previous`] the first.
+    LeaveLastChange {
+        step: Step,
     },
     ReloadFileExplorer,
     /// Test whether a file/directory can be created at that path

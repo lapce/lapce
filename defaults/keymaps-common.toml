@@ -285,16 +285,6 @@ when = "!list_focus && !input_focus"
 mode = "i"
 
 [[keymaps]]
-key = "tab"
-command = "focus_replace_editor"
-when = "search_focus"
-
-[[keymaps]]
-key = "tab"
-command = "focus_find_editor"
-when = "replace_focus"
-
-[[keymaps]]
 key = "shift+enter"
 command = "search_backward"
 when = "search_focus"
@@ -755,3 +745,30 @@ mode = "v"
 key = "shift+c"
 command = "delete_to_end_and_insert"
 mode = "n"
+
+# --------------------------------------- Review ---------------------------------------
+
+[[keymaps]]
+key = "shift+j"
+command = "next_diff"
+when = "review_on"
+
+[[keymaps]]
+key = "shift+k"
+command = "previous_diff"
+when = "review_on"
+
+[[keymaps]]
+key = "] c"
+command = "next_diff"
+when = "review_on"
+
+[[keymaps]]
+key = "[ c"
+command = "previous_diff"
+when = "review_on"
+
+[[keymaps]]
+key = "tab"
+command = "other_side_of_diff"
+when = "review_on"

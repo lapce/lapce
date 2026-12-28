@@ -9,15 +9,17 @@ use crossbeam_channel::{Sender, unbounded};
 use floem::{peniko::kurbo::Vec2, reactive::SignalGet};
 use lapce_core::directory::Directory;
 use lapce_rpc::plugin::VoltID;
+use parking_lot::Mutex;
 use sha2::{Digest, Sha256};
 
 use crate::{
     app::{AppData, AppInfo},
     doc::DocInfo,
     panel::{data::PanelOrder, kind::PanelKind},
+    unsaved_tabs::{Tabs, UnsavedTabs},
     window::{WindowData, WindowInfo},
     window_tab::WindowTabData,
-    workspace::{LapceWorkspace, WorkspaceInfo},
+    workspace::{LapceWorkspace, LapceWorkspaceType, WorkspaceInfo},
 };
 
 const APP: &str = "app";
@@ -25,17 +27,20 @@ const WINDOW: &str = "window";
 const WORKSPACE_INFO: &str = "workspace_info";
 const WORKSPACE_FILES: &str = "workspace_files";
 const PANEL_ORDERS: &str = "panel_orders";
+const UNSAVED_TABS: &str = "unsaved_tabs";
 const DISABLED_VOLTS: &str = "disabled_volts";
 const RECENT_WORKSPACES: &str = "recent_workspaces";
 
 pub enum SaveEvent {
     App(AppInfo),
-    Workspace(LapceWorkspace, WorkspaceInfo),
+    Workspace(LapceWorkspace, Box<WorkspaceInfo>),
     RecentWorkspace(LapceWorkspace),
     Doc(DocInfo),
     DisabledVolts(Vec<VoltID>),
     WorkspaceDisabledVolts(Arc<LapceWorkspace>, Vec<VoltID>),
     PanelOrder(PanelOrder),
+    /// The unsaved tabs of the windows without a folder, and which list of them this is.
+    UnsavedTabs(u64, UnsavedTabs),
     /// Answered once every event sent before it is written.
     #[cfg(feature = "test-support")]
     Written(Sender<()>),
@@ -48,6 +53,17 @@ pub struct LapceDb {
     folder: PathBuf,
     workspace_folder: PathBuf,
     save_tx: Sender<SaveEvent>,
+    unsaved_tabs: Arc<Mutex<UnsavedTabsFile>>,
+}
+
+#[derive(Default)]
+struct UnsavedTabsFile {
+    /// Those that no window has taken. The file has the taken ones too, till it is written with
+    /// what their window then has.
+    waiting: UnsavedTabs,
+    /// The number of the last list made, and of the last written.
+    made: u64,
+    written: u64,
 }
 
 impl LapceDb {
@@ -80,6 +96,7 @@ impl LapceDb {
             save_tx,
             workspace_folder,
             folder,
+            unsaved_tabs: Arc::default(),
         };
         let local_db = db.clone();
         std::thread::Builder::new()
@@ -127,6 +144,13 @@ impl LapceDb {
                         #[cfg(feature = "test-support")]
                         SaveEvent::Written(reply) => {
                             let _ = reply.send(());
+                        }
+                        SaveEvent::UnsavedTabs(number, tabs) => {
+                            if let Err(err) =
+                                local_db.insert_unsaved_tabs(number, &tabs)
+                            {
+                                tracing::error!("{:?}", err);
+                            }
                         }
                         SaveEvent::PanelOrder(order) => {
                             if let Err(err) = local_db.insert_panel_orders(&order) {
@@ -266,7 +290,7 @@ impl LapceDb {
         let workspace_info = data.workspace_info();
 
         self.save_tx
-            .send(SaveEvent::Workspace(workspace, workspace_info))?;
+            .send(SaveEvent::Workspace(workspace, Box::new(workspace_info)))?;
         // self.insert_unsaved_buffer(main_split)?;
 
         Ok(())
@@ -306,7 +330,60 @@ impl LapceDb {
         }
     }
 
+    /// Reads the unsaved tabs that the last session left, as Lapce starts.
+    pub fn read_unsaved_tabs(&self) {
+        let path = self.folder.join(UNSAVED_TABS);
+        let tabs = std::fs::read_to_string(path)
+            .ok()
+            .and_then(|tabs| serde_json::from_str(&tabs).ok());
+        self.unsaved_tabs.lock().waiting = tabs.unwrap_or_default();
+    }
+
+    /// The unsaved tabs for a window without a folder on `machine`. The next such window gets
+    /// none.
+    pub fn take_unsaved_tabs(&self, machine: &LapceWorkspaceType) -> Tabs {
+        self.unsaved_tabs.lock().waiting.take(machine)
+    }
+
+    /// Keeps the unsaved tabs of a window tab that ends for the next window without a folder.
+    pub fn put_back_unsaved_tabs(&self, tab: &WindowTabData) {
+        self.unsaved_tabs.lock().waiting.add_of(tab);
+    }
+
+    /// Whether an unsaved text of the file at `path` waits for a window without a folder.
+    pub fn has_unsaved_text_of(
+        &self,
+        machine: &LapceWorkspaceType,
+        path: &Path,
+    ) -> bool {
+        self.unsaved_tabs.lock().waiting.has_text_of(machine, path)
+    }
+
+    /// The unsaved tabs of all windows without a folder now, with a number to write them by.
+    fn all_unsaved_tabs(&self, data: &AppData) -> (u64, UnsavedTabs) {
+        let mut own = self.unsaved_tabs.lock();
+        own.made += 1;
+        (own.made, own.waiting.clone().with_all_of(data))
+    }
+
+    /// Writes the list in one step, unless a later one is there: they come from two threads.
+    fn insert_unsaved_tabs(&self, number: u64, tabs: &UnsavedTabs) -> Result<()> {
+        let mut own = self.unsaved_tabs.lock();
+        if number < own.written {
+            return Ok(());
+        }
+        let new = self
+            .folder
+            .join(format!("{UNSAVED_TABS}.{}", std::process::id()));
+        std::fs::write(&new, serde_json::to_string_pretty(tabs)?)?;
+        std::fs::rename(new, self.folder.join(UNSAVED_TABS))?;
+        own.written = number;
+        Ok(())
+    }
+
     pub fn save_app(&self, data: &AppData) -> Result<()> {
+        let (number, tabs) = self.all_unsaved_tabs(data);
+        self.save_tx.send(SaveEvent::UnsavedTabs(number, tabs))?;
         let windows = data.windows.get_untracked();
         for (_, window) in &windows {
             if let Err(err) = self.save_window(window.clone()) {
@@ -340,6 +417,10 @@ impl LapceDb {
         if windows.is_empty() {
             // insert_app is called after window is closed, so we don't want to store it
             return Ok(());
+        }
+        let (number, tabs) = self.all_unsaved_tabs(&data);
+        if let Err(err) = self.insert_unsaved_tabs(number, &tabs) {
+            tracing::error!("{:?}", err);
         }
         for (_, window) in &windows {
             if let Err(err) = self.insert_window(window.clone()) {
@@ -447,11 +528,13 @@ impl LapceDb {
         path: PathBuf,
         cursor_offset: usize,
         scroll_offset: Vec2,
+        first_row: Option<(usize, f64)>,
     ) {
         let info = DocInfo {
             workspace: workspace.clone(),
             path,
             scroll_offset: (scroll_offset.x, scroll_offset.y),
+            first_row,
             cursor_offset,
         };
         if let Err(err) = self.save_tx.send(SaveEvent::Doc(info)) {

@@ -47,6 +47,7 @@ use crate::{
         EditorData, EditorViewKind,
         diff::DiffEditorData,
         location::{EditorLocation, EditorPosition},
+        reading::Reading,
     },
     editor_tab::{
         EditorTabChild, EditorTabChildSource, EditorTabData, EditorTabInfo,
@@ -586,7 +587,18 @@ impl MainSplitData {
         keypress: &KeyPressData,
     ) -> Option<KeyPressHandle> {
         let editor = self.key_editor()?;
-        let handle = keypress.key_down(event, &editor);
+        let handle = if editor.is_read() {
+            let event = event.into();
+            let [reader, other] = [true, false].map(|is_character| Reading {
+                editor: &editor,
+                is_character,
+            });
+            let is_character = keypress.types_a_character(event, &reader, &other);
+            let focus = if is_character { reader } else { other };
+            keypress.key_down(event, &focus)
+        } else {
+            keypress.key_down(event, &editor)
+        };
         editor.get_code_actions();
         Some(handle)
     }
@@ -1011,7 +1023,30 @@ impl MainSplitData {
     /// Reads those texts of diffs anew that are the ones in git's index.
     pub fn follow_index(&self) {
         for (_, diff) in self.diff_editors.get_untracked() {
-            diff.right.doc().follow_index();
+            diff.right.doc().read_anew(INDEX);
+        }
+    }
+
+    /// Has the diffs since the last commit go on with the one that is the last now. `old_path`
+    /// gives the path that a file had at it, by its path now.
+    pub fn follow_head(&self, old_path: impl Fn(&Path) -> PathBuf) {
+        for (_, diff) in self.diff_editors.get_untracked() {
+            let old = diff.left.doc();
+            let Some(DocContent::History(history)) = old.content.try_get_untracked()
+            else {
+                continue;
+            };
+            let new = diff.right.doc().content.get_untracked();
+            let Some(path) = new.path_now().filter(|_| history.version == HEAD)
+            else {
+                continue;
+            };
+            let path = old_path(path);
+            if path == history.path {
+                old.read_anew(HEAD);
+            } else {
+                old.show_version(DocHistory { path, ..history });
+            }
         }
     }
 

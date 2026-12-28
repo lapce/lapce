@@ -230,6 +230,7 @@ impl WindowData {
                 self.window_tabs.with_untracked(|window_tabs| {
                     if !window_tabs.is_empty() {
                         let active = window_tabs.len().saturating_sub(1).min(active);
+                        db.put_back_unsaved_tabs(&window_tabs[active].1);
                         if let Err(err) =
                             db.insert_window_tab(window_tabs[active].1.clone())
                         {
@@ -302,6 +303,7 @@ impl WindowData {
                         let (_, old_window_tab) = window_tabs.remove(index);
                         old_window_tab.proxy.shutdown();
                         let db = LapceDb::global();
+                        db.put_back_unsaved_tabs(&old_window_tab);
                         if let Err(err) = db.save_window_tab(old_window_tab) {
                             tracing::error!("{:?}", err);
                         }
