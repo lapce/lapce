@@ -1415,6 +1415,20 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_files_tab_closed_after_its_diff_asks", unsaved_diff::a_files_tab_closed_after_its_diff_asks),
     Test::headless_only("closing_the_other_tabs_asks_about_a_diff", unsaved_diff::closing_the_other_tabs_asks_about_a_diff),
     Test::headless_only("a_tab_in_italics_with_unsaved_text_does_not_give_way", unsaved_diff::a_tab_in_italics_with_unsaved_text_does_not_give_way),
+    Test::headless_only("a_window_without_a_folder_has_its_unsaved_text_after_a_restart", crate::no_folder::a_window_without_a_folder_has_its_unsaved_text_after_a_restart),
+    Test::headless_only("a_window_without_a_folder_has_nothing_but_unsaved_text_after_a_restart", crate::no_folder::a_window_without_a_folder_has_nothing_but_unsaved_text_after_a_restart),
+    Test::headless_only("unsaved_text_of_a_diff_in_a_nested_split_is_there_after_a_restart", crate::no_folder::unsaved_text_of_a_diff_in_a_nested_split_is_there_after_a_restart),
+    Test::headless_only("a_window_tab_closed_leaves_its_unsaved_text_to_the_next_window", crate::no_folder::a_window_tab_closed_leaves_its_unsaved_text_to_the_next_window),
+    Test::headless_only("unsaved_text_waits_for_a_window_without_a_folder", crate::no_folder::unsaved_text_waits_for_a_window_without_a_folder),
+    Test::headless_only("a_crash_after_the_unsaved_text_is_taken_does_not_lose_it", crate::no_folder::a_crash_after_the_unsaved_text_is_taken_does_not_lose_it),
+    Test::headless_only("untitled_files_of_two_windows_come_back_in_one", crate::no_folder::untitled_files_of_two_windows_come_back_in_one),
+    Test::headless_only("quit_says_that_one_of_two_texts_of_a_file_is_lost", crate::no_folder::quit_says_that_one_of_two_texts_of_a_file_is_lost),
+    Test::headless_only("a_folder_opened_in_the_window_leaves_its_unsaved_text_to_the_next", crate::no_folder::a_folder_opened_in_the_window_leaves_its_unsaved_text_to_the_next),
+    Test::headless_only("quit_counts_the_text_that_waits", crate::no_folder::quit_counts_the_text_that_waits),
+    Test::headless_only("a_folders_window_closed_beside_another_keeps_its_unsaved_text", crate::no_folder::a_folders_window_closed_beside_another_keeps_its_unsaved_text),
+    Test::headless_only("a_window_without_a_folder_closed_beside_another_leaves_its_unsaved_text", crate::no_folder::a_window_without_a_folder_closed_beside_another_leaves_its_unsaved_text),
+    #[cfg(target_os = "macos")]
+    Test::headless_only("the_last_window_closed_leaves_its_unsaved_text_to_the_next", crate::no_folder::the_last_window_closed_leaves_its_unsaved_text_to_the_next),
     Test::headless_only("quit_with_nothing_unsaved_ends_at_once", crate::quit::quit_with_nothing_unsaved_ends_at_once),
     Test::headless_only("quit_asks_about_an_unsaved_file_and_can_be_cancelled", crate::quit::quit_asks_about_an_unsaved_file_and_can_be_cancelled),
     Test::headless_only("quit_can_save_the_file", crate::quit::quit_can_save_the_file),
@@ -1423,9 +1437,12 @@ pub const ALL: &[Test] = &[
     Test::headless_only("quit_tells_two_files_of_one_name_apart", crate::quit::quit_tells_two_files_of_one_name_apart),
     Test::headless_only("quit_tells_files_of_one_name_in_two_folders_apart", crate::quit::quit_tells_files_of_one_name_in_two_folders_apart),
     Test::headless_only("quit_says_what_is_lost_of_a_folder_open_in_two_windows", crate::quit::quit_says_what_is_lost_of_a_folder_open_in_two_windows),
+    Test::headless_only("quit_says_lost_if_one_of_the_files_is", crate::quit::quit_says_lost_if_one_of_the_files_is),
     Test::headless_only("quit_stays_open_when_a_save_fails", crate::quit::quit_stays_open_when_a_save_fails),
     Test::headless_only("quit_asks_about_a_file_that_changed_on_disk_and_goes_on", crate::quit::quit_asks_about_a_file_that_changed_on_disk_and_goes_on),
+    Test::headless_only("quit_shows_the_window_tab_whose_save_asks", crate::quit::quit_shows_the_window_tab_whose_save_asks),
     Test::headless_only("quit_saves_an_untitled_file_by_its_new_name", crate::quit::quit_saves_an_untitled_file_by_its_new_name),
+    Test::headless_only("quit_names_an_untitled_file_in_two_groups_once", crate::quit::quit_names_an_untitled_file_in_two_groups_once),
     Test::headless_only("quit_stays_open_when_an_untitled_file_gets_no_name", crate::quit::quit_stays_open_when_an_untitled_file_gets_no_name),
     Test::headless_only("a_second_quit_asks_no_second_time", crate::quit::a_second_quit_asks_no_second_time),
     Test::headless_only("the_question_goes_to_the_window_that_quits", crate::quit::the_question_goes_to_the_window_that_quits),
@@ -1440,6 +1457,10 @@ pub const ALL: &[Test] = &[
     Test::headless_only("the_menu_bar_leaves_the_key_to_a_command_under_a_condition", crate::quit::the_menu_bar_leaves_the_key_to_a_command_under_a_condition),
     #[cfg(target_os = "macos")]
     Test::headless_only("the_menu_bar_leaves_the_key_to_a_command_of_two_presses", crate::quit::the_menu_bar_leaves_the_key_to_a_command_of_two_presses),
+    #[cfg(target_os = "macos")]
+    Test::headless_only("the_menu_bar_has_no_key_that_quit_has_under_a_condition", crate::quit::the_menu_bar_has_no_key_that_quit_has_under_a_condition),
+    #[cfg(target_os = "macos")]
+    Test::headless_only("the_menu_bar_has_no_key_that_quit_has_in_one_mode", crate::quit::the_menu_bar_has_no_key_that_quit_has_in_one_mode),
     #[cfg(target_os = "macos")]
     Test::headless_only("the_menu_bar_has_the_key_of_quit", crate::quit::the_menu_bar_has_the_key_of_quit),
     #[cfg(target_os = "macos")]
@@ -9370,6 +9391,14 @@ fn type_z_for_completion(lapce: &mut Lapce) {
             .filter(|m| m["method"] == "textDocument/completion")
             .count()
     };
+    // A server that has not started yet is asked for nothing.
+    let fixture = lapce.fixture.clone();
+    lapce.wait_until("the server has the file", move || {
+        let received = fixture.server_received();
+        received
+            .iter()
+            .any(|m| m["method"] == "textDocument/didOpen")
+    });
     let before = asked(&lapce.fixture);
     lapce.type_keys("z");
     let fixture = lapce.fixture.clone();

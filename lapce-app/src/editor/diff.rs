@@ -83,11 +83,11 @@ pub struct DiffEditorInfo {
     pub origin: DiffOrigin,
     /// How the file was open that it is in the place of.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    file: Option<OpenFile>,
+    pub(crate) file: Option<OpenFile>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-struct OpenFile {
+pub(crate) struct OpenFile {
     confirmed: bool,
     caret: usize,
     place: FilePlace,
