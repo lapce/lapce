@@ -17,7 +17,7 @@ use lapce_core::{
 };
 use lapce_rpc::buffer::BufferId;
 
-use super::{EditorData, view::after_layout};
+use super::{EditorData, location::EditorPosition, view::after_layout};
 
 /// How far a view can be from where it was sent: the scroll view takes the nearest pixel of the
 /// screen, which with Lapce's zoom can be half a pixel off and more.
@@ -138,6 +138,39 @@ impl EditorData {
             return;
         }
         self.hold(view.y0);
+    }
+
+    /// The start of the first row in view, and how much of the row is above the view. None in a
+    /// diff, which holds its own.
+    pub fn first_row(&self) -> Option<(usize, f64)> {
+        if self.diff_rows().is_some() {
+            return None;
+        }
+        let held = self.first_line.held.get()?;
+        let is_of_this = held.doc == self.doc().buffer_id;
+        is_of_this.then_some(match held.at > 0.0 {
+            true => (held.offset, held.into_row),
+            false => (0, 0.0),
+        })
+    }
+
+    /// The view goes to `row`, as [`Self::first_row`] tells it, and not to the caret.
+    pub fn begin_with(&self, row: (usize, f64)) {
+        let first = &self.first_line;
+        first.leave_caret();
+        first.place.set(None);
+        let offset = self
+            .doc()
+            .buffer
+            .with_untracked(|text| EditorPosition::Offset(row.0).to_offset(text));
+        first.held.set(Some(Held {
+            doc: self.doc().buffer_id,
+            offset,
+            into_row: row.1,
+            at: if row == (0, 0.0) { 0.0 } else { 1.0 },
+        }));
+        self.move_caret_along(self.cursor().get_untracked());
+        self.go_to_first_line();
     }
 
     fn hold(&self, y0: f64) {
