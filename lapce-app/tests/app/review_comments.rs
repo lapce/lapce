@@ -1,12 +1,19 @@
 //! What is kept of a review's comments, before any view shows them.
 
-use std::path::PathBuf;
+use std::{
+    cell::RefCell,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
-use floem::reactive::{SignalGet, SignalWith};
+use floem::reactive::{Scope, SignalGet, SignalWith};
+use floem_rope::Rope;
 use lapce_app::{
     review::{
         comment::{About, Comment, CommentSide, now},
         comment_store::WorkComments,
+        place::CommentPlace,
+        places::{CommentPlaces, Wanted},
     },
     window_tab::WindowTabData,
 };
@@ -178,4 +185,60 @@ pub fn windows_on_one_piece_of_work_have_one_state() {
         (other.all() == ours, remote.all() == ours)
     });
     assert_eq!(is_one, (true, false));
+}
+
+thread_local! {
+    static PLACES: RefCell<Option<CommentPlaces>> = const { RefCell::new(None) };
+}
+
+/// Each is written on another text of a long file.
+pub fn many_comments_are_found_beside_the_drawing_and_none_for_a_text_before() {
+    const LINES: usize = 10_000;
+    let text = |changed: usize| -> String {
+        (0..LINES)
+            .map(|n| match n % 50 == changed % 50 {
+                true => format!("{n} changed {changed}\n"),
+                false => format!("{n} words\n"),
+            })
+            .collect()
+    };
+    let mut lapce = start(repository());
+    let wanted: Vec<_> = (0..20)
+        .map(|n| Wanted {
+            comment: n.to_string(),
+            about: 0,
+            lines: 5_025..5_026,
+            text_id: n.to_string(),
+            text: text(n).into(),
+        })
+        .collect();
+    let texts: Vec<_> = (0..5)
+        .map(|n| Rope::from("above\n".repeat(n) + &text(40)))
+        .collect();
+    let took = lapce.with_app(move |_| {
+        let places = CommentPlaces::new(Scope::new());
+        let begun = Instant::now();
+        for text in texts {
+            places.look(text, wanted.clone());
+        }
+        let took = begun.elapsed();
+        PLACES.set(Some(places));
+        took
+    });
+    let found = |lapce: &Lapce| {
+        lapce.with_app(|_| {
+            PLACES.with_borrow(|places| {
+                places.as_ref().unwrap().found().get_untracked()
+            })
+        })
+    };
+    lapce.wait_until_app("an answer", |lapce| found(lapce).is_some());
+    let first = found(&lapce).unwrap();
+    assert_eq!(first.len(), 20);
+    for place in first.values() {
+        // Four lines above, as in the text that was last.
+        let lines = 5_029..5_030;
+        assert_eq!(*place, CommentPlace { lines, sign: None });
+    }
+    assert!(took < Duration::from_millis(500), "{took:?} to ask alone");
 }

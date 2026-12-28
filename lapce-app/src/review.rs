@@ -4,6 +4,7 @@ pub mod comment;
 pub mod comment_folder;
 pub mod comment_store;
 pub mod place;
+pub mod places;
 
 use std::{
     collections::{BTreeSet, HashMap},
