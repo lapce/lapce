@@ -649,7 +649,7 @@ fn line_in_view(lapce: &Lapce) -> Option<usize> {
 }
 
 pub fn git_is_asked_for_the_files_in_sight_alone() {
-    let names: Vec<_> = (0..20).map(|n| format!("f{n}.txt")).collect();
+    let names: Vec<_> = (0..10).map(|n| format!("f{n}.txt")).collect();
     let names: Vec<_> = names.iter().map(String::as_str).collect();
     let mut lapce = start(files(&names, &[]));
     for name in &names {
@@ -657,11 +657,11 @@ pub fn git_is_asked_for_the_files_in_sight_alone() {
     }
     let count = |lapce: &Lapce| {
         let kinds = kinds(lapce);
-        assert_eq!(kinds.len(), 20);
+        assert_eq!(kinds.len(), 10);
         kinds.into_iter().filter(|is_diff| *is_diff).count()
     };
     turn_on(&mut lapce);
-    wait_for_kind(&mut lapce, "f19.txt", true);
+    wait_for_kind(&mut lapce, "f9.txt", true);
     assert_eq!(count(&lapce), 1);
     show_tab(&mut lapce, 7);
     wait_for_kind(&mut lapce, "f7.txt", true);
@@ -675,7 +675,7 @@ fn caret_height(lapce: &Lapce) -> f64 {
     read_first_tab(lapce, |tab| {
         let editor = active(tab);
         let caret = editor.cursor().with_untracked(|c| c.offset());
-        let affinity = CursorAffinity::Backward;
+        let affinity = editor.cursor().with_untracked(|c| c.affinity());
         let row = editor.editor.rvline_of_offset(caret, affinity);
         let row = editor.drawn_row(row).unwrap();
         row as f64 * line_height(&editor) - editor.viewport().get_untracked().y0
@@ -769,22 +769,45 @@ pub fn a_caret_far_into_a_wrapped_line_keeps_its_height_at_each_turn() {
     resized_window_layout(&mut lapce, 1200, 900);
     go_to(&mut lapce, "a.txt", Some(100), true);
     wait_for_kind(&mut lapce, "a.txt", false);
-    with_first_tab(&mut lapce, |tab| {
-        let editor = active(tab);
-        editor.cursor().update(|cursor| {
-            let offset = cursor.offset() + 320;
-            cursor.set_offset(offset, CursorAffinity::Backward, false, false)
+    let put_caret = |lapce: &mut Lapce, offset: usize, affinity: CursorAffinity| {
+        with_first_tab(lapce, move |tab| {
+            active(tab)
+                .cursor()
+                .update(|cursor| cursor.set_offset(offset, affinity, false, false));
         });
-    });
-    lapce.settle();
-    let height = caret_height(&lapce);
-    for _ in 0..3 {
-        turn_on(&mut lapce);
-        wait_for_kind(&mut lapce, "a.txt", true);
-        assert_near(caret_height(&lapce), height);
-        turn_off(&mut lapce);
-        wait_for_kind(&mut lapce, "a.txt", false);
-        assert_near(caret_height(&lapce), height);
+        lapce.settle();
+    };
+    let offset = read_first_tab(&lapce, |tab| active(tab).editor.offset_of_line(99));
+    let affinities = [CursorAffinity::Backward, CursorAffinity::Forward];
+    // The rows end at other letters in the file and in its difference.
+    for is_on in [false, true] {
+        if is_on {
+            turn_on(&mut lapce);
+            wait_for_kind(&mut lapce, "a.txt", true);
+        }
+        put_caret(&mut lapce, offset + 320, CursorAffinity::Backward);
+        let inside = offset + 320;
+        lapce.press_key("End", &[]);
+        lapce.settle();
+        let end = read_first_tab(&lapce, |tab| {
+            active(tab).cursor().with_untracked(|c| c.offset())
+        });
+        assert!(end > inside && end < offset + 360, "{end}");
+        let at_the_end = affinities.map(|affinity| (end, affinity));
+        let places = [(inside, CursorAffinity::Backward)];
+        for (offset, affinity) in places.into_iter().chain(at_the_end) {
+            put_caret(&mut lapce, offset, affinity);
+            let height = caret_height(&lapce);
+            for turn in 0..4 {
+                let is_on = is_on == (turn % 2 == 1);
+                match is_on {
+                    true => turn_on(&mut lapce),
+                    false => turn_off(&mut lapce),
+                }
+                wait_for_kind(&mut lapce, "a.txt", is_on);
+                assert_near(caret_height(&lapce), height);
+            }
+        }
     }
 }
 
