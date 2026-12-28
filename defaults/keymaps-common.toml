@@ -490,16 +490,19 @@ mode = "n"
 key = "c c"
 command = "delete_line_and_insert"
 mode = "n"
+when = "!review_on"
 
 [[keymaps]]
 key = "c w"
 command = "delete_word_and_insert"
 mode = "n"
+when = "!review_on"
 
 [[keymaps]]
 key = "c e"
 command = "delete_word_and_insert"
 mode = "n"
+when = "!review_on"
 
 [[keymaps]]
 key = "shift+i"

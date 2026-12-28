@@ -9,6 +9,7 @@
 
 mod brackets;
 mod caret;
+mod comment_box;
 mod comment_rows;
 mod commit_box;
 mod diff;

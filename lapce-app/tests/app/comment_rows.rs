@@ -139,7 +139,7 @@ pub fn a_box_is_passed_by_the_caret_and_takes_no_click() {
         lapce.press_key("j", &[]);
         lapce.settle();
 
-        let (x, y) = read_first_tab(&lapce, |tab| {
+        let (x, y) = read_first_tab(&lapce, move |tab| {
             let editor = active(tab);
             let (top, _) = boxes(&editor)[0];
             let origin = editor.window_origin().get_untracked();

@@ -1450,6 +1450,8 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_change_with_a_box_in_it_is_one_change", crate::comment_rows::a_change_with_a_box_in_it_is_one_change),
     Test::headless_only("a_line_with_a_comment_is_shown_with_those_around_it", crate::comment_rows::a_line_with_a_comment_is_shown_with_those_around_it),
     Test::headless_only("a_view_that_begins_in_a_box_stays_there", crate::comment_rows::a_view_that_begins_in_a_box_stays_there),
+    Test::headless_only("a_box_types_each_key", crate::comment_box::a_box_types_each_key),
+    Test::headless_only("a_box_types_each_key_in_vims_style", crate::comment_box::a_box_types_each_key_in_vims_style),
     Test::headless_only("a_caret_keeps_its_height_when_a_file_opens_in_front_of_its_difference", crate::review_files::a_caret_keeps_its_height_when_a_file_opens_in_front_of_its_difference),
     Test::headless_only("a_caret_far_into_a_wrapped_line_keeps_its_height_at_each_turn", crate::review_files::a_caret_far_into_a_wrapped_line_keeps_its_height_at_each_turn),
     Test::headless_only("the_line_below_hidden_ones_is_the_first_of_the_file", crate::review_files::the_line_below_hidden_ones_is_the_first_of_the_file),
