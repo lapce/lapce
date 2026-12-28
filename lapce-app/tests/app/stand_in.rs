@@ -32,6 +32,8 @@ fn main() {
         lines.push("after the old one".to_string());
     }
     lines.extend(args);
+    let folder = std::env::current_dir().unwrap();
+    std::fs::write(root.join("folder"), folder.to_str().unwrap()).unwrap();
     let id = std::process::id().to_string();
     let part = root.join("started").join(format!("{id}.part"));
     std::fs::write(&part, lines.join("\n")).unwrap();
