@@ -18,7 +18,11 @@ use lsp_types::{Position, Range, TextEdit, Url, WorkspaceEdit};
 
 use crate::{
     driver::{Fixture, Lapce, has_node},
-    tests::{lapce_focus, open_confirmed, read_first_tab, restart, with_first_tab},
+    first_line::{Top, top_of},
+    tests::{
+        lapce_focus, open_confirmed, read_first_tab, resized_window_layout, restart,
+        turn_wheel, with_first_tab,
+    },
 };
 
 fn active_editor(tab: &WindowTabData) -> EditorData {
@@ -193,4 +197,163 @@ pub fn a_folder_with_a_slash_at_its_end_is_the_same_folder() {
     assert_eq!(session_with_a_slash(&lapce), Some(1));
     assert!(session.exists() && PathBuf::from(&before).exists());
     lapce.settle();
+}
+
+/// What stands at the top of each editor of a.txt, from left to right, and where its caret is.
+fn tops(lapce: &Lapce) -> Vec<(Top, usize)> {
+    read_first_tab(lapce, |tab| {
+        let mut all: Vec<_> = tab.main_split.editors.with_editors_untracked(|all| {
+            all.values()
+                .filter(|editor| {
+                    editor.doc().content.with_untracked(|content| {
+                        content.path().is_some_and(|path| path.ends_with("a.txt"))
+                    })
+                })
+                .cloned()
+                .collect()
+        });
+        all.sort_by(|a: &EditorData, b| {
+            let x = |editor: &EditorData| editor.window_origin().get_untracked().x;
+            x(a).total_cmp(&x(b))
+        });
+        let caret = |editor: &EditorData| {
+            editor.cursor().with_untracked(|cursor| cursor.offset())
+        };
+        all.iter().map(|e| (top_of(e), caret(e))).collect()
+    })
+}
+
+/// Lines of which each other is wrapped, if lines wrap.
+fn long_and_short() -> String {
+    let line = |n: usize| match n % 2 {
+        0 => format!("line {n} {}\n", "and more words ".repeat(20)),
+        _ => format!("line {n}\n"),
+    };
+    (0..200).map(line).collect()
+}
+
+/// Opens a.txt with the caret at the start of line `caret`, and scrolls by `turns` of the wheel.
+fn scrolled(wrap: &str, caret: usize, turns: usize) -> Lapce {
+    let text = long_and_short();
+    let settings = format!("[editor]\nwrap-style = \"{wrap}\"\n");
+    let fixture = Fixture::new().file("a.txt", &text).settings(&settings);
+    let mut lapce = Lapce::start(fixture.file("b.txt", "b\n"));
+    resized_window_layout(&mut lapce, 1300, 800);
+    open_confirmed(&mut lapce, "a.txt");
+    let offset = text.split_inclusive('\n').take(caret).map(str::len).sum();
+    with_first_tab(&mut lapce, move |tab| {
+        active_editor(tab).cursor().update(|cursor| {
+            cursor.set_insert(Selection::caret(offset, CursorAffinity::Backward))
+        });
+    });
+    lapce.settle();
+    turn_wheel(&lapce, 600.0, 180.0, 0.0, 1000.0);
+    lapce.settle();
+    for _ in 0..turns {
+        turn_wheel(&lapce, 600.0, 180.0, 0.0, -3.0);
+        lapce.settle();
+    }
+    lapce
+}
+
+fn restarted(mut lapce: Lapce) -> Lapce {
+    lapce.close_the_last_window_by_request();
+    restart(lapce)
+}
+
+/// Claims that a.txt, in front with its caret at line `caret`, shows the same after a restart.
+fn a_file_in_front(wrap: &str, caret: usize, turns: usize) {
+    let lapce = scrolled(wrap, caret, turns);
+    let before = tops(&lapce);
+    let is_at_the_top = before[0].0.line == "line 0 and";
+    assert_eq!(is_at_the_top, turns == 0, "{before:?}");
+    assert_eq!(tops(&restarted(lapce)), before);
+}
+
+pub fn a_file_in_front_with_its_caret_above_is_where_it_was_after_a_restart() {
+    a_file_in_front("none", 44, 13);
+}
+
+pub fn a_file_in_front_with_its_caret_in_view_is_where_it_was_after_a_restart() {
+    a_file_in_front("none", 80, 13);
+}
+
+pub fn a_file_in_front_with_its_caret_below_is_where_it_was_after_a_restart() {
+    a_file_in_front("none", 190, 13);
+}
+
+pub fn a_wrapped_file_with_its_caret_above_is_where_it_was_after_a_restart() {
+    a_file_in_front("editor-width", 0, 13);
+}
+
+pub fn a_wrapped_file_with_its_caret_in_view_is_where_it_was_after_a_restart() {
+    a_file_in_front("editor-width", 44, 13);
+}
+
+pub fn a_wrapped_file_with_its_caret_below_is_where_it_was_after_a_restart() {
+    a_file_in_front("editor-width", 190, 13);
+}
+
+pub fn a_wrapped_file_at_its_top_is_there_after_a_restart() {
+    a_file_in_front("editor-width", 190, 0);
+}
+
+pub fn a_wrapped_file_in_a_split_is_where_it_was_after_a_restart() {
+    let mut lapce = scrolled("editor-width", 0, 13);
+    lapce.run_command("Split Vertical");
+    lapce.settle();
+    turn_wheel(&lapce, 400.0, 180.0, 0.0, -3.0);
+    lapce.settle();
+    let before = tops(&lapce);
+    assert_eq!(before.len(), 2);
+    assert_ne!(before[0].0, before[1].0);
+    assert_eq!(tops(&restarted(lapce)), before);
+}
+
+pub fn a_wrapped_file_behind_another_is_where_it_was_after_two_restarts() {
+    let mut lapce = scrolled("editor-width", 0, 13);
+    let before = tops(&lapce);
+    open_confirmed(&mut lapce, "b.txt");
+    lapce.settle();
+    let mut lapce = restarted(restarted(lapce));
+    // The window has its first size again.
+    resized_window_layout(&mut lapce, 1300, 800);
+    lapce.run_command("Previous Editor Tab");
+    lapce.settle();
+    assert_eq!(tops(&lapce)[..], before);
+}
+
+/// A session of a Lapce before has no first row.
+pub fn a_file_in_front_of_an_older_session_is_where_it_was() {
+    let mut lapce = scrolled("none", 0, 13);
+    let before = tops(&lapce);
+    lapce.close_the_last_window_by_request();
+    let db = lapce.fixture.profile().join("config/db/workspaces");
+    let mut found = 0;
+    for session in std::fs::read_dir(db).unwrap() {
+        let file = session.unwrap().path().join("workspace_info");
+        let Ok(text) = std::fs::read_to_string(&file) else {
+            continue;
+        };
+        found += text.matches("\"first_row\"").count();
+        std::fs::write(&file, text.replace("\"first_row\"", "\"unknown\"")).unwrap();
+    }
+    assert_eq!(found, 1);
+    assert_eq!(tops(&restart(lapce)), before);
+}
+
+/// The place that was kept is within a letter of one of the new texts, whatever it is.
+pub fn a_file_changed_while_lapce_was_closed_opens_near_where_it_was() {
+    let mut lapce = scrolled("editor-width", 0, 13);
+    let old = lapce.fixture.workspace().join("a.txt");
+    for start in ["", "x"] {
+        lapce.close_the_last_window_by_request();
+        let line = format!("{}\n", "\u{e9}".repeat(20));
+        std::fs::write(&old, format!("{start}{}", line.repeat(400))).unwrap();
+        lapce = restart(lapce);
+        let (top, _) = tops(&lapce).remove(0);
+        assert!(top.line.starts_with('\u{e9}'), "{start:?}: {top:?}");
+        let y = place(&lapce).2;
+        assert!(y > 1000.0, "{start:?}: {y}");
+    }
 }

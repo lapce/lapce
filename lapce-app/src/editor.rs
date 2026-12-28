@@ -138,6 +138,10 @@ pub struct EditorInfo {
     pub text_from: Option<DiskStamp>,
     pub offset: usize,
     pub scroll_offset: (f64, f64),
+    /// The start of the first row in view, and how much of the row is above the view. The height in
+    /// `scroll_offset` is another line's where lines wrap, before the rows above it are known.
+    #[serde(default)]
+    pub first_row: Option<(usize, f64)>,
     pub confirmed: Option<bool>,
 }
 
@@ -181,6 +185,11 @@ impl EditorInfo {
                     },
                     None,
                 );
+                if let Some(row) = self.first_row {
+                    let editor = editor.clone();
+                    let doc = editor.doc();
+                    doc.when_loaded(editor.scope, move || editor.begin_with(row));
+                }
 
                 editor.id()
             }
@@ -494,6 +503,7 @@ impl EditorData {
             was_on_disk,
             offset,
             scroll_offset: (scroll_offset.x, scroll_offset.y),
+            first_row: self.first_row(),
             confirmed: Some(self.confirmed.get_untracked()),
         }
     }
@@ -2388,9 +2398,9 @@ impl EditorData {
         // A place in wrapped text is of when the rows above it were known. They are not in a new
         // view, where it is another line's.
         let is_wrapped = config.editor.wrap_style != WrapStyle::None;
-        self.first_line
-            .caret_is_to_be_shown(scroll_offset.is_none() || is_wrapped);
-        self.cursor().set(if config.core.modal {
+        let shows_caret = scroll_offset.is_none() || is_wrapped;
+        self.first_line.caret_is_to_be_shown(shows_caret);
+        let cursor = if config.core.modal {
             Cursor::new(
                 CursorMode::Normal {
                     offset,
@@ -2408,7 +2418,11 @@ impl EditorData {
                 None,
                 None,
             )
-        });
+        };
+        match shows_caret {
+            true => self.cursor().set(cursor),
+            false => self.move_caret_along(cursor),
+        }
         if let Some(scroll_offset) = scroll_offset {
             self.first_line.go_to(scroll_offset.y);
             self.editor.scroll_to.set(Some(scroll_offset));
