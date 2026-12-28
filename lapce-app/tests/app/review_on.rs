@@ -924,7 +924,12 @@ pub fn the_buttons_that_replace_are_grey_in_review() {
     let stops = tabbed(&mut lapce, &[], 7);
     assert!(stops[5].starts_with("Button \"Next Match"), "{stops:?}");
     assert!(stops[6].starts_with("Button \"Close"), "{stops:?}");
-    lapce.click_node("Button \"Replace All\"");
+    // The file's own bar is the last one, where its difference is shown.
+    let outline = lapce.snapshot();
+    let bars = crate::driver::nodes(&outline)
+        .filter(|n| n.starts_with("Button \"Replace All\""));
+    let (x, y, w, h) = bars.last().and_then(bounds).unwrap();
+    lapce.click_at(x + w / 2.0, y + h / 2.0);
     lapce.settle();
     assert_eq!(active_editor_text(&lapce), "alpha\nchanged\n");
     // By its key and its entry in the palette it says why.
