@@ -7,7 +7,7 @@ use std::{
     cell::Cell,
     io::{BufReader, IsTerminal, Read, Write},
     ops::Range,
-    path::PathBuf,
+    path::{Component, Path, PathBuf},
     process::Stdio,
     rc::Rc,
     sync::{
@@ -287,6 +287,7 @@ impl AppData {
             let app_data = app_data.clone();
             app.on_open_files(move |paths| {
                 let paths = paths.into_iter().map(|path| {
+                    let path = as_on_the_disk(&path);
                     let is_dir = path.is_dir();
                     PathObject::from_path(path, is_dir)
                 });
@@ -1023,18 +1024,17 @@ impl AppData {
                 app_command.send(AppCommand::WindowClosed(window_id));
             })
             .on_event_stop(listener::FileDragDrop, move |_, dropped| {
-                for path in dropped.paths.iter() {
+                for path in dropped.paths.iter().map(|path| as_on_the_disk(path)) {
                     if path.is_dir() {
-                        app_command.send(AppCommand::NewWindow {
-                            folder: Some(path.clone()),
-                        });
+                        app_command
+                            .send(AppCommand::NewWindow { folder: Some(path) });
                     } else if let Some(win_tab_data) =
                         window_data.active_window_tab()
                     {
                         win_tab_data.common.internal_command.send(
                             InternalCommand::GoToLocation {
                                 location: EditorLocation {
-                                    path: path.clone(),
+                                    path,
                                     position: None,
                                     scroll_offset: None,
                                     ignore_unconfirmed: false,
@@ -4566,6 +4566,24 @@ fn output_file(name: &str) -> Option<std::fs::File> {
     opened
         .inspect_err(|err| trace!(TraceLevel::ERROR, "no {name}: {err}"))
         .ok()
+}
+
+/// `path` with each name as the disk has it: macOS gives the accents of a name apart, and the same
+/// file would open a second time. Links stay, as a folder may be open by one.
+fn as_on_the_disk(path: &Path) -> PathBuf {
+    let mut on_disk = PathBuf::new();
+    for part in path.components() {
+        on_disk.push(part);
+        let link = on_disk.symlink_metadata().is_ok_and(|it| it.is_symlink());
+        if matches!(part, Component::Normal(_))
+            && !link
+            && let Ok(real) = on_disk.canonicalize()
+            && let Some(name) = real.file_name()
+        {
+            on_disk.set_file_name(name);
+        }
+    }
+    on_disk
 }
 
 /// Sends what this process writes to its standard output and error to the logs folder.

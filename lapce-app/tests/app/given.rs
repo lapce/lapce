@@ -124,6 +124,41 @@ pub fn files_from_the_system_open_in_the_window_in_front() {
     assert_eq!(folders(&lapce), before);
 }
 
+/// macOS gives a name with its accents apart, whatever they are in on the disk.
+#[cfg(target_os = "macos")]
+pub fn a_file_from_the_system_is_the_one_that_is_open_already() {
+    let fixture = fixture().file("\u{e9}t\u{e9}/r\u{e9}sum\u{e9}.txt", "un\n");
+    let folder = fixture.workspace().to_path_buf();
+    std::os::unix::fs::symlink(folder.join("\u{e9}t\u{e9}"), folder.join("link"))
+        .unwrap();
+    let mut lapce = Lapce::start(fixture);
+    lapce.settle();
+    let file = folder.join("link/r\u{e9}sum\u{e9}.txt");
+    lapce.with_app(move |app| {
+        let tab = app.active_window_tab().unwrap();
+        tab.open_paths(&[PathObject::from_path(file, false)]);
+    });
+    lapce.wait_until_app("the file", |lapce| !files(lapce)[0].is_empty());
+    give(&mut lapce, &["link/re\u{301}sume\u{301}.txt"]);
+    lapce.settle();
+    let window = in_windows(&lapce, |window| window.window_id)[0];
+    let dropped = folder.join("link/re\u{301}sume\u{301}.txt");
+    lapce.with_headless(move |lapce| {
+        let at = floem::peniko::kurbo::Point::new(200.0, 200.0);
+        lapce.app.drop_files(window, at, [dropped]);
+    });
+    lapce.settle();
+    give(&mut lapce, &["a.txt"]);
+    lapce.wait_until_app("a.txt", |lapce| {
+        files(lapce)[0].contains(&"a.txt".to_string())
+    });
+    let docs = lapce.with_app(|app| {
+        let tab = app.active_window_tab().unwrap();
+        tab.main_split.docs.with_untracked(|docs| docs.len())
+    });
+    assert_eq!(docs, 2, "{:?}", files(&lapce));
+}
+
 pub fn a_folder_from_the_system_opens_as_a_tab() {
     let mut lapce = Lapce::start(fixture());
     lapce.settle();

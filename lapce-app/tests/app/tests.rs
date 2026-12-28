@@ -1555,6 +1555,8 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_folders_window_closed_beside_another_keeps_its_unsaved_text", crate::no_folder::a_folders_window_closed_beside_another_keeps_its_unsaved_text),
     Test::headless_only("a_window_without_a_folder_closed_beside_another_leaves_its_unsaved_text", crate::no_folder::a_window_without_a_folder_closed_beside_another_leaves_its_unsaved_text),
     Test::headless_only("files_from_the_system_open_in_the_window_in_front", crate::given::files_from_the_system_open_in_the_window_in_front),
+    #[cfg(target_os = "macos")]
+    Test::headless_only("a_file_from_the_system_is_the_one_that_is_open_already", crate::given::a_file_from_the_system_is_the_one_that_is_open_already),
     Test::headless_only("a_folder_from_the_system_opens_as_a_tab", crate::given::a_folder_from_the_system_opens_as_a_tab),
     #[cfg(target_os = "macos")]
     Test::headless_only("files_from_the_system_open_a_window_when_there_is_none", crate::given::files_from_the_system_open_a_window_when_there_is_none),
