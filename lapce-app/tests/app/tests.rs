@@ -2207,6 +2207,10 @@ pub const ALL: &[Test] = &[
         breakpoints::toggle_breakpoint_does_nothing_on_the_old_side_of_a_diff,
     ),
     Test::headless_only(
+        "a_click_on_the_light_bulb_beside_a_line_number_lists_its_actions",
+        breakpoints::a_click_on_the_light_bulb_beside_a_line_number_lists_its_actions,
+    ),
+    Test::headless_only(
         "a_click_beside_a_line_of_a_folded_diff_is_for_that_line",
         breakpoints::a_click_beside_a_line_of_a_folded_diff_is_for_that_line,
     ),
