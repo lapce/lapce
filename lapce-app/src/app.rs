@@ -268,8 +268,9 @@ impl AppData {
         LapceDb::global().read_unsaved_tabs();
         let config =
             LapceConfig::load(&LapceWorkspace::default(), &[], &plugin_paths);
+        let windows = scope.create_rw_signal(im::HashMap::new());
         let app_data = AppData {
-            windows: scope.create_rw_signal(im::HashMap::new()),
+            windows,
             active_window: scope.create_rw_signal(WindowId::from_raw(0)),
             window_scale: scope.create_rw_signal(config.ui.scale()),
             app_terminated: scope.create_rw_signal(false),
@@ -281,16 +282,10 @@ impl AppData {
             config: scope.create_rw_signal(Arc::new(config)),
             plugin_paths,
             leaving: Rc::default(),
-            typing: Typing::default(),
+            typing: Typing::new(move || {
+                windows.get_untracked().values().any(WindowData::is_asked)
+            }),
         };
-        {
-            let windows = app_data.windows;
-            let typing = app_data.typing.clone();
-            let is_asked = scope.create_memo(move |_| {
-                windows.get().values().any(WindowData::is_asked)
-            });
-            scope.create_effect(move |_| typing.ask(is_asked.get()));
-        }
         let app = app_data.create_windows(app, db.clone(), paths);
         {
             let app_data = app_data.clone();
@@ -590,6 +585,7 @@ impl AppData {
             self.window_scale,
             self.latest_release.read_only(),
             self.is_updating.read_only(),
+            self.typing.clone(),
             self.plugin_paths.clone(),
             self.app_command,
         );

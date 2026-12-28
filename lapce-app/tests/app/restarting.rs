@@ -389,6 +389,8 @@ fn assert_it_waits_for_the_answer_to(ask: fn(&mut Lapce), answer: &str) {
     updated.ask_while_typing();
     ask(&mut updated.lapce);
     pass_time(&mut updated.lapce, 5000);
+    // The second begins with the answer, not with the last look.
+    pass_time(&mut updated.lapce, 500);
     let outline = updated.lapce.snapshot();
     assert!(outline.contains(answer), "{outline}");
     assert!(!outline.contains(WITHOUT), "{outline}");
@@ -410,6 +412,28 @@ pub fn an_update_waits_for_the_answer_about_a_tab_that_closes() {
 
 pub fn an_update_waits_for_the_answer_about_quitting() {
     assert_it_waits_for_the_answer_to(quit, "Quit Without Saving");
+}
+
+/// Nobody can answer a question whose window has closed.
+pub fn an_update_does_not_wait_for_a_question_that_closed_with_its_window() {
+    let fixture = two_files().file("other/c.txt", "gamma\n");
+    let mut updated = Updated::start(fixture);
+    open_confirmed(&mut updated.lapce, "a.txt");
+    type_unsaved(&mut updated.lapce, "MINE ");
+    second_window(&mut updated.lapce, "other", "c.txt");
+    updated.ask_while_typing();
+    quit(&mut updated.lapce);
+    updated.wait_for("the question about quitting", is_asked);
+    updated.lapce.with_headless(|lapce| {
+        let window = lapce.app.windows()[1];
+        let event = WindowEvent::CloseRequested;
+        lapce.app.send_window_event(window, event);
+    });
+    updated
+        .lapce
+        .wait_until_app("the question goes", |lapce| !is_asked(lapce));
+    updated.wait_for("the question", is_asked);
+    assert_question(&updated.lapce, "a.txt", RESTART_KEPT);
 }
 
 /// The question comes by itself, and Enter can be meant for the text.
