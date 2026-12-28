@@ -18,6 +18,7 @@
 - The mouse wheel glides, and a step of it goes as far as in a browser: 120 pixels on Linux, 100 on Windows, where the system's setting counts, and on macOS about twice as far as before. With Shift it goes sideways
 - A swipe stays in the list or editor it began over, and near an axis on that axis. On Wayland the text goes on after a swipe on a touchpad
 - The wheel over the line numbers and over the hidden lines of a diff scrolls as over the text
+- A selection by the mouse in a terminal shows while it is dragged and scrolls the terminal at its edges. Three clicks select a line, and a key ends the selection
 - The caret goes over the hidden lines of a diff in one step, and a jump or a find into them shows them. A diff opens with the caret on its first difference, and has a row for the empty line after a file's last line break
 - Typing in a large diff and changing its width are several times quicker
 - Typing in a file with thousands of errors and warnings is quicker
@@ -54,6 +55,10 @@
 - Fix a crash on Windows when a workspace is closed while a plugin still waits for its language server to start
 - End the plugins, language servers and terminals of a window when it is closed and others stay open
 - Fix the shell of a closed terminal staying until Lapce quits, where it had written something that was not read yet
+- A paste of an empty text no longer stops a terminal from taking keys
+- The arrow keys, Home and End work in a terminal's program that asks for its own form of them, as `less` does
+- Cmd and a click open a file named in a terminal on macOS, as in the editor. It was Ctrl
+- A selection in a terminal is drawn to the end of its lines, over colours too, and right where it began above the first row
 - Fix a crash on closing all tabs of a group, or when another program deletes an open file, with a tab other than the first active
 - Fix a crash on moving a diff's tab to another split or splitting a diff in two directions, and a closed diff keeping the old text of its file in memory
 - Fix a crash, or another tab being moved, when a tab closed while dragged is dropped. Clicks into the editor went nowhere after that

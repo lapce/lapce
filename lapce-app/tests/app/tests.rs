@@ -1132,6 +1132,14 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_far_jump_puts_the_carets_row_at_the_middle_and_a_near_one_leaves_the_lines", wrapped::a_far_jump_puts_the_carets_row_at_the_middle_and_a_near_one_leaves_the_lines),
     Test::headless_only("the_caret_is_in_a_view_lower_than_the_lines_around_it", wrapped::the_caret_is_in_a_view_lower_than_the_lines_around_it),
     Test::headless_only("the_end_of_the_scroll_goes_along_with_its_setting", wrapped::the_end_of_the_scroll_goes_along_with_its_setting),
+    Test::headless_only("a_drag_selects_in_a_terminal", terminal::a_drag_selects_in_a_terminal),
+    Test::headless_only("two_clicks_select_a_word_in_a_terminal_and_three_a_line", terminal::two_clicks_select_a_word_in_a_terminal_and_three_a_line),
+    Test::headless_only("a_drag_past_the_edge_of_a_terminal_scrolls_it", terminal::a_drag_past_the_edge_of_a_terminal_scrolls_it),
+    Test::headless_only("ctrl_and_a_click_in_a_terminal_open_the_file_named_there", terminal::ctrl_and_a_click_in_a_terminal_open_the_file_named_there),
+    Test::headless_only("a_right_click_on_what_is_selected_in_a_terminal_copies_it", terminal::a_right_click_on_what_is_selected_in_a_terminal_copies_it),
+    Test::headless_only("a_single_line_field_is_edited_by_the_pointer", terminal::a_single_line_field_is_edited_by_the_pointer),
+    Test::headless_only("the_cursor_keys_go_by_what_the_terminals_program_asks_for", terminal::the_cursor_keys_go_by_what_the_terminals_program_asks_for),
+    Test::headless_only("two_clicks_select_a_word_in_a_single_line_field_and_three_all", terminal::two_clicks_select_a_word_in_a_single_line_field_and_three_all),
     Test::headless_only("the_commit_box_and_lapce_agree_on_the_focus", commit_box::the_commit_box_and_lapce_agree_on_the_focus),
     Test::headless_only("typing_leaves_the_commit_box_with_lapces_focus", commit_box::typing_leaves_the_commit_box_with_lapces_focus),
     Test::headless_only("a_shortcut_of_two_keys_works_in_the_commit_box", commit_box::a_shortcut_of_two_keys_works_in_the_commit_box),
@@ -10591,12 +10599,12 @@ fn an_open_settings_dropdown_list_is_as_wide_as_its_box() {
 }
 
 /// Whether no channel of `a` and `b` is more than 3 apart.
-fn close(a: [u8; 3], b: [u8; 3]) -> bool {
+pub fn close(a: [u8; 3], b: [u8; 3]) -> bool {
     a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 3)
 }
 
 /// The theme's colour `name`, its alpha times `strength`, over `under`.
-fn theme_colour_over(
+pub fn theme_colour_over(
     lapce: &Lapce,
     name: &'static str,
     strength: f32,
@@ -16119,7 +16127,7 @@ fn a_server_is_told_the_language_of_the_new_name() {
 }
 
 /// Moves the headless clock on by `millis`.
-fn pass_time(lapce: &mut Lapce, millis: u64) {
+pub fn pass_time(lapce: &mut Lapce, millis: u64) {
     lapce.with_headless(move |lapce| {
         lapce.app.advance_clock(Duration::from_millis(millis))
     });
