@@ -2043,6 +2043,20 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_tab_behind_another_is_where_it_was_after_a_restart", crate::kept_places::a_tab_behind_another_is_where_it_was_after_a_restart),
     Test::headless_only("a_tab_that_was_not_looked_at_is_where_it_was_after_two_restarts", crate::kept_places::a_tab_that_was_not_looked_at_is_where_it_was_after_two_restarts),
     Test::headless_only("a_folder_with_a_slash_at_its_end_is_the_same_folder", crate::kept_places::a_folder_with_a_slash_at_its_end_is_the_same_folder),
+    Test::headless_only("a_file_in_front_with_its_caret_above_is_where_it_was_after_a_restart", crate::kept_places::a_file_in_front_with_its_caret_above_is_where_it_was_after_a_restart),
+    Test::headless_only("a_file_in_front_with_its_caret_in_view_is_where_it_was_after_a_restart", crate::kept_places::a_file_in_front_with_its_caret_in_view_is_where_it_was_after_a_restart),
+    Test::headless_only("a_file_in_front_with_its_caret_below_is_where_it_was_after_a_restart", crate::kept_places::a_file_in_front_with_its_caret_below_is_where_it_was_after_a_restart),
+    Test::headless_only("a_wrapped_file_with_its_caret_above_is_where_it_was_after_a_restart", crate::kept_places::a_wrapped_file_with_its_caret_above_is_where_it_was_after_a_restart),
+    Test::headless_only("a_wrapped_file_with_its_caret_in_view_is_where_it_was_after_a_restart", crate::kept_places::a_wrapped_file_with_its_caret_in_view_is_where_it_was_after_a_restart),
+    Test::headless_only("a_wrapped_file_with_its_caret_below_is_where_it_was_after_a_restart", crate::kept_places::a_wrapped_file_with_its_caret_below_is_where_it_was_after_a_restart),
+    Test::headless_only("a_wrapped_file_at_its_top_is_there_after_a_restart", crate::kept_places::a_wrapped_file_at_its_top_is_there_after_a_restart),
+    Test::headless_only("a_wrapped_file_in_a_split_is_where_it_was_after_a_restart", crate::kept_places::a_wrapped_file_in_a_split_is_where_it_was_after_a_restart),
+    Test::headless_only("a_wrapped_file_behind_another_is_where_it_was_after_two_restarts", crate::kept_places::a_wrapped_file_behind_another_is_where_it_was_after_two_restarts),
+    Test::headless_only("a_jump_back_shows_its_caret_after_lines_came_in_above", crate::kept_places::a_jump_back_shows_its_caret_after_lines_came_in_above),
+    Test::headless_only("a_file_changed_while_lapce_was_closed_opens_near_where_it_was", crate::kept_places::a_file_changed_while_lapce_was_closed_opens_near_where_it_was),
+    Test::headless_only("a_wrapped_file_closed_with_its_caret_above_opens_where_it_was", crate::kept_places::a_wrapped_file_closed_with_its_caret_above_opens_where_it_was),
+    Test::headless_only("a_wrapped_file_closed_with_its_caret_below_opens_where_it_was", crate::kept_places::a_wrapped_file_closed_with_its_caret_below_opens_where_it_was),
+    Test::headless_only("a_wrapped_file_closed_behind_another_opens_where_it_was", crate::kept_places::a_wrapped_file_closed_behind_another_opens_where_it_was),
     Test::headless_only("what_a_menu_opens_has_the_keys", crate::kept_places::what_a_menu_opens_has_the_keys),
     Test::headless_only("a_rename_over_files_leaves_you_where_you_were", crate::kept_places::a_rename_over_files_leaves_you_where_you_were),
     Test::headless_only(
@@ -3465,6 +3479,7 @@ fn stopping_lapce_waits_for_the_saves_already_queued() {
             path.to_path_buf(),
             offset,
             floem::kurbo::Vec2::ZERO,
+            None,
         );
     }
     drop(lapce);

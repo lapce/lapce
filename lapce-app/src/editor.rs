@@ -138,6 +138,10 @@ pub struct EditorInfo {
     pub text_from: Option<DiskStamp>,
     pub offset: usize,
     pub scroll_offset: (f64, f64),
+    /// The start of the first row in view, and how much of the row is above the view. The height in
+    /// `scroll_offset` is another line's where lines wrap, before the rows above it are known.
+    #[serde(default)]
+    pub first_row: Option<(usize, f64)>,
     pub confirmed: Option<bool>,
 }
 
@@ -181,6 +185,11 @@ impl EditorInfo {
                     },
                     None,
                 );
+                if let Some(row) = self.first_row {
+                    let editor = editor.clone();
+                    let doc = editor.doc();
+                    doc.when_loaded(editor.scope, move || editor.begin_with(row));
+                }
 
                 editor.id()
             }
@@ -504,6 +513,7 @@ impl EditorData {
             was_on_disk,
             offset,
             scroll_offset: (scroll_offset.x, scroll_offset.y),
+            first_row: self.first_row(),
             confirmed: Some(self.confirmed.get_untracked()),
         }
     }
@@ -2393,6 +2403,9 @@ impl EditorData {
                     Some(Vec2::new(info.scroll_offset.0, info.scroll_offset.1)),
                     edits,
                 );
+                if let Some(row) = info.first_row {
+                    self.begin_with(row);
+                }
             }
         }
     }
@@ -2934,6 +2947,7 @@ impl EditorData {
             path,
             cursor_offset,
             scroll_offset,
+            self.first_row(),
         );
     }
 

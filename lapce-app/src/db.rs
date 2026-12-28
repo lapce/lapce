@@ -447,11 +447,13 @@ impl LapceDb {
         path: PathBuf,
         cursor_offset: usize,
         scroll_offset: Vec2,
+        first_row: Option<(usize, f64)>,
     ) {
         let info = DocInfo {
             workspace: workspace.clone(),
             path,
             scroll_offset: (scroll_offset.x, scroll_offset.y),
+            first_row,
             cursor_offset,
         };
         if let Err(err) = self.save_tx.send(SaveEvent::Doc(info)) {
