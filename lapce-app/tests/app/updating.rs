@@ -1119,6 +1119,12 @@ pub fn the_installer_runs_after_the_old_one_and_before_the_new() {
             &[says, "/i", installer, "/qb!", "/norestart"],
         ];
         assert_eq!(started, expected, "limited: {limited}");
+        // The new one wrote it last.
+        let folder = std::fs::read_to_string(lapce.path().join("folder")).unwrap();
+        let home = Directory::home_dir().unwrap();
+        let [folder, home] =
+            [folder.into(), home].map(|path: PathBuf| path.canonicalize().unwrap());
+        assert_eq!(folder, home);
     }
 }
 

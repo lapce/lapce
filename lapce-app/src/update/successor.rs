@@ -88,6 +88,7 @@ pub fn start_program_when_gone(
 ) -> Result<()> {
     use std::os::windows::process::CommandExt;
 
+    use lapce_core::directory::Directory;
     use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
     use super::place::without_prefix;
@@ -100,6 +101,7 @@ $program = $env:LAPCE_UPDATE_PROGRAM
 $arguments = $env:LAPCE_UPDATE_ARGS
 $msiexec = $env:LAPCE_UPDATE_MSIEXEC
 $installer = $env:LAPCE_UPDATE_INSTALLER
+$home_folder = $env:LAPCE_UPDATE_HOME
 $old = Get-Process -Id $env:LAPCE_UPDATE_OLD -ErrorAction SilentlyContinue
 Get-ChildItem env:LAPCE_UPDATE_* | Remove-Item
 if ($old) {
@@ -111,7 +113,7 @@ if ($installer) {
     Start-Process -FilePath $msiexec -ArgumentList $line -PassThru | Wait-Process
 }
 if (Test-Path -LiteralPath $program) {
-    Start-Process -FilePath $program -ArgumentList $arguments
+    Start-Process -FilePath $program -ArgumentList $arguments -WorkingDirectory $home_folder
 }
 "#;
     #[cfg(feature = "test-support")]
@@ -119,6 +121,8 @@ if (Test-Path -LiteralPath $program) {
     #[cfg(not(feature = "test-support"))]
     let text = WAIT;
     let system = system_folder()?;
+    // Servers and debuggers without a folder of their own start in Lapce's.
+    let home = Directory::home_dir().filter(|home| home.is_dir());
     let line: Vec<_> = args
         .iter()
         .map(|arg| quoted(&arg.to_string_lossy()))
@@ -132,7 +136,8 @@ if (Test-Path -LiteralPath $program) {
         .env("LAPCE_UPDATE_OLD", old.to_string())
         .env("LAPCE_UPDATE_BOUND", bound.as_secs().to_string())
         .env("LAPCE_UPDATE_PROGRAM", without_prefix(program.into()))
-        .env("LAPCE_UPDATE_ARGS", line.join(" "));
+        .env("LAPCE_UPDATE_ARGS", line.join(" "))
+        .env("LAPCE_UPDATE_HOME", home.as_ref().unwrap_or(&system));
     if let Some((msiexec, installer)) = installer {
         let msiexec = msiexec
             .map_or_else(|| system.join("msiexec.exe"), |path| path.to_path_buf());
