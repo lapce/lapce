@@ -1588,6 +1588,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("an_update_waits_for_the_answer_about_a_tab_that_closes", crate::restarting::an_update_waits_for_the_answer_about_a_tab_that_closes),
     Test::headless_only("an_update_waits_for_the_answer_about_quitting", crate::restarting::an_update_waits_for_the_answer_about_quitting),
     Test::headless_only("an_update_does_not_wait_for_a_question_that_closed_with_its_window", crate::restarting::an_update_does_not_wait_for_a_question_that_closed_with_its_window),
+    Test::headless_only("a_text_that_comes_by_itself_is_typing", crate::restarting::a_text_that_comes_by_itself_is_typing),
     Test::headless_only("an_update_says_what_is_lost_of_a_folder_open_in_two_windows", crate::restarting::an_update_says_what_is_lost_of_a_folder_open_in_two_windows),
     Test::headless_only("two_windows_that_ask_for_the_update_get_one", crate::restarting::two_windows_that_ask_for_the_update_get_one),
     Test::headless_only("quitting_takes_the_place_of_the_updates_question", crate::restarting::quitting_takes_the_place_of_the_updates_question),

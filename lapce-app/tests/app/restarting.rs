@@ -285,6 +285,21 @@ pub fn the_updates_question_waits_for_a_pause_in_the_typing() {
     updated.assert_it_stays();
 }
 
+/// As from dictation or the window of emoji, with no key and no composition.
+pub fn a_text_that_comes_by_itself_is_typing() {
+    let mut updated = Updated::with_unsaved_text();
+    updated.ask_while_typing();
+    for _ in 0..3 {
+        pass_time(&mut updated.lapce, 900);
+        updated.assert_it_waits();
+        updated.lapce.send_ime(Ime::Commit("🙂".to_string()));
+    }
+    pass_time(&mut updated.lapce, 900);
+    updated.assert_it_waits();
+    pass_time(&mut updated.lapce, 100);
+    assert_question(&updated.lapce, "a.txt", RESTART_KEPT);
+}
+
 pub fn a_restart_that_asks_nothing_waits_for_a_pause_in_the_typing() {
     let mut updated = Updated::start(two_files());
     open_confirmed(&mut updated.lapce, "a.txt");
