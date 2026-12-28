@@ -106,6 +106,7 @@ use crate::{
         panel::TerminalPanelData,
     },
     tracing::*,
+    unsaved_tabs,
     window::WindowCommonData,
     workspace::{LapceWorkspace, LapceWorkspaceType, WorkspaceInfo},
 };
@@ -402,15 +403,7 @@ impl WindowTabData {
         let mut all_disabled_volts = disabled_volts.clone();
         all_disabled_volts.extend(workspace_disabled_volts.clone());
 
-        let workspace_info = if workspace.path.is_some() {
-            db.get_workspace_info(&workspace).ok()
-        } else {
-            let mut info = db.get_workspace_info(&workspace).ok();
-            if let Some(info) = info.as_mut() {
-                info.split.children.clear();
-            }
-            info
-        };
+        let workspace_info = db.get_workspace_info(&workspace).ok();
 
         let config = LapceConfig::load(
             &workspace,
@@ -528,7 +521,9 @@ impl WindowTabData {
         let file_explorer =
             FileExplorerData::new(cx, main_split.editors, common.clone());
 
-        if let Some(info) = workspace_info.as_ref() {
+        if workspace.path.is_none() {
+            unsaved_tabs::open(db.take_unsaved_tabs(&workspace.kind), &main_split);
+        } else if let Some(info) = workspace_info.as_ref() {
             let root_split = main_split.root_split;
             info.split.to_data(main_split.clone(), None, root_split);
         } else {
