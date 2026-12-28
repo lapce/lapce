@@ -321,12 +321,22 @@ impl KeyPressFocus for WindowTabData {
     fn run_command(
         &self,
         command: &LapceCommand,
-        _count: Option<usize>,
-        _mods: Modifiers,
+        count: Option<usize>,
+        mods: Modifiers,
     ) -> CommandExecuted {
         match &command.kind {
             CommandKind::Workbench(cmd) => {
                 self.run_workbench_command(cmd.clone(), None);
+            }
+            CommandKind::Focus(FocusCommand::Search)
+                if self.is_in_a_panel_of_lapces_own() =>
+            {
+                let active_editor = self.main_split.active_editor.get_untracked();
+                let Some(editor) = active_editor else {
+                    return CommandExecuted::No;
+                };
+                self.common.focus.set(Focus::Workbench);
+                return editor.run_command(command, count, mods);
             }
             CommandKind::Focus(cmd) => {
                 if self.common.focus.get_untracked() == Focus::Workbench {
@@ -3297,6 +3307,14 @@ impl WindowTabData {
         }
     }
 
+    /// Whether the keys go to a panel other than the terminal, which has them for its program.
+    fn is_in_a_panel_of_lapces_own(&self) -> bool {
+        match self.common.focus.get_untracked() {
+            Focus::Panel(kind) => kind != PanelKind::Terminal,
+            _ => false,
+        }
+    }
+
     fn is_panel_focused(&self, kind: PanelKind) -> bool {
         // Moving between e.g. Search and Problems doesn't affect focus, so we need to also check
         // visibility.
@@ -3319,15 +3337,16 @@ impl WindowTabData {
             self.terminal.new_tab(self.terminal.default_profile());
         }
         self.panel.show_panel(&kind);
-        if kind == PanelKind::Search
-            && self.common.focus.get_untracked() == Focus::Workbench
-        {
-            let active_editor = self.main_split.active_editor.get_untracked();
-            let word = active_editor.map(|editor| editor.word_at_cursor());
-            if let Some(word) = word {
-                if !word.is_empty() && !word.contains('\n') {
-                    self.global_search.set_pattern(word);
-                }
+        if kind == PanelKind::Search {
+            let is_in_an_editor =
+                self.common.focus.get_untracked() == Focus::Workbench;
+            let word = is_in_an_editor
+                .then(|| self.main_split.active_editor.get_untracked())
+                .flatten()
+                .map(|editor| editor.word_at_cursor());
+            match word.filter(|word| !word.is_empty() && !word.contains('\n')) {
+                Some(word) => self.global_search.set_pattern(word),
+                None => self.global_search.select_pattern(),
             }
         }
         self.common.focus.set(Focus::Panel(kind));

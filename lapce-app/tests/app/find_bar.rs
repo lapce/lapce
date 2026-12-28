@@ -1,14 +1,18 @@
 //! The find bar over an editor and the field of the Search panel.
 
 use floem::reactive::{SignalGet, SignalUpdate, SignalWith};
-use lapce_app::{editor::EditorData, window_tab::WindowTabData};
+use lapce_app::{
+    editor::EditorData,
+    panel::kind::PanelKind,
+    window_tab::{Focus, WindowTabData},
+};
 use lapce_core::{cursor::CursorAffinity, selection::Selection};
 
 use crate::{
     driver::{Fixture, Lapce, bounds, has_node, nodes},
     tests::{
         Screenshot, active_editor_text, open_a_diff_editor, open_confirmed,
-        read_first_tab, turn_wheel, with_first_tab,
+        read_first_tab, resized_window_layout, turn_wheel, with_first_tab,
     },
 };
 
@@ -638,4 +642,141 @@ pub fn enter_on_a_result_goes_to_its_line() {
         active_editor(tab).cursor().with_untracked(|c| c.offset())
     });
     assert_eq!(caret, "alpha\nbeta\n".len());
+}
+
+/// The text of the find bar's field. The Search panel's is the same after a change of either.
+fn pattern(lapce: &Lapce) -> String {
+    text_in(lapce, |tab| tab.main_split.find_editor.clone())
+}
+
+pub fn cmd_f_in_the_search_panel_goes_to_the_find_bar() {
+    let mut lapce = on_a_txt("alpha\nbeta\n");
+    select(&mut lapce, 6, 6);
+    lapce.press_command_key("f", &["shift"]);
+    lapce.settle();
+    assert_eq!(pattern(&lapce), "beta");
+    select(&mut lapce, 0, 0);
+    lapce.press_command_key("f", &[]);
+    lapce.settle();
+    let at = focused(&mut lapce);
+    assert_eq!(at, FIND);
+    assert_eq!(pattern(&lapce), "alpha", "the word there");
+    lapce.type_text("x");
+    assert_eq!(pattern(&lapce), "x");
+    assert_eq!(active_editor_text(&lapce), "alpha\nbeta\n");
+}
+
+pub fn cmd_f_in_a_panel_that_has_the_keys_goes_to_the_find_bar() {
+    let mut lapce = on_a_txt("alpha\n");
+    for kind in [
+        PanelKind::SourceControl,
+        PanelKind::Plugin,
+        PanelKind::FileExplorer,
+        PanelKind::Problem,
+    ] {
+        with_first_tab(&mut lapce, move |tab| {
+            active_editor(tab).clear_search();
+            tab.show_panel(kind);
+        });
+        lapce.settle();
+        lapce.press_command_key("f", &[]);
+        lapce.settle();
+        let at = focused(&mut lapce);
+        assert_eq!(at, FIND, "{kind:?}");
+        let focus = read_first_tab(&lapce, |tab| tab.common.focus.get_untracked());
+        assert_eq!(focus, Focus::Workbench, "{kind:?}");
+    }
+}
+
+pub fn a_click_on_a_button_of_the_find_bar_takes_the_keys_from_the_text() {
+    let mut lapce = on_a_txt("cat\ncat\n");
+    resized_window_layout(&mut lapce, 1200, 800);
+    find(&mut lapce, "cat");
+    for name in [
+        "Toggle Replace",
+        "Case Sensitive",
+        "Previous Match",
+        "Next Match",
+        "Replace Next",
+    ] {
+        lapce.focus_editor();
+        let at = focused(&mut lapce);
+        assert!(at.starts_with("MultilineTextInput"), "{at}");
+        lapce.click_node(&format!("Button \"{name}\""));
+        lapce.settle();
+        let at = focused(&mut lapce);
+        assert_eq!(at, FIND, "{name}");
+    }
+}
+
+pub fn the_replace_field_that_a_click_folds_gives_the_keys_to_the_find_field() {
+    let mut lapce = on_a_txt("cat\n");
+    find(&mut lapce, "cat");
+    lapce.click_node("Button \"Toggle Replace\"");
+    lapce.settle();
+    lapce.press_key("Tab", &[]);
+    assert_eq!(focused(&mut lapce), REPLACE);
+    lapce.click_node("Button \"Toggle Replace\"");
+    assert_eq!(focused(&mut lapce), FIND);
+    lapce.type_text("x");
+    assert_eq!(active_editor_text(&lapce), "cat\n");
+}
+
+pub fn a_click_on_a_button_of_the_other_sides_find_bar_takes_the_keys_there() {
+    let fixture = Fixture::new()
+        .file("changed.txt", "a cat\n")
+        .git("main", &[("changed.txt", "one cat\n")]);
+    let mut lapce = Lapce::start(fixture);
+    resized_window_layout(&mut lapce, 1400, 800);
+    open_a_diff_editor(&mut lapce);
+    let find_focus = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| {
+            let diffs = tab.main_split.diff_editors.get_untracked();
+            let diff = diffs.values().next().unwrap();
+            let of = [&diff.left, &diff.right];
+            let has = of.map(|side| side.find_focus.get_untracked());
+            (diff.focus_right.get_untracked(), has)
+        })
+    };
+    with_first_tab(&mut lapce, |tab| {
+        let diffs = tab.main_split.diff_editors.get_untracked();
+        diffs.values().next().unwrap().focus_right.set(true);
+        tab.common.focus.set(Focus::Workbench);
+        tab.common.find.visual.set(true);
+    });
+    lapce.settle();
+    assert_eq!(find_focus(&lapce), (true, [false, false]));
+    let outline = lapce.snapshot();
+    let left = nodes(&outline)
+        .filter(|node| node.starts_with("Button \"Next Match\""))
+        .filter_map(bounds)
+        .min_by(|a, b| a.0.total_cmp(&b.0));
+    let (x, y, w, h) = left.unwrap();
+    lapce.click_at(x + w / 2.0, y + h / 2.0);
+    lapce.settle();
+    assert_eq!(find_focus(&lapce), (false, [true, false]));
+    assert_eq!(focused(&mut lapce), FIND);
+}
+
+pub fn cmd_shift_f_selects_the_text_of_the_search_field() {
+    let mut lapce = on_a_txt("alpha\n\n");
+    lapce.press_command_key("f", &["shift"]);
+    lapce.type_text("one");
+    lapce.settle();
+    lapce.focus_editor();
+    // No word is at the caret.
+    select(&mut lapce, 6, 6);
+    lapce.press_command_key("f", &["shift"]);
+    lapce.settle();
+    lapce.type_text("two");
+    assert_eq!(pattern(&lapce), "two");
+    // From another panel the caret's word is not taken.
+    select(&mut lapce, 0, 0);
+    with_first_tab(&mut lapce, |tab| tab.show_panel(PanelKind::FileExplorer));
+    lapce.settle();
+    lapce.press_command_key("f", &["shift"]);
+    lapce.settle();
+    assert_eq!(pattern(&lapce), "two");
+    lapce.type_text("three");
+    assert_eq!(pattern(&lapce), "three");
 }

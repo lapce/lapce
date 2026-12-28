@@ -175,6 +175,8 @@
 - Fix Enter in the field of the Search panel putting a line break into it, and a selection of several lines going into it
 - Fix the find bar showing the last search's text while it counts what "Select Next Current" searches for
 - Fix the find bar lying under a diff's row of hidden lines, and going out of a pane that is narrower than it
+- Cmd+F, or Ctrl+F, in a panel goes to the find bar of the editor in front. A click on a button of the find bar takes the keys from the text, where letters typed after it went
+- Cmd+Shift+F, or Ctrl+Shift+F, selects the text of the Search panel's field where the caret is at no word too
 - Fix the wrong letters marked in the palette, the completion list and the results of the global search, beside letters beyond ASCII, in long lines, and in the run configurations
 - Fix the global search never ending for a regular expression with "$" in the middle of a file
 - A regular expression no longer takes the line break for a part of the line, in the find and in the search of the files, unless it names one: "foo$" finds each line that ends so, with Windows line breaks too, and Replace All of "\s" no longer joins lines

@@ -66,7 +66,6 @@ use super::{
 };
 use crate::{
     app::field_icon,
-    command::InternalCommand,
     config::{LapceConfig, color::LapceColor, editor::WrapStyle, icon::LapceIcons},
     debug::{DapData, LapceBreakpoint},
     doc::DocContent,
@@ -2577,7 +2576,7 @@ pub fn find_view(
     editor: RwSignal<EditorData>,
     is_active: impl Fn(bool) -> bool + 'static + Copy,
 ) -> impl View {
-    let main_split = &window_tab_data.main_split;
+    let main_split = window_tab_data.main_split.clone();
     let find_editor = main_split.find_editor.clone();
     let replace_editor = main_split.replace_editor.clone();
     let replace_active = main_split.common.find.replace_active;
@@ -2796,17 +2795,14 @@ pub fn find_view(
                         .items_center()
                 })
                 .on_event_stop(listener::PointerDown, move |_, _| {
-                    // Shift the editor tab focus to the editor the find search is attached to
-                    // So that if you have two tabs open side-by-side (and thus two find views),
-                    // clicking on one will shift the focus to the editor it's attached to
-                    let editor = editor.get_untracked();
-                    if let Some(editor_tab_id) = editor.editor_tab_id.get_untracked()
-                    {
-                        editor
-                            .common
-                            .internal_command
-                            .send(InternalCommand::FocusEditorTab { editor_tab_id });
-                    }
+                    // Of two views side by side, the one that the bar is on has the keys from
+                    // here on, and the bar's field in it.
+                    let replace = replace_active.get_untracked()
+                        && replace_focus.get_untracked();
+                    main_split.focus_editor(
+                        editor.with_untracked(|e| e.id()),
+                        Some(replace),
+                    );
                     focus.set(Focus::Workbench);
                     // Request focus on the app view, as our current method of dispatching pointer events
                     // is from the app_view to the actual editor. That's also why this stops the pointer
