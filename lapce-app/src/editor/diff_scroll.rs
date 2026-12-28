@@ -79,6 +79,19 @@ enum Going {
 
 /// Where the lines of a side went, for a change of its text.
 pub type Moves = Option<Rc<dyn Fn(usize) -> usize>>;
+/// The line nearest above a row that has a box or nothing on both sides, and its last row.
+fn line_above_box(rows: &DiffRows, row: usize) -> Option<(Side, usize, usize)> {
+    let above = |side: Side| {
+        let Place::Comment { line: Some(line) } = rows.at(side, row) else {
+            return None;
+        };
+        let last = rows.rows_or_bar(side, line)?.end - 1;
+        (last < row).then_some((side, line, last))
+    };
+    let sides = [Side::Left, Side::Right].into_iter();
+    sides.filter_map(above).max_by_key(|(.., last)| *last)
+}
+
 /// Which of a line's rows.
 #[derive(Clone, Copy, Debug)]
 pub enum RowOfLine {
@@ -435,8 +448,8 @@ impl DiffScroll {
     pub fn first_line_in_view(&self) -> Option<Row> {
         let first = self.first_row()?;
         let rows = self.held_in.borrow();
-        let at = rows.rows_or_bar(first.side, first.line)?;
-        if !matches!(rows.at(first.side, at.start), Place::Bar { .. }) {
+        let row = self.row_at_top(&rows, &first)?;
+        if matches!(rows.at(first.side, row), Place::Line { .. }) {
             return Some(first);
         }
         let line_at = |row| {
@@ -451,7 +464,16 @@ impl DiffScroll {
                 _ => None,
             })
         };
-        (at.end..rows.height()).find_map(line_at).or(Some(first))
+        (row..rows.height()).find_map(line_at).or(Some(first))
+    }
+
+    /// The row that is in view where `held` is the first one.
+    fn row_at_top(&self, rows: &DiffRows, held: &Row) -> Option<usize> {
+        let at = rows.rows_or_bar(held.side, held.line)?;
+        let index = self.index_of(held.side, held.line, held.within);
+        // The view can begin in a box, further down.
+        let below = (held.into_row.max(0.0) / self.line_height()) as usize;
+        Some(at.start + index.min(at.len() - 1) + below)
     }
 
     /// Has the view go to where a row stands as told, or to the top without one.
@@ -523,15 +545,25 @@ impl DiffScroll {
             }
             _ => self.first_line(&rows, view.start, line_height)?,
         };
-        let first = rows.rows_or_bar(held.side, held.line)?;
-        let index = self.index_of(held.side, held.line, held.within);
-        let first = first.start + index.min(first.len() - 1);
+        let first = self.row_at_top(
+            &rows,
+            &Row {
+                side: held.side,
+                line: held.line,
+                within: held.within,
+                into_row: held.into_row,
+            },
+        )?;
         let is_bar = matches!(rows.at(Side::Right, first), Place::Bar { .. });
         if first == 0 && held.into_row <= 0.0 && !is_bar {
             return None;
         }
         let shown = (first..rows.height()).find_map(|row| {
-            let into_row = if row == first { held.into_row } else { 0.0 };
+            let into_row = match row == first {
+                true if held.into_row > 0.0 => held.into_row % line_height,
+                true => held.into_row,
+                false => 0.0,
+            };
             match rows.at(Side::Right, row) {
                 Place::Line { line, index } => {
                     Some(row_of(line, RowOfLine::Index(index), into_row))
@@ -729,8 +761,19 @@ impl DiffScroll {
             _ => None,
         };
         let mut sides = [Side::Right, Side::Left].into_iter();
-        let (side, line) = sides.find_map(|side| Some((side, line_at(side)?)))?;
-        let index = row - rows.rows_or_bar(side, line)?.start;
+        let found = sides.find_map(|side| Some((side, line_at(side)?)));
+        let (side, line, index, into_row) = match found {
+            Some((side, line)) => {
+                let index = row - rows.rows_or_bar(side, line)?.start;
+                (side, line, index, into_row)
+            }
+            None => {
+                let (side, line, last) = line_above_box(rows, row)?;
+                let into_row = top - last as f64 * line_height;
+                // Its last row, however many it gets.
+                (side, line, usize::MAX, into_row)
+            }
+        };
         Some(Held {
             side,
             line,

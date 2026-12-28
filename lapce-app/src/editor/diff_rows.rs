@@ -236,9 +236,8 @@ impl DiffRows {
 
     /// Says of the blocks from `first` on that they are one run, but for boxes below its last line.
     fn is_one_run(&mut self, first: usize) {
-        let is_box = |block: &Block| matches!(block.kind, Kind::Box { .. });
         let run = &mut self.blocks[first..];
-        let end = run.iter().rposition(|block| !is_box(block));
+        let end = run.iter().rposition(|block| !block.is_box());
         for block in run.iter_mut().take(end.map_or(0, |end| end + 1)).skip(1) {
             block.goes_on = true;
         }
@@ -343,6 +342,22 @@ impl DiffRows {
             }),
             _ => None,
         })
+    }
+
+    /// The parts of `rows` that no box has, from the top.
+    pub fn without_boxes(
+        &self,
+        rows: Range<usize>,
+    ) -> impl Iterator<Item = Range<usize>> + '_ {
+        let first = self
+            .blocks
+            .partition_point(|block| block.top + block.height <= rows.start);
+        let runs = self.blocks[first..]
+            .chunk_by(|block, next| block.is_box() == next.is_box())
+            .take_while(move |run| run[0].top < rows.end)
+            .filter(|run| !run[0].is_box())
+            .map(rows_of);
+        runs.map(move |run| run.start.max(rows.start)..run.end.min(rows.end))
     }
 
     /// The blocks of each run of changed lines, with the boxes between them.
@@ -520,9 +535,8 @@ impl DiffRows {
                 let lines = Side::BOTH.map(|side| lines_of(run, side));
                 (lines, std::mem::discriminant(&run[0].kind), run)
             });
-            let is_box = |run: &[Block]| matches!(run[0].kind, Kind::Box { .. });
             lines
-                .filter(|(_, _, run)| !is_box(run))
+                .filter(|(_, _, run)| !run[0].is_box())
                 .map(|(lines, kind, _)| (lines, kind))
                 .collect()
         };
@@ -562,6 +576,10 @@ impl DiffRows {
 }
 
 impl Block {
+    fn is_box(&self) -> bool {
+        matches!(self.kind, Kind::Box { .. })
+    }
+
     /// `None` for hidden lines.
     fn tops(&self, side: Side) -> Option<&[usize]> {
         match &self.kind {

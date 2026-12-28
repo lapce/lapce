@@ -42,9 +42,9 @@ use super::{
     diff_counts::Counts,
     diff_lines::{
         Moved, diff_lines, hide_far_lines, hide_what_was_hidden, moved_line,
-        show_line,
+        show_line, show_lines,
     },
-    diff_rows::{DiffRows, Place, Side},
+    diff_rows::{BoxUnder, DiffRows, Place, Side},
     diff_scroll::{DiffScroll, Moves, Row, RowOfLine},
     location::{EditorLocation, EditorPosition},
     unified::{Both, DiffView, Unified},
@@ -167,6 +167,7 @@ pub struct DiffEditorData {
     pub focus_right: RwSignal<bool>,
     changes: RwSignal<Vec<DiffLines>>,
     rows: Memo<Rc<DiffRows>>,
+    commented: RwSignal<Vec<Commented>>,
     /// The texts that `changes` is of, once both have been loaded.
     shown_of: Rc<RefCell<Option<[Text; 2]>>>,
     scroll: DiffScroll,
@@ -235,6 +236,14 @@ impl FilePlace {
     }
 }
 
+/// Lines of a side that have a comment, and the rows of the box that stands under the last.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Commented {
+    pub side: Side,
+    pub lines: Range<usize>,
+    pub height: usize,
+}
+
 /// A text, and the document and the revision it is of.
 #[derive(Clone)]
 struct Text {
@@ -284,10 +293,15 @@ impl DiffEditorData {
         let shown_of = Rc::new(RefCell::new(shown_of));
         let right_in_front = of.is_none_or(|of| of.focus_right.get_untracked());
         let counts_both = cx.create_rw_signal(false);
-        let rows =
-            rows(cx, changes.read_only(), [&sides[0], &sides[1]], move || {
-                !counts_both.get()
-            });
+        let commented = of.map(|of| of.commented.get_untracked());
+        let commented = cx.create_rw_signal(commented.unwrap_or_default());
+        let rows = rows(
+            cx,
+            changes.read_only(),
+            commented.read_only(),
+            [&sides[0], &sides[1]],
+            move || !counts_both.get(),
+        );
         if shown_of.borrow().is_some() {
             show_as_diff(&sides, changes, rows);
         }
@@ -317,6 +331,7 @@ impl DiffEditorData {
             scope: cx,
             changes,
             rows,
+            commented,
             shown_of,
             scroll,
             front: cx.create_rw_signal(Front::Sides),
@@ -338,7 +353,34 @@ impl DiffEditorData {
         }
         data.listen_diff_changes();
         data.keep_hidden_lines_alike();
+        data.keep_commented_shown();
         data
+    }
+
+    /// Gives the lines with a comment the rows of a box each. Those under the same line stand in the
+    /// order they have here.
+    pub fn set_commented(&self, commented: Vec<Commented>) {
+        if self.commented.with_untracked(|before| *before != commented) {
+            self.commented.set(commented);
+        }
+    }
+
+    /// A line with a comment is never hidden, nor those around it.
+    fn keep_commented_shown(&self) {
+        let (changes, commented) = (self.changes, self.commented);
+        self.scope.create_effect(move |_| {
+            let shown = commented.with(|commented| {
+                changes.with(|changes| {
+                    commented.iter().fold(changes.clone(), |changes, of| {
+                        let is_right = of.side == Side::Right;
+                        show_lines(&changes, is_right, of.lines.clone())
+                    })
+                })
+            });
+            if changes.with_untracked(|before| *before != shown) {
+                changes.set(shown);
+            }
+        });
     }
 
     /// The views of the two sides are about to be made, for the first time or again.
@@ -472,6 +514,7 @@ impl DiffEditorData {
         let unified = Unified::new(
             self.scope,
             (self.editor_tab_id.get_untracked(), self.id),
+            self.commented.read_only(),
             (self.confirmed, self.counts_both),
             self.path(),
             self.right.doc().editors,
@@ -1421,7 +1464,9 @@ fn beside_caret(
     let (line, col) = from.editor.offset_to_line_col(offset);
     let line = match rows.at(side.other(), rows.row_of_line(side, line)?) {
         Place::Line { line, .. } => line,
-        Place::Hatch { line } | Place::Beside { line } => line?,
+        Place::Hatch { line } | Place::Beside { line } | Place::Comment { line } => {
+            line?
+        }
         _ => return None,
     };
     Some(to.editor.offset_of_line_col(line, col))
@@ -1464,7 +1509,7 @@ fn go_to_first_change(
     };
     let line = match rows.at(side, row) {
         Place::Line { line, .. } => Some(line),
-        Place::Hatch { line } => line,
+        Place::Hatch { line } | Place::Comment { line } => line,
         _ => None,
     };
     if let Some(line) = line.filter(|line| *line > 0) {
@@ -1505,10 +1550,35 @@ impl OnlyView {
 pub(super) fn rows(
     cx: Scope,
     changes: ReadSignal<Vec<DiffLines>>,
+    commented: ReadSignal<Vec<Commented>>,
     sides: [&EditorData; 2],
     is_shown: impl Fn() -> bool + 'static,
 ) -> Memo<Rc<DiffRows>> {
     let is_one = sides[0] == sides[1];
+    let doc = sides[1].doc_signal();
+    // The text of both sides is another only together with the rows that are read before.
+    let boxes = move || {
+        let both = doc.with_untracked(|doc| doc.both());
+        let under = |of: &Commented| {
+            let line = of.lines.end - 1;
+            let (side, line) = match &both {
+                Some(both) => (Side::Right, both.table.line_of(of.side, line)?),
+                None => (of.side, line),
+            };
+            let height = of.height;
+            Some(BoxUnder { side, line, height })
+        };
+        commented.with(|commented| {
+            // Each goes by its number in `commented`, also after one that has no line now.
+            let nowhere = BoxUnder {
+                side: Side::Right,
+                line: usize::MAX,
+                height: 1,
+            };
+            let boxes = commented.iter().map(|of| under(of).unwrap_or(nowhere));
+            boxes.collect::<Vec<_>>()
+        })
+    };
     let sides = sides.map(|side| {
         let side = side.clone();
         let editor = side.editor.clone();
@@ -1559,7 +1629,7 @@ pub(super) fn rows(
         let left = (!is_one).then(left);
         let right = right();
         Rc::new(changes.with(|changes| {
-            DiffRows::new(changes, |side, line| match side {
+            DiffRows::with_boxes(changes, &boxes(), |side, line| match side {
                 Side::Left => left.as_ref().map_or(0, |rows| rows(line)),
                 Side::Right => right(line),
             })

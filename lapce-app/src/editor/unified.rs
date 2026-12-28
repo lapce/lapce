@@ -4,7 +4,8 @@
 use std::{cell::Cell, ops::Range, path::PathBuf, rc::Rc};
 
 use floem::reactive::{
-    Effect, Memo, RwSignal, Scope, SignalGet, SignalTrack, SignalUpdate, SignalWith,
+    Effect, Memo, ReadSignal, RwSignal, Scope, SignalGet, SignalTrack, SignalUpdate,
+    SignalWith,
 };
 use floem_rope::{Rope, RopeInfo, tree::TreeBuilder};
 use lapce_core::buffer::{
@@ -16,6 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     EditorData, EditorViewKind,
+    diff::Commented,
     diff::{DiffInfo, rows},
     diff_lines::{Moved, moved_line},
     diff_rows::{DiffRows, Side},
@@ -349,6 +351,7 @@ impl Unified {
     pub fn new(
         cx: Scope,
         diff: (EditorTabId, DiffEditorId),
+        commented: ReadSignal<Vec<Commented>>,
         (confirmed, is_shown): (RwSignal<bool>, RwSignal<bool>),
         path: PathBuf,
         editors: Editors,
@@ -365,9 +368,13 @@ impl Unified {
             common,
         );
         let changes = cx.create_rw_signal(Vec::new());
-        let rows = rows(cx, changes.read_only(), [&editor, &editor], move || {
-            is_shown.get()
-        });
+        let rows = rows(
+            cx,
+            changes.read_only(),
+            commented,
+            [&editor, &editor],
+            move || is_shown.get(),
+        );
         editor.kind.set(EditorViewKind::Diff(DiffInfo {
             is_right: true,
             changes: changes.read_only(),

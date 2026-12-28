@@ -4580,17 +4580,23 @@ pub(crate) fn compute_screen_lines(
                 let on = |line: usize| match rows.at(side, line) {
                     Place::Line { line, .. } => Some(line),
                     Place::Bar { line, below } => line.or(below),
+                    Place::Comment { line } => line,
                     _ => None,
                 };
                 let first = on(shown.start).unwrap_or(0);
                 let last = on(shown.end).unwrap_or(last_line);
-                both.table.changed(first..last + 1).filter_map(|run| {
+                let rows = &rows;
+                let runs = both.table.changed(first..last + 1);
+                runs.flat_map(move |run| {
                     let last = run.lines().end - 1;
-                    let top = rows.row_of_line(side, run.top)?;
-                    let end = rows.rows_or_bar(side, last)?.end;
-                    Some(DiffSection {
-                        y_idx: top,
-                        height: end - top,
+                    let top = rows.row_of_line(side, run.top);
+                    let end = rows.rows_or_bar(side, last).map(|rows| rows.end);
+                    let of_the_run = top.zip(end).map(|(top, end)| top..end);
+                    let parts = of_the_run.into_iter();
+                    let parts = parts.flat_map(|run| rows.without_boxes(run));
+                    parts.map(|part| DiffSection {
+                        y_idx: part.start,
+                        height: part.len(),
                         kind: match run.kind {
                             unified::Kind::Removed => DiffSectionKind::Removed,
                             _ => DiffSectionKind::Added,

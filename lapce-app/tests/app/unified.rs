@@ -49,11 +49,11 @@ use crate::{
 
 /// Where the caret is: the line of a side, from 1, the column, and how far down in the view.
 #[derive(Clone, Debug, PartialEq)]
-struct Seat {
-    side: Side,
-    line: usize,
-    col: usize,
-    y: f64,
+pub struct Seat {
+    pub side: Side,
+    pub line: usize,
+    pub col: usize,
+    pub y: f64,
 }
 
 fn seat_of(tab: &WindowTabData) -> Seat {
@@ -75,7 +75,7 @@ fn seat_of(tab: &WindowTabData) -> Seat {
     Seat { side, line, col, y }
 }
 
-fn seat(lapce: &Lapce) -> Seat {
+pub fn seat(lapce: &Lapce) -> Seat {
     read_first_tab(lapce, seat_of)
 }
 
@@ -85,7 +85,7 @@ fn assert_near(seat: &Seat, wanted: &Seat, of: &str) {
     assert_eq!(Seat { y, ..seat.clone() }, *wanted, "{of}");
 }
 
-fn active_diff(tab: &WindowTabData) -> DiffEditorData {
+pub fn active_diff(tab: &WindowTabData) -> DiffEditorData {
     tab.main_split.active_diff().expect("a difference")
 }
 
@@ -97,7 +97,7 @@ fn view(lapce: &Lapce) -> DiffView {
     read_first_tab(lapce, |tab| tab.common.diff_view.get_untracked())
 }
 
-fn show_as(lapce: &mut Lapce, view: DiffView) {
+pub fn show_as(lapce: &mut Lapce, view: DiffView) {
     let command = match view {
         DiffView::SideBySide => LapceWorkbenchCommand::DiffSideBySide,
         DiffView::Unified => LapceWorkbenchCommand::DiffUnified,
@@ -108,7 +108,7 @@ fn show_as(lapce: &mut Lapce, view: DiffView) {
 }
 
 /// Puts the caret of the editor in front on a line, from 1, of its own text.
-fn put_caret(lapce: &mut Lapce, side: Side, line: usize, col: usize) {
+pub fn put_caret(lapce: &mut Lapce, side: Side, line: usize, col: usize) {
     with_first_tab(lapce, move |tab| {
         let diff = active_diff(tab);
         diff.focus_right.set(side == Side::Right);
@@ -221,7 +221,7 @@ fn assert_is_of_the_sides(lapce: &Lapce) {
 }
 
 /// The caret of the one column to a line of a side, from 1.
-fn put_caret_on(lapce: &mut Lapce, side: Side, line: usize, col: usize) {
+pub fn put_caret_on(lapce: &mut Lapce, side: Side, line: usize, col: usize) {
     with_first_tab(lapce, move |tab| {
         let editor = active(tab);
         let both = editor.doc().both().expect("one column");
