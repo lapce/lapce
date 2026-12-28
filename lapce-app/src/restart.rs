@@ -17,6 +17,7 @@ const RESTART: Words = Words {
     without_saving: "Restart Without Saving",
     kept: "Lapce restarts to finish the update. What you don't save is there again afterwards.",
     lost: "Lapce restarts to finish the update. What you don't save will be lost.",
+    enter_saves: false,
 };
 
 /// Lapce updates as long as this is there.

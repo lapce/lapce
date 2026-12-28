@@ -3439,6 +3439,7 @@ impl WindowTabData {
         self.alert_data.msg.set(msg);
         self.alert_data.buttons.set(buttons);
         self.alert_data.enter_answers.set(false);
+        self.alert_data.is_leaving.set(false);
         self.alert_data.active.set(true);
     }
 

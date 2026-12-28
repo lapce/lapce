@@ -222,6 +222,24 @@ pub fn two_windows_that_ask_for_the_update_get_one() {
     assert_question(&updated.lapce, "c.txt", RESTART_KEPT);
 }
 
+/// The question comes by itself, and Enter can be meant for the text.
+pub fn enter_gives_no_answer_to_the_updates_question() {
+    let mut updated = Updated::with_unsaved_text();
+    updated.ask_and_wait_for_the_question();
+    updated.lapce.press_key("Enter", &[]);
+    updated.lapce.settle();
+    assert_question(&updated.lapce, "a.txt", RESTART_KEPT);
+    let saved = on_disk(&updated.lapce, "a.txt").unwrap();
+    assert_eq!(saved, "alpha\n");
+    assert!(updated.is_updating());
+    // On an answer that has the focus it gives that one.
+    updated.lapce.press_key("Tab", &[]);
+    updated.lapce.press_key("Enter", &[]);
+    updated.assert_it_restarts();
+    let saved = on_disk(&updated.lapce, "a.txt").unwrap();
+    assert_eq!(saved, "MINE alpha\n");
+}
+
 pub fn an_update_says_what_is_lost_of_a_folder_open_in_two_windows() {
     let mut updated = Updated::with_unsaved_text();
     second_window(&mut updated.lapce, ".", "b.txt");
