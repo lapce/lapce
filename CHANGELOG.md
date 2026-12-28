@@ -50,6 +50,7 @@
 - An entry of a list in the Settings, as of the colour theme, can be picked again, by a click and by the keys: Up, Down, Home and End mark one, Enter picks it and Escape closes the list. The list opens at the current entry
 - Tab goes from the fields of the find bar and the Search panel on to their switches and buttons, which Enter and Space press, and to the results of the panel, where Up, Down and Enter go through them. From the replace field it no longer goes back to the find field, which Shift+Tab does
 - The Settings show the current place of a tab's close button, and not another one
+- A search of the Settings shows the title of a group only where a setting of it matches, and the file explorer of a window without a folder has no row without a name
 - Fix the code in a hover box being in two fonts where only parts of it have a colour
 - Fix a letter typed over selections that touch leaving a single caret, and a closing bracket typed over a selection not taking its place
 - Fix a list going back to a row that was cut off when it is scrolled right after a click on that row
