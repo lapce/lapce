@@ -4567,6 +4567,73 @@ pub(crate) fn register_vendored_fonts() {
     }
 }
 
+/// What the console gets of the log in a Lapce that has no console.
+const LOG_WITHOUT_CONSOLE: &str = "lapce_app::app=error,off";
+
+/// Which process becomes the Lapce that was asked for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Start {
+    /// This one, for whoever waits for its end.
+    Here,
+    /// This one, with its output in the logs folder. Nobody waits for it.
+    HereToLogs,
+    /// A child, and this one ends, so that a terminal has its prompt back.
+    Child,
+}
+
+impl Start {
+    fn new(waits: bool, by_launchd: bool) -> Start {
+        match (waits, by_launchd) {
+            (true, _) => Start::Here,
+            (false, true) => Start::HereToLogs,
+            (false, false) => Start::Child,
+        }
+    }
+}
+
+/// Whether launchd started this process, as it does for the Dock, Finder and `open`. The Dock binds
+/// its icon to that process, and can give a child of it a second one.
+fn is_started_by_launchd() -> bool {
+    #[cfg(target_os = "macos")]
+    // SAFETY: `getppid` has no conditions and cannot fail.
+    return unsafe { libc::getppid() } == 1;
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
+/// An empty file of the logs folder for the standard output or error.
+fn output_file(name: &str) -> Option<std::fs::File> {
+    let path = Directory::logs_directory()?.join(name);
+    let opened = std::fs::OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .create(true)
+        .read(true)
+        .open(path);
+    opened
+        .inspect_err(|err| trace!(TraceLevel::ERROR, "no {name}: {err}"))
+        .ok()
+}
+
+/// Sends what this process writes to its standard output and error to the logs folder.
+#[cfg(target_os = "macos")]
+fn write_output_to_logs() {
+    use std::os::fd::AsRawFd;
+    let outputs = [
+        ("stdout.log", libc::STDOUT_FILENO),
+        ("stderr.log", libc::STDERR_FILENO),
+    ];
+    for (name, output) in outputs {
+        if let Some(file) = output_file(name)
+            // SAFETY: `file` is open, and no one else owns the standard descriptors.
+            && unsafe { libc::dup2(file.as_raw_fd(), output) } < 0
+        {
+            let err = std::io::Error::last_os_error();
+            trace!(TraceLevel::ERROR, "{name} gets nothing: {err}");
+        }
+    }
+}
+
 pub fn launch() {
     let cli = Cli::parse();
     if let Some(dir) = &cli.profile_dir {
@@ -4585,7 +4652,17 @@ pub fn launch() {
     #[cfg(not(feature = "automation"))]
     let (wait, new) = (cli.wait, cli.new);
 
+    let start = Start::new(wait, is_started_by_launchd());
+    if start == Start::HereToLogs {
+        // SAFETY: no other thread is there yet to read the environment.
+        unsafe { std::env::set_var("LAPCE_LOG", LOG_WITHOUT_CONSOLE) };
+    }
+
     let (reload_handle, _guard) = logging::logging();
+    #[cfg(target_os = "macos")]
+    if start == Start::HereToLogs {
+        write_output_to_logs();
+    }
     trace!(TraceLevel::INFO, "Starting up Lapce..");
 
     register_vendored_fonts();
@@ -4604,38 +4681,20 @@ pub fn launch() {
 
     // small hack to unblock terminal if launched from it
     // launch it as a separate process that waits
-    if !wait {
+    if start == Start::Child {
         let mut args = std::env::args().collect::<Vec<_>>();
         args.push("--wait".to_string());
         let mut cmd = std::process::Command::new(&args[0]);
         #[cfg(target_os = "windows")]
         cmd.creation_flags(windows::Win32::System::Threading::CREATE_NO_WINDOW);
 
-        let logs = Directory::logs_directory();
-        let output = |name: &str| {
-            let opened = logs.as_deref().map(|logs| {
-                std::fs::OpenOptions::new()
-                    .write(true)
-                    .truncate(true)
-                    .create(true)
-                    .read(true)
-                    .open(logs.join(name))
-            });
-            match opened {
-                Some(Ok(file)) => Stdio::from(file),
-                Some(Err(err)) => {
-                    trace!(TraceLevel::ERROR, "no {name}: {err}");
-                    Stdio::null()
-                }
-                None => Stdio::null(),
-            }
-        };
+        let output = |name| output_file(name).map_or_else(Stdio::null, Stdio::from);
 
         if let Err(why) = cmd
             .args(&args[1..])
             .stderr(output("stderr.log"))
             .stdout(output("stdout.log"))
-            .env("LAPCE_LOG", "lapce_app::app=error,off")
+            .env("LAPCE_LOG", LOG_WITHOUT_CONSOLE)
             .spawn()
         {
             eprintln!("Failed to launch lapce: {why}");
@@ -5160,4 +5219,21 @@ fn tab_secondary_click(
             })
         });
     Window::current().show_context_menu(menu, None);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Start;
+
+    #[test]
+    fn launchd_and_who_waits_get_the_process_they_started() {
+        for (waits, by_launchd, expected) in [
+            (false, false, Start::Child),
+            (false, true, Start::HereToLogs),
+            (true, false, Start::Here),
+            (true, true, Start::Here),
+        ] {
+            assert_eq!(Start::new(waits, by_launchd), expected);
+        }
+    }
 }
