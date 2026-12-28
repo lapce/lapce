@@ -821,6 +821,16 @@ pub const ALL: &[Test] = &[
         "next_stays_at_a_letter_whose_accent_is_the_last_match",
         next_stays_at_a_letter_whose_accent_is_the_last_match,
     ),
+    Test::headless_only("enter_in_the_replace_field_replaces_and_goes_to_the_next", crate::find_bar::enter_in_the_replace_field_replaces_and_goes_to_the_next),
+    Test::headless_only("the_match_that_is_found_is_the_one_that_is_replaced", crate::find_bar::the_match_that_is_found_is_the_one_that_is_replaced),
+    Test::headless_only("the_match_that_is_selected_or_has_the_caret_in_it_is_replaced", crate::find_bar::the_match_that_is_selected_or_has_the_caret_in_it_is_replaced),
+    Test::headless_only("nothing_is_replaced_in_the_old_side_of_a_diff", crate::find_bar::nothing_is_replaced_in_the_old_side_of_a_diff),
+    Test::headless_only("replace_next_is_a_command", crate::find_bar::replace_next_is_a_command),
+    Test::headless_only("matches_that_touch_are_replaced_one_by_one", crate::find_bar::matches_that_touch_are_replaced_one_by_one),
+    Test::headless_only("the_next_occurrence_shows_its_text_in_the_find_bar", crate::find_bar::the_next_occurrence_shows_its_text_in_the_find_bar),
+    Test::headless_only("the_search_field_has_one_line", crate::find_bar::the_search_field_has_one_line),
+    Test::headless_only("the_find_bar_is_over_the_hidden_lines_of_a_diff", crate::find_bar::the_find_bar_is_over_the_hidden_lines_of_a_diff),
+    Test::headless_only("the_find_bar_stays_in_a_narrow_pane", crate::find_bar::the_find_bar_stays_in_a_narrow_pane),
     Test::headless_only("a_match_of_nothing_is_replaced_and_gone_past", a_match_of_nothing_is_replaced_and_gone_past),
     Test::headless_only("the_on_screen_find_goes_to_a_word_after_letters_beyond_ascii", the_on_screen_find_goes_to_a_word_after_letters_beyond_ascii),
     Test::headless_only(
@@ -8701,7 +8711,7 @@ fn a_match_of_nothing_is_replaced_and_gone_past() {
             cursor.set_offset(0, CursorAffinity::Backward, false, false)
         });
     });
-    for expected in ["a-éx", "a-é-"] {
+    for expected in ["-aéx", "-a-éx", "-a-é-"] {
         with_first_tab(&mut lapce, |tab| {
             let editor = tab.main_split.active_editor.get_untracked().unwrap();
             editor.replace_next("-");

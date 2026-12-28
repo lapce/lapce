@@ -149,6 +149,11 @@
 - Fix a crash on a search for whole words, on a search for a regular expression that can match nothing, and on the on-screen find, in a text with letters beyond ASCII
 - Fix Next, Previous and Replace that never end with a regular expression that can match nothing, and "^" found at each letter that repeats the first
 - Fix Replace All and the marks of a search going by the text before the last edit
+- Enter in the replace field replaces a match and goes to the next. It did nothing. The command is "Replace Next", `replace_next` in the keymaps
+- Fix Replace Next leaving out the match that the caret is at
+- Fix Enter in the field of the Search panel putting a line break into it, and a selection of several lines going into it
+- Fix the find bar showing the last search's text while it counts what "Select Next Current" searches for
+- Fix the find bar lying under a diff's row of hidden lines, and going out of a pane that is narrower than it
 - Fix the wrong letters marked in the palette, the completion list and the results of the global search, beside letters beyond ASCII, in long lines, and in the run configurations
 - Fix the global search never ending for a regular expression with "$" in the middle of a file
 - A regular expression no longer takes the line break for a part of the line, in the find and in the search of the files, unless it names one: "foo$" finds each line that ends so, with Windows line breaks too, and Replace All of "\s" no longer joins lines

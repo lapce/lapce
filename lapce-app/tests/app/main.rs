@@ -14,6 +14,7 @@ mod diff;
 mod driver;
 mod edit_menu;
 mod extension_search;
+mod find_bar;
 mod first_line;
 mod language_server;
 mod line_errors;

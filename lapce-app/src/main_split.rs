@@ -537,6 +537,24 @@ impl MainSplitData {
                 find.set_find(&content);
             });
         }
+        {
+            let find_editor = find_editor.clone();
+            let search_string = common.find.search_string;
+            // A command can search for a text of its own.
+            cx.create_effect(move |_| {
+                let content = search_string
+                    .with(|search| search.as_ref().map(|s| s.content.clone()));
+                let is_shown = |content: &String| {
+                    find_editor
+                        .doc()
+                        .buffer
+                        .with_untracked(|buffer| buffer.to_string() == *content)
+                };
+                if let Some(content) = content.filter(|content| !is_shown(content)) {
+                    find_editor.doc().reload(Rope::from(content), true);
+                }
+            });
+        }
 
         Self {
             scope: cx,
