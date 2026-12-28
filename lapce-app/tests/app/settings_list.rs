@@ -4,7 +4,9 @@ use floem::reactive::SignalGet;
 use lapce_app::config::LapceConfig;
 
 use crate::{
-    driver::{Fixture, Lapce, bounds, find_node, has_node, nodes},
+    driver::{
+        Fixture, Lapce, bounds, count_nodes, find_node, has_node, node_id, nodes,
+    },
     tests::{read_first_tab, resized_window_layout, turn_wheel},
 };
 
@@ -265,4 +267,32 @@ pub fn a_page_scrolled_under_a_settings_list_leaves_the_focus_on_its_box() {
     assert_focused(&mut lapce, the_box);
     lapce.press_key("Space", &[]);
     assert!(is_open(&mut lapce, COLOR_THEME), "Space on the box");
+}
+
+/// The title of a group that has no match is not shown.
+pub fn a_search_of_the_settings_shows_the_titles_of_its_matches_alone() {
+    let mut lapce = start(Fixture::new());
+    // Once in the list of the groups at the left, and once as a title.
+    let shown = |lapce: &mut Lapce| {
+        let outline = lapce.snapshot();
+        ["Core", "Editor", "UI", "Terminal"]
+            .map(|kind| count_nodes(&outline, &format!("Label value=\"{kind}\"")))
+    };
+    let all = shown(&mut lapce);
+    let outline = lapce.snapshot();
+    let search = nodes(&outline).find(|node| node.contains("Search Settings"));
+    lapce.click(search.and_then(node_id).unwrap());
+    lapce.settle();
+    lapce.type_text("autosave");
+    lapce.settle();
+    let [core, editor, ui, terminal] = all;
+    assert_eq!(shown(&mut lapce), [core - 1, editor, ui - 1, terminal - 1]);
+    for _ in 0..8 {
+        lapce.press_key("Backspace", &[]);
+    }
+    lapce.settle();
+    assert_eq!(shown(&mut lapce), all);
+    lapce.type_text("no such setting");
+    lapce.settle();
+    assert_eq!(shown(&mut lapce), all.map(|n| n - 1));
 }

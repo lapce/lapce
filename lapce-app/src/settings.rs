@@ -363,14 +363,14 @@ pub fn settings_view(
         }
 
         let mut filtered_items = im::Vector::new();
-        for item in &items {
-            if item.header || item.filter_text.contains(&pattern) {
+        // A group's title shows above its first match.
+        let mut title = None;
+        for item in items.iter().chain(&plugin_items) {
+            if item.header {
+                title = Some(item);
+            } else if item.filter_text.contains(&pattern) {
+                filtered_items.extend(title.take().cloned());
                 filtered_items.push_back(item.clone());
-            }
-        }
-        for item in plugin_items {
-            if item.header || item.filter_text.contains(&pattern) {
-                filtered_items.push_back(item);
             }
         }
         filtered_items_signal.set(filtered_items);

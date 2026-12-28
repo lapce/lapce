@@ -46,6 +46,7 @@
 - Tab goes from the open list of a setting on to the next setting, and Shift+Tab back to its box
 - An entry of a list in the Settings, as of the colour theme, can be picked again, by a click and by the keys: Up, Down, Home and End mark one, Enter picks it and Escape closes the list. The list opens at the current entry
 - The Settings show the current place of a tab's close button, and not another one
+- A search of the Settings shows the title of a group only where a setting of it matches, and the file explorer of a window without a folder has no row without a name
 - Fix the code in a hover box being in two fonts where only parts of it have a colour
 - Fix a letter typed over selections that touch leaving a single caret, and a closing bracket typed over a selection not taking its place
 - Fix a list going back to a row that was cut off when it is scrolled right after a click on that row
