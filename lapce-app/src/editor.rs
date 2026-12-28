@@ -3847,12 +3847,15 @@ impl EditorData {
     fn line_of_point(&self, point: Point) -> Option<usize> {
         let row = (point.y / self.line_height()).max(0.0) as usize;
         match self.diff_rows() {
-            Some((rows, side)) => rows.with_untracked(|rows| match rows.at(side, row) {
-                Place::Line { line, .. } => Some(line),
-                _ => None,
-            }),
+            Some((rows, side)) => {
+                rows.with_untracked(|rows| match rows.at(side, row) {
+                    Place::Line { line, .. } => Some(line),
+                    _ => None,
+                })
+            }
             None => self.screen_lines().with_untracked(|lines| {
-                let mut shown = lines.lines.iter().filter_map(|row| lines.info(*row));
+                let mut shown =
+                    lines.lines.iter().filter_map(|row| lines.info(*row));
                 let is_it = |info: &LineInfo| {
                     let below = info.vline_y + self.line_height();
                     (info.vline_y..below).contains(&point.y)

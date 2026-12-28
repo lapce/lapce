@@ -95,6 +95,11 @@ git      = "https://github.com/lapce/floem"
 rev      = "6ef53e458ca0b6ed0a61076997990be137fcb2d1"
 features = ["serde", "find"]
 
+[workspace.dependencies.floem_store]
+# path = "../floem/crates/store/"
+git      = "https://github.com/lapce/floem"
+rev      = "6ef53e458ca0b6ed0a61076997990be137fcb2d1"
+
 [patch.crates-io]
 # Temporarily patch lsp-types with a version that adds message-type debug
 lsp-types = { git = "https://github.com/lapce/lsp-types", rev = "feaa1e2ec80975c9dadd400a238ceacf071058e6" }

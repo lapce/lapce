@@ -120,6 +120,7 @@ impl FocusTarget {
             | FocusTarget::Replace(_)
             | FocusTarget::CommitMessage
             | FocusTarget::ExtensionSearch
+            | FocusTarget::Comment(_)
             | FocusTarget::Terminal(_) => true,
             FocusTarget::EditorTabChild(_)
             | FocusTarget::CodeAction

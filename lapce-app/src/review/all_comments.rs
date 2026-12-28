@@ -2,8 +2,8 @@
 //! disk.
 
 use std::{
-    cell::RefCell,
-    collections::{HashMap, hash_map::Entry},
+    cell::{Cell, RefCell},
+    collections::{HashMap, VecDeque, hash_map::Entry},
     path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
@@ -13,13 +13,21 @@ use std::{
 
 use anyhow::Result;
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, unbounded};
-use floem::reactive::{RwSignal, Scope, SignalGet, SignalUpdate, SignalWith};
+use floem::reactive::{Scope, SignalGet, SignalWith};
+use floem_store::{Handle, InnerStep, KeyStep, RootPath, Store, StoreRoot};
 use lapce_rpc::source_control::{PieceOfWork, WorkBefore, WorkName};
 
 use super::{
-    comment::{Comment, joined, now},
+    comment::{About, Comment, joined, now},
     comment_folder::{CommentFolder, Texts, text_id},
 };
+
+/// None till they are read. Deleted ones are among them.
+pub type Comments = Option<Vec<Comment>>;
+
+/// One of them, by its id.
+pub type OneComment =
+    Handle<StoreRoot<Comments>, KeyStep<InnerStep<RootPath<Comments>>, Comment>>;
 
 /// How long a change waits for others that come right after it.
 const WRITE_AFTER: Duration = Duration::from_millis(500);
@@ -30,6 +38,8 @@ const TRY_AGAIN_AFTER: Duration = Duration::from_secs(5);
 /// The machine, the repository's common folder on it, and the name of the work.
 type Key = (String, PathBuf, WorkName);
 
+type Ask = Box<dyn FnOnce() + Send>;
+
 type Answer = Box<dyn FnOnce((Vec<Comment>, Texts)) + Send>;
 
 enum ToDisk {
@@ -38,6 +48,8 @@ enum ToDisk {
         before: Vec<WorkBefore>,
         answer: Answer,
     },
+    /// Something was changed. What is to be written is asked for a little later.
+    Changed(Ask),
     Write(Key, Box<Write>),
     Flush(Sender<()>),
 }
@@ -49,7 +61,7 @@ struct Write {
 }
 
 #[derive(Clone)]
-pub struct CommentStore {
+pub struct AllComments {
     scope: Scope,
     works: Rc<RefCell<HashMap<Key, WorkComments>>>,
     to_disk: Sender<ToDisk>,
@@ -60,15 +72,16 @@ pub struct CommentStore {
 pub struct WorkComments {
     key: Key,
     scope: Scope,
-    /// None till they are read.
-    all: RwSignal<Option<Vec<Comment>>>,
+    all: Store<Comments>,
+    /// Whether what was changed is still to be sent to the disk.
+    is_due: Rc<Cell<bool>>,
     texts: Rc<RefCell<Texts>>,
     /// What the work came from, as it was told last.
     before: Rc<RefCell<Vec<WorkBefore>>>,
     to_disk: Sender<ToDisk>,
 }
 
-impl CommentStore {
+impl AllComments {
     /// One that keeps them in `folder`.
     pub fn new(folder: PathBuf) -> Self {
         let (to_disk, jobs) = unbounded();
@@ -91,11 +104,13 @@ impl CommentStore {
         clock: i64,
     ) -> WorkComments {
         let key = (machine, work.repository.clone(), work.name.clone());
+        // What is opened can take comments of other work.
+        self.write();
         let comments = match self.works.borrow_mut().entry(key.clone()) {
             Entry::Occupied(known) => {
                 let known = known.get().clone();
-                let has_any = known.all.with_untracked(|all| {
-                    all.as_ref().is_some_and(|all| !all.is_empty())
+                let has_any = known.all.inner().try_with_untracked(|all| {
+                    all.is_some_and(|all| !all.is_empty())
                 });
                 if has_any || *known.before.borrow() == work.before {
                     return known;
@@ -106,7 +121,8 @@ impl CommentStore {
                 .insert(WorkComments {
                     key: key.clone(),
                     scope: self.scope,
-                    all: self.scope.create_rw_signal(None),
+                    all: self.scope.enter(|| Store::new(None)),
+                    is_due: Rc::default(),
                     texts: Rc::default(),
                     before: Rc::default(),
                     to_disk: self.to_disk.clone(),
@@ -130,9 +146,16 @@ impl CommentStore {
 
     /// Waits till all that was changed is on disk, or cannot be written.
     pub fn flush(&self) {
+        self.write();
         let (is_done, done) = unbounded();
         if self.to_disk.send(ToDisk::Flush(is_done)).is_ok() {
             let _ = done.recv();
+        }
+    }
+
+    fn write(&self) {
+        for work in self.works.borrow().values() {
+            work.write();
         }
     }
 }
@@ -143,9 +166,23 @@ impl WorkComments {
         self.key == other.key
     }
 
-    /// None till they are read. Deleted ones are among them.
-    pub fn all(&self) -> RwSignal<Option<Vec<Comment>>> {
+    pub fn all(&self) -> Store<Comments> {
         self.all
+    }
+
+    pub fn one(&self, id: &str) -> OneComment {
+        self.all.inner().by_key(id.to_string())
+    }
+
+    /// What they are about, all together, tracked.
+    pub fn about(&self) -> Vec<About> {
+        if self.all.is_none() {
+            return Vec::new();
+        }
+        let all = self.all.inner();
+        let about = |id| all.by_key(id).about().try_get();
+        let about = all.keys().into_iter().filter_map(about);
+        about.flatten().collect()
     }
 
     /// The whole text that a comment was written on, by its id.
@@ -161,32 +198,54 @@ impl WorkComments {
         id
     }
 
-    /// Changes them for all windows, and on the disk within a second. Does nothing before they are
-    /// read.
-    pub fn change(&self, change: impl FnOnce(&mut Vec<Comment>)) {
-        let Some(mut all) = self.all.get_untracked() else {
+    /// Adds one for all windows, and on the disk within a second. Does nothing before they are read.
+    pub fn add(&self, comment: Comment) {
+        if self.all.with_untracked(Option::is_some) {
+            self.all.inner().push(comment);
+            self.has_changed();
+        }
+    }
+
+    /// Changes one as [`Self::add`] adds one. Who reads a part of it that stays is not told.
+    pub fn change(&self, id: &str, change: impl FnOnce(&mut Comment)) {
+        let one = self.one(id);
+        let Some(mut comment) = one.try_get_untracked() else {
             return;
         };
-        change(&mut all);
-        if self
-            .all
-            .with_untracked(|before| before.as_ref() == Some(&all))
-        {
+        change(&mut comment);
+        if one.with_untracked(|before| *before != comment) {
+            one.patch(comment);
+            self.has_changed();
+        }
+    }
+
+    fn has_changed(&self) {
+        if self.is_due.replace(true) {
             return;
         }
+        let work = self.clone();
+        let ask = self.scope.create_sender(move |()| work.write());
+        self.send(ToDisk::Changed(Box::new(move || ask(()))));
+    }
+
+    /// Sends them to the disk, if there is a change since that was done last.
+    fn write(&self) {
+        if !self.is_due.replace(false) {
+            return;
+        }
+        let comments = self.all.get_untracked().unwrap_or_default();
         let texts = self.texts.borrow();
-        let about = all.iter().flat_map(|comment| &comment.about);
+        let about = comments.iter().flat_map(|comment| &comment.about);
         let texts = about
             .filter_map(|about| texts.get_key_value(&about.text))
             .map(|(id, text)| (id.clone(), text.clone()))
             .collect();
         let write = Write {
-            comments: all.clone(),
+            comments,
             texts,
             answer: self.answer(),
         };
         self.send(ToDisk::Write(self.key.clone(), Box::new(write)));
-        self.all.set(Some(all));
     }
 
     /// Takes in what is on disk. More can have been changed here since that was asked for.
@@ -195,11 +254,8 @@ impl WorkComments {
         Box::new(self.scope.create_sender(
             move |(on_disk, more): (Vec<Comment>, Texts)| {
                 texts.borrow_mut().extend(more);
-                let ours = all.get_untracked();
-                let now = joined(ours.clone().unwrap_or_default(), &on_disk);
-                if ours.as_ref() != Some(&now) {
-                    all.set(Some(now));
-                }
+                let ours = all.get_untracked().unwrap_or_default();
+                all.patch(Some(joined(ours, &on_disk)));
             },
         ))
     }
@@ -211,26 +267,29 @@ impl WorkComments {
     }
 }
 
-/// What waits to be written.
 #[derive(Default)]
 struct Waiting {
+    /// What to ask for, and when.
+    asks: VecDeque<(Instant, Ask)>,
+    /// What could not be written, and when to try again.
     writes: HashMap<Key, Box<Write>>,
-    till: Option<Instant>,
+    try_again: Option<Instant>,
 }
 
 fn run(folder: &Path, jobs: &Receiver<ToDisk>) {
     let mut waiting = Waiting::default();
     loop {
-        let job = match waiting.till {
+        let job = match waiting.till() {
             Some(till) => jobs.recv_deadline(till),
             None => jobs.recv().map_err(|_| RecvTimeoutError::Disconnected),
         };
         match job {
+            Ok(ToDisk::Changed(ask)) => {
+                waiting.asks.push_back((Instant::now() + WRITE_AFTER, ask));
+            }
             Ok(ToDisk::Write(key, write)) => {
                 waiting.writes.insert(key, write);
-                let soon = Instant::now() + WRITE_AFTER;
-                waiting.till =
-                    Some(waiting.till.map_or(soon, |till| till.min(soon)));
+                waiting.write_all(folder);
             }
             Ok(ToDisk::Open {
                 key,
@@ -252,7 +311,7 @@ fn run(folder: &Path, jobs: &Receiver<ToDisk>) {
                 waiting.write_all(folder);
                 let _ = is_done.send(());
             }
-            Err(RecvTimeoutError::Timeout) => waiting.write_all(folder),
+            Err(RecvTimeoutError::Timeout) => waiting.go_on(folder),
             Err(RecvTimeoutError::Disconnected) => {
                 waiting.write_all(folder);
                 return;
@@ -262,15 +321,30 @@ fn run(folder: &Path, jobs: &Receiver<ToDisk>) {
 }
 
 impl Waiting {
+    fn till(&self) -> Option<Instant> {
+        let ask = self.asks.front().map(|(at, _)| *at);
+        ask.into_iter().chain(self.try_again).min()
+    }
+
+    fn go_on(&mut self, folder: &Path) {
+        let now = Instant::now();
+        while let Some((_, ask)) = self.asks.pop_front_if(|(at, _)| *at <= now) {
+            ask();
+        }
+        if self.try_again.is_some_and(|at| at <= now) {
+            self.write_all(folder);
+        }
+    }
+
     fn write_all(&mut self, folder: &Path) {
-        self.till = None;
+        self.try_again = None;
         for (key, write) in std::mem::take(&mut self.writes) {
             match write_one(&folder_of(folder, &key), &key.2, &write) {
                 Ok(on_disk) => (write.answer)(on_disk),
                 Err(err) => {
                     tracing::error!("Comments cannot be written: {err:?}");
                     self.writes.insert(key, write);
-                    self.till = Some(Instant::now() + TRY_AGAIN_AFTER);
+                    self.try_again = Some(Instant::now() + TRY_AGAIN_AFTER);
                 }
             }
         }

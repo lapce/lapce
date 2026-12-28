@@ -958,7 +958,7 @@ mod tests {
 
     use floem::{
         event::KeyEvent,
-        reactive::{RwSignal, Scope},
+        reactive::{RwSignal, Scope, SignalGet},
         ui_events::{
             keyboard::{Code, Key, KeyboardEvent, Location, Modifiers, NamedKey},
             pointer::{
@@ -967,7 +967,8 @@ mod tests {
             },
         },
     };
-    use lapce_core::mode::Mode;
+    use itertools::Itertools;
+    use lapce_core::mode::{Mode, VisualMode};
 
     use super::{
         DEFAULT_KEYMAPS_COMMON, DEFAULT_KEYMAPS_MACOS, DEFAULT_KEYMAPS_NONMACOS,
@@ -1010,6 +1011,8 @@ command = "goto_definition"
         expect_char: std::cell::Cell<bool>,
         /// Commands this focus does not handle.
         declines: RefCell<Vec<&'static str>>,
+        /// The conditions that hold.
+        holds: Vec<Condition>,
     }
 
     impl Focus {
@@ -1021,6 +1024,7 @@ command = "goto_definition"
                 text: Default::default(),
                 expect_char: Default::default(),
                 declines: Default::default(),
+                holds: Vec::new(),
             }
         }
     }
@@ -1030,8 +1034,8 @@ command = "goto_definition"
             self.mode
         }
 
-        fn check_condition(&self, _condition: Condition) -> bool {
-            false
+        fn check_condition(&self, condition: Condition) -> bool {
+            self.holds.contains(&condition)
         }
 
         fn run_command(
@@ -1257,6 +1261,48 @@ command = "goto_definition"
         }
         cx.dispose();
         out
+    }
+
+    /// A key that waits for a second one would do nothing till that is pressed.
+    #[test]
+    fn no_key_of_review_waits_for_a_second_one() {
+        let modes = [Mode::Normal, Mode::Visual(VisualMode::Normal)];
+        for of_system in [DEFAULT_KEYMAPS_MACOS, DEFAULT_KEYMAPS_NONMACOS] {
+            let mut data = modal_data("");
+            let mut loader = KeyMapLoader::new();
+            for keymaps in [DEFAULT_KEYMAPS_COMMON, of_system] {
+                loader.load_from_str(keymaps, true, "defaults").unwrap();
+            }
+            data.keymaps = std::rc::Rc::new(loader.finalize().0);
+            for (mode, letter) in
+                modes.into_iter().cartesian_product("crusCRJK".chars())
+            {
+                let mut focus = Focus::new(mode);
+                focus.holds = vec![
+                    Condition::ReviewOn,
+                    Condition::DiffFocus,
+                    Condition::EditorFocus,
+                ];
+                let own = letter.to_ascii_lowercase().to_string();
+                let modifiers = match letter.is_uppercase() {
+                    true => Modifiers::SHIFT,
+                    false => Modifiers::empty(),
+                };
+                let code = match letter.to_ascii_lowercase() {
+                    'c' => Code::KeyC,
+                    'r' => Code::KeyR,
+                    'u' => Code::KeyU,
+                    's' => Code::KeyS,
+                    'j' => Code::KeyJ,
+                    _ => Code::KeyK,
+                };
+                let press = typing(&letter.to_string(), code, &own, modifiers);
+                data.key_press_down(press, &focus);
+                let waits = data.pending_keypress.get_untracked().0;
+                let waits = !waits.is_empty();
+                assert!(!waits, "{letter} in {mode:?} waits");
+            }
+        }
     }
 
     /// The keymaps Lapce loads with modal editing on, the nonmacOS defaults and then `user`.

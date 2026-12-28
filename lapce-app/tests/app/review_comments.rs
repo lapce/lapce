@@ -9,8 +9,8 @@ use floem::reactive::{Scope, SignalGet, SignalWith};
 use floem_rope::Rope;
 use lapce_app::{
     review::{
+        all_comments::WorkComments,
         comment::{About, Comment, CommentSide, now},
-        comment_store::WorkComments,
         place::CommentPlace,
         places::{CommentPlaces, Wanted},
     },
@@ -89,7 +89,7 @@ fn write(lapce: &Lapce, text: &str, path: &str) {
             text: comments.keep_text(TEXT),
         };
         let comment = Comment::new(text, vec![about], true);
-        comments.change(|all| all.push(comment));
+        comments.add(comment);
     });
 }
 
@@ -174,12 +174,13 @@ pub fn the_text_of_a_file_with_a_comment_is_told_of() {
 
     // The last ones go, and nobody asks any more.
     read_first_tab(&lapce, |tab| {
-        comments(tab).unwrap().change(|all| {
-            for comment in all {
+        let comments = comments(tab).unwrap();
+        for id in comments.all().inner().keys() {
+            comments.change(&id, |comment| {
                 comment.delete();
                 comment.end_way_back();
-            }
-        });
+            });
+        }
     });
     lapce.wait_until_app("no text is told of", move |lapce| {
         text_of(lapce, a).is_none()
@@ -197,22 +198,80 @@ pub fn what_is_typed_while_the_disk_answers_stays() {
         let window = app.windows.get_untracked().values().next().cloned();
         let (_, tab) = window.unwrap().window_tabs.get_untracked()[0].clone();
         let comments = comments(&tab).unwrap();
-        comments.change(|all| all[0].set_text("two".into()));
+        let id = comments.all().inner().keys()[0].clone();
+        comments.change(&id, |comment| comment.set_text("two".into()));
         // It is written, and its answer waits for this thread.
         app.comments.flush();
-        comments.change(|all| all[0].set_text("three".into()));
+        comments.change(&id, |comment| comment.set_text("three".into()));
         CHANGED_TO.set(Vec::new());
         Scope::new().create_effect(move |_| {
-            let all = comments.all().get().unwrap();
-            CHANGED_TO.with_borrow_mut(|to| to.push(all[0].text.clone()));
+            let text = comments.one(&id).text().get();
+            CHANGED_TO.with_borrow_mut(|to| to.push(text));
         });
     });
     lapce.settle();
     write(&lapce, "last", "a.txt");
     wait_for(&mut lapce, &[(1, "three"), (2, "last")]);
-    let mut seen = lapce.with_app(|_| CHANGED_TO.take());
-    seen.dedup();
+    let seen = lapce.with_app(|_| CHANGED_TO.take());
     assert_eq!(seen, ["three"]);
+}
+
+/// Who shows one comment, the list or a number runs again for what it shows alone.
+pub fn a_letter_runs_what_shows_its_comment() {
+    const NAMES: [&str; 5] = ["text", "other text", "other", "list", "number"];
+    let mut lapce = start(repository());
+    turn_on(&mut lapce);
+    wait_for_work(&mut lapce, "refs/heads/main");
+    write(&lapce, "one", "a.txt");
+    write(&lapce, "two", "a.txt");
+    wait_for(&mut lapce, &[(1, "one"), (2, "two")]);
+    lapce.settle();
+    let ids = read_first_tab(&lapce, |tab| {
+        let comments = comments(tab).unwrap();
+        let ids = comments.all().inner().keys();
+        let [one, two] = [&ids[0], &ids[1]].map(|id| comments.one(id));
+        let whole = two.clone();
+        let list = comments.all().inner();
+        let count = move || {
+            let keys = list.keys().into_iter();
+            let is_there = |id| !list.by_key(id).is_deleted().get();
+            keys.filter(|id| is_there(id.clone())).count()
+        };
+        let shows: [Box<dyn Fn()>; 5] = [
+            Box::new(move || drop(one.text().get())),
+            Box::new(move || drop(two.text().get())),
+            Box::new(move || drop(whole.get())),
+            Box::new(move || drop(list.keys())),
+            Box::new(move || drop(count())),
+        ];
+        for (name, show) in NAMES.into_iter().zip(shows) {
+            Scope::new().create_effect(move |_| {
+                show();
+                CHANGED_TO.with_borrow_mut(|to| to.push(name.to_string()));
+            });
+        }
+        CHANGED_TO.set(Vec::new());
+        ids
+    });
+    let mut ran = |lapce: &mut Lapce, change: fn(&WorkComments, &str)| {
+        let id = ids[0].clone();
+        read_first_tab(lapce, move |tab| change(&comments(tab).unwrap(), &id));
+        let at_once = lapce.with_app(|_| CHANGED_TO.take());
+        lapce.with_app(|app| app.comments.flush());
+        lapce.settle();
+        let by_the_disk = lapce.with_app(|_| CHANGED_TO.take());
+        assert_eq!(by_the_disk, [""; 0], "the disk tells nothing new");
+        at_once
+    };
+    let set = |comments: &WorkComments, id: &str| {
+        comments.change(id, |comment| comment.set_text("ones".into()));
+    };
+    assert_eq!(ran(&mut lapce, set), ["text"]);
+    assert_eq!(ran(&mut lapce, set), [""; 0], "it is that already");
+    let delete = |comments: &WorkComments, id: &str| {
+        comments.change(id, Comment::delete);
+    };
+    assert_eq!(ran(&mut lapce, delete), ["number"]);
 }
 
 /// Its times are told by its own clock.
@@ -251,10 +310,11 @@ pub fn windows_on_one_piece_of_work_have_one_state() {
         let window = app.windows.get_untracked().values().next().cloned();
         let (_, tab) = window.unwrap().window_tabs.get_untracked()[0].clone();
         let work = tab.review.work().flatten().unwrap();
-        let ours = tab.review.comments().unwrap().all();
+        let id = |work: WorkComments| SignalGet::id(&work.all());
+        let ours = id(tab.review.comments().unwrap());
         let other = app.comments.open("Local".to_string(), &work, 0);
         let remote = app.comments.open("ssh://there".to_string(), &work, 0);
-        (other.all() == ours, remote.all() == ours)
+        (id(other) == ours, id(remote) == ours)
     });
     assert_eq!(is_one, (true, false));
 }

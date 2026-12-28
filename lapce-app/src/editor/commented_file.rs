@@ -110,15 +110,19 @@ impl EditorData {
             rows,
         }));
         match row {
-            Some(row) => scroll.open_at_row(row.map(|(offset, into_row)| {
-                let (line, col) = self.editor.offset_to_line_col(offset);
-                Row {
-                    side: Side::Right,
-                    line,
-                    within: RowOfLine::With(col),
-                    into_row,
-                }
-            })),
+            Some(row) => {
+                let row = row.map(|(offset, into_row)| {
+                    let (line, col) = self.editor.offset_to_line_col(offset);
+                    Row {
+                        side: Side::Right,
+                        line,
+                        within: RowOfLine::With(col),
+                        into_row,
+                    }
+                });
+                let across = self.viewport().with_untracked(|view| view.x0);
+                scroll.open_at_row(row, across);
+            }
             None => scroll.open_at_caret(Side::Right),
         }
     }

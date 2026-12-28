@@ -1,5 +1,6 @@
 use std::{
     cell::{Cell, OnceCell, RefCell},
+    collections::HashMap,
     ops::Range,
     path::PathBuf,
     rc::Rc,
@@ -58,7 +59,7 @@ use crate::{
     main_split::{Editors, MainSplitData, UnsavedText},
     review::{
         Step,
-        comment_box::BoxRows,
+        comment_box::{box_rows, text_rows},
         commented::{CommentsShown, ShownComment},
         turn::DiffOrigin,
     },
@@ -292,10 +293,20 @@ impl Commented {
             let viewport = side.viewport();
             cx.create_memo(move |_| viewport.with(|viewport| viewport.width()))
         });
-        let counts = RefCell::new([BoxRows::default(), BoxRows::default()]);
+        let work = sides[0].common.commented;
+        // Each text by itself, so that a letter in one counts the rows of no other.
+        let of_text: RefCell<HashMap<(String, usize), (Scope, Memo<usize>)>> =
+            RefCell::default();
         cx.create_memo(move |_| {
             shown.with(|shown| {
-                let config = config.get();
+                let mut of_text = of_text.borrow_mut();
+                of_text.retain(|(id, _), (cx, _)| {
+                    let is_there = shown.iter().any(|of| of.id == *id);
+                    if !is_there {
+                        cx.dispose();
+                    }
+                    is_there
+                });
                 let of = |of: &ShownComment| {
                     let lasts =
                         of.about().map(|(side, lines)| (side, lines.end - 1));
@@ -305,9 +316,21 @@ impl Commented {
                         false => Commented::under(&lasts, None)
                             .map_or(Side::Right, |(side, _)| side),
                     };
-                    let i = side as usize;
-                    let width = widths[i].get();
-                    let height = counts.borrow_mut()[i].count(of, width, &config);
+                    let width = widths[side as usize];
+                    let height = box_rows(of, || {
+                        let key = (of.id.clone(), side as usize);
+                        let (_, rows) = of_text.entry(key).or_insert_with(|| {
+                            let (cx, id) = (cx.create_child(), of.id.clone());
+                            let rows = cx.create_memo(move |_| {
+                                let (width, config) = (width.get(), config.get());
+                                work.with_text(&id, |text| {
+                                    text_rows(text, width, &config)
+                                })
+                            });
+                            (cx, rows)
+                        });
+                        rows.get()
+                    });
                     Commented { lasts, height }
                 };
                 shown.iter().map(of).collect()

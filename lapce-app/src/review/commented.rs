@@ -14,8 +14,8 @@ use lapce_rpc::source_control::{FileDiff, PieceOfWork};
 
 use super::{
     ReviewAnswer, Texts,
+    all_comments::WorkComments,
     comment::{About, Comment, CommentSide},
-    comment_store::WorkComments,
     file_now, name_in,
     place::CommentPlace,
     places::{CommentPlaces, Found, Stamp, Wanted},
@@ -77,10 +77,9 @@ pub struct OpenComment {
     pub editor: EditorId,
     /// The difference that it is open in, by [`CommentsShown::id`].
     view: EditorId,
-    /// As it was when it was opened.
+    /// As it was when it was opened. A new one is kept from its first letter on.
     comment: Comment,
     is_new: bool,
-    pub text: RwSignal<String>,
     comments: WorkComments,
 }
 
@@ -89,36 +88,34 @@ impl OpenComment {
         &self.comment.id
     }
 
-    /// Keeps what was typed. A new one is a comment from its first letter on.
-    fn keep(&self) {
-        let text = self.text.get_untracked();
-        self.comments.change(|all| {
-            match all.iter_mut().find(|of| of.id == self.comment.id) {
-                Some(kept) => kept.set_text(text),
-                None if self.is_new && !text.trim().is_empty() => {
-                    let mut comment = self.comment.clone();
-                    comment.set_text(text);
-                    all.push(comment);
-                }
-                None => {}
-            }
-        });
+    /// Tracked.
+    pub fn text(&self) -> String {
+        let text = self.comments.one(self.id()).text().try_get();
+        text.unwrap_or_default()
+    }
+
+    /// Takes what a person has made of the text.
+    pub fn set_text(&self, text: String) {
+        let one = self.comments.one(self.id());
+        if one.try_with_untracked(|kept| kept.is_some()) {
+            self.comments.change(self.id(), |kept| kept.set_text(text));
+        } else if self.is_new && !text.trim().is_empty() {
+            let mut comment = self.comment.clone();
+            comment.set_text(text);
+            self.comments.add(comment);
+        }
     }
 
     /// One that was emptied is deleted. A new one has nothing to bring back.
     fn end(&self) {
-        self.keep();
-        if !self.text.with_untracked(|text| text.trim().is_empty()) {
-            return;
-        }
-        self.comments.change(|all| {
-            let kept = all.iter_mut().find(|of| of.id == self.comment.id);
-            if let Some(kept) = kept.filter(|kept| !kept.is_deleted) {
-                kept.set_text(self.comment.text.clone());
-                kept.delete();
-                if self.is_new {
-                    kept.end_way_back();
-                }
+        self.comments.change(self.id(), |kept| {
+            if kept.is_deleted || !kept.text.trim().is_empty() {
+                return;
+            }
+            kept.set_text(self.comment.text.clone());
+            kept.delete();
+            if self.is_new {
+                kept.end_way_back();
             }
         });
     }
@@ -167,11 +164,9 @@ impl CommentedWork {
     /// Opens a kept one in the difference `view`.
     fn open_kept(&self, id: &str, view: EditorId, editor: EditorId) {
         let comments = self.comments.get_untracked();
-        let kept = comments.as_ref().and_then(|comments| {
-            comments.all().with_untracked(|all| {
-                all.as_ref()?.iter().find(|of| of.id == id).cloned()
-            })
-        });
+        let kept = comments
+            .as_ref()
+            .and_then(|comments| comments.one(id).try_get_untracked());
         if let Some(comment) = kept
             && let Some(comments) = comments
         {
@@ -188,14 +183,11 @@ impl CommentedWork {
         editor: EditorId,
     ) {
         self.close();
-        // It lives as long as the window tab: a field that is about to go can still read it.
-        let text = Scope::new().create_rw_signal(comment.text.clone());
         self.open.set(Some(OpenComment {
             editor,
             view,
             comment,
             is_new,
-            text,
             comments,
         }));
     }
@@ -203,39 +195,32 @@ impl CommentedWork {
     /// Changes one that is kept.
     pub fn change(&self, id: &str, change: impl FnOnce(&mut Comment)) {
         if let Some(comments) = self.comments.get_untracked() {
-            comments.change(|all| {
-                if let Some(kept) = all.iter_mut().find(|of| of.id == id) {
-                    change(kept);
-                }
-            });
+            comments.change(id, change);
         }
     }
 
-    /// Keeps each letter that is typed in the open one, and shows what another window types.
+    /// Of a comment of the work, tracked.
+    pub fn number_of(&self, id: &str) -> Option<u32> {
+        self.comments.get()?.one(id).number().try_get().flatten()
+    }
+
+    /// Runs `read` on the text of a comment, tracked, which is empty for one without a letter yet.
+    pub fn with_text<T>(&self, id: &str, read: impl FnOnce(&str) -> T) -> T {
+        let comments = self.comments.get();
+        match comments.map(|comments| comments.one(id).text()) {
+            Some(text) => text.try_with(|text| read(text.map_or("", |text| text))),
+            None => read(""),
+        }
+    }
+
+    /// Closes the open one where it is deleted, and with another piece of work.
     pub fn follow_open(self, cx: Scope) {
         cx.create_effect(move |_| {
             if let Some(open) = self.open.get() {
-                open.text.track();
-                Effect::untrack(|| open.keep());
-            }
-        });
-        cx.create_effect(move |_| {
-            let Some(open) = self.open.get() else {
-                return;
-            };
-            let kept = open.comments.all().with(|all| {
-                let all = all.as_ref()?;
-                let kept = all.iter().find(|of| of.id == open.comment.id)?;
-                Some((kept.text.clone(), kept.is_deleted))
-            });
-            match kept {
-                Some((_, true)) => self.open.set(None),
-                Some((text, false)) => {
-                    if open.text.with_untracked(|now| *now != text) {
-                        open.text.set(text);
-                    }
+                let one = open.comments.one(open.id());
+                if one.is_deleted().try_get() == Some(true) {
+                    self.open.set(None);
                 }
-                None => {}
             }
         });
         // Another branch has other comments.
@@ -263,16 +248,20 @@ impl CommentedWork {
         else {
             return;
         };
-        comments.change(|all| {
-            for comment in all.iter_mut().filter(|of| of.is_deleted) {
-                let mut about = comment.about.iter();
-                if about.any(|about| {
+        let of_file = |comment: &&Comment| {
+            let mut about = comment.about.iter();
+            comment.is_deleted
+                && about.any(|about| {
                     about.path == name || about.base_path.as_ref() == Some(&name)
-                }) {
-                    comment.end_way_back();
-                }
-            }
+                })
+        };
+        let ids = comments.all().with_untracked(|all| {
+            let all = all.iter().flatten().filter(of_file);
+            all.map(|of| of.id.clone()).collect::<Vec<_>>()
         });
+        for id in ids {
+            comments.change(&id, Comment::end_way_back);
+        }
     }
 
     /// Whether comments can be written, untracked, and where they are kept.
@@ -329,14 +318,12 @@ impl CommentedWork {
     }
 }
 
-/// A comment as a difference shows it.
+/// A comment as a difference shows it, but for its number and its text. They are asked for by the id:
+/// see [`CommentedWork::with_text`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShownComment {
     pub id: String,
-    pub number: Option<u32>,
-    pub text: String,
     pub is_deleted: bool,
-    changed: i64,
     pub is_open: bool,
     /// Its lines on the sides, at least one.
     pub places: Vec<ShownPlace>,
@@ -414,6 +401,17 @@ struct Asked {
     text: String,
 }
 
+/// A comment of which a difference has a side.
+#[derive(Clone, PartialEq)]
+struct Owned {
+    id: String,
+    about: Vec<About>,
+    /// The side that each part of it is looked for in.
+    sides: Vec<(usize, Side)>,
+    is_deleted: bool,
+    is_open: bool,
+}
+
 /// The comments that a difference shows.
 #[derive(Clone)]
 pub struct CommentsShown {
@@ -447,35 +445,45 @@ impl CommentsShown {
                     .filter(|_| is_there)
             })
         });
-        // Each comment with the side that each part of it is looked for in.
         let owned = cx.create_memo(move |_| {
             let here = here.get();
-            let mut all = work
-                .comments
-                .get()
-                .and_then(|comments| comments.all().get())
-                .unwrap_or_default();
             let open = work.open.get().filter(|open| open.view == id);
-            if let Some(open) = &open
-                && all.iter().all(|of| of.id != open.comment.id)
-            {
-                all.push(open.comment.clone());
-            }
-            let is_open = |of: &Comment| {
-                open.as_ref().is_some_and(|open| open.comment.id == of.id)
+            let is_open =
+                |id: &str| open.as_ref().is_some_and(|open| open.id() == id);
+            let of = |id: String, about: Vec<About>, is_deleted: bool| {
+                let sides = sides_of(&work, &here, &about);
+                (!sides.is_empty()).then(|| Owned {
+                    is_open: is_open(&id),
+                    id,
+                    about,
+                    sides,
+                    is_deleted,
+                })
             };
-            all.retain(|of| !of.is_over);
-            all.retain(|of| is_open(of) || !of.text.trim().is_empty());
-            let owned = all.into_iter().filter_map(|comment| {
-                let is_open = is_open(&comment);
-                let sides = sides_of(&work, &here, &comment);
-                (!sides.is_empty()).then_some((comment, sides, is_open))
+            let comments = work.comments.get().map(|comments| comments.all());
+            let comments = comments.filter(|all| all.is_some());
+            let comments = comments.map(|all| all.inner());
+            let ids = comments.map_or(Vec::new(), |all| all.keys());
+            let is_kept = open
+                .as_ref()
+                .is_none_or(|open| ids.iter().any(|id| id == open.id()));
+            let kept = ids.into_iter().filter_map(|id| {
+                let one = comments?.by_key(id.clone());
+                if one.is_over().try_get()? {
+                    return None;
+                }
+                of(id, one.about().try_get()?, one.is_deleted().try_get()?)
             });
-            owned.collect::<Vec<_>>()
+            let mut owned: Vec<_> = kept.collect();
+            if let Some(open) = open.as_ref().filter(|_| !is_kept) {
+                let about = open.comment.about.clone();
+                owned.extend(of(open.comment.id.clone(), about, false));
+            }
+            owned
         });
         let asked = cx.create_memo(move |_| {
             owned.with(|owned| {
-                let of = |(comment, sides, _): &(Comment, Vec<_>, bool)| {
+                let of = |comment: &Owned| {
                     let of = |(i, side): &(usize, Side)| Asked {
                         side: *side,
                         comment: comment.id.clone(),
@@ -483,7 +491,7 @@ impl CommentsShown {
                         lines: comment.about[*i].lines.clone(),
                         text: comment.about[*i].text.clone(),
                     };
-                    sides.iter().map(of).collect::<Vec<_>>()
+                    comment.sides.iter().map(of).collect::<Vec<_>>()
                 };
                 owned.iter().flat_map(of).collect::<Vec<_>>()
             })
@@ -533,15 +541,7 @@ impl CommentsShown {
                 found.with(|found| {
                     let comments = work.comments.get_untracked();
                     let of =
-                        |(comment, sides, is_open): &(Comment, Vec<_>, bool)| {
-                            shown_as(
-                                comment,
-                                sides,
-                                *is_open,
-                                found,
-                                comments.as_ref(),
-                            )
-                        };
+                        |owned: &Owned| shown_as(owned, found, comments.as_ref());
                     owned.iter().filter_map(of).collect()
                 })
             })
@@ -575,7 +575,11 @@ impl CommentsShown {
     pub fn last_deleted(&self) -> Option<String> {
         self.shown.with_untracked(|shown| {
             let deleted = shown.iter().filter(|of| of.is_deleted);
-            deleted.max_by_key(|of| of.changed).map(|of| of.id.clone())
+            let changed = |of: &&ShownComment| {
+                let comments = self.work.comments.get_untracked()?;
+                comments.one(&of.id).changed().try_get_untracked()
+            };
+            deleted.max_by_key(changed).map(|of| of.id.clone())
         })
     }
 
@@ -787,13 +791,13 @@ fn stamp_of(doc: &Doc, rev: u64) -> Stamp {
 fn sides_of(
     work: &CommentedWork,
     here: &[Option<Here>; 2],
-    comment: &Comment,
+    about: &[About],
 ) -> Vec<(usize, Side)> {
     let names = |about: &About| match about.side {
         CommentSide::New => work.file_of(about),
         CommentSide::Old => about.base_path.clone(),
     };
-    let abouts = comment.about.iter().enumerate();
+    let abouts = about.iter().enumerate();
     let own = abouts.clone().filter_map(|(i, about)| {
         let name = names(about)?;
         let is_here = |side: &Side| {
@@ -823,18 +827,16 @@ fn sides_of(
 }
 
 fn shown_as(
-    comment: &Comment,
-    sides: &[(usize, Side)],
-    is_open: bool,
+    comment: &Owned,
     found: &Found,
     comments: Option<&WorkComments>,
 ) -> Option<ShownComment> {
-    let places = sides.iter().filter_map(|(i, side)| {
+    let places = comment.sides.iter().filter_map(|(i, side)| {
         let about = &comment.about[*i];
         let place = match found.get(&(comment.id.clone(), *i)) {
             Some(place) => place.clone(),
             // One that is just being written stands in the text that is there.
-            None if is_open => CommentPlace {
+            None if comment.is_open => CommentPlace {
                 lines: about.lines.clone(),
                 sign: None,
             },
@@ -855,11 +857,8 @@ fn shown_as(
     let places: Vec<_> = places.collect();
     (!places.is_empty()).then(|| ShownComment {
         id: comment.id.clone(),
-        number: comment.number,
-        text: comment.text.clone(),
         is_deleted: comment.is_deleted,
-        changed: comment.changed,
-        is_open,
+        is_open: comment.is_open,
         places,
     })
 }

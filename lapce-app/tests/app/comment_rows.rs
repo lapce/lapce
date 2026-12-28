@@ -87,13 +87,15 @@ pub fn set(lapce: &mut Lapce, comments: Vec<On>) {
             Comment::new(of.text, vec![about], true)
         });
         let new: Vec<_> = new.collect();
-        kept.change(|all| {
-            for comment in all.iter_mut() {
+        for id in kept.all().inner().keys() {
+            kept.change(&id, |comment| {
                 comment.delete();
                 comment.end_way_back();
-            }
-            all.extend(new);
-        });
+            });
+        }
+        for comment in new {
+            kept.add(comment);
+        }
     });
     lapce.wait_until_app("the boxes", move |lapce| {
         read_first_tab(lapce, |tab| boxes(&active(tab)).len()) == count

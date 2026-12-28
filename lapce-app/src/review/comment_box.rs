@@ -1,15 +1,11 @@
 //! The box of a comment under its line, in the rows that the difference leaves for it.
 
-use std::collections::HashMap;
-
 use floem::{
     AnyView, IntoView, ParentView, View,
     accesskit::Role,
     event::{EventPropagation, listener},
     kurbo::Vec2,
-    reactive::{
-        Effect, Memo, SignalGet, SignalTrack, SignalUpdate, SignalWith,
-    },
+    reactive::{Effect, Memo, SignalGet, SignalTrack, SignalUpdate, SignalWith},
     style::{CursorStyle, TextOverflow},
     text::{
         Attrs, AttrsList, FamilyOwned, LineHeightValue, OverflowWrap, TextLayout,
@@ -18,8 +14,7 @@ use floem::{
     ui_events::keyboard::{Key, KeyboardEvent, Modifiers, NamedKey},
     views::{
         Clip, Decorators, Empty, Label, PlaceholderTextClass, Scroll, Stack,
-        editor::visual_line::RVLine,
-        scroll::PropagatePointerWheel,
+        editor::visual_line::RVLine, scroll::PropagatePointerWheel,
     },
 };
 use lapce_core::mode::Mode;
@@ -45,51 +40,22 @@ const RIGHT_OF_TEXT: f64 = 66.0;
 /// What a field leaves for the caret at the end of a full row.
 const CARET_ROOM: f64 = 2.0;
 
-/// How many rows a comment's box has, without a view: from the text and the width.
-#[derive(Default)]
-pub struct BoxRows {
-    /// What the counts are for.
-    font: (String, usize, u64),
-    of_text: HashMap<String, usize>,
+/// How many rows the box of a comment has whose text has `text` of them.
+pub fn box_rows(comment: &ShownComment, text: impl FnOnce() -> usize) -> usize {
+    // Half a row over the text and half a row under it.
+    if comment.is_deleted {
+        return 2;
+    }
+    let over = has_head(comment) as usize + comment.old_line().is_some() as usize;
+    let under = comment.is_open as usize;
+    1 + over + text() + under
 }
 
-impl BoxRows {
-    /// `width` is that of the editor's text.
-    pub fn count(
-        &mut self,
-        comment: &ShownComment,
-        width: f64,
-        config: &LapceConfig,
-    ) -> usize {
-        // Half a row over the text and half a row under it.
-        if comment.is_deleted {
-            return 2;
-        }
-        let over =
-            has_head(comment) as usize + comment.old_line().is_some() as usize;
-        let under = comment.is_open as usize;
-        1 + over + self.text(&comment.text, width, config) + under
-    }
-
-    fn text(&mut self, text: &str, width: f64, config: &LapceConfig) -> usize {
-        let width = text_width(width) - CARET_ROOM;
-        let font = (
-            config.ui.font_family.clone(),
-            config.ui.font_size(),
-            width.to_bits(),
-        );
-        if self.font != font {
-            self.font = font;
-            self.of_text.clear();
-        }
-        if let Some(rows) = self.of_text.get(text) {
-            return *rows;
-        }
-        let rows = text.split('\n').map(|line| rows_of(line, width, config));
-        let rows = rows.sum::<usize>().clamp(1, MOST_ROWS);
-        self.of_text.insert(text.to_string(), rows);
-        rows
-    }
+/// How many rows of a box a text has, without a view. `width` is that of the editor's text.
+pub fn text_rows(text: &str, width: f64, config: &LapceConfig) -> usize {
+    let width = text_width(width) - CARET_ROOM;
+    let rows = text.split('\n').map(|line| rows_of(line, width, config));
+    rows.sum::<usize>().clamp(1, MOST_ROWS)
 }
 
 fn text_width(width: f64) -> f64 {
@@ -374,10 +340,11 @@ impl CommentBox {
             .style(|s| s.min_width(0.0).max_width_full())
     }
 
-    fn number(&self, comment: Memo<Option<ShownComment>>) -> impl View + use<> {
+    fn number(&self) -> impl View + use<> {
         let config = self.editor.common.config;
+        let (work, id) = (self.editor.common.commented, self.id.clone());
         Label::new(move || {
-            let number = comment.with(|of| of.as_ref().and_then(|of| of.number));
+            let number = work.number_of(&id);
             number.map(|number| number.to_string()).unwrap_or_default()
         })
         .style(move |s| {
@@ -389,13 +356,12 @@ impl CommentBox {
         })
     }
 
-    fn written(&self, comment: Memo<Option<ShownComment>>) -> AnyView {
+    fn written(&self) -> AnyView {
         let config = self.editor.common.config;
+        let (work, id) = (self.editor.common.commented, self.id.clone());
         // As the field has them: each line by itself.
         let lines = Memo::new(move |_| {
-            let text = comment.with(|of| {
-                of.as_ref().map(|of| of.text.clone()).unwrap_or_default()
-            });
+            let text = work.with_text(&id, str::to_string);
             let lines = text.split('\n').map(str::to_string).enumerate();
             lines.collect::<Vec<_>>()
         });
@@ -432,10 +398,13 @@ impl CommentBox {
         let Some(open) = Effect::untrack(|| common.commented.open()) else {
             return Empty::new().into_any();
         };
-        let field = TextField::new(
-            open.text,
+        let target = FocusTarget::Comment(open.editor);
+        let typed = open.clone();
+        let field = TextField::following(
+            move || open.text(),
+            move |text| typed.set_text(text),
             "Comment",
-            FocusTarget::Comment(open.editor),
+            target,
             common.clone(),
         )
         .multiline()
@@ -569,7 +538,7 @@ impl CommentBox {
     fn body(&self, state: State, comment: Memo<Option<ShownComment>>) -> AnyView {
         let text = match state {
             State::Deleted => self.deleted(),
-            State::Written => self.written(comment),
+            State::Written => self.written(),
             State::Open => self.field(),
         };
         let is_deleted = state == State::Deleted;
@@ -586,7 +555,7 @@ impl CommentBox {
                     .padding_right(RIGHT_OF_TEXT)
             });
         Stack::horizontal()
-            .children(self.number(comment))
+            .children(self.number())
             .children(column)
             .children(Vec::from_iter(buttons))
             .style(|s| s.size_full())
@@ -626,6 +595,7 @@ impl IntoView for CommentBox {
         let work = self.editor.common.commented;
         let editor = self.editor.id();
         let id = self.id.clone();
+        let named = id.clone();
         let comments = self.comments.clone();
         self.keep_open_in_view(state, place);
         Stack::new()
@@ -654,9 +624,12 @@ impl IntoView for CommentBox {
             })
             .semantics(move |node| {
                 node.set_role(Role::Group);
-                node.set_label(
-                    comment.with(|of| of.as_ref().map(name_of).unwrap_or_default()),
-                );
+                node.set_label(comment.with(|of| {
+                    let number = work.number_of(&named);
+                    of.as_ref()
+                        .map(|of| name_of(of, number))
+                        .unwrap_or_default()
+                }));
             })
             .style(move |s| {
                 let Some((top, height)) = place.get() else {
@@ -694,7 +667,7 @@ impl IntoView for CommentBox {
 }
 
 /// What a screen reader calls it: "Comment 2 on lines 99 to 104".
-fn name_of(comment: &ShownComment) -> String {
+fn name_of(comment: &ShownComment, number: Option<u32>) -> String {
     let mut lines = comment.lines();
     if let Some(first) = lines.get_mut(..1) {
         first.make_ascii_lowercase();
@@ -710,7 +683,7 @@ fn name_of(comment: &ShownComment) -> String {
         }
         false => lines,
     };
-    let number = comment.number.map(|number| format!(" {number}"));
+    let number = number.map(|number| format!(" {number}"));
     format!("Comment{} on {lines}", number.unwrap_or_default())
 }
 
