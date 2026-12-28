@@ -113,7 +113,20 @@ pub fn matches_that_touch_are_replaced_one_by_one() {
     assert_eq!(replaced_by_enter(&mut lapce, "xa", 3), expected);
 }
 
-/// The palette has it too, where the find bar can be closed.
+pub fn the_match_that_is_selected_or_has_the_caret_in_it_is_replaced() {
+    let mut lapce = on_a_txt("cat, a cat and the cat\n");
+    find(&mut lapce, "cat");
+    for ((start, end), expected) in [
+        ((7, 10), "cat, a dog and the cat\n"),
+        ((20, 20), "cat, a dog and the dog\n"),
+    ] {
+        select(&mut lapce, start, end);
+        with_first_tab(&mut lapce, |tab| active_editor(tab).replace_next("dog"));
+        lapce.settle();
+        assert_eq!(active_editor_text(&lapce), expected);
+    }
+}
+
 pub fn nothing_is_replaced_in_the_old_side_of_a_diff() {
     let fixture = Fixture::new()
         .file("changed.txt", "one cat, a cat and the cat\n")
@@ -140,6 +153,7 @@ pub fn nothing_is_replaced_in_the_old_side_of_a_diff() {
     assert!(text_in(&lapce, old).starts_with("one cat, a cat"));
 }
 
+/// The palette has it too, where the find bar can be closed.
 pub fn replace_next_is_a_command() {
     let mut lapce = on_a_txt("cat, a cat\n");
     lapce.run_command("Replace Next");
