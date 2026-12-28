@@ -15,6 +15,11 @@ key = "meta+shift+p"
 command = "palette.command"
 
 [[keymaps]]
+key = "meta+alt+r"
+command = "toggle_review"
+when = "!terminal_focus && !search_focus && !replace_focus && !search_panel_focus"
+
+[[keymaps]]
 key = "meta+e"
 command = "toggle_code_glance"
 mode = "i"

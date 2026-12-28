@@ -59,10 +59,11 @@ use tracing::{Level, debug, error, event};
 use crate::{
     about::AboutData,
     alert::{AlertBoxData, AlertButton},
+    caret_note::{CaretNote, ReadOnly},
     code_action::{CodeActionData, CodeActionStatus},
     command::{
         CommandExecuted, CommandKind, InternalCommand, LapceCommand,
-        LapceWorkbenchCommand, WindowCommand,
+        LapceWorkbenchCommand, OnText, WindowCommand,
     },
     completion::{CompletionData, CompletionStatus},
     config::LapceConfig,
@@ -96,7 +97,7 @@ use crate::{
     plugin::PluginData,
     proxy::{ProxyData, new_proxy},
     rename::RenameData,
-    review::{ReviewData, Step},
+    review::{ReviewData, Reviewing, Step},
     source_control::SourceControlData,
     terminal::{
         event::{TermEvent, TermNotification, terminal_update_process},
@@ -167,9 +168,23 @@ pub struct CommonData {
     pub keyboard_focus: RwSignal<Option<FocusedField>>,
     pub focus_targets: FocusTargets,
     pub window_common: Rc<WindowCommonData>,
+    /// There while review is on.
+    pub reviewing: RwSignal<Option<Reviewing>>,
+    pub caret_note: RwSignal<Option<CaretNote>>,
+    /// The note's place in the window.
+    pub caret_note_rect: RwSignal<Rect>,
 }
 
 impl CommonData {
+    /// Whether review is on: no command changes a file then.
+    pub fn is_reviewing(&self) -> bool {
+        self.reviewing.with(Option::is_some)
+    }
+
+    pub fn is_reviewing_untracked(&self) -> bool {
+        self.reviewing.with_untracked(Option::is_some)
+    }
+
     pub fn show_error(&self, title: &str, message: String) {
         self.internal_command.send(InternalCommand::ShowError {
             title: title.to_string(),
@@ -478,6 +493,11 @@ impl WindowTabData {
             keyboard_focus: cx.create_rw_signal(None),
             focus_targets: FocusTargets::new(cx),
             window_common: window_common.clone(),
+            reviewing: cx.create_rw_signal(
+                workspace_info.as_ref().and_then(|info| info.reviewing),
+            ),
+            caret_note: cx.create_rw_signal(None),
+            caret_note_rect: cx.create_rw_signal(Rect::ZERO),
         });
 
         let main_split = MainSplitData::new(cx, common.clone());
@@ -709,11 +729,13 @@ impl WindowTabData {
         {
             let panel = window_tab_data.panel.clone();
             let review = window_tab_data.review.clone();
+            let common = window_tab_data.common.clone();
             let shown = cx.create_memo(move |_| {
                 panel.is_panel_shown(&PanelKind::Review, true)
             });
             cx.create_effect(move |_| {
-                let base = shown.get().then(|| review.choice());
+                let is_asked = shown.get() || common.is_reviewing();
+                let base = is_asked.then(|| review.choice());
                 Effect::untrack(|| review.set_base(base));
             });
         }
@@ -846,6 +868,10 @@ impl WindowTabData {
         data: Option<Value>,
     ) {
         use LapceWorkbenchCommand::*;
+        if cmd.on_text() == OnText::Edits && self.common.is_reviewing_untracked() {
+            self.refuse_edit();
+            return;
+        }
         match cmd {
             // ==== Modal ====
             EnableModal => {
@@ -1495,6 +1521,7 @@ impl WindowTabData {
             }
 
             // ==== Review ====
+            ToggleReview => self.toggle_review(),
             ReviewChooseBase => {
                 self.palette.run(PaletteKind::ReviewBase);
             }
@@ -1970,6 +1997,7 @@ impl WindowTabData {
             InternalCommand::RunCodeAction { plugin_id, action } => {
                 self.main_split.run_code_action(plugin_id, action);
             }
+            InternalCommand::RefuseEdit => self.refuse_edit(),
             InternalCommand::ApplyWorkspaceEdit { edit } => {
                 self.main_split.apply_workspace_edit(&edit);
             }
@@ -2004,9 +2032,10 @@ impl WindowTabData {
                 placeholder,
                 position,
                 start,
-            } => {
+            } if !self.common.is_reviewing_untracked() => {
                 self.rename.start(path, placeholder, start, position);
             }
+            InternalCommand::StartRename { .. } => {}
             InternalCommand::Search { pattern } => {
                 self.main_split.set_find_pattern(pattern);
             }
@@ -2693,6 +2722,7 @@ impl WindowTabData {
         if self.alert_data.active.get_untracked() {
             return false;
         }
+        self.leave_caret_note();
         let focus = self.common.focus.get_untracked();
         let keypress = self.common.keypress.get_untracked();
         let handle = match focus {
@@ -2742,6 +2772,7 @@ impl WindowTabData {
                 })
                 .collect(),
             review_base: self.review.choice_untracked(),
+            reviewing: self.common.reviewing.get_untracked(),
         }
     }
 
@@ -2961,6 +2992,103 @@ impl WindowTabData {
             mode.unwrap_or(Mode::Normal)
         } else {
             Mode::Insert
+        }
+    }
+
+    /// By the command or its key. Out of an editor it leaves the panels as they are.
+    fn toggle_review(&self) {
+        if self.common.is_reviewing_untracked() {
+            let is_in_an_editor = self.common.focus.get_untracked()
+                == Focus::Workbench
+                && self.main_split.active_editor.get_untracked().is_some();
+            self.turn_review_off(!is_in_an_editor);
+        } else {
+            self.turn_review_on();
+        }
+    }
+
+    /// By the button.
+    pub fn press_review(&self) {
+        if self.common.is_reviewing_untracked() {
+            self.turn_review_off(true);
+        } else {
+            self.turn_review_on();
+        }
+    }
+
+    /// Whether there is a repository to review.
+    pub fn can_review(&self) -> bool {
+        self.source_control.branch.with(|branch| !branch.is_empty())
+    }
+
+    /// Shows the Review panel, and leaves the focus where it is.
+    fn turn_review_on(&self) {
+        if !Effect::untrack(|| self.can_review()) {
+            let message = ShowMessageParams {
+                typ: lsp_types::MessageType::INFO,
+                message: "There is no Git repository to review.".to_string(),
+            };
+            self.show_message("Review Changes", &message);
+            return;
+        }
+        let review = PanelKind::Review;
+        let position = self.panel.panel_position(&review);
+        let panel_before = position
+            .and_then(|(_, at)| self.panel.active_panel_at_position(&at, false))
+            .and_then(|(kind, is_shown)| is_shown.then_some(kind));
+        self.file_explorer.cancel_naming();
+        self.rename.active.set(false);
+        if let Some(editor) = self.main_split.active_editor.get_untracked() {
+            editor.cancel_completion();
+            editor.cancel_inline_completion();
+        }
+        self.common.reviewing.set(Some(Reviewing { panel_before }));
+        self.panel.show_panel(&review);
+    }
+
+    /// `restores_panel`: the panel that Review took the place of is back, if Review is still in
+    /// front.
+    pub fn turn_review_off(&self, restores_panel: bool) {
+        let Some(Reviewing { panel_before }) = self.common.reviewing.get_untracked()
+        else {
+            return;
+        };
+        self.common.reviewing.set(None);
+        self.common.caret_note.set(None);
+        let review = PanelKind::Review;
+        if !restores_panel || !self.panel.is_panel_visible(&review) {
+            return;
+        }
+        let had_focus = self.is_panel_focused(review);
+        match panel_before {
+            Some(kind) => self.panel.show_panel(&kind),
+            None => self.panel.hide_panel(&review),
+        }
+        if had_focus && !self.panel.is_panel_visible(&review) {
+            self.common.focus.set(Focus::Workbench);
+        }
+    }
+
+    /// Says that nothing is edited: under the caret, or in a message if no editor has the focus.
+    fn refuse_edit(&self) {
+        let editor = self.main_split.active_editor.get_untracked();
+        let editor =
+            editor.filter(|_| self.common.focus.get_untracked() == Focus::Workbench);
+        if let Some(editor) = editor {
+            editor.show_note(ReadOnly::InReview);
+            return;
+        }
+        let message = ShowMessageParams {
+            typ: lsp_types::MessageType::INFO,
+            message: ReadOnly::InReview.words().to_string(),
+        };
+        self.show_message("Review Changes", &message);
+    }
+
+    /// A key or a press of the pointer takes the note under the caret away.
+    pub fn leave_caret_note(&self) {
+        if self.common.caret_note.with_untracked(Option::is_some) {
+            self.common.caret_note.set(None);
         }
     }
 

@@ -16,13 +16,14 @@ use floem::{
         kurbo::{Point, Rect, Size},
     },
     prelude::SignalTrack,
-    reactive::{Effect, ReadSignal, RwSignal, SignalGet, SignalWith},
+    reactive::{Effect, ReadSignal, RwSignal, SignalGet, SignalUpdate, SignalWith},
     text::{Attrs, AttrsList, FamilyOwned, FontWeight, TextLayout},
     ui_events::pointer::{PointerButton, PointerButtonEvent, PointerEvent},
     views::{
         Decorators,
         editor::{core::register::Clipboard, text::SystemClipboard},
     },
+    window::Window,
 };
 use lapce_core::mode::Mode;
 use lapce_rpc::{proxy::ProxyRpcHandler, terminal::TermId};
@@ -111,6 +112,7 @@ pub fn terminal_view(
     });
 
     let proxy = terminal_panel_data.common.proxy.clone();
+    let ime_allowed = terminal_panel_data.common.window_common.ime_allowed;
 
     Effect::new(move |last| {
         let focus = terminal_panel_data.common.focus.get();
@@ -126,6 +128,12 @@ pub fn terminal_view(
 
         if last != Some(is_focused) {
             id.update_state(TerminalViewState::Focus(is_focused));
+        }
+
+        let takes_text = mode.get() == Mode::Terminal;
+        if is_focused && ime_allowed.get_untracked() != takes_text {
+            ime_allowed.set(takes_text);
+            Window::current().set_ime_allowed(takes_text);
         }
 
         is_focused

@@ -867,8 +867,9 @@ mod tests {
     use lapce_core::mode::Mode;
 
     use super::{
-        DEFAULT_KEYMAPS_COMMON, DEFAULT_KEYMAPS_NONMACOS, KeyPress, KeyPressData,
-        KeyPressFocus, keymap::KeyMapPress, loader::KeyMapLoader,
+        DEFAULT_KEYMAPS_COMMON, DEFAULT_KEYMAPS_MACOS, DEFAULT_KEYMAPS_NONMACOS,
+        KeyPress, KeyPressData, KeyPressFocus, keymap::KeyMapPress,
+        loader::KeyMapLoader,
     };
     use crate::{
         command::{CommandExecuted, LapceCommand, lapce_internal_commands},
@@ -1896,6 +1897,32 @@ command = "goto_definition"
                 .all(|k| k.key != dollar)
         );
         cx.dispose();
+    }
+
+    /// winit takes the Ctrl and Alt of AltGr away on Windows, and X11 reports none for it. On macOS
+    /// Option types it, and is Alt.
+    #[test]
+    fn a_key_that_types_with_altgr_or_option_does_not_turn_review_on() {
+        let is_macos = cfg!(target_os = "macos");
+        let (keymaps, typing_with, command) = if is_macos {
+            (DEFAULT_KEYMAPS_MACOS, Modifiers::ALT, Modifiers::META)
+        } else {
+            let altgr = Modifiers::ALT_GRAPH;
+            (DEFAULT_KEYMAPS_NONMACOS, altgr, Modifiers::CONTROL)
+        };
+        let data = user_data(&[DEFAULT_KEYMAPS_COMMON, keymaps].concat());
+        for (typed, modifiers, ran) in [
+            ("\u{ae}", typing_with, ""),
+            ("\u{ae}", Modifiers::empty(), ""),
+            ("r", command | Modifiers::ALT, "toggle_review"),
+        ] {
+            let focus = Focus::new(Mode::Insert);
+            let press = typing(typed, Code::KeyR, "r", modifiers);
+            data.key_press_down(press, &focus);
+            assert_eq!(focus.ran.take().join(" "), ran, "{modifiers:?}");
+            let text = if ran.is_empty() { typed } else { "" };
+            assert_eq!(focus.text.take(), text, "{modifiers:?}");
+        }
     }
 
     /// The outcomes Lapce on its earlier floem gave for the same presses, in

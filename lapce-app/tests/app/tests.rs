@@ -1250,6 +1250,50 @@ pub const ALL: &[Test] = &[
     Test::headless_only("the_list_goes_with_the_base_it_is_of", review_panel::the_list_goes_with_the_base_it_is_of),
     Test::headless_only("the_files_of_a_folder_come_after_those_beside_it", review_panel::the_files_of_a_folder_come_after_those_beside_it),
     Test::headless_only("the_steps_go_through_files_beside_the_workspace", review_panel::the_steps_go_through_files_beside_the_workspace),
+    Test::headless_only("no_command_edits_a_file_in_review", crate::review_on::no_command_edits_a_file_in_review),
+    Test::headless_only("no_command_edits_a_difference_in_review", crate::review_on::no_command_edits_a_difference_in_review),
+    Test::headless_only("no_command_edits_an_unsaved_file_in_review", crate::review_on::no_command_edits_an_unsaved_file_in_review),
+    Test::headless_only("a_key_that_would_edit_brings_a_note_that_turns_review_off", crate::review_on::a_key_that_would_edit_brings_a_note_that_turns_review_off),
+    Test::headless_only("a_click_takes_the_note_away", crate::review_on::a_click_takes_the_note_away),
+    Test::headless_only("the_button_brings_the_panel_before_back_and_a_key_in_an_editor_does_not", crate::review_on::the_button_brings_the_panel_before_back_and_a_key_in_an_editor_does_not),
+    Test::headless_only("there_is_no_review_without_a_repository", crate::review_on::there_is_no_review_without_a_repository),
+    Test::headless_only("review_is_on_again_after_a_restart_with_the_panel_before", crate::review_on::review_is_on_again_after_a_restart_with_the_panel_before),
+    Test::headless_only("each_window_tab_has_its_own_review", crate::review_on::each_window_tab_has_its_own_review),
+    Test::headless_only("the_base_is_asked_for_while_review_is_on", crate::review_on::the_base_is_asked_for_while_review_is_on),
+    Test::headless_only("fields_can_be_typed_in_while_review_is_on", crate::review_on::fields_can_be_typed_in_while_review_is_on),
+    Test::headless_only("what_another_program_writes_comes_in_while_review_is_on", crate::review_on::what_another_program_writes_comes_in_while_review_is_on),
+    Test::headless_only("a_save_in_review_writes_the_text_as_it_is", crate::review_on::a_save_in_review_writes_the_text_as_it_is),
+    Test::headless_only("a_save_in_review_leaves_the_line_endings_unlike", crate::review_on::a_save_in_review_leaves_the_line_endings_unlike),
+    Test::headless_only("an_autosave_in_review_writes_the_text_as_it_is", crate::review_on::an_autosave_in_review_writes_the_text_as_it_is),
+    Test::headless_only("a_format_asked_for_before_review_changes_nothing", crate::review_on::a_format_asked_for_before_review_changes_nothing),
+    Test::headless_only("no_command_of_the_window_changes_a_file_in_review", crate::review_on::no_command_of_the_window_changes_a_file_in_review),
+    Test::headless_only("an_edit_of_a_language_server_opens_no_file_in_review", crate::review_on::an_edit_of_a_language_server_opens_no_file_in_review),
+    Test::headless_only("what_would_change_a_file_is_grey_in_review", crate::review_on::what_would_change_a_file_is_grey_in_review),
+    Test::headless_only("a_deleted_file_says_why_it_takes_no_edit", crate::review_on::a_deleted_file_says_why_it_takes_no_edit),
+    Test::headless_only("a_file_left_out_of_the_disk_says_why_it_takes_no_edit_in_review", crate::review_on::a_file_left_out_of_the_disk_says_why_it_takes_no_edit_in_review),
+    Test::headless_only("the_old_text_says_why_it_takes_no_edit_in_review", crate::review_on::the_old_text_says_why_it_takes_no_edit_in_review),
+    Test::headless_only("a_file_that_is_no_text_brings_no_note", crate::review_on::a_file_that_is_no_text_brings_no_note),
+    Test::headless_only("a_deleted_file_with_unsaved_text_can_be_typed_in", crate::review_on::a_deleted_file_with_unsaved_text_can_be_typed_in),
+    Test::headless_only("a_file_beside_another_one_can_be_begun", crate::review_on::a_file_beside_another_one_can_be_begun),
+    Test::headless_only("the_buttons_that_replace_are_grey_in_review", crate::review_on::the_buttons_that_replace_are_grey_in_review),
+    Test::headless_only("a_new_file_is_grey_in_the_palette_in_review", crate::review_on::a_new_file_is_grey_in_the_palette_in_review),
+    Test::headless_only("the_matched_letters_of_a_new_file_are_grey_too_in_review", crate::review_on::the_matched_letters_of_a_new_file_are_grey_too_in_review),
+    Test::headless_only("vims_keys_bring_the_note_and_stay_in_normal_mode", crate::review_on::vims_keys_bring_the_note_and_stay_in_normal_mode),
+    Test::headless_only("a_commit_is_made_while_review_is_on", crate::review_on::a_commit_is_made_while_review_is_on),
+    Test::headless_only("an_untitled_file_is_saved_while_review_is_on", crate::review_on::an_untitled_file_is_saved_while_review_is_on),
+    Test::headless_only("a_setting_can_be_typed_while_review_is_on", crate::review_on::a_setting_can_be_typed_while_review_is_on),
+    Test::headless_only("turning_review_on_ends_what_would_edit", crate::review_on::turning_review_on_ends_what_would_edit),
+    Test::headless_only("a_line_ending_chosen_from_an_open_list_is_refused_in_review", crate::review_on::a_line_ending_chosen_from_an_open_list_is_refused_in_review),
+    Test::headless_only("no_run_toml_is_filled_in_review", crate::review_on::no_run_toml_is_filled_in_review),
+    Test::headless_only("there_is_no_light_bulb_in_review", crate::review_on::there_is_no_light_bulb_in_review),
+    Test::headless_only("text_that_an_ime_composes_brings_the_note", crate::review_on::text_that_an_ime_composes_brings_the_note),
+    Test::headless_only("an_input_method_is_off_in_an_editor_in_review_and_on_in_a_field", crate::review_on::an_input_method_is_off_in_an_editor_in_review_and_on_in_a_field),
+    Test::headless_only("an_input_method_is_on_in_a_terminal_in_review", crate::review_on::an_input_method_is_on_in_a_terminal_in_review),
+    Test::headless_only("an_input_method_is_off_in_old_text", crate::review_on::an_input_method_is_off_in_old_text),
+    Test::headless_only("an_input_method_is_off_in_a_deleted_file_until_it_is_back", crate::review_on::an_input_method_is_off_in_a_deleted_file_until_it_is_back),
+    Test::headless_only("the_menu_of_a_changed_file_discards_nothing_in_review", crate::review_on::the_menu_of_a_changed_file_discards_nothing_in_review),
+    Test::headless_only("the_focus_goes_to_the_editors_when_its_panel_closes", crate::review_on::the_focus_goes_to_the_editors_when_its_panel_closes),
+    Test::headless_only("an_emptied_file_can_be_typed_in_beside_its_old_text", crate::review_on::an_emptied_file_can_be_typed_in_beside_its_old_text),
     Test::headless_only("a_closed_diff_lets_go_of_the_heads_text", diff::a_closed_diff_lets_go_of_the_heads_text),
     Test::headless_only("closing_a_diff_with_unsaved_text_can_save_it", unsaved_diff::closing_a_diff_with_unsaved_text_can_save_it),
     Test::headless_only("closing_a_diff_with_unsaved_text_can_give_it_up", unsaved_diff::closing_a_diff_with_unsaved_text_can_give_it_up),
@@ -5735,7 +5779,7 @@ fn node_by_id(outline: &str, id: u64) -> String {
 }
 
 /// The window's pixels. Headless only.
-struct Screenshot {
+pub struct Screenshot {
     width: usize,
     height: usize,
     channels: usize,
@@ -5743,7 +5787,7 @@ struct Screenshot {
 }
 
 impl Screenshot {
-    fn take(lapce: &mut Lapce) -> Screenshot {
+    pub fn take(lapce: &mut Lapce) -> Screenshot {
         let path = lapce.fixture.profile().join("screenshot.png");
         lapce.save_screenshot(&path);
         let decoder = png::Decoder::new(std::fs::File::open(&path).unwrap());
@@ -5759,7 +5803,7 @@ impl Screenshot {
     }
 
     /// The pixel at `x`, `y`, rounded, or `None` outside the window.
-    fn at(&self, x: f64, y: f64) -> Option<[u8; 3]> {
+    pub fn at(&self, x: f64, y: f64) -> Option<[u8; 3]> {
         let (x, y) = (x.round() as usize, y.round() as usize);
         if x >= self.width || y >= self.height {
             return None;
@@ -11753,7 +11797,7 @@ fn a_copy_open_in_a_tab() {
 }
 
 /// a.txt with "MINE " typed and a formatter that is up, which puts an "f" before the text.
-fn unsaved_with_a_formatter(settings: &str) -> Lapce {
+pub fn unsaved_with_a_formatter(settings: &str) -> Lapce {
     let settings = format!("[editor]\nformat-on-save = true\n{settings}");
     let fixture = two_files().settings(&settings);
     let fixture = fixture.language_server(crate::language_server::Script::new());
@@ -12867,7 +12911,7 @@ pub fn commit_message(lapce: &Lapce) -> String {
 }
 
 /// Runs `then` right after a commit with the message `Mine`, before the proxy can answer.
-fn commit_and(
+pub fn commit_and(
     lapce: &mut Lapce,
     then: impl FnOnce(&lapce_app::source_control::SourceControlData) + Send + 'static,
 ) {
@@ -12882,7 +12926,7 @@ fn commit_and(
     });
 }
 
-fn commits(lapce: &Lapce) -> String {
+pub fn commits(lapce: &Lapce) -> String {
     git_in(lapce.fixture.workspace(), &["log", "--format=%s"])
 }
 
@@ -13570,7 +13614,7 @@ pub fn write_from_outside(lapce: &mut Lapce, name: &str, text: &str) {
 }
 
 /// Saves the active untitled file to `name`, as the file dialog's answer does.
-fn save_untitled_as(lapce: &mut Lapce, name: &str) {
+pub fn save_untitled_as(lapce: &mut Lapce, name: &str) {
     let path = lapce.fixture.workspace().join(name);
     with_first_tab(lapce, move |tab| {
         use floem::reactive::SignalGet;

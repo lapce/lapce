@@ -10,10 +10,11 @@ use lapce_rpc::{
     proxy::ProxyRpcHandler,
     source_control::{FileDiff, HEAD, Review, ReviewBase, ReviewError, ReviewFile},
 };
+use serde::{Deserialize, Serialize};
 
 use crate::{
     command::InternalCommand, doc::DocContent, listener::Listener,
-    main_split::MainSplitData,
+    main_split::MainSplitData, panel::kind::PanelKind,
 };
 
 /// The name that stands for what is not committed.
@@ -25,6 +26,13 @@ pub type ReviewAnswer = Result<Arc<Review>, ReviewError>;
 pub enum Step {
     Next,
     Previous,
+}
+
+/// Review is on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reviewing {
+    /// The panel in whose place Review came, or none if none was shown there.
+    pub panel_before: Option<PanelKind>,
 }
 
 #[derive(Clone)]

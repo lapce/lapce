@@ -72,6 +72,7 @@ use tracing_subscriber::{filter::Targets, reload::Handle};
 
 use crate::{
     about, alert,
+    caret_note::CaretNoteView,
     code_action::CodeActionStatus,
     command::{
         CommandKind, InternalCommand, LapceCommand, LapceWorkbenchCommand,
@@ -2680,6 +2681,7 @@ fn palette_item(
     palette_item_height: f64,
     config: ReadSignal<Arc<LapceConfig>>,
     keymap: Option<&KeyMap>,
+    is_enabled: Memo<bool>,
 ) -> impl View + use<> {
     match &item.content {
         PaletteItemContent::File { path, .. }
@@ -2919,12 +2921,22 @@ fn palette_item(
                         focus_text(
                             move || text.clone(),
                             move || indices.clone(),
-                            move || config.get().color(LapceColor::EDITOR_FOCUS),
+                            move || {
+                                config.get().color(if is_enabled.get() {
+                                    LapceColor::EDITOR_FOCUS
+                                } else {
+                                    LapceColor::EDITOR_DIM
+                                })
+                            },
                         )
-                        .style(|s| {
+                        .style(move |s| {
                             s.flex_row()
                                 .flex_grow(1.0f32)
                                 .align_items(AlignItems::CENTER)
+                                .apply_if(!is_enabled.get(), |s| {
+                                    let config = config.get();
+                                    s.color(config.color(LapceColor::EDITOR_DIM))
+                                })
                         }),
                         Stack::new().children((keyed_stack(
                             move || keys.clone(),
@@ -3159,6 +3171,7 @@ fn palette_content(
     let lists = window_tab_data.palette.lists;
     let palette_item_height = 25.0;
     let workspace = window_tab_data.workspace.clone();
+    let palette = window_tab_data.palette.clone();
     Stack::new()
         .children((
             Scroll::new({
@@ -3184,6 +3197,11 @@ fn palette_content(
                                 .and_then(|maps| maps.first())
                         };
                         let name = palette_item_name(&item);
+                        let is_enabled = {
+                            let palette = palette.clone();
+                            let item = item.clone();
+                            Memo::new(move |_| palette.is_enabled(&item))
+                        };
                         Stack::new()
                             .children(palette_item(
                                 workspace,
@@ -3193,6 +3211,7 @@ fn palette_content(
                                 palette_item_height,
                                 config,
                                 keymap,
+                                is_enabled,
                             ))
                             .on_event_stop(listener::Click, move |_, _| {
                                 clicked_index.set(Some(i));
@@ -3201,6 +3220,9 @@ fn palette_content(
                                 node.set_role(Role::ListBoxOption);
                                 node.set_label(name.clone());
                                 node.set_selected(index.get() == i);
+                                if !is_enabled.get() {
+                                    node.set_disabled();
+                                }
                             })
                             .style(move |s| {
                                 s.width_full().cursor(CursorStyle::Pointer).hover(
@@ -3848,6 +3870,8 @@ fn window_tab(window_tab_data: Rc<WindowTabData>) -> impl View {
     let window_tab_scope = window_tab_data.scope;
     let hover_active = window_tab_data.common.hover.active;
     let status_height = window_tab_data.status_height;
+    let caret_note_rect = window_tab_data.common.caret_note_rect;
+    let pressed_tab = window_tab_data.clone();
 
     let view = Stack::new()
         .children((
@@ -3875,6 +3899,7 @@ fn window_tab(window_tab_data: Rc<WindowTabData>) -> impl View {
                 .debug_name("Base Layer"),
             completion(window_tab_data.clone()),
             hover(window_tab_data.clone()),
+            CaretNoteView::new(window_tab_data.clone()),
             focus_target_view(
                 code_action(window_tab_data.clone()),
                 window_tab_data.common.focus_targets,
@@ -3900,6 +3925,19 @@ fn window_tab(window_tab_data: Rc<WindowTabData>) -> impl View {
                 hover_active.set(false);
             }
         })
+        .on_event_with_config(
+            listener::PointerDown,
+            EventCallbackConfig {
+                phases: Phases::CAPTURE,
+            },
+            move |_, event| {
+                let point = event.state.logical_point();
+                if !caret_note_rect.get_untracked().contains(point) {
+                    pressed_tab.leave_caret_note();
+                }
+                EventPropagation::Continue
+            },
+        )
         .style(move |s| {
             let config = config.get();
             s.size_full()

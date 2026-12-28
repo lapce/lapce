@@ -886,9 +886,13 @@ impl Doc {
         }
     }
 
-    /// Every edit goes through here. A read-only file takes none.
+    /// Every edit goes through here. A read-only file takes none, and while review is on only the
+    /// fields do. It says nothing: what comes can be an answer that nobody waits for any more.
     fn edit_buffer<T>(&self, edit: impl FnOnce(&mut Buffer) -> T) -> Option<T> {
-        if self.content.with_untracked(|c| c.read_only()) {
+        let is_reviewing = self.common.is_reviewing_untracked();
+        let is_read_only =
+            |c: &DocContent| c.read_only() || is_reviewing && !c.is_local();
+        if self.content.with_untracked(is_read_only) {
             return None;
         }
         self.loaded_buffer(edit)
@@ -1205,7 +1209,7 @@ impl Doc {
                         return;
                     }
 
-                    if format {
+                    if format && !doc.common.is_reviewing_untracked() {
                         let formatted = doc.clone();
                         let format = move |by, over, after| {
                             let proxy = formatted.common.proxy.clone();
