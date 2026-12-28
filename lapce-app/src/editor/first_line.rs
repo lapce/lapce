@@ -140,8 +140,12 @@ impl EditorData {
         self.hold(view.y0);
     }
 
-    /// The start of the first row in view, and how much of the row is above the view.
+    /// The start of the first row in view, and how much of the row is above the view. None in a
+    /// diff, which holds its own.
     pub fn first_row(&self) -> Option<(usize, f64)> {
+        if self.diff_rows().is_some() {
+            return None;
+        }
         let held = self.first_line.held.get()?;
         let is_of_this = held.doc == self.doc().buffer_id;
         is_of_this.then_some(match held.at > 0.0 {

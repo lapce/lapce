@@ -2365,6 +2365,9 @@ impl EditorData {
                     Some(Vec2::new(info.scroll_offset.0, info.scroll_offset.1)),
                     edits,
                 );
+                if let Some(row) = info.first_row {
+                    self.begin_with(row);
+                }
             }
         }
     }
@@ -2906,6 +2909,7 @@ impl EditorData {
             path,
             cursor_offset,
             scroll_offset,
+            self.first_row(),
         );
     }
 

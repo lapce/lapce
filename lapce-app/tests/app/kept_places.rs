@@ -357,3 +357,32 @@ pub fn a_file_changed_while_lapce_was_closed_opens_near_where_it_was() {
         assert!(y > 1000.0, "{start:?}: {y}");
     }
 }
+
+/// Closes a.txt, whose tab is behind another then if `behind`, and opens it again.
+fn a_wrapped_file_closed_and_opened(caret: usize, behind: bool) {
+    let mut lapce = scrolled("editor-width", caret, 13);
+    let before = tops(&lapce);
+    if behind {
+        open_confirmed(&mut lapce, "b.txt");
+        lapce.settle();
+    }
+    let (x, y, w, h) = lapce.node_bounds("Tab \"a.txt\"");
+    lapce.click_at_with("middle", x + w / 2.0, y + h / 2.0);
+    lapce.settle();
+    assert_eq!(tops(&lapce).len(), 0, "a.txt is closed");
+    lapce.click_node("Label value=\"a.txt\"");
+    lapce.settle();
+    assert_eq!(tops(&lapce), before);
+}
+
+pub fn a_wrapped_file_closed_with_its_caret_above_opens_where_it_was() {
+    a_wrapped_file_closed_and_opened(0, false);
+}
+
+pub fn a_wrapped_file_closed_with_its_caret_below_opens_where_it_was() {
+    a_wrapped_file_closed_and_opened(190, false);
+}
+
+pub fn a_wrapped_file_closed_behind_another_opens_where_it_was() {
+    a_wrapped_file_closed_and_opened(0, true);
+}

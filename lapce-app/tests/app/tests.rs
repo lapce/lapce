@@ -2031,6 +2031,9 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_wrapped_file_behind_another_is_where_it_was_after_two_restarts", crate::kept_places::a_wrapped_file_behind_another_is_where_it_was_after_two_restarts),
     Test::headless_only("a_file_in_front_of_an_older_session_is_where_it_was", crate::kept_places::a_file_in_front_of_an_older_session_is_where_it_was),
     Test::headless_only("a_file_changed_while_lapce_was_closed_opens_near_where_it_was", crate::kept_places::a_file_changed_while_lapce_was_closed_opens_near_where_it_was),
+    Test::headless_only("a_wrapped_file_closed_with_its_caret_above_opens_where_it_was", crate::kept_places::a_wrapped_file_closed_with_its_caret_above_opens_where_it_was),
+    Test::headless_only("a_wrapped_file_closed_with_its_caret_below_opens_where_it_was", crate::kept_places::a_wrapped_file_closed_with_its_caret_below_opens_where_it_was),
+    Test::headless_only("a_wrapped_file_closed_behind_another_opens_where_it_was", crate::kept_places::a_wrapped_file_closed_behind_another_opens_where_it_was),
     Test::headless_only("what_a_menu_opens_has_the_keys", crate::kept_places::what_a_menu_opens_has_the_keys),
     Test::headless_only("a_rename_over_files_leaves_you_where_you_were", crate::kept_places::a_rename_over_files_leaves_you_where_you_were),
     Test::headless_only(
@@ -3453,6 +3456,7 @@ fn stopping_lapce_waits_for_the_saves_already_queued() {
             path.to_path_buf(),
             offset,
             floem::kurbo::Vec2::ZERO,
+            None,
         );
     }
     drop(lapce);
