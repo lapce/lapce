@@ -1200,6 +1200,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("ctrl_and_a_click_in_a_terminal_open_the_file_named_there", terminal::ctrl_and_a_click_in_a_terminal_open_the_file_named_there),
     Test::headless_only("a_right_click_on_what_is_selected_in_a_terminal_copies_it", terminal::a_right_click_on_what_is_selected_in_a_terminal_copies_it),
     Test::headless_only("a_single_line_field_is_edited_by_the_pointer", terminal::a_single_line_field_is_edited_by_the_pointer),
+    Test::headless_only("the_wheel_is_the_cursor_keys_of_a_program_on_the_other_screen", crate::terminal::the_wheel_is_the_cursor_keys_of_a_program_on_the_other_screen),
     Test::headless_only("the_cursor_keys_go_by_what_the_terminals_program_asks_for", terminal::the_cursor_keys_go_by_what_the_terminals_program_asks_for),
     Test::headless_only("what_an_input_method_commits_goes_to_a_terminals_program", terminal::what_an_input_method_commits_goes_to_a_terminals_program),
     Test::headless_only("what_is_composed_shows_at_a_terminals_caret", terminal::what_is_composed_shows_at_a_terminals_caret),
