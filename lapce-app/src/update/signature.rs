@@ -3,10 +3,10 @@
 use std::{
     ffi::OsStr,
     path::Path,
-    process::{Command, Output, Stdio},
+    process::{Command, Output},
 };
 
-use super::Failure;
+use super::{Failure, place::LONGEST, program};
 
 /// What an app has to meet to be by the same team and of the same identifier as `app`, or `None` if
 /// `app` is signed by no team, as one that somebody has built.
@@ -50,7 +50,7 @@ pub fn is_signed_as(app: &Path, requirement: &str) -> Result<bool, Failure> {
 
 fn codesign(args: &[&OsStr]) -> Result<Output, Failure> {
     let mut codesign = Command::new("/usr/bin/codesign");
-    let output = codesign.args(args).stdin(Stdio::null()).output();
+    let output = program::output(codesign.args(args), LONGEST);
     output.map_err(|err| {
         tracing::error!("codesign does not run: {err}");
         Failure::NotReleased

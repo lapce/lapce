@@ -436,6 +436,14 @@ impl WindowData {
         window_tabs.get(active).map(|(_, tab)| tab.clone())
     }
 
+    /// Whether the tab in front shows a question. Reactive.
+    pub fn is_asked(&self) -> bool {
+        let tabs = self.window_tabs.get();
+        let front = self.active.get().min(tabs.len().saturating_sub(1));
+        tabs.get(front)
+            .is_some_and(|(_, tab)| tab.alert_data.active.get())
+    }
+
     pub fn move_tab(&self, tab: WindowTabId, to_index: usize) {
         let from_index = self.window_tabs.with_untracked(|tabs| {
             tabs.iter().position(|(_, t)| t.window_tab_id == tab)

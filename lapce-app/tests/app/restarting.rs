@@ -18,7 +18,7 @@ use crate::{
     tests::{
         assert_nothing_asked, editors_on, give_answer, messages, on_disk,
         open_an_untitled_file, open_confirmed, pass_time, replace_with_a_folder,
-        restart, two_files, type_unsaved,
+        restart, two_files, type_unsaved, with_first_tab,
     },
     updating::{Installed, LATEST, NEW, OLD, Server, kinds, release, version_of},
 };
@@ -362,6 +362,56 @@ pub fn a_composition_ends_as_its_window_closes() {
     assert_it_ends_a_composition(WindowEvent::CloseRequested);
 }
 
+/// With no word but that: no empty text comes before it.
+pub fn a_composition_ends_as_input_methods_are_turned_off() {
+    let mut updated = Updated::with_unsaved_text();
+    for moves_the_focus in [false, true] {
+        let text = Ime::Preedit("ni".to_string(), Some((2, 2)));
+        updated.lapce.send_ime(text);
+        updated.ask_while_typing();
+        if moves_the_focus {
+            updated.lapce.press_command_key("f", &[]);
+        }
+        pass_time(&mut updated.lapce, 5000);
+        updated.assert_it_waits();
+        updated.lapce.send_ime(Ime::Disabled);
+        pass_time(&mut updated.lapce, 1000);
+        assert_question(&updated.lapce, "a.txt", RESTART_KEPT);
+        give_answer(&mut updated.lapce, "Cancel");
+        updated.lapce.focus_editor();
+    }
+}
+
+/// A click that is on its way would give an answer to the update's.
+#[track_caller]
+fn assert_it_waits_for_the_answer_to(ask: fn(&mut Lapce), answer: &str) {
+    let mut updated = Updated::with_unsaved_text();
+    updated.ask_while_typing();
+    ask(&mut updated.lapce);
+    pass_time(&mut updated.lapce, 5000);
+    let outline = updated.lapce.snapshot();
+    assert!(outline.contains(answer), "{outline}");
+    assert!(!outline.contains(WITHOUT), "{outline}");
+    give_answer(&mut updated.lapce, "Cancel");
+    pass_time(&mut updated.lapce, 900);
+    updated.assert_it_waits();
+    pass_time(&mut updated.lapce, 100);
+    assert_question(&updated.lapce, "a.txt", RESTART_KEPT);
+}
+
+pub fn an_update_waits_for_the_answer_about_a_tab_that_closes() {
+    let close = |lapce: &mut Lapce| {
+        with_first_tab(lapce, |tab| {
+            tab.main_split.editor_tab_child_close_active();
+        })
+    };
+    assert_it_waits_for_the_answer_to(close, "Don't Save");
+}
+
+pub fn an_update_waits_for_the_answer_about_quitting() {
+    assert_it_waits_for_the_answer_to(quit, "Quit Without Saving");
+}
+
 /// The question comes by itself, and Enter can be meant for the text.
 pub fn enter_gives_no_answer_to_the_updates_question() {
     let mut updated = Updated::with_unsaved_text();
@@ -396,6 +446,12 @@ pub fn quitting_takes_the_place_of_the_updates_question() {
     assert!(outline.contains("Quit Without Saving"), "{outline}");
     assert!(!outline.contains(WITHOUT), "{outline}");
     updated.assert_it_stays();
+    assert!(messages(&updated.lapce).is_empty());
+    // The update ended with its question.
+    updated.lapce.press_key("Escape", &[]);
+    updated.assert_it_stays();
+    assert_eq!(messages(&updated.lapce), [CANCELLED]);
+    quit(&mut updated.lapce);
     answer(&updated.lapce, "Quit Without Saving");
     wait_ended(&mut updated.lapce);
     assert_eq!(version_of(&updated.installed.program()), OLD);

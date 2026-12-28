@@ -3,12 +3,16 @@
 use std::{
     io::{Error, ErrorKind, Result as IoResult},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
+    time::Duration,
 };
 
 use lapce_core::directory::Directory;
 
-use super::{Failure, Folder, Step, step};
+use super::{Failure, Folder, Step, program, step};
+
+/// A program of the system that takes longer does not come to an end.
+pub const LONGEST: Duration = Duration::from_secs(180);
 
 /// The Lapce that an update replaces.
 #[derive(Clone, Debug, PartialEq)]
@@ -317,10 +321,10 @@ fn copy_from_image(
         ])
         .arg(&mounted)
         .arg(image);
-    let copied = run(&mut attach).and_then(|()| {
+    let copied = run(&mut attach, LONGEST).and_then(|()| {
         // It keeps the signature, which is in links and attributes too.
         let mut copy = Command::new("/usr/bin/ditto");
-        run(copy.arg(mounted.join(name)).arg(&new))
+        run(copy.arg(mounted.join(name)).arg(&new), LONGEST)
     });
     let out = folder.take_out_image();
     copied.map_err(|err| match err.to_string() {
@@ -338,13 +342,13 @@ pub fn unmount(mounted: &Path) -> IoResult<()> {
     }
     let detach = |options: &[&str]| {
         let mut detach = Command::new("/usr/bin/hdiutil");
-        run(detach.arg("detach").arg(mounted).args(options))
+        run(detach.arg("detach").arg(mounted).args(options), LONGEST / 6)
     };
     // Something of the system can look at a volume that has just come.
     let mut last = Ok(());
     for (wait, options) in [(0, &[][..]), (300, &[]), (1000, &[]), (0, &["-force"])]
     {
-        std::thread::sleep(std::time::Duration::from_millis(wait));
+        std::thread::sleep(Duration::from_millis(wait));
         last = detach(options);
         // The volume can be gone with an error for the image behind it.
         if last.is_ok() || !is_mounted(mounted) {
@@ -371,8 +375,8 @@ fn is_mounted(path: &Path) -> bool {
 }
 
 /// Runs a program of the system, with what it says as the error.
-fn run(command: &mut Command) -> IoResult<()> {
-    let output = command.stdin(Stdio::null()).output()?;
+fn run(command: &mut Command, bound: Duration) -> IoResult<()> {
+    let output = program::output(command, bound)?;
     match output.status.success() {
         true => Ok(()),
         false => Err(Error::other(

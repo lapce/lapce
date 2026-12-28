@@ -158,6 +158,7 @@ impl AppData {
         };
         let last = self.leaving.borrow().upgrade();
         let is_same = last.is_some_and(|last| last.words.title == leave.words.title);
+        let mut on_cancel = None;
         for window in self.windows.get_untracked().values() {
             for (_, tab) in window.window_tabs.get_untracked() {
                 let alert = &tab.alert_data;
@@ -168,6 +169,8 @@ impl AppData {
                     return;
                 }
                 if asks {
+                    // What the last one was about ends with it, and is told as this one is cancelled.
+                    on_cancel = on_cancel.or(alert.on_cancel.get_untracked());
                     alert.active.set(false);
                 }
             }
@@ -227,15 +230,16 @@ impl AppData {
         front.alert_data.is_leaving.set(true);
         if let Some(cancelled) = cancelled {
             let tab = Rc::downgrade(&front);
-            let say = move || {
+            let say: Rc<dyn Fn()> = Rc::new(move || {
                 let typ = MessageType::INFO;
                 let message = cancelled.to_string();
                 if let Some(tab) = tab.upgrade() {
                     tab.show_message(title, &ShowMessageParams { typ, message });
                 }
-            };
-            front.alert_data.on_cancel.set(Some(Rc::new(say)));
+            });
+            on_cancel = Some(say);
         }
+        front.alert_data.on_cancel.set(on_cancel);
         if let Some(window) = self.active_window() {
             self.bring_forward(window.window_id);
         }
