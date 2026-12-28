@@ -812,8 +812,6 @@ pub fn letters_go_in_at_the_end_of_a_text_whose_lines_wrap() {
     assert_eq!(typed, format!("{text}{}", "a".repeat(15)));
 }
 
-/// The lines a new view shows can be laid out for the first time while the window is laid out, and
-/// their rows then change what is in view.
 /// How far each editor of a.txt is scrolled sideways, from the start of its text.
 fn across(lapce: &Lapce) -> Vec<f64> {
     read_first_tab(lapce, |tab| {
@@ -854,23 +852,44 @@ pub fn a_view_scrolled_sideways_stays_there_over_an_edit_above_it() {
     assert_eq!(across(&lapce), before);
 }
 
+/// Closes a.txt, whose tab is behind another then if `behind`, and opens it again.
+fn open_again(lapce: &mut Lapce, behind: bool) {
+    if behind {
+        lapce.click_node("Label value=\"b.txt\"");
+        lapce.settle();
+    }
+    let (x, y, w, h) = lapce.node_bounds("Tab \"a.txt\"");
+    lapce.click_at_with("middle", x + w / 2.0, y + h / 2.0);
+    lapce.settle();
+    assert!(across(lapce).is_empty(), "a.txt is closed");
+    lapce.click_node("Label value=\"a.txt\"");
+    lapce.settle();
+}
+
 /// A tab that is behind has no place in view, and none is known at its close.
 pub fn a_file_closed_behind_another_tab_opens_at_its_start() {
     let mut lapce = start(false);
     resized_window_layout(&mut lapce, 900, 800);
     put_caret_into_line(&mut lapce, 0);
     let before = across(&lapce);
-    lapce.click_node("Label value=\"b.txt\"");
-    lapce.settle();
-    let (x, y, w, h) = lapce.node_bounds("Tab \"a.txt\"");
-    lapce.click_at_with("middle", x + w / 2.0, y + h / 2.0);
-    lapce.settle();
-    assert!(across(&lapce).is_empty(), "a.txt is closed");
-    lapce.click_node("Label value=\"a.txt\"");
-    lapce.settle();
+    open_again(&mut lapce, true);
     assert_eq!(across(&lapce), before);
 }
 
+pub fn a_file_closed_while_scrolled_sideways_opens_there() {
+    let mut lapce = start(false);
+    resized_window_layout(&mut lapce, 900, 800);
+    put_caret_into_line(&mut lapce, 0);
+    turn_wheel(&lapce, 600.0, 180.0, -1.0, 0.0);
+    lapce.settle();
+    let before = across(&lapce);
+    assert!(before[0] > 20.0, "{before:?}");
+    open_again(&mut lapce, false);
+    assert_eq!(across(&lapce), before);
+}
+
+/// The lines a new view shows can be laid out for the first time while the window is laid out, and
+/// their rows then change what is in view.
 pub fn a_view_at_the_end_of_wrapped_text_is_split() {
     let mut lapce = start(true);
     turn_wheel(&lapce, 600.0, 180.0, 0.0, -400.0);
