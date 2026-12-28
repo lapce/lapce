@@ -1,6 +1,6 @@
 //! Which tab is in front as another one is closed.
 
-use floem::reactive::{SignalGet, SignalUpdate, SignalWith};
+use floem::reactive::{SignalGet, SignalWith};
 use lapce_app::{
     command::InternalCommand,
     editor_tab::{EditorTabChild, EditorTabData},
