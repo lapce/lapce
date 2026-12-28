@@ -6,10 +6,11 @@ use floem::{
 };
 use lapce_app::{
     app::{AppCommand, AppData},
-    command::{InternalCommand, LapceWorkbenchCommand},
+    command::{InternalCommand, LapceWorkbenchCommand, WindowCommand},
     doc::DocContent,
     editor::EditorData,
     main_split::SplitDirection,
+    workspace::LapceWorkspace,
 };
 use lapce_core::{cursor::CursorAffinity, editor::EditType, selection::Selection};
 
@@ -22,15 +23,15 @@ use crate::{
     },
 };
 
-const KEPT: &str = "What you don't save is kept for the next start.";
-const LOST: &str = "What you don't save will be lost.";
+pub const KEPT: &str = "What you don't save is kept for the next start.";
+pub const LOST: &str = "What you don't save will be lost.";
 
-fn ended(lapce: &Lapce) -> bool {
+pub fn ended(lapce: &Lapce) -> bool {
     lapce.with_headless(|lapce| lapce.app.exited())
 }
 
 /// Quits as the command and the menu do, from the window in front.
-fn quit(lapce: &mut Lapce) {
+pub fn quit(lapce: &mut Lapce) {
     lapce.with_app(|app| {
         let tab = app.active_window_tab().expect("a window tab");
         tab.common
@@ -43,7 +44,7 @@ fn quit(lapce: &mut Lapce) {
 }
 
 #[track_caller]
-fn wait_ended(lapce: &mut Lapce) {
+pub fn wait_ended(lapce: &mut Lapce) {
     lapce.wait_until_app("Lapce ends", ended);
 }
 
@@ -62,13 +63,13 @@ fn questions(lapce: &Lapce) -> Vec<(String, String)> {
 }
 
 #[track_caller]
-fn assert_question(lapce: &Lapce, what: &str, message: &str) {
+pub fn assert_question(lapce: &Lapce, what: &str, message: &str) {
     let title = format!("Do you want to save the changes you made to {what}?");
     assert_eq!(questions(lapce), [(title, message.to_string())]);
 }
 
 /// Gives `answer` where the question is, in whichever window.
-fn answer(lapce: &Lapce, answer: &'static str) {
+pub fn answer(lapce: &Lapce, answer: &'static str) {
     lapce.with_app(move |app| {
         let windows = app.windows.get_untracked();
         let mut tabs = windows.values().flat_map(|w| w.window_tabs.get_untracked());
@@ -280,6 +281,20 @@ pub fn quit_says_what_is_lost_of_a_folder_open_in_two_windows() {
     assert_question(&lapce, "2 files", &message);
 }
 
+pub fn quit_says_lost_if_one_of_the_files_is() {
+    let fixture = two_files()
+        .file("other/c.txt", "gamma\n")
+        .file("other/d.txt", "delta\n");
+    let mut lapce = Lapce::start(fixture);
+    open_confirmed(&mut lapce, "a.txt");
+    type_unsaved(&mut lapce, "MINE ");
+    second_window(&mut lapce, "other", "c.txt");
+    second_window(&mut lapce, "other", "d.txt");
+    quit(&mut lapce);
+    let message = format!("a.txt\nc.txt\nd.txt\n\n{LOST}");
+    assert_question(&lapce, "3 files", &message);
+}
+
 pub fn quit_stays_open_when_a_save_fails() {
     let mut lapce = one_unsaved();
     replace_with_a_folder(&mut lapce, "a.txt");
@@ -310,6 +325,55 @@ pub fn quit_asks_about_a_file_that_changed_on_disk_and_goes_on() {
     assert_eq!(on_disk(&lapce, "a.txt").as_deref(), Some("MINE alpha\n"));
 }
 
+pub fn quit_shows_the_window_tab_whose_save_asks() {
+    let mut lapce = Lapce::start(two_files().file("other/c.txt", "gamma\n"));
+    lapce.settle();
+    let folder = lapce.fixture.workspace().join("other");
+    let path = folder.join("c.txt");
+    lapce.with_app(move |app| {
+        let workspace = LapceWorkspace {
+            path: Some(folder),
+            ..Default::default()
+        };
+        let command = WindowCommand::NewWorkspaceTab {
+            workspace,
+            end: true,
+        };
+        let windows = app.windows.get_untracked();
+        let window = windows.values().next().unwrap();
+        window.common.window_command.send(command);
+    });
+    lapce.settle();
+    let to_open = path.clone();
+    lapce.with_app(move |app| {
+        let command = InternalCommand::OpenFile { path: to_open };
+        let tab = app.active_window_tab().unwrap();
+        tab.common.internal_command.send(command);
+    });
+    lapce.wait_until_app("c.txt is read", |lapce| {
+        in_editors(lapce, |_, editor| editor.doc().loaded()) == [true]
+    });
+    type_in(&mut lapce, "c.txt", "MINE ");
+    std::fs::write(path, "theirs\n").unwrap();
+    lapce.run_command("Go To Previous Window Tab");
+    lapce.settle();
+    let active = |lapce: &Lapce| {
+        lapce.with_app(|app| {
+            let windows = app.windows.get_untracked();
+            windows.values().next().unwrap().active.get_untracked()
+        })
+    };
+    assert_eq!(active(&lapce), 0);
+    quit(&mut lapce);
+    answer(&lapce, "Save");
+    lapce.wait_until_app("the question of the file", |lapce| {
+        questions(lapce)
+            .iter()
+            .any(|(title, _)| !title.contains("you made"))
+    });
+    assert_eq!(active(&lapce), 1);
+}
+
 /// Gives the untitled file `path`, as the system's dialog does.
 fn name_the_untitled(lapce: &Lapce, path: Option<&'static str>) {
     let path = path.map(|name| lapce.fixture.workspace().join(name));
@@ -331,6 +395,22 @@ pub fn quit_saves_an_untitled_file_by_its_new_name() {
     name_the_untitled(&lapce, Some("new.txt"));
     wait_ended(&mut lapce);
     assert_eq!(on_disk(&lapce, "new.txt").as_deref(), Some("NEW"));
+}
+
+pub fn quit_names_an_untitled_file_in_two_groups_once() {
+    let mut lapce = Lapce::start(two_files());
+    open_an_untitled_file(&mut lapce);
+    lapce.focus_editor();
+    lapce.type_text("NEW");
+    with_first_tab(&mut lapce, |tab| {
+        tab.main_split.split_active(SplitDirection::Vertical);
+    });
+    let texts = in_editors(&lapce, |_, editor| {
+        editor.doc().buffer.with_untracked(|b| b.to_string())
+    });
+    assert_eq!(texts, ["NEW", "NEW"]);
+    quit(&mut lapce);
+    assert_question(&lapce, "Untitled-1", KEPT);
 }
 
 pub fn quit_stays_open_when_an_untitled_file_gets_no_name() {
@@ -543,4 +623,24 @@ pub fn the_menu_bar_leaves_the_key_to_a_command_under_a_condition() {
 #[cfg(target_os = "macos")]
 pub fn the_menu_bar_leaves_the_key_to_a_command_of_two_presses() {
     assert_left_to_another("key = \"Meta+q x\"");
+}
+
+/// The menu bar's key works whatever has the focus.
+#[cfg(target_os = "macos")]
+#[track_caller]
+fn assert_no_key_under(condition: &str) {
+    let quit = format!("command = \"quit\"\nkey = \"Meta+q\"\n{condition}");
+    let without = "command = \"-quit\"\nkey = \"Meta+q\"";
+    let keymaps = format!("[[keymaps]]\n{without}\n[[keymaps]]\n{quit}\n");
+    assert_eq!(quit_key(&keymaps), None);
+}
+
+#[cfg(target_os = "macos")]
+pub fn the_menu_bar_has_no_key_that_quit_has_under_a_condition() {
+    assert_no_key_under("when = \"editor_focus\"");
+}
+
+#[cfg(target_os = "macos")]
+pub fn the_menu_bar_has_no_key_that_quit_has_in_one_mode() {
+    assert_no_key_under("mode = \"i\"");
 }
