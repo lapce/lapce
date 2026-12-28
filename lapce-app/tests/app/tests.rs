@@ -230,6 +230,9 @@ pub const ALL: &[Test] = &[
         tab_from_settings_never_reaches_the_root_editors_terminals_or_panels,
     ),
     Test::headless_only("space_sets_a_checkbox_in_the_settings", space_sets_a_checkbox_in_the_settings),
+    Test::headless_only("a_checkbox_in_the_settings_is_as_wide_as_its_words", a_checkbox_in_the_settings_is_as_wide_as_its_words),
+    Test::headless_only("a_tab_has_its_close_button_at_the_left", || a_tab_has_its_close_button_at("Left")),
+    Test::headless_only("a_tab_has_its_close_button_at_the_right", || a_tab_has_its_close_button_at("Right")),
     Test::headless_only(
         "a_keyboard_focused_checkbox_shows_the_ring_and_a_clicked_one_does_not",
         a_keyboard_focused_checkbox_shows_the_ring_and_a_clicked_one_does_not,
@@ -6240,6 +6243,80 @@ fn space_sets_a_checkbox_in_the_settings() {
         lapce.settle();
         assert_eq!(is_checked(&mut lapce), checked);
     }
+}
+
+fn a_checkbox_in_the_settings_is_as_wide_as_its_words() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    resized_window_layout(&mut lapce, 1200, 900);
+    lapce.run_command("Open Settings");
+    lapce.scroll_into_view("CheckBox");
+    lapce.settle();
+    let is_checked = |lapce: &mut Lapce| {
+        let outline = lapce.snapshot();
+        let node = nodes(&outline).find(|node| node.starts_with("CheckBox"));
+        node.expect("a checkbox").contains(" checked")
+    };
+    let before = is_checked(&mut lapce);
+    let (x, y, w, h) =
+        lapce.node_bounds("Label value=\"Enable modal editing (Vim like)\"");
+    let (page_x, _, page_w, _) = lapce.node_bounds("Group \"Settings\"");
+    let middle = y + h / 2.0;
+    let end = x + w;
+    assert!(
+        page_x + page_w > end + 200.0,
+        "there is room beside the words"
+    );
+    for beside in [end + 20.0, page_x + page_w - 40.0] {
+        lapce.click_at(beside, middle);
+        lapce.settle();
+        assert_eq!(is_checked(&mut lapce), before, "a click at {beside}");
+    }
+    lapce.click_at(end - 5.0, middle);
+    lapce.settle();
+    assert_eq!(is_checked(&mut lapce), !before, "a click on the last word");
+    let (x, y, w, h) = lapce.node_bounds("CheckBox");
+    lapce.click_at(x + w / 2.0, y + h / 2.0);
+    lapce.settle();
+    assert_eq!(is_checked(&mut lapce), before, "a click on the box");
+}
+
+fn a_tab_has_its_close_button_at(side: &str) {
+    let settings = format!("[ui]\ntab-close-button = \"{side}\"\n");
+    let fixture = Fixture::new().file("a.txt", "alpha\n");
+    let mut lapce = Lapce::start(fixture.settings(&settings));
+    editor_on_a_txt(&mut lapce);
+    let outline = lapce.snapshot();
+    let tab = bounds(&node_line(&outline, "Tab \"a.txt\"")).unwrap();
+    let under = subtree(&outline, "Tab \"a.txt\"").unwrap();
+    let of = |start: &str| {
+        let node = under.iter().find(|node| node.starts_with(start));
+        bounds(node.unwrap_or_else(|| panic!("{start} in:\n{outline}"))).unwrap()
+    };
+    let close = of("Button \"Close\"");
+    let name = of("Label value=\"a.txt\"");
+    assert_eq!(
+        close.0 < name.0,
+        side == "Left",
+        "{side}: {close:?}, {name:?}"
+    );
+    for (x, y, w, h) in [close, name] {
+        assert!(
+            x >= tab.0
+                && y >= tab.1
+                && x + w <= tab.0 + tab.2
+                && y + h <= tab.1 + tab.3,
+            "{side}: {:?} is in {tab:?}",
+            (x, y, w, h)
+        );
+    }
+    // The icon has the side that is left.
+    let icon_w = tab.0 + tab.2 - (name.0 + name.2);
+    let before = name.0 - tab.0;
+    assert!(icon_w > 15.0 && before > 15.0, "{side}: {before}, {icon_w}");
+    lapce.click_at(close.0 + close.2 / 2.0, close.1 + close.3 / 2.0);
+    lapce.settle();
+    let outline = lapce.snapshot();
+    assert!(!has_node(&outline, "Tab \"a.txt\""), "{side}:\n{outline}");
 }
 
 fn a_keyboard_focused_checkbox_shows_the_ring_and_a_clicked_one_does_not() {

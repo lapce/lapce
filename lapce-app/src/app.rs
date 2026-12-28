@@ -1086,24 +1086,27 @@ fn editor_tab_header(
                 hovered.set(false);
             });
 
+            // Without a row, one placed left of the one before it goes to the next row.
+            let in_tab_column = |s: Style, column| {
+                let only = |line| Line {
+                    start: style_helpers::line(line),
+                    end: style_helpers::span(1),
+                };
+                s.grid_column(only(column)).grid_row(only(1))
+            };
+
             Stack::new()
                 .children((
                     tab_icon.style(move |s| {
                         let tab_close_button = config.get().ui.tab_close_button;
                         s.apply_if(tab_close_button == TabCloseButton::Left, |s| {
-                            s.grid_column(Line {
-                                start: style_helpers::line(3),
-                                end: style_helpers::span(1),
-                            })
+                            in_tab_column(s, 3)
                         })
                     }),
                     tab_content.style(move |s| {
                         let tab_close_button = config.get().ui.tab_close_button;
                         s.apply_if(tab_close_button == TabCloseButton::Left, |s| {
-                            s.grid_column(Line {
-                                start: style_helpers::line(2),
-                                end: style_helpers::span(1),
-                            })
+                            in_tab_column(s, 2)
                         })
                         .apply_if(tab_close_button == TabCloseButton::Off, |s| {
                             s.padding_right(4.)
@@ -1112,10 +1115,7 @@ fn editor_tab_header(
                     tab_close_button.style(move |s| {
                         let tab_close_button = config.get().ui.tab_close_button;
                         s.apply_if(tab_close_button == TabCloseButton::Left, |s| {
-                            s.grid_column(Line {
-                                start: style_helpers::line(1),
-                                end: style_helpers::span(1),
-                            })
+                            in_tab_column(s, 1)
                         })
                         .apply_if(tab_close_button == TabCloseButton::Off, |s| {
                             s.hide()

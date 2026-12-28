@@ -154,6 +154,8 @@
 - Fix the gigabytes of memory taken to compare a file with its last commit, or the two sides of a diff, where tens of thousands of lines had changed
 - Fix Lapce's windows having no icon of their own in a Wayland dock. On X11 the window class is `dev.lapce.lapce` now, no longer `lapce`
 - Fix a crash, or the terminals being closed, on moving the terminal panel to another side (<https://github.com/lapce/lapce/issues/3338>)
+- Fix the tabs without an icon and a close button with "Tab Close Button" at Left
+- Fix a click far to the right of a check box in the settings setting it
 - Fix Ctrl+W on Linux and Windows not closing the settings and the other tabs without an editor
 - Fix a split terminal starting another shell than the default profile's
 - Closing one debug terminal of a split ends its debug session, as closing its tab does

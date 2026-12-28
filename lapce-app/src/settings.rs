@@ -13,7 +13,7 @@ use floem::{
         Effect, Memo, ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate,
         SignalWith,
     },
-    style::CursorStyle,
+    style::{AlignItems, CursorStyle},
     text::{Attrs, AttrsList, FamilyOwned, TextBoxEdge, TextLayout},
     ui_events::keyboard::{Key, Modifiers, NamedKey},
     views::{
@@ -733,6 +733,13 @@ fn settings_item_view(
         }
     };
 
+    // A click on it sets the box: it is no wider than the box and its words.
+    let box_and_words = Stack::new().style(move |s| {
+        s.apply_if(is_ticked.is_some(), |s| {
+            s.align_self(AlignItems::START).max_width_full()
+        })
+    });
+
     Stack::new()
         .children((
             Label::new(move || item.name.clone()).style(move |s| {
@@ -743,7 +750,7 @@ fn settings_item_view(
                     .line_height(1.8)
                     .font_size(config.get().ui.font_size() as f32 + 1.0)
             }),
-            Stack::new().children((
+            box_and_words.children((
                 Label::new(move || item.description.clone()).style(move |s| {
                     s.min_width(0.0)
                         .max_width_full()
