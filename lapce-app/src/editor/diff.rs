@@ -255,8 +255,7 @@ impl DiffEditorData {
 
     /// Goes to the difference that one comes to first with `step`, now or once they are known.
     pub fn start_at(&self, step: Step) {
-        let is_known = !self.right.kind.with_untracked(EditorViewKind::is_normal);
-        if is_known {
+        if self.is_compared() {
             go_to_first_once_laid_out(self.side_in_front().clone(), step);
         } else {
             self.starts_at.set(Some(step));
@@ -265,10 +264,21 @@ impl DiffEditorData {
 
     /// Whether its differences are still to come. They never do for a text that cannot be read.
     pub fn is_to_be_compared(&self) -> bool {
-        self.right.kind.with_untracked(EditorViewKind::is_normal)
-            && ![&self.left, &self.right]
+        let sides = [&self.left, &self.right];
+        !self.is_compared()
+            && !sides.iter().any(|side| side.doc().is_unreadable.get())
+    }
+
+    /// Whether its differences are those of its two files. Before one of them has been read the
+    /// other stands beside an empty text.
+    fn is_compared(&self) -> bool {
+        let sides = [&self.left, &self.right];
+        self.shown_of.borrow().as_ref().is_some_and(|texts| {
+            texts
                 .iter()
-                .any(|side| side.doc().is_unreadable.get())
+                .zip(sides)
+                .all(|(text, side)| text.of.0 == side.doc().buffer_id)
+        })
     }
 
     /// Has the caret on the other side, beside the line it is in. Not where that side has no line.

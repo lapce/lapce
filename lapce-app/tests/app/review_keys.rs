@@ -9,6 +9,7 @@ use lapce_app::{
     caret_note::Why,
     command::{InternalCommand, LapceWorkbenchCommand},
     config::LapceConfig,
+    doc::{DocContent, DocHistory},
     editor::{
         EditorData,
         reading::{block_of, mode_to_read},
@@ -481,8 +482,8 @@ pub fn a_letter_does_something_with_several_selections_too() {
     turn_on(&mut lapce);
     let select_two = |lapce: &mut Lapce| {
         put_caret(lapce, 3);
-        lapce.press_key("d", &["ctrl"]);
-        lapce.press_key("d", &["ctrl"]);
+        lapce.press_command_key("d", &[]);
+        lapce.press_command_key("d", &[]);
         lapce.settle();
         let two = seen(lapce).selected.map(|selected| selected.len());
         assert_eq!(two, Some(2));
@@ -501,6 +502,7 @@ pub fn a_letter_does_something_with_several_selections_too() {
             active(tab).inline_find.get_untracked().is_some()
         });
         assert!(!waits, "{keys}");
+        assert!(matches!(cursor(&lapce), CursorMode::Insert(_)), "{keys}");
         if keys != "fq" {
             press(&mut lapce, "l");
             assert_eq!(seen(&lapce).caret, found + 1, "{keys}");
@@ -510,7 +512,7 @@ pub fn a_letter_does_something_with_several_selections_too() {
     select_two(&mut lapce);
     let clipboard =
         |lapce: &Lapce| read_first_tab(lapce, |_| floem::Clipboard::get_contents());
-    lapce.press_key("c", &["ctrl"]);
+    lapce.press_command_key("c", &[]);
     lapce.settle();
     let copied = clipboard(&lapce).unwrap();
     assert_eq!(copied.matches("one").count(), 2);
@@ -684,6 +686,49 @@ pub fn a_press_while_a_difference_loads_passes_no_change() {
             assert!(active(tab).diff_rows().is_none());
             assert!(tab.common.caret_note.get_untracked().is_none());
         }
+    });
+    place(&mut lapce, ("b.txt", true, 2));
+    assert_eq!(told(&lapce), None);
+}
+
+/// The file is there before its old text, and stands beside an empty one till then.
+pub fn a_press_before_the_old_text_is_there_passes_no_change() {
+    let mut lapce = start(two_changed_files());
+    open_confirmed(&mut lapce, "b.txt");
+    turn_on(&mut lapce);
+    lapce.wait_until_app("the files", |lapce| {
+        read_first_tab(lapce, |tab| tab.review.active_in_list().is_some())
+    });
+    let old = |tab: &WindowTabData| tab.main_split.active_diff().unwrap().left.doc();
+    // An answer to another version than the one there is now is dropped.
+    let version = read_first_tab(&lapce, move |tab| {
+        tab.key_down(&key_event('J'));
+        let old = old(tab);
+        assert!(!old.loaded());
+        let content = old.content.get_untracked();
+        let DocContent::History(history) = content.clone() else {
+            panic!("no old text")
+        };
+        let version = "another".to_string();
+        let path = history.path.clone();
+        old.content
+            .set(DocContent::History(DocHistory { path, version }));
+        history.version
+    });
+    lapce.wait_until_app("the file beside nothing", |lapce| {
+        read_first_tab(lapce, |tab| active(tab).diff_rows().is_some())
+    });
+    lapce.settle();
+    for _ in 0..2 {
+        press(&mut lapce, "J");
+        assert_eq!(told(&lapce), None);
+    }
+    read_first_tab(&lapce, move |tab| {
+        let old = old(tab);
+        assert!(!old.loaded());
+        let path = active(tab).doc().content.get_untracked().path().cloned();
+        let path = path.unwrap();
+        old.show_version(DocHistory { path, version });
     });
     place(&mut lapce, ("b.txt", true, 2));
     assert_eq!(told(&lapce), None);
@@ -925,6 +970,25 @@ pub fn modal_editing_can_be_turned_on_and_off_in_review() {
     lapce.press_key("Escape", &[]);
     lapce.settle();
     word(&mut lapce, "Review");
+    // Of several selections the last one's caret stays, and nothing waits for a motion.
+    put_caret(&mut lapce, 3);
+    lapce.press_command_key("d", &[]);
+    lapce.press_command_key("d", &[]);
+    lapce.settle();
+    set_modal(&mut lapce, true);
+    assert!(matches!(cursor(&lapce), CursorMode::Normal { .. }));
+    assert_eq!(seen(&lapce).caret, TEXT.find("one }").unwrap() + 3);
+    press(&mut lapce, "y");
+    let waits = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| {
+            active(tab)
+                .cursor()
+                .with_untracked(|c| c.motion_mode.is_some())
+        })
+    };
+    assert!(waits(&lapce));
+    set_modal(&mut lapce, false);
+    assert!(!waits(&lapce));
     press(&mut lapce, "x");
     assert!(note(&lapce).is_some());
     assert_eq!(active_editor_text(&lapce), text);
