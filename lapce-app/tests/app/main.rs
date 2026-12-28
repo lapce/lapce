@@ -35,6 +35,7 @@ mod source_control;
 mod terminal;
 mod tests;
 mod typed_shortcut;
+mod unified;
 mod unsaved_diff;
 mod wrapped;
 

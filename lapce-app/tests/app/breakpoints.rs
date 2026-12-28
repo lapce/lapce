@@ -170,6 +170,85 @@ pub fn a_breakpoint_out_of_view_has_no_mark_at_the_first_line() {
     assert_eq!(count_nodes(&lapce.snapshot(), mark), 0, "at the top");
 }
 
+/// Two lines are other ones, 20 and 150, so that the file's lines are not those of the column.
+pub fn a_breakpoint_is_on_the_files_line_in_one_column() {
+    use crate::{
+        review_files::files,
+        review_on::active,
+        unified::{open_as, put_caret_on, scroll_to_row, seat, show_as},
+    };
+    use lapce_app::editor::{diff_rows::Side, unified::DiffView};
+
+    let fixture = files(&["a.txt"], &[]);
+    let mut lapce = open_as(fixture, "a.txt", DiffView::Unified);
+    let mark = "Image \"Breakpoint\"";
+    let (left, _) = texts(&mut lapce)[0];
+    let origin =
+        read_first_tab(&lapce, |tab| active(tab).window_origin().get_untracked().y);
+    for view in [DiffView::Unified, DiffView::FullFile] {
+        show_as(&mut lapce, view);
+        // On an added line, an equal one below it, and a removed one.
+        for (side, line, wanted) in [
+            (Side::Right, 150, vec![149]),
+            (Side::Right, 152, vec![151]),
+            (Side::Left, 150, vec![]),
+        ] {
+            put_caret_on(&mut lapce, side, line, 0);
+            let y = origin + seat(&lapce).y + 0.5 * LINE;
+            // The mark's own place, the lens's one, and the old numbers.
+            for x in [15.0, 38.0, 60.0] {
+                let x = left - gutter(&lapce) + x;
+                for wanted in [&wanted, &vec![]] {
+                    click(&mut lapce, x, y);
+                    assert_eq!(breakpoints(&lapce), *wanted, "{side:?} {line} {x}");
+                    let outline = lapce.snapshot();
+                    let marks: Vec<_> = nodes(&outline)
+                        .filter(|node| node.starts_with(mark))
+                        .filter_map(bounds)
+                        .collect();
+                    assert_eq!(marks.len(), wanted.len());
+                    for (_, top, _, height) in marks {
+                        assert!((top + height / 2.0 - y).abs() < 2.0, "{top}, {y}");
+                    }
+                }
+            }
+            for wanted in [&wanted, &vec![]] {
+                lapce.run_command("Toggle Breakpoint");
+                lapce.settle();
+                assert_eq!(breakpoints(&lapce), *wanted, "{side:?} {line}");
+            }
+        }
+    }
+
+    // Line 90 is hidden once the view is another.
+    put_caret_on(&mut lapce, Side::Right, 20, 0);
+    scroll_to_row(&mut lapce, 80);
+    let x = left - gutter(&lapce) + 15.0;
+    // The removed line is one more above it.
+    click(&mut lapce, x, origin + 10.5 * LINE);
+    show_as(&mut lapce, DiffView::Unified);
+    lapce.settle();
+    assert_eq!(breakpoints(&lapce), [89]);
+    assert_eq!(count_nodes(&lapce.snapshot(), mark), 0);
+    // Beside the bar.
+    let y = read_first_tab(&lapce, |tab| {
+        let editor = active(tab);
+        let (rows, _) = editor.diff_rows().unwrap();
+        let bar = rows.with_untracked(|rows| rows.bars().next().unwrap().0);
+        bar as f64 * LINE - editor.viewport().get_untracked().y0
+    });
+    click(&mut lapce, x, origin + y + 0.5 * LINE);
+    assert_eq!(breakpoints(&lapce), [89]);
+}
+
+/// How wide the part is left of the text.
+fn gutter(lapce: &Lapce) -> f64 {
+    read_first_tab(lapce, |tab| {
+        let editor = crate::review_on::active(tab);
+        editor.window_origin().get_untracked().x
+    }) - 250.0
+}
+
 /// How many actions the list has that is open, if one is.
 fn listed(lapce: &Lapce) -> Option<usize> {
     read_first_tab(lapce, |tab| {

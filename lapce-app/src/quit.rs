@@ -197,7 +197,9 @@ impl AppData {
                             (name.to_string_lossy().into_owned(), Some(path))
                         }
                         DocContent::Scratch { name, .. } => (name, None),
-                        DocContent::Local | DocContent::History(_) => continue,
+                        DocContent::Local
+                        | DocContent::History(_)
+                        | DocContent::Both { .. } => continue,
                     };
                     all.push(Unsaved {
                         window: window.clone(),

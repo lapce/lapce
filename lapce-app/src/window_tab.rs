@@ -76,6 +76,7 @@ use crate::{
         EditorData, InlineFindDirection,
         location::{EditorLocation, EditorPosition},
         reading::mode_to_read,
+        unified::DiffView,
     },
     editor_tab::EditorTabChild,
     file_explorer::data::FileExplorerData,
@@ -176,6 +177,8 @@ pub struct CommonData {
     pub window_common: Rc<WindowCommonData>,
     /// There while review is on.
     pub reviewing: RwSignal<Option<Reviewing>>,
+    /// How each difference of the window tab is shown.
+    pub diff_view: RwSignal<DiffView>,
     pub caret_note: RwSignal<Option<CaretNote>>,
     /// The note's place in the window.
     pub caret_note_rect: RwSignal<Rect>,
@@ -505,6 +508,12 @@ impl WindowTabData {
             window_common: window_common.clone(),
             reviewing: cx.create_rw_signal(
                 workspace_info.as_ref().and_then(|info| info.reviewing),
+            ),
+            diff_view: cx.create_rw_signal(
+                workspace_info
+                    .as_ref()
+                    .and_then(|info| info.diff_view)
+                    .unwrap_or_else(|| LapceDb::global().get_diff_view()),
             ),
             caret_note: cx.create_rw_signal(None),
             caret_note_rect: cx.create_rw_signal(Rect::ZERO),
@@ -987,7 +996,7 @@ impl WindowTabData {
             }
             RevealActiveFileInFileExplorer => {
                 if let Some(editor_data) = self.main_split.active_editor.get() {
-                    let doc = editor_data.doc();
+                    let doc = editor_data.file_doc();
                     let path = if let DocContent::File { path, .. } =
                         doc.content.get_untracked()
                     {
@@ -1354,6 +1363,13 @@ impl WindowTabData {
                 self.palette.run(PaletteKind::Language);
             }
             ChangeFileLineEnding => {
+                let editor = self.main_split.active_editor.get_untracked();
+                if let Some(editor) = editor.filter(|on| on.doc().is_of_both())
+                    && let Some(why) = editor.read_only()
+                {
+                    editor.show_note(Why::ReadOnly(why));
+                    return;
+                }
                 self.palette.run(PaletteKind::LineEnding);
             }
             DiffFiles => self.palette.run(PaletteKind::DiffFiles),
@@ -1572,6 +1588,10 @@ impl WindowTabData {
             }
             ReviewNextFile => self.review_step(Step::Next),
             ReviewPreviousFile => self.review_step(Step::Previous),
+            DiffSideBySide => self.show_diffs_as(|_| DiffView::SideBySide),
+            DiffUnified => self.show_diffs_as(|_| DiffView::Unified),
+            DiffFullFile => self.show_diffs_as(|_| DiffView::FullFile),
+            NextDiffView => self.show_diffs_as(DiffView::next),
             OtherSideOfDiff => {
                 if let Some(diff) = Effect::untrack(|| self.main_split.active_diff())
                 {
@@ -1678,7 +1698,7 @@ impl WindowTabData {
                         .section_open(PanelSection::FileExplorer).update(|x| {
                         *x = true;
                     });
-                    if let DocContent::File {path, ..} = editor_data.doc().content.get_untracked() {
+                    if let DocContent::File {path, ..} = editor_data.file_doc().content.get_untracked() {
                         self.file_explorer.reveal_in_file_tree(path);
                     }
                 }
@@ -1694,7 +1714,7 @@ impl WindowTabData {
                 if let Some(editor_data) =
                     self.main_split.active_editor.get_untracked()
                 {
-                    if let DocContent::File {path, ..} = editor_data.doc().content.get_untracked() {
+                    if let DocContent::File {path, ..} = editor_data.file_doc().content.get_untracked() {
                         let path = path.parent().unwrap_or(&path);
                         if !path.exists() {
                             return;
@@ -1767,16 +1787,9 @@ impl WindowTabData {
                 if let Some(editor_data) =
                     self.main_split.active_editor.get_untracked()
                 {
-                    let doc = editor_data.doc();
-                    let path = match if doc.loaded() {
-                        doc.content.with_untracked(|c| c.path().cloned())
-                    } else {
-                        None
-                    } {
-                        Some(path) => path,
-                        None => return,
+                    let Some((path, offset)) = editor_data.place_in_file() else {
+                        return;
                     };
-                    let offset = editor_data.cursor().with_untracked(|c| c.offset());
                     let internal_command = self.common.internal_command;
 
                     internal_command.send(InternalCommand::MakeConfirmed);
@@ -2869,6 +2882,7 @@ impl WindowTabData {
             review_base: self.review.choice_untracked(),
             commit_message: self.source_control.message.get_untracked(),
             reviewing: self.common.reviewing.get_untracked(),
+            diff_view: Some(self.common.diff_view.get_untracked()),
         }
     }
 
@@ -3190,6 +3204,24 @@ impl WindowTabData {
             message: ReadOnly::InReview.words().to_string(),
         };
         self.show_message("Review Changes", &message);
+    }
+
+    /// Chooses the view of the differences, unless the active one has one alone.
+    fn show_diffs_as(&self, view: impl FnOnce(DiffView) -> DiffView) {
+        let diff = Effect::untrack(|| self.main_split.active_diff());
+        if let Some(diff) = diff
+            && let Some(only) = diff.only_view.get_untracked()
+        {
+            let editor = Effect::untrack(|| diff.editor_in_front().clone());
+            editor.show_note(Why::OnlyView(only));
+            return;
+        }
+        let before = self.common.diff_view.get_untracked();
+        let view = view(before);
+        if view != before {
+            self.common.diff_view.set(view);
+        }
+        LapceDb::global().save_diff_view(view);
     }
 
     /// A key or a press of the pointer takes the note under the caret away.
@@ -3536,7 +3568,7 @@ impl WindowTabData {
         let Some(editor) = self.main_split.active_editor.get_untracked() else {
             return;
         };
-        let doc = editor.doc();
+        let doc = editor.file_doc();
         // The old text of a diff is a commit's, as the link is, by the name it has there.
         let DocHistory { path, version } = match doc.content.get_untracked() {
             DocContent::File { path, .. } => DocHistory {
@@ -3550,7 +3582,9 @@ impl WindowTabData {
                 }
                 history
             }
-            DocContent::Local | DocContent::Scratch { .. } => return,
+            DocContent::Local
+            | DocContent::Scratch { .. }
+            | DocContent::Both { .. } => return,
         };
         let (start, end, ends_before) = editor.cursor().with_untracked(|cursor| {
             let caret = cursor.offset();
@@ -3560,6 +3594,7 @@ impl WindowTabData {
                 .unwrap_or((caret, caret, cursor.affinity()));
             (start.min(end), start.max(end), cursor.is_insert())
         });
+        let [start, end] = [start, end].map(|offset| editor.offset_in_file(offset));
         let (first, last) = doc.buffer.with_untracked(|buffer| {
             let (first, last) =
                 (buffer.line_of_offset(start), buffer.line_of_offset(end));

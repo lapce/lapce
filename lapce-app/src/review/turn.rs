@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use super::{compared_with, find};
 use crate::{
     doc::{Doc, DocContent, DocHistory},
-    editor::{diff::DiffEditorData, location::EditorLocation},
+    editor::{diff::DiffEditorData, location::EditorLocation, unified::DiffView},
     editor_tab::{EditorTabChild, EditorTabData},
     id::DiffEditorId,
     main_split::MainSplitData,
@@ -255,13 +255,16 @@ impl MainSplitData {
     }
 
     /// Review is over: its differences become the files, but for those from the list if that is
-    /// still in front, and for files that are not on the disk.
+    /// still in front, and for files that are not on the disk. A list's own difference stays as it
+    /// was opened, side by side.
     pub fn turn_back(&self, list_is_in_front: bool) {
         let diffs = self.diff_editors.get_untracked();
+        let view = self.common.diff_view.get_untracked();
+        let is_one_column = view != DiffView::SideBySide;
         for diff in diffs.values() {
             let turns = match diff.origin.get() {
                 DiffOrigin::Elsewhere => false,
-                DiffOrigin::List => !list_is_in_front,
+                DiffOrigin::List => !list_is_in_front || is_one_column,
                 DiffOrigin::File => true,
             };
             if !turns {
@@ -275,6 +278,19 @@ impl MainSplitData {
                 }
             });
         }
+    }
+
+    /// Has the difference that is the active tab become the file, at the caret's line.
+    pub fn open_active_as_file(&self) {
+        let Some(diff) = Effect::untrack(|| self.active_diff()) else {
+            return;
+        };
+        let main_split = self.clone();
+        let id = diff.id;
+        let doc = Effect::untrack(|| diff.editor_in_front().doc());
+        doc.when_both_are_current(diff.scope, move || {
+            main_split.turn_into_file(id);
+        });
     }
 
     fn turn_into_file(&self, id: DiffEditorId) {

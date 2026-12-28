@@ -46,7 +46,8 @@ use crate::{
     doc::{Doc, DocContent, DocHistory},
     editor::{
         EditorData,
-        diff::DiffEditorData,
+        diff::{DiffEditorData, Front},
+        diff_rows::Side,
         location::{EditorLocation, EditorPosition},
         reading::Reading,
     },
@@ -522,11 +523,7 @@ impl MainSplitData {
                     let diff_editor = diff_editors.with(|diff_editors| {
                         diff_editors.get(&diff_editor_id).cloned()
                     })?;
-                    if diff_editor.focus_right.get() {
-                        diff_editor.right
-                    } else {
-                        diff_editor.left
-                    }
+                    diff_editor.editor_in_front().clone()
                 }
                 _ => return None,
             };
@@ -625,11 +622,7 @@ impl MainSplitData {
                 let diff_editor = self.diff_editors.with(|diff_editors| {
                     diff_editors.get(diff_editor_id).cloned()
                 })?;
-                if diff_editor.focus_right.get() {
-                    diff_editor.right
-                } else {
-                    diff_editor.left
-                }
+                diff_editor.editor_in_front().clone()
             }
             _ => return Some(FocusTarget::EditorTabChild(child)),
         };
@@ -672,27 +665,22 @@ impl MainSplitData {
     /// it is one, untracked. Find focus is on with `find`, and replace focus as `find` holds.
     /// False when no editor tab shows it.
     pub fn focus_editor(&self, editor: EditorId, find: Option<bool>) -> bool {
-        let side = self.diff_editors.with_untracked(|diff_editors| {
-            diff_editors.values().find_map(|diff_editor| {
-                if diff_editor.left.id() == editor {
-                    Some((diff_editor.clone(), false))
-                } else if diff_editor.right.id() == editor {
-                    Some((diff_editor.clone(), true))
-                } else {
-                    None
-                }
+        let of_a_diff = self.diff_editors.with_untracked(|diffs| {
+            diffs.values().find_map(|diff| {
+                let data = diff.editors().find(|data| data.id() == editor)?;
+                Some((diff.clone(), data.clone()))
             })
         });
-        let (data, child, side) = match side {
-            Some((diff_editor, right)) => (
-                if right {
-                    diff_editor.right.clone()
-                } else {
-                    diff_editor.left.clone()
-                },
-                EditorTabChild::DiffEditor(diff_editor.id),
-                Some((diff_editor.focus_right, right)),
-            ),
+        let (data, child, side) = match of_a_diff {
+            Some((diff, data)) => {
+                let is_right = data == diff.right;
+                let is_side = is_right || data == diff.left;
+                (
+                    data,
+                    EditorTabChild::DiffEditor(diff.id),
+                    is_side.then_some((diff.focus_right, is_right)),
+                )
+            }
             None => {
                 let Some(data) = self.editors.editor_untracked(editor) else {
                     return false;
@@ -738,11 +726,7 @@ impl MainSplitData {
                     self.diff_editors.with_untracked(|diff_editors| {
                         diff_editors.get(&diff_editor_id).cloned()
                     })?;
-                Some(if diff_editor.focus_right.get_untracked() {
-                    diff_editor.right
-                } else {
-                    diff_editor.left
-                })
+                Some(Effect::untrack(|| diff_editor.editor_in_front().clone()))
             }
             EditorTabChild::Settings(_) => None,
             EditorTabChild::ThemeColorSettings(_) => None,
@@ -753,14 +737,9 @@ impl MainSplitData {
 
     fn save_current_jump_location(&self) -> bool {
         if let Some(editor) = self.active_editor.get_untracked() {
-            let (cursor, viewport) = (editor.cursor(), editor.viewport());
-            let path = editor
-                .doc()
-                .content
-                .with_untracked(|content| content.path().cloned());
-            if let Some(path) = path {
-                let offset = cursor.with_untracked(|c| c.offset());
-                let scroll_offset = viewport.get_untracked().origin().to_vec2();
+            if let Some((path, offset)) = editor.place_in_file() {
+                let scroll_offset =
+                    editor.viewport().get_untracked().origin().to_vec2();
                 // The rows of a difference are not those of the file, which it can be by then.
                 let is_of_the_file = editor.diff_rows().is_none()
                     || !self.common.is_reviewing_untracked();
@@ -1024,6 +1003,19 @@ impl MainSplitData {
         self.let_go_of_head(&left);
         self.let_go_of_head(&right);
         diff
+    }
+
+    /// The diff that `editor` is the only editor of that is shown, or the one at the right.
+    pub fn diff_that_ends_with(
+        &self,
+        editor: &EditorData,
+    ) -> Option<DiffEditorData> {
+        let (_, id) = editor.diff_editor_id.get_untracked()?;
+        let diff = self
+            .diff_editors
+            .with_untracked(|diffs| diffs.get(&id).cloned())?;
+        let front = Effect::untrack(|| diff.front());
+        (front != Front::Sides || *editor == diff.right).then_some(diff)
     }
 
     /// The diff that is the active tab, tracked.
@@ -1739,8 +1731,9 @@ impl MainSplitData {
             .unwrap();
         if let Some(diff_editor) = removed {
             diff_editor.save_doc_position();
-            self.editors.remove(diff_editor.right.editor.id());
-            self.editors.remove(diff_editor.left.editor.id());
+            for editor in diff_editor.editors() {
+                self.editors.remove(editor.id());
+            }
             // Here and not as its view goes: a view goes too when the diff is moved, and a diff
             // that was never shown has none. Its effects read the documents, so it is first.
             dispose_after_update(diff_editor.scope);
@@ -2320,6 +2313,7 @@ impl MainSplitData {
             EditorTabChild::DiffEditor(diff_editor_id) => {
                 self.diff_editors.with_untracked(|diff_editors| {
                     let diff = diff_editors.get(diff_editor_id)?;
+                    // The one column has no text of its own to save.
                     Some(vec![diff.left.clone(), diff.right.clone()])
                 })?
             }
@@ -2350,7 +2344,9 @@ impl MainSplitData {
                     path.file_name()?.to_str()?.to_string()
                 }
                 DocContent::Scratch { name, .. } => name,
-                DocContent::Local | DocContent::History(_) => return None,
+                DocContent::Local
+                | DocContent::History(_)
+                | DocContent::Both { .. } => return None,
             };
             Some((name, doc, editor.clone()))
         })
@@ -2513,8 +2509,9 @@ impl MainSplitData {
                         action: save_action,
                     })
                 }
-                DocContent::Local => None,
-                DocContent::History(_) => None,
+                DocContent::Local
+                | DocContent::History(_)
+                | DocContent::Both { .. } => None,
             };
             if let Some(save_button) = save_button {
                 let main_split = self.clone();
@@ -2667,7 +2664,10 @@ impl MainSplitData {
         };
         let active_editor = self.active_editor.get_untracked();
         let active_path = active_editor.and_then(|editor| {
-            editor.doc().content.with_untracked(|c| c.path().cloned())
+            editor
+                .file_doc()
+                .content
+                .with_untracked(|c| c.path().cloned())
         });
         let active_child = self.active_child();
         // The active file's first, while it is active.
@@ -2716,6 +2716,9 @@ impl MainSplitData {
     pub fn active_doc(&self) -> Option<Rc<Doc>> {
         let editor = self.active_editor.get_untracked()?;
         let doc = editor.doc();
+        if let Some(both) = doc.both() {
+            return Some(both.doc(Side::Right).clone());
+        }
         if !matches!(doc.content.get_untracked(), DocContent::History(_)) {
             return Some(doc);
         }
@@ -2748,16 +2751,14 @@ impl MainSplitData {
             return;
         }
         let active_editor = self.active_editor.get_untracked();
-        let active_path = active_editor
-            .map(|editor| (editor.doc(), editor.cursor()))
-            .and_then(|(doc, cursor)| {
-                let offset = cursor.with_untracked(|c| c.offset());
-                let (path, position) = (
-                    doc.content.get_untracked().path().cloned(),
-                    doc.buffer.with_untracked(|b| b.offset_to_position(offset)),
-                );
-                path.map(|path| (path, offset, position))
-            });
+        let active_path = active_editor.and_then(|editor| {
+            let (path, offset) = editor.place_in_file()?;
+            let doc = editor.file_doc();
+            let position = doc
+                .buffer
+                .with_untracked(|text| text.offset_to_position(offset));
+            Some((path, offset, position))
+        });
         let (path, position) = from(active_path, &file_diagnostics);
         let location = EditorLocation {
             path,
@@ -3209,14 +3210,10 @@ impl MainSplitData {
                         diff_editors.get(diff_editor_id).cloned()
                     })?;
                 diff_editor.editor_tab_id.set(editor_tab_id);
-                diff_editor
-                    .left
-                    .diff_editor_id
-                    .set(Some((editor_tab_id, *diff_editor_id)));
-                diff_editor
-                    .right
-                    .diff_editor_id
-                    .set(Some((editor_tab_id, *diff_editor_id)));
+                for editor in diff_editor.editors() {
+                    let id = (editor_tab_id, *diff_editor_id);
+                    editor.diff_editor_id.set(Some(id));
+                }
             }
             EditorTabChild::Settings(_) => {}
             EditorTabChild::ThemeColorSettings(_) => {}

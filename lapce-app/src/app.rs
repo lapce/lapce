@@ -85,9 +85,9 @@ use crate::{
     db::LapceDb,
     debug::RunDebugMode,
     editor::{
-        diff::diff_show_more_section_view,
+        diff_tab::DiffTab,
         location::{EditorLocation, EditorPosition},
-        view::{editor_container_view, find_view},
+        view::editor_container_view,
     },
     editor_tab::{EditorTabChild, EditorTabData},
     focus_target::{
@@ -1656,7 +1656,6 @@ fn editor_tab_content(
     let workspace = common.workspace.clone();
     let editors = main_split.editors;
     let diff_editors = main_split.diff_editors;
-    let config = common.config;
     let focus = common.focus;
     let items = move || {
         editor_tab
@@ -1718,117 +1717,9 @@ fn editor_tab_content(
                 let diff_editor_data = diff_editors.with_untracked(|diff_editors| {
                     diff_editors.get(&diff_editor_id).cloned()
                 });
-                if let Some(diff_editor_data) = diff_editor_data {
-                    diff_editor_data.views_are_new();
-                    let focus_right = diff_editor_data.focus_right;
-                    let diff_editor_tab_id = diff_editor_data.editor_tab_id;
-                    let is_active = move |tracked: bool| {
-                        let focus = if tracked {
-                            focus.get()
-                        } else {
-                            focus.get_untracked()
-                        };
-                        if let Focus::Workbench = focus {
-                            let active_editor_tab = if tracked {
-                                active_editor_tab.get()
-                            } else {
-                                active_editor_tab.get_untracked()
-                            };
-                            let diff_editor_tab_id = if tracked {
-                                diff_editor_tab_id.get()
-                            } else {
-                                diff_editor_tab_id.get_untracked()
-                            };
-                            Some(diff_editor_tab_id) == active_editor_tab
-                        } else {
-                            false
-                        }
-                    };
-                    let left_editor = RwSignal::new(diff_editor_data.left.clone());
-                    let right_editor = RwSignal::new(diff_editor_data.right.clone());
-                    let is_side_active = move |right: bool| {
-                        move |track| {
-                            let focus_right = if track {
-                                focus_right.get()
-                            } else {
-                                focus_right.get_untracked()
-                            };
-                            is_active(track) && focus_right == right
-                        }
-                    };
-                    let find_bar = |editor, right| {
-                        Stack::new()
-                            .children(find_view(
-                                window_tab_data.clone(),
-                                editor,
-                                is_side_active(right),
-                            ))
-                            .style(|s| s.flex_grow(1.0f32).flex_basis(0.0))
-                    };
-                    let find_bars = Stack::new()
-                        .children((
-                            find_bar(left_editor, false),
-                            find_bar(right_editor, true),
-                        ))
-                        .style(move |s| {
-                            let editor = &config.get().editor;
-                            let crumbs = if editor.show_bread_crumbs {
-                                editor.line_height()
-                            } else {
-                                0
-                            };
-                            s.absolute()
-                                .size_full()
-                                .padding_top(crumbs as f32)
-                                .pointer_events_none()
-                        });
-                    Stack::new()
-                        .children((
-                            Stack::new()
-                                .children(
-                                    editor_container_view(
-                                        window_tab_data.clone(),
-                                        workspace.clone(),
-                                        is_side_active(false),
-                                        left_editor,
-                                    )
-                                    .debug_name("Left Editor"),
-                                )
-                                .on_event_cont(listener::PointerDown, move |_, _| {
-                                    focus_right.set(false);
-                                })
-                                .style(move |s| {
-                                    s.height_full()
-                                        .flex_grow(1.0f32)
-                                        .flex_basis(0.0)
-                                        .border_right(1.0)
-                                        .border_color(
-                                            config
-                                                .get()
-                                                .color(LapceColor::LAPCE_BORDER),
-                                        )
-                                }),
-                            Stack::new()
-                                .children(
-                                    editor_container_view(
-                                        window_tab_data.clone(),
-                                        workspace.clone(),
-                                        is_side_active(true),
-                                        right_editor,
-                                    )
-                                    .debug_name("Right Editor"),
-                                )
-                                .on_event_cont(listener::PointerDown, move |_, _| {
-                                    focus_right.set(true);
-                                })
-                                .style(|s| {
-                                    s.height_full().flex_grow(1.0f32).flex_basis(0.0)
-                                }),
-                            diff_show_more_section_view(&diff_editor_data),
-                            find_bars,
-                        ))
-                        .style(|s: Style| s.size_full())
-                        .into_any()
+                if let Some(diff) = diff_editor_data {
+                    diff.follow_view(move || in_front.get() == Some(id));
+                    DiffTab::new(window_tab_data.clone(), diff).into_any()
                 } else {
                     Label::new("empty diff editor").into_any()
                 }

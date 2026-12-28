@@ -692,6 +692,22 @@ pub enum LapceWorkbenchCommand {
     #[strum(serialize = "other_side_of_diff")]
     OtherSideOfDiff,
 
+    #[strum(message = "Diff: Side by Side")]
+    #[strum(serialize = "diff_side_by_side")]
+    DiffSideBySide,
+
+    #[strum(message = "Diff: Unified")]
+    #[strum(serialize = "diff_unified")]
+    DiffUnified,
+
+    #[strum(message = "Diff: Full File")]
+    #[strum(serialize = "diff_full_file")]
+    DiffFullFile,
+
+    #[strum(message = "Diff: Next View")]
+    #[strum(serialize = "next_diff_view")]
+    NextDiffView,
+
     #[strum(serialize = "export_current_theme_settings")]
     #[strum(message = "Export current settings to a theme file")]
     ExportCurrentThemeSettings,
@@ -886,6 +902,10 @@ impl LapceWorkbenchCommand {
             | ReviewNextFile
             | ReviewPreviousFile
             | OtherSideOfDiff
+            | DiffSideBySide
+            | DiffUnified
+            | DiffFullFile
+            | NextDiffView
             | ExportCurrentThemeSettings
             | ChangeFileLanguage
             | NextEditorTab

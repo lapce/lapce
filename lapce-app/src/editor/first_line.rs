@@ -50,6 +50,9 @@ pub struct FirstLine {
     held: Cell<Option<Held>>,
     /// Where the view was sent before it was there. The rows are not known then.
     place: Cell<Option<f64>>,
+    /// How far to the side the view is to begin, until it is at its line. It cannot go there before
+    /// that line is laid out.
+    across: Cell<Option<f64>>,
     /// The height of the view when it was last on screen.
     seen_height: Cell<f64>,
     /// Where the scroll view has the view. The editor's `viewport` is of the scroll view before,
@@ -89,6 +92,11 @@ impl FirstLine {
     pub fn go_to(&self, y0: f64) {
         self.held.set(None);
         self.place.set(Some(y0));
+    }
+
+    /// The view, which is not there yet, begins this far to the side.
+    pub fn begin_across(&self, across: f64) {
+        self.across.set(Some(across));
     }
 
     /// Where an editor goes that has had no view yet, which has no scroll of its own.
@@ -397,6 +405,7 @@ impl EditorData {
         first.turn.set(first.turn.get() + 1);
         if self.diff_rows().is_some() || self.first_line_top().is_none() {
             first.is_going.set(false);
+            first.across.set(None);
             return;
         }
         first.is_going.set(true);
@@ -421,12 +430,15 @@ impl EditorData {
             let sent_to = first.sent_to.take();
             // Till it is told, the view can be at its line and about to leave it.
             let goes_to = sent_to.map_or(y0, |(to, _)| to);
+            let across = first.across.get().unwrap_or(view.x0);
+            let is_beside =
+                sent_to.is_none() && (across - view.x0).abs() >= ROUNDING;
             if let Some(top) = top
-                && (top - goes_to).abs() >= ROUNDING
+                && (is_beside || (top - goes_to).abs() >= ROUNDING)
                 && tries > 0
             {
                 first.sent_to.set(Some((top, TOLD_WITHIN)));
-                editor.scroll_to().set(Some(Vec2::new(view.x0, top)));
+                editor.scroll_to().set(Some(Vec2::new(across, top)));
                 return editor.look_at_first_line(turn, tries - 1, true);
             }
             if let Some((to, looks)) = sent_to
@@ -446,6 +458,7 @@ impl EditorData {
                 return editor.look_at_first_line(turn, tries, has_scrolled);
             }
             first.is_going.set(false);
+            first.across.set(None);
             if let Some(held) = first.held.get() {
                 first.held.set(Some(Held { at: y0, ..held }));
             }
