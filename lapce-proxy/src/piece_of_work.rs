@@ -245,7 +245,7 @@ mod tests {
         fn new() -> Self {
             leave_out_settings_of_the_user();
             let folder = tempfile::tempdir().unwrap();
-            let root = folder.path().canonicalize().unwrap().join("repo");
+            let root = folder.path().join("repo");
             fs::create_dir(&root).unwrap();
             let mut repo = Self {
                 _folder: folder,
@@ -349,7 +349,8 @@ mod tests {
         assert_eq!(here.name, WorkName::Branch("refs/heads/main".into()));
         assert_eq!(there.name, WorkName::Branch("refs/heads/other".into()));
         assert_eq!(here.repository, there.repository);
-        assert_eq!(here.repository, repo.root.join(".git"));
+        let git = repo.root.join(".git").canonicalize().unwrap();
+        assert_eq!(here.repository, git);
         assert_eq!([here.root, there.root], [repo.root.clone(), other]);
         // By its full name, whatever a remote calls its own.
         repo.git("update-ref refs/remotes/origin/main HEAD");
