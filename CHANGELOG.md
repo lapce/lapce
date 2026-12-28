@@ -10,6 +10,7 @@
 - (Un)confirmed state of the editor is properly (re)stored
 - Implemented Folder/File choosing in remotes
 - The file explorer can now be focused with the mouse, and has keybinds for renaming/deleting files
+- A shortcut can be recorded and saved without the mouse: Escape twice ends the recording and goes to Save, which Enter presses. A single Escape is recorded as before
 - Moving a file to the trash closes its tabs, except where they have unsaved text
 - Text on macOS is as thick as in other apps
 - A scroll bar's handle lights up in the theme's text colour under the pointer and while dragged

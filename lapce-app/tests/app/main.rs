@@ -17,6 +17,7 @@ mod extension_search;
 mod first_line;
 mod language_server;
 mod line_errors;
+mod recorded_shortcut;
 mod review;
 mod review_panel;
 mod terminal;

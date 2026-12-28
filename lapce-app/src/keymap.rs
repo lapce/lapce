@@ -9,6 +9,7 @@ use floem::{
         SignalWith,
     },
     style::CursorStyle,
+    ui_events::keyboard::{Key, NamedKey},
     views::{Decorators, Label, Scroll, Stack, VirtualStack},
 };
 use lapce_core::mode::Modes;
@@ -17,7 +18,7 @@ use crate::{
     app::tooltip_label,
     command::LapceCommand,
     config::{LapceConfig, color::LapceColor},
-    focus_target::navigable,
+    focus_target::{navigable, popup_focus_scope},
     keyed_stack::keyed_stack,
     keypress::{
         KeyPress, KeyPressData,
@@ -33,6 +34,8 @@ pub struct KeymapPicker {
     cmd: RwSignal<Option<LapceCommand>>,
     keymap: RwSignal<Option<KeyMap>>,
     keys: RwSignal<Vec<(KeyMapPress, bool)>>,
+    /// The presses before an Escape that was the last one, for a second Escape to go back to.
+    before_escape: RwSignal<Option<Vec<(KeyMapPress, bool)>>>,
 }
 
 pub fn keymap_view(editors: Editors, common: Rc<CommonData>) -> impl View {
@@ -45,6 +48,7 @@ pub fn keymap_view(editors: Editors, common: Rc<CommonData>) -> impl View {
         cmd: RwSignal::new(None),
         keymap: RwSignal::new(None),
         keys: RwSignal::new(Vec::new()),
+        before_escape: RwSignal::new(None),
     };
 
     let cx = Scope::current();
@@ -278,6 +282,7 @@ pub fn keymap_view(editors: Editors, common: Rc<CommonData>) -> impl View {
                     picker.keys.update(|keys| {
                         keys.clear();
                     });
+                    picker.before_escape.set(None);
                 })
                 .semantics(move |node| {
                     node.set_role(Role::ListItem);
@@ -414,6 +419,22 @@ fn keyboard_picker_view(
     config: ReadSignal<Arc<LapceConfig>>,
 ) -> impl View {
     let picker_cmd = picker.cmd;
+    let save =
+        picker_button("Save", config).on_event_stop(listener::Click, move |_, _| {
+            let keymap = picker.keymap.get_untracked();
+            if let Some(keymap) = keymap {
+                let keys = picker.keys.get_untracked();
+                let Some(keys) = to_save(&keys) else {
+                    return;
+                };
+                picker.keymap.set(None);
+                KeyPressData::update_file(&keymap, &keys);
+            }
+        });
+    let cancel = picker_button("Cancel", config)
+        .on_event_stop(listener::Click, move |_, _| picker.keymap.set(None))
+        .style(|s| s.margin_left(20.0));
+    let (save_id, cancel_id) = (save.id(), cancel.id());
     let view = Stack::new()
         .children(
             Stack::new()
@@ -470,78 +491,20 @@ fn keyboard_picker_view(
                             .border_color(config.color(LapceColor::LAPCE_BORDER))
                             .background(config.color(LapceColor::EDITOR_BACKGROUND))
                     }),
-                    Stack::new()
-                        .children((
-                            Label::new("Save")
-                                .style(move |s| {
-                                    let config = config.get();
-                                    s.width(100.0)
-                                        .justify_center()
-                                        .padding_vert(8.0)
-                                        .border(1.0)
-                                        .border_radius(6.0)
-                                        .border_color(
-                                            config.color(LapceColor::LAPCE_BORDER),
-                                        )
-                                        .hover(|s| {
-                                            s.cursor(CursorStyle::Pointer)
-                                                .background(config.color(
-                                                LapceColor::PANEL_HOVERED_BACKGROUND,
-                                            ))
-                                        })
-                                        .active(|s| {
-                                            s.background(config.color(
-                                    LapceColor::PANEL_HOVERED_ACTIVE_BACKGROUND,
-                                ))
-                                        })
-                                })
-                                .on_event_stop(listener::Click, move |_, _| {
-                                    let keymap = picker.keymap.get_untracked();
-                                    if let Some(keymap) = keymap {
-                                        let keys = picker.keys.get_untracked();
-                                        let Some(keys) = to_save(&keys) else {
-                                            return;
-                                        };
-                                        picker.keymap.set(None);
-                                        KeyPressData::update_file(&keymap, &keys);
-                                    }
-                                }),
-                            Label::new("Cancel")
-                                .style(move |s| {
-                                    let config = config.get();
-                                    s.margin_left(20.0)
-                                        .width(100.0)
-                                        .justify_center()
-                                        .padding_vert(8.0)
-                                        .border(1.0)
-                                        .border_radius(6.0)
-                                        .border_color(
-                                            config.color(LapceColor::LAPCE_BORDER),
-                                        )
-                                        .hover(|s| {
-                                            s.cursor(CursorStyle::Pointer)
-                                                .background(config.color(
-                                                LapceColor::PANEL_HOVERED_BACKGROUND,
-                                            ))
-                                        })
-                                        .active(|s| {
-                                            s.background(config.color(
-                                    LapceColor::PANEL_HOVERED_ACTIVE_BACKGROUND,
-                                ))
-                                        })
-                                })
-                                .on_event_stop(listener::Click, move |_, _| {
-                                    picker.keymap.set(None);
-                                }),
-                        ))
-                        .style(move |s| {
-                            let config = config.get();
-                            s.items_center()
-                                .justify_center()
-                                .width_full()
-                                .margin_top(20.0)
-                                .border_color(config.color(LapceColor::LAPCE_BORDER))
-                        }),
+                    Label::new("Press Escape twice to stop recording").style(
+                        move |s| {
+                            s.margin_top(10.0)
+                                .color(config.get().color(LapceColor::EDITOR_DIM))
+                        },
+                    ),
+                    Stack::new().children((save, cancel)).style(move |s| {
+                        let config = config.get();
+                        s.items_center()
+                            .justify_center()
+                            .width_full()
+                            .margin_top(20.0)
+                            .border_color(config.color(LapceColor::LAPCE_BORDER))
+                    }),
                 ))
                 .on_event_stop(listener::PointerDown, |_, _| {})
                 .style(move |s| {
@@ -556,13 +519,45 @@ fn keyboard_picker_view(
                         .background(config.color(LapceColor::PANEL_BACKGROUND))
                 }),
         )
-        .style(move |s| navigable(s, &config.get()))
+        .style(move |s| {
+            s.focusable()
+                .outline_color(config.get().color(LapceColor::EDITOR_FOCUS))
+                .focus_visible(|s| s.outline(2.0))
+        })
+        .style(popup_focus_scope)
         .on_event_stop(listener::KeyDown, move |cx, event| {
+            let is_escape = event.key == Key::Named(NamedKey::Escape)
+                && event.modifiers.is_empty();
+            let window_state = &cx.window_state;
+            if [save_id, cancel_id]
+                .iter()
+                .any(|id| window_state.is_focused(*id))
+            {
+                if is_escape && !event.repeat {
+                    picker.keymap.set(None);
+                }
+                return;
+            }
             // The picker records every key, Tab and Alt+Arrow included, so floem's focus moves
             // stay off.
             cx.prevent_default();
-            let key_event = event;
-            if let Some(keypress) = KeyPressData::keypress(key_event) {
+            if is_escape {
+                if event.repeat {
+                    return;
+                }
+                if let Some(keys) = picker.before_escape.get_untracked() {
+                    // Saved without a key, the shortcut would be taken away.
+                    let next = if keys.is_empty() { cancel_id } else { save_id };
+                    picker.keys.set(keys);
+                    picker.before_escape.set(None);
+                    next.request_focus();
+                    return;
+                }
+                picker.before_escape.set(Some(picker.keys.get_untracked()));
+            } else {
+                picker.before_escape.set(None);
+            }
+            if let Some(keypress) = KeyPressData::keypress(event) {
                 let by_position = config.get_untracked().core.shortcuts_by_position;
                 let clears = picker
                     .keys
@@ -600,6 +595,37 @@ fn keyboard_picker_view(
     });
 
     view
+}
+
+fn picker_button(
+    name: &'static str,
+    config: ReadSignal<Arc<LapceConfig>>,
+) -> impl View {
+    Label::new(name)
+        .semantics(move |node| {
+            node.set_role(Role::Button);
+            node.set_label(name);
+        })
+        .style(move |s| {
+            let config = config.get();
+            navigable(s, &config)
+                .width(100.0)
+                .justify_center()
+                .padding_vert(8.0)
+                .border(1.0)
+                .border_radius(6.0)
+                .border_color(config.color(LapceColor::LAPCE_BORDER))
+                .hover(|s| {
+                    s.cursor(CursorStyle::Pointer).background(
+                        config.color(LapceColor::PANEL_HOVERED_BACKGROUND),
+                    )
+                })
+                .active(|s| {
+                    s.background(
+                        config.color(LapceColor::PANEL_HOVERED_ACTIVE_BACKGROUND),
+                    )
+                })
+        })
 }
 
 /// Adds a press to the picker's presses, starting over after two. Returns whether the press is a
