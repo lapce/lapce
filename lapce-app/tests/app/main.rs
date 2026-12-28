@@ -9,6 +9,7 @@
 
 mod brackets;
 mod caret;
+mod closing_tabs;
 mod commit_box;
 mod diff;
 mod drag_selection;

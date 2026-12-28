@@ -2368,48 +2368,24 @@ impl MainSplitData {
         child: EditorTabChild,
         kind: TabCloseKind,
     ) -> Option<()> {
-        let tabs_to_close: Vec<EditorTabChild> = {
-            let editor_tabs = self.editor_tabs.get_untracked();
-
-            let editor_tab = editor_tabs.get(&editor_tab_id).copied()?;
-            let editor_tab = editor_tab.get_untracked();
-            match kind {
-                TabCloseKind::CloseOther => editor_tab
-                    .children
-                    .iter()
-                    .filter_map(|x| {
-                        if x.2 != child {
-                            Some(x.2.clone())
-                        } else {
-                            None
-                        }
-                    })
-                    .collect(),
-                TabCloseKind::CloseToLeft => {
-                    let mut tabs_to_close = Vec::new();
-                    for child_tab in &editor_tab.children {
-                        if child_tab.2 != child {
-                            tabs_to_close.push(child_tab.2.clone());
-                        } else {
-                            break;
-                        }
-                    }
-                    tabs_to_close
-                }
-                TabCloseKind::CloseToRight => {
-                    let mut tabs_to_close = Vec::new();
-                    let mut add_to_tabs = false;
-                    for child_tab in &editor_tab.children {
-                        if child_tab.2 != child && add_to_tabs {
-                            tabs_to_close.push(child_tab.2.clone());
-                        } else {
-                            add_to_tabs = true;
-                        }
-                    }
-                    tabs_to_close
-                }
+        let editor_tab = self.editor_tabs.with_untracked(|editor_tabs| {
+            editor_tabs.get(&editor_tab_id).copied()
+        })?;
+        let mut tabs_to_close: Vec<_> = editor_tab.with_untracked(|editor_tab| {
+            let children = editor_tab.children.iter();
+            children.map(|(_, _, child)| child.clone()).collect()
+        });
+        let index = tabs_to_close.iter().position(|tab| tab == &child)?;
+        match kind {
+            TabCloseKind::CloseOther => {
+                tabs_to_close.remove(index);
+                editor_tab.update(|editor_tab| editor_tab.active = index);
             }
-        };
+            TabCloseKind::CloseToLeft => tabs_to_close.truncate(index),
+            TabCloseKind::CloseToRight => {
+                tabs_to_close = tabs_to_close.split_off(index + 1)
+            }
+        }
         for child_tab in tabs_to_close {
             self.editor_tab_child_close(editor_tab_id, child_tab, &[]);
         }
@@ -2560,8 +2536,11 @@ impl MainSplitData {
         let editor_tab_children_len = editor_tab
             .try_update(|editor_tab| {
                 editor_tab.children.remove(index);
-                editor_tab.active =
-                    index.min(editor_tab.children.len().saturating_sub(1));
+                // The one to the right takes the place of the one in front.
+                let active = editor_tab.active;
+                if index < active || active == editor_tab.children.len() {
+                    editor_tab.active = active.saturating_sub(1);
+                }
                 editor_tab.children.len()
             })
             .unwrap();

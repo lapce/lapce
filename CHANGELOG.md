@@ -81,6 +81,8 @@
 - Fix a crash on moving a diff's tab to another split or splitting a diff in two directions, and a closed diff keeping the old text of its file in memory
 - Fix a crash, or another tab being moved, when a tab closed while dragged is dropped. Clicks into the editor went nowhere after that
 - Fix a workspace tab staying in its place at every other try to drag it beside another
+- Closing a tab that is not in front leaves the one that is, with its focus, caret and place. The closed one's neighbour came to the front. "Close Other Tabs" brings the tab that stays to the front, and a tab's menu no longer brings its tab there
+- "Close Tabs to the Right" leaves the tabs to the left. It closed all of them but the first
 - Fix a hairline between boxes that touch
 - Fix Source Control not following a change of `.git/info/exclude` when a folder inside the repository is open
 - Fix incorrect syntax property lookup for Fish, Fluent, Forth, Fortran and F#
