@@ -1507,6 +1507,12 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_folders_window_closed_beside_another_keeps_its_unsaved_text", crate::no_folder::a_folders_window_closed_beside_another_keeps_its_unsaved_text),
     Test::headless_only("a_window_without_a_folder_closed_beside_another_leaves_its_unsaved_text", crate::no_folder::a_window_without_a_folder_closed_beside_another_leaves_its_unsaved_text),
     #[cfg(target_os = "macos")]
+    Test::headless_only("the_menu_bar_opens_a_window_when_there_is_none", crate::no_folder::the_menu_bar_opens_a_window_when_there_is_none),
+    #[cfg(target_os = "macos")]
+    Test::headless_only("the_menu_bar_quits_when_there_is_no_window", crate::no_folder::the_menu_bar_quits_when_there_is_no_window),
+    #[cfg(target_os = "macos")]
+    Test::headless_only("the_menu_bar_without_a_window_has_the_keys_of_the_keymap", crate::no_folder::the_menu_bar_without_a_window_has_the_keys_of_the_keymap),
+    #[cfg(target_os = "macos")]
     Test::headless_only("the_last_window_closed_leaves_its_unsaved_text_to_the_next", crate::no_folder::the_last_window_closed_leaves_its_unsaved_text_to_the_next),
     Test::headless_only("quit_with_nothing_unsaved_ends_at_once", crate::quit::quit_with_nothing_unsaved_ends_at_once),
     Test::headless_only("quit_asks_about_an_unsaved_file_and_can_be_cancelled", crate::quit::quit_asks_about_an_unsaved_file_and_can_be_cancelled),
@@ -1540,6 +1546,12 @@ pub const ALL: &[Test] = &[
     Test::headless_only("the_menu_bar_has_no_key_that_quit_has_under_a_condition", crate::quit::the_menu_bar_has_no_key_that_quit_has_under_a_condition),
     #[cfg(target_os = "macos")]
     Test::headless_only("the_menu_bar_has_no_key_that_quit_has_in_one_mode", crate::quit::the_menu_bar_has_no_key_that_quit_has_in_one_mode),
+    #[cfg(target_os = "macos")]
+    Test::headless_only("the_menu_bar_has_the_systems_entries_that_hide_apps", crate::quit::the_menu_bar_has_the_systems_entries_that_hide_apps),
+    #[cfg(target_os = "macos")]
+    Test::headless_only("the_menu_bar_leaves_the_keys_of_hiding_to_the_commands_that_have_them", crate::quit::the_menu_bar_leaves_the_keys_of_hiding_to_the_commands_that_have_them),
+    #[cfg(target_os = "macos")]
+    Test::headless_only("the_menu_bar_without_a_window_leaves_the_key_of_hiding_too", crate::quit::the_menu_bar_without_a_window_leaves_the_key_of_hiding_too),
     #[cfg(target_os = "macos")]
     Test::headless_only("the_menu_bar_has_the_key_of_quit", crate::quit::the_menu_bar_has_the_key_of_quit),
     #[cfg(target_os = "macos")]
@@ -4566,7 +4578,12 @@ fn an_open_settings_list_closes_when_neither_it_nor_its_box_has_the_focus() {
     );
     let next = focused_id(&mut lapce);
     assert!(in_settings(&lapce.snapshot(), next), "Tab from the list");
-    let below = focused_bounds(&mut lapce).1 - the_box.y1;
+    // Tab scrolls to the next setting, and the box goes with the page.
+    lapce.settle();
+    let outline = lapce.snapshot();
+    let the_box = find_node(&outline, "ComboBox \"Core: Color Theme\"");
+    let (_, y, _, h) = the_box.and_then(bounds).unwrap();
+    let below = focused_bounds(&mut lapce).1 - (y + h);
     assert!((0.0..200.0).contains(&below), "{below} below the box");
 }
 
@@ -11141,7 +11158,8 @@ fn color_theme_dropdown(outline: &str) -> (f64, f64) {
 
 /// Opens the "Core: Color Theme" dropdown and returns its list's left and right edges.
 fn open_color_theme_list(lapce: &mut Lapce) -> (f64, f64) {
-    lapce.scroll_into_view("Label value=\"Lapce Dark\"");
+    // The whole box: Tab to one that is cut off scrolls the page, which closes the list.
+    lapce.scroll_into_view("ComboBox \"Core: Color Theme\"");
     lapce.settle();
     lapce.click_node("Label value=\"Lapce Dark\"");
     lapce.settle();
