@@ -2518,6 +2518,28 @@ mod tests {
     }
 
     #[test]
+    fn the_files_with_comments_are_from_the_root_in_a_folder_of_the_repository_too()
+    {
+        let repo = Repo::with(&["a.txt", "in/b.txt"]);
+        let core_rpc = CoreRpcHandler::new();
+        let reviews = Reviews::default();
+        reviews.want(Some(ReviewBase::Automatic));
+        let files = ["a.txt", "in/b.txt"].map(str::to_string);
+        reviews.tell_texts_of(files.to_vec());
+        reviews.look(&repo.folder.path().join("in"), &core_rpc);
+        let told = core_rpc.rx().try_iter().find_map(|rpc| match rpc {
+            CoreRpc::Notification(rpc) => match *rpc {
+                CoreNotification::Review { texts, .. } => Some(texts),
+                _ => None,
+            },
+            _ => None,
+        });
+        let id = |name: &str| Some(repo.git(&["hash-object", name]));
+        let wanted = files.map(|name| (name.clone(), id(&name)));
+        assert_eq!(told.unwrap(), wanted);
+    }
+
+    #[test]
     fn a_burst_of_news_makes_two_runs_at_most() {
         let repo = Repo::with(&["a.txt"]);
         let core_rpc = CoreRpcHandler::new();

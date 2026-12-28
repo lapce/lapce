@@ -101,14 +101,14 @@ impl Comment {
         }
     }
 
-    /// Ends the way back of a deleted one, and with it all that is kept but its number.
+    /// Ends the way back of a deleted one, and with it all that is kept but its number. That is no
+    /// change by a person, so a later one made elsewhere wins.
     pub fn end_way_back(&mut self) {
         if self.is_deleted && !self.is_over {
             self.is_over = true;
             self.text.clear();
             self.copied = None;
             self.about.clear();
-            self.has_changed();
         }
     }
 
@@ -134,7 +134,7 @@ impl Comment {
         let copied = self.copied.clone().max(other.copied.clone());
         let gone_along = self.gone_along || other.gone_along;
         let rank =
-            |of: &Self| (of.is_over, of.changed, of.is_deleted, of.text.clone());
+            |of: &Self| (of.changed, of.is_over, of.is_deleted, of.text.clone());
         if rank(other) > rank(self) {
             *self = other.clone();
         }
@@ -222,6 +222,25 @@ mod tests {
         let over = &states[7];
         assert_eq!(of(&states[4], over)[0].copied, None);
         assert_eq!(of(&states[1], over)[0].number, Some(1));
+    }
+
+    #[test]
+    fn a_later_change_wins_against_a_deletion_that_is_over() {
+        let mut one = Comment::new("one".into(), Vec::new(), true);
+        one.number = Some(1);
+        let mut over = one.clone();
+        over.delete();
+        let mut back = over.clone();
+        over.end_way_back();
+        let mut edited = one;
+        edited.changed = over.changed;
+        edited.set_text("two".into());
+        back.bring_back();
+        for later in [edited, back] {
+            for (a, b) in [(&over, &later), (&later, &over)] {
+                assert_eq!(joined(vec![a.clone()], &[b.clone()]), [later.clone()]);
+            }
+        }
     }
 
     #[test]
