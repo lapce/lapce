@@ -296,3 +296,34 @@ pub fn a_search_of_the_settings_shows_the_titles_of_its_matches_alone() {
     lapce.settle();
     assert_eq!(shown(&mut lapce), all.map(|n| n - 1));
 }
+
+/// Its title keeps the place that it had when it was shown last.
+pub fn a_click_on_a_group_without_a_match_scrolls_nowhere() {
+    let mut lapce = start(Fixture::new());
+    let outline = lapce.snapshot();
+    let search = nodes(&outline).find(|node| node.contains("Search Settings"));
+    lapce.click(search.and_then(node_id).unwrap());
+    lapce.settle();
+    lapce.type_text("editor: ");
+    lapce.settle();
+    let tops = |lapce: &mut Lapce| {
+        let outline = lapce.snapshot();
+        let titles = nodes(&outline).filter(|n| n.contains("value=\"Editor"));
+        titles
+            .filter_map(bounds)
+            .map(|(_, y, ..)| y)
+            .collect::<Vec<_>>()
+    };
+    let before = tops(&mut lapce);
+    assert!(before.len() > 2, "{before:?}");
+    lapce.click_node("Label value=\"Terminal\"");
+    lapce.settle();
+    assert_eq!(tops(&mut lapce), before);
+    // The title of one with a match is gone to, over the list's first rows.
+    turn_wheel(&lapce, 700.0, 500.0, 0.0, -20.0);
+    lapce.settle();
+    assert!(tops(&mut lapce) != before);
+    lapce.click_node("Label value=\"Editor\"");
+    lapce.settle();
+    assert_eq!(tops(&mut lapce), before);
+}

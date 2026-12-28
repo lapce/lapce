@@ -1295,6 +1295,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_key_takes_the_focus_to_the_panel_and_then_hides_it", review_panel::a_key_takes_the_focus_to_the_panel_and_then_hides_it),
     Test::headless_only("a_step_waits_for_the_list_and_ends_with_the_review", review_panel::a_step_waits_for_the_list_and_ends_with_the_review),
     Test::headless_only("a_click_on_an_entry_of_a_settings_list_picks_it", settings_list::a_click_on_an_entry_of_a_settings_list_picks_it),
+    Test::headless_only("a_click_on_a_group_without_a_match_scrolls_nowhere", crate::settings_list::a_click_on_a_group_without_a_match_scrolls_nowhere),
     Test::headless_only("a_search_of_the_settings_shows_the_titles_of_its_matches_alone", crate::settings_list::a_search_of_the_settings_shows_the_titles_of_its_matches_alone),
     Test::headless_only("an_entry_of_the_close_buttons_list_is_picked", settings_list::an_entry_of_the_close_buttons_list_is_picked),
     Test::headless_only("a_press_on_an_entry_let_go_elsewhere_picks_nothing", settings_list::a_press_on_an_entry_let_go_elsewhere_picks_nothing),
