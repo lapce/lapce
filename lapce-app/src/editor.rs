@@ -409,7 +409,10 @@ impl EditorData {
 
     pub fn editor_info(&self, _data: &WindowTabData) -> EditorInfo {
         let offset = self.cursor().get_untracked().offset();
-        let scroll_offset = self.viewport().get_untracked().origin();
+        let mut scroll_offset = self.viewport().get_untracked().origin();
+        if let Some(y) = self.first_line.goes_to() {
+            scroll_offset.y = y;
+        }
         let doc = self.doc();
         let (unsaved, was_on_disk, text_from) = match doc.unsaved_text() {
             Some(unsaved) => {
