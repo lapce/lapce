@@ -572,6 +572,24 @@ pub fn a_clean_up_in_a_process_of_its_own() {
     assert!(!old.exists());
 }
 
+/// Who can write beside Lapce can put a link there.
+#[cfg(unix)]
+pub fn a_clean_up_follows_no_link() {
+    let lapce = Installed::new(Kind::Program);
+    let home = lapce.path().join("home");
+    std::fs::create_dir_all(home.join("folder")).unwrap();
+    std::fs::write(home.join("folder/a.txt"), "alpha").unwrap();
+    std::fs::write(home.join("b.txt"), "beta").unwrap();
+    let link = lapce.apps().join(".lapce-update-abc");
+    std::os::unix::fs::symlink(&home, &link).unwrap();
+    let file = lapce.apps().join(".lapce-update-file");
+    std::fs::write(&file, "gamma").unwrap();
+    lapce.clean_up_as(&lapce.program());
+    assert_eq!(names_in(&home), ["b.txt", "folder"]);
+    assert_eq!(names_in(&home.join("folder")), ["a.txt"]);
+    assert!(link.is_symlink() && file.exists());
+}
+
 pub fn a_lapce_that_notes_what_it_is_in_a_process_of_its_own() {
     std::env::set_current_dir(std::env::var("UPDATE_FOLDER").unwrap()).unwrap();
     Running::note(true, true, &["a plugin".into(), "/another".into()]);

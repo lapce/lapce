@@ -102,6 +102,8 @@ pub struct Words {
     /// What becomes of such text, where the next start has it and where it has not.
     pub kept: &'static str,
     pub lost: &'static str,
+    /// Whether Enter saves. Not for a question that comes by itself, while one types.
+    pub enter_saves: bool,
 }
 
 const QUIT: Words = Words {
@@ -109,6 +111,7 @@ const QUIT: Words = Words {
     without_saving: "Quit Without Saving",
     kept: "What you don't save is kept for the next start.",
     lost: "What you don't save will be lost.",
+    enter_saves: true,
 };
 
 /// Why Lapce leaves, and how, once no text is unsaved. Dropped before that if the person stays.
@@ -154,8 +157,8 @@ impl AppData {
         for window in self.windows.get_untracked().values() {
             for (_, tab) in window.window_tabs.get_untracked() {
                 let alert = &tab.alert_data;
-                let asks = alert.active.get_untracked()
-                    && alert.enter_answers.get_untracked();
+                let asks =
+                    alert.active.get_untracked() && alert.is_leaving.get_untracked();
                 if asks && is_same && tab.window_tab_id == front.window_tab_id {
                     self.bring_forward(window.window_id);
                     return;
@@ -184,6 +187,7 @@ impl AppData {
         };
 
         let active = front.alert_data.active;
+        let enter_saves = leave.words.enter_saves;
         let save_all = {
             let app = self.clone();
             let leave = leave.clone();
@@ -210,7 +214,8 @@ impl AppData {
             message,
             buttons,
         );
-        front.alert_data.enter_answers.set(true);
+        front.alert_data.enter_answers.set(enter_saves);
+        front.alert_data.is_leaving.set(true);
         if let Some(window) = self.active_window() {
             self.bring_forward(window.window_id);
         }

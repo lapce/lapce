@@ -55,6 +55,8 @@ pub struct AlertBoxData {
     pub buttons: RwSignal<Vec<AlertButton>>,
     /// Whether Enter gives the first answer.
     pub enter_answers: RwSignal<bool>,
+    /// Whether it asks about unsaved text as Lapce is about to leave.
+    pub is_leaving: RwSignal<bool>,
     pub config: ReadSignal<Arc<LapceConfig>>,
 }
 
@@ -66,6 +68,7 @@ impl AlertBoxData {
             msg: cx.create_rw_signal("".to_string()),
             buttons: cx.create_rw_signal(Vec::new()),
             enter_answers: cx.create_rw_signal(false),
+            is_leaving: cx.create_rw_signal(false),
             config: common.config,
         }
     }

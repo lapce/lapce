@@ -117,7 +117,9 @@ pub fn is_one(path: &Path) -> bool {
 pub fn clean_up(beside: &Path, running: &Path) {
     for entry in std::fs::read_dir(beside).into_iter().flatten().flatten() {
         let folder = entry.path();
-        if !is_one(&folder) {
+        // A link would have what it leads to deleted.
+        let is_folder = entry.file_type().is_ok_and(|kind| kind.is_dir());
+        if !is_folder || !is_one(&folder) {
             continue;
         }
         let lock = match OpenOptions::new().write(true).open(folder.join(LOCK)) {
@@ -172,7 +174,10 @@ fn take_out_image(folder: &Path) -> std::io::Result<()> {
     if is_one(mounted) && mounted.exists() {
         super::place::unmount(mounted)?;
         // It is empty, or something else is there.
-        std::fs::remove_dir(mounted)?;
+        match std::fs::remove_dir(mounted) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            removed => removed?,
+        }
     }
     std::fs::remove_file(note)
 }
