@@ -10,7 +10,7 @@ use crate::{
         logged, node_id, nodes, subtree,
     },
     edit_menu, extension_search, first_line, line_errors, review, review_panel,
-    terminal, unsaved_diff, wrapped,
+    settings_list, terminal, unsaved_diff, wrapped,
 };
 
 pub const ALL: &[Test] = &[
@@ -230,6 +230,9 @@ pub const ALL: &[Test] = &[
         tab_from_settings_never_reaches_the_root_editors_terminals_or_panels,
     ),
     Test::headless_only("space_sets_a_checkbox_in_the_settings", space_sets_a_checkbox_in_the_settings),
+    Test::headless_only("a_checkbox_in_the_settings_is_as_wide_as_its_words", a_checkbox_in_the_settings_is_as_wide_as_its_words),
+    Test::headless_only("a_tab_has_its_close_button_at_the_left", || a_tab_has_its_close_button_at("Left")),
+    Test::headless_only("a_tab_has_its_close_button_at_the_right", || a_tab_has_its_close_button_at("Right")),
     Test::headless_only(
         "a_keyboard_focused_checkbox_shows_the_ring_and_a_clicked_one_does_not",
         a_keyboard_focused_checkbox_shows_the_ring_and_a_clicked_one_does_not,
@@ -668,6 +671,12 @@ pub const ALL: &[Test] = &[
         "the_palette_input_and_rows_are_named_and_the_selected_row_moves",
         the_palette_input_and_rows_are_named_and_the_selected_row_moves,
     ),
+    Test::headless_only("a_shortcut_is_recorded_and_saved_by_the_keyboard", crate::typed_shortcut::a_shortcut_is_recorded_and_saved_by_the_keyboard),
+    Test::headless_only("an_escape_before_another_key_is_recorded", crate::typed_shortcut::an_escape_before_another_key_is_recorded),
+    Test::headless_only("a_shift_escape_is_recorded_and_ends_nothing", crate::typed_shortcut::a_shift_escape_is_recorded_and_ends_nothing),
+    Test::headless_only("a_recorded_shortcut_is_given_up_by_the_keyboard", crate::typed_shortcut::a_recorded_shortcut_is_given_up_by_the_keyboard),
+    Test::headless_only("tab_stays_in_the_box_of_a_shortcut", crate::typed_shortcut::tab_stays_in_the_box_of_a_shortcut),
+    Test::headless_only("nothing_recorded_leads_to_cancel", crate::typed_shortcut::nothing_recorded_leads_to_cancel),
     Test::both(
         "the_keyboard_shortcuts_rows_are_named_and_hold_their_key_labels",
         the_keyboard_shortcuts_rows_are_named_and_hold_their_key_labels,
@@ -926,6 +935,11 @@ pub const ALL: &[Test] = &[
         "a_server_that_wants_no_saves_is_told_of_none",
         a_server_that_wants_no_saves_is_told_of_none,
     ),
+    Test::headless_only("a_server_that_is_ready_after_a_letter_is_asked_for_its_completion", a_server_that_is_ready_after_a_letter_is_asked_for_its_completion),
+    Test::headless_only("a_server_that_is_ready_after_the_caret_has_left_is_asked_nothing", a_server_that_is_ready_after_the_caret_has_left_is_asked_nothing),
+    Test::headless_only("a_list_of_completions_stays_as_another_server_starts", a_list_of_completions_stays_as_another_server_starts),
+    Test::headless_only("an_inline_completion_stays_as_another_server_starts", an_inline_completion_stays_as_another_server_starts),
+    Test::headless_only("an_inline_completion_asked_for_by_key_is_asked_for_so_once_the_server_is_ready", an_inline_completion_asked_for_by_key_is_asked_for_so_once_the_server_is_ready),
     Test::both(
         "a_scripted_servers_completion_opens_on_typing_and_inserts_the_accepted_item",
         a_scripted_servers_completion_opens_on_typing_and_inserts_the_accepted_item,
@@ -1115,6 +1129,9 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_view_at_the_end_of_wrapped_text_is_split", first_line::a_view_at_the_end_of_wrapped_text_is_split),
     Test::headless_only("a_view_at_the_top_stays_there_when_it_is_split", first_line::a_view_at_the_top_stays_there_when_it_is_split),
     Test::headless_only("the_first_line_stays_in_a_view_made_anew", first_line::the_first_line_stays_in_a_view_made_anew),
+    Test::headless_only("a_view_scrolled_sideways_stays_there_over_an_edit_above_it", first_line::a_view_scrolled_sideways_stays_there_over_an_edit_above_it),
+    Test::headless_only("a_file_closed_behind_another_tab_opens_at_its_start", first_line::a_file_closed_behind_another_tab_opens_at_its_start),
+    Test::headless_only("a_file_closed_while_scrolled_sideways_opens_there", first_line::a_file_closed_while_scrolled_sideways_opens_there),
     Test::headless_only("the_first_line_stays_in_a_view_made_anew_where_lines_wrap", first_line::the_first_line_stays_in_a_view_made_anew_where_lines_wrap),
     Test::headless_only("the_first_line_stays_over_letters_typed_in_view", first_line::the_first_line_stays_over_letters_typed_in_view),
     Test::headless_only("letters_go_in_at_the_end_of_a_text_whose_lines_wrap", first_line::letters_go_in_at_the_end_of_a_text_whose_lines_wrap),
@@ -1143,19 +1160,37 @@ pub const ALL: &[Test] = &[
     Test::headless_only("another_file_at_the_same_caret_has_its_own_brackets", brackets::another_file_at_the_same_caret_has_its_own_brackets),
     Test::headless_only("scope_lines_are_shown_without_the_brackets", brackets::scope_lines_are_shown_without_the_brackets),
     Test::headless_only("brackets_far_away_are_not_looked_for_in_plain_text", brackets::brackets_far_away_are_not_looked_for_in_plain_text),
+    Test::headless_only("a_drag_after_a_double_click_goes_on_by_words", crate::drag_selection::a_drag_after_a_double_click_goes_on_by_words),
+    Test::headless_only("a_drag_after_a_triple_click_goes_on_by_lines", crate::drag_selection::a_drag_after_a_triple_click_goes_on_by_lines),
+    Test::headless_only("a_drag_after_one_click_goes_on_by_letters", crate::drag_selection::a_drag_after_one_click_goes_on_by_letters),
+    Test::headless_only("a_drag_of_another_selection_leaves_the_first", crate::drag_selection::a_drag_of_another_selection_leaves_the_first),
+    Test::headless_only("a_drag_in_visual_mode_goes_on_by_words_and_lines", crate::drag_selection::a_drag_in_visual_mode_goes_on_by_words_and_lines),
     Test::headless_only("wrapped_text_does_not_scroll_sideways", wrapped::wrapped_text_does_not_scroll_sideways),
+    Test::headless_only("the_caret_at_a_rows_end_is_beside_the_scroll_bar", wrapped::the_caret_at_a_rows_end_is_beside_the_scroll_bar),
+    Test::headless_only("wrapped_text_ends_before_the_scroll_bar", wrapped::wrapped_text_ends_before_the_scroll_bar),
     Test::headless_only("wrapped_text_is_as_high_as_the_rows_that_are_known", wrapped::wrapped_text_is_as_high_as_the_rows_that_are_known),
     Test::headless_only("a_caret_line_below_the_view_counts_with_all_its_rows", wrapped::a_caret_line_below_the_view_counts_with_all_its_rows),
     Test::headless_only("a_scroll_through_rows_that_are_known_lays_nothing_out", wrapped::a_scroll_through_rows_that_are_known_lays_nothing_out),
     Test::headless_only("a_far_jump_puts_the_carets_row_at_the_middle_and_a_near_one_leaves_the_lines", wrapped::a_far_jump_puts_the_carets_row_at_the_middle_and_a_near_one_leaves_the_lines),
     Test::headless_only("the_caret_is_in_a_view_lower_than_the_lines_around_it", wrapped::the_caret_is_in_a_view_lower_than_the_lines_around_it),
     Test::headless_only("the_end_of_the_scroll_goes_along_with_its_setting", wrapped::the_end_of_the_scroll_goes_along_with_its_setting),
+    Test::headless_only("a_drag_selects_in_a_terminal", terminal::a_drag_selects_in_a_terminal),
+    Test::headless_only("two_clicks_select_a_word_in_a_terminal_and_three_a_line", terminal::two_clicks_select_a_word_in_a_terminal_and_three_a_line),
+    Test::headless_only("a_drag_past_the_edge_of_a_terminal_scrolls_it", terminal::a_drag_past_the_edge_of_a_terminal_scrolls_it),
+    Test::headless_only("ctrl_and_a_click_in_a_terminal_open_the_file_named_there", terminal::ctrl_and_a_click_in_a_terminal_open_the_file_named_there),
+    Test::headless_only("a_right_click_on_what_is_selected_in_a_terminal_copies_it", terminal::a_right_click_on_what_is_selected_in_a_terminal_copies_it),
+    Test::headless_only("a_single_line_field_is_edited_by_the_pointer", terminal::a_single_line_field_is_edited_by_the_pointer),
+    Test::headless_only("the_cursor_keys_go_by_what_the_terminals_program_asks_for", terminal::the_cursor_keys_go_by_what_the_terminals_program_asks_for),
+    Test::headless_only("two_clicks_select_a_word_in_a_single_line_field_and_three_all", terminal::two_clicks_select_a_word_in_a_single_line_field_and_three_all),
     Test::headless_only("the_commit_box_and_lapce_agree_on_the_focus", commit_box::the_commit_box_and_lapce_agree_on_the_focus),
     Test::headless_only("typing_leaves_the_commit_box_with_lapces_focus", commit_box::typing_leaves_the_commit_box_with_lapces_focus),
     Test::headless_only("a_shortcut_of_two_keys_works_in_the_commit_box", commit_box::a_shortcut_of_two_keys_works_in_the_commit_box),
     Test::headless_only("the_commit_box_is_edited_by_pointer_and_clipboard", commit_box::the_commit_box_is_edited_by_pointer_and_clipboard),
     Test::headless_only("an_editor_has_its_input_method_after_the_commit_box", commit_box::an_editor_has_its_input_method_after_the_commit_box),
     Test::headless_only("an_editor_in_normal_mode_has_no_input_method_after_the_commit_box", commit_box::an_editor_in_normal_mode_has_no_input_method_after_the_commit_box),
+    Test::headless_only("a_click_on_the_icon_of_a_related_place_in_the_problems_opens_it", a_click_on_the_icon_of_a_related_place_in_the_problems_opens_it),
+    Test::headless_only("a_click_on_the_arrow_of_a_file_in_the_problems_folds_it", a_click_on_the_arrow_of_a_file_in_the_problems_folds_it),
+    Test::headless_only("a_file_is_ticked_and_unticked_in_source_control_by_the_pointer", a_file_is_ticked_and_unticked_in_source_control_by_the_pointer),
     Test::headless_only("tab_goes_from_the_commit_box_to_the_ticks_of_the_files_and_back", commit_box::tab_goes_from_the_commit_box_to_the_ticks_of_the_files_and_back),
     Test::headless_only("a_click_beside_the_commit_box_leaves_the_keys_to_it", commit_box::a_click_beside_the_commit_box_leaves_the_keys_to_it),
     Test::headless_only("a_right_click_in_the_commit_box_shows_its_menu", commit_box::a_right_click_in_the_commit_box_shows_its_menu),
@@ -1213,6 +1248,8 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_jump_above_the_first_line_in_view_leaves_the_sides_level", diff::a_jump_above_the_first_line_in_view_leaves_the_sides_level),
     Test::headless_only("an_editor_scrolls_to_its_end_after_the_bottom_panel_goes", diff::an_editor_scrolls_to_its_end_after_the_bottom_panel_goes),
     Test::headless_only("a_view_within_a_row_stays_within_it", diff::a_view_within_a_row_stays_within_it),
+    Test::headless_only("a_diff_scrolled_sideways_stays_there_as_it_goes_up_and_down", diff::a_diff_scrolled_sideways_stays_there_as_it_goes_up_and_down),
+    Test::headless_only("a_diff_goes_a_pixel_sideways", diff::a_diff_goes_a_pixel_sideways),
     Test::headless_only("hidden_lines_shown_above_the_view_give_it_another_first_line", diff::hidden_lines_shown_above_the_view_give_it_another_first_line),
     Test::headless_only("a_diff_opens_three_rows_above_a_difference_that_is_far_down", diff::a_diff_opens_three_rows_above_a_difference_that_is_far_down),
     Test::headless_only("a_diff_whose_rows_change_as_it_opens_shows_three_rows_above_the_difference", diff::a_diff_whose_rows_change_as_it_opens_shows_three_rows_above_the_difference),
@@ -1265,9 +1302,82 @@ pub const ALL: &[Test] = &[
     Test::headless_only("an_old_text_goes_from_one_that_cannot_be_read_to_one_that_can", review_panel::an_old_text_goes_from_one_that_cannot_be_read_to_one_that_can),
     Test::headless_only("a_key_takes_the_focus_to_the_panel_and_then_hides_it", review_panel::a_key_takes_the_focus_to_the_panel_and_then_hides_it),
     Test::headless_only("a_step_waits_for_the_list_and_ends_with_the_review", review_panel::a_step_waits_for_the_list_and_ends_with_the_review),
+    Test::headless_only("a_click_on_an_entry_of_a_settings_list_picks_it", settings_list::a_click_on_an_entry_of_a_settings_list_picks_it),
+    Test::headless_only("an_entry_of_the_close_buttons_list_is_picked", settings_list::an_entry_of_the_close_buttons_list_is_picked),
+    Test::headless_only("a_press_on_an_entry_let_go_elsewhere_picks_nothing", settings_list::a_press_on_an_entry_let_go_elsewhere_picks_nothing),
+    Test::headless_only("the_keys_pick_an_entry_of_a_settings_list", settings_list::the_keys_pick_an_entry_of_a_settings_list),
+    Test::headless_only("escape_closes_a_settings_list_without_a_change", settings_list::escape_closes_a_settings_list_without_a_change),
+    Test::headless_only("a_long_settings_list_shows_what_is_marked", settings_list::a_long_settings_list_shows_what_is_marked),
+    Test::headless_only("the_box_of_a_settings_list_follows_the_file", settings_list::the_box_of_a_settings_list_follows_the_file),
+    Test::headless_only("a_page_scrolled_under_a_settings_list_leaves_the_focus_on_its_box", settings_list::a_page_scrolled_under_a_settings_list_leaves_the_focus_on_its_box),
     Test::headless_only("the_list_goes_with_the_base_it_is_of", review_panel::the_list_goes_with_the_base_it_is_of),
     Test::headless_only("the_files_of_a_folder_come_after_those_beside_it", review_panel::the_files_of_a_folder_come_after_those_beside_it),
     Test::headless_only("the_steps_go_through_files_beside_the_workspace", review_panel::the_steps_go_through_files_beside_the_workspace),
+    Test::headless_only("no_command_edits_a_file_in_review", crate::review_on::no_command_edits_a_file_in_review),
+    Test::headless_only("no_command_edits_a_difference_in_review", crate::review_on::no_command_edits_a_difference_in_review),
+    Test::headless_only("no_command_edits_an_unsaved_file_in_review", crate::review_on::no_command_edits_an_unsaved_file_in_review),
+    Test::headless_only("a_key_that_would_edit_brings_a_note_that_turns_review_off", crate::review_on::a_key_that_would_edit_brings_a_note_that_turns_review_off),
+    Test::headless_only("a_click_takes_the_note_away", crate::review_on::a_click_takes_the_note_away),
+    Test::headless_only("the_button_brings_the_panel_before_back_and_a_key_in_an_editor_does_not", crate::review_on::the_button_brings_the_panel_before_back_and_a_key_in_an_editor_does_not),
+    Test::headless_only("there_is_no_review_without_a_repository", crate::review_on::there_is_no_review_without_a_repository),
+    Test::headless_only("review_is_on_again_after_a_restart_with_the_panel_before", crate::review_on::review_is_on_again_after_a_restart_with_the_panel_before),
+    Test::headless_only("each_window_tab_has_its_own_review", crate::review_on::each_window_tab_has_its_own_review),
+    Test::headless_only("the_base_is_asked_for_while_review_is_on", crate::review_on::the_base_is_asked_for_while_review_is_on),
+    Test::headless_only("fields_can_be_typed_in_while_review_is_on", crate::review_on::fields_can_be_typed_in_while_review_is_on),
+    Test::headless_only("what_another_program_writes_comes_in_while_review_is_on", crate::review_on::what_another_program_writes_comes_in_while_review_is_on),
+    Test::headless_only("a_save_in_review_writes_the_text_as_it_is", crate::review_on::a_save_in_review_writes_the_text_as_it_is),
+    Test::headless_only("a_save_in_review_leaves_the_line_endings_unlike", crate::review_on::a_save_in_review_leaves_the_line_endings_unlike),
+    Test::headless_only("an_autosave_in_review_writes_the_text_as_it_is", crate::review_on::an_autosave_in_review_writes_the_text_as_it_is),
+    Test::headless_only("a_format_asked_for_before_review_changes_nothing", crate::review_on::a_format_asked_for_before_review_changes_nothing),
+    Test::headless_only("no_command_of_the_window_changes_a_file_in_review", crate::review_on::no_command_of_the_window_changes_a_file_in_review),
+    Test::headless_only("an_edit_of_a_language_server_opens_no_file_in_review", crate::review_on::an_edit_of_a_language_server_opens_no_file_in_review),
+    Test::headless_only("what_would_change_a_file_is_grey_in_review", crate::review_on::what_would_change_a_file_is_grey_in_review),
+    Test::headless_only("a_deleted_file_says_why_it_takes_no_edit", crate::review_on::a_deleted_file_says_why_it_takes_no_edit),
+    Test::headless_only("a_file_left_out_of_the_disk_says_why_it_takes_no_edit_in_review", crate::review_on::a_file_left_out_of_the_disk_says_why_it_takes_no_edit_in_review),
+    Test::headless_only("the_old_text_says_why_it_takes_no_edit_in_review", crate::review_on::the_old_text_says_why_it_takes_no_edit_in_review),
+    Test::headless_only("a_file_that_is_no_text_brings_no_note", crate::review_on::a_file_that_is_no_text_brings_no_note),
+    Test::headless_only("a_deleted_file_with_unsaved_text_can_be_typed_in", crate::review_on::a_deleted_file_with_unsaved_text_can_be_typed_in),
+    Test::headless_only("a_file_beside_another_one_can_be_begun", crate::review_on::a_file_beside_another_one_can_be_begun),
+    Test::headless_only("the_buttons_that_replace_are_grey_in_review", crate::review_on::the_buttons_that_replace_are_grey_in_review),
+    Test::headless_only("a_new_file_is_grey_in_the_palette_in_review", crate::review_on::a_new_file_is_grey_in_the_palette_in_review),
+    Test::headless_only("the_matched_letters_of_a_new_file_are_grey_too_in_review", crate::review_on::the_matched_letters_of_a_new_file_are_grey_too_in_review),
+    Test::headless_only("vims_keys_bring_the_note_and_stay_in_normal_mode", crate::review_on::vims_keys_bring_the_note_and_stay_in_normal_mode),
+    Test::headless_only("a_commit_is_made_while_review_is_on", crate::review_on::a_commit_is_made_while_review_is_on),
+    Test::headless_only("an_untitled_file_is_saved_while_review_is_on", crate::review_on::an_untitled_file_is_saved_while_review_is_on),
+    Test::headless_only("a_setting_can_be_typed_while_review_is_on", crate::review_on::a_setting_can_be_typed_while_review_is_on),
+    Test::headless_only("turning_review_on_ends_what_would_edit", crate::review_on::turning_review_on_ends_what_would_edit),
+    Test::headless_only("a_line_ending_chosen_from_an_open_list_is_refused_in_review", crate::review_on::a_line_ending_chosen_from_an_open_list_is_refused_in_review),
+    Test::headless_only("no_run_toml_is_filled_in_review", crate::review_on::no_run_toml_is_filled_in_review),
+    Test::headless_only("there_is_no_light_bulb_in_review", crate::review_on::there_is_no_light_bulb_in_review),
+    Test::headless_only("text_that_an_ime_composes_brings_the_note", crate::review_on::text_that_an_ime_composes_brings_the_note),
+    Test::headless_only("an_input_method_is_off_in_an_editor_in_review_and_on_in_a_field", crate::review_on::an_input_method_is_off_in_an_editor_in_review_and_on_in_a_field),
+    Test::headless_only("an_input_method_is_on_in_a_terminal_in_review", crate::review_on::an_input_method_is_on_in_a_terminal_in_review),
+    Test::headless_only("an_input_method_is_off_in_old_text", crate::review_on::an_input_method_is_off_in_old_text),
+    Test::headless_only("an_input_method_is_off_in_a_deleted_file_until_it_is_back", crate::review_on::an_input_method_is_off_in_a_deleted_file_until_it_is_back),
+    Test::headless_only("the_menu_of_a_changed_file_discards_nothing_in_review", crate::review_on::the_menu_of_a_changed_file_discards_nothing_in_review),
+    Test::headless_only("the_focus_goes_to_the_editors_when_its_panel_closes", crate::review_on::the_focus_goes_to_the_editors_when_its_panel_closes),
+    Test::headless_only("an_emptied_file_can_be_typed_in_beside_its_old_text", crate::review_on::an_emptied_file_can_be_typed_in_beside_its_old_text),
+    Test::headless_only("a_letter_does_the_same_with_and_without_modal_editing", crate::review_keys::a_letter_does_the_same_with_and_without_modal_editing),
+    Test::headless_only("v_selects_until_it_is_over", crate::review_keys::v_selects_until_it_is_over),
+    Test::headless_only("a_key_that_types_nothing_does_what_it_does_without_review", crate::review_keys::a_key_that_types_nothing_does_what_it_does_without_review),
+    Test::headless_only("a_letter_goes_on_from_a_selection_of_the_arrows", crate::review_keys::a_letter_goes_on_from_a_selection_of_the_arrows),
+    Test::headless_only("y_copies_to_the_clipboard_without_modal_editing", crate::review_keys::y_copies_to_the_clipboard_without_modal_editing),
+    Test::headless_only("a_letter_does_something_with_several_selections_too", crate::review_keys::a_letter_does_something_with_several_selections_too),
+    Test::headless_only("the_other_keys_of_a_person_hold_in_review", crate::review_keys::the_other_keys_of_a_person_hold_in_review),
+    Test::headless_only("shift_j_and_k_go_from_change_to_change_and_into_the_next_file", crate::review_keys::shift_j_and_k_go_from_change_to_change_and_into_the_next_file),
+    Test::headless_only("a_press_while_a_difference_loads_passes_no_change", crate::review_keys::a_press_while_a_difference_loads_passes_no_change),
+    Test::headless_only("a_press_before_the_old_text_is_there_passes_no_change", crate::review_keys::a_press_before_the_old_text_is_there_passes_no_change),
+    Test::headless_only("the_next_change_goes_on_from_a_file_that_cannot_be_compared", crate::review_keys::the_next_change_goes_on_from_a_file_that_cannot_be_compared),
+    Test::headless_only("a_bracket_and_c_go_from_change_to_change_and_into_the_next_file", crate::review_keys::a_bracket_and_c_go_from_change_to_change_and_into_the_next_file),
+    Test::headless_only("a_bracket_typed_with_altgr_or_option_goes_to_the_next_change", crate::review_keys::a_bracket_typed_with_altgr_or_option_goes_to_the_next_change),
+    Test::headless_only("the_note_has_a_button_into_the_next_file", crate::review_keys::the_note_has_a_button_into_the_next_file),
+    Test::headless_only("the_next_change_from_a_file_is_in_its_difference_or_the_next_one", crate::review_keys::the_next_change_from_a_file_is_in_its_difference_or_the_next_one),
+    Test::headless_only("tab_goes_to_the_other_side", crate::review_keys::tab_goes_to_the_other_side),
+    Test::headless_only("a_letter_out_of_a_file_does_what_it_does_without_review", crate::review_keys::a_letter_out_of_a_file_does_what_it_does_without_review),
+    Test::headless_only("the_keys_of_vims_modes_are_listed_with_modal_editing_alone", crate::review_keys::the_keys_of_vims_modes_are_listed_with_modal_editing_alone),
+    Test::headless_only("modal_editing_can_be_turned_on_and_off_in_review", crate::review_keys::modal_editing_can_be_turned_on_and_off_in_review),
+    Test::headless_only("the_next_file_can_be_one_that_a_sparse_checkout_leaves_out", crate::review_keys::the_next_file_can_be_one_that_a_sparse_checkout_leaves_out),
+    Test::headless_only("review_ends_the_insert_mode_of_modal_editing", crate::review_keys::review_ends_the_insert_mode_of_modal_editing),
     Test::headless_only("a_closed_diff_lets_go_of_the_heads_text", diff::a_closed_diff_lets_go_of_the_heads_text),
     Test::headless_only("closing_a_diff_with_unsaved_text_can_save_it", unsaved_diff::closing_a_diff_with_unsaved_text_can_save_it),
     Test::headless_only("closing_a_diff_with_unsaved_text_can_give_it_up", unsaved_diff::closing_a_diff_with_unsaved_text_can_give_it_up),
@@ -1283,6 +1393,35 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_files_tab_closed_after_its_diff_asks", unsaved_diff::a_files_tab_closed_after_its_diff_asks),
     Test::headless_only("closing_the_other_tabs_asks_about_a_diff", unsaved_diff::closing_the_other_tabs_asks_about_a_diff),
     Test::headless_only("a_tab_in_italics_with_unsaved_text_does_not_give_way", unsaved_diff::a_tab_in_italics_with_unsaved_text_does_not_give_way),
+    Test::headless_only("quit_with_nothing_unsaved_ends_at_once", crate::quit::quit_with_nothing_unsaved_ends_at_once),
+    Test::headless_only("quit_asks_about_an_unsaved_file_and_can_be_cancelled", crate::quit::quit_asks_about_an_unsaved_file_and_can_be_cancelled),
+    Test::headless_only("quit_can_save_the_file", crate::quit::quit_can_save_the_file),
+    Test::headless_only("quit_without_saving_keeps_the_text_for_the_next_start", crate::quit::quit_without_saving_keeps_the_text_for_the_next_start),
+    Test::headless_only("quit_asks_once_about_a_file_a_diff_and_a_second_window", crate::quit::quit_asks_once_about_a_file_a_diff_and_a_second_window),
+    Test::headless_only("quit_tells_two_files_of_one_name_apart", crate::quit::quit_tells_two_files_of_one_name_apart),
+    Test::headless_only("quit_tells_files_of_one_name_in_two_folders_apart", crate::quit::quit_tells_files_of_one_name_in_two_folders_apart),
+    Test::headless_only("quit_says_what_is_lost_of_a_folder_open_in_two_windows", crate::quit::quit_says_what_is_lost_of_a_folder_open_in_two_windows),
+    Test::headless_only("quit_stays_open_when_a_save_fails", crate::quit::quit_stays_open_when_a_save_fails),
+    Test::headless_only("quit_asks_about_a_file_that_changed_on_disk_and_goes_on", crate::quit::quit_asks_about_a_file_that_changed_on_disk_and_goes_on),
+    Test::headless_only("quit_saves_an_untitled_file_by_its_new_name", crate::quit::quit_saves_an_untitled_file_by_its_new_name),
+    Test::headless_only("quit_stays_open_when_an_untitled_file_gets_no_name", crate::quit::quit_stays_open_when_an_untitled_file_gets_no_name),
+    Test::headless_only("a_second_quit_asks_no_second_time", crate::quit::a_second_quit_asks_no_second_time),
+    Test::headless_only("the_question_goes_to_the_window_that_quits", crate::quit::the_question_goes_to_the_window_that_quits),
+    Test::headless_only("a_quit_cancelled_while_it_saves_does_not_end_lapce", crate::quit::a_quit_cancelled_while_it_saves_does_not_end_lapce),
+    Test::headless_only("escape_cancels_a_question", crate::quit::escape_cancels_a_question),
+    Test::headless_only("enter_saves_and_quits", crate::quit::enter_saves_and_quits),
+    Test::headless_only("enter_on_another_answer_gives_that_one", crate::quit::enter_on_another_answer_gives_that_one),
+    Test::headless_only("a_question_about_many_files_names_as_many_as_fit", crate::quit::a_question_about_many_files_names_as_many_as_fit),
+    #[cfg(target_os = "macos")]
+    Test::headless_only("the_menu_bar_leaves_the_key_to_the_command_it_was_given_to", crate::quit::the_menu_bar_leaves_the_key_to_the_command_it_was_given_to),
+    #[cfg(target_os = "macos")]
+    Test::headless_only("the_menu_bar_leaves_the_key_to_a_command_under_a_condition", crate::quit::the_menu_bar_leaves_the_key_to_a_command_under_a_condition),
+    #[cfg(target_os = "macos")]
+    Test::headless_only("the_menu_bar_leaves_the_key_to_a_command_of_two_presses", crate::quit::the_menu_bar_leaves_the_key_to_a_command_of_two_presses),
+    #[cfg(target_os = "macos")]
+    Test::headless_only("the_menu_bar_has_the_key_of_quit", crate::quit::the_menu_bar_has_the_key_of_quit),
+    #[cfg(target_os = "macos")]
+    Test::headless_only("the_menu_bar_has_the_key_that_quit_was_given", crate::quit::the_menu_bar_has_the_key_that_quit_was_given),
     Test::headless_only("a_diffs_unsaved_text_is_there_after_a_restart", unsaved_diff::a_diffs_unsaved_text_is_there_after_a_restart),
     Test::headless_only("what_is_typed_after_a_restart_is_there_after_the_next", unsaved_diff::what_is_typed_after_a_restart_is_there_after_the_next),
     Test::headless_only("a_text_saved_after_a_restart_is_not_unsaved_after_the_next", unsaved_diff::a_text_saved_after_a_restart_is_not_unsaved_after_the_next),
@@ -1301,6 +1440,8 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_diff_that_does_not_wrap_has_the_rows_of_line_separators", diff::a_diff_that_does_not_wrap_has_the_rows_of_line_separators),
     Test::headless_only("a_diff_stays_level_over_lines_that_come_into_view", diff::a_diff_stays_level_over_lines_that_come_into_view),
     Test::headless_only("a_letter_in_a_diff_lays_out_no_line_far_away", diff::a_letter_in_a_diff_lays_out_no_line_far_away),
+    Test::headless_only("a_diff_opens_without_a_layout_of_each_line", diff::a_diff_opens_without_a_layout_of_each_line),
+    Test::headless_only("a_diff_in_a_tab_behind_another_is_not_laid_out_after_a_restart", diff::a_diff_in_a_tab_behind_another_is_not_laid_out_after_a_restart),
     Test::headless_only("a_file_that_the_head_does_not_have_keeps_it_when_that_is_told_late", diff::a_file_that_the_head_does_not_have_keeps_it_when_that_is_told_late),
     Test::headless_only("an_edit_that_leaves_the_rows_as_they_are_moves_the_first_line_too", diff::an_edit_that_leaves_the_rows_as_they_are_moves_the_first_line_too),
     Test::headless_only("a_zoomed_diff_keeps_its_first_line_at_another_width", diff::a_zoomed_diff_keeps_its_first_line_at_another_width),
@@ -1928,6 +2069,11 @@ pub const ALL: &[Test] = &[
         "a_closed_file_that_changed_shows_its_new_text_when_opened_again",
         a_closed_file_that_changed_shows_its_new_text_when_opened_again,
     ),
+    Test::headless_only("a_tab_behind_another_is_where_it_was_after_a_restart", crate::kept_places::a_tab_behind_another_is_where_it_was_after_a_restart),
+    Test::headless_only("a_tab_that_was_not_looked_at_is_where_it_was_after_two_restarts", crate::kept_places::a_tab_that_was_not_looked_at_is_where_it_was_after_two_restarts),
+    Test::headless_only("a_folder_with_a_slash_at_its_end_is_the_same_folder", crate::kept_places::a_folder_with_a_slash_at_its_end_is_the_same_folder),
+    Test::headless_only("what_a_menu_opens_has_the_keys", crate::kept_places::what_a_menu_opens_has_the_keys),
+    Test::headless_only("a_rename_over_files_leaves_you_where_you_were", crate::kept_places::a_rename_over_files_leaves_you_where_you_were),
     Test::headless_only(
         "a_file_moved_by_a_name_with_dots_is_the_same_one",
         a_file_moved_by_a_name_with_dots_is_the_same_one,
@@ -2592,7 +2738,7 @@ fn split_a_file(lapce: &mut Lapce) {
     lapce.run_command("Split Vertical");
 }
 
-fn open_an_untitled_file(lapce: &mut Lapce) {
+pub fn open_an_untitled_file(lapce: &mut Lapce) {
     lapce.settle();
     lapce.run_command("New File");
 }
@@ -3761,7 +3907,7 @@ fn focused(outline: &str) -> Option<&str> {
 }
 
 /// Asserts the focused node starts with `role_and_name`, printing the outline if not.
-fn assert_focused(lapce: &mut Lapce, role_and_name: &str, after: &str) {
+pub fn assert_focused(lapce: &mut Lapce, role_and_name: &str, after: &str) {
     let outline = lapce.snapshot();
     assert!(
         focused(&outline).is_some_and(|node| node.starts_with(role_and_name)),
@@ -4383,6 +4529,8 @@ fn picking_a_settings_dropdown_item_hands_focus_to_the_settings_tab() {
     lapce.click_node("Label value=\"Lapce Light\"");
     lapce.settle();
     let outline = lapce.snapshot();
+    let picked = "ComboBox \"Core: Color Theme\" value=\"Lapce Light\"";
+    assert!(has_node(&outline, picked), "{picked} in:\n{outline}");
     let in_settings = focused(&outline).is_some_and(|node| {
         node.starts_with("Group \"Settings\"")
             || subtree(&outline, "Group \"Settings\"")
@@ -6163,6 +6311,80 @@ fn space_sets_a_checkbox_in_the_settings() {
     }
 }
 
+fn a_checkbox_in_the_settings_is_as_wide_as_its_words() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    resized_window_layout(&mut lapce, 1200, 900);
+    lapce.run_command("Open Settings");
+    lapce.scroll_into_view("CheckBox");
+    lapce.settle();
+    let is_checked = |lapce: &mut Lapce| {
+        let outline = lapce.snapshot();
+        let node = nodes(&outline).find(|node| node.starts_with("CheckBox"));
+        node.expect("a checkbox").contains(" checked")
+    };
+    let before = is_checked(&mut lapce);
+    let (x, y, w, h) =
+        lapce.node_bounds("Label value=\"Enable modal editing (Vim like)\"");
+    let (page_x, _, page_w, _) = lapce.node_bounds("Group \"Settings\"");
+    let middle = y + h / 2.0;
+    let end = x + w;
+    assert!(
+        page_x + page_w > end + 200.0,
+        "there is room beside the words"
+    );
+    for beside in [end + 20.0, page_x + page_w - 40.0] {
+        lapce.click_at(beside, middle);
+        lapce.settle();
+        assert_eq!(is_checked(&mut lapce), before, "a click at {beside}");
+    }
+    lapce.click_at(end - 5.0, middle);
+    lapce.settle();
+    assert_eq!(is_checked(&mut lapce), !before, "a click on the last word");
+    let (x, y, w, h) = lapce.node_bounds("CheckBox");
+    lapce.click_at(x + w / 2.0, y + h / 2.0);
+    lapce.settle();
+    assert_eq!(is_checked(&mut lapce), before, "a click on the box");
+}
+
+fn a_tab_has_its_close_button_at(side: &str) {
+    let settings = format!("[ui]\ntab-close-button = \"{side}\"\n");
+    let fixture = Fixture::new().file("a.txt", "alpha\n");
+    let mut lapce = Lapce::start(fixture.settings(&settings));
+    editor_on_a_txt(&mut lapce);
+    let outline = lapce.snapshot();
+    let tab = bounds(&node_line(&outline, "Tab \"a.txt\"")).unwrap();
+    let under = subtree(&outline, "Tab \"a.txt\"").unwrap();
+    let of = |start: &str| {
+        let node = under.iter().find(|node| node.starts_with(start));
+        bounds(node.unwrap_or_else(|| panic!("{start} in:\n{outline}"))).unwrap()
+    };
+    let close = of("Button \"Close\"");
+    let name = of("Label value=\"a.txt\"");
+    assert_eq!(
+        close.0 < name.0,
+        side == "Left",
+        "{side}: {close:?}, {name:?}"
+    );
+    for (x, y, w, h) in [close, name] {
+        assert!(
+            x >= tab.0
+                && y >= tab.1
+                && x + w <= tab.0 + tab.2
+                && y + h <= tab.1 + tab.3,
+            "{side}: {:?} is in {tab:?}",
+            (x, y, w, h)
+        );
+    }
+    // The icon has the side that is left.
+    let icon_w = tab.0 + tab.2 - (name.0 + name.2);
+    let before = name.0 - tab.0;
+    assert!(icon_w > 15.0 && before > 15.0, "{side}: {before}, {icon_w}");
+    lapce.click_at(close.0 + close.2 / 2.0, close.1 + close.3 / 2.0);
+    lapce.settle();
+    let outline = lapce.snapshot();
+    assert!(!has_node(&outline, "Tab \"a.txt\""), "{side}:\n{outline}");
+}
+
 fn a_keyboard_focused_checkbox_shows_the_ring_and_a_clicked_one_does_not() {
     let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
     editor_on_a_txt(&mut lapce);
@@ -7160,6 +7382,125 @@ fn source_control_files_are_named_with_status_and_their_checkbox_toggles() {
     lapce.wait_for("clicking changed.txt opens its diff in a tab", |o| {
         has_node(o, "Tab \"changed.txt")
     });
+}
+
+fn a_file_is_ticked_and_unticked_in_source_control_by_the_pointer() {
+    let mut lapce = Lapce::start(repository(true));
+    lapce.open_source_control();
+    lapce.wait_for("changed.txt", |o| {
+        has_node(o, "ListBoxOption \"changed.txt\"")
+    });
+    lapce.settle();
+    let (x, y, w, h) = lapce.node_bounds("CheckBox checked");
+    for checked in [false, true] {
+        lapce.pointer_down("primary", x + w / 2.0, y + h / 2.0);
+        lapce.settle();
+        lapce.pointer_up("primary", x + w / 2.0, y + h / 2.0);
+        lapce.settle();
+        let outline = lapce.snapshot();
+        let tick = node_line(&outline, "CheckBox");
+        assert_eq!(has_state(&tick, "checked"), checked, "{tick}");
+        assert!(!has_node(&outline, "Tab \"changed.txt"), "{outline}");
+    }
+    let (x, y, w, h) = lapce.node_bounds("ListBoxOption \"changed.txt\"");
+    lapce.click_at(x + w - 15.0, y + h / 2.0);
+    lapce.wait_for("a click on the status opens the diff", |o| {
+        has_node(o, "Tab \"changed.txt")
+    });
+}
+
+/// The arrow lies on the row.
+fn a_click_on_the_arrow_of_a_file_in_the_problems_folds_it() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    lapce.settle();
+    let path = lapce.fixture.workspace().join("a.txt");
+    lapce.with_headless(move |lapce| {
+        use floem::reactive::SignalUpdate;
+        use lsp_types::{Diagnostic, DiagnosticSeverity};
+        let diagnostic = Diagnostic {
+            severity: Some(DiagnosticSeverity::ERROR),
+            message: "a mistake".to_string(),
+            ..Diagnostic::default()
+        };
+        let data = first_tab(lapce).main_split.get_diagnostic_data(&path);
+        data.diagnostics.set(im::vector![diagnostic.into()].into());
+    });
+    lapce.click_panel_switcher("Problems");
+    let mistake = "Label value=\"a mistake\"";
+    let outline = lapce.wait_for("the mistake", |o| has_node(o, mistake));
+    let under = subtree(&outline, "Group \"Problems\"").unwrap();
+    let file = under
+        .iter()
+        .find(|node| node.starts_with("Label value=\"a.txt\""))
+        .and_then(|node| bounds(node))
+        .unwrap();
+    let arrow = under
+        .iter()
+        .filter(|node| node.starts_with("Image"))
+        .filter_map(|node| bounds(node))
+        .find(|(_, y, ..)| (file.1..file.1 + file.3).contains(y))
+        .unwrap();
+    for is_open in [false, true] {
+        lapce.click_at(arrow.0 + arrow.2 / 2.0, arrow.1 + arrow.3 / 2.0);
+        lapce.settle();
+        assert_eq!(has_node(&lapce.snapshot(), mistake), is_open);
+    }
+}
+
+fn a_click_on_the_icon_of_a_related_place_in_the_problems_opens_it() {
+    let fixture = Fixture::new()
+        .file("a.txt", "alpha\n")
+        .file("b.txt", "one\ntwo words\nthree\n");
+    let mut lapce = Lapce::start(fixture);
+    lapce.settle();
+    let folder = lapce.fixture.workspace().to_path_buf();
+    lapce.with_headless(move |lapce| {
+        use floem::reactive::SignalUpdate;
+        use lsp_types::{
+            Diagnostic, DiagnosticRelatedInformation, DiagnosticSeverity, Location,
+            Position, Range, Url,
+        };
+        let place = |line, character, message: &str| {
+            let at = Position::new(line, character);
+            DiagnosticRelatedInformation {
+                location: Location {
+                    uri: Url::from_file_path(folder.join("b.txt")).unwrap(),
+                    range: Range::new(at, at),
+                },
+                message: message.to_string(),
+            }
+        };
+        let diagnostic = Diagnostic {
+            severity: Some(DiagnosticSeverity::ERROR),
+            message: "a mistake".to_string(),
+            related_information: Some(vec![
+                place(1, 4, "begun here"),
+                place(2, 0, "ends here"),
+            ]),
+            ..Diagnostic::default()
+        };
+        let path = folder.join("a.txt");
+        let data = first_tab(lapce).main_split.get_diagnostic_data(&path);
+        data.diagnostics.set(im::vector![diagnostic.into()].into());
+    });
+    lapce.click_panel_switcher("Problems");
+    // Counted from 1, as the status bar does.
+    let place = "Label value=\"b.txt [2, 5]: begun here\"";
+    let outline = lapce.wait_for("the place", |o| has_node(o, place));
+    assert!(
+        has_node(&outline, "Label value=\"b.txt [3, 1]: ends here\""),
+        "{outline}"
+    );
+    let row = bounds(&node_line(&outline, place)).unwrap();
+    let icon = subtree(&outline, "Group \"Problems\"")
+        .unwrap()
+        .into_iter()
+        .filter(|node| node.starts_with("Image"))
+        .filter_map(bounds)
+        .find(|(_, y, ..)| (row.1..row.1 + row.3).contains(y))
+        .unwrap();
+    lapce.click_at(icon.0 + icon.2 / 2.0, icon.1 + icon.3 / 2.0);
+    lapce.wait_for("b.txt", |o| has_node(o, "Tab \"b.txt\""));
 }
 
 fn the_panel_switcher_button_shows_its_panel_and_is_selected() {
@@ -8998,6 +9339,156 @@ fn type_z_for_completion(lapce: &mut Lapce) {
     lapce.settle();
 }
 
+/// Types `z` before the server is ready, does `then`, and has the server start.
+fn type_before_the_server_is_ready(then: impl FnOnce(&mut Lapce)) -> Lapce {
+    use crate::language_server::Script;
+    let script = Script::new()
+        .completion("zero", "zero_inserted")
+        .inline_completion("ebra")
+        .starts_on_signal();
+    let mut lapce = with_inline_completions(script);
+    lapce.wait_until_app("the server is asked to start", |lapce| {
+        lapce.fixture.server_received().len() == 1
+    });
+    lapce.type_keys("z");
+    lapce.settle();
+    then(&mut lapce);
+    lapce.fixture.signal_server();
+    let fixture = lapce.fixture.clone();
+    lapce.wait_until("the server has the file", move || {
+        let received = fixture.server_received();
+        received
+            .iter()
+            .any(|m| m["method"] == "textDocument/didOpen")
+    });
+    lapce
+}
+
+fn wait_for_completions(lapce: &mut Lapce) {
+    use floem::reactive::SignalWith;
+    lapce.wait_until_app("the completion is there", |lapce| {
+        with_active_editor(lapce, |editor| {
+            let completion = editor.common.completion;
+            completion.with_untracked(|c| !c.filtered_items.is_empty())
+        })
+    });
+}
+
+fn a_server_that_is_ready_after_a_letter_is_asked_for_its_completion() {
+    let mut lapce = type_before_the_server_is_ready(|_| {});
+    wait_for_inline_completion(&lapce, "ebra", (1, 1));
+    wait_for_completions(&mut lapce);
+    lapce.press_key("Enter", &[]);
+    lapce.settle();
+    assert_eq!(active_editor_text(&lapce), "alpha\nzero_inserted");
+}
+
+fn a_server_that_is_ready_after_the_caret_has_left_is_asked_nothing() {
+    let mut lapce = type_before_the_server_is_ready(|lapce| {
+        lapce.press_key("ArrowUp", &[]);
+    });
+    lapce.settle();
+    let received = lapce.fixture.server_received();
+    let asked: Vec<_> = received.iter().map(|m| m["method"].to_string()).collect();
+    let completions = asked.iter().filter(|m| m.contains("ompletion"));
+    assert_eq!(completions.count(), 0, "{asked:?}");
+}
+
+/// Types `z` with a server that answers and another that is not ready, does `then`, and has the
+/// other start. Claims that this one is not asked `of`.
+fn answers_stay_as_another_server_starts(
+    answers: crate::language_server::Script,
+    of: &str,
+    then: impl FnOnce(&mut Lapce),
+) -> Lapce {
+    use crate::language_server::Script;
+    let late = Script::new().inline_completion("eta").starts_on_signal();
+    let fixture = Fixture::new()
+        .file("a.txt", "alpha\n")
+        .language_server_named("answers", answers)
+        .language_server(late);
+    let mut lapce = Lapce::start(fixture);
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.focus_editor();
+    lapce.wait_until_app("the late server is asked to start", |lapce| {
+        lapce.fixture.server_received().len() == 1
+    });
+    lapce.type_keys("z");
+    then(&mut lapce);
+    lapce.fixture.signal_server();
+    let fixture = lapce.fixture.clone();
+    lapce.wait_until("the late server has the file", move || {
+        let received = fixture.server_received();
+        received
+            .iter()
+            .any(|m| m["method"] == "textDocument/didOpen")
+    });
+    lapce.settle();
+    let received = lapce.fixture.server_received();
+    let asked: Vec<_> = received.iter().map(|m| m["method"].to_string()).collect();
+    assert!(!asked.iter().any(|method| method.contains(of)), "{asked:?}");
+    lapce
+}
+
+fn a_list_of_completions_stays_as_another_server_starts() {
+    let answers = crate::language_server::Script::new()
+        .completion("zero", "zero_inserted")
+        .completion("zebra", "zebra_inserted")
+        .inline_completion("ebra");
+    let of = "textDocument/completion";
+    let mut lapce = answers_stay_as_another_server_starts(answers, of, |lapce| {
+        wait_for_completions(lapce);
+        wait_for_inline_completion(lapce, "ebra", (1, 1));
+        lapce.press_key("ArrowDown", &[]);
+        lapce.settle();
+    });
+    lapce.press_key("Enter", &[]);
+    lapce.settle();
+    assert_eq!(active_editor_text(&lapce), "alpha\nzebra_inserted");
+}
+
+fn an_inline_completion_stays_as_another_server_starts() {
+    use floem::reactive::SignalUpdate;
+    let answers = crate::language_server::Script::new().inline_completion("ebra");
+    let of = "textDocument/inlineCompletion";
+    let lapce = answers_stay_as_another_server_starts(answers, of, |lapce| {
+        wait_for_inline_completion(lapce, "ebra", (1, 1));
+        with_active_editor(lapce, |editor| {
+            editor.common.inline_completion.update(|completion| {
+                let mut second = completion.items[0].clone();
+                second.insert_text = "one".to_string();
+                completion.items.push_back(second);
+            })
+        });
+        lapce.press_key("]", &["alt"]);
+        wait_for_inline_completion(lapce, "one", (1, 1));
+    });
+    let shown = Some(("one".to_string(), (1, 1)));
+    assert_eq!(inline_completion(&lapce), shown);
+}
+
+/// A server may offer more to one who asks for it than to one who types.
+fn an_inline_completion_asked_for_by_key_is_asked_for_so_once_the_server_is_ready() {
+    let lapce = type_before_the_server_is_ready(|lapce| {
+        lapce.press_key("ArrowUp", &[]);
+        lapce.press_key("\\", &["alt"]);
+        lapce.settle();
+    });
+    let fixture = lapce.fixture.clone();
+    let asked = move || {
+        let received = fixture.server_received();
+        let asked =
+            |m: &&serde_json::Value| m["method"] == "textDocument/inlineCompletion";
+        received.iter().find(asked).cloned()
+    };
+    poll("the server is asked", || asked().is_some());
+    let invoked = 1;
+    assert_eq!(
+        asked().unwrap()["params"]["context"]["triggerKind"],
+        invoked
+    );
+}
+
 fn a_scripted_servers_completion_opens_on_typing_and_inserts_the_accepted_item() {
     use crate::language_server::Script;
     let mut lapce = Lapce::start(
@@ -10338,10 +10829,10 @@ fn open_color_theme_list(lapce: &mut Lapce) -> (f64, f64) {
     lapce.click_node("Label value=\"Lapce Dark\"");
     lapce.settle();
     let outline = lapce.snapshot();
-    let (x, _, w, _) = find_node(&outline, "Label value=\"Lapce Light\"")
+    let (x, _, w, _) = find_node(&outline, "ListBox \"Core: Color Theme\"")
         .and_then(bounds)
         .unwrap_or_else(|| panic!("the open list; outline:\n{outline}"));
-    (x - 1.0, x + w + 1.0)
+    (x, x + w)
 }
 
 fn settings_controls_fit_a_narrow_settings_list() {
@@ -10552,12 +11043,12 @@ fn an_open_settings_dropdown_list_is_as_wide_as_its_box() {
 }
 
 /// Whether no channel of `a` and `b` is more than 3 apart.
-fn close(a: [u8; 3], b: [u8; 3]) -> bool {
+pub fn close(a: [u8; 3], b: [u8; 3]) -> bool {
     a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 3)
 }
 
 /// The theme's colour `name`, its alpha times `strength`, over `under`.
-fn theme_colour_over(
+pub fn theme_colour_over(
     lapce: &Lapce,
     name: &'static str,
     strength: f32,
@@ -10720,8 +11211,7 @@ fn scroll_bar_handles_have_round_corners() {
     lapce.run_command("Open Settings");
     lapce.settle();
     open_color_theme_list(&mut lapce);
-    let outline = lapce.snapshot();
-    let list = scroll_view_of(&outline, "Label value=\"Lapce Light\"");
+    let list = lapce.node_bounds("ListBox \"Core: Color Theme\"");
     check(&mut lapce, "the settings dropdown", list);
     assert!(square.is_empty(), "{}", square.join("\n"));
 }
@@ -11768,7 +12258,7 @@ fn a_copy_open_in_a_tab() {
 }
 
 /// a.txt with "MINE " typed and a formatter that is up, which puts an "f" before the text.
-fn unsaved_with_a_formatter(settings: &str) -> Lapce {
+pub fn unsaved_with_a_formatter(settings: &str) -> Lapce {
     let settings = format!("[editor]\nformat-on-save = true\n{settings}");
     let fixture = two_files().settings(&settings);
     let fixture = fixture.language_server(crate::language_server::Script::new());
@@ -12305,7 +12795,7 @@ fn a_double_click_on_a_messages_text_closes_that_one() {
     assert_eq!(messages(&lapce), ["one", "three"]);
 }
 
-fn messages(lapce: &Lapce) -> Vec<String> {
+pub fn messages(lapce: &Lapce) -> Vec<String> {
     read_first_tab(lapce, |tab| {
         use floem::reactive::SignalGet;
         let messages = tab.messages.get_untracked();
@@ -12882,7 +13372,7 @@ pub fn commit_message(lapce: &Lapce) -> String {
 }
 
 /// Runs `then` right after a commit with the message `Mine`, before the proxy can answer.
-fn commit_and(
+pub fn commit_and(
     lapce: &mut Lapce,
     then: impl FnOnce(&lapce_app::source_control::SourceControlData) + Send + 'static,
 ) {
@@ -12897,7 +13387,7 @@ fn commit_and(
     });
 }
 
-fn commits(lapce: &Lapce) -> String {
+pub fn commits(lapce: &Lapce) -> String {
     git_in(lapce.fixture.workspace(), &["log", "--format=%s"])
 }
 
@@ -13230,7 +13720,7 @@ fn a_git_stash_and_its_pop_keep_the_tabs_and_their_text() {
 }
 
 /// Puts a folder in the file's place, so that no save of it can be written.
-fn replace_with_a_folder(lapce: &mut Lapce, name: &str) {
+pub fn replace_with_a_folder(lapce: &mut Lapce, name: &str) {
     let path = lapce.fixture.workspace().join(name);
     std::fs::remove_file(&path).unwrap();
     std::fs::create_dir(&path).unwrap();
@@ -13585,7 +14075,7 @@ pub fn write_from_outside(lapce: &mut Lapce, name: &str, text: &str) {
 }
 
 /// Saves the active untitled file to `name`, as the file dialog's answer does.
-fn save_untitled_as(lapce: &mut Lapce, name: &str) {
+pub fn save_untitled_as(lapce: &mut Lapce, name: &str) {
     let path = lapce.fixture.workspace().join(name);
     with_first_tab(lapce, move |tab| {
         use floem::reactive::SignalGet;
@@ -16081,7 +16571,7 @@ fn a_server_is_told_the_language_of_the_new_name() {
 }
 
 /// Moves the headless clock on by `millis`.
-fn pass_time(lapce: &mut Lapce, millis: u64) {
+pub fn pass_time(lapce: &mut Lapce, millis: u64) {
     lapce.with_headless(move |lapce| {
         lapce.app.advance_clock(Duration::from_millis(millis))
     });

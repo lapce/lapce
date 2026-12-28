@@ -2,6 +2,7 @@ use std::{rc::Rc, sync::Arc};
 
 use floem::{
     ParentView, View,
+    accesskit::Toggled,
     event::listener,
     menu::Menu,
     peniko::Color,
@@ -14,11 +15,13 @@ use lapce_core::{command::EditCommand, meta};
 use lapce_rpc::proxy::ProxyStatus;
 
 use crate::{
-    app::{clickable_icon, not_clickable_icon, tooltip_label, window_menu},
+    app::{
+        clickable_icon, clickable_icon_with_state, not_clickable_icon,
+        tooltip_label, window_menu,
+    },
     command::{InternalCommand, LapceWorkbenchCommand, WindowCommand},
     config::{LapceConfig, color::LapceColor, icon::LapceIcons},
     listener::Listener,
-    main_split::MainSplitData,
     update::ReleaseInfo,
     window_tab::{CommonData, WindowTabData},
     workspace::LapceWorkspace,
@@ -84,7 +87,7 @@ fn left(workspace: Arc<LapceWorkspace>, common: Rc<CommonData>) -> impl View {
             )
             .popout_menu(move || {
                 let edit = edit_what_has_the_focus(&menu_common);
-                window_menu(lapce_command, workbench_command, edit)
+                window_menu(lapce_command, workbench_command, edit, None)
             })
             // The press takes the focus from what the entries of Edit are meant for.
             .on_event_cont(listener::PointerDown, move |_, _| {
@@ -200,10 +203,11 @@ fn left(workspace: Arc<LapceWorkspace>, common: Rc<CommonData>) -> impl View {
 
 fn middle(
     workspace: Arc<LapceWorkspace>,
-    main_split: MainSplitData,
+    window_tab_data: Rc<WindowTabData>,
     workbench_command: Listener<LapceWorkbenchCommand>,
     config: ReadSignal<Arc<LapceConfig>>,
 ) -> impl View {
+    let main_split = window_tab_data.main_split.clone();
     let local_workspace = workspace.clone();
     let can_jump_backward = {
         let main_split = main_split.clone();
@@ -211,6 +215,14 @@ fn middle(
     };
     let can_jump_forward =
         Memo::new(move |_| main_split.can_jump_location_forward(true));
+
+    // On, it can always be turned off.
+    let can_press_review = {
+        let tab = window_tab_data.clone();
+        Memo::new(move |_| tab.common.is_reviewing() || tab.can_review())
+    };
+    let reviewing = window_tab_data.common.reviewing;
+    let is_reviewing = move || reviewing.with(Option::is_some);
 
     let jump_backward = move || {
         clickable_icon(
@@ -344,6 +356,25 @@ fn middle(
                         config,
                     )
                     .style(move |s| s.margin_horiz(6.0)),
+                    clickable_icon_with_state(
+                        || LapceIcons::REVIEW,
+                        move || window_tab_data.press_review(),
+                        is_reviewing,
+                        move || !can_press_review.get(),
+                        move || match is_reviewing() {
+                            true => "Review Changes: files are read only",
+                            false => "Review Changes",
+                        },
+                        move |node| {
+                            node.set_label("Review Changes");
+                            node.set_toggled(if is_reviewing() {
+                                Toggled::True
+                            } else {
+                                Toggled::False
+                            });
+                        },
+                        config,
+                    ),
                     DragWindowArea::new().children(Empty::new()).style(|s| {
                         s.height_full().flex_basis(0.0).flex_grow(1.0f32)
                     }),
@@ -513,7 +544,7 @@ pub fn title(window_tab_data: Rc<WindowTabData>) -> impl View {
             left(workspace.clone(), window_tab_data.common.clone()),
             middle(
                 workspace,
-                window_tab_data.main_split.clone(),
+                window_tab_data.clone(),
                 workbench_command,
                 config,
             ),

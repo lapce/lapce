@@ -15,6 +15,11 @@ key = "ctrl+shift+p"
 command = "palette.command"
 
 [[keymaps]]
+key = "ctrl+alt+r"
+command = "toggle_review"
+when = "!terminal_focus"
+
+[[keymaps]]
 key = "ctrl+e"
 command = "toggle_code_glance"
 mode = "i"

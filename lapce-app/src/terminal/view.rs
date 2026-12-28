@@ -1,13 +1,13 @@
-use std::{sync::Arc, time::SystemTime};
+use std::{sync::Arc, time::Duration};
 
 use alacritty_terminal::{
-    grid::Dimensions,
-    index::Side,
+    grid::{Dimensions, Scroll},
+    index::{Column, Line, Side},
     selection::{Selection, SelectionType},
     term::{RenderableContent, cell::Flags, test::TermSize},
 };
 use floem::{
-    Renderer, View, ViewId,
+    Renderer, Timer, View, ViewId,
     context::{EventCx, PaintCx},
     event::{Event, EventPropagation, listener::EventListenerTrait},
     kurbo::Stroke,
@@ -16,13 +16,17 @@ use floem::{
         kurbo::{Point, Rect, Size},
     },
     prelude::SignalTrack,
-    reactive::{Effect, ReadSignal, RwSignal, SignalGet, SignalWith},
+    reactive::{Effect, ReadSignal, RwSignal, SignalGet, SignalUpdate, SignalWith},
     text::{Attrs, AttrsList, FamilyOwned, FontWeight, TextLayout},
-    ui_events::pointer::{PointerButton, PointerButtonEvent, PointerEvent},
+    ui_events::{
+        keyboard::Modifiers,
+        pointer::{PointerButton, PointerEvent},
+    },
     views::{
         Decorators,
         editor::{core::register::Clipboard, text::SystemClipboard},
     },
+    window::Window,
 };
 use lapce_core::mode::Mode;
 use lapce_rpc::{proxy::ProxyRpcHandler, terminal::TermId};
@@ -44,13 +48,14 @@ use crate::{
     workspace::LapceWorkspace,
 };
 
-/// Threshold used for double_click/triple_click.
-const CLICK_THRESHOLD: u128 = 400;
+/// How often a drag past the edge scrolls.
+const DRAG_SCROLL_INTERVAL: Duration = Duration::from_millis(50);
 
 enum TerminalViewState {
     Config,
     Focus(bool),
     Raw(Arc<RwLock<RawTerminal>>),
+    ScrollByDrag,
 }
 
 struct TerminalLineContent<'a> {
@@ -75,8 +80,9 @@ pub struct TerminalView {
     internal_command: Listener<InternalCommand>,
     workspace: Arc<LapceWorkspace>,
     hyper_regs: Vec<Regex>,
-    previous_mouse_action: MouseAction,
-    current_mouse_action: MouseAction,
+    /// Where the pointer is while it selects.
+    drag: Option<Point>,
+    scrolls_by_drag: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -111,6 +117,7 @@ pub fn terminal_view(
     });
 
     let proxy = terminal_panel_data.common.proxy.clone();
+    let ime_allowed = terminal_panel_data.common.window_common.ime_allowed;
 
     Effect::new(move |last| {
         let focus = terminal_panel_data.common.focus.get();
@@ -126,6 +133,12 @@ pub fn terminal_view(
 
         if last != Some(is_focused) {
             id.update_state(TerminalViewState::Focus(is_focused));
+        }
+
+        let takes_text = mode.get() == Mode::Terminal;
+        if is_focused && ime_allowed.get_untracked() != takes_text {
+            ime_allowed.set(takes_text);
+            Window::current().set_ime_allowed(takes_text);
         }
 
         is_focused
@@ -150,11 +163,20 @@ pub fn terminal_view(
         internal_command,
         workspace,
         hyper_regs: vec![reg],
-        previous_mouse_action: Default::default(),
-        current_mouse_action: Default::default(),
+        drag: None,
+        scrolls_by_drag: false,
     }
     .on_cleanup(move || focus_targets.unregister(&target, id))
     .style(|s| s.focusable())
+}
+
+/// Whether a click with these modifiers opens the file named there, as in the editor.
+fn opens_a_file(modifiers: Modifiers) -> bool {
+    if cfg!(target_os = "macos") {
+        modifiers.meta()
+    } else {
+        modifiers.ctrl()
+    }
 }
 
 impl TerminalView {
@@ -192,8 +214,9 @@ impl TerminalView {
     }
 
     fn click(&self, pos: Point) -> Option<()> {
+        // Before the lock: a second read of it waits for a write that waits for the first.
+        let (position, _) = self.cell_at(pos);
         let raw = self.raw.read();
-        let position = self.get_terminal_point(pos);
         let start_point = raw.term.semantic_search_left(position);
         let end_point = raw.term.semantic_search_right(position);
         let mut selection =
@@ -234,120 +257,99 @@ impl TerminalView {
         None
     }
 
-    fn update_mouse_action_by_down(&mut self, mouse: &PointerButtonEvent) {
-        let mouse_pos = mouse.state.logical_point();
-        let mut next_action = MouseAction::None;
-        match self.current_mouse_action {
-            MouseAction::None
-            | MouseAction::LeftDouble { .. }
-            | MouseAction::LeftSelect { .. }
-            | MouseAction::RightOnce { .. } => {
-                if mouse.button == Some(PointerButton::Primary) {
-                    next_action = MouseAction::LeftDown { pos: mouse_pos };
-                } else if mouse.button == Some(PointerButton::Secondary) {
-                    next_action = MouseAction::RightDown { pos: mouse_pos };
-                }
-            }
-            MouseAction::LeftOnce { pos, time } => {
-                let during_mills =
-                    time.elapsed().map(|x| x.as_millis()).unwrap_or(u128::MAX);
-                match (
-                    mouse.button == Some(PointerButton::Primary),
-                    mouse_pos == pos,
-                    during_mills < CLICK_THRESHOLD,
-                ) {
-                    (true, true, true) => {
-                        next_action = MouseAction::LeftOnceAndDown { pos, time };
-                    }
-                    (true, _, _) => {
-                        next_action = MouseAction::LeftDown { pos: mouse_pos };
-                    }
-                    _ => {}
-                }
-            }
-            MouseAction::LeftOnceAndDown { .. }
-            | MouseAction::LeftDown { .. }
-            | MouseAction::RightDown { .. } => {}
-        }
-        self.current_mouse_action = next_action;
-    }
-
-    fn update_mouse_action_by_up(&mut self, mouse: &PointerButtonEvent) {
-        let mouse_pos = mouse.state.logical_point();
-        let mut next_action = MouseAction::None;
-        match self.current_mouse_action {
-            MouseAction::None => {}
-            MouseAction::LeftDown { pos } => {
-                match (
-                    mouse.button == Some(PointerButton::Primary),
-                    mouse_pos == pos,
-                ) {
-                    (true, true) => {
-                        next_action = MouseAction::LeftOnce {
-                            pos,
-                            time: SystemTime::now(),
-                        }
-                    }
-                    (true, false) => {
-                        next_action = MouseAction::LeftSelect {
-                            start_pos: pos,
-                            end_pos: mouse_pos,
-                        };
-                    }
-                    _ => {}
-                }
-            }
-            MouseAction::LeftOnce { .. } => {}
-            MouseAction::LeftSelect { .. } => {}
-            MouseAction::LeftOnceAndDown { pos, time } => {
-                let during_mills =
-                    time.elapsed().map(|x| x.as_millis()).unwrap_or(u128::MAX);
-                match (
-                    mouse.button == Some(PointerButton::Primary),
-                    mouse_pos == pos,
-                    during_mills < CLICK_THRESHOLD,
-                ) {
-                    (true, true, true) => {
-                        next_action = MouseAction::LeftDouble { pos };
-                    }
-                    (true, true, false) => {
-                        next_action = MouseAction::LeftOnce {
-                            pos: mouse_pos,
-                            time: SystemTime::now(),
-                        };
-                    }
-                    (true, false, _) => {
-                        next_action = MouseAction::LeftSelect {
-                            start_pos: pos,
-                            end_pos: mouse_pos,
-                        };
-                    }
-                    _ => {}
-                }
-            }
-            MouseAction::LeftDouble { .. } => {}
-            MouseAction::RightDown { pos } => {
-                if mouse.button == Some(PointerButton::Secondary) && mouse_pos == pos
-                {
-                    next_action = MouseAction::RightOnce { pos };
-                }
-            }
-            MouseAction::RightOnce { .. } => {}
-        }
-        self.previous_mouse_action = self.current_mouse_action;
-        self.current_mouse_action = next_action;
-    }
-
-    fn get_terminal_point(&self, pos: Point) -> alacritty_terminal::index::Point {
+    /// The nearest cell to `pos`, and which half of it.
+    fn cell_at(&self, pos: Point) -> (alacritty_terminal::index::Point, Side) {
         let raw = self.raw.read();
-        let col = (pos.x / self.char_size().width) as usize;
-        let line_no = pos.y as i32
-            / (self.config.get().terminal_line_height() as i32)
-            - raw.term.grid().display_offset() as i32;
-        alacritty_terminal::index::Point::new(
-            alacritty_terminal::index::Line(line_no),
-            alacritty_terminal::index::Column(col),
-        )
+        let line_height = self.config.get_untracked().terminal_line_height() as f64;
+        let last_row = raw.term.screen_lines().saturating_sub(1) as f64;
+        let row = (pos.y / line_height).floor().clamp(0.0, last_row) as i32;
+        let line = Line(row - raw.term.grid().display_offset() as i32);
+
+        let column = pos.x / self.char_size().width;
+        let last_column = raw.term.last_column();
+        let (column, side) = if column < 0.0 {
+            (Column(0), Side::Left)
+        } else if column >= (last_column.0 + 1) as f64 {
+            (last_column, Side::Right)
+        } else if column.fract() < 0.5 {
+            (Column(column as usize), Side::Left)
+        } else {
+            (Column(column as usize), Side::Right)
+        };
+        (alacritty_terminal::index::Point::new(line, column), side)
+    }
+
+    fn press(&mut self, pos: Point, clicks: u8) {
+        let ty = match clicks {
+            2 => SelectionType::Semantic,
+            3 => SelectionType::Lines,
+            _ => SelectionType::Simple,
+        };
+        let (point, side) = self.cell_at(pos);
+        self.raw.write().term.selection = Some(Selection::new(ty, point, side));
+        self.drag = Some(pos);
+        self.id.request_paint();
+    }
+
+    fn drag_to(&mut self, pos: Point) {
+        self.drag = Some(pos);
+        let (point, side) = self.cell_at(pos);
+        if let Some(selection) = &mut self.raw.write().term.selection {
+            selection.update(point, side);
+        }
+        self.id.request_paint();
+        if self.lines_past_the_edge(pos) != 0 && !self.scrolls_by_drag {
+            self.scrolls_by_drag = true;
+            let id = self.id;
+            Timer::after(DRAG_SCROLL_INTERVAL, move || {
+                id.update_state(TerminalViewState::ScrollByDrag);
+            });
+        }
+    }
+
+    /// How many lines above the terminal `pos` is, or below it as a negative number.
+    fn lines_past_the_edge(&self, pos: Point) -> i32 {
+        let line_height = self.config.get_untracked().terminal_line_height() as f64;
+        if pos.y < 0.0 {
+            (-pos.y / line_height).ceil() as i32
+        } else if pos.y > self.size.height {
+            -((pos.y - self.size.height) / line_height).ceil() as i32
+        } else {
+            0
+        }
+    }
+
+    fn scroll_by_drag(&mut self) {
+        self.scrolls_by_drag = false;
+        let Some(pos) = self.drag else {
+            return;
+        };
+        let lines = self.lines_past_the_edge(pos);
+        self.raw.write().term.scroll_display(Scroll::Delta(lines));
+        self.drag_to(pos);
+    }
+
+    fn release(&mut self) {
+        self.drag = None;
+        let selection = &mut self.raw.write().term.selection;
+        if selection.as_ref().is_some_and(|s| s.is_empty()) {
+            *selection = None;
+        }
+    }
+
+    /// Copies what is selected if `pos` is on it, and ends the selection.
+    fn copy_at(&mut self, pos: Point) {
+        let (position, _) = self.cell_at(pos);
+        let term = &mut self.raw.write().term;
+        let selection = term.selection.as_ref().and_then(|s| s.to_range(term));
+        if selection.is_some_and(|selection| selection.contains(position))
+            && let Some(content) = term.selection_to_string()
+            && !content.is_empty()
+        {
+            SystemClipboard::new().put_string(content);
+        }
+        term.selection = None;
+        self.id.request_paint();
     }
 
     fn paint_content(
@@ -369,6 +371,7 @@ impl TerminalView {
         let char_width = char_size.width;
 
         let cursor_point = &content.cursor.point;
+        let selection = content.selection;
 
         let mut line_content = TerminalLineContent {
             y: 0.0,
@@ -380,7 +383,8 @@ impl TerminalView {
         for item in content.display_iter {
             let point = item.point;
             let cell = item.cell;
-            let inverse = cell.flags.contains(Flags::INVERSE);
+            let is_selected = selection.is_some_and(|s| s.contains(point));
+            let inverse = cell.flags.contains(Flags::INVERSE) && !is_selected;
 
             let x = point.column.0 as f64 * char_width;
             let y =
@@ -413,7 +417,7 @@ impl TerminalView {
                 std::mem::swap(&mut fg, &mut bg);
             }
 
-            if term_bg != bg {
+            if term_bg != bg && !is_selected {
                 let mut extend = false;
                 if let Some((_, end, color)) = line_content.bg.last_mut() {
                     if color == &bg && *end == point.column.0 {
@@ -528,83 +532,38 @@ impl View for TerminalView {
         {
             self.resize(layout.new_box.size());
         }
-        EventPropagation::Continue
-    }
-
-    fn event_capture(&mut self, cx: &mut EventCx) -> EventPropagation {
         match &cx.event {
             Event::Pointer(PointerEvent::Down(e)) => {
-                self.update_mouse_action_by_down(e);
-            }
-            Event::Pointer(PointerEvent::Up(e)) => {
-                self.update_mouse_action_by_up(e);
-                let mut clear_selection = false;
-                match self.current_mouse_action {
-                    MouseAction::LeftOnce { pos, .. } => {
-                        clear_selection = true;
-                        if e.state.modifiers.ctrl() && self.click(pos).is_some() {
-                            return EventPropagation::Stop;
+                let pos = e.state.logical_point();
+                match e.button {
+                    Some(PointerButton::Primary) => {
+                        self.press(pos, e.state.count);
+                        if let Some(pointer) = e.pointer.pointer_id {
+                            cx.request_pointer_capture(pointer);
                         }
                     }
-                    MouseAction::LeftSelect { start_pos, end_pos } => {
-                        let mut selection = Selection::new(
-                            SelectionType::Simple,
-                            self.get_terminal_point(start_pos),
-                            Side::Left,
-                        );
-                        selection
-                            .update(self.get_terminal_point(end_pos), Side::Right);
-                        selection.include_all();
-                        self.raw.write().term.selection = Some(selection);
-                        self.id.request_paint();
-                    }
-                    MouseAction::LeftDouble { pos } => {
-                        let position = self.get_terminal_point(pos);
-                        let mut raw = self.raw.write();
-                        let start_point = raw.term.semantic_search_left(position);
-                        let end_point = raw.term.semantic_search_right(position);
-
-                        let mut selection = Selection::new(
-                            SelectionType::Simple,
-                            start_point,
-                            Side::Left,
-                        );
-                        selection.update(end_point, Side::Right);
-                        selection.include_all();
-                        raw.term.selection = Some(selection);
-                        self.id.request_paint();
-                    }
-                    MouseAction::RightOnce { pos } => {
-                        let position = self.get_terminal_point(pos);
-                        let raw = self.raw.read();
-                        if let Some(selection) = &raw
-                            .term
-                            .selection
-                            .as_ref()
-                            .and_then(|x| x.to_range(&raw.term))
-                        {
-                            if selection.contains(position) {
-                                let mut clipboard = SystemClipboard::new();
-                                let content = raw.term.bounds_to_string(
-                                    selection.start,
-                                    selection.end,
-                                );
-                                if !content.is_empty() {
-                                    clipboard.put_string(content);
-                                }
-                            }
-                            clear_selection = true;
-                        }
-                    }
-                    _ => {
-                        clear_selection = true;
-                    }
-                }
-                if clear_selection {
-                    self.raw.write().term.selection = None;
-                    self.id.request_paint();
+                    Some(PointerButton::Secondary) => self.copy_at(pos),
+                    _ => {}
                 }
             }
+            Event::Pointer(PointerEvent::Move(e)) if self.drag.is_some() => {
+                self.drag_to(e.current.logical_point());
+            }
+            Event::Pointer(PointerEvent::Up(e))
+                if e.button == Some(PointerButton::Primary) =>
+            {
+                let was_pressed_here = self.drag.is_some();
+                self.release();
+                let pos = e.state.logical_point();
+                if was_pressed_here
+                    && opens_a_file(e.state.modifiers)
+                    && self.raw.read().term.selection.is_none()
+                    && self.click(pos).is_some()
+                {
+                    return EventPropagation::Stop;
+                }
+            }
+            Event::Pointer(PointerEvent::Cancel(_)) => self.release(),
             _ => {}
         }
         EventPropagation::Continue
@@ -624,6 +583,7 @@ impl View for TerminalView {
                 TerminalViewState::Raw(raw) => {
                     self.raw = raw;
                 }
+                TerminalViewState::ScrollByDrag => self.scroll_by_drag(),
             }
             self.id.request_paint();
         }
@@ -666,28 +626,21 @@ impl View for TerminalView {
         // self.hyper_matches = visible_regex_match_iter(term, &mut search).collect();
 
         if let Some(selection) = content.selection.as_ref() {
-            let start_line = selection.start.line.0 + content.display_offset as i32;
-            let start_line = if start_line < 0 {
-                0
-            } else {
-                start_line as usize
-            };
-            let start_col = selection.start.column.0;
+            let offset = content.display_offset as i32;
+            let start_line = selection.start.line.0 + offset;
+            let end_line = selection.end.line.0 + offset;
+            let last_row = term.screen_lines() as i32 - 1;
 
-            let end_line = selection.end.line.0 + content.display_offset as i32;
-            let end_line = if end_line < 0 { 0 } else { end_line as usize };
-            let end_col = selection.end.column.0;
-
-            for line in start_line..end_line + 1 {
+            for line in start_line.max(0)..=end_line.min(last_row) {
                 let left_col = if selection.is_block || line == start_line {
-                    start_col
+                    selection.start.column.0
                 } else {
                     0
                 };
                 let right_col = if selection.is_block || line == end_line {
-                    end_col + 1
+                    selection.end.column.0 + 1
                 } else {
-                    term.last_column().0
+                    term.columns()
                 };
                 let x0 = left_col as f64 * char_width;
                 let x1 = right_col as f64 * char_width;
@@ -769,34 +722,4 @@ impl View for TerminalView {
         //     }
         // }
     }
-}
-
-#[derive(Debug, Default, Copy, Clone)]
-enum MouseAction {
-    #[default]
-    None,
-    LeftDown {
-        pos: Point,
-    },
-    LeftOnce {
-        pos: Point,
-        time: SystemTime,
-    },
-    LeftSelect {
-        start_pos: Point,
-        end_pos: Point,
-    },
-    LeftOnceAndDown {
-        pos: Point,
-        time: SystemTime,
-    },
-    LeftDouble {
-        pos: Point,
-    },
-    RightDown {
-        pos: Point,
-    },
-    RightOnce {
-        pos: Point,
-    },
 }

@@ -40,7 +40,8 @@ use self::{
 };
 use crate::{
     command::{
-        CommandExecuted, CommandKind, InternalCommand, LapceCommand, WindowCommand,
+        CommandExecuted, CommandKind, InternalCommand, LapceCommand,
+        LapceWorkbenchCommand, WindowCommand,
     },
     db::LapceDb,
     debug::{RunDebugConfigs, RunDebugMode},
@@ -1142,7 +1143,8 @@ impl PaletteData {
             let run_id = self.run_id.get_untracked();
             doc.clone().when_loaded(self.common.scope, move || {
                 let content = doc.buffer.with_untracked(|b| b.to_string());
-                if new_doc && content.is_empty() {
+                let is_reviewing = palette.common.is_reviewing_untracked();
+                if new_doc && content.is_empty() && !is_reviewing {
                     doc.reload(Rope::from(DEFAULT_RUN_TOML), false);
                 }
                 if palette.run_id.get_untracked() == run_id {
@@ -1351,6 +1353,12 @@ impl PaletteData {
     fn select(&self) {
         let index = self.index.get_untracked();
         let items = self.filtered_items.get_untracked();
+        if items.get(index).is_some_and(|item| !self.is_enabled(item)) {
+            self.common
+                .internal_command
+                .send(InternalCommand::RefuseEdit);
+            return;
+        }
         if self.common.focus.get_untracked() == Focus::Palette {
             self.common.focus.set(Focus::Workbench);
         }
@@ -1564,6 +1572,11 @@ impl PaletteData {
                     doc.parse_anew();
                 }
                 PaletteItemContent::LineEnding { kind } => {
+                    if self.common.is_reviewing_untracked() {
+                        let internal_command = self.common.internal_command;
+                        internal_command.send(InternalCommand::RefuseEdit);
+                        return;
+                    }
                     let Some(editor) = self.main_split.active_editor.get_untracked()
                     else {
                         return;
@@ -1755,6 +1768,20 @@ impl PaletteData {
         let len = self.filtered_items.with_untracked(|i| i.len());
         let new_index = Movement::Down.update_index(index, len, 1, true);
         self.index.set(new_index);
+    }
+
+    /// Whether `item` can be chosen. A new file has no use while review is on.
+    pub fn is_enabled(&self, item: &PaletteItem) -> bool {
+        let is_new_file = matches!(
+            &item.content,
+            PaletteItemContent::Command {
+                cmd: LapceCommand {
+                    kind: CommandKind::Workbench(LapceWorkbenchCommand::NewFile),
+                    ..
+                }
+            }
+        );
+        !is_new_file || !self.common.is_reviewing()
     }
 
     /// Move to the previous entry in the palette list, wrapping around if needed.

@@ -10,10 +10,14 @@ use lapce_rpc::{
     proxy::ProxyRpcHandler,
     source_control::{FileDiff, HEAD, Review, ReviewBase, ReviewError, ReviewFile},
 };
+use serde::{Deserialize, Serialize};
 
 use crate::{
-    command::InternalCommand, doc::DocContent, listener::Listener,
+    command::InternalCommand,
+    doc::{DocContent, DocHistory},
+    listener::Listener,
     main_split::MainSplitData,
+    panel::kind::PanelKind,
 };
 
 /// The name that stands for what is not committed.
@@ -25,6 +29,13 @@ pub type ReviewAnswer = Result<Arc<Review>, ReviewError>;
 pub enum Step {
     Next,
     Previous,
+}
+
+/// Review is on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reviewing {
+    /// The panel in whose place Review came, or none if none was shown there.
+    pub panel_before: Option<PanelKind>,
 }
 
 #[derive(Clone)]
@@ -153,21 +164,27 @@ impl ReviewData {
     }
 
     pub fn open(&self, file: &ReviewFile) {
-        let version = self.review.with_untracked(|review| match review {
-            Some(Ok(review)) => Some(version_of(review)),
-            _ => None,
-        });
-        if let Some(version) = version
-            && !file.is_repository
-        {
+        if let Some(DocHistory { path: old, version }) = self.old_of(file) {
             self.internal_command
                 .send(InternalCommand::OpenFileChanges {
-                    old: old_path(&file.diff).clone(),
+                    old,
                     version,
                     path: file.diff.path().clone(),
                     is_left_out: file.left_out.is_some(),
                 });
         }
+    }
+
+    /// What the text of `file` is compared with, or None where there is nothing to show.
+    pub fn old_of(&self, file: &ReviewFile) -> Option<DocHistory> {
+        let version = self.review.with_untracked(|review| match review {
+            Some(Ok(review)) => Some(version_of(review)),
+            _ => None,
+        })?;
+        (!file.is_repository).then(|| DocHistory {
+            path: old_path(&file.diff).clone(),
+            version,
+        })
     }
 
     /// Opens the file beside the active one in the list, once there is an answer.
@@ -176,18 +193,31 @@ impl ReviewData {
             self.step.set(Some(step));
             return;
         }
+        if let Some(file) = self.beside_active(step) {
+            self.open(&file);
+        }
+    }
+
+    /// The file beside the active one in the list.
+    pub fn beside_active(&self, step: Step) -> Option<ReviewFile> {
         let active = self.main_split.active_path();
-        let file = self.review.with_untracked(|review| {
+        self.review.with_untracked(|review| {
             let files = &review.as_ref()?.as_ref().ok()?.files;
             // The list can have files from beside the workspace, which is a folder of a repository.
             let active = active.filter(|path| {
                 find(files, path).is_ok() || self.is_in_workspace(path)
             });
             Some(files[beside(files, active.as_deref(), step)?].clone())
-        });
-        if let Some(file) = file {
-            self.open(&file);
-        }
+        })
+    }
+
+    /// The active file, if it is in the list.
+    pub fn active_in_list(&self) -> Option<ReviewFile> {
+        let active = self.main_split.active_path()?;
+        self.review.with_untracked(|review| {
+            let files = &review.as_ref()?.as_ref().ok()?.files;
+            Some(files[find(files, &active).ok()?].clone())
+        })
     }
 
     fn is_in_workspace(&self, path: &Path) -> bool {

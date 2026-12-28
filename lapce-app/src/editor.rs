@@ -59,6 +59,7 @@ use lapce_rpc::{
     disk::{DiskStamp, Overwrite},
     plugin::PluginId,
     proxy::ProxyResponse,
+    source_control::INDEX,
 };
 use lsp_types::{
     CodeActionResponse, CompletionItem, CompletionTextEdit, GotoDefinitionResponse,
@@ -66,15 +67,18 @@ use lsp_types::{
     MarkedString, MarkupKind, Range, TextEdit,
 };
 use serde::{Deserialize, Serialize};
-use view::StickyHeaderInfo;
+use view::{StickyHeaderInfo, TEXT_FROM};
 
 use self::{
     diff::DiffInfo,
-    diff_rows::{DiffRows, Place, SectionKind, Side},
+    diff_rows::{DiffRows, Difference, Place, SectionKind, Side},
     location::{EditorLocation, EditorPosition},
 };
 use crate::{
-    command::{CommandKind, InternalCommand, LapceCommand, LapceWorkbenchCommand},
+    caret_note::{CaretNote, ReadOnly, Why},
+    command::{
+        CommandKind, InternalCommand, LapceCommand, LapceWorkbenchCommand, OnText,
+    },
     completion::CompletionStatus,
     config::{LapceConfig, editor::WrapStyle},
     db::LapceDb,
@@ -100,6 +104,7 @@ use crate::{
         implementation_view::{init_implementation_root, map_to_location},
         kind::PanelKind,
     },
+    review::Step,
     snippet::Snippet,
     tracing::*,
     window_tab::{CommonData, Focus, WindowTabData},
@@ -114,6 +119,7 @@ pub mod diff_scroll;
 pub mod first_line;
 pub mod gutter;
 pub mod location;
+pub mod reading;
 pub mod view;
 
 #[derive(Clone, Debug)]
@@ -224,6 +230,14 @@ struct MovedAlong {
     to: RefCell<Option<Cursor>>,
 }
 
+/// What a double or a triple click selected. A drag after it goes on by words or lines.
+#[derive(Clone, Debug)]
+struct Clicked {
+    cursor: Cursor,
+    by_lines: bool,
+    rev: u64,
+}
+
 /// Shares data between cloned instances as long as the signals aren't swapped out.
 #[derive(Clone, Debug)]
 pub struct EditorData {
@@ -242,9 +256,12 @@ pub struct EditorData {
     /// Set to have the view go to the caret, if it is not in view.
     pub show_caret: RwSignal<()>,
     moved_along: Rc<MovedAlong>,
+    clicked: Rc<RefCell<Option<Clicked>>>,
     pub first_line: Rc<FirstLine>,
     pub common: Rc<CommonData>,
     pub sticky_header_info: RwSignal<StickyHeaderInfo>,
+    /// The old and the new text, if this is a side of a difference.
+    pub sides: RwSignal<Option<[DocSignal; 2]>>,
 }
 
 impl PartialEq for EditorData {
@@ -271,6 +288,7 @@ impl EditorData {
             diff_editor_id: cx.create_rw_signal(diff_editor_id),
             confirmed,
             moved_along: Rc::default(),
+            clicked: Rc::default(),
             first_line: Rc::default(),
             snippet: cx.create_rw_signal(None),
             inline_find: cx.create_rw_signal(None),
@@ -287,7 +305,68 @@ impl EditorData {
             show_caret: cx.create_rw_signal(()),
             common,
             sticky_header_info: cx.create_rw_signal(StickyHeaderInfo::default()),
+            sides: cx.create_rw_signal(None),
         }
+    }
+
+    /// Why the text takes no edit, where the person is told.
+    fn read_only(&self) -> Option<ReadOnly> {
+        if self.is_of_a_deleted_file() {
+            return Some(ReadOnly::Deleted);
+        }
+        let is_reviewing = self.common.is_reviewing_untracked();
+        self.doc().content.with_untracked(|content| match content {
+            DocContent::History(history) if history.version == INDEX => {
+                Some(ReadOnly::NotOnDisk)
+            }
+            _ if !is_reviewing => None,
+            DocContent::History(_) => Some(ReadOnly::Old),
+            // Nothing can be written in one that is no text.
+            DocContent::File {
+                read_only: true, ..
+            }
+            | DocContent::Local => None,
+            DocContent::File { .. } | DocContent::Scratch { .. } => {
+                Some(ReadOnly::InReview)
+            }
+        })
+    }
+
+    /// Whether typed text goes in. Tracks what that goes by.
+    pub fn takes_text(&self) -> bool {
+        self.common.reviewing.track();
+        self.sides.track();
+        let doc = self.doc_signal().get();
+        doc.loaded.track();
+        doc.buffer.track();
+        !doc.content.with(|content| content.read_only())
+            && self.read_only().is_none()
+    }
+
+    /// Whether this is a side of the difference of a file that is deleted, with no text typed since.
+    fn is_of_a_deleted_file(&self) -> bool {
+        let Some(sides) = self.sides.get_untracked() else {
+            return false;
+        };
+        let [old, new] = sides.map(|doc| doc.get_untracked());
+        let is_of_a_commit = old
+            .content
+            .with_untracked(|content| matches!(content, DocContent::History(_)));
+        let is_file = new
+            .content
+            .with_untracked(|content| matches!(content, DocContent::File { .. }));
+        is_of_a_commit
+            && is_file
+            && new.loaded()
+            && !new.was_on_disk.get()
+            && new.buffer.with_untracked(|buffer| buffer.is_empty())
+    }
+
+    pub fn show_note(&self, why: Why) {
+        let editor_id = self.id();
+        self.common
+            .caret_note
+            .set(Some(CaretNote { editor_id, why }));
     }
 
     /// Create a new local editor.
@@ -409,7 +488,10 @@ impl EditorData {
 
     pub fn editor_info(&self, _data: &WindowTabData) -> EditorInfo {
         let offset = self.cursor().get_untracked().offset();
-        let scroll_offset = self.viewport().get_untracked().origin();
+        let mut scroll_offset = self.viewport().get_untracked().origin();
+        if let Some(y) = self.first_line.goes_to() {
+            scroll_offset.y = y;
+        }
         let doc = self.doc();
         let (unsaved, was_on_disk, text_from) = match doc.unsaved_text() {
             Some(unsaved) => {
@@ -444,6 +526,7 @@ impl EditorData {
         self.editor.scroll_delta
     }
 
+    /// Where the view is to go, from the start of the text as [`Self::viewport`] is.
     pub fn scroll_to(&self) -> RwSignal<Option<Vec2>> {
         self.editor.scroll_to
     }
@@ -492,7 +575,9 @@ impl EditorData {
         let doc = self.doc();
         let text = self.editor.rope_text();
         let is_local = doc.content.with_untracked(|content| content.is_local());
-        let modal = self.editor.es.with_untracked(|s| s.modal()) && !is_local;
+        let is_insert = self.cursor().with_untracked(Cursor::is_insert);
+        let is_modal = self.editor.es.with_untracked(|s| s.modal());
+        let modal = (is_modal || self.is_read() && !is_insert) && !is_local;
         let smart_tab = self
             .common
             .config
@@ -518,6 +603,9 @@ impl EditorData {
             }
         }
 
+        if *cmd == EditCommand::NormalMode {
+            cursor.motion_mode = None;
+        }
         self.set_cursor_after_edit(cursor);
         self.editor.register.set(register);
 
@@ -1143,12 +1231,8 @@ impl EditorData {
             FocusCommand::GotoDefinition => {
                 self.go_to_definition();
             }
-            FocusCommand::NextDiff => {
-                self.go_to_difference(true);
-            }
-            FocusCommand::PreviousDiff => {
-                self.go_to_difference(false);
-            }
+            FocusCommand::NextDiff => self.go_to_change(Step::Next),
+            FocusCommand::PreviousDiff => self.go_to_change(Step::Previous),
             FocusCommand::ShowCodeActions => {
                 self.show_code_actions(false);
             }
@@ -1736,6 +1820,31 @@ impl EditorData {
         self.doc().clear_inline_completion();
     }
 
+    /// Asks the servers that run now for the completions that none has answered yet.
+    pub fn ask_again_for_completions(&self) {
+        let is_waiting = self.common.completion.with_untracked(|completion| {
+            completion.status == CompletionStatus::Started
+                && completion.latest_editor_id == Some(self.id())
+                && completion
+                    .input_items
+                    .values()
+                    .all(|items| items.is_empty())
+        });
+        if is_waiting {
+            self.cancel_completion();
+            self.update_completion(false);
+        }
+        let offset = self.cursor().with_untracked(|c| c.offset());
+        let at = (self.id(), self.doc().rev(), offset);
+        let unanswered = self
+            .common
+            .inline_completion
+            .with_untracked(|c| c.unanswered_at(at));
+        if let Some(kind) = unanswered {
+            self.update_inline_completion(kind);
+        }
+    }
+
     /// Update the current inline completion
     fn update_inline_completion(&self, trigger_kind: InlineCompletionTriggerKind) {
         if self.get_mode() != Mode::Insert {
@@ -1760,7 +1869,9 @@ impl EditorData {
 
         let inline_completion = self.common.inline_completion;
         let rev = doc.rev();
-        let request_id = inline_completion.try_update(|c| c.request()).unwrap();
+        let request_id = inline_completion
+            .try_update(|c| c.request((self.id(), rev, offset), trigger_kind))
+            .unwrap();
         let config = self.common.config;
 
         let path2 = path.clone();
@@ -2339,7 +2450,11 @@ impl EditorData {
                 None,
             )
         });
-        if let Some(scroll_offset) = scroll_offset {
+        if let Some(mut scroll_offset) = scroll_offset {
+            // What is saved of a view that was not on screen is 0, a pixel off its left end.
+            if scroll_offset.x == 0.0 {
+                scroll_offset.x = -TEXT_FROM;
+            }
             self.first_line.go_to(scroll_offset.y);
             self.editor.scroll_to.set(Some(scroll_offset));
         }
@@ -2473,6 +2588,9 @@ impl EditorData {
         let is_pristine = doc.is_pristine();
         let content = doc.content.get_untracked();
 
+        // The text is saved as it is while review is on.
+        let allow_formatting =
+            allow_formatting && !self.common.is_reviewing_untracked();
         if let DocContent::Scratch { .. } = &content {
             self.common
                 .internal_command
@@ -2599,28 +2717,58 @@ impl EditorData {
         }
     }
 
-    /// Puts the caret on the next or the previous difference of a diff, and brings it into view, the
-    /// whole of it if it fits. Without one further on the caret stays.
-    fn go_to_difference(&self, next: bool) {
-        /// The rows shown above a difference that fits with them.
-        const ABOVE: usize = 3;
+    /// Goes to the next or the previous difference, in review on into the next file.
+    fn go_to_change(&self, step: Step) {
+        if !self.go_to_difference(step) && self.common.is_reviewing_untracked() {
+            self.common
+                .internal_command
+                .send(InternalCommand::LeaveLastChange { step });
+        }
+    }
 
+    /// Puts the caret on the next or the previous difference of a diff. False without one further
+    /// on, where the caret stays.
+    fn go_to_difference(&self, step: Step) -> bool {
         let Some((rows, side)) = self.diff_rows() else {
-            return;
+            return false;
         };
         let rows = rows.get_untracked();
         let offset = self.cursor().with_untracked(|cursor| cursor.offset());
         let caret = self.editor.line_of_offset(offset);
         let mut differences = rows.differences(side);
-        let difference = match next {
-            true => differences.find(|difference| difference.lines.0 > caret),
-            false => differences
+        let difference = match step {
+            Step::Next => differences.find(|difference| difference.lines.0 > caret),
+            Step::Previous => differences
                 .take_while(|difference| difference.lines.1 < caret)
                 .last(),
         };
         let Some(difference) = difference else {
+            return false;
+        };
+        self.show_difference(&rows, side, &difference);
+        true
+    }
+
+    /// Puts the caret on the difference that one comes to first with `step`.
+    pub fn go_to_first_difference(&self, step: Step) {
+        let Some((rows, side)) = self.diff_rows() else {
             return;
         };
+        let rows = rows.get_untracked();
+        let mut differences = rows.differences(side);
+        let difference = match step {
+            Step::Next => differences.next(),
+            Step::Previous => differences.last(),
+        };
+        if let Some(difference) = difference {
+            self.show_difference(&rows, side, &difference);
+        }
+    }
+
+    /// Puts the caret on a difference, and brings it into view, the whole of it if it fits.
+    fn show_difference(&self, rows: &DiffRows, side: Side, difference: &Difference) {
+        /// The rows shown above a difference that fits with them.
+        const ABOVE: usize = 3;
 
         let line = difference.lines.0.min(self.editor.last_line());
         let movement = Movement::Offset(self.editor.offset_of_line(line));
@@ -3098,8 +3246,10 @@ impl EditorData {
 
     #[instrument]
     fn left_click(&self, pointer_event: &PointerButtonEvent) {
-        match pointer_event.state.count {
+        let count = pointer_event.state.count;
+        match count {
             1 => {
+                self.clicked.take();
                 self.single_click(pointer_event);
             }
             2 => {
@@ -3110,6 +3260,64 @@ impl EditorData {
             }
             _ => {}
         }
+        self.end_visual_mode();
+        if count == 2 || count == 3 {
+            self.clicked.replace(Some(Clicked {
+                cursor: self.cursor().get_untracked(),
+                by_lines: count == 3,
+                rev: self.doc().rev(),
+            }));
+        }
+    }
+
+    /// The cursor with what the click selected and the word or line at `offset`, for a drag from
+    /// the second or third press of a click.
+    fn dragged_from_click(&self, offset: usize, new_cursor: bool) -> Option<Cursor> {
+        let clicked = self.clicked.borrow().clone()?;
+        if clicked.rev != self.doc().rev() {
+            return None;
+        }
+        let mut cursor = clicked.cursor;
+        // The end of a selection in visual mode is on its last letter, and not behind it.
+        let (start, end, is_insert) = match &cursor.mode {
+            CursorMode::Insert(selection) => {
+                let region = selection.last_inserted()?;
+                (region.min(), region.max(), true)
+            }
+            CursorMode::Visual { start, end, .. } => {
+                (*start.min(end), *start.max(end), false)
+            }
+            CursorMode::Normal { .. } => return None,
+        };
+        let rope = self.editor.rope_text();
+        let (from, to) = if clicked.by_lines {
+            let line = rope.line_of_offset(offset);
+            (rope.offset_of_line(line), rope.offset_of_line(line + 1))
+        } else if is_insert && offset > start {
+            rope.select_word(rope.prev_grapheme_offset(offset, 1, start))
+        } else {
+            rope.select_word(offset)
+        };
+        let to = match is_insert {
+            true => to,
+            false => rope.prev_grapheme_offset(to, 1, from),
+        };
+        let (from, to) = if from < start {
+            (end, from)
+        } else if to > end {
+            (start, to)
+        } else {
+            return Some(cursor);
+        };
+        match &mut cursor.mode {
+            CursorMode::Insert(selection) => {
+                selection.last_inserted_mut()?.start = from;
+            }
+            CursorMode::Visual { start, .. } => *start = from,
+            CursorMode::Normal { .. } => {}
+        }
+        cursor.set_offset(to, CursorAffinity::Backward, true, new_cursor);
+        Some(cursor)
     }
 
     #[instrument]
@@ -3150,18 +3358,17 @@ impl EditorData {
             point = self.dragged_point(point);
         }
         let (offset, is_inside, _) = self.offset_of_point(mode, point);
-        if self.active().get_untracked()
-            && self.cursor().with_untracked(|c| c.offset()) != offset
-        {
-            self.cursor().update(|cursor| {
-                let affinity = cursor.affinity();
-                cursor.set_offset(
-                    offset,
-                    affinity,
-                    true,
-                    pointer_event.current.modifiers.alt(),
-                )
-            });
+        if self.active().get_untracked() {
+            let new_cursor = pointer_event.current.modifiers.alt();
+            let mut dragged = self.cursor().get_untracked();
+            if let Some(from_click) = self.dragged_from_click(offset, new_cursor) {
+                dragged = from_click;
+            } else if dragged.offset() != offset {
+                dragged.set_offset(offset, dragged.affinity(), true, new_cursor);
+            }
+            if self.cursor().with_untracked(|c| *c != dragged) {
+                self.cursor().set(dragged);
+            }
         }
         if self.common.hover.active.get_untracked() {
             let hover_editor_id = self.common.hover.editor_id.get_untracked();
@@ -3235,6 +3442,7 @@ impl EditorData {
         if !pointer_inside_selection {
             // move cursor to pointer position if outside current selection
             self.single_click(pointer_event);
+            self.end_visual_mode();
         }
 
         let (path, is_file) = doc.content.with_untracked(|content| match content {
@@ -3753,6 +3961,7 @@ impl KeyPressFocus for EditorData {
                 self.on_screen_find.with_untracked(|f| f.active)
             }
             Condition::InSnippet => self.snippet.with_untracked(|s| s.is_some()),
+            Condition::ReviewOn => self.is_read(),
             Condition::EditorFocus => self
                 .doc()
                 .content
@@ -3816,7 +4025,22 @@ impl KeyPressFocus for EditorData {
             }
         }
 
-        match &command.kind {
+        if command.kind.on_text() != OnText::Keeps
+            && let Some(why) = self.read_only()
+        {
+            self.show_note(Why::ReadOnly(why));
+            return CommandExecuted::Yes;
+        }
+
+        let executed = match &command.kind {
+            CommandKind::Workbench(LapceWorkbenchCommand::OtherSideOfDiff)
+                if self.diff_editor_id.get_untracked().is_some() =>
+            {
+                self.common
+                    .workbench_command
+                    .send(LapceWorkbenchCommand::OtherSideOfDiff);
+                CommandExecuted::Yes
+            }
             crate::command::CommandKind::Workbench(_) => CommandExecuted::No,
             crate::command::CommandKind::Edit(cmd) => self.run_edit_command(cmd),
             crate::command::CommandKind::Move(cmd) => {
@@ -3849,7 +4073,9 @@ impl KeyPressFocus for EditorData {
             crate::command::CommandKind::MultiSelection(cmd) => {
                 self.run_multi_selection_command(cmd)
             }
-        }
+        };
+        self.end_visual_mode();
+        executed
     }
 
     fn expect_char(&self) -> bool {
@@ -3877,7 +4103,12 @@ impl KeyPressFocus for EditorData {
             }
         } else {
             // normal editor receive char
-            if self.get_mode() == Mode::Insert {
+            let is_to_find = self.is_read() && self.expect_char();
+            if self.get_mode() == Mode::Insert && !is_to_find {
+                if let Some(why) = self.read_only() {
+                    self.show_note(Why::ReadOnly(why));
+                    return;
+                }
                 let mut cursor = self.cursor().get_untracked();
                 let deltas = self.doc().do_insert(
                     &mut cursor,
@@ -3917,6 +4148,8 @@ impl KeyPressFocus for EditorData {
     fn ime_preedit(&self, text: &str, cursor: Option<(usize, usize)>) {
         if text.is_empty() {
             self.editor.clear_preedit();
+        } else if let Some(why) = self.read_only() {
+            self.show_note(Why::ReadOnly(why));
         } else {
             let offset = self.cursor().with_untracked(|c| c.offset());
             // The caret stands behind what is composed.

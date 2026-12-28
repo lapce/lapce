@@ -19,8 +19,9 @@ use lapce_rpc::{
 use crate::{
     driver::{Fixture, Lapce, bounds, has_node, nodes},
     tests::{
-        drag, hold, open_confirmed, read_first_tab, still_alive, terminal_buttons,
-        terminals, two_files, with_first_tab,
+        Screenshot, close, drag, hold, move_pointer, open_confirmed, pass_time,
+        read_first_tab, still_alive, terminal_buttons, terminals, theme_colour_over,
+        two_files, with_first_tab,
     },
 };
 
@@ -515,4 +516,433 @@ pub fn every_panel_can_be_moved() {
             assert!(shown, "{title} at {place:?}");
         }
     }
+}
+
+/// A terminal that shows a text, with nothing in it that the shell wrote.
+struct Shown {
+    lapce: Lapce,
+    id: TermId,
+    /// Where the terminal is, and the size of one of its cells.
+    at: floem::kurbo::Rect,
+    cell: floem::kurbo::Size,
+}
+
+const FIRST_LINES: &str = "alpha beta(gamma) delta\r\nsecond line\r\n\
+    \x1b[41mthird \x1b[7m1st\x1b[0m\r\nlast";
+
+impl Shown {
+    fn new(fixture: Fixture, text: &str) -> Self {
+        let mut lapce = Lapce::start(fixture);
+        lapce.settle();
+        let id = terminals(&lapce).0[0][0];
+        answers(&mut lapce, id, "ready");
+        let text = format!("\x1b[H\x1b[2J\x1b[3J{text}");
+        let target = lapce_app::focus_target::FocusTarget::Terminal(id);
+        let (at, cell) = read_first_tab(&lapce, move |tab| {
+            let data = tab.terminal.get_terminal(&id).unwrap();
+            data.raw.get_untracked().write().update_content(text.into());
+            let config = tab.common.config.get_untracked();
+            let family: Vec<_> =
+                floem::text::FamilyOwned::parse_list(config.terminal_font_family())
+                    .collect();
+            let attrs = floem::text::Attrs::new()
+                .family(&family)
+                .font_size(config.terminal_font_size() as f32);
+            let mut letter = floem::text::TextLayout::new();
+            letter.set_text("W", floem::text::AttrsList::new(attrs), None);
+            let view = tab.common.focus_targets.view(&target).expect("its view");
+            let height = config.terminal_line_height() as f64;
+            let cell = floem::kurbo::Size::new(letter.size().width, height);
+            (view.visual_rect(), cell)
+        });
+        Self {
+            lapce,
+            id,
+            at,
+            cell,
+        }
+    }
+
+    /// A place in the window by its column, of which a half is a letter's middle, and its row.
+    fn place(&self, column: f64, row: f64) -> (f64, f64) {
+        let x = self.at.x0 + column * self.cell.width;
+        (x, self.at.y0 + (row + 0.5) * self.cell.height)
+    }
+
+    fn press(&mut self, column: f64, row: f64) {
+        let (x, y) = self.place(column, row);
+        move_pointer(&self.lapce, x, y);
+        self.lapce.pointer_down("primary", x, y);
+        self.lapce.settle();
+    }
+
+    fn move_to(&mut self, column: f64, row: f64) {
+        let (x, y) = self.place(column, row);
+        move_pointer(&self.lapce, x, y);
+        self.lapce.settle();
+    }
+
+    fn release(&mut self, column: f64, row: f64) {
+        let (x, y) = self.place(column, row);
+        self.lapce.pointer_up("primary", x, y);
+        self.lapce.settle();
+    }
+
+    fn click(&mut self, column: f64, row: f64) {
+        self.press(column, row);
+        self.release(column, row);
+    }
+
+    fn selected(&self) -> Option<String> {
+        read_terminal(&self.lapce, self.id, |terminal| {
+            let raw = terminal.raw.get_untracked();
+            let raw = raw.read();
+            raw.term.selection_to_string()
+        })
+    }
+
+    /// Whether the cell is painted as selected, by its lower left corner, where no letter is.
+    fn is_painted(&mut self, column: f64, row: f64) -> bool {
+        let (x, y) = self.place(column, row);
+        let image = Screenshot::take(&mut self.lapce);
+        let at = image.at(x + 1.0, y + self.cell.height / 2.0 - 2.0).unwrap();
+        let under =
+            theme_colour_over(&self.lapce, "terminal.background", 1.0, [0; 3]);
+        let color = theme_colour_over(&self.lapce, "editor.selection", 1.0, under);
+        assert!(
+            close(at, color) || close(at, under),
+            "{at:?} at {column}, {row}"
+        );
+        close(at, color)
+    }
+
+    fn copied(&mut self) -> String {
+        read_first_tab(&self.lapce, |_| {
+            floem::Clipboard::set_contents("before".to_string()).unwrap()
+        });
+        let others: &[&str] = if cfg!(target_os = "macos") {
+            &[]
+        } else {
+            &["shift"]
+        };
+        self.lapce.press_command_key("c", others);
+        self.lapce.settle();
+        read_first_tab(&self.lapce, |_| floem::Clipboard::get_contents().unwrap())
+    }
+}
+
+fn some(text: &str) -> Option<String> {
+    Some(text.to_string())
+}
+
+pub fn a_drag_selects_in_a_terminal() {
+    let mut shown = Shown::new(two_files(), FIRST_LINES);
+    shown.press(6.1, 0.0);
+    assert_eq!(shown.selected(), None);
+    shown.move_to(5.9, 1.0);
+    assert_eq!(
+        shown.selected(),
+        some("beta(gamma) delta\nsecond"),
+        "with the button down"
+    );
+    for (column, row, painted) in [
+        (5.0, 0.0, false),
+        (6.0, 0.0, true),
+        (40.0, 0.0, true),
+        (0.0, 1.0, true),
+        (5.0, 1.0, true),
+        (6.0, 1.0, false),
+        (0.0, 3.0, false),
+    ] {
+        assert_eq!(shown.is_painted(column, row), painted, "{column}, {row}");
+    }
+    let columns = (shown.at.width() / shown.cell.width).floor();
+    assert!(shown.is_painted(columns - 1.0, 0.0), "the last column");
+    shown.move_to(0.1, 0.0);
+    assert_eq!(shown.selected(), some("alpha "), "back over where it began");
+    shown.move_to(4.9, 2.0);
+    shown.release(4.9, 2.0);
+    let all = "beta(gamma) delta\nsecond line\nthird";
+    assert_eq!(shown.selected(), some(all));
+    shown.move_to(1.0, 0.0);
+    assert_eq!(shown.selected(), some(all), "with the button up");
+    assert!(shown.is_painted(0.0, 2.0), "over a colour");
+    assert_eq!(shown.copied(), all);
+    assert_eq!(shown.selected(), some(all), "after the copy");
+    shown.click(1.0, 0.0);
+    assert_eq!(shown.selected(), None, "after a click");
+    assert!(!shown.is_painted(6.0, 0.0));
+}
+
+pub fn two_clicks_select_a_word_in_a_terminal_and_three_a_line() {
+    let mut shown = Shown::new(two_files(), FIRST_LINES);
+    shown.click(8.3, 0.0);
+    shown.click(8.3, 0.0);
+    assert_eq!(shown.selected(), some("beta"));
+    assert!(shown.is_painted(6.0, 0.0) && !shown.is_painted(10.0, 0.0));
+    assert_eq!(shown.copied(), "beta");
+    shown.click(8.3, 0.0);
+    assert_eq!(shown.selected(), some("alpha beta(gamma) delta\n"));
+    shown.click(1.3, 2.0);
+    assert_eq!(shown.selected(), None);
+    shown.press(1.3, 2.0);
+    shown.move_to(6.5, 2.0);
+    shown.release(6.5, 2.0);
+    assert_eq!(shown.selected(), some("third 1st"), "by words");
+    assert!(shown.is_painted(6.0, 2.0), "over swapped colours");
+    shown.lapce.type_keys("x");
+    assert_eq!(shown.selected(), None, "after a letter");
+}
+
+pub fn a_drag_past_the_edge_of_a_terminal_scrolls_it() {
+    let lines: Vec<_> = (0..100).map(|n| format!("line {n}")).collect();
+    let mut shown = Shown::new(two_files(), &lines.join("\r\n"));
+    shown.press(0.1, 2.0);
+    shown.move_to(0.1, -2.0);
+    for _ in 0..200 {
+        pass_time(&mut shown.lapce, 50);
+    }
+    let selected = shown.selected().unwrap();
+    assert!(selected.starts_with("line 0\nline 1\n"), "{selected}");
+    shown.release(0.1, -2.0);
+    let offset = |shown: &Shown| {
+        read_terminal(&shown.lapce, shown.id, |terminal| {
+            let raw = terminal.raw.get_untracked();
+            let raw = raw.read();
+            raw.term.renderable_content().display_offset
+        })
+    };
+    let top = offset(&shown);
+    assert!(top > 50, "{top}");
+    let rows = shown.at.height() / shown.cell.height;
+    shown.press(3.1, 1.0);
+    shown.move_to(0.1, rows + 2.0);
+    pass_time(&mut shown.lapce, 50);
+    assert!(offset(&shown) < top - 1);
+    assert!(shown.is_painted(0.0, 0.0), "it began above");
+    shown.release(0.1, rows + 2.0);
+    let left = offset(&shown);
+    pass_time(&mut shown.lapce, 500);
+    assert_eq!(offset(&shown), left, "with the button up");
+}
+
+/// The key that opens a file with a click: Cmd on macOS, as in the editor.
+const OPENS: &str = if cfg!(target_os = "macos") {
+    "meta"
+} else {
+    "ctrl"
+};
+
+fn hold_the_key_that_opens(lapce: &Lapce, held: bool) {
+    use winit::keyboard::ModifiersState;
+    lapce.with_headless(move |lapce| {
+        let window = lapce.app.windows()[0];
+        let state = match held {
+            false => ModifiersState::empty(),
+            true if cfg!(target_os = "macos") => ModifiersState::META,
+            true => ModifiersState::CONTROL,
+        };
+        let event = winit::event::WindowEvent::ModifiersChanged(state.into());
+        lapce.app.send_window_event(window, event);
+    });
+}
+
+pub fn ctrl_and_a_click_in_a_terminal_open_the_file_named_there() {
+    let fixture = Fixture::new().file("src/a.rs", "one\ntwo\nthree\n");
+    let mut shown = Shown::new(fixture, "error at src/a.rs:2:2 here");
+    let is_open =
+        |shown: &mut Shown| has_node(&shown.lapce.snapshot(), "Tab \"a.rs\"");
+    shown.click(12.5, 0.0);
+    assert!(!is_open(&mut shown), "a click alone");
+    pass_time(&mut shown.lapce, 2000);
+
+    hold_the_key_that_opens(&shown.lapce, true);
+    shown.press(12.5, -1.0);
+    shown.move_to(12.5, 0.0);
+    shown.release(12.5, 0.0);
+    assert!(!is_open(&mut shown), "a press beside the terminal");
+    pass_time(&mut shown.lapce, 2000);
+
+    shown.press(9.1, 0.0);
+    shown.move_to(14.9, 0.0);
+    shown.release(14.9, 0.0);
+    assert_eq!(shown.selected(), some("src/a."));
+    assert!(!is_open(&mut shown), "a drag");
+    hold_the_key_that_opens(&shown.lapce, false);
+    pass_time(&mut shown.lapce, 2000);
+
+    let (x, y) = shown.place(12.5, 0.0);
+    shown.lapce.click_at_holding("primary", &[OPENS], x, y);
+    shown
+        .lapce
+        .wait_for("a.rs", |o| has_node(o, "Tab \"a.rs\""));
+}
+
+/// A program that asks for it gets the cursor keys as the application keys of a terminal.
+pub fn the_cursor_keys_go_by_what_the_terminals_program_asks_for() {
+    if cfg!(windows) {
+        // Its console reads the keys, and says them in its own way.
+        return;
+    }
+    let mut lapce = Lapce::start(two_files());
+    lapce.settle();
+    let id = terminals(&lapce).0[0][0];
+    answers(&mut lapce, id, "ready");
+    // It leaves the keys to the terminal, which writes back what is typed.
+    lapce.type_keys("cat >/dev/null");
+    lapce.press_key("Enter", &[]);
+    lapce.type_keys("typed");
+    lapce.wait_until_app("what is typed comes back", move |lapce| {
+        text(lapce, id).trim_end().ends_with("typed")
+    });
+    for (mode, plain) in [("\x1b[?1h", 'O'), ("\x1b[?1l", '[')] {
+        read_terminal(&lapce, id, move |terminal| {
+            let raw = terminal.raw.get_untracked();
+            raw.write().update_content(mode.into());
+        });
+        for (key, letter) in [
+            ("ArrowUp", 'A'),
+            ("ArrowDown", 'B'),
+            ("ArrowRight", 'C'),
+            ("ArrowLeft", 'D'),
+            ("Home", 'H'),
+            ("End", 'F'),
+        ] {
+            for (modifiers, sent) in [
+                (&[][..], format!("^[{plain}{letter}")),
+                (&["shift"][..], format!("^[[1;2{letter}")),
+            ] {
+                lapce.press_key(key, modifiers);
+                let what = format!("{sent} for {key}");
+                lapce.wait_until_app(&what, move |lapce| {
+                    text(lapce, id).trim_end().ends_with(&sent)
+                });
+            }
+        }
+    }
+}
+
+pub fn a_right_click_on_what_is_selected_in_a_terminal_copies_it() {
+    let mut shown = Shown::new(two_files(), FIRST_LINES);
+    let copied = |shown: &Shown| {
+        read_first_tab(&shown.lapce, |_| floem::Clipboard::get_contents().unwrap())
+    };
+    for (column, expected) in [(8.5, "beta"), (20.5, "before")] {
+        read_first_tab(&shown.lapce, |_| {
+            floem::Clipboard::set_contents("before".to_string()).unwrap()
+        });
+        shown.click(8.3, 0.0);
+        shown.click(8.3, 0.0);
+        assert_eq!(shown.selected(), some("beta"));
+        let (x, y) = shown.place(column, 0.0);
+        shown.lapce.click_at_with("secondary", x, y);
+        shown.lapce.settle();
+        assert_eq!(copied(&shown), expected);
+        assert_eq!(shown.selected(), None);
+        pass_time(&mut shown.lapce, 2000);
+    }
+}
+
+pub fn a_single_line_field_is_edited_by_the_pointer() {
+    let mut lapce = Lapce::start(two_files());
+    lapce.settle();
+    lapce.press_command_key("p", &[]);
+    lapce.settle();
+    lapce.type_text("alpha beta");
+    lapce.settle();
+    let written = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| {
+            tab.palette
+                .input_editor
+                .doc()
+                .buffer
+                .with_untracked(|b| b.to_string())
+        })
+    };
+    let outline = lapce.snapshot();
+    let field = nodes(&outline)
+        .find(|node| node.starts_with("TextInput") && node.contains(" focused "))
+        .and_then(bounds)
+        .expect("the field");
+    let (left, row) = (field.0 + 10.0, field.1 + field.3 / 2.0);
+    lapce.click_at(left + 1.0, row);
+    lapce.settle();
+    lapce.type_text(">");
+    lapce.settle();
+    assert_eq!(written(&lapce), ">alpha beta");
+    lapce.pointer_down("primary", left + 1.0, row);
+    move_pointer(&lapce, left + field.2 / 2.0, row);
+    lapce.pointer_up("primary", left + field.2 / 2.0, row);
+    lapce.type_text("x");
+    lapce.settle();
+    assert_eq!(written(&lapce), "x");
+}
+
+pub fn two_clicks_select_a_word_in_a_single_line_field_and_three_all() {
+    let mut lapce = Lapce::start(two_files());
+    lapce.settle();
+    lapce.press_command_key("p", &[]);
+    lapce.settle();
+    lapce.type_text("alpha beta gamma");
+    lapce.settle();
+    let selected = |lapce: &mut Lapce| {
+        lapce.settle();
+        read_first_tab(lapce, |tab| {
+            let editor = &tab.palette.input_editor;
+            let cursor = editor.cursor().get_untracked();
+            editor.doc().buffer.with_untracked(|buffer| {
+                let region = cursor.edit_selection(buffer);
+                let text = buffer.to_string();
+                let region = region.min_offset()..region.max_offset();
+                (cursor.offset(), text[region].to_string())
+            })
+        })
+    };
+    let outline = lapce.snapshot();
+    let field = nodes(&outline)
+        .find(|node| node.starts_with("TextInput") && node.contains(" focused "))
+        .and_then(bounds)
+        .expect("the field");
+    let row = field.1 + field.3 / 2.0;
+    // Where the caret goes to each offset.
+    let mut places = vec![0.0; 17];
+    lapce.pointer_down("primary", field.0 + 10.0, row);
+    for x in (0..300).rev().map(|x| field.0 + 10.0 + f64::from(x)) {
+        move_pointer(&lapce, x, row);
+        let offset = selected(&mut lapce).0;
+        places[offset] = x;
+    }
+    lapce.pointer_up("primary", field.0 + 10.0, row);
+    pass_time(&mut lapce, 2000);
+    let click = |lapce: &mut Lapce, at: f64| {
+        lapce.click_at(at, row);
+        lapce.settle();
+    };
+    let press = |lapce: &mut Lapce, at: f64| {
+        lapce.pointer_down("primary", at, row);
+        move_pointer(lapce, at, row);
+        lapce.settle();
+    };
+
+    let beta = places[8] + 1.0;
+    click(&mut lapce, beta);
+    press(&mut lapce, beta);
+    assert_eq!(selected(&mut lapce).1, "beta", "a move at the same place");
+    move_pointer(&lapce, beta + 2.0, row);
+    assert_eq!(selected(&mut lapce).1, "beta", "a small move");
+    for (offset, expected) in [
+        (13, "beta gamma"),
+        (2, "alpha beta"),
+        (10, "beta"),
+        (6, "beta"),
+    ] {
+        move_pointer(&lapce, places[offset] + 1.0, row);
+        assert_eq!(selected(&mut lapce).1, expected, "at {offset}");
+    }
+    lapce.pointer_up("primary", beta, row);
+    press(&mut lapce, beta);
+    assert_eq!(selected(&mut lapce).1, "alpha beta gamma");
+    move_pointer(&lapce, places[2], row);
+    assert_eq!(selected(&mut lapce).1, "alpha beta gamma", "a drag");
+    lapce.pointer_up("primary", places[2], row);
 }

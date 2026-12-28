@@ -313,7 +313,7 @@ fn focused(lapce: &mut Lapce) -> String {
 }
 
 /// Where the focus goes by `times` presses of Tab.
-fn tabbed(lapce: &mut Lapce, modifiers: &[&str], times: usize) -> Vec<String> {
+pub fn tabbed(lapce: &mut Lapce, modifiers: &[&str], times: usize) -> Vec<String> {
     (0..times)
         .map(|_| {
             lapce.press_key("Tab", modifiers);

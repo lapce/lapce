@@ -295,7 +295,7 @@ fn text_input_full(
         text_height,
         laid_out,
         applied_layout: (Size::ZERO, Rect::ZERO),
-        dragging: false,
+        drag: None,
         text_layout: RwSignal::new(None),
         text_rect: Rect::ZERO,
         text_viewport: Rect::ZERO,
@@ -431,6 +431,14 @@ enum TextInputState {
     Placeholder(String),
 }
 
+/// What the press of a drag selected, which a move does not make smaller.
+#[derive(Clone, Copy)]
+struct Drag {
+    start: usize,
+    end: usize,
+    by_words: bool,
+}
+
 pub struct TextInput {
     id: ViewId,
     content: String,
@@ -445,7 +453,7 @@ pub struct TextInput {
     /// The layout `sync_layout` last applied.
     applied_layout: (Size, Rect),
     /// Whether a primary press that started here is still down.
-    dragging: bool,
+    drag: Option<Drag>,
     text_layout: RwSignal<Option<TextLayout>>,
     text_rect: Rect,
     text_viewport: Rect,
@@ -539,6 +547,24 @@ impl TextInput {
         );
         self.placeholder_text_layout =
             Some(Self::shaped(&self.placeholder, attrs, center_edge));
+    }
+
+    fn word_at(&self, offset: usize) -> (usize, usize) {
+        self.doc()
+            .buffer
+            .with_untracked(|buffer| buffer.select_word(offset))
+    }
+
+    /// Selects from `from` to `to`, where the caret is.
+    fn select(&self, from: usize, to: usize) {
+        self.cursor().update(|cursor| {
+            let affinity = if from == to {
+                cursor.affinity()
+            } else {
+                CursorAffinity::Backward
+            };
+            cursor.set_insert(Selection::region(from, to, affinity));
+        });
     }
 
     fn hit_index(&self, point: Point) -> usize {
@@ -753,7 +779,7 @@ impl View for TextInput {
         }
     }
 
-    fn event_capture(&mut self, cx: &mut EventCx) -> EventPropagation {
+    fn event(&mut self, cx: &mut EventCx) -> EventPropagation {
         self.sync_layout();
         let text_offset = self.text_viewport.origin().to_vec2();
         let event = cx.event.clone();
@@ -761,49 +787,61 @@ impl View for TextInput {
             Event::Pointer(PointerEvent::Down(pointer)) => {
                 let pos = pointer.state.logical_point() + text_offset;
                 let offset = self.hit_index(pos);
-                self.cursor().update(|cursor| {
-                    let affinity = cursor.affinity();
-                    cursor.set_insert(Selection::caret(offset, affinity));
-                });
                 let primary = pointer.button == Some(PointerButton::Primary);
-                if primary && pointer.state.count == 2 {
-                    let (start, end) = self
-                        .doc()
-                        .buffer
-                        .with_untracked(|buffer| buffer.select_word(offset));
-                    self.cursor().update(|cursor| {
-                        cursor.set_insert(Selection::region(
+                let drag = match pointer.state.count {
+                    2 if primary => {
+                        let (start, end) = self.word_at(offset);
+                        Drag {
                             start,
                             end,
-                            CursorAffinity::Backward,
-                        ));
-                    });
-                } else if primary && pointer.state.count == 3 {
-                    self.cursor().update(|cursor| {
-                        cursor.set_insert(Selection::region(
-                            0,
-                            self.content.len(),
-                            CursorAffinity::Backward,
-                        ));
-                    });
-                }
-                self.dragging = true;
+                            by_words: true,
+                        }
+                    }
+                    3 if primary => Drag {
+                        start: 0,
+                        end: self.content.len(),
+                        by_words: false,
+                    },
+                    _ => Drag {
+                        start: offset,
+                        end: offset,
+                        by_words: false,
+                    },
+                };
+                self.drag = Some(drag);
+                self.select(drag.start, drag.end);
                 if let Some(pointer_id) = pointer.pointer.pointer_id {
                     cx.request_pointer_capture(pointer_id);
                 }
             }
             Event::Pointer(PointerEvent::Move(pointer)) => {
-                if self.dragging {
+                if let Some(drag) = self.drag {
                     let pos = pointer.current.logical_point() + text_offset;
                     let offset = self.hit_index(pos);
-                    self.cursor().update(|cursor| {
-                        let affinity = cursor.affinity();
-                        cursor.set_offset(offset, affinity, true, false);
-                    });
+                    if offset < drag.start {
+                        let to = if drag.by_words {
+                            self.word_at(offset).0
+                        } else {
+                            offset
+                        };
+                        self.select(drag.end, to);
+                    } else if offset > drag.end {
+                        let to = if drag.by_words {
+                            let last = self.doc().buffer.with_untracked(|buffer| {
+                                buffer.prev_grapheme_offset(offset, 1, drag.end)
+                            });
+                            self.word_at(last).1
+                        } else {
+                            offset
+                        };
+                        self.select(drag.start, to);
+                    } else {
+                        self.select(drag.start, drag.end);
+                    }
                 }
             }
             Event::Pointer(PointerEvent::Up(_) | PointerEvent::Cancel(_)) => {
-                self.dragging = false;
+                self.drag = None;
             }
             Event::PointerWheel(event) => {
                 let delta = event.scroll_delta(None, None);

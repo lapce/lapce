@@ -141,12 +141,19 @@ common	Space	toggle_code_glance	None	5
 common	>	indent_line	None	4
 common	<	outdent_line	None	4
 common	Shift+c	delete_to_end_and_insert	None	1
+common	Shift+j	next_diff	Some("review_on")	0
+common	Shift+k	previous_diff	Some("review_on")	0
+common	] c	next_diff	Some("review_on")	0
+common	[ c	previous_diff	Some("review_on")	0
+common	Tab	other_side_of_diff	Some("review_on")	0
 macos	Meta+Shift+w	window_close	None	0
 macos	Meta+p	palette	None	0
 macos	Meta+Shift+p	palette.command	None	0
+macos	Alt+Meta+r	toggle_review	Some("!terminal_focus && !search_focus && !replace_focus && !search_panel_focus")	0
 macos	Meta+e	toggle_code_glance	None	2
 macos	Meta+,	open_settings	None	0
 macos	Meta+k Meta+s	open_keyboard_shortcuts	None	0
+macos	Meta+q	quit	None	0
 macos	Meta+=	zoom_in	None	0
 macos	Meta+-	zoom_out	None	0
 macos	Meta+Enter	source_control_commit	Some("source_control_focus")	0
@@ -207,6 +214,7 @@ macos	Ctrl+g	palette.line	None	0
 nonmacos	Alt+F4	close_window	None	0
 nonmacos	Ctrl+p	palette	None	0
 nonmacos	Ctrl+Shift+p	palette.command	None	0
+nonmacos	Ctrl+Alt+r	toggle_review	Some("!terminal_focus")	0
 nonmacos	Ctrl+e	toggle_code_glance	None	2
 nonmacos	Ctrl+,	open_settings	None	0
 nonmacos	Ctrl+k Ctrl+s	open_keyboard_shortcuts	None	0

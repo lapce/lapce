@@ -62,6 +62,7 @@ use lsp_types::CodeLens;
 
 use super::{
     DocSignal, EditorData, first_line::keep_first_line, gutter::editor_gutter_view,
+    reading::block_of,
 };
 use crate::{
     app::field_icon,
@@ -90,7 +91,26 @@ pub struct StickyHeaderInfo {
 pub(super) const MIN_WRAPPED_WIDTH: f32 = 100.0;
 
 /// How far right of the view's edge the text begins: a caret at its start needs that much.
-const TEXT_FROM: f64 = 1.0;
+pub(super) const TEXT_FROM: f64 = 1.0;
+
+/// How wide the vertical scroll bar is, which is drawn over the text. A local text has none.
+const BAR_WIDTH: f64 = 10.0;
+
+/// How much of the view's right edge is not for text.
+fn right_of_text(editor: &EditorData) -> f64 {
+    let is_local = editor.doc().content.with_untracked(|c| c.is_local());
+    if is_local {
+        TEXT_FROM
+    } else {
+        TEXT_FROM + BAR_WIDTH
+    }
+}
+
+/// The least width of text that is wrapped at the view's: in a narrower one it scrolls sideways,
+/// and the caret at a row's end is before the scroll bar then too.
+fn least_wrapped_width(editor: &EditorData) -> f64 {
+    MIN_WRAPPED_WIDTH as f64 + right_of_text(editor) - TEXT_FROM
+}
 
 fn editor_wrap(config: &LapceConfig) -> WrapMethod {
     match config.editor.wrap_style {
@@ -312,7 +332,7 @@ pub fn editor_view(
     Effect::new(move |_| {
         let active = is_active.get();
         if active && !find_focus.get() {
-            if !cursor.with(|c| c.is_insert()) {
+            if !cursor.with(|c| c.is_insert()) || !area_of.takes_text() {
                 if ime_allowed.get_untracked() {
                     ime_allowed.set(false);
                     Window::current().set_ime_allowed(false);
@@ -414,7 +434,7 @@ impl EditorView {
     /// The part of the content that the view shows, up to its right edge.
     fn painted(&self) -> Rect {
         let viewport = self.viewport.get_untracked();
-        let x1 = viewport.x1 + TEXT_FROM;
+        let x1 = viewport.x1 + right_of_text(&self.editor);
         Rect { x1, ..viewport }
     }
 
@@ -601,6 +621,36 @@ impl EditorView {
                 }
             }
         });
+    }
+
+    /// The carets of insert mode where review is on, as those of vim's normal mode.
+    fn paint_block_carets(
+        &self,
+        cx: &mut PaintCx,
+        screen_lines: &ScreenLines,
+        config: &LapceConfig,
+    ) {
+        let e_data = &self.editor;
+        let ed = &e_data.editor;
+        if !e_data.has_a_block_caret() || ed.cursor_info.hidden.get_untracked() {
+            return;
+        }
+        let cursor = e_data.cursor().get_untracked();
+        let CursorMode::Insert(selection) = &cursor.mode else {
+            return;
+        };
+        let text = ed.rope_text();
+        let line_height = config.editor.line_height() as f64;
+        for region in selection.regions() {
+            let offset = block_of(region, &text);
+            let LineRegion { x, width, rvline } =
+                cursor_caret(ed, offset, true, region.affinity);
+            if let Some(info) = screen_lines.info(rvline) {
+                let rect =
+                    Rect::from_origin_size((x, info.vline_y), (width, line_height));
+                cx.fill(&rect, config.color(LapceColor::EDITOR_CARET), 0.0);
+            }
+        }
     }
 
     fn paint_find(&self, cx: &mut PaintCx, screen_lines: &ScreenLines) {
@@ -877,8 +927,6 @@ impl EditorView {
         is_local: bool,
         config: Arc<LapceConfig>,
     ) {
-        const BAR_WIDTH: f64 = 10.0;
-
         if is_local {
             return;
         }
@@ -1190,7 +1238,7 @@ fn editor_content_size(e_data: &EditorData, viewport_size: Size) -> (f64, f64) {
 
     let width = if wrapped {
         // The text is as wide as its place, which the view's parent gives.
-        MIN_WRAPPED_WIDTH as f64
+        least_wrapped_width(e_data)
     } else if is_local {
         editor.max_line_width() + 10.0
     } else {
@@ -1286,6 +1334,9 @@ impl View for EditorView {
         let screen_lines = ed.screen_lines.get_untracked();
         self.paint_bracket_highlights_scope_lines(cx, viewport, &screen_lines);
         let screen_lines = ed.screen_lines.get_untracked();
+        if is_active {
+            self.paint_block_carets(cx, &screen_lines, &config);
+        }
         FloemEditorView::paint_text(
             cx,
             None,
@@ -1963,8 +2014,9 @@ fn editor_gutter_code_actions(
     gutter_width: Memo<f64>,
     icon_padding: f32,
 ) -> impl View {
-    let (ed, doc, config) = e_data
-        .with_untracked(|e| (e.editor.clone(), e.doc_signal(), e.common.config));
+    let (ed, doc, common) = e_data
+        .with_untracked(|e| (e.editor.clone(), e.doc_signal(), e.common.clone()));
+    let config = common.config;
     let viewport = ed.viewport;
     let cursor = ed.cursor;
 
@@ -1972,9 +2024,10 @@ fn editor_gutter_code_actions(
         let doc = doc.get();
         let (offset, affinity) =
             cursor.with(|cursor| (cursor.offset(), cursor.affinity()));
-        let has_code_actions = doc
-            .code_actions()
-            .with(|c| c.get(&offset).map(|c| !c.1.is_empty()).unwrap_or(false));
+        let has_code_actions = !common.is_reviewing()
+            && doc
+                .code_actions()
+                .with(|c| c.get(&offset).map(|c| !c.1.is_empty()).unwrap_or(false));
         if has_code_actions {
             let vline = ed.vline_of_offset(offset, affinity);
             Some(vline)
@@ -2297,7 +2350,7 @@ fn editor_content(
                     if wrapped {
                         s.inset_left(TEXT_FROM)
                             .inset_right(0.0)
-                            .min_width(MIN_WRAPPED_WIDTH)
+                            .min_width(e_data.with_untracked(least_wrapped_width))
                     } else {
                         s.margin_left(TEXT_FROM).min_width_full()
                     }
@@ -2339,8 +2392,8 @@ fn editor_content(
             })
             .unwrap_or(rect);
         // Text is wrapped at its width, and begins a pixel within the view. The caret at the end
-        // of a full row is in the view then.
-        let x1 = editor_viewport.x1 - TEXT_FROM;
+        // of a full row is in the view then, and before the scroll bar.
+        let x1 = editor_viewport.x1 - e_data.with_untracked(right_of_text);
         let editor_viewport = Rect {
             x1,
             ..editor_viewport
@@ -2357,7 +2410,7 @@ fn editor_content(
         }
         current_scroll.set(rect);
     })
-    .scroll_to(move || scroll_to.get().map(|s| s.to_point()))
+    .scroll_to(move || scroll_to.get().map(|to| Point::new(to.x + TEXT_FROM, to.y)))
     .scroll_delta(move || scroll_delta.get())
     .ensure_visible(move || {
         let e_data = e_data.get_untracked();
@@ -2388,9 +2441,9 @@ fn editor_content(
         };
         let rect = Rect::from_origin_size(
             (x, (vline * line_height) as f64),
-            (width, line_height as f64),
+            (width + TEXT_FROM, line_height as f64),
         )
-        .inflate(10.0, 0.0);
+        .inflate(BAR_WIDTH, 0.0);
 
         let viewport = at_first_line;
         let smallest_distance = (viewport.y0 - rect.y0)
@@ -2459,6 +2512,7 @@ pub fn search_switches(
                     case_matching.set(new);
                 },
                 move || case_matching.get() == CaseMatching::Exact,
+                || false,
                 "Case Sensitive",
                 config,
             )
@@ -2467,6 +2521,7 @@ pub fn search_switches(
                 || LapceIcons::SEARCH_WHOLE_WORD,
                 move || whole_word.update(|whole_word| *whole_word = !*whole_word),
                 move || whole_word.get(),
+                || false,
                 "Whole Word",
                 config,
             )
@@ -2475,6 +2530,7 @@ pub fn search_switches(
                 || LapceIcons::SEARCH_REGEX,
                 move || is_regex.update(|is_regex| *is_regex = !*is_regex),
                 move || is_regex.get(),
+                || false,
                 "Use Regex",
                 config,
             )
@@ -2527,6 +2583,7 @@ pub fn find_view(
     let find_visual = common.find.visual;
     let replace_doc = replace_editor.doc_signal();
     let focus = common.focus;
+    let reviewing = common.reviewing;
 
     let find_pos = Memo::new(move |_| {
         let visual = find_visual.get();
@@ -2621,6 +2678,7 @@ pub fn find_view(
         },
         move || replace_active.update(|active| *active = !*active),
         || false,
+        || false,
         "Toggle Replace",
         config,
     )
@@ -2640,6 +2698,7 @@ pub fn find_view(
                 || LapceIcons::SEARCH_BACKWARD,
                 move || editor.get_untracked().search_backward(Modifiers::empty()),
                 || false,
+                || false,
                 "Previous Match",
                 config,
             )
@@ -2647,6 +2706,7 @@ pub fn find_view(
             field_icon(
                 || LapceIcons::SEARCH_FORWARD,
                 move || editor.get_untracked().search_forward(Modifiers::empty()),
+                || false,
                 || false,
                 "Next Match",
                 config,
@@ -2666,6 +2726,7 @@ pub fn find_view(
                 || LapceIcons::SEARCH_REPLACE,
                 move || editor.get_untracked().replace_next(&replace_text()),
                 || false,
+                move || reviewing.with(Option::is_some),
                 "Replace Next",
                 config,
             )
@@ -2674,6 +2735,7 @@ pub fn find_view(
                 || LapceIcons::SEARCH_REPLACE_ALL,
                 move || editor.get_untracked().replace_all(&replace_text()),
                 || false,
+                move || reviewing.with(Option::is_some),
                 "Replace All",
                 config,
             )
@@ -2683,6 +2745,7 @@ pub fn find_view(
     let close = field_icon(
         || LapceIcons::CLOSE,
         move || editor.get_untracked().clear_search(),
+        || false,
         || false,
         "Close",
         config,

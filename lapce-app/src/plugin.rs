@@ -108,7 +108,10 @@ impl KeyPressFocus for PluginData {
     }
 
     fn check_condition(&self, condition: Condition) -> bool {
-        matches!(condition, Condition::PanelFocus)
+        matches!(
+            condition,
+            Condition::PanelFocus | Condition::SearchPanelFocus
+        )
     }
 
     fn run_command(
