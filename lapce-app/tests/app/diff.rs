@@ -30,6 +30,7 @@ use lapce_app::{
     id::{DiffEditorId, EditorTabId},
     keypress::KeyPressFocus,
     main_split::SplitMoveDirection,
+    test_support::lines_laid_out,
 };
 use lapce_core::{
     buffer::{Buffer, diff::DiffLines, rope_text::RopeText},
@@ -48,7 +49,7 @@ use crate::{
     first_line::{Top, Wrong, top_of},
     tests::{
         drag, move_pointer, open_a_diff_editor, open_confirmed, read_first_tab,
-        resized_window_layout, turn_wheel, with_first_tab,
+        resized_window_layout, restart, turn_wheel, with_first_tab,
     },
 };
 
@@ -1859,6 +1860,43 @@ pub fn a_letter_in_a_diff_lays_out_no_line_far_away() {
     resized_window_layout(&mut lapce, 1000, 700);
     assert_eq!(far_is_laid_out(&lapce), [false; 2], "at another width");
     assert_level(&sides(&lapce), "at another width");
+}
+
+/// Opens a diff of 1,000 lines on each side, all changed, of which 30 take more than one row.
+/// Gives how many lines are laid out for it, and how many are enough.
+fn open_a_long_diff() -> (Lapce, usize, usize) {
+    let text = |changed: &str| {
+        let line = |n: usize| match n % 100 {
+            50..53 => long(&format!("{changed} {n}")),
+            _ => format!("    {changed}(line, {n});\n"),
+        };
+        (0..1000).map(line).collect::<String>()
+    };
+    let before = lines_laid_out();
+    let lapce = open_two_files(&text("was"), &text("now"), 1100, 700);
+    let laid_out = lines_laid_out() - before;
+    let sides = sides(&lapce);
+    let in_view = (sides.view[1].height() / sides.line_height) as usize;
+    (lapce, laid_out, 2 * (30 + 3 * in_view))
+}
+
+pub fn a_diff_opens_without_a_layout_of_each_line() {
+    let (_lapce, laid_out, enough) = open_a_long_diff();
+    assert!(laid_out <= enough, "{laid_out} lines, {enough} are enough");
+}
+
+pub fn a_diff_in_a_tab_behind_another_is_not_laid_out_after_a_restart() {
+    let (mut lapce, ..) = open_a_long_diff();
+    diff_editor(&lapce, |diff| diff.confirmed.set(true));
+    open_confirmed(&mut lapce, "a.txt");
+    let before = lines_laid_out();
+    let mut lapce = restart(lapce);
+    lapce.wait_until_app("the changes come", |lapce| {
+        diff_editor(lapce, |diff| !diff.right.kind.get_untracked().is_normal())
+    });
+    lapce.settle();
+    let of_a_line = lines_laid_out() - before;
+    assert!(of_a_line < 100, "{of_a_line} lines, with a.txt in front");
 }
 
 /// Lines 10 changed, 40 to 42 gone on the right, 80 to 109 new there, and 160 changed.
