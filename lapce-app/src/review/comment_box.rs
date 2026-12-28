@@ -208,7 +208,7 @@ impl IntoView for CommentButton {
         );
         Stack::new()
             .children((button,))
-            .on_event_stop(listener::PointerDown, |_, _| {})
+            .on_event_cont(listener::PointerDown, |cx, _| cx.prevent_default())
             .style(move |s| {
                 let Some(top) = top.get() else {
                     return s.hide();
@@ -613,7 +613,8 @@ impl IntoView for CommentBox {
                     false => EventPropagation::Continue,
                 }
             })
-            .on_event_stop(listener::PointerDown, |_, _| {})
+            // The keys stay where they are, or go where the box is.
+            .on_event_cont(listener::PointerDown, |cx, _| cx.prevent_default())
             .on_event_stop(listener::DoubleClick, move |_, _| {
                 if state.get_untracked() == State::Written {
                     comments.open(&id, editor);
