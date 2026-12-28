@@ -1554,6 +1554,12 @@ pub const ALL: &[Test] = &[
     Test::headless_only("quit_counts_the_text_that_waits", crate::no_folder::quit_counts_the_text_that_waits),
     Test::headless_only("a_folders_window_closed_beside_another_keeps_its_unsaved_text", crate::no_folder::a_folders_window_closed_beside_another_keeps_its_unsaved_text),
     Test::headless_only("a_window_without_a_folder_closed_beside_another_leaves_its_unsaved_text", crate::no_folder::a_window_without_a_folder_closed_beside_another_leaves_its_unsaved_text),
+    Test::headless_only("files_from_the_system_open_in_the_window_in_front", crate::given::files_from_the_system_open_in_the_window_in_front),
+    Test::headless_only("a_folder_from_the_system_opens_as_a_tab", crate::given::a_folder_from_the_system_opens_as_a_tab),
+    #[cfg(target_os = "macos")]
+    Test::headless_only("files_from_the_system_open_a_window_when_there_is_none", crate::given::files_from_the_system_open_a_window_when_there_is_none),
+    Test::headless_only("a_file_of_this_machine_opens_beside_a_window_of_another", crate::given::a_file_of_this_machine_opens_beside_a_window_of_another),
+    Test::headless_only("a_file_of_this_machine_opens_in_a_window_of_it_behind_one_of_another", crate::given::a_file_of_this_machine_opens_in_a_window_of_it_behind_one_of_another),
     #[cfg(target_os = "macos")]
     Test::headless_only("the_menu_bar_opens_a_window_when_there_is_none", crate::no_folder::the_menu_bar_opens_a_window_when_there_is_none),
     #[cfg(target_os = "macos")]

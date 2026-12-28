@@ -285,6 +285,19 @@ impl AppData {
         app_data.keep_app_menu();
         let app = {
             let app_data = app_data.clone();
+            app.on_open_files(move |paths| {
+                let paths = paths.into_iter().map(|path| {
+                    let is_dir = path.is_dir();
+                    PathObject::from_path(path, is_dir)
+                });
+                let window = app_data.open_local_paths(paths.collect());
+                if let Some(window) = window {
+                    app_data.bring_forward(window);
+                }
+            })
+        };
+        let app = {
+            let app_data = app_data.clone();
             app.on_event(move |event| match event {
                 floem::AppEvent::WillTerminate => {
                     app_data.app_terminated.set(true);
@@ -314,6 +327,11 @@ impl AppData {
     }
 
     pub fn new_window(&self, folder: Option<PathBuf>) {
+        self.new_window_with(folder.into_iter().collect(), Vec::new());
+    }
+
+    /// Opens a window with a tab for each of `folders`, and `files` in the first.
+    fn new_window_with(&self, folders: Vec<PathBuf>, files: Vec<PathObject>) {
         let config = self
             .active_window()
             .map(|window| {
@@ -339,10 +357,15 @@ impl AppData {
         } else {
             config
         };
-        let workspace = LapceWorkspace {
-            path: folder,
+        let of_folder = |path| LapceWorkspace {
+            path,
             ..Default::default()
         };
+        let mut workspaces: Vec<_> =
+            folders.into_iter().map(Some).map(of_folder).collect();
+        if workspaces.is_empty() {
+            workspaces.push(of_folder(None));
+        }
         let app_data = self.clone();
         Window::open(
             move |window| {
@@ -354,14 +377,53 @@ impl AppData {
                         maximised: false,
                         tabs: TabsInfo {
                             active_tab: 0,
-                            workspaces: vec![workspace],
+                            workspaces,
                         },
                     },
-                    vec![],
+                    files,
                 )
             },
             Some(config),
         );
+    }
+
+    /// Opens files and folders of this machine: in the window in front, or in another one if
+    /// that shows a folder of another machine, which the files are not on, or in a new one.
+    /// Returns the window, unless it is new.
+    fn open_local_paths(&self, paths: Vec<PathObject>) -> Option<WindowId> {
+        let windows = self.windows.get_untracked();
+        let mut windows = self
+            .active_window()
+            .into_iter()
+            .chain(windows.values().cloned());
+        let local = windows.find_map(|window| {
+            let tab = window.active_window_tab()?;
+            let is_local = tab.workspace.kind.is_local();
+            is_local.then_some((window.window_id, tab))
+        });
+        match local {
+            Some((window, tab)) => {
+                tab.open_paths(&paths);
+                Some(window)
+            }
+            None => {
+                let (folders, files) =
+                    paths.into_iter().partition(|path: &PathObject| path.is_dir);
+                let folders: Vec<PathObject> = folders;
+                let folders = folders.into_iter().map(|folder| folder.path);
+                self.new_window_with(folders.collect(), files);
+                None
+            }
+        }
+    }
+
+    /// Opens what a second start of Lapce was given.
+    pub fn open_paths_of_another_start(&self, paths: Vec<PathObject>) {
+        if let Some(window) = self.open_local_paths(paths) {
+            self.bring_forward(window);
+            // The terminal that it was started from is in front.
+            Window::from(window).focus();
+        }
     }
 
     pub fn run_app_command(&self, cmd: AppCommand) {
@@ -4779,11 +4841,7 @@ pub fn launch() {
         let app_data = app_data.clone();
         Effect::new(move |_| {
             if let Some(CoreNotification::OpenPaths { paths }) = notification.get() {
-                if let Some(window_tab) = app_data.active_window_tab() {
-                    window_tab.open_paths(&paths);
-                    // focus window after open doc
-                    Window::current().focus();
-                }
+                app_data.open_paths_of_another_start(paths);
             }
         });
         std::thread::Builder::new()

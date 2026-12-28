@@ -21,6 +21,8 @@
 - Lapce runs on floem 0.3
 - Cmd+Q quits Lapce on macOS, from wherever the focus is while a window is open
 - The menu bar on macOS has New Window, Open Folder and Quit while no window is open
+- Files and folders open in the Lapce that runs from the Finder on macOS, from "Open With", from the Dock's icon and by `open -a`. It said that it can't open them ([#578](https://github.com/lapce/lapce/issues/578))
+- A local file that is opened from outside goes to a window with a local folder, or to a new one, and not to one that shows a folder over SSH
 - Quit asks once about the unsaved text of all windows and can save it all. It says whether what is not saved is there at the next start
 - Escape closes a question, as Cancel does
 - A window without a folder keeps its unsaved text, untitled files too, for the next such window: over a restart, and where a folder is opened in it. The text was lost

@@ -110,7 +110,7 @@ fn in_editors<T: Send + 'static>(
 }
 
 /// Opens a window on `folder` of the workspace, with `name` in a tab and "OURS " typed in it.
-fn second_window(lapce: &mut Lapce, folder: &str, name: &'static str) {
+pub fn second_window(lapce: &mut Lapce, folder: &str, name: &'static str) {
     let folder = lapce.fixture.workspace().join(folder);
     let path = folder.join(name);
     let before = lapce.with_app(|app| app.windows.with_untracked(|w| w.len()));

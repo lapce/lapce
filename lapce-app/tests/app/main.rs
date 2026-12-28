@@ -19,6 +19,7 @@ mod edit_menu;
 mod extension_search;
 mod find_bar;
 mod first_line;
+mod given;
 mod input_method;
 mod kept_places;
 mod language_server;
