@@ -67,6 +67,30 @@ pub fn wrapped_text_does_not_scroll_sideways() {
     });
 }
 
+pub fn wrapped_text_ends_before_the_scroll_bar() {
+    let text = format!("{}\n{}\n", "x".repeat(400), "wide words ".repeat(60));
+    let mut lapce =
+        Lapce::start(Fixture::new().file("a.txt", &text).settings(WRAPPED));
+    open_confirmed(&mut lapce, "a.txt");
+    for width in (900..930).step_by(3) {
+        resized_window_layout(&mut lapce, width, 700);
+        in_editor(&lapce, move |editor| {
+            let view = editor.editor.editor_view_id.get_untracked().unwrap();
+            let shown = view.parent().unwrap().layout_rect_in_parent().width();
+            let bar = shown - 10.0 - view.layout_rect_in_parent().x0;
+            let rope = editor.editor.rope_text();
+            let right = (0..rope.len())
+                .map(|offset| {
+                    let affinity = CursorAffinity::Backward;
+                    editor.editor.points_of_offset(offset, affinity).0.x
+                })
+                .fold(0.0, f64::max);
+            assert!(right <= bar, "{width} wide: to {right}, the bar at {bar}");
+            assert!(right > bar - 30.0, "{width} wide: only to {right}");
+        });
+    }
+}
+
 /// How high the content is, and how high it is with the rows that are known.
 fn heights(lapce: &Lapce) -> (f64, f64) {
     in_editor(lapce, |editor| {

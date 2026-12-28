@@ -11,6 +11,7 @@ mod brackets;
 mod caret;
 mod commit_box;
 mod diff;
+mod drag_selection;
 mod driver;
 mod edit_menu;
 mod extension_search;
