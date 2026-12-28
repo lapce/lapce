@@ -2922,6 +2922,16 @@ pub(crate) fn leave_out_settings_of_the_user() {
     });
 }
 
+/// A git for tests. Git's upkeep would go on writing into the repository after a commit has ended.
+#[cfg(test)]
+pub(crate) fn git_without_upkeep() -> std::process::Command {
+    let mut command = std::process::Command::new("git");
+    command
+        .args(["-c", "maintenance.auto=false"])
+        .args(["-c", "gc.auto=0"]);
+    command
+}
+
 #[cfg(test)]
 mod tests {
     use std::{
@@ -2956,8 +2966,8 @@ mod tests {
         OPEN_FILE_EVENT_TOKEN, Reviews, WORKSPACE_EVENT_TOKEN, WatchToken,
         file_of_commit, folder_to_await_in, git_commit, git_diff_new,
         git_discard_files_changes, git_discard_rename, git_folders_outside,
-        git_get_remote_file_url, has_no_head, leave_out_settings_of_the_user,
-        old_text, watch_workspace,
+        git_get_remote_file_url, git_without_upkeep, has_no_head,
+        leave_out_settings_of_the_user, old_text, watch_workspace,
     };
 
     fn file_get_head(
@@ -3897,7 +3907,7 @@ mod tests {
         args: &[&str],
         index: Option<&Path>,
     ) -> std::process::Output {
-        let mut command = std::process::Command::new("git");
+        let mut command = git_without_upkeep();
         command
             // `git status` would write what it finds in the index.
             .arg("--no-optional-locks")

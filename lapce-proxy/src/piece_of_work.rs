@@ -234,13 +234,12 @@ pub(crate) mod tests {
         collections::{BTreeMap, BTreeSet},
         fs,
         path::{Path, PathBuf},
-        process::Command,
     };
 
     use lapce_rpc::source_control::{PieceOfWork, ReviewBase, WorkName};
 
     use super::piece_of_work;
-    use crate::dispatch::leave_out_settings_of_the_user;
+    use crate::dispatch::{git_without_upkeep, leave_out_settings_of_the_user};
 
     struct Repo {
         _folder: tempfile::TempDir,
@@ -281,7 +280,7 @@ pub(crate) mod tests {
 
         fn run(&mut self, folder: &PathBuf, args: &str) -> (bool, String) {
             self.now += 60;
-            let mut command = Command::new("git");
+            let mut command = git_without_upkeep();
             command
                 .args(args.split(' '))
                 .current_dir(folder)

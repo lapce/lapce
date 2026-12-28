@@ -1282,12 +1282,8 @@ fn index_of_the_disk(
 #[cfg(test)]
 mod tests {
     use std::{
-        collections::BTreeMap,
-        fs,
-        path::Path,
-        process::{Command, Output},
-        sync::atomic::Ordering,
-        thread,
+        collections::BTreeMap, fs, path::Path, process::Output,
+        sync::atomic::Ordering, thread,
     };
 
     use lapce_rpc::{
@@ -1303,7 +1299,7 @@ mod tests {
         references, review,
     };
     use crate::{
-        dispatch::leave_out_settings_of_the_user,
+        dispatch::{git_without_upkeep, leave_out_settings_of_the_user},
         piece_of_work::tests::{assert_is_as_before, contents},
     };
 
@@ -1340,7 +1336,7 @@ mod tests {
         }
 
         fn run(&self, args: &[&str], index: Option<&Path>) -> Output {
-            let mut command = Command::new("git");
+            let mut command = git_without_upkeep();
             command
                 .args(args)
                 .current_dir(self.folder.path())
