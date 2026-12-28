@@ -1658,6 +1658,8 @@ fn editor_tab_content(
                             false
                         }
                     };
+                    editor_data.show_comments();
+                    editor_data.view_is_new();
                     let editor_data = RwSignal::new(editor_data);
                     editor_container_view(
                         window_tab_data.clone(),

@@ -4,8 +4,7 @@
 use std::{cell::Cell, ops::Range, path::PathBuf, rc::Rc};
 
 use floem::reactive::{
-    Effect, Memo, RwSignal, Scope, SignalGet, SignalTrack, SignalUpdate,
-    SignalWith,
+    Effect, Memo, RwSignal, Scope, SignalGet, SignalTrack, SignalUpdate, SignalWith,
 };
 use floem_rope::{Rope, RopeInfo, tree::TreeBuilder};
 use lapce_core::buffer::{
@@ -378,6 +377,7 @@ impl Unified {
             move || is_shown.get(),
         );
         editor.kind.set(EditorViewKind::Diff(DiffInfo {
+            is_file: false,
             is_right: true,
             changes: changes.read_only(),
             rows,

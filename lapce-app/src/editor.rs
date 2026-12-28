@@ -109,8 +109,10 @@ use crate::{
     tracing::*,
     window_tab::{CommonData, Focus, WindowTabData},
 };
+use commented_file::CommentedFile;
 use first_line::FirstLine;
 
+pub mod commented_file;
 pub mod diff;
 pub mod diff_counts;
 pub mod diff_lines;
@@ -223,7 +225,10 @@ pub enum EditorViewKind {
 
 impl EditorViewKind {
     pub fn is_normal(&self) -> bool {
-        matches!(self, EditorViewKind::Normal)
+        match self {
+            EditorViewKind::Normal => true,
+            EditorViewKind::Diff(info) => info.is_file,
+        }
     }
 }
 
@@ -286,6 +291,7 @@ pub struct EditorData {
     pub sides: RwSignal<Option<[DocSignal; 2]>>,
     /// The comments on the lines that it shows, if it can show some.
     pub comments: RwSignal<Option<CommentsShown>>,
+    commented_file: CommentedFile,
 }
 
 impl PartialEq for EditorData {
@@ -331,6 +337,7 @@ impl EditorData {
             sticky_header_info: cx.create_rw_signal(StickyHeaderInfo::default()),
             sides: cx.create_rw_signal(None),
             comments: cx.create_rw_signal(None),
+            commented_file: CommentedFile::default(),
         }
     }
 
@@ -501,7 +508,10 @@ impl EditorData {
         if confirmed.is_none() {
             editor.confirmed.set(true);
         }
-        editor.first_line.copy_from(&self.first_line);
+        match self.scroll_of_comments() {
+            Some(_) => editor.begin_with(self.first_row()),
+            None => editor.first_line.copy_from(&self.first_line),
+        }
         editor.editor.cursor.set(self.editor.cursor.get_untracked());
         editor
             .editor

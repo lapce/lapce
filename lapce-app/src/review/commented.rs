@@ -393,7 +393,9 @@ impl ShownComment {
 
     /// The lines of the sides that it is about, in no order.
     pub fn about(&self) -> impl Iterator<Item = (Side, Range<usize>)> + '_ {
-        self.places.iter().map(|of| (of.side, of.place.lines.clone()))
+        self.places
+            .iter()
+            .map(|of| (of.side, of.place.lines.clone()))
     }
 
     pub fn is_about_one_line(&self) -> bool {
@@ -706,35 +708,32 @@ impl CommentsShown {
         self.work.open_one(comment, true, comments, self.id, editor);
         Ok(())
     }
-
 }
 
 /// The lines of the last caret or its selection, and whether it is one.
 fn lines_at_the_caret(editor: &EditorData) -> (Range<usize>, bool) {
     let line_of = |offset| editor.editor.line_of_offset(offset);
-    editor
-        .cursor()
-        .with_untracked(|cursor| match &cursor.mode {
-            CursorMode::Normal { offset, .. } => {
-                let line = line_of(*offset);
-                (line..line + 1, false)
-            }
-            CursorMode::Visual { start, end, .. } => {
-                let [first, last] = [*start.min(end), *start.max(end)];
-                (line_of(first)..line_of(last) + 1, true)
-            }
-            CursorMode::Insert(selection) => {
-                let last = selection.last_inserted();
-                let last = last.or(selection.regions().last());
-                let [min, max] = last.map_or([0, 0], |of| [of.min(), of.max()]);
-                let (first, last) = (line_of(min), line_of(max));
-                // One that ends before the first letter of a line has nothing of it.
-                let ends_before = last > first
-                    && editor.editor.rope_text().offset_of_line(last) == max;
-                let last = if ends_before { last - 1 } else { last };
-                (first..last + 1, min != max)
-            }
-        })
+    editor.cursor().with_untracked(|cursor| match &cursor.mode {
+        CursorMode::Normal { offset, .. } => {
+            let line = line_of(*offset);
+            (line..line + 1, false)
+        }
+        CursorMode::Visual { start, end, .. } => {
+            let [first, last] = [*start.min(end), *start.max(end)];
+            (line_of(first)..line_of(last) + 1, true)
+        }
+        CursorMode::Insert(selection) => {
+            let last = selection.last_inserted();
+            let last = last.or(selection.regions().last());
+            let [min, max] = last.map_or([0, 0], |of| [of.min(), of.max()]);
+            let (first, last) = (line_of(min), line_of(max));
+            // One that ends before the first letter of a line has nothing of it.
+            let ends_before = last > first
+                && editor.editor.rope_text().offset_of_line(last) == max;
+            let last = if ends_before { last - 1 } else { last };
+            (first..last + 1, min != max)
+        }
+    })
 }
 
 /// Lines of the text of both by the sides, those that are alike by the new one.

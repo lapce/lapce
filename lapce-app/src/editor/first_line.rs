@@ -9,7 +9,7 @@ use floem::{
         Effect, Memo, RwSignal, Scope, SignalGet, SignalTrack, SignalUpdate,
         SignalWith,
     },
-    views::editor::visual_line::{LayoutEvent, VLine},
+    views::editor::visual_line::{LayoutEvent, RVLine, VLine},
 };
 use lapce_core::{
     buffer::{Buffer, rope_text::RopeText},
@@ -17,7 +17,13 @@ use lapce_core::{
 };
 use lapce_rpc::buffer::BufferId;
 
-use super::{EditorData, location::EditorPosition, view::after_layout};
+use super::{
+    EditorData,
+    diff_rows::Side,
+    diff_scroll::{Row, RowOfLine},
+    location::EditorPosition,
+    view::after_layout,
+};
 
 /// How far a view can be from where it was sent: the scroll view takes the nearest pixel of the
 /// screen, which with Lapce's zoom can be half a pixel off and more.
@@ -156,6 +162,11 @@ impl EditorData {
 
     /// The start of the first row in view, and how much of the row is above it. None at the top.
     pub fn first_row(&self) -> Option<(usize, f64)> {
+        if let Some(scroll) = self.scroll_of_comments() {
+            let is_at_the_top = scroll.view().start <= 0.0;
+            let first = scroll.first_line_in_view().filter(|_| !is_at_the_top);
+            return first.map(|row| self.place_of_row(row));
+        }
         let held = self.first_line.held.get()?;
         if held.doc != self.doc().buffer_id || held.at <= 0.0 {
             return None;
@@ -174,12 +185,46 @@ impl EditorData {
     pub fn row_that_stays(&self) -> Option<(usize, f64)> {
         let (offset, affinity) =
             self.cursor().with_untracked(|c| (c.offset(), c.affinity()));
-        let top = self.first_line_top();
-        let caret = top.and_then(|top| {
-            let view = top..top + self.first_line.seen_height.get();
-            self.row_in_view(offset, affinity, view)
-        });
+        let caret = match self.scroll_of_comments() {
+            Some(scroll) => {
+                // The rows can be others already, for which the view has not moved.
+                let rows = scroll.rows_in_view();
+                let row = |row: RVLine| {
+                    let first = rows.row_of_line(Side::Right, row.line)?;
+                    Some(first + row.line_index)
+                };
+                self.row_in_view_by(offset, affinity, scroll.view(), row)
+            }
+            None => self.first_line_top().and_then(|top| {
+                let view = top..top + self.first_line.seen_height.get();
+                self.row_in_view(offset, affinity, view)
+            }),
+        };
         caret.or_else(|| self.first_row())
+    }
+
+    /// A row of a difference as [`Self::first_row`] tells one.
+    pub fn place_of_row(&self, row: Row) -> (usize, f64) {
+        let editor = &self.editor;
+        let offset = match row.within {
+            RowOfLine::Index(index) => {
+                let rows = editor.text_layout(row.line).line_count();
+                let row = RVLine::new(row.line, index.min(rows - 1));
+                editor.offset_of_rvline(row)
+            }
+            RowOfLine::With(col) => editor.offset_of_line_col(row.line, col),
+        };
+        (offset, row.into_row)
+    }
+
+    /// The row that rows of another kind go on with, or None if the view is on its way to the
+    /// caret.
+    pub(super) fn row_to_go_on_with(&self) -> Option<Option<(usize, f64)>> {
+        if let Some(y0) = self.first_line.place.take() {
+            self.hold(y0);
+        }
+        let goes_to_caret = self.first_line.is_to_show_caret();
+        (!goes_to_caret).then(|| self.row_that_stays())
     }
 
     /// The row that a caret is in, as [`Self::row_that_stays`] tells one, if `view` shows it.
@@ -189,9 +234,19 @@ impl EditorData {
         affinity: CursorAffinity,
         view: Range<f64>,
     ) -> Option<(usize, f64)> {
+        self.row_in_view_by(offset, affinity, view, |row| self.drawn_row(row))
+    }
+
+    fn row_in_view_by(
+        &self,
+        offset: usize,
+        affinity: CursorAffinity,
+        view: Range<f64>,
+        drawn_row: impl Fn(RVLine) -> Option<usize>,
+    ) -> Option<(usize, f64)> {
         self.editor.text_layout(self.editor.line_of_offset(offset));
         let row = self.editor.rvline_of_offset(offset, affinity);
-        let top = self.drawn_row(row)? as f64 * self.line_height();
+        let top = drawn_row(row)? as f64 * self.line_height();
         let is_in_view = top > view.start - ROUNDING
             && top + self.line_height() < view.end + ROUNDING;
         // Its row begins at another letter in another width. Where a line wraps, a caret is behind
@@ -210,6 +265,10 @@ impl EditorData {
 
     /// Has the first line be the one of another editor of the same text.
     pub fn take_first_line_of(&self, other: &EditorData) {
+        if other.scroll_of_comments().is_some() {
+            self.begin_with(other.first_row());
+            return self.first_line.caret_is_to_be_shown(false);
+        }
         if let Some(y0) = other.first_line.place.take() {
             other.hold(y0);
         }
@@ -233,6 +292,9 @@ impl EditorData {
     /// The row for an editor of a later run, as [`Self::first_row`] tells it, and (0, 0.0) at the
     /// top. None in a diff, which holds its own, and before there was a view.
     pub fn row_to_save(&self) -> Option<(usize, f64)> {
+        if self.scroll_of_comments().is_some() {
+            return Some(self.first_row().unwrap_or_default());
+        }
         let held = self.first_line.held.get()?;
         let is_of_this = held.doc == self.doc().buffer_id;
         (is_of_this && self.diff_rows().is_none())
@@ -337,7 +399,7 @@ impl EditorData {
     }
 
     /// The rows can be others, or the view is new: goes back to the first line.
-    fn go_to_first_line(&self) {
+    pub(super) fn go_to_first_line(&self) {
         let first = &self.first_line;
         if !self.viewport().get_untracked().is_zero_area()
             && let Some(y0) = first.place.take()

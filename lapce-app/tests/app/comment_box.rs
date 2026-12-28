@@ -7,10 +7,13 @@ use lapce_app::{
 };
 
 use crate::{
+    comment_rows::boxes,
     driver::{Fixture, Lapce},
-    review_files::{files, go_to, wait_for_kind, wait_for_the_answer},
-    review_on::{start, turn_on},
-    tests::read_first_tab,
+    review_files::{
+        files, go_to, line_height, turn_off, wait_for_kind, wait_for_the_answer,
+    },
+    review_on::{active, start, turn_on},
+    tests::{read_first_tab, resized_window_layout},
     unified::{active_diff, put_caret, put_caret_on, seat, show_as},
 };
 
@@ -124,4 +127,79 @@ pub fn a_box_types_each_key() {
 
 pub fn a_box_types_each_key_in_vims_style() {
     a_box_is_written_in(files(&["a.txt"], &[]).settings(MODAL));
+}
+
+fn text_of_a(lapce: &Lapce) -> String {
+    read_first_tab(lapce, |tab| active(tab).text().to_string())
+}
+
+/// The height in the view of the row that the caret is in, and its line.
+fn caret(lapce: &Lapce) -> (usize, f64) {
+    read_first_tab(lapce, |tab| {
+        let editor = active(tab);
+        let (offset, affinity) = editor
+            .cursor()
+            .with_untracked(|cursor| (cursor.offset(), cursor.affinity()));
+        let row = editor.editor.rvline_of_offset(offset, affinity);
+        let y = editor.drawn_row(row).unwrap() as f64 * line_height(&editor);
+        (row.line + 1, y - editor.viewport().get_untracked().y0)
+    })
+}
+
+fn rows_of_boxes(lapce: &Lapce) -> Vec<(usize, usize)> {
+    read_first_tab(lapce, |tab| {
+        let editor = active(tab);
+        editor.diff_rows().map_or(Vec::new(), |_| boxes(&editor))
+    })
+}
+
+/// It differs from the file by its boxes alone, and with review off it has none.
+pub fn a_file_without_changes_takes_comments_in_review() {
+    let mut lapce = start(files(&["a.txt"], &["same.txt", "other.txt"]));
+    resized_window_layout(&mut lapce, 1200, 900);
+    turn_on(&mut lapce);
+    wait_for_the_answer(&mut lapce);
+    wait_for_the_work(&mut lapce);
+    go_to(&mut lapce, "same.txt", Some(100), true);
+    lapce.settle();
+    let before = caret(&lapce);
+    press(&mut lapce, "c");
+    assert!(is_open(&lapce));
+    lapce.type_keys("why");
+    lapce.settle();
+    press(&mut lapce, "Escape");
+    assert_eq!(texts(&lapce), ["why"]);
+    assert_eq!(caret(&lapce), before);
+    assert_eq!(rows_of_boxes(&lapce), [(100, 2)]);
+    let is_normal = read_first_tab(&lapce, |tab| {
+        let kind = active(tab).kind;
+        kind.with_untracked(|kind| kind.is_normal())
+    });
+    assert!(is_normal, "no colours, and the numbers of a file");
+    press(&mut lapce, "j");
+    let below = caret(&lapce);
+    let line = read_first_tab(&lapce, |tab| line_height(&active(tab)));
+    assert_eq!(below, (101, before.1 + 3.0 * line));
+    assert!(text_of_a(&lapce).starts_with("same.txt 1\n"));
+
+    // With review off there is none, and the caret keeps its height.
+    turn_off(&mut lapce);
+    lapce.settle();
+    assert_eq!(rows_of_boxes(&lapce), []);
+    assert_eq!(caret(&lapce), below);
+    turn_on(&mut lapce);
+    lapce.wait_until_app("the box", |lapce| !rows_of_boxes(lapce).is_empty());
+    lapce.settle();
+    assert_eq!(caret(&lapce), below);
+
+    // Another file in the same tab begins at a place of its own.
+    go_to(&mut lapce, "other.txt", Some(150), false);
+    lapce.settle();
+    let of_other = caret(&lapce);
+    assert_eq!(of_other.0, 150);
+    assert_eq!(rows_of_boxes(&lapce), []);
+    go_to(&mut lapce, "same.txt", Some(100), false);
+    lapce.wait_until_app("the box", |lapce| !rows_of_boxes(lapce).is_empty());
+    lapce.settle();
+    assert_eq!(caret(&lapce).0, 100);
 }

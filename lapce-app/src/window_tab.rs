@@ -3263,10 +3263,10 @@ impl WindowTabData {
         cx.create_effect(move |before: Option<Option<PathBuf>>| {
             let editor = main_split.active_editor.get();
             let path = editor.as_ref().and_then(|editor| {
-                let doc = editor.sides.get().map_or_else(
-                    || editor.doc_signal().get(),
-                    |[_, new]| new.get(),
-                );
+                let doc = editor
+                    .sides
+                    .get()
+                    .map_or_else(|| editor.doc_signal().get(), |[_, new]| new.get());
                 let content = doc.content;
                 content.with(|content| content.path_now().cloned())
             });

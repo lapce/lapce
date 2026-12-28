@@ -512,6 +512,11 @@ impl DiffScroll {
         }
     }
 
+    /// The rows that [`Self::view`] is of.
+    pub fn rows_in_view(&self) -> Rc<DiffRows> {
+        self.held_in.borrow().clone()
+    }
+
     /// The heights that the views show, or go to, or showed when they were last on screen.
     pub fn view(&self) -> Range<f64> {
         let rows = self.held_in.borrow();

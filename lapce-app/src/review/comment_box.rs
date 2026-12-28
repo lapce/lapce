@@ -7,9 +7,7 @@ use floem::{
     accesskit::Role,
     event::{EventPropagation, listener},
     kurbo::Vec2,
-    reactive::{
-        Effect, Memo, SignalGet, SignalUpdate, SignalWith,
-    },
+    reactive::{Effect, Memo, SignalGet, SignalUpdate, SignalWith},
     style::{CursorStyle, TextOverflow},
     text::{
         Attrs, AttrsList, FamilyOwned, LineHeightValue, OverflowWrap, TextLayout,
@@ -64,7 +62,8 @@ impl BoxRows {
         if comment.is_deleted {
             return 2;
         }
-        let over = has_head(comment) as usize + comment.old_line().is_some() as usize;
+        let over =
+            has_head(comment) as usize + comment.old_line().is_some() as usize;
         let under = comment.is_open as usize;
         1 + over + self.text(&comment.text, width, config) + under
     }
@@ -204,11 +203,10 @@ impl CommentBox {
         let (shown, id) = (self.comments.shown(), self.id.clone());
         let config = editor.common.config;
         Memo::new(move |_| {
-            let index = shown
-                .with(|shown| shown.iter().position(|of| of.id == id))?;
+            let index =
+                shown.with(|shown| shown.iter().position(|of| of.id == id))?;
             let (rows, _) = editor.tracked_diff_rows()?;
-            let at = rows
-                .with(|rows| rows.boxes().find(|at| at.index == index))?;
+            let at = rows.with(|rows| rows.boxes().find(|at| at.index == index))?;
             let line = config.get().editor.line_height() as f64;
             Some((at.top as f64 * line, at.height as f64 * line))
         })
@@ -237,7 +235,11 @@ impl CommentBox {
                 };
                 // The line that it stands under is in view too, if there is room.
                 let line = of.line_height();
-                let above = if height + line <= view.height() { line } else { 0.0 };
+                let above = if height + line <= view.height() {
+                    line
+                } else {
+                    0.0
+                };
                 let y = view
                     .y0
                     .max(top + height - view.height())
@@ -250,10 +252,7 @@ impl CommentBox {
         });
     }
 
-    fn head(
-        &self,
-        comment: Memo<Option<ShownComment>>,
-    ) -> impl View + use<> {
+    fn head(&self, comment: Memo<Option<ShownComment>>) -> impl View + use<> {
         let config = self.editor.common.config;
         let row = move |text: Memo<Option<String>>| {
             Label::new(move || text.get().unwrap_or_default()).style(move |s| {
@@ -285,10 +284,7 @@ impl CommentBox {
             .style(|s| s.min_width(0.0).max_width_full())
     }
 
-    fn number(
-        &self,
-        comment: Memo<Option<ShownComment>>,
-    ) -> impl View + use<> {
+    fn number(&self, comment: Memo<Option<ShownComment>>) -> impl View + use<> {
         let config = self.editor.common.config;
         Label::new(move || {
             let number = comment.with(|of| of.as_ref().and_then(|of| of.number));
@@ -319,12 +315,12 @@ impl CommentBox {
             move |(_, line)| {
                 Label::new(move || line.clone()).style(move |s| {
                     let line = config.get().editor.line_height();
-                    s.min_height(line as f32)
-                        .width_full()
-                        .text_overflow(TextOverflow::Wrap {
+                    s.min_height(line as f32).width_full().text_overflow(
+                        TextOverflow::Wrap {
                             overflow_wrap: OverflowWrap::BreakWord,
                             word_break: WordBreak::Normal,
-                        })
+                        },
+                    )
                 })
             },
         )
@@ -436,7 +432,8 @@ impl CommentBox {
         let id = self.id.clone();
         let key = move || {
             keypress.with(|keypress| {
-                let command: &'static str = LapceWorkbenchCommand::UndoDeleteComment.into();
+                let command: &'static str =
+                    LapceWorkbenchCommand::UndoDeleteComment.into();
                 let keymaps = keypress.command_keymaps.get(command)?;
                 let keys = keymaps.first()?.key.iter().map(|key| key.label());
                 Some(keys.collect::<Vec<_>>().join(" "))
@@ -487,8 +484,7 @@ impl CommentBox {
         };
         let is_deleted = state == State::Deleted;
         let head = (!is_deleted).then(|| self.head(comment).into_any());
-        let buttons =
-            (state == State::Written).then(|| self.buttons().into_any());
+        let buttons = (state == State::Written).then(|| self.buttons().into_any());
         let column = Stack::vertical()
             .children(Vec::from_iter(head))
             .children(text)
@@ -568,9 +564,9 @@ impl IntoView for CommentBox {
             })
             .semantics(move |node| {
                 node.set_role(Role::Group);
-                node.set_label(comment.with(|of| {
-                    of.as_ref().map(name_of).unwrap_or_default()
-                }));
+                node.set_label(
+                    comment.with(|of| of.as_ref().map(name_of).unwrap_or_default()),
+                );
             })
             .style(move |s| {
                 let Some((top, height)) = place.get() else {
@@ -615,7 +611,11 @@ fn name_of(comment: &ShownComment) -> String {
     }
     let lines = match lines.starts_with("removed") {
         true => {
-            let word = if comment.is_about_one_line() { "line" } else { "lines" };
+            let word = if comment.is_about_one_line() {
+                "line"
+            } else {
+                "lines"
+            };
             lines.replacen("removed", &format!("removed {word}"), 1)
         }
         false => lines,

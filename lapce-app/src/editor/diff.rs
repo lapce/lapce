@@ -21,7 +21,7 @@ use floem::{
             Editor,
             id::EditorId,
             text::{Document, WrapMethod},
-            visual_line::{RVLine, ResolvedWrap},
+            visual_line::ResolvedWrap,
         },
     },
 };
@@ -70,6 +70,9 @@ use crate::{
 #[derive(Clone)]
 pub struct DiffInfo {
     pub is_right: bool,
+    /// Whether it is a file by itself, which has no other side and differs from one without rows
+    /// of comments in nothing else.
+    pub is_file: bool,
     pub changes: ReadSignal<Vec<DiffLines>>,
     pub rows: Memo<Rc<DiffRows>>,
 }
@@ -282,7 +285,8 @@ impl Commented {
             shown.with(|shown| {
                 let config = config.get();
                 let of = |of: &ShownComment| {
-                    let lasts = of.about().map(|(side, lines)| (side, lines.end - 1));
+                    let lasts =
+                        of.about().map(|(side, lines)| (side, lines.end - 1));
                     let lasts: Vec<_> = lasts.collect();
                     let side = match is_one {
                         true => Side::Right,
@@ -363,7 +367,8 @@ impl DiffEditorData {
                 docs,
                 move |side| {
                     let is_absent = docs[side as usize].get().is_absent.get();
-                    !is_absent && (side == Side::Left || !right.is_of_a_deleted_file())
+                    !is_absent
+                        && (side == Side::Left || !right.is_of_a_deleted_file())
                 },
                 move |side, stamp| {
                     changes.track();
@@ -936,18 +941,7 @@ impl DiffEditorData {
 
     /// What is shown of the new side with the caret there. Its rows are to be known.
     fn file_place(&self, caret: usize) -> FilePlace {
-        let editor = &self.right.editor;
-        let place_of = |row: Row| {
-            let offset = match row.within {
-                RowOfLine::Index(index) => {
-                    let rows = editor.text_layout(row.line).line_count();
-                    let row = RVLine::new(row.line, index.min(rows - 1));
-                    editor.offset_of_rvline(row)
-                }
-                RowOfLine::With(col) => editor.offset_of_line_col(row.line, col),
-            };
-            (offset, row.into_row)
-        };
+        let place_of = |row: Row| self.right.place_of_row(row);
         if let Some(unified) = self.unified()
             && let Some(both) = unified.both()
         {
@@ -1509,6 +1503,7 @@ fn show_as_diff(
     for (side, is_right) in sides.iter().zip([false, true]) {
         if side.kind.with_untracked(EditorViewKind::is_normal) {
             side.kind.set(EditorViewKind::Diff(DiffInfo {
+                is_file: false,
                 is_right,
                 changes: changes.read_only(),
                 rows,
