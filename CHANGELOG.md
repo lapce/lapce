@@ -75,6 +75,8 @@
 - Close the hover box when its file is closed or another tab comes to the front
 - Fix Discard Changes on a file such as `[id].txt` also throwing away the changes of `i.txt`: its name was taken as a pattern
 - Fix Discard Changes on a deleted file taking what is now in its place, such as a folder of its name with new files: Lapce says what is in the way
+- A file can be unticked in Source Control by a click again, to leave it out of a commit. The click opened its diff
+- A click on the arrow of a file in the Problems panel folds its problems, as one on its name does. The lines of its related places are counted from 1
 - Show a message when git refuses a commit, a checkout or a discard, or leaves the change, with the file's name and git's reason. A refused commit keeps its message in the field, and undo brings back that of one that was made
 - Fix Open Remote File Url, which opened the line above the caret's. It opens all the lines of a selection
 - Fix the palette showing commands where it had files, and opening a file where a command was shown, when a letter was typed right after its ":" was deleted, or showing files in a palette that was opened right after Go to File

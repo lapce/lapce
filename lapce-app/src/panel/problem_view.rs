@@ -251,7 +251,12 @@ fn file_view(
                             Label::new(|| " ".to_string())
                                 .style(move |s| s.selectable(false)),
                         ))
-                        .style(|s| s.absolute().items_center().margin_left(10.0)),
+                        .style(|s| {
+                            s.absolute()
+                                .items_center()
+                                .margin_left(10.0)
+                                .pointer_events_none()
+                        }),
                 ))
                 .style(move |s| s.width_full().min_width(0.0)),
             keyed_stack(
@@ -405,8 +410,8 @@ fn related_view(
                         .map(|f| {
                             format!(
                                 "{f} [{}, {}]: ",
-                                related.location.range.start.line,
-                                related.location.range.start.character
+                                related.location.range.start.line + 1,
+                                related.location.range.start.character + 1
                             )
                         })
                         .unwrap_or_default();
@@ -462,9 +467,12 @@ fn related_view(
                         .style(move |s| s.selectable(false)),
                 ))
                 .style(move |s| {
-                    s.absolute().items_center().margin_left(
-                        10.0 + (config.get().ui.icon_size() as f32 + 6.0) * 3.0,
-                    )
+                    s.absolute()
+                        .items_center()
+                        .margin_left(
+                            10.0 + (config.get().ui.icon_size() as f32 + 6.0) * 3.0,
+                        )
+                        .pointer_events_none()
                 }),
         ))
         .style(move |s| {
