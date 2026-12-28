@@ -571,22 +571,28 @@ pub fn a_bracket_and_c_go_from_change_to_change_and_into_the_next_file() {
     goes_through_the_changes(&mut lapce, "]c", "[c");
 }
 
-pub fn a_bracket_typed_with_altgr_goes_to_the_next_change() {
+pub fn a_bracket_typed_with_altgr_or_option_goes_to_the_next_change() {
+    // Of a German keyboard: [ and ], and what is held to type them.
+    let (open, close, os, held) = if cfg!(target_os = "macos") {
+        ("Digit5", "Digit6", "macos", "alt")
+    } else {
+        ("Digit8", "Digit9", "linux", "altgr")
+    };
     let mut lapce = start(two_changed_files());
     first_file(&mut lapce);
     place(&mut lapce, ("a.txt", true, 2));
-    lapce.press_physical_key("Digit9", "de", "linux", &["altgr"]);
-    lapce.press_physical_key("KeyC", "de", "linux", &[]);
+    lapce.press_physical_key(close, "de", os, &[held]);
+    lapce.press_physical_key("KeyC", "de", os, &[]);
     place(&mut lapce, ("a.txt", true, 59));
-    lapce.press_physical_key("Digit8", "de", "linux", &["altgr"]);
-    lapce.press_physical_key("KeyC", "de", "linux", &[]);
+    lapce.press_physical_key(open, "de", os, &[held]);
+    lapce.press_physical_key("KeyC", "de", os, &[]);
     place(&mut lapce, ("a.txt", true, 2));
 
     // It begins the sequences of normal mode alone too: ] and ).
     open_with_brackets(&mut lapce);
     put_caret(&mut lapce, TEXT.find("(u8").unwrap() + 1);
-    lapce.press_physical_key("Digit9", "de", "linux", &["altgr"]);
-    lapce.press_physical_key("Digit9", "de", "linux", &["shift"]);
+    lapce.press_physical_key(close, "de", os, &[held]);
+    lapce.press_physical_key("Digit9", "de", os, &["shift"]);
     lapce.settle();
     assert_eq!(seen(&lapce).caret, TEXT.find("))").unwrap());
 }

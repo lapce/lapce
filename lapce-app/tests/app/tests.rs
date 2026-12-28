@@ -1301,7 +1301,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("the_other_keys_of_a_person_hold_in_review", crate::review_keys::the_other_keys_of_a_person_hold_in_review),
     Test::headless_only("shift_j_and_k_go_from_change_to_change_and_into_the_next_file", crate::review_keys::shift_j_and_k_go_from_change_to_change_and_into_the_next_file),
     Test::headless_only("a_bracket_and_c_go_from_change_to_change_and_into_the_next_file", crate::review_keys::a_bracket_and_c_go_from_change_to_change_and_into_the_next_file),
-    Test::headless_only("a_bracket_typed_with_altgr_goes_to_the_next_change", crate::review_keys::a_bracket_typed_with_altgr_goes_to_the_next_change),
+    Test::headless_only("a_bracket_typed_with_altgr_or_option_goes_to_the_next_change", crate::review_keys::a_bracket_typed_with_altgr_or_option_goes_to_the_next_change),
     Test::headless_only("the_note_has_a_button_into_the_next_file", crate::review_keys::the_note_has_a_button_into_the_next_file),
     Test::headless_only("the_next_change_from_a_file_is_in_its_difference_or_the_next_one", crate::review_keys::the_next_change_from_a_file_is_in_its_difference_or_the_next_one),
     Test::headless_only("tab_goes_to_the_other_side", crate::review_keys::tab_goes_to_the_other_side),
