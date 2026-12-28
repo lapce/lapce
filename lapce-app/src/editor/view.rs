@@ -2375,7 +2375,11 @@ fn editor_content(
             .unwrap_or(rect);
         // Text is wrapped at its width, and begins a pixel within the view. The caret at the end
         // of a full row is in the view then.
-        let x1 = editor_viewport.x1 - TEXT_FROM;
+        // One that is not on screen keeps its width, and with it the rows of its text.
+        let x1 = match rect.width() > 0.0 {
+            true => editor_viewport.x1 - TEXT_FROM,
+            false => editor_viewport.x0 + viewport.get_untracked().width(),
+        };
         let editor_viewport = Rect {
             x1,
             ..editor_viewport
