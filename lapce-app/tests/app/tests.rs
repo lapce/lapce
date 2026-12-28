@@ -131,6 +131,10 @@ pub const ALL: &[Test] = &[
         ime_text_reaches_the_palette_input,
     ),
     Test::headless_only(
+        "a_line_previewed_in_the_palette_leaves_its_input_method_on",
+        a_line_previewed_in_the_palette_leaves_its_input_method_on,
+    ),
+    Test::headless_only(
         "ime_text_reaches_the_find_input",
         ime_text_reaches_the_find_input,
     ),
@@ -1183,6 +1187,12 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_right_click_on_what_is_selected_in_a_terminal_copies_it", terminal::a_right_click_on_what_is_selected_in_a_terminal_copies_it),
     Test::headless_only("a_single_line_field_is_edited_by_the_pointer", terminal::a_single_line_field_is_edited_by_the_pointer),
     Test::headless_only("the_cursor_keys_go_by_what_the_terminals_program_asks_for", terminal::the_cursor_keys_go_by_what_the_terminals_program_asks_for),
+    Test::headless_only("what_an_input_method_commits_goes_to_a_terminals_program", terminal::what_an_input_method_commits_goes_to_a_terminals_program),
+    Test::headless_only("what_is_composed_shows_at_a_terminals_caret", terminal::what_is_composed_shows_at_a_terminals_caret),
+    Test::headless_only("what_is_composed_fits_a_terminals_row", terminal::what_is_composed_fits_a_terminals_row),
+    Test::headless_only("a_terminal_scrolled_up_shows_its_caret_for_what_is_composed", terminal::a_terminal_scrolled_up_shows_its_caret_for_what_is_composed),
+    Test::headless_only("what_is_composed_is_in_the_terminal_that_has_the_focus", terminal::what_is_composed_is_in_the_terminal_that_has_the_focus),
+    Test::headless_only("nothing_is_composed_in_a_terminal_in_vims_normal_mode", terminal::nothing_is_composed_in_a_terminal_in_vims_normal_mode),
     Test::headless_only("two_clicks_select_a_word_in_a_single_line_field_and_three_all", terminal::two_clicks_select_a_word_in_a_single_line_field_and_three_all),
     Test::headless_only("the_commit_box_and_lapce_agree_on_the_focus", commit_box::the_commit_box_and_lapce_agree_on_the_focus),
     Test::headless_only("typing_leaves_the_commit_box_with_lapces_focus", commit_box::typing_leaves_the_commit_box_with_lapces_focus),
@@ -6680,6 +6690,38 @@ fn ime_text_reaches_the_palette_input() {
         shown < all,
         "the typed text filters the items: {shown} of {all} shown"
     );
+}
+
+fn a_line_previewed_in_the_palette_leaves_its_input_method_on() {
+    use floem::reactive::SignalGet;
+    let fixture = Fixture::new().file("a.txt", "alpha\nbeta\n");
+    let mut lapce = Lapce::start(vim(fixture));
+    lapce.settle();
+    lapce.click_node("Label value=\"a.txt\"");
+    lapce.settle();
+    lapce.focus_editor();
+    lapce.settle();
+    let is_on = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| {
+            tab.common.window_common.ime_allowed.get_untracked()
+        })
+    };
+    assert!(!is_on(&lapce), "in vim's normal mode");
+    // Ctrl+P is a motion in vim's normal mode off macOS.
+    with_first_tab(&mut lapce, |tab| {
+        tab.palette.run(lapce_app::palette::kind::PaletteKind::File)
+    });
+    lapce.settle();
+    assert!(is_on(&lapce), "in the palette");
+    lapce.type_text("/");
+    lapce.settle();
+    let previews =
+        read_first_tab(&lapce, |tab| tab.palette.has_preview.get_untracked());
+    assert!(previews);
+    assert!(is_on(&lapce), "with a line previewed");
+    lapce.press_key("Escape", &[]);
+    lapce.settle();
+    assert!(!is_on(&lapce), "in the editor again");
 }
 
 fn ime_text_reaches_the_find_input() {
