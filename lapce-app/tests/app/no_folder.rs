@@ -5,6 +5,7 @@ use lapce_app::{
     app::AppCommand,
     command::{InternalCommand, LapceWorkbenchCommand, WindowCommand},
     doc::DocContent,
+    main_split::{SplitContentInfo, SplitDirection},
     window_tab::WindowTabData,
     workspace::LapceWorkspace,
 };
@@ -13,7 +14,7 @@ use lapce_core::{cursor::CursorAffinity, editor::EditType, selection::Selection}
 use crate::{
     driver::Lapce,
     quit::{KEPT, LOST, answer, assert_question, quit, wait_ended},
-    tests::{restart, two_files},
+    tests::{open_confirmed, restart, two_files, type_unsaved},
 };
 
 /// The window tabs without a folder, the oldest window's first.
@@ -88,24 +89,31 @@ fn new_window(lapce: &mut Lapce) {
     lapce.settle();
 }
 
-/// Types `text` at the start of an untitled file, or of `name`, in the newest such window.
-fn type_in_new(lapce: &mut Lapce, name: Option<&str>, text: &'static str) {
-    let path = name.map(|name| lapce.fixture.workspace().join(name));
+/// Runs `act` with the window tab of the newest such window.
+fn in_newest(lapce: &mut Lapce, act: impl Fn(&WindowTabData) + Send + 'static) {
     let last = in_tabs(lapce, |_| ()).len() - 1;
     let number = std::sync::atomic::AtomicUsize::new(0);
     in_tabs(lapce, move |tab| {
         if number.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == last {
-            match path.clone() {
-                Some(path) => tab
-                    .common
-                    .internal_command
-                    .send(InternalCommand::OpenFile { path }),
-                None => tab
-                    .common
-                    .workbench_command
-                    .send(LapceWorkbenchCommand::NewFile),
-            }
+            act(tab);
         }
+    });
+    lapce.settle();
+}
+
+/// Opens an untitled file, or `name`, in the newest such window, in a tab that stays.
+fn open_in_new(lapce: &mut Lapce, name: Option<&str>) {
+    let path = name.map(|name| lapce.fixture.workspace().join(name));
+    let last = in_tabs(lapce, |_| ()).len() - 1;
+    in_newest(lapce, move |tab| match path.clone() {
+        Some(path) => tab
+            .common
+            .internal_command
+            .send(InternalCommand::OpenFile { path }),
+        None => tab
+            .common
+            .workbench_command
+            .send(LapceWorkbenchCommand::NewFile),
     });
     lapce.wait_until_app("the file is read", move |lapce| {
         in_tabs(lapce, |tab| {
@@ -113,18 +121,22 @@ fn type_in_new(lapce: &mut Lapce, name: Option<&str>, text: &'static str) {
             editor.is_some_and(|editor| editor.doc().loaded())
         })[last]
     });
-    lapce.settle();
-    let number = std::sync::atomic::AtomicUsize::new(0);
-    in_tabs(lapce, move |tab| {
-        if number.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == last {
-            let editor = tab.main_split.active_editor.get_untracked().unwrap();
-            let start = Selection::region(0, 0, CursorAffinity::Backward);
-            editor
-                .doc()
-                .do_raw_edit(&[(start, text)], EditType::InsertChars);
-        }
+    in_newest(lapce, |tab| {
+        let editor = tab.main_split.active_editor.get_untracked().unwrap();
+        editor.confirmed.set(true);
     });
-    lapce.settle();
+}
+
+/// Types `text` at the start of an untitled file, or of `name`, in the newest such window.
+fn type_in_new(lapce: &mut Lapce, name: Option<&str>, text: &'static str) {
+    open_in_new(lapce, name);
+    in_newest(lapce, move |tab| {
+        let editor = tab.main_split.active_editor.get_untracked().unwrap();
+        let start = Selection::region(0, 0, CursorAffinity::Backward);
+        editor
+            .doc()
+            .do_raw_edit(&[(start, text)], EditType::InsertChars);
+    });
 }
 
 fn quit_unsaved(lapce: &mut Lapce) {
@@ -163,6 +175,98 @@ pub fn a_window_without_a_folder_has_its_unsaved_text_after_a_restart() {
     assert_eq!(unsaved(&lapce), [texts(&BOTH)]);
     new_window(&mut lapce);
     assert_eq!(unsaved(&lapce), [texts(&BOTH), vec![]], "the next is empty");
+}
+
+pub fn a_window_without_a_folder_has_nothing_but_unsaved_text_after_a_restart() {
+    let mut lapce = Lapce::start(two_files());
+    open_confirmed(&mut lapce, "a.txt");
+    type_unsaved(&mut lapce, "THE FOLDER'S ");
+    new_window(&mut lapce);
+    open_in_new(&mut lapce, Some("b.txt"));
+    type_in_new(&mut lapce, None, "NEW");
+    let tabs =
+        |lapce: &Lapce| in_tabs(lapce, |tab| tab.main_split.editors.in_tabs().len());
+    assert_eq!(tabs(&lapce), [2]);
+    quit_unsaved(&mut lapce);
+    let mut lapce = restart(lapce);
+    new_window(&mut lapce);
+    assert_eq!(unsaved(&lapce), [texts(&[("Untitled-1", "NEW")])]);
+    assert_eq!(tabs(&lapce), [1]);
+}
+
+/// A diff in a split inside a split.
+pub fn unsaved_text_of_a_diff_in_a_nested_split_is_there_after_a_restart() {
+    let mut lapce = Lapce::start(two_files());
+    lapce.settle();
+    new_window(&mut lapce);
+    open_in_new(&mut lapce, None);
+    for direction in [SplitDirection::Vertical, SplitDirection::Horizontal] {
+        in_newest(&mut lapce, move |tab| {
+            tab.main_split.split_active(direction);
+        });
+    }
+    let root = lapce.fixture.workspace().to_path_buf();
+    in_newest(&mut lapce, move |tab| {
+        let command = InternalCommand::OpenDiffFiles {
+            left_path: root.join("a.txt"),
+            right_path: root.join("b.txt"),
+        };
+        tab.common.internal_command.send(command);
+    });
+    let sides = |tab: &WindowTabData| {
+        let diffs = tab.main_split.diff_editors.get_untracked();
+        let sides = diffs.values().map(|diff| diff.right.doc());
+        sides.collect::<Vec<_>>()
+    };
+    lapce.wait_until_app("the diff is read", move |lapce| {
+        in_tabs(lapce, move |tab| sides(tab).iter().any(|doc| doc.loaded()))[0]
+    });
+    let depth = in_tabs(&lapce, |tab| {
+        let split = tab.workspace_info().split;
+        split.children.iter().any(|child| {
+            let SplitContentInfo::Split(split) = child else {
+                return false;
+            };
+            let mut children = split.children.iter();
+            children.any(|child| matches!(child, SplitContentInfo::EditorTab(_)))
+        })
+    });
+    assert_eq!(depth, [true], "a split inside the split");
+    in_newest(&mut lapce, move |tab| {
+        let start = Selection::region(0, 0, CursorAffinity::Backward);
+        sides(tab)[0].do_raw_edit(&[(start, "MINE ")], EditType::InsertChars);
+    });
+    let b = [texts(&[("b.txt", "MINE beta\n")])];
+    assert_eq!(unsaved(&lapce), b);
+    quit_unsaved(&mut lapce);
+    let mut lapce = restart(lapce);
+    new_window(&mut lapce);
+    assert_eq!(unsaved(&lapce), b);
+    assert_eq!(in_tabs(&lapce, move |tab| sides(tab).len()), [1], "diffs");
+}
+
+pub fn a_window_tab_closed_leaves_its_unsaved_text_to_the_next_window() {
+    let mut lapce = two_unsaved();
+    let folder = lapce.fixture.workspace().join("other");
+    in_newest(&mut lapce, move |tab| {
+        let workspace = LapceWorkspace {
+            path: Some(folder.clone()),
+            ..Default::default()
+        };
+        let command = WindowCommand::NewWorkspaceTab {
+            workspace,
+            end: true,
+        };
+        tab.common.window_common.window_command.send(command);
+    });
+    assert_eq!(unsaved(&lapce), [texts(&BOTH)]);
+    in_newest(&mut lapce, |tab| {
+        let command = WindowCommand::CloseWorkspaceTab { index: Some(0) };
+        tab.common.window_common.window_command.send(command);
+    });
+    assert_eq!(unsaved(&lapce).len(), 0, "the window tab is closed");
+    new_window(&mut lapce);
+    assert_eq!(unsaved(&lapce), [texts(&BOTH)]);
 }
 
 pub fn unsaved_text_waits_for_a_window_without_a_folder() {
