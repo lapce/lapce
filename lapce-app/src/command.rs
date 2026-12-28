@@ -850,6 +850,11 @@ pub enum InternalCommand {
     PaletteReferences {
         references: Vec<EditorLocation>,
     },
+    ToggleBreakpoint {
+        path: PathBuf,
+        line: usize,
+        offset: usize,
+    },
     SaveJumpLocation {
         path: PathBuf,
         offset: usize,

@@ -16,6 +16,7 @@ use lapce_rpc::{
         ThreadId, Variable,
     },
     proxy::ProxyResponse,
+    proxy::ProxyRpcHandler,
     terminal::TermId,
 };
 use serde::{Deserialize, Serialize};
@@ -79,33 +80,62 @@ impl RunDebugData {
         }
     }
 
-    pub fn source_breakpoints(&self) -> HashMap<PathBuf, Vec<SourceBreakpoint>> {
-        self.breakpoints
-            .get_untracked()
-            .iter()
-            .map(|(path, breakpoints)| {
-                (
-                    path.to_path_buf(),
-                    breakpoints
-                        .iter()
-                        .filter_map(|(_, b)| {
-                            if b.active {
-                                Some(SourceBreakpoint {
-                                    line: b.line + 1,
-                                    column: None,
-                                    condition: None,
-                                    hit_condition: None,
-                                    log_message: None,
-                                })
-                            } else {
-                                None
-                            }
-                        })
-                        .collect(),
-                )
-            })
-            .collect()
+    /// Sets a breakpoint at a line, or takes away the one there. One that is not active is made so.
+    pub fn toggle_breakpoint(
+        &self,
+        path: PathBuf,
+        line: usize,
+        offset: usize,
+        proxy: &ProxyRpcHandler,
+    ) {
+        self.breakpoints.update(|all| {
+            let of_file = all.entry(path.clone()).or_default();
+            match of_file.get_mut(&line) {
+                Some(breakpoint) if !breakpoint.active => breakpoint.active = true,
+                Some(_) => {
+                    of_file.remove(&line);
+                }
+                None => {
+                    let breakpoint = LapceBreakpoint {
+                        id: None,
+                        verified: false,
+                        message: None,
+                        line,
+                        offset,
+                        dap_line: None,
+                        active: true,
+                    };
+                    of_file.insert(line, breakpoint);
+                }
+            }
+        });
+        let breakpoints = self.breakpoints.with_untracked(|all| active(&all[&path]));
+        for dap_id in self.daps.get_untracked().keys() {
+            proxy.dap_set_breakpoints(*dap_id, path.clone(), breakpoints.clone());
+        }
     }
+
+    pub fn source_breakpoints(&self) -> HashMap<PathBuf, Vec<SourceBreakpoint>> {
+        self.breakpoints.with_untracked(|all| {
+            all.iter()
+                .map(|(path, of_file)| (path.clone(), active(of_file)))
+                .collect()
+        })
+    }
+}
+
+/// The active ones of a file, as a debugger is told of them.
+fn active(of_file: &BTreeMap<usize, LapceBreakpoint>) -> Vec<SourceBreakpoint> {
+    let active = of_file.values().filter(|breakpoint| breakpoint.active);
+    active
+        .map(|breakpoint| SourceBreakpoint {
+            line: breakpoint.line + 1,
+            column: None,
+            condition: None,
+            hit_condition: None,
+            log_message: None,
+        })
+        .collect()
 }
 
 #[derive(Clone, PartialEq)]

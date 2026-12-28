@@ -159,3 +159,33 @@ pub fn a_click_on_a_code_lens_beside_a_line_number_lists_its_commands() {
     click(&mut lapce, x + 22.0, y);
     assert_eq!((listed(&lapce), breakpoints(&lapce)), (Some(1), vec![0]));
 }
+
+pub fn toggle_breakpoint_is_a_command_for_the_carets_line() {
+    let fixture = Fixture::new().file("a.txt", "a\nb\nc\nd\n");
+    let mut lapce = Lapce::start(fixture);
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.settle();
+    let (left, top) = texts(&mut lapce)[0];
+    let row = |row: usize| top + (row as f64 + 0.5) * LINE;
+    click(&mut lapce, left + beside_numbers_of(1), row(0));
+    click(&mut lapce, left + 2.0, row(2));
+    for expected in [vec![0, 2], vec![0]] {
+        lapce.run_command("Toggle Breakpoint");
+        lapce.settle();
+        assert_eq!(breakpoints(&lapce), expected);
+    }
+}
+
+pub fn toggle_breakpoint_does_nothing_on_the_old_side_of_a_diff() {
+    let (mut lapce, _) = a_folded_diff();
+    let sides = texts(&mut lapce);
+    let [.., (old, top), (new, _)] = sides[..] else {
+        panic!("{sides:?}");
+    };
+    for (left, count) in [(old, 0), (new, 1)] {
+        click(&mut lapce, left + 30.0, top + 3.5 * LINE);
+        lapce.run_command("Toggle Breakpoint");
+        lapce.settle();
+        assert_eq!(breakpoints(&lapce).len(), count);
+    }
+}

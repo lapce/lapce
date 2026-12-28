@@ -1288,6 +1288,7 @@ impl EditorData {
             FocusCommand::Search => {
                 self.search();
             }
+            FocusCommand::ToggleBreakpoint => self.toggle_breakpoint(),
             FocusCommand::FocusFindEditor => {
                 self.common.find.replace_focus.set(false);
             }
@@ -3073,6 +3074,25 @@ impl EditorData {
     pub fn clear_search(&self) {
         self.common.find.visual.set(false);
         self.find_focus.set(false);
+    }
+
+    /// Sets a breakpoint at the caret's line, or takes it away. A text that is not in a file has none.
+    fn toggle_breakpoint(&self) {
+        let doc = self.doc();
+        let Some(path) = doc.content.with_untracked(|c| c.path().cloned()) else {
+            return;
+        };
+        let caret = self.cursor().with_untracked(|cursor| cursor.offset());
+        let (line, offset) = doc.buffer.with_untracked(|buffer| {
+            let line = buffer.line_of_offset(caret);
+            (line, buffer.offset_of_line(line))
+        });
+        let internal_command = self.common.internal_command;
+        internal_command.send(InternalCommand::ToggleBreakpoint {
+            path,
+            line,
+            offset,
+        });
     }
 
     #[instrument]

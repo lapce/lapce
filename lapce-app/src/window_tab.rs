@@ -2014,6 +2014,10 @@ impl WindowTabData {
             InternalCommand::ApplyWorkspaceEdit { edit } => {
                 self.main_split.apply_workspace_edit(&edit);
             }
+            InternalCommand::ToggleBreakpoint { path, line, offset } => {
+                let debug = &self.terminal.debug;
+                debug.toggle_breakpoint(path, line, offset, &self.common.proxy);
+            }
             InternalCommand::SaveJumpLocation {
                 path,
                 offset,

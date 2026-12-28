@@ -48,10 +48,7 @@ use lapce_core::{
     cursor::{CursorAffinity, CursorMode},
     selection::SelRegion,
 };
-use lapce_rpc::{
-    dap_types::{DapId, SourceBreakpoint},
-    plugin::PluginId,
-};
+use lapce_rpc::plugin::PluginId;
 use lsp_types::CodeLens;
 
 use super::{
@@ -61,7 +58,6 @@ use crate::{
     app::clickable_icon,
     command::InternalCommand,
     config::{LapceConfig, color::LapceColor, editor::WrapStyle, icon::LapceIcons},
-    debug::{DapData, LapceBreakpoint},
     doc::DocContent,
     editor::gutter::FoldingDisplayItem,
     focus_target::FocusTarget,
@@ -1533,7 +1529,6 @@ pub fn editor_container_view(
 fn editor_gutter_breakpoint_view(
     i: usize,
     doc: DocSignal,
-    daps: RwSignal<im::HashMap<DapId, DapData>>,
     screen_lines: Memo<ScreenLines>,
     rows: Memo<Vec<f64>>,
     common: Rc<CommonData>,
@@ -1541,7 +1536,7 @@ fn editor_gutter_breakpoint_view(
 ) -> impl View {
     let hovered = RwSignal::new(false);
     let config = common.config;
-    let breakpoints = common.breakpoints;
+    let internal_command = common.internal_command;
     Stack::new()
         .children(
             Svg::new(move || config.get().ui_svg(LapceIcons::DEBUG_BREAKPOINT))
@@ -1561,62 +1556,11 @@ fn editor_gutter_breakpoint_view(
             let doc = doc.get_untracked();
             let offset = doc.buffer.with_untracked(|b| b.offset_of_line(line));
             if let Some(path) = doc.content.get_untracked().path() {
-                let path_breakpoints = breakpoints
-                    .try_update(|breakpoints| {
-                        let breakpoints =
-                            breakpoints.entry(path.clone()).or_default();
-                        if let std::collections::btree_map::Entry::Vacant(e) =
-                            breakpoints.entry(line)
-                        {
-                            e.insert(LapceBreakpoint {
-                                id: None,
-                                verified: false,
-                                message: None,
-                                line,
-                                offset,
-                                dap_line: None,
-                                active: true,
-                            });
-                        } else {
-                            let mut toggle_active = false;
-                            if let Some(breakpoint) = breakpoints.get_mut(&line) {
-                                if !breakpoint.active {
-                                    breakpoint.active = true;
-                                    toggle_active = true;
-                                }
-                            }
-                            if !toggle_active {
-                                breakpoints.remove(&line);
-                            }
-                        }
-                        breakpoints.clone()
-                    })
-                    .unwrap();
-                let source_breakpoints: Vec<SourceBreakpoint> = path_breakpoints
-                    .iter()
-                    .filter_map(|(_, b)| {
-                        if b.active {
-                            Some(SourceBreakpoint {
-                                line: b.line + 1,
-                                column: None,
-                                condition: None,
-                                hit_condition: None,
-                                log_message: None,
-                            })
-                        } else {
-                            None
-                        }
-                    })
-                    .collect();
-                let daps: Vec<DapId> =
-                    daps.with_untracked(|daps| daps.keys().cloned().collect());
-                for dap_id in daps {
-                    common.proxy.dap_set_breakpoints(
-                        dap_id,
-                        path.to_path_buf(),
-                        source_breakpoints.clone(),
-                    );
-                }
+                internal_command.send(InternalCommand::ToggleBreakpoint {
+                    path: path.clone(),
+                    line,
+                    offset,
+                });
             }
         })
         .on_event_stop(listener::PointerEnter, move |_, _| {
@@ -1644,7 +1588,6 @@ fn editor_gutter_breakpoints(
     icon_padding: f32,
 ) -> impl View {
     let breakpoints = window_tab_data.terminal.debug.breakpoints;
-    let daps = window_tab_data.terminal.debug.daps;
     let common = window_tab_data.common.clone();
 
     let (ed, doc, config) = e_data
@@ -1680,7 +1623,6 @@ fn editor_gutter_breakpoints(
                             editor_gutter_breakpoint_view(
                                 i,
                                 doc,
-                                daps,
                                 screen_lines,
                                 rows,
                                 common.clone(),
