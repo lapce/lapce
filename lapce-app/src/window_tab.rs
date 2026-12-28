@@ -2545,6 +2545,14 @@ impl WindowTabData {
             Focus::Panel(PanelKind::Plugin) => send(&self.plugin),
             Focus::Panel(PanelKind::SourceControl) => send(&self.source_control),
             Focus::Panel(PanelKind::FileExplorer) => send(&self.file_explorer),
+            Focus::Panel(PanelKind::Terminal) => {
+                let tab = self.terminal.active_tab(false);
+                if let Some(terminal) =
+                    tab.and_then(|tab| tab.active_terminal(false))
+                {
+                    send(&terminal);
+                }
+            }
             _ => {}
         }
     }
