@@ -363,14 +363,14 @@ pub fn settings_view(
         }
 
         let mut filtered_items = im::Vector::new();
-        for item in &items {
-            if item.header || item.filter_text.contains(&pattern) {
+        // A group's title shows above its first match.
+        let mut title = None;
+        for item in items.iter().chain(&plugin_items) {
+            if item.header {
+                title = Some(item);
+            } else if item.filter_text.contains(&pattern) {
+                filtered_items.extend(title.take().cloned());
                 filtered_items.push_back(item.clone());
-            }
-        }
-        for item in plugin_items {
-            if item.header || item.filter_text.contains(&pattern) {
-                filtered_items.push_back(item);
             }
         }
         filtered_items_signal.set(filtered_items);
@@ -380,33 +380,31 @@ pub fn settings_view(
     let settings_content_size = RwSignal::new(Size::ZERO);
     let scroll_pos = RwSignal::new(Point::ZERO);
 
-    let current_kind = {
-        Memo::new(move |_| {
-            let scroll_pos = scroll_pos.get();
-            let scroll_y = scroll_pos.y + 30.0;
-
-            let plugin_kinds = plugin_kinds.get_untracked();
-            for (kind, pos) in plugin_kinds.iter().rev() {
-                if pos.get_untracked().y < scroll_y {
-                    return kind.to_string();
-                }
-            }
-
-            let kinds = kinds.get();
-            for (kind, pos) in kinds.iter().rev() {
-                if pos.get_untracked().y < scroll_y {
-                    return kind.to_string();
-                }
-            }
-
-            kinds.get(0).unwrap().0.to_string()
+    // The groups whose title is in the list. Another one's place is where it was shown last.
+    let shown_kinds = Memo::new(move |_| {
+        filtered_items_signal.with(|items| {
+            let titles = items.iter().filter(|item| item.header);
+            titles
+                .map(|item| (item.kind.clone(), item.pos))
+                .collect::<Vec<_>>()
         })
+    });
+    let is_shown = move |pos: RwSignal<Point>| {
+        shown_kinds.with(|kinds| kinds.iter().any(|(_, shown)| *shown == pos))
     };
+    let current_kind = Memo::new(move |_| {
+        let scroll_y = scroll_pos.get().y + 30.0;
+        shown_kinds.with(|kinds| {
+            let above = kinds.iter().rev().find(|(_, pos)| pos.get().y < scroll_y);
+            above.or(kinds.first()).map(|(kind, _)| kind.clone())
+        })
+    });
 
     let switcher_item = move |k: String,
-                              pos: Box<dyn Fn() -> Option<RwSignal<Point>>>,
+                              pos: Rc<dyn Fn() -> Option<RwSignal<Point>>>,
                               margin: f32| {
         let kind = k.clone();
+        let pos_of_style = pos.clone();
         Stack::new()
             .children(
                 Label::new(move || k.clone())
@@ -424,24 +422,27 @@ pub fn settings_view(
             })
             .style(move |s| {
                 let config = config.get();
-                s.padding_horiz(20.0)
-                    .width_full()
-                    .apply_if(kind == current_kind.get(), |s| {
+                let s = s.padding_horiz(20.0).width_full().apply_if(
+                    current_kind.get().as_ref() == Some(&kind),
+                    |s| {
                         s.background(
                             config.color(LapceColor::PANEL_CURRENT_BACKGROUND),
                         )
-                    })
-                    .hover(|s| {
-                        s.cursor(CursorStyle::Pointer).background(
-                            config.color(LapceColor::PANEL_HOVERED_BACKGROUND),
-                        )
-                    })
-                    .active(|s| {
-                        s.background(
-                            config
-                                .color(LapceColor::PANEL_HOVERED_ACTIVE_BACKGROUND),
-                        )
-                    })
+                    },
+                );
+                if pos_of_style().is_none() {
+                    return s.color(config.color(LapceColor::EDITOR_DIM));
+                }
+                s.hover(|s| {
+                    s.cursor(CursorStyle::Pointer).background(
+                        config.color(LapceColor::PANEL_HOVERED_BACKGROUND),
+                    )
+                })
+                .active(|s| {
+                    s.background(
+                        config.color(LapceColor::PANEL_HOVERED_ACTIVE_BACKGROUND),
+                    )
+                })
             })
     };
 
@@ -452,7 +453,11 @@ pub fn settings_view(
                     move || kinds.get().clone(),
                     |(k, _)| k.clone(),
                     move |(k, pos)| {
-                        switcher_item(k, Box::new(move || Some(pos)), 0.0)
+                        switcher_item(
+                            k,
+                            Rc::new(move || is_shown(pos).then_some(pos)),
+                            0.0,
+                        )
                     },
                 )
                 .style(|s| s.flex_col().width_full()),
@@ -460,9 +465,10 @@ pub fn settings_view(
                     .children((
                         switcher_item(
                             "Plugin Settings".to_string(),
-                            Box::new(move || {
-                                plugin_kinds.with_untracked(|k| {
-                                    k.get(0).map(|(_, pos)| *pos)
+                            Rc::new(move || {
+                                plugin_kinds.with(|kinds| {
+                                    let mut places = kinds.iter().map(|k| k.1);
+                                    places.find(|pos| is_shown(*pos))
                                 })
                             }),
                             0.0,
@@ -471,7 +477,11 @@ pub fn settings_view(
                             move || plugin_kinds.get(),
                             |(k, _)| k.clone(),
                             move |(k, pos)| {
-                                switcher_item(k, Box::new(move || Some(pos)), 10.0)
+                                switcher_item(
+                                    k,
+                                    Rc::new(move || is_shown(pos).then_some(pos)),
+                                    10.0,
+                                )
                             },
                         )
                         .style(|s| s.flex_col().width_full()),

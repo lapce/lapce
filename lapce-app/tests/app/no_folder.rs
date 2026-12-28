@@ -453,3 +453,20 @@ pub fn the_last_window_closed_leaves_its_unsaved_text_to_the_next() {
     });
     lapce.wait_until_app("a.txt is read", |lapce| unsaved(lapce) == [texts(&BOTH)]);
 }
+
+pub fn the_explorer_of_a_window_without_a_folder_has_no_row() {
+    let mut lapce = Lapce::start(two_files());
+    lapce.settle();
+    let rows = |lapce: &mut Lapce| {
+        let outline = lapce.snapshot();
+        let tree = crate::driver::subtree(&outline, "Tree").unwrap();
+        (tree.len(), outline)
+    };
+    let (len, outline) = rows(&mut lapce);
+    assert!(len > 3, "{outline}");
+    lapce.run_command("Close Folder");
+    lapce.wait_until_app("no folder", |lapce| in_tabs(lapce, |_| ()).len() == 1);
+    lapce.settle();
+    let (len, outline) = rows(&mut lapce);
+    assert_eq!(len, 0, "{outline}");
+}
