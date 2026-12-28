@@ -1522,6 +1522,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("each_way_to_close_a_box_keeps_its_text", crate::comment_box::each_way_to_close_a_box_keeps_its_text),
     Test::headless_only("a_box_that_is_open_at_the_end_is_kept", crate::comment_box::a_box_that_is_open_at_the_end_is_kept),
     Test::headless_only("a_deleted_comment_comes_back_until_another_file_is_shown", crate::comment_box::a_deleted_comment_comes_back_until_another_file_is_shown),
+    Test::headless_only("what_a_narrow_box_has_is_all_within_it", crate::comment_box::what_a_narrow_box_has_is_all_within_it),
     Test::headless_only("an_agent_writes_the_file_under_an_open_box", crate::comment_box::an_agent_writes_the_file_under_an_open_box),
     Test::headless_only("a_box_shows_what_another_window_makes_of_its_text", crate::comment_box::a_box_shows_what_another_window_makes_of_its_text),
     Test::headless_only("an_input_method_takes_its_keys_in_a_box_first", crate::comment_box::an_input_method_takes_its_keys_in_a_box_first),

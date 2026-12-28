@@ -37,6 +37,8 @@ const RIGHT_OF_BOX: f64 = 4.0;
 const LEFT_OF_TEXT: f64 = 34.0;
 /// Where the buttons are.
 const RIGHT_OF_TEXT: f64 = 66.0;
+/// The part of that which the scroll bar of a long text has.
+const BAR: f64 = 10.0;
 /// What a field leaves for the caret at the end of a full row.
 const CARET_ROOM: f64 = 2.0;
 
@@ -391,10 +393,10 @@ impl CommentBox {
                 })
             },
         )
-        .style(|s| s.flex_col().width_full().padding_right(CARET_ROOM));
+        .style(|s| s.flex_col().width_full().padding_right(CARET_ROOM + BAR));
         Scroll::new(text)
             .style(|s| {
-                s.width_full()
+                s.margin_right(-BAR)
                     .flex_grow(1.0)
                     .flex_basis(0.0)
                     .min_height(0.0)
@@ -527,6 +529,7 @@ impl CommentBox {
             .style(move |s| {
                 let config = config.get();
                 s.margin_left(12.0)
+                    .flex_shrink(0.0)
                     .padding_horiz(6.0)
                     .border_radius(6.0)
                     .selectable(false)
@@ -538,7 +541,11 @@ impl CommentBox {
                     })
             });
         Stack::horizontal()
-            .children((Label::new("Comment deleted."), undo))
+            .children((
+                Label::new("Comment deleted.")
+                    .style(|s| s.min_width(0.0).text_ellipsis()),
+                undo,
+            ))
             .style(move |s| {
                 s.items_center()
                     .height(config.get().editor.line_height() as f32)
@@ -558,12 +565,14 @@ impl CommentBox {
         let column = Stack::vertical()
             .children(Vec::from_iter(head))
             .children(text)
-            .style(|s| {
+            .style(move |s| {
+                // The way back is there without the buttons.
+                let right = if is_deleted { 0.0 } else { RIGHT_OF_TEXT };
                 s.height_full()
                     .flex_grow(1.0)
                     .flex_basis(0.0)
                     .min_width(0.0)
-                    .padding_right(RIGHT_OF_TEXT)
+                    .padding_right(right)
             });
         Stack::horizontal()
             .children(self.number())

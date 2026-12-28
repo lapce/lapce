@@ -21,7 +21,7 @@ use lapce_rpc::source_control::ReviewFile;
 use crate::{
     comment_rows::boxes,
     diff::open_changes,
-    driver::{Fixture, Lapce, bounds, count_nodes, find_node},
+    driver::{Fixture, Lapce, bounds, count_nodes, find_node, nodes},
     review_files::{
         files, go_to, line_height, turn_off, wait_for_kind, wait_for_the_answer,
     },
@@ -443,6 +443,9 @@ pub fn a_box_that_is_open_at_the_end_is_kept() {
     lapce.wait_until_app("the comment", |lapce| texts(lapce) == ["why"]);
 }
 
+/// The width of a scroll bar.
+const BAR: f64 = 10.0;
+
 const DELETED: &str = "Comment deleted.";
 
 pub fn a_deleted_comment_comes_back_until_another_file_is_shown() {
@@ -484,6 +487,39 @@ pub fn a_deleted_comment_comes_back_until_another_file_is_shown() {
     assert!(!has_words(&lapce.snapshot(), DELETED));
     press(&mut lapce, "u");
     assert_eq!(texts(&lapce), [""; 0]);
+}
+
+pub fn what_a_narrow_box_has_is_all_within_it() {
+    let mut lapce = in_review(files(&["a.txt"], &[]));
+    resized_window_layout(&mut lapce, 820, 700);
+    put(&mut lapce, DiffView::SideBySide, Side::Right, 18);
+    press(&mut lapce, "c");
+    lapce.type_text(&"More words than ten rows have. ".repeat(20));
+    press(&mut lapce, "Escape");
+    let at = |lapce: &mut Lapce, node: &str| {
+        let outline = lapce.snapshot();
+        find_node(&outline, node).and_then(bounds).expect(&outline)
+    };
+    // The bar of a text that scrolls is beside it, and before the buttons.
+    let text = at(&mut lapce, "Label value=\"More words");
+    let outline = lapce.snapshot();
+    let scrolls = nodes(&outline).filter(|node| node.starts_with("ScrollView"));
+    let of_text = scrolls.filter_map(bounds).find(|at| at.0 == text.0);
+    let (x, _, width, _) = of_text.expect(&outline);
+    let button = at(&mut lapce, "Button \"Edit Comment\"").0;
+    assert!(text.0 + text.2 + BAR <= x + width, "{text:?}, {x} {width}");
+    assert!(x + width <= button, "{x} {width} and {button}");
+
+    lapce.click_node("Button \"Delete Comment\"");
+    lapce.settle();
+    let outline = lapce.snapshot();
+    let deleted = nodes(&outline).find(|node| node.starts_with("Group \"Comment"));
+    let of_box = deleted.and_then(bounds).expect(&outline);
+    let undo = at(&mut lapce, "Button \"Undo\"");
+    assert!(
+        undo.0 + undo.2 <= of_box.0 + of_box.2,
+        "{undo:?} in {of_box:?}"
+    );
 }
 
 pub fn an_agent_writes_the_file_under_an_open_box() {
