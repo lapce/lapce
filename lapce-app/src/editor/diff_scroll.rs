@@ -347,17 +347,84 @@ impl DiffScroll {
         let line_height = self.sides[1].line_height();
         let fits = (row + ABOVE) as f64 * line_height <= height;
         let first = if fits { 0 } else { row.saturating_sub(ABOVE) };
+        self.leave_carets();
+        let top = first as f64 * line_height;
+        // The change to these rows can still be on its way to `follow_change`.
+        self.held.set(self.first_line(&rows, top, line_height));
+        self.scroll_both(top);
+        self.go(Going::ToDifference(top));
+    }
+
+    /// Shows a row of the new side first, by its line, its place in that and how much of it is above
+    /// the view, or the top without one.
+    pub fn open_at_row(&self, row: Option<(usize, usize, f64)>) {
+        self.leave_carets();
+        let rows = self.rows.get_untracked();
+        let held = match row {
+            Some((line, index, into_row)) => Some(Held {
+                side: Side::Right,
+                line,
+                index,
+                into_row,
+                at: 0.0,
+                is_short: false,
+            }),
+            None => self.first_line(&rows, 0.0, self.sides[1].line_height()),
+        };
+        self.held.set(held);
+        self.held_in.replace(rows);
+        if self.view_height() <= 0.0 {
+            self.is_to_go.set(true);
+        } else {
+            self.go_to_first_line();
+        }
+    }
+
+    pub fn open_at_caret(&self, side: Side) {
+        if self.view_height() <= 0.0 {
+            self.held.set(None);
+            self.caret_waits.set(Some(side));
+        } else {
+            self.go(Going::After {
+                leader: side,
+                to_caret: true,
+            });
+        }
+    }
+
+    /// The first row of the new side in view, as [`Self::open_at_row`] takes it.
+    pub fn first_row_of_the_file(&self) -> Option<(usize, usize, f64)> {
+        let rows = self.held_in.borrow();
+        let line_height = self.sides[1].line_height();
+        let held = self.held.get().or_else(|| {
+            let top = self.view_origin(Side::Right).y;
+            self.first_line(&rows, top, line_height)
+        })?;
+        let first = rows.rows_or_bar(held.side, held.line)?;
+        let first = first.start + held.index.min(first.len() - 1);
+        if first == 0 && held.into_row <= 0.0 {
+            return None;
+        }
+        (first..rows.height()).find_map(|row| {
+            let into_row = if row == first { held.into_row } else { 0.0 };
+            match rows.at(Side::Right, row) {
+                Place::Line { line, index } => Some((line, index, into_row)),
+                Place::Bar { .. } => {
+                    let bar = rows.bars().find(|bar| bar.0 == row)?;
+                    Some((bar.1[1], 0, 0.0))
+                }
+                _ => None,
+            }
+        })
+    }
+
+    fn leave_carets(&self) {
         for side in &self.sides {
             side.first_line.leave_caret();
         }
         self.caret_moved.set(None);
         self.is_to_go.set(false);
         self.caret_waits.set(None);
-        let top = first as f64 * line_height;
-        // The change to these rows can still be on its way to `follow_change`.
-        self.held.set(self.first_line(&rows, top, line_height));
-        self.scroll_both(top);
-        self.go(Going::ToDifference(top));
     }
 
     /// The rows are those of the text the carets are in.

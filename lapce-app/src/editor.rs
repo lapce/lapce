@@ -472,6 +472,16 @@ impl EditorData {
         editor
     }
 
+    /// Has what is done with the caret go on from another editor of the same text.
+    pub fn take_caret_of(&self, other: &EditorData) {
+        self.move_caret_along(other.cursor().get_untracked());
+        let last_movement = other.editor.last_movement.get_untracked();
+        self.editor.last_movement.set(last_movement);
+        let last_find = other.last_inline_find.get_untracked();
+        self.last_inline_find.set(last_find);
+        self.find_focus.set(other.find_focus.get_untracked());
+    }
+
     pub fn id(&self) -> EditorId {
         self.editor.id()
     }
@@ -2868,6 +2878,11 @@ impl EditorData {
     }
 
     pub fn save_doc_position(&self) {
+        let scroll_offset = self.viewport().with_untracked(|v| v.origin().to_vec2());
+        self.save_doc_position_at(scroll_offset);
+    }
+
+    pub fn save_doc_position_at(&self, scroll_offset: Vec2) {
         let doc = self.doc();
         let path = match if doc.loaded() {
             doc.content.with_untracked(|c| c.path().cloned())
@@ -2879,7 +2894,6 @@ impl EditorData {
         };
 
         let cursor_offset = self.cursor().with_untracked(|c| c.offset());
-        let scroll_offset = self.viewport().with_untracked(|v| v.origin().to_vec2());
 
         let db = LapceDb::global();
         db.save_doc_position(

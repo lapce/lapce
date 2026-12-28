@@ -18,6 +18,7 @@ mod first_line;
 mod language_server;
 mod line_errors;
 mod review;
+mod review_files;
 mod review_keys;
 mod review_on;
 mod review_panel;

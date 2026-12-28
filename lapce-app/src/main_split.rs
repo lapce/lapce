@@ -3,6 +3,7 @@ use std::{
     collections::HashMap,
     path::{Path, PathBuf},
     rc::Rc,
+    sync::Arc,
     time::Duration,
 };
 
@@ -27,7 +28,7 @@ use lapce_rpc::{
     file::path_after_rename,
     plugin::{PluginId, VoltID},
     proxy::ProxyResponse,
-    source_control::{HEAD, INDEX},
+    source_control::{HEAD, INDEX, Review},
 };
 use lsp_types::{
     CodeAction, CodeActionOrCommand, DiagnosticSeverity, DocumentChangeOperation,
@@ -59,6 +60,7 @@ use crate::{
     },
     keypress::{EventRef, KeyPressData, KeyPressHandle},
     panel::implementation_view::ReferencesRoot,
+    review::turn::{Compared, DiffOrigin},
     window_tab::{CommonData, Focus, WindowTabData},
 };
 
@@ -407,6 +409,8 @@ pub struct MainSplitData {
     pub current_location: RwSignal<usize>,
     pub width: RwSignal<f64>,
     pub code_lens: RwSignal<CodeLensData>,
+    /// What differs from the base that there is now, once that has been told.
+    pub reviewed: RwSignal<Option<Arc<Review>>>,
     pub common: Rc<CommonData>,
 }
 
@@ -545,6 +549,7 @@ impl MainSplitData {
             current_location,
             width: cx.create_rw_signal(0.0),
             code_lens: cx.create_rw_signal(CodeLensData::new(common.clone())),
+            reviewed: cx.create_rw_signal(None),
             common,
             references,
             implementations,
@@ -726,6 +731,10 @@ impl MainSplitData {
             if let Some(path) = path {
                 let offset = cursor.with_untracked(|c| c.offset());
                 let scroll_offset = viewport.get_untracked().origin().to_vec2();
+                // The rows of a difference are not those of the file, which it can be by then.
+                let is_of_the_file = editor.diff_rows().is_none()
+                    || !self.common.is_reviewing_untracked();
+                let scroll_offset = is_of_the_file.then_some(scroll_offset);
                 return self.save_jump_location(path, offset, scroll_offset);
             }
         }
@@ -736,13 +745,13 @@ impl MainSplitData {
         &self,
         path: PathBuf,
         offset: usize,
-        scroll_offset: Vec2,
+        scroll_offset: Option<Vec2>,
     ) -> bool {
         let mut locations = self.locations.get_untracked();
         if let Some(last_location) = locations.last() {
             if last_location.path == path
                 && last_location.position == Some(EditorPosition::Offset(offset))
-                && last_location.scroll_offset == Some(scroll_offset)
+                && last_location.scroll_offset == scroll_offset
             {
                 return false;
             }
@@ -750,7 +759,7 @@ impl MainSplitData {
         let location = EditorLocation {
             path,
             position: Some(EditorPosition::Offset(offset)),
-            scroll_offset: Some(scroll_offset),
+            scroll_offset,
             ignore_unconfirmed: false,
             same_editor_tab: false,
         };
@@ -908,6 +917,9 @@ impl MainSplitData {
         if self.common.focus.get_untracked() != Focus::Workbench {
             self.common.focus.set(Focus::Workbench);
         }
+        if edits.is_none() && self.go_to_location_in_review(&location) {
+            return;
+        }
         let path = location.path.clone();
         let (doc, _) = self.get_doc(path.clone(), None);
 
@@ -944,10 +956,12 @@ impl MainSplitData {
     /// The new side is that of git's index for a file that `is_left_out` of the disk.
     pub fn open_file_changes(
         &self,
-        old: DocHistory,
-        path: PathBuf,
-        is_left_out: bool,
-    ) {
+        path: &Path,
+        Compared { old, is_left_out }: Compared,
+        origin: DiffOrigin,
+        (ignore_unconfirmed, same_editor_tab): (bool, bool),
+    ) -> Option<DiffEditorData> {
+        let path = path.to_path_buf();
         let of_a_commit = |history| {
             Doc::of_a_commit(self.scope, history, self.editors, self.common.clone())
         };
@@ -959,17 +973,29 @@ impl MainSplitData {
         };
         let left = of_a_commit(old);
 
-        self.get_editor_tab_child(
+        let child = self.get_editor_tab_child(
             EditorTabChildSource::DiffEditor {
                 left: left.clone(),
                 right: right.clone(),
             },
-            false,
-            false,
+            ignore_unconfirmed,
+            same_editor_tab,
         );
+        let diff = match child {
+            EditorTabChild::DiffEditor(id) => self
+                .diff_editors
+                .with_untracked(|diffs| diffs.get(&id).cloned()),
+            _ => None,
+        };
+        if let Some(diff) = &diff
+            && Rc::ptr_eq(&diff.left.doc(), &left)
+        {
+            diff.origin.set(origin);
+        }
         // A diff that was open already has its own.
         self.let_go_of_head(&left);
         self.let_go_of_head(&right);
+        diff
     }
 
     /// The diff that is the active tab, tracked.
@@ -1657,13 +1683,13 @@ impl MainSplitData {
     }
 
     /// Removes a diff editor and its two editors, whose scopes end with its own.
-    fn remove_diff_editor(&self, diff_editor_id: DiffEditorId) {
+    pub fn remove_diff_editor(&self, diff_editor_id: DiffEditorId) {
         let removed = self
             .diff_editors
             .try_update(|diff_editors| diff_editors.remove(&diff_editor_id))
             .unwrap();
         if let Some(diff_editor) = removed {
-            diff_editor.right.save_doc_position();
+            diff_editor.save_doc_position();
             self.editors.remove(diff_editor.right.editor.id());
             self.editors.remove(diff_editor.left.editor.id());
             // Here and not as its view goes: a view goes too when the diff is moved, and a diff

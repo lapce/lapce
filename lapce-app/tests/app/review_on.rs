@@ -50,6 +50,7 @@ const TEXT: &str = "  one\r\n  two words\n\tthree\n  four\n";
 fn repository() -> Fixture {
     Fixture::new()
         .file("a.rs", "alpha\nbeta\n")
+        .file("same.rs", "alpha\nbeta\n")
         .file("gone.txt", "was here\n")
         .git("main", &[("a.rs", "alpha\nchanged\n")])
 }
@@ -278,7 +279,7 @@ fn no_command_edits(open: fn(&mut Lapce)) {
 }
 
 pub fn no_command_edits_a_file_in_review() {
-    no_command_edits(|lapce| open_confirmed(lapce, "a.rs"));
+    no_command_edits(|lapce| open_confirmed(lapce, "same.rs"));
 }
 
 pub fn no_command_edits_a_difference_in_review() {
@@ -447,7 +448,8 @@ pub fn review_is_on_again_after_a_restart_with_the_panel_before() {
     let mut lapce = restart(lapce);
     resized_window_layout(&mut lapce, 1200, 900);
     assert!(is_on(&lapce));
-    lapce.focus_editor();
+    // On the new side of its difference.
+    lapce.click_at(1000.0, 200.0);
     lapce.press_key("x", &[]);
     lapce.settle();
     assert_eq!(note(&lapce), Some(ReadOnly::InReview));
@@ -1030,7 +1032,7 @@ pub fn an_untitled_file_is_saved_while_review_is_on() {
     lapce.wait_until_app("saved", |lapce| {
         on_disk(lapce, "new.txt").as_deref() == Some("mine")
     });
-    lapce.focus_editor();
+    lapce.click_at(1000.0, 200.0);
     lapce.press_key("x", &[]);
     lapce.settle();
     assert_eq!(note(&lapce), Some(ReadOnly::InReview));

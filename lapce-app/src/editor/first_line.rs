@@ -77,6 +77,11 @@ impl FirstLine {
         self.held.set(other.held.get());
     }
 
+    /// Whether the view goes to the caret and not to a line that it holds.
+    pub fn is_to_show_caret(&self) -> bool {
+        self.held.get().is_none() || self.caret_moved.get()
+    }
+
     /// The view goes to `y0`, whatever becomes of the rows. If there is none yet, it does so once
     /// it is there.
     pub fn go_to(&self, y0: f64) {
@@ -133,6 +138,34 @@ impl EditorData {
             return;
         }
         self.hold(view.y0);
+    }
+
+    /// The start of the first row in view, and how much of the row is above it. None at the top.
+    pub fn first_row(&self) -> Option<(usize, f64)> {
+        let held = self.first_line.held.get()?;
+        let is_of_this = held.doc == self.doc().buffer_id;
+        (is_of_this && held.at > 0.0).then_some((held.offset, held.into_row))
+    }
+
+    /// Has the first line be the one of another editor of the same text.
+    pub fn take_first_line_of(&self, other: &EditorData) {
+        if let Some(y0) = other.first_line.place.take() {
+            other.hold(y0);
+        }
+        self.first_line.copy_from(&other.first_line);
+        self.first_line
+            .caret_is_to_be_shown(other.first_line.caret_moved.get());
+    }
+
+    /// Has the view, which is not there yet, begin with a row, or at the top without one.
+    pub fn begin_with(&self, row: Option<(usize, f64)>) {
+        let (offset, into_row) = row.unwrap_or_default();
+        self.first_line.held.set(Some(Held {
+            doc: self.doc().buffer_id,
+            offset,
+            into_row,
+            at: if row.is_some() { 1.0 } else { 0.0 },
+        }));
     }
 
     fn hold(&self, y0: f64) {

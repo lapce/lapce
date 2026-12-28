@@ -324,7 +324,8 @@ pub fn a_key_that_types_nothing_does_what_it_does_without_review() {
         ("Home", &["shift"]),
         ("PageDown", &[]),
     ];
-    let mut lapce = start(with_text());
+    let fixture = Fixture::new().file("a.txt", TEXT).git("main", &[]);
+    let mut lapce = start(fixture);
     open_confirmed(&mut lapce, "a.txt");
     let outcomes = |lapce: &mut Lapce| {
         let mut all = Vec::new();
@@ -695,14 +696,17 @@ pub fn a_press_while_a_difference_loads_passes_no_change() {
 pub fn a_press_before_the_old_text_is_there_passes_no_change() {
     let mut lapce = start(two_changed_files());
     open_confirmed(&mut lapce, "b.txt");
+    open_confirmed(&mut lapce, "c.txt");
     turn_on(&mut lapce);
     lapce.wait_until_app("the files", |lapce| {
-        read_first_tab(lapce, |tab| tab.review.active_in_list().is_some())
+        read_first_tab(lapce, |tab| {
+            tab.review.beside_active(Step::Previous).is_some()
+        })
     });
     let old = |tab: &WindowTabData| tab.main_split.active_diff().unwrap().left.doc();
     // An answer to another version than the one there is now is dropped.
     let version = read_first_tab(&lapce, move |tab| {
-        tab.key_down(&key_event('J'));
+        tab.key_down(&key_event('K'));
         let old = old(tab);
         assert!(!old.loaded());
         let content = old.content.get_untracked();
@@ -720,7 +724,7 @@ pub fn a_press_before_the_old_text_is_there_passes_no_change() {
     });
     lapce.settle();
     for _ in 0..2 {
-        press(&mut lapce, "J");
+        press(&mut lapce, "K");
         assert_eq!(told(&lapce), None);
     }
     read_first_tab(&lapce, move |tab| {
@@ -730,7 +734,7 @@ pub fn a_press_before_the_old_text_is_there_passes_no_change() {
         let path = path.unwrap();
         old.show_version(DocHistory { path, version });
     });
-    place(&mut lapce, ("b.txt", true, 2));
+    place(&mut lapce, ("b.txt", true, 59));
     assert_eq!(told(&lapce), None);
 }
 
@@ -819,15 +823,14 @@ pub fn the_note_has_a_button_into_the_next_file() {
     assert!(is_on(&lapce));
 }
 
-/// A file that is open as itself.
 pub fn the_next_change_from_a_file_is_in_its_difference_or_the_next_one() {
     let mut lapce = start(two_changed_files());
     open_confirmed(&mut lapce, "c.txt");
     open_confirmed(&mut lapce, "a.txt");
+    put_caret(&mut lapce, 0);
     turn_on(&mut lapce);
-    lapce.wait_until_app("the files", |lapce| {
-        read_first_tab(lapce, |tab| tab.review.active_in_list().is_some())
-    });
+    // It has turned on its line.
+    place(&mut lapce, ("a.txt", true, 1));
     press(&mut lapce, "J");
     place(&mut lapce, ("a.txt", true, 2));
 

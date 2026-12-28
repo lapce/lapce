@@ -1315,6 +1315,22 @@ pub const ALL: &[Test] = &[
     Test::headless_only("modal_editing_can_be_turned_on_and_off_in_review", crate::review_keys::modal_editing_can_be_turned_on_and_off_in_review),
     Test::headless_only("the_next_file_can_be_one_that_a_sparse_checkout_leaves_out", crate::review_keys::the_next_file_can_be_one_that_a_sparse_checkout_leaves_out),
     Test::headless_only("review_ends_the_insert_mode_of_modal_editing", crate::review_keys::review_ends_the_insert_mode_of_modal_editing),
+    Test::headless_only("files_turn_in_their_tabs_and_back_on_their_lines", crate::review_files::files_turn_in_their_tabs_and_back_on_their_lines),
+    Test::headless_only("a_file_opens_in_its_difference_at_the_line_asked_for", crate::review_files::a_file_opens_in_its_difference_at_the_line_asked_for),
+    Test::headless_only("a_line_asked_for_is_in_view_once_the_old_text_is_there", crate::review_files::a_line_asked_for_is_in_view_once_the_old_text_is_there),
+    Test::headless_only("a_file_does_not_turn_by_an_answer_of_the_review_before", crate::review_files::a_file_does_not_turn_by_an_answer_of_the_review_before),
+    Test::headless_only("a_file_turns_once_it_differs_and_stays_a_difference", crate::review_files::a_file_turns_once_it_differs_and_stays_a_difference),
+    Test::headless_only("a_file_is_shown_as_itself_until_there_is_a_base", crate::review_files::a_file_is_shown_as_itself_until_there_is_a_base),
+    Test::headless_only("a_difference_goes_along_to_another_base", crate::review_files::a_difference_goes_along_to_another_base),
+    Test::headless_only("a_file_closed_as_its_difference_opens_where_it_was", crate::review_files::a_file_closed_as_its_difference_opens_where_it_was),
+    Test::headless_only("a_click_in_source_control_opens_the_difference_with_the_base", crate::review_files::a_click_in_source_control_opens_the_difference_with_the_base),
+    Test::headless_only("a_difference_from_the_list_stays_while_the_list_is_there", crate::review_files::a_difference_from_the_list_stays_while_the_list_is_there),
+    Test::headless_only("a_difference_from_the_list_goes_with_the_list", crate::review_files::a_difference_from_the_list_goes_with_the_list),
+    Test::headless_only("a_difference_from_the_list_is_known_after_a_restart", crate::review_files::a_difference_from_the_list_is_known_after_a_restart),
+    Test::headless_only("a_wrapped_file_turns_on_its_first_line", crate::review_files::a_wrapped_file_turns_on_its_first_line),
+    Test::headless_only("a_caret_in_the_old_text_goes_to_the_line_beside_it", crate::review_files::a_caret_in_the_old_text_goes_to_the_line_beside_it),
+    Test::headless_only("a_jump_back_goes_to_the_line_of_a_file_that_has_turned", crate::review_files::a_jump_back_goes_to_the_line_of_a_file_that_has_turned),
+    Test::headless_only("git_is_asked_for_the_files_in_sight_alone", crate::review_files::git_is_asked_for_the_files_in_sight_alone),
     Test::headless_only("a_closed_diff_lets_go_of_the_heads_text", diff::a_closed_diff_lets_go_of_the_heads_text),
     Test::headless_only("closing_a_diff_with_unsaved_text_can_save_it", unsaved_diff::closing_a_diff_with_unsaved_text_can_save_it),
     Test::headless_only("closing_a_diff_with_unsaved_text_can_give_it_up", unsaved_diff::closing_a_diff_with_unsaved_text_can_give_it_up),
@@ -13629,8 +13645,21 @@ fn type_and_save(lapce: &mut Lapce, name: &str, text: &str) {
 /// Writes `name` as another program does, and waits until its editor shows it.
 pub fn write_from_outside(lapce: &mut Lapce, name: &str, text: &str) {
     std::fs::write(lapce.fixture.workspace().join(name), text).unwrap();
-    lapce.wait_until_app(&format!("{name} shows {text:?}"), |lapce| {
-        editors_on(lapce, name).iter().all(|e| e.text == text)
+    let (name, text) = (name.to_string(), text.to_string());
+    lapce.wait_until_app(&format!("{name} shows {text:?}"), move |lapce| {
+        let (name, text) = (name.clone(), text.clone());
+        read_first_tab(lapce, move |tab| {
+            use floem::reactive::SignalWith;
+            tab.main_split.editors.with_editors_untracked(|editors| {
+                editors.values().all(|editor| {
+                    let doc = editor.doc();
+                    let is_it = doc.content.with_untracked(|content| {
+                        content.path().is_some_and(|path| path.ends_with(&name))
+                    });
+                    !is_it || doc.buffer.with_untracked(|b| b.to_string()) == text
+                })
+            })
+        })
     });
 }
 
