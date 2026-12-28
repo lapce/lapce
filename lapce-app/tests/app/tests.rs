@@ -4,7 +4,7 @@ use lapce_rpc::terminal::TermId;
 use serde_json::json;
 
 use crate::{
-    Test, brackets, caret, commit_box, diff,
+    Test, brackets, breakpoints, caret, commit_box, diff,
     driver::{
         CountingListener, Fixture, Lapce, bounds, count_nodes, find_node, has_node,
         logged, node_id, nodes, subtree,
@@ -830,6 +830,14 @@ pub const ALL: &[Test] = &[
     Test::headless_only(
         "next_stays_at_a_letter_whose_accent_is_the_last_match",
         next_stays_at_a_letter_whose_accent_is_the_last_match,
+    ),
+    Test::headless_only(
+        "a_click_in_the_text_beside_the_find_bar_goes_there",
+        crate::find_bar::a_click_in_the_text_beside_the_find_bar_goes_there,
+    ),
+    Test::headless_only(
+        "a_click_on_a_tab_beside_the_split_icons_shows_it",
+        a_click_on_a_tab_beside_the_split_icons_shows_it,
     ),
     Test::headless_only("enter_in_the_replace_field_replaces_and_goes_to_the_next", crate::find_bar::enter_in_the_replace_field_replaces_and_goes_to_the_next),
     Test::headless_only("the_match_that_is_found_is_the_one_that_is_replaced", crate::find_bar::the_match_that_is_found_is_the_one_that_is_replaced),
@@ -2284,6 +2292,30 @@ pub const ALL: &[Test] = &[
         a_breakpoint_stays_on_a_line_that_is_written_anew,
     ),
     Test::headless_only(
+        "a_click_beside_a_line_number_sets_a_breakpoint_and_takes_it_away",
+        breakpoints::a_click_beside_a_line_number_sets_a_breakpoint_and_takes_it_away,
+    ),
+    Test::headless_only(
+        "a_click_beside_a_scrolled_line_is_for_that_line",
+        breakpoints::a_click_beside_a_scrolled_line_is_for_that_line,
+    ),
+    Test::headless_only(
+        "a_breakpoint_out_of_view_has_no_mark_at_the_first_line",
+        breakpoints::a_breakpoint_out_of_view_has_no_mark_at_the_first_line,
+    ),
+    Test::headless_only(
+        "a_click_on_a_code_lens_beside_a_line_number_lists_its_commands",
+        breakpoints::a_click_on_a_code_lens_beside_a_line_number_lists_its_commands,
+    ),
+    Test::headless_only(
+        "a_click_on_the_light_bulb_beside_a_line_number_lists_its_actions",
+        breakpoints::a_click_on_the_light_bulb_beside_a_line_number_lists_its_actions,
+    ),
+    Test::headless_only(
+        "a_click_beside_a_line_of_a_folded_diff_is_for_that_line",
+        breakpoints::a_click_beside_a_line_of_a_folded_diff_is_for_that_line,
+    ),
+    Test::headless_only(
         "a_new_extension_gives_a_file_another_language",
         a_new_extension_gives_a_file_another_language,
     ),
@@ -2847,6 +2879,38 @@ pub fn open_a_diff_editor(lapce: &mut Lapce) {
     });
     lapce.click_node("Label value=\"changed.txt\"");
     lapce.settle();
+}
+
+fn a_click_on_a_tab_beside_the_split_icons_shows_it() {
+    use floem::reactive::{SignalGet, SignalUpdate};
+    let names: Vec<String> = (0..10).map(|n| format!("file{n}.txt")).collect();
+    let files = names.iter().fold(Fixture::new(), |f, n| f.file(n, "a\n"));
+    let mut lapce = Lapce::start(files);
+    for name in &names {
+        open_confirmed(&mut lapce, name);
+    }
+    lapce.settle();
+    let active = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| {
+            let id = tab.main_split.active_editor_tab.get_untracked().unwrap();
+            let tabs = tab.main_split.editor_tabs.get_untracked();
+            tabs[&id].get_untracked().active
+        })
+    };
+    with_first_tab(&mut lapce, |tab| {
+        let id = tab.main_split.active_editor_tab.get_untracked().unwrap();
+        let tabs = tab.main_split.editor_tabs.get_untracked();
+        tabs[&id].update(|tab| tab.active = 0);
+    });
+    lapce.settle();
+    assert_eq!(active(&lapce), 0);
+    let outline = lapce.snapshot();
+    let left_of = |node: &str| find_node(&outline, node).and_then(bounds).unwrap().0;
+    let x = left_of("Button \"Split Horizontally\"") - 15.0;
+    assert!(left_of("Tab \"file3.txt\"") < x, "a tab is there");
+    lapce.click_at(x, 50.0);
+    lapce.settle();
+    assert_eq!(active(&lapce), 3);
 }
 
 fn closing_a_confirmed_editor_tab_raises_no_diagnostic() {
@@ -11072,7 +11136,7 @@ fn the_wheel_scrolls_as_far_over_the_gutter_as_over_the_text() {
 
 /// A diff of a file of 300 lines with nine of them changed, and the place of the first button that
 /// shows more of the lines folded between them.
-fn a_folded_diff() -> (Lapce, floem::kurbo::Rect) {
+pub fn a_folded_diff() -> (Lapce, floem::kurbo::Rect) {
     let lines = |changed: &[usize]| -> String {
         (0..300)
             .map(|line| match changed.contains(&line) {
