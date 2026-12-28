@@ -103,7 +103,7 @@ impl TextInputBuilder {
         self
     }
 
-    /// Tab and Shift+Tab go to Lapce's keymaps, rather than move focus.
+    /// Tab and Shift+Tab go to Lapce's keymaps, and move focus where those have nothing for them.
     pub fn tab_by_keymap(mut self) -> Self {
         self.tab = TabKey::Keymap;
         self
@@ -327,7 +327,10 @@ fn text_input_full(
                 tab_key(tab, cx, key_event).unwrap_or(EventPropagation::Continue)
             })
             .on_cleanup(move || focus_targets.unregister(&target, id))
-            .style(|s| s.focusable());
+            .style(move |s| match tab {
+                TabKey::Keymap => s.keyboard_navigable(),
+                TabKey::Navigates | TabKey::Ignored => s.focusable(),
+            });
     }
 
     focus_targets.register_input(id);
