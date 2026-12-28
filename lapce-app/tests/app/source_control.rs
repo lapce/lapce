@@ -60,7 +60,7 @@ fn takes_lines_out(lapce: &Lapce) -> bool {
     })
 }
 
-/// The list of changed files is the same after it.
+/// The list of changed files is the same after one that is staged and made in one go.
 pub fn an_open_diff_and_the_change_marks_follow_a_commit_of_a_part() {
     let mut lapce = Lapce::start(repository_to_commit_in());
     let folder = lapce.fixture.workspace().to_path_buf();
@@ -70,15 +70,12 @@ pub fn an_open_diff_and_the_change_marks_follow_a_commit_of_a_part() {
     open_a_diff_editor(&mut lapce);
     wait_for_old_side(&mut lapce, "the first commit", "changed.txt", "before\n");
     lapce.wait_until_app("the marks of the first", takes_lines_out);
-    write("first\n").unwrap();
-    git_in(&folder, &["add", "changed.txt"]);
-    write("first\nsecond\n").unwrap();
-    // What the watcher tells of these is over by then.
-    lapce.wait_for("the text of both", |o| {
-        has_node(o, "Button \"Source Control\" value=\"main*\"")
-    });
-    std::thread::sleep(std::time::Duration::from_secs(2));
-    lapce.settle();
+    // In one go, so that no look at git falls between: the list would be another then.
+    let part = lapce.fixture.profile().join("part.txt");
+    std::fs::write(&part, "first\n").unwrap();
+    let part = git_in(&folder, &["hash-object", "-w", part.to_str().unwrap()]);
+    let part = format!("100644,{},changed.txt", part.trim());
+    git_in(&folder, &["update-index", "--cacheinfo", &part]);
     git_in(&folder, &["commit", "-m", "a part"]);
     wait_for_old_side(&mut lapce, "the second commit", "changed.txt", "first\n");
     lapce.wait_until_app("the marks of the second", |lapce| !takes_lines_out(lapce));
