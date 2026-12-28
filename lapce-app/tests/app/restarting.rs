@@ -574,7 +574,8 @@ fn refused(known: bool, status: &str) -> Updated {
 /// Within an hour from now, as the clock of the person shows it.
 fn free_again() -> (String, String) {
     let time = chrono::Local::now() + chrono::TimeDelta::minutes(37);
-    let header = format!("x-ratelimit-reset: {}", time.timestamp());
+    let time_of = time.timestamp();
+    let header = format!("x-ratelimit-remaining: 0\r\nx-ratelimit-reset: {time_of}");
     (header, time.format("%H:%M").to_string())
 }
 
@@ -610,6 +611,45 @@ pub fn an_update_that_nothing_is_known_of_says_that_github_takes_no_question() {
     let expected =
         "GitHub takes no more questions from this network for now. Try again later.";
     assert_eq!(said.lines().next(), Some(expected));
+    updated.assert_it_stays();
+}
+
+/// GitHub gives `x-ratelimit-reset` with each answer, and a proxy of a company refuses with none.
+pub fn an_update_that_is_refused_for_something_else_says_so() {
+    let (header, _) = free_again();
+    let header = header.replace("remaining: 0", "remaining: 41");
+    let mut updated = refused(false, &format!("403 Forbidden\r\n{header}"));
+    updated.ask_and_wait("a message", |lapce| !messages(lapce).is_empty());
+    let said = messages(&updated.lapce).remove(0);
+    let expected =
+        "The new version can't be downloaded: GitHub answers 403 Forbidden.";
+    assert_eq!(said.lines().next(), Some(expected));
+    updated.assert_it_stays();
+}
+
+pub fn an_update_goes_on_with_what_is_known_if_github_is_refused() {
+    let mut updated = refused(true, "403 Forbidden");
+    updated.ask_and_wait_for_the_question();
+    answer(&updated.lapce, WITHOUT);
+    updated.assert_it_restarts();
+}
+
+/// As for too many questions at a time, whatever is left of the hour's.
+pub fn an_update_waits_as_long_as_github_says() {
+    let (header, _) = free_again();
+    let header = header.replace("remaining: 0", "remaining: 41");
+    let before = chrono::Local::now();
+    let status = format!("403 Forbidden\r\n{header}\r\nretry-after: 7200");
+    let mut updated = refused(false, &status);
+    updated.ask_and_wait("a message", |lapce| !messages(lapce).is_empty());
+    let said = messages(&updated.lapce).remove(0);
+    let after = chrono::Local::now();
+    let mut expected = [before, after].map(|time| {
+        let time = (time + chrono::TimeDelta::hours(2)).format("%H:%M");
+        format!("GitHub takes no more questions from this network until {time}. Try again then.")
+    }).into_iter();
+    let said = said.lines().next().unwrap();
+    assert!(expected.any(|expected| expected == said), "{said}");
     updated.assert_it_stays();
 }
 

@@ -12,9 +12,12 @@ use std::{
     time::Duration,
 };
 
-use chrono::{DateTime, Local};
+use chrono::{DateTime, Local, TimeDelta};
 use lapce_core::{directory::Directory, meta};
-use reqwest::{StatusCode, header::HeaderMap};
+use reqwest::{
+    StatusCode,
+    header::{HeaderMap, RETRY_AFTER},
+};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
@@ -69,7 +72,7 @@ pub fn get_latest_release() -> Result<ReleaseInfo, Failure> {
 fn release_at(url: &str) -> Result<ReleaseInfo, Failure> {
     let answer = lapce_proxy::get_url(url, Some("Lapce"))
         .map_err(|err| Failure::downloading(url, err))?;
-    if let StatusCode::FORBIDDEN | StatusCode::TOO_MANY_REQUESTS = answer.status() {
+    if asked_too_much(answer.status(), answer.headers()) {
         return Err(Failure::TooManyQuestions(free_again(answer.headers())));
     }
     if !answer.status().is_success() {
@@ -102,11 +105,29 @@ fn release_at(url: &str) -> Result<ReleaseInfo, Failure> {
     Ok(release)
 }
 
-/// When GitHub answers this network again. Without a login it takes 60 questions an hour.
+/// Whether GitHub refuses for the number of questions. Without a login it takes 60 an hour from a
+/// network, and it may answer 403 for them too.
+fn asked_too_much(status: StatusCode, headers: &HeaderMap) -> bool {
+    status == StatusCode::TOO_MANY_REQUESTS
+        || status == StatusCode::FORBIDDEN
+            && (none_left(headers) || headers.contains_key(RETRY_AFTER))
+}
+
+fn none_left(headers: &HeaderMap) -> bool {
+    headers
+        .get("x-ratelimit-remaining")
+        .is_some_and(|left| left == "0")
+}
+
+/// When GitHub answers this network again.
 fn free_again(headers: &HeaderMap) -> Option<DateTime<Local>> {
-    let time = headers.get("x-ratelimit-reset")?.to_str().ok()?;
-    let time = DateTime::from_timestamp(time.parse().ok()?, 0)?;
-    Some(time.with_timezone(&Local))
+    let number = |name| headers.get(name)?.to_str().ok()?.parse::<i64>().ok();
+    if let Some(seconds) = number(RETRY_AFTER.as_str()) {
+        return Local::now().checked_add_signed(TimeDelta::try_seconds(seconds)?);
+    }
+    // Each answer tells when the hour is over, also while there are questions left.
+    let hour_over = none_left(headers).then(|| number("x-ratelimit-reset"))??;
+    Some(DateTime::from_timestamp(hour_over, 0)?.with_timezone(&Local))
 }
 
 /// Why an update ended, as Lapce says it.
@@ -246,7 +267,7 @@ pub struct Ready {
 /// Gets the latest release ready beside the Lapce that runs, which nothing is changed of. `tell`
 /// hears which release that is: a nightly's files are replaced under the same names, so it is asked
 /// for again right before the download. `known` is what was last heard of it, for a GitHub that
-/// takes no more questions.
+/// refuses to answer.
 pub fn get_ready(
     known: Option<ReleaseInfo>,
     tell: impl FnOnce(ReleaseInfo),
@@ -257,9 +278,13 @@ pub fn get_ready(
     let place = running.place()?;
     place.look()?;
     let (release, refusal) = match (get_latest_release(), known) {
-        (Err(refusal @ Failure::TooManyQuestions(_)), Some(known)) => {
-            (known, Some(refusal))
-        }
+        (
+            Err(
+                refusal @ (Failure::TooManyQuestions(_)
+                | Failure::Refused(StatusCode::FORBIDDEN)),
+            ),
+            Some(known),
+        ) => (known, Some(refusal)),
         (release, _) => (release?, None),
     };
     tell(release.clone());
