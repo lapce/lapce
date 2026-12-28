@@ -138,6 +138,11 @@ impl CommentStore {
 }
 
 impl WorkComments {
+    /// Whether both are those of the same piece of work.
+    pub fn is_same(&self, other: &Self) -> bool {
+        self.key == other.key
+    }
+
     /// None till they are read. Deleted ones are among them.
     pub fn all(&self) -> RwSignal<Option<Vec<Comment>>> {
         self.all

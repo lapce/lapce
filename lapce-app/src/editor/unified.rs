@@ -4,7 +4,7 @@
 use std::{cell::Cell, ops::Range, path::PathBuf, rc::Rc};
 
 use floem::reactive::{
-    Effect, Memo, ReadSignal, RwSignal, Scope, SignalGet, SignalTrack, SignalUpdate,
+    Effect, Memo, RwSignal, Scope, SignalGet, SignalTrack, SignalUpdate,
     SignalWith,
 };
 use floem_rope::{Rope, RopeInfo, tree::TreeBuilder};
@@ -27,6 +27,7 @@ use crate::{
     doc::{Doc, DocContent},
     id::{DiffEditorId, EditorTabId},
     main_split::Editors,
+    review::commented::CommentsShown,
     window_tab::CommonData,
 };
 
@@ -351,7 +352,7 @@ impl Unified {
     pub fn new(
         cx: Scope,
         diff: (EditorTabId, DiffEditorId),
-        commented: ReadSignal<Vec<Commented>>,
+        comments: &CommentsShown,
         (confirmed, is_shown): (RwSignal<bool>, RwSignal<bool>),
         path: PathBuf,
         editors: Editors,
@@ -368,10 +369,11 @@ impl Unified {
             common,
         );
         let changes = cx.create_rw_signal(Vec::new());
+        editor.comments.set(Some(comments.clone()));
         let rows = rows(
             cx,
             changes.read_only(),
-            commented,
+            Commented::of(cx, comments, [&editor, &editor]),
             [&editor, &editor],
             move || is_shown.get(),
         );

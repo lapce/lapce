@@ -79,6 +79,7 @@ use crate::{
     focus_target::FocusTarget,
     keyed_stack::keyed_stack,
     main_split::dispose_after_update,
+    review::comment_box::CommentLayer,
     text_input::TextInputBuilder,
     window_tab::{CommonData, Focus, WindowTabData},
     workspace::LapceWorkspace,
@@ -1536,7 +1537,12 @@ pub fn editor_container_view(
                         screen_lines,
                         viewport,
                     ),
-                    editor_content(editor, debug_breakline, is_active),
+                    Stack::new()
+                        .children((
+                            editor_content(editor, debug_breakline, is_active),
+                            CommentLayer::new(editor.get_untracked()),
+                        ))
+                        .style(|s| s.size_full()),
                     Empty::new().style(move |s| {
                         let config = config.get();
                         s.absolute()

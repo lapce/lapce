@@ -9,7 +9,7 @@ use lapce_core::buffer::diff::DiffLines;
 
 use super::diff_lines;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Side {
     Left,
     Right,

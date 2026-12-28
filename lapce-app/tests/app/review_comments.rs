@@ -16,7 +16,10 @@ use lapce_app::{
     },
     window_tab::WindowTabData,
 };
-use lapce_rpc::source_control::{PieceOfWork, WorkBefore, WorkName};
+use lapce_rpc::{
+    buffer::BufferId,
+    source_control::{PieceOfWork, WorkBefore, WorkName},
+};
 
 use crate::{
     driver::{Fixture, Lapce},
@@ -287,12 +290,13 @@ pub fn many_comments_are_found_beside_the_drawing_and_none_for_a_text_before() {
         .collect();
     let took = lapce.with_app(move |_| {
         let places = CommentPlaces::new(Scope::new());
+        let stamp = (BufferId::next(), 0);
         // Its answer is there and waits for this thread as others are asked for.
-        places.look(Rope::from("other\n"), wanted[..1].to_vec());
+        places.look(Rope::from("other\n"), stamp, wanted[..1].to_vec());
         std::thread::sleep(Duration::from_secs(1));
         let begun = Instant::now();
         for text in texts {
-            places.look(text, wanted.clone());
+            places.look(text, stamp, wanted.clone());
         }
         let took = begun.elapsed();
         PLACES.set(Some(places));
@@ -306,7 +310,7 @@ pub fn many_comments_are_found_beside_the_drawing_and_none_for_a_text_before() {
         })
     };
     lapce.wait_until_app("an answer", |lapce| found(lapce).is_some());
-    let first = found(&lapce).unwrap();
+    let (_, first) = found(&lapce).unwrap();
     assert_eq!(first.len(), 20);
     for place in first.values() {
         // Four lines above, as in the text that was last.

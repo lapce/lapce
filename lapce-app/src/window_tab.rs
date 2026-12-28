@@ -102,6 +102,8 @@ use crate::{
     rename::RenameData,
     review::{
         ReviewData, Reviewing, Step,
+        comment_box::OpenBoxKeys,
+        commented::{CommentedWork, NoComment, OpenComment},
         turn::{Compared, DiffOrigin},
     },
     source_control::SourceControlData,
@@ -180,6 +182,8 @@ pub struct CommonData {
     /// How each difference of the window tab is shown.
     pub diff_view: RwSignal<DiffView>,
     pub caret_note: RwSignal<Option<CaretNote>>,
+    /// The comments of the work that is reviewed.
+    pub commented: CommentedWork,
     /// The note's place in the window.
     pub caret_note_rect: RwSignal<Rect>,
     /// The key pressed last found the note that there is no change further on.
@@ -506,6 +510,7 @@ impl WindowTabData {
                     .unwrap_or_else(|| LapceDb::global().get_diff_view()),
             ),
             caret_note: cx.create_rw_signal(None),
+            commented: CommentedWork::new(cx),
             caret_note_rect: cx.create_rw_signal(Rect::ZERO),
             no_change_told: Rc::default(),
         });
@@ -724,6 +729,7 @@ impl WindowTabData {
             messages: cx.create_rw_signal(Vec::new()),
             common,
         };
+        window_tab_data.follow_comments(cx);
 
         {
             let focus = window_tab_data.common.focus;
@@ -1582,6 +1588,8 @@ impl WindowTabData {
             DiffUnified => self.show_diffs_as(|_| DiffView::Unified),
             DiffFullFile => self.show_diffs_as(|_| DiffView::FullFile),
             NextDiffView => self.show_diffs_as(DiffView::next),
+            Comment => self.comment(),
+            UndoDeleteComment => self.bring_back_comment(),
             OtherSideOfDiff => {
                 if let Some(diff) = Effect::untrack(|| self.main_split.active_diff())
                 {
@@ -2651,6 +2659,9 @@ impl WindowTabData {
     /// Sets Lapce's focus to `target`, which floem's focus has moved into, untracked. The alert
     /// and the panels Lapce sends no keys to leave it as it is.
     pub fn follow_floem_focus(&self, target: &FocusTarget) {
+        if !matches!(target, FocusTarget::Comment(_)) {
+            self.common.commented.close();
+        }
         let focus = match target {
             FocusTarget::Editor(id) if *id == self.palette.input_editor.id() => {
                 Focus::Palette
@@ -2661,7 +2672,7 @@ impl WindowTabData {
             FocusTarget::Editor(id) if *id == self.global_search.editor.id() => {
                 Focus::Panel(PanelKind::Search)
             }
-            FocusTarget::Editor(id) => {
+            FocusTarget::Editor(id) | FocusTarget::Comment(id) => {
                 if !self.main_split.focus_editor(*id, None) {
                     return;
                 }
@@ -2751,6 +2762,7 @@ impl WindowTabData {
     ) -> bool {
         let keypress = self.common.keypress.get_untracked();
         let comes_first = match self.common.focus.get_untracked() {
+            Focus::Workbench => keypress.comes_before_a_field(event, &OpenBoxKeys),
             Focus::Panel(PanelKind::SourceControl) => {
                 keypress.comes_before_a_field(event, &self.source_control)
             }
@@ -2768,7 +2780,13 @@ impl WindowTabData {
         run: impl FnOnce(&dyn KeyPressFocus) -> R,
     ) -> Option<R> {
         Some(match self.common.focus.get_untracked() {
-            Focus::Workbench => run(&self.main_split.key_editor()?),
+            Focus::Workbench => {
+                let editor = self.main_split.key_editor()?;
+                match self.main_split.is_box_open_in(&editor) {
+                    true => run(&OpenBoxKeys),
+                    false => run(&editor),
+                }
+            }
             Focus::Palette => run(&self.palette),
             Focus::CodeAction => run(&self.code_action.get_untracked()),
             Focus::Rename => run(&self.rename),
@@ -3207,6 +3225,72 @@ impl WindowTabData {
             self.common.diff_view.set(view);
         }
         LapceDb::global().save_diff_view(view);
+    }
+
+    /// Opens a comment where the caret is.
+    pub fn comment(&self) {
+        let Some(editor) = self.main_split.key_editor() else {
+            return;
+        };
+        let answer = match editor.comments.get_untracked() {
+            Some(comments) => comments.comment(&editor),
+            None if self.common.is_reviewing_untracked() => {
+                Err(NoComment::OtherFile)
+            }
+            None => Err(NoComment::NotInReview),
+        };
+        match answer {
+            Ok(()) => self.common.focus.set(Focus::Workbench),
+            Err(why) => editor.show_note(Why::NoComment(why)),
+        }
+    }
+
+    fn bring_back_comment(&self) {
+        let editor = self.main_split.key_editor();
+        let comments = editor.and_then(|editor| editor.comments.get_untracked());
+        if let Some(id) = comments.and_then(|comments| comments.last_deleted()) {
+            let commented = self.common.commented;
+            commented.change(&id, |comment| comment.bring_back());
+        }
+    }
+
+    /// The open comment closes as another editor comes to the front, and with another file the
+    /// deleted ones of the one before cannot be brought back any more.
+    fn follow_comments(&self, cx: Scope) {
+        let commented = self.common.commented;
+        commented.follow_open(cx);
+        let main_split = self.main_split.clone();
+        cx.create_effect(move |before: Option<Option<PathBuf>>| {
+            let editor = main_split.active_editor.get();
+            let path = editor.as_ref().and_then(|editor| {
+                let doc = editor.sides.get().map_or_else(
+                    || editor.doc_signal().get(),
+                    |[_, new]| new.get(),
+                );
+                let content = doc.content;
+                content.with(|content| content.path_now().cloned())
+            });
+            Effect::untrack(|| {
+                let is_there = |open: OpenComment| {
+                    editor.as_ref().is_some_and(|of| of.id() == open.editor)
+                };
+                if commented.open().is_some_and(|open| !is_there(open)) {
+                    commented.close();
+                }
+                if let Some(Some(before)) = &before
+                    && path.as_ref() != Some(before)
+                {
+                    commented.end_ways_back(before);
+                }
+            });
+            path
+        });
+        let reviewing = self.common.reviewing;
+        cx.create_effect(move |_| {
+            if reviewing.with(Option::is_none) {
+                commented.close();
+            }
+        });
     }
 
     /// A key or a press of the pointer takes the note under the caret away.

@@ -19,7 +19,7 @@ use crate::{
     config::{LapceConfig, color::LapceColor},
     editor::diff::OnlyView,
     keypress::KeyPressData,
-    review::Step,
+    review::{Step, commented::NoComment},
     window_tab::{CommonData, WindowTabData},
 };
 
@@ -62,6 +62,7 @@ pub enum Why {
     OnlyView(OnlyView),
     /// The line is one of the old text, which no server knows.
     RemovedLine,
+    NoComment(NoComment),
 }
 
 impl Why {
@@ -76,6 +77,7 @@ impl Why {
                 ..
             } => "First change in this file.",
             Why::OnlyView(why) => why.words(),
+            Why::NoComment(why) => why.words(),
             Why::RemovedLine => "Nothing can be found from a removed line.",
         }
     }
@@ -237,6 +239,21 @@ impl IntoView for CaretNoteView {
             note.get().map(|note| note.why.words()).unwrap_or_default()
         })
         .style(|s| s.selectable(false));
+        let comment = {
+            let tab = tab.clone();
+            NoteButton::new(&tab.clone().common, move || {
+                let is_in_review =
+                    note.get()?.why == Why::ReadOnly(ReadOnly::InReview);
+                is_in_review.then(|| NoteAction {
+                    name: "Comment".to_string(),
+                    command: Some(LapceWorkbenchCommand::Comment.into()),
+                })
+            })
+            .on_press(move || {
+                tab.leave_caret_note();
+                tab.comment();
+            })
+        };
         let turn_off = {
             let tab = tab.clone();
             NoteButton::new(&tab.clone().common, move || {
@@ -285,7 +302,7 @@ impl IntoView for CaretNoteView {
             }
         });
         Stack::new()
-            .children((words, turn_off, open_file, go_on))
+            .children((words, comment, turn_off, open_file, go_on))
             .on_event_stop(listener::LayoutChanged, move |_, event| {
                 size.set(event.new_box.size());
             })

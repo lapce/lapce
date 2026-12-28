@@ -104,7 +104,7 @@ use crate::{
         implementation_view::{init_implementation_root, map_to_location},
         kind::PanelKind,
     },
-    review::Step,
+    review::{Step, commented::CommentsShown},
     snippet::Snippet,
     tracing::*,
     window_tab::{CommonData, Focus, WindowTabData},
@@ -284,6 +284,8 @@ pub struct EditorData {
     pub sticky_header_info: RwSignal<StickyHeaderInfo>,
     /// The old and the new text, if this is a side of a difference.
     pub sides: RwSignal<Option<[DocSignal; 2]>>,
+    /// The comments on the lines that it shows, if it can show some.
+    pub comments: RwSignal<Option<CommentsShown>>,
 }
 
 impl PartialEq for EditorData {
@@ -328,6 +330,7 @@ impl EditorData {
             common,
             sticky_header_info: cx.create_rw_signal(StickyHeaderInfo::default()),
             sides: cx.create_rw_signal(None),
+            comments: cx.create_rw_signal(None),
         }
     }
 
@@ -3677,6 +3680,10 @@ impl EditorData {
                 )),
             ]
         };
+        if self.is_read() && self.comments.with_untracked(Option::is_some) {
+            let comment = CommandKind::Workbench(LapceWorkbenchCommand::Comment);
+            cmds.splice(0..0, [Some(comment), None]);
+        }
         if self.diff_editor_id.get_untracked().is_some() && is_file {
             cmds.push(Some(CommandKind::Workbench(
                 LapceWorkbenchCommand::GoToLocation,
@@ -3745,6 +3752,12 @@ impl EditorData {
             EditorViewKind::Normal => None,
             EditorViewKind::Diff(diff) => Some((diff.rows, diff.side())),
         })
+    }
+
+    /// As [`Self::diff_rows`], tracked.
+    pub fn tracked_diff_rows(&self) -> Option<(Memo<Rc<DiffRows>>, Side)> {
+        self.kind.track();
+        self.diff_rows()
     }
 
     /// The row of the editor's content that a row of a line is drawn at. `None` if a diff hides it.
@@ -4106,6 +4119,11 @@ impl KeyPressFocus for EditorData {
             }
             Condition::InSnippet => self.snippet.with_untracked(|s| s.is_some()),
             Condition::ReviewOn => self.is_read(),
+            Condition::CommentDeleted => {
+                let comments = self.comments.get_untracked();
+                self.is_read()
+                    && comments.is_some_and(|of| of.last_deleted().is_some())
+            }
             Condition::DiffFocus => self.diff_editor_id.get_untracked().is_some(),
             Condition::EditorFocus => self
                 .doc()
@@ -4182,6 +4200,13 @@ impl KeyPressFocus for EditorData {
                 command @ (LapceWorkbenchCommand::OtherSideOfDiff
                 | LapceWorkbenchCommand::NextDiffView),
             ) if self.diff_editor_id.get_untracked().is_some() => {
+                self.common.workbench_command.send(command.clone());
+                CommandExecuted::Yes
+            }
+            CommandKind::Workbench(
+                command @ (LapceWorkbenchCommand::Comment
+                | LapceWorkbenchCommand::UndoDeleteComment),
+            ) => {
                 self.common.workbench_command.send(command.clone());
                 CommandExecuted::Yes
             }

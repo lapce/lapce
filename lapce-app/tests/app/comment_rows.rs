@@ -1,5 +1,7 @@
 //! What an editor of a difference does at the rows of a comment.
 
+use std::ops::Range;
+
 use floem::{
     kurbo::Vec2,
     reactive::{SignalGet, SignalUpdate, SignalWith},
@@ -7,10 +9,10 @@ use floem::{
 use lapce_app::{
     editor::{
         EditorData,
-        diff::Commented,
         diff_rows::{Place, Side},
         unified::DiffView,
     },
+    review::comment::{About, Comment, CommentSide},
     window_tab::WindowTabData,
 };
 use lapce_core::buffer::rope_text::RopeText;
@@ -26,12 +28,20 @@ use crate::{
 const VIEWS: [DiffView; 3] =
     [DiffView::SideBySide, DiffView::Unified, DiffView::FullFile];
 
-fn commented(side: Side, line: usize, height: usize) -> Commented {
-    let lines = line - 1..line;
-    Commented {
+/// A comment on lines of a side of a.txt.
+#[derive(Clone)]
+pub struct On {
+    pub side: Side,
+    pub lines: Range<usize>,
+    pub text: String,
+}
+
+/// One on a line, whose box has `height` rows.
+fn commented(side: Side, line: usize, height: usize) -> On {
+    On {
         side,
-        lines,
-        height,
+        lines: line - 1..line,
+        text: vec!["why"; height - 1].join("\n"),
     }
 }
 
@@ -45,13 +55,49 @@ fn in_review() -> Lapce {
 }
 
 /// Shows the difference as `view` does, with comments.
-fn with_comments(lapce: &mut Lapce, view: DiffView, comments: Vec<Commented>) {
+fn with_comments(lapce: &mut Lapce, view: DiffView, comments: Vec<On>) {
     show_as(lapce, view);
     set(lapce, comments);
 }
 
-fn set(lapce: &mut Lapce, comments: Vec<Commented>) {
-    with_first_tab(lapce, |tab| active_diff(tab).set_commented(comments));
+/// Has these comments alone, and waits for their boxes.
+pub fn set(lapce: &mut Lapce, comments: Vec<On>) {
+    let count = comments.len();
+    lapce.wait_until_app("the work", |lapce| {
+        read_first_tab(lapce, |tab| {
+            let comments = tab.review.comments();
+            comments.is_some_and(|all| all.all().with_untracked(Option::is_some))
+        })
+    });
+    with_first_tab(lapce, move |tab| {
+        let kept = tab.review.comments().unwrap();
+        let diff = active_diff(tab);
+        let new = comments.into_iter().map(|of| {
+            let (editor, side) = match of.side {
+                Side::Left => (&diff.left, CommentSide::Old),
+                Side::Right => (&diff.right, CommentSide::New),
+            };
+            let about = About {
+                side,
+                lines: of.lines,
+                path: "a.txt".to_string(),
+                base_path: Some("a.txt".to_string()),
+                text: kept.keep_text(&editor.text().to_string()),
+            };
+            Comment::new(of.text, vec![about], true)
+        });
+        let new: Vec<_> = new.collect();
+        kept.change(|all| {
+            for comment in all.iter_mut() {
+                comment.delete();
+                comment.end_way_back();
+            }
+            all.extend(new);
+        });
+    });
+    lapce.wait_until_app("the boxes", move |lapce| {
+        read_first_tab(lapce, |tab| boxes(&active(tab)).len()) == count
+    });
     lapce.settle();
 }
 
@@ -63,7 +109,7 @@ fn put(lapce: &mut Lapce, view: DiffView, side: Side, line: usize) {
 }
 
 /// The rows of each box, from the top.
-fn boxes(editor: &EditorData) -> Vec<(usize, usize)> {
+pub fn boxes(editor: &EditorData) -> Vec<(usize, usize)> {
     let (rows, _) = editor.diff_rows().unwrap();
     rows.with_untracked(|rows| rows.boxes().map(|at| (at.top, at.height)).collect())
 }
@@ -78,7 +124,8 @@ fn y_of(tab: &WindowTabData, row: usize) -> f64 {
 
 pub fn a_box_is_passed_by_the_caret_and_takes_no_click() {
     let mut lapce = in_review();
-    for view in VIEWS {
+    // Not where the last click was, for a double click.
+    for (view, right) in VIEWS.into_iter().zip([30.0, 60.0, 90.0]) {
         with_comments(&mut lapce, view, vec![commented(Side::Right, 22, 3)]);
         put(&mut lapce, view, Side::Right, 22);
         let above = seat(&lapce);
@@ -96,7 +143,7 @@ pub fn a_box_is_passed_by_the_caret_and_takes_no_click() {
             let editor = active(tab);
             let (top, _) = boxes(&editor)[0];
             let origin = editor.window_origin().get_untracked();
-            (origin.x + 30.0, y_of(tab, top + 1) + 5.0)
+            (origin.x + right, y_of(tab, top + 1) + 5.0)
         });
         let before = seat(&lapce);
         assert_eq!(before.line, 23, "{view:?}");
@@ -109,7 +156,8 @@ pub fn a_box_is_passed_by_the_caret_and_takes_no_click() {
 pub fn pages_go_past_a_box_that_is_higher_than_the_view() {
     let mut lapce = in_review();
     for view in VIEWS {
-        with_comments(&mut lapce, view, vec![commented(Side::Right, 19, 60)]);
+        let boxes = vec![commented(Side::Right, 19, 10); 6];
+        with_comments(&mut lapce, view, boxes);
         put(&mut lapce, view, Side::Right, 19);
         let mut lines = vec![19];
         for _ in 0..12 {
@@ -199,7 +247,7 @@ pub fn a_line_with_a_comment_is_shown_with_those_around_it() {
 pub fn a_view_that_begins_in_a_box_stays_there() {
     let mut lapce = in_review();
     for view in VIEWS {
-        let below = commented(Side::Right, 151, 30);
+        let below = commented(Side::Right, 151, 11);
         with_comments(&mut lapce, view, vec![below.clone()]);
         let place = |lapce: &Lapce| {
             read_first_tab(lapce, |tab| {
@@ -210,7 +258,7 @@ pub fn a_view_that_begins_in_a_box_stays_there() {
         };
         with_first_tab(&mut lapce, |tab| {
             let editor = active(tab);
-            let (top, _) = boxes(&editor)[0];
+            let (top, _) = *boxes(&editor).last().unwrap();
             let y = (top + 5) as f64 * line_height(&editor) + 7.0;
             editor.scroll_to().set(Some(Vec2::new(0.0, y)));
         });

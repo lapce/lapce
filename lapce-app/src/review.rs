@@ -1,8 +1,10 @@
 //! What the window's workspace is reviewed against, and the files that differ.
 
 pub mod comment;
+pub mod comment_box;
 pub mod comment_folder;
 pub mod comment_store;
+pub mod commented;
 pub mod place;
 pub mod places;
 
@@ -26,6 +28,7 @@ use serde::{Deserialize, Serialize};
 use self::{
     comment::{About, CommentSide},
     comment_store::WorkComments,
+    commented::CommentedWork,
     turn::{Compared, DiffOrigin},
 };
 use crate::{
@@ -65,15 +68,11 @@ pub struct ReviewData {
     base: RwSignal<Option<ReviewBase>>,
     /// The last answer to the choice, which stays while there is no review.
     review: RwSignal<Option<ReviewAnswer>>,
+    commented: CommentedWork,
     /// Whether an answer has come since there is a review.
     is_answered: RwSignal<bool>,
     /// One that waits for the list.
     step: RwSignal<Option<Step>>,
-    /// None till it is told, and Some(None) where there is no repository.
-    work: RwSignal<Option<Option<PieceOfWork>>>,
-    comments: RwSignal<Option<WorkComments>>,
-    /// The ids of the texts on disk of the files that have comments.
-    texts: RwSignal<Texts>,
     active_file: Memo<Option<PathBuf>>,
     main_split: MainSplitData,
     proxy: ProxyRpcHandler,
@@ -81,7 +80,14 @@ pub struct ReviewData {
 
 impl ReviewData {
     pub fn new(cx: Scope, base: ReviewBase, main_split: MainSplitData) -> Self {
-        let review: RwSignal<Option<ReviewAnswer>> = cx.create_rw_signal(None);
+        let commented = main_split.common.commented;
+        let CommentedWork {
+            work,
+            comments,
+            texts,
+            review,
+            ..
+        } = commented;
         let version = cx.create_memo(move |_| {
             review.with(|review| match review {
                 Some(Ok(review)) => Some(version_of(review)),
@@ -103,10 +109,7 @@ impl ReviewData {
                 }
             })
         };
-        let work: RwSignal<Option<Option<PieceOfWork>>> = cx.create_rw_signal(None);
-        let comments: RwSignal<Option<WorkComments>> = cx.create_rw_signal(None);
-        let texts: RwSignal<Texts> = cx.create_rw_signal(HashMap::new());
-        let commented =
+        let commented_files =
             cx.create_memo(move |_| {
                 let all = comments.get().and_then(|comments| comments.all().get());
                 let (Some(Some(work)), Some(all)) = (work.get(), all) else {
@@ -126,7 +129,7 @@ impl ReviewData {
             });
         let proxy = main_split.common.proxy.clone();
         cx.create_effect(move |before: Option<bool>| {
-            let paths = commented.get();
+            let paths = commented_files.get();
             let has_any = !paths.is_empty();
             if has_any || before == Some(true) {
                 proxy.commented_files(paths.into_iter().collect());
@@ -136,9 +139,7 @@ impl ReviewData {
         Self {
             choice: cx.create_rw_signal(base),
             base: cx.create_rw_signal(None),
-            work,
-            comments,
-            texts,
+            commented,
             review,
             is_answered: cx.create_rw_signal(false),
             step: cx.create_rw_signal(None),
@@ -202,7 +203,7 @@ impl ReviewData {
         if self.base.with_untracked(|now| now.as_ref() != Some(base)) {
             return;
         }
-        self.texts.set(texts.iter().cloned().collect());
+        self.commented.texts.set(texts.iter().cloned().collect());
         let mut review = review.clone();
         if let Ok(review) = &mut review {
             review
@@ -235,33 +236,32 @@ impl ReviewData {
         let store = &common.window_common.comments;
         let comments = work.as_ref().map(|work| store.open(machine, work, clock));
         Effect::batch(|| {
-            self.work.set(Some(work.clone()));
-            self.comments.set(comments);
+            self.commented.work.set(Some(work.clone()));
+            self.commented.comments.set(comments);
         });
     }
 
     /// None till it is told, and Some(None) where there is no repository.
     pub fn work(&self) -> Option<Option<PieceOfWork>> {
-        self.work.get()
+        self.commented.work.get()
     }
 
     /// Those of the work that is reviewed.
     pub fn comments(&self) -> Option<WorkComments> {
-        self.comments.get()
+        self.commented.comments.get()
     }
 
     /// The file that the new side of a comment is about, by the name it has now. As in a comment it
     /// is from the root of the repository, with slashes.
     pub fn file_of(&self, about: &About) -> Option<String> {
-        let work = self.work.get()??;
-        self.texts
-            .with(|texts| file_now(&work.root, about, texts, self.review))
+        self.commented.file_of(about)
     }
 
     /// The id of the text that a file with comments has on disk, None if that is not told or it is
     /// not there.
     pub fn text_of(&self, file: &str) -> Option<String> {
-        self.texts.with(|texts| texts.get(file).cloned().flatten())
+        let texts = self.commented.texts;
+        texts.with(|texts| texts.get(file).cloned().flatten())
     }
 
     /// Opens a file of the list. None where there is nothing to show.

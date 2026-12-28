@@ -1,0 +1,655 @@
+//! The box of a comment under its line, in the rows that the difference leaves for it.
+
+use std::collections::HashMap;
+
+use floem::{
+    AnyView, IntoView, ParentView, View,
+    accesskit::Role,
+    event::{EventPropagation, listener},
+    kurbo::Vec2,
+    reactive::{
+        Effect, Memo, SignalGet, SignalUpdate, SignalWith,
+    },
+    style::{CursorStyle, TextOverflow},
+    text::{
+        Attrs, AttrsList, FamilyOwned, LineHeightValue, OverflowWrap, TextLayout,
+        WordBreak,
+    },
+    ui_events::keyboard::{Key, KeyboardEvent, Modifiers, NamedKey},
+    views::{
+        Clip, Decorators, Empty, Label, PlaceholderTextClass, Scroll, Stack,
+        scroll::PropagatePointerWheel,
+    },
+};
+use lapce_core::mode::Mode;
+
+use super::commented::{CommentsShown, ShownComment};
+use crate::{
+    app::clickable_icon,
+    command::{CommandExecuted, LapceCommand, LapceWorkbenchCommand},
+    config::{LapceConfig, color::LapceColor, icon::LapceIcons},
+    editor::{EditorData, view::after_layout},
+    focus_target::FocusTarget,
+    keyed_stack::keyed_stack,
+    keypress::{KeyPressFocus, condition::Condition},
+    text_field::TextField,
+};
+
+/// A box is no higher than this many rows of text, and scrolls from there on.
+const MOST_ROWS: usize = 10;
+const RIGHT_OF_BOX: f64 = 4.0;
+const LEFT_OF_TEXT: f64 = 34.0;
+/// Where the buttons are.
+const RIGHT_OF_TEXT: f64 = 66.0;
+/// What a field leaves for the caret at the end of a full row.
+const CARET_ROOM: f64 = 2.0;
+
+/// How many rows a comment's box has, without a view: from the text and the width.
+#[derive(Default)]
+pub struct BoxRows {
+    /// What the counts are for.
+    font: (String, usize, u64),
+    of_text: HashMap<String, usize>,
+}
+
+impl BoxRows {
+    /// `width` is that of the editor's text.
+    pub fn count(
+        &mut self,
+        comment: &ShownComment,
+        width: f64,
+        config: &LapceConfig,
+    ) -> usize {
+        // Half a row over the text and half a row under it.
+        if comment.is_deleted {
+            return 2;
+        }
+        let over = has_head(comment) as usize + comment.old_line().is_some() as usize;
+        let under = comment.is_open as usize;
+        1 + over + self.text(&comment.text, width, config) + under
+    }
+
+    fn text(&mut self, text: &str, width: f64, config: &LapceConfig) -> usize {
+        let width = text_width(width) - CARET_ROOM;
+        let font = (
+            config.ui.font_family.clone(),
+            config.ui.font_size(),
+            width.to_bits(),
+        );
+        if self.font != font {
+            self.font = font;
+            self.of_text.clear();
+        }
+        if let Some(rows) = self.of_text.get(text) {
+            return *rows;
+        }
+        let rows = text.split('\n').map(|line| rows_of(line, width, config));
+        let rows = rows.sum::<usize>().clamp(1, MOST_ROWS);
+        self.of_text.insert(text.to_string(), rows);
+        rows
+    }
+}
+
+fn text_width(width: f64) -> f64 {
+    (width - RIGHT_OF_BOX - LEFT_OF_TEXT - RIGHT_OF_TEXT).max(40.0)
+}
+
+fn rows_of(line: &str, width: f64, config: &LapceConfig) -> usize {
+    let family: Vec<FamilyOwned> =
+        FamilyOwned::parse_list(&config.ui.font_family).collect();
+    let attrs = Attrs::new()
+        .family(&family)
+        .font_size(config.ui.font_size() as f32);
+    let mut layout = TextLayout::new();
+    layout.set_overflow_wrap(OverflowWrap::BreakWord);
+    layout.set_size(width as f32, f32::MAX);
+    layout.set_text(line, AttrsList::new(attrs), None);
+    layout.visual_line_count().max(1)
+}
+
+/// The lines it is about stand over it if they are several, or not of the text that is there.
+fn has_head(comment: &ShownComment) -> bool {
+    !comment.is_about_one_line()
+}
+
+/// The boxes over the text of an editor.
+pub struct CommentLayer {
+    editor: EditorData,
+}
+
+impl CommentLayer {
+    pub fn new(editor: EditorData) -> Self {
+        Self { editor }
+    }
+}
+
+impl IntoView for CommentLayer {
+    type V = Clip;
+    type Intermediate = Clip;
+
+    fn into_intermediate(self) -> Clip {
+        let Self { editor } = self;
+        let of = editor.clone();
+        let each = move || {
+            let Some((rows, side)) = of.tracked_diff_rows() else {
+                return Vec::new();
+            };
+            let Some(comments) = of.comments.get() else {
+                return Vec::new();
+            };
+            let shown = comments.shown();
+            let is_one = of.doc_signal().get().is_of_both();
+            let indices = rows.with(|rows| {
+                let own = rows.boxes().filter(|at| is_one || at.side == side);
+                own.map(|at| at.index).collect::<Vec<_>>()
+            });
+            shown.with(|shown| {
+                let ids = indices.into_iter().filter_map(|i| shown.get(i));
+                let ids = ids.map(|of| (of.id.clone(), comments.clone()));
+                ids.collect::<Vec<_>>()
+            })
+        };
+        let viewport = editor.viewport();
+        Clip::new()
+            .children(
+                keyed_stack(
+                    each,
+                    |(id, _)| id.clone(),
+                    move |(id, comments)| CommentBox {
+                        editor: editor.clone(),
+                        comments,
+                        id,
+                    },
+                )
+                .style(|s| s.size_full()),
+            )
+            .style(move |s| {
+                let is_there = viewport.with(|viewport| viewport.width() > 0.0);
+                s.absolute()
+                    .size_full()
+                    .pointer_events_none()
+                    .apply_if(!is_there, |s| s.hide())
+            })
+            .debug_name("Comments")
+    }
+}
+
+/// What of a comment is shown.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum State {
+    Written,
+    Open,
+    Deleted,
+}
+
+/// The box of one comment.
+struct CommentBox {
+    editor: EditorData,
+    comments: CommentsShown,
+    id: String,
+}
+
+impl CommentBox {
+    /// The comment while it is shown.
+    fn comment(&self) -> Memo<Option<ShownComment>> {
+        let (shown, id) = (self.comments.shown(), self.id.clone());
+        Memo::new(move |_| {
+            shown.with(|shown| shown.iter().find(|of| of.id == id).cloned())
+        })
+    }
+
+    /// The top of its rows in the editor's content, and how high they are.
+    fn place(&self) -> Memo<Option<(f64, f64)>> {
+        let editor = self.editor.clone();
+        let (shown, id) = (self.comments.shown(), self.id.clone());
+        let config = editor.common.config;
+        Memo::new(move |_| {
+            let index = shown
+                .with(|shown| shown.iter().position(|of| of.id == id))?;
+            let (rows, _) = editor.tracked_diff_rows()?;
+            let at = rows
+                .with(|rows| rows.boxes().find(|at| at.index == index))?;
+            let line = config.get().editor.line_height() as f64;
+            Some((at.top as f64 * line, at.height as f64 * line))
+        })
+    }
+
+    /// Scrolls the box into view as it is opened and as it grows.
+    fn keep_open_in_view(
+        &self,
+        state: Memo<State>,
+        place: Memo<Option<(f64, f64)>>,
+    ) {
+        let height = Memo::new(move |_| {
+            let is_open = state.get() == State::Open;
+            place.get().map(|(_, height)| height).filter(|_| is_open)
+        });
+        let editor = self.editor.clone();
+        Effect::new(move |_| {
+            if height.get().is_none() {
+                return;
+            }
+            let of = editor.clone();
+            after_layout(&editor, move || {
+                let view = of.viewport().get_untracked();
+                let Some((top, height)) = place.get_untracked() else {
+                    return;
+                };
+                // The line that it stands under is in view too, if there is room.
+                let line = of.line_height();
+                let above = if height + line <= view.height() { line } else { 0.0 };
+                let y = view
+                    .y0
+                    .max(top + height - view.height())
+                    .min(top - above)
+                    .max(0.0);
+                if y != view.y0 {
+                    of.scroll_to().set(Some(Vec2::new(view.x0, y)));
+                }
+            });
+        });
+    }
+
+    fn head(
+        &self,
+        comment: Memo<Option<ShownComment>>,
+    ) -> impl View + use<> {
+        let config = self.editor.common.config;
+        let row = move |text: Memo<Option<String>>| {
+            Label::new(move || text.get().unwrap_or_default()).style(move |s| {
+                let config = config.get();
+                s.color(config.color(LapceColor::PANEL_FOREGROUND_DIM))
+                    .height(config.editor.line_height() as f32)
+                    .text_ellipsis()
+                    .apply_if(text.get().is_none(), |s| s.hide())
+            })
+        };
+        let lines = Memo::new(move |_| {
+            comment.with(|comment| {
+                let comment = comment.as_ref().filter(|of| has_head(of))?;
+                Some(comment.lines())
+            })
+        });
+        let old = Memo::new(move |_| {
+            comment.with(|comment| {
+                let comment = comment.as_ref()?;
+                let line = comment.old_line()?;
+                Some(match has_head(comment) {
+                    true => format!("The first line was: {line}"),
+                    false => format!("The line was: {line}"),
+                })
+            })
+        });
+        Stack::vertical()
+            .children((row(lines), row(old)))
+            .style(|s| s.min_width(0.0).max_width_full())
+    }
+
+    fn number(
+        &self,
+        comment: Memo<Option<ShownComment>>,
+    ) -> impl View + use<> {
+        let config = self.editor.common.config;
+        Label::new(move || {
+            let number = comment.with(|of| of.as_ref().and_then(|of| of.number));
+            number.map(|number| number.to_string()).unwrap_or_default()
+        })
+        .style(move |s| {
+            let config = config.get();
+            s.color(config.color(LapceColor::PANEL_FOREGROUND_DIM))
+                .width(LEFT_OF_TEXT)
+                .justify_center()
+                .height(config.editor.line_height() as f32)
+        })
+    }
+
+    fn written(&self, comment: Memo<Option<ShownComment>>) -> AnyView {
+        let config = self.editor.common.config;
+        // As the field has them: each line by itself.
+        let lines = Memo::new(move |_| {
+            let text = comment.with(|of| {
+                of.as_ref().map(|of| of.text.clone()).unwrap_or_default()
+            });
+            let lines = text.split('\n').map(str::to_string).enumerate();
+            lines.collect::<Vec<_>>()
+        });
+        let text = keyed_stack(
+            move || lines.get(),
+            |line| line.clone(),
+            move |(_, line)| {
+                Label::new(move || line.clone()).style(move |s| {
+                    let line = config.get().editor.line_height();
+                    s.min_height(line as f32)
+                        .width_full()
+                        .text_overflow(TextOverflow::Wrap {
+                            overflow_wrap: OverflowWrap::BreakWord,
+                            word_break: WordBreak::Normal,
+                        })
+                })
+            },
+        )
+        .style(|s| s.flex_col().width_full().padding_right(CARET_ROOM));
+        Scroll::new(text)
+            .style(|s| {
+                s.width_full()
+                    .flex_grow(1.0)
+                    .flex_basis(0.0)
+                    .min_height(0.0)
+                    .set(PropagatePointerWheel, true)
+            })
+            .into_any()
+    }
+
+    fn field(&self) -> AnyView {
+        let common = self.editor.common.clone();
+        let config = common.config;
+        let Some(open) = Effect::untrack(|| common.commented.open()) else {
+            return Empty::new().into_any();
+        };
+        let field = TextField::new(
+            open.text,
+            "Comment",
+            FocusTarget::Comment(open.editor),
+            common.clone(),
+        )
+        .multiline()
+        .style(move |s| {
+            let config = config.get();
+            let dim = config.color(LapceColor::PANEL_FOREGROUND_DIM);
+            s.width_full()
+                .flex_grow(1.0)
+                .flex_basis(0.0)
+                .min_height(0.0)
+                .border(0.0)
+                .padding(0.0)
+                .outline(0.0)
+                .background(config.color(LapceColor::PANEL_BACKGROUND))
+                .color(config.color(LapceColor::PANEL_FOREGROUND))
+                .class(PlaceholderTextClass, move |s| s.color(dim))
+        });
+        let done = Stack::horizontal()
+            .children((
+                Label::new("Done"),
+                Label::new("Esc").style(move |s| {
+                    let dim = LapceColor::PANEL_FOREGROUND_DIM;
+                    s.margin_left(6.0).color(config.get().color(dim))
+                }),
+            ))
+            .on_event_stop(listener::Click, move |_, _| common.commented.close())
+            .semantics(|node| {
+                node.set_role(Role::Button);
+                node.set_label("Done");
+            })
+            .style(move |s| {
+                s.height(config.get().editor.line_height() as f32)
+                    .items_center()
+                    .selectable(false)
+                    .cursor(CursorStyle::Pointer)
+            });
+        Stack::vertical()
+            .children((field, done))
+            .style(|s| s.size_full().min_height(0.0))
+            .into_any()
+    }
+
+    fn buttons(&self) -> impl View + use<> {
+        let config = self.editor.common.config;
+        let work = self.editor.common.commented;
+        let edit = {
+            let (id, editor) = (self.id.clone(), self.editor.id());
+            let comments = self.comments.clone();
+            move || comments.open(&id, editor)
+        };
+        let id = self.id.clone();
+        let delete = move || work.change(&id, |comment| comment.delete());
+        Stack::horizontal()
+            .children((
+                clickable_icon(
+                    || LapceIcons::COMMENT_EDIT,
+                    edit,
+                    || false,
+                    || false,
+                    || "Edit Comment",
+                    config,
+                ),
+                clickable_icon(
+                    || LapceIcons::COMMENT_DELETE,
+                    delete,
+                    || false,
+                    || false,
+                    || "Delete Comment",
+                    config,
+                ),
+            ))
+            .style(move |s| {
+                s.absolute()
+                    .inset_right(8.0)
+                    .height(config.get().editor.line_height() as f32)
+                    .items_center()
+            })
+    }
+
+    fn deleted(&self) -> AnyView {
+        let config = self.editor.common.config;
+        let keypress = self.editor.common.keypress;
+        let work = self.editor.common.commented;
+        let id = self.id.clone();
+        let key = move || {
+            keypress.with(|keypress| {
+                let command: &'static str = LapceWorkbenchCommand::UndoDeleteComment.into();
+                let keymaps = keypress.command_keymaps.get(command)?;
+                let keys = keymaps.first()?.key.iter().map(|key| key.label());
+                Some(keys.collect::<Vec<_>>().join(" "))
+            })
+        };
+        let undo = Stack::horizontal()
+            .children((
+                Label::new("Undo"),
+                Label::new(move || key().unwrap_or_default()).style(move |s| {
+                    let dim = LapceColor::PANEL_FOREGROUND_DIM;
+                    s.margin_left(6.0).color(config.get().color(dim))
+                }),
+            ))
+            .on_event_stop(listener::Click, move |_, _| {
+                work.change(&id, |comment| comment.bring_back());
+            })
+            .semantics(|node| {
+                node.set_role(Role::Button);
+                node.set_label("Undo");
+            })
+            .style(move |s| {
+                let config = config.get();
+                s.margin_left(12.0)
+                    .padding_horiz(6.0)
+                    .border_radius(6.0)
+                    .selectable(false)
+                    .cursor(CursorStyle::Pointer)
+                    .hover(|s| {
+                        s.background(
+                            config.color(LapceColor::PANEL_HOVERED_BACKGROUND),
+                        )
+                    })
+            });
+        Stack::horizontal()
+            .children((Label::new("Comment deleted."), undo))
+            .style(move |s| {
+                s.items_center()
+                    .height(config.get().editor.line_height() as f32)
+            })
+            .into_any()
+    }
+
+    fn body(&self, state: State, comment: Memo<Option<ShownComment>>) -> AnyView {
+        let text = match state {
+            State::Deleted => self.deleted(),
+            State::Written => self.written(comment),
+            State::Open => self.field(),
+        };
+        let is_deleted = state == State::Deleted;
+        let head = (!is_deleted).then(|| self.head(comment).into_any());
+        let buttons =
+            (state == State::Written).then(|| self.buttons().into_any());
+        let column = Stack::vertical()
+            .children(Vec::from_iter(head))
+            .children(text)
+            .style(|s| {
+                s.height_full()
+                    .flex_grow(1.0)
+                    .flex_basis(0.0)
+                    .min_width(0.0)
+                    .padding_right(RIGHT_OF_TEXT)
+            });
+        Stack::horizontal()
+            .children(self.number(comment))
+            .children(column)
+            .children(Vec::from_iter(buttons))
+            .style(|s| s.size_full())
+            .into_any()
+    }
+}
+
+/// Whether a key in the open box is done with it.
+pub fn closes(key: &KeyboardEvent) -> bool {
+    match &key.key {
+        Key::Named(NamedKey::Escape) => key.modifiers.is_empty(),
+        Key::Named(NamedKey::Enter) => {
+            key.modifiers == Modifiers::CONTROL
+                || cfg!(target_os = "macos") && key.modifiers == Modifiers::META
+        }
+        _ => false,
+    }
+}
+
+impl IntoView for CommentBox {
+    type V = Stack;
+    type Intermediate = Stack;
+
+    fn into_intermediate(self) -> Stack {
+        let comment = self.comment();
+        let place = self.place();
+        let state = Memo::new(move |_| {
+            comment.with(|comment| match comment {
+                Some(of) if of.is_deleted => State::Deleted,
+                Some(of) if of.is_open => State::Open,
+                _ => State::Written,
+            })
+        });
+        let config = self.editor.common.config;
+        let viewport = self.editor.viewport();
+        let text = self.editor.editor.clone();
+        let work = self.editor.common.commented;
+        let editor = self.editor.id();
+        let id = self.id.clone();
+        let comments = self.comments.clone();
+        self.keep_open_in_view(state, place);
+        Stack::new()
+            .children_from(
+                move || state.get(),
+                move |state| self.body(state, comment),
+            )
+            // A key that the field has no use for.
+            .on_event(listener::KeyDown, move |_, key| {
+                match closes(key) && state.get_untracked() == State::Open {
+                    true => {
+                        work.close();
+                        EventPropagation::Stop
+                    }
+                    false => EventPropagation::Continue,
+                }
+            })
+            .on_event_stop(listener::PointerDown, |_, _| {})
+            .on_event_stop(listener::DoubleClick, move |_, _| {
+                if state.get_untracked() == State::Written {
+                    comments.open(&id, editor);
+                }
+            })
+            .on_event(listener::PointerWheel, move |cx, _| {
+                crate::pointer::wheel_to_text(cx, &text)
+            })
+            .semantics(move |node| {
+                node.set_role(Role::Group);
+                node.set_label(comment.with(|of| {
+                    of.as_ref().map(name_of).unwrap_or_default()
+                }));
+            })
+            .style(move |s| {
+                let Some((top, height)) = place.get() else {
+                    return s.hide();
+                };
+                let config = config.get();
+                let viewport = viewport.get();
+                let is_open = state.get() == State::Open;
+                let is_in_view = top < viewport.y1 && top + height > viewport.y0;
+                let line = config.editor.line_height() as f64;
+                let border = match is_open {
+                    true => LapceColor::EDITOR_CARET,
+                    false => LapceColor::LAPCE_BORDER,
+                };
+                s.absolute()
+                    .margin_top(top - viewport.y0)
+                    .width((viewport.width() - RIGHT_OF_BOX).max(0.0))
+                    .height(height)
+                    .padding_vert(line / 2.0 - 1.0)
+                    .border(1.0)
+                    .border_radius(6.0)
+                    .border_color(config.color(border))
+                    .background(config.color(LapceColor::PANEL_BACKGROUND))
+                    .color(config.color(LapceColor::PANEL_FOREGROUND))
+                    .font_family(config.ui.font_family.clone())
+                    .font_size(config.ui.font_size() as f32)
+                    .line_height(LineHeightValue::Pt(line as f32))
+                    .cursor(CursorStyle::Default)
+                    .pointer_events_auto()
+                    // The open one keeps the focus out of sight.
+                    .apply_if(!is_in_view && !is_open, |s| s.hide())
+            })
+            .debug_name("Comment")
+    }
+}
+
+/// What a screen reader calls it: "Comment 2 on lines 99 to 104".
+fn name_of(comment: &ShownComment) -> String {
+    let mut lines = comment.lines();
+    if let Some(first) = lines.get_mut(..1) {
+        first.make_ascii_lowercase();
+    }
+    let lines = match lines.starts_with("removed") {
+        true => {
+            let word = if comment.is_about_one_line() { "line" } else { "lines" };
+            lines.replacen("removed", &format!("removed {word}"), 1)
+        }
+        false => lines,
+    };
+    let number = comment.number.map(|number| format!(" {number}"));
+    format!("Comment{} on {lines}", number.unwrap_or_default())
+}
+
+/// Hears the keys that the field of an open comment leaves. They run commands of the window tab, and
+/// none of the text behind it.
+#[derive(Debug)]
+pub struct OpenBoxKeys;
+
+impl KeyPressFocus for OpenBoxKeys {
+    fn get_mode(&self) -> Mode {
+        Mode::Insert
+    }
+
+    fn check_condition(&self, _condition: Condition) -> bool {
+        false
+    }
+
+    fn run_command(
+        &self,
+        _command: &LapceCommand,
+        _count: Option<usize>,
+        _mods: Modifiers,
+    ) -> CommandExecuted {
+        CommandExecuted::No
+    }
+
+    fn receive_char(&self, _c: &str) {}
+
+    fn takes_text(&self) -> bool {
+        false
+    }
+}

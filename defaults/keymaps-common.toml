@@ -777,3 +777,13 @@ when = "review_on"
 key = "s"
 command = "next_diff_view"
 when = "review_on && diff_focus"
+
+[[keymaps]]
+key = "c"
+command = "comment"
+when = "review_on"
+
+[[keymaps]]
+key = "u"
+command = "undo_delete_comment"
+when = "review_on && comment_deleted"

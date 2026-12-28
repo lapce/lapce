@@ -61,7 +61,10 @@ use crate::{
     },
     keypress::{EventRef, KeyPressData, KeyPressHandle},
     panel::implementation_view::ReferencesRoot,
-    review::turn::{Compared, DiffOrigin},
+    review::{
+        comment_box::OpenBoxKeys,
+        turn::{Compared, DiffOrigin},
+    },
     window_tab::{CommonData, Focus, WindowTabData},
 };
 
@@ -589,6 +592,9 @@ impl MainSplitData {
         keypress: &KeyPressData,
     ) -> Option<KeyPressHandle> {
         let editor = self.key_editor()?;
+        if self.is_box_open_in(&editor) {
+            return Some(keypress.key_down(event, &OpenBoxKeys));
+        }
         let handle = if editor.is_read() {
             let event = event.into();
             let [reader, other] = [true, false].map(|is_character| Reading {
@@ -634,7 +640,18 @@ impl MainSplitData {
                 FocusTarget::Find(editor.id())
             });
         }
+        if self.common.commented.is_open_in(editor.id()) {
+            return Some(FocusTarget::Comment(editor.id()));
+        }
         Some(FocusTarget::Editor(editor.id()))
+    }
+
+    /// Whether the keys of `editor` go to the comment that is open there, untracked.
+    pub fn is_box_open_in(&self, editor: &EditorData) -> bool {
+        let has_find_focus = self.common.find.visual.get_untracked()
+            && editor.find_focus.get_untracked();
+        !has_find_focus
+            && Effect::untrack(|| self.common.commented.is_open_in(editor.id()))
     }
 
     /// Makes the editor tab showing `child` active with it, untracked. False when no editor tab
