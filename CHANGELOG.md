@@ -75,6 +75,7 @@
 - Fix the caret being out of sight at every other letter in a commit message higher than its box
 - Fix the caret being out of sight in a split that is lower than `cursor-surrounding-lines` asks for
 - Fix the scroll bar and the end of a file whose lines are wrapped lagging behind while it is scrolled
+- Fix the text going up by a whole line at a step of the wheel or the touchpad where lines above are wrapped and were not shown yet
 - Fix a diff that stood far down being blank, or going to other lines, after a change of the font size or the line height
 - Fix carets, errors, breakpoints and the view losing their lines when a formatter, a paste or its undo replaces the whole text of a file
 - Fix a crash on Windows when a workspace is closed while a plugin still waits for its language server to start
@@ -127,7 +128,7 @@
 - Fix a plugin that exits taking Lapce with it on Windows, unsaved text and all. One that exits or panics now ends alone, on every system, and the language servers it has started run on
 - Fix an update of a plugin that fails and leaves the plugin stopped, with its folder empty or half written: the old version runs on until the new one is whole. A plugin that is off stays off when it is updated
 - Fix a plugin whose uninstall failed during its update staying at "Installing": it says that the update has ended too
-- "Restart to update" asks about unsaved text, as quitting does. It ended Lapce without a word, and the text of a window that no session keeps was lost
+- "Restart to update" asks about unsaved text, as quitting does, once nobody has typed for a second. It ended Lapce without a word, and the text of a window that no session keeps was lost
 - An update that fails says why, and leaves the Lapce that runs as it is. On macOS it deleted Lapce.app before it copied the new one. The new version is tried before it is put in place
 - After an update Lapce comes back with its `--profile-dir`, `--offline`, `--disable-plugins` and `--plugin-path`
 - The packages for Fedora offer no update, which the system's package manager brings

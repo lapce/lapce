@@ -23,7 +23,7 @@ use clap::Parser;
 use floem::{
     IntoView, ParentView, View,
     accesskit::Role,
-    event::{EventCallbackConfig, EventPropagation, Phases, listener},
+    event::{EventCallbackConfig, EventPropagation, ImeEvent, Phases, listener},
     menu::{Accelerator, Menu},
     peniko::{
         Color,
@@ -119,6 +119,7 @@ use crate::{
     text_input::TextInputBuilder,
     title::{title, window_controls_view},
     tracing::*,
+    typing::Typing,
     update::ReleaseInfo,
     window::{TabsInfo, WindowData, WindowInfo},
     window_tab::{Focus, WindowMessage, WindowTabData},
@@ -219,6 +220,7 @@ pub struct AppData {
     pub plugin_paths: Arc<Vec<PathBuf>>,
     /// What Lapce was last asked to leave for.
     pub leaving: Leaving,
+    pub typing: Typing,
 }
 
 impl AppData {
@@ -279,6 +281,7 @@ impl AppData {
             config: scope.create_rw_signal(Arc::new(config)),
             plugin_paths,
             leaving: Rc::default(),
+            typing: Typing::default(),
         };
         let app = app_data.create_windows(app, db.clone(), paths);
         {
@@ -377,6 +380,7 @@ impl AppData {
                 }
             }
             AppCommand::WindowClosed(window_id) => {
+                self.typing.compose(window_id, false);
                 if self.app_terminated.get_untracked() {
                     return;
                 }
@@ -782,14 +786,18 @@ impl AppData {
         let complete_window_data = window_data.clone();
         let ime_allowed = window_data.common.ime_allowed;
 
+        let (typing, composing) = (self.typing.clone(), self.typing.clone());
+        let capture = || EventCallbackConfig {
+            phases: Phases::CAPTURE,
+        };
+
         view.window_scale(move || window_scale.get())
             .style(|s| s.focusable())
             .on_event_with_config(
                 listener::KeyDown,
-                EventCallbackConfig {
-                    phases: Phases::CAPTURE,
-                },
+                capture(),
                 move |cx, key_event| {
+                    typing.key();
                     let tab = capture_window_data.active_window_tab();
                     let taken = tab.is_some_and(|tab| {
                         let holder =
@@ -807,6 +815,26 @@ impl AppData {
                     }
                 },
             )
+            .on_event_with_config(listener::ImePreedit, capture(), {
+                let typing = composing.clone();
+                move |_, event| {
+                    let composes = matches!(event, ImeEvent::Preedit { text, .. } if !text.is_empty());
+                    typing.compose(window_id, composes);
+                    EventPropagation::Continue
+                }
+            })
+            .on_event_with_config(listener::ImeCommit, capture(), {
+                let typing = composing.clone();
+                move |_, _| {
+                    typing.compose(window_id, false);
+                    typing.key();
+                    EventPropagation::Continue
+                }
+            })
+            // A composition ends without a word as its window loses the keys.
+            .on_event_cont(listener::WindowLostFocus, move |_, _| {
+                composing.compose(window_id, false);
+            })
             .on_event_stop(listener::KeyDown, move |cx, key_event| {
                 // floem's default for a key (Tab and Alt+arrow focus moves, Enter and Space
                 // clicks) acts only where Lapce neither handles the key nor routes every key.
