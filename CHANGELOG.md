@@ -37,6 +37,8 @@
 - Fix a letter typed over selections that touch leaving a single caret, and a closing bracket typed over a selection not taking its place
 - Fix a list going back to a row that was cut off when it is scrolled right after a click on that row
 - With an input method, its list of candidates is right below the line on macOS, and not 600 pixels further down or in the window's corner
+- Fix a commit taking files that are unticked in Source Control, where a change of theirs was staged. They stay staged
+- Fix a commit in the middle of a merge not being a merge of the two branches
 - Fix a commit in a sparse checkout deleting the files that are not checked out. They are no longer in the list of changes either
 - Fix a crash with "RefCell already borrowed" on typing at the end of a long file whose lines are wrapped
 - Fix a crash on splitting an editor at the end of a long file whose lines are wrapped

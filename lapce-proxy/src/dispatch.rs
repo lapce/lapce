@@ -1,6 +1,7 @@
 use std::{
     collections::{HashMap, HashSet, VecDeque},
-    fs, io,
+    fs,
+    io::{self, Write as _},
     path::{Component, Path, PathBuf},
     sync::{
         Arc,
@@ -2088,6 +2089,8 @@ pub(crate) fn is_taken_as_unchanged(index: &Index, path: &Path) -> bool {
     })
 }
 
+/// The commit that `git commit --only` makes of the files of `diffs`: what is staged of others stays
+/// staged. A merge and a picked commit, where git refuses that, go in with all that is staged.
 fn git_commit(
     workspace_path: &Path,
     message: &str,
@@ -2095,6 +2098,23 @@ fn git_commit(
 ) -> Result<()> {
     let files = WorkspaceRepository::of(workspace_path)?;
     let repo = &files.repo;
+    let signature = repo.signature().map_err(|e| match e.code() {
+        NotFound => anyhow!(
+            "No user.name and/or user.email configured for this git repository."
+        ),
+        _ => anyhow!("Error while creating commit's signature: {}", e.message()),
+    })?;
+    let mut parents = match repo.head() {
+        Ok(head) => vec![head.peel_to_commit()?],
+        Err(e) if e.code() == git2::ErrorCode::UnbornBranch => vec![],
+        Err(e) => return Err(e.into()),
+    };
+    let merged = merged_commits(repo)?;
+    let is_whole =
+        !merged.is_empty() || repo.path().join("CHERRY_PICK_HEAD").exists();
+    let head = parents.first().map(|head| head.tree()).transpose()?;
+    parents.extend(merged);
+
     let mut index = files.index()?;
     // The list can be older than what is left out.
     let is_left_out = |index: &Index, path: &Path| {
@@ -2128,37 +2148,104 @@ fn git_commit(
             _ => {}
         }
     }
-    index.write()?;
-    let tree = index.write_tree()?;
+    let tree = if is_whole {
+        index.write_tree()?
+    } else {
+        let mut committed = Index::new()?;
+        if let Some(head) = head {
+            committed.read_tree(&head)?;
+        }
+        let ticked = diffs
+            .iter()
+            .flat_map(|diff| match diff {
+                FileDiff::Renamed { old, new, .. } => vec![old, new],
+                FileDiff::Modified(path)
+                | FileDiff::Added(path)
+                | FileDiff::Deleted(path) => vec![path],
+            })
+            .map(|path| files.path_in_git(path))
+            .collect::<Result<Vec<_>>>()?;
+        for path in &ticked {
+            committed.remove_path(path)?;
+        }
+        for entry in ticked.iter().filter_map(|path| index.get_path(path, 0)) {
+            committed.add(&entry)?;
+        }
+        committed.write_tree_to(repo)?
+    };
     let tree = repo.find_tree(tree)?;
 
-    match repo.signature() {
-        Ok(signature) => {
-            let parents = repo
-                .head()
-                .and_then(|head| Ok(vec![head.peel_to_commit()?]))
-                .unwrap_or(vec![]);
-            let parents_refs = parents.iter().collect::<Vec<_>>();
-
-            repo.commit(
-                Some("HEAD"),
-                &signature,
-                &signature,
-                message,
-                &tree,
-                &parents_refs,
-            )?;
-            Ok(())
+    // The index goes first, as another program can hold it.
+    let index_file = index.path().context("The index has no file")?.to_path_buf();
+    let before = match fs::read(&index_file) {
+        Ok(before) => Some(before),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.into()),
+    };
+    index.write()?;
+    let parents = parents.iter().collect::<Vec<_>>();
+    let commit = repo.commit(
+        Some("HEAD"),
+        &signature,
+        &signature,
+        message,
+        &tree,
+        &parents,
+    );
+    if let Err(e) = commit {
+        let put_back = match before {
+            Some(before) => put_index_back(&index_file, &before),
+            None => fs::remove_file(&index_file),
+        };
+        if let Err(e) = put_back {
+            tracing::error!("Failed to put git's index back: {e}");
         }
-        Err(e) => match e.code() {
-            NotFound => Err(anyhow!(
-                "No user.name and/or user.email configured for this git repository."
-            )),
-            _ => Err(anyhow!(
-                "Error while creating commit's signature: {}",
-                e.message()
-            )),
-        },
+        return Err(e.into());
+    }
+    end_what_was_committed(repo);
+    Ok(())
+}
+
+/// The commits that are being merged into the current one.
+fn merged_commits(repo: &Repository) -> Result<Vec<git2::Commit<'_>>> {
+    match fs::read_to_string(repo.path().join("MERGE_HEAD")) {
+        Ok(ids) => ids
+            .lines()
+            .map(|id| Ok(repo.find_commit(Oid::from_str(id)?)?))
+            .collect(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(vec![]),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// By way of git's own lock, as other programs read and write the index.
+fn put_index_back(index: &Path, content: &[u8]) -> io::Result<()> {
+    let lock = index.with_added_extension("lock");
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&lock)?
+        .write_all(content)?;
+    fs::rename(&lock, index)
+}
+
+/// Removes the files by which git knows of a merge, a picked or a reverted commit, as git does after
+/// a commit. `Repository::cleanup_state` would end a rebase and a bisection too.
+fn end_what_was_committed(repo: &Repository) {
+    for name in [
+        "MERGE_HEAD",
+        "MERGE_MODE",
+        "MERGE_MSG",
+        "SQUASH_MSG",
+        "AUTO_MERGE",
+        "CHERRY_PICK_HEAD",
+        "REVERT_HEAD",
+    ] {
+        if let Err(e) = fs::remove_file(repo.path().join(name))
+            && e.kind() != io::ErrorKind::NotFound
+        {
+            tracing::error!("Failed to remove {name}: {e}");
+        }
     }
 }
 
@@ -3990,6 +4077,279 @@ mod tests {
         let told = messages_after(root, |proxy| proxy.handle_request(1, commit));
         assert_told(&told, "Git Commit failure: ", "sdir");
         assert_eq!(repo.head().unwrap().target(), before);
+    }
+
+    /// One of a.txt, b.txt and c.txt, after `change`.
+    fn changed_by(change: fn(&Path)) -> (tempfile::TempDir, git2::Repository) {
+        let (folder, repo) = repository(&["a.txt", "b.txt", "c.txt"]);
+        change(folder.path());
+        (folder, repo)
+    }
+
+    /// What a commit leaves: its files and number of parents, git's index, and `git status` with
+    /// what goes on there.
+    fn left(root: &Path) -> [String; 4] {
+        let parents = ["log", "-1", "--format=%P"];
+        let parents = git(root, &parents, None).split_whitespace().count();
+        [
+            git(root, &["ls-tree", "-r", "HEAD"], None),
+            parents.to_string(),
+            git(root, &["ls-files", "--stage"], None),
+            git(root, &["status", "--untracked-files=all"], None),
+        ]
+    }
+
+    /// As `git commit --only` has them.
+    #[test]
+    fn a_commit_has_the_ticked_files_alone() {
+        use FileDiff::*;
+        type Case = (
+            &'static str,
+            fn(&Path),
+            fn(&Path) -> Vec<FileDiff>,
+            &'static [&'static str],
+        );
+        let cases: [Case; 13] = [
+            (
+                "another one is staged",
+                |root| {
+                    write(root, "a.txt", "staged");
+                    write(root, "new.txt", "staged");
+                    git(root, &["add", "."], None);
+                    write(root, "b.txt", "edited");
+                },
+                |root| vec![Modified(root.join("b.txt"))],
+                &["b.txt"],
+            ),
+            (
+                "another one is staged and edited again",
+                |root| {
+                    write(root, "a.txt", "staged");
+                    git(root, &["add", "."], None);
+                    write(root, "a.txt", "edited again");
+                    write(root, "b.txt", "edited");
+                },
+                |root| vec![Modified(root.join("b.txt"))],
+                &["b.txt"],
+            ),
+            (
+                "it is staged and edited again",
+                |root| {
+                    write(root, "a.txt", "staged");
+                    git(root, &["add", "."], None);
+                    write(root, "a.txt", "edited again");
+                },
+                |root| vec![Modified(root.join("a.txt"))],
+                &["a.txt"],
+            ),
+            (
+                "another one is removed by git rm",
+                |root| {
+                    git(root, &["rm", "a.txt"], None);
+                    write(root, "b.txt", "edited");
+                },
+                |root| vec![Modified(root.join("b.txt"))],
+                &["b.txt"],
+            ),
+            (
+                "it is removed by git rm",
+                |root| {
+                    git(root, &["rm", "a.txt"], None);
+                    write(root, "b.txt", "staged");
+                    git(root, &["add", "."], None);
+                },
+                |root| vec![Deleted(root.join("a.txt"))],
+                &["a.txt"],
+            ),
+            (
+                "it is deleted on disk",
+                |root| {
+                    fs::remove_file(root.join("a.txt")).unwrap();
+                    git(root, &["rm", "b.txt"], None);
+                },
+                |root| vec![Deleted(root.join("a.txt"))],
+                &["a.txt"],
+            ),
+            (
+                "a rename",
+                |root| {
+                    git(root, &["mv", "a.txt", "new.txt"], None);
+                    git(root, &["rm", "b.txt"], None);
+                },
+                |root| {
+                    vec![Renamed {
+                        old: root.join("a.txt"),
+                        new: root.join("new.txt"),
+                        edited: false,
+                    }]
+                },
+                &["a.txt", "new.txt"],
+            ),
+            (
+                "the old side of a rename",
+                |root| drop(git(root, &["mv", "a.txt", "new.txt"], None)),
+                |root| vec![Deleted(root.join("a.txt"))],
+                &["a.txt"],
+            ),
+            (
+                "the new side of a rename",
+                |root| drop(git(root, &["mv", "a.txt", "new.txt"], None)),
+                |root| vec![Added(root.join("new.txt"))],
+                &["new.txt"],
+            ),
+            (
+                "a new file",
+                |root| {
+                    write(root, "sub/new.txt", "new");
+                    write(root, "other.txt", "new");
+                    git(root, &["add", "."], None);
+                },
+                |root| vec![Added(root.join("sub/new.txt"))],
+                &["sub/new.txt"],
+            ),
+            (
+                "a file in a folder at the place of a file",
+                |root| {
+                    git(root, &["rm", "a.txt"], None);
+                    write(root, "a.txt/in", "new");
+                    write(root, "b.txt", "staged");
+                    git(root, &["add", "."], None);
+                },
+                |root| vec![Added(root.join("a.txt/in"))],
+                &["a.txt/in"],
+            ),
+            (
+                "the first commit",
+                |root| drop(git(root, &["update-ref", "-d", "HEAD"], None)),
+                |root| vec![Added(root.join("a.txt"))],
+                &["a.txt"],
+            ),
+            (
+                "while a commit is reverted",
+                |root| {
+                    git(root, &["update-ref", "REVERT_HEAD", "HEAD"], None);
+                    write(root, "a.txt", "staged");
+                    git(root, &["add", "."], None);
+                    write(root, "b.txt", "edited");
+                },
+                |root| vec![Modified(root.join("b.txt"))],
+                &["b.txt"],
+            ),
+        ];
+        for (what, change, ticked, paths) in cases {
+            let args = ["commit", "--message=The ticked", "--only", "--"];
+            let (by_git, _repo) = changed_by(change);
+            git(by_git.path(), &[&args, paths].concat(), None);
+            let (folder, _repo) = changed_by(change);
+            let root = folder.path();
+            git_commit(root, "The ticked", ticked(root)).unwrap();
+            assert_eq!(left(root), left(by_git.path()), "{what}");
+        }
+    }
+
+    #[test]
+    fn a_new_file_that_git_does_not_know_is_committed_alone() {
+        let (folder, repo) = changed_by(|root| {
+            write(root, "a.txt", "staged");
+            git(root, &["add", "."], None);
+            write(root, "new.txt", "new");
+            write(root, "other.txt", "new");
+        });
+        let root = folder.path();
+        let ticked = vec![FileDiff::Added(root.join("new.txt"))];
+        git_commit(root, "The ticked", ticked).unwrap();
+        assert_eq!(committed(&repo), ["a.txt", "b.txt", "c.txt", "new.txt"]);
+        let status = git(root, &["status", "--porcelain"], None);
+        assert_eq!(status, "M  a.txt\n?? other.txt\n");
+    }
+
+    /// Where the disk cannot tell that a file is a program, only git's index has it.
+    #[test]
+    fn a_commit_has_a_file_as_the_program_it_is_staged_as() {
+        let (folder, _repo) = changed_by(|root| {
+            git(root, &["config", "core.fileMode", "false"], None);
+            write(root, "a.txt", "edited");
+            let args = ["update-index", "--chmod=+x", "a.txt", "b.txt"];
+            git(root, &args, None);
+        });
+        let root = folder.path();
+        let ticked = vec![FileDiff::Modified(root.join("a.txt"))];
+        git_commit(root, "The ticked", ticked).unwrap();
+        let modes = git(root, &["ls-tree", "HEAD"], None);
+        let modes: Vec<_> = modes.lines().map(|line| &line[..6]).collect();
+        assert_eq!(modes, ["100755", "100644", "100644"]);
+        let status = git(root, &["status", "--porcelain"], None);
+        assert_eq!(status, "M  b.txt\n");
+    }
+
+    /// git itself refuses to commit a part of these.
+    #[test]
+    fn a_merge_and_a_picked_commit_are_committed_whole() {
+        fn begun(root: &Path, args: &[&str]) {
+            git(root, &["checkout", "-q", "-b", "other"], None);
+            write(root, "a.txt", "other");
+            write(root, "new.txt", "other");
+            git(root, &["add", "."], None);
+            git(root, &["commit", "-q", "-m", "other"], None);
+            git(root, &["checkout", "-q", "-"], None);
+            git(root, args, None);
+            write(root, "b.txt", "edited");
+            write(root, "c.txt", "edited");
+        }
+        fn merge(root: &Path) {
+            begun(root, &["merge", "-q", "--no-ff", "--no-commit", "other"]);
+        }
+        fn pick(root: &Path) {
+            begun(root, &["cherry-pick", "--no-commit", "other"]);
+            git(root, &["update-ref", "CHERRY_PICK_HEAD", "other"], None);
+        }
+        let kinds: [(&str, fn(&Path)); 2] = [("merge", merge), ("pick", pick)];
+        for (what, change) in kinds {
+            let (by_git, _repo) = changed_by(change);
+            git(by_git.path(), &["add", "b.txt"], None);
+            git(by_git.path(), &["commit", "-q", "-m", "The ticked"], None);
+            let (folder, repo) = changed_by(change);
+            let root = folder.path();
+            let ticked = vec![FileDiff::Modified(root.join("b.txt"))];
+            git_commit(root, "The ticked", ticked).unwrap();
+            assert_eq!(left(root), left(by_git.path()), "{what}");
+            assert_eq!(repo.state(), git2::RepositoryState::Clean, "{what}");
+        }
+    }
+
+    #[test]
+    fn a_commit_that_fails_leaves_the_index_as_it_was() {
+        let fails: [(&str, fn(&Path)); 3] = [
+            ("nobody to sign it", |root| {
+                git(root, &["config", "--unset", "user.name"], None);
+            }),
+            ("the branch is locked", |root| {
+                let branch = git(root, &["symbolic-ref", "HEAD"], None);
+                write(&root.join(".git"), &format!("{}.lock", branch.trim()), "");
+            }),
+            ("the branch is locked before the first commit", |root| {
+                git(root, &["update-ref", "-d", "HEAD"], None);
+                fs::remove_file(root.join(".git/index")).unwrap();
+                let branch = git(root, &["symbolic-ref", "HEAD"], None);
+                write(&root.join(".git"), &format!("{}.lock", branch.trim()), "");
+            }),
+        ];
+        for (what, fail) in fails {
+            let (folder, repo) = changed_by(|root| {
+                write(root, "a.txt", "staged");
+                git(root, &["add", "."], None);
+                write(root, "b.txt", "edited");
+            });
+            let root = folder.path();
+            fail(root);
+            let index = || fs::read(root.join(".git/index")).ok();
+            let head = || repo.head().ok().and_then(|head| head.target());
+            let before = (index(), head());
+            let ticked = vec![FileDiff::Modified(root.join("b.txt"))];
+            git_commit(root, "The ticked", ticked).unwrap_err();
+            assert!(before == (index(), head()), "{what}");
+            assert!(!root.join(".git/index.lock").exists(), "{what}");
+        }
     }
 
     /// A repository where git ignores case, as on macOS and Windows, with Old.txt now old.txt.
