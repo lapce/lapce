@@ -2,23 +2,24 @@ use std::{ops::Range, path::PathBuf, rc::Rc, sync::Arc};
 
 use floem::{
     ParentView, View,
-    event::listener,
-    reactive::{Memo, ReadSignal, SignalGet, SignalUpdate},
+    accesskit::Role,
+    event::{EventPropagation, listener},
+    kurbo::Rect,
+    prelude::SignalTrack,
+    reactive::{Memo, ReadSignal, RwSignal, SignalGet, SignalUpdate, SignalWith},
     style::{CursorStyle, Style},
+    ui_events::keyboard::{Key, Modifiers, NamedKey},
     views::{Decorators, Label, Scroll, Stack, Svg, VirtualStack},
 };
-use floem_rope::find::CaseMatching;
 use lapce_rpc::proxy::SearchMatch;
 
 use super::{kind::PanelKind, position::PanelPosition};
 use crate::{
-    app::clickable_icon,
-    command::InternalCommand,
     config::{LapceConfig, color::LapceColor, icon::LapceIcons},
-    editor::location::{EditorLocation, EditorPosition},
+    editor::view::search_switches,
+    focus_target::navigable,
     focus_text::focus_text,
-    global_search::{GlobalSearchData, SearchMatchData},
-    listener::Listener,
+    global_search::{GlobalSearchData, ResultRow, SearchMatchData},
     text_input::TextInputBuilder,
     window_tab::{Focus, WindowTabData},
     workspace::LapceWorkspace,
@@ -32,10 +33,6 @@ pub fn global_search_panel(
     let editor = global_search.editor.clone();
     let config = global_search.common.config;
     let workspace = global_search.common.workspace.clone();
-    let internal_command = global_search.common.internal_command;
-    let case_matching = global_search.common.find.case_matching;
-    let whole_word = global_search.common.find.whole_words;
-    let is_regex = global_search.common.find.is_regex;
 
     let focus = global_search.common.focus;
     let is_focused = move || focus.get() == Focus::Panel(PanelKind::Search);
@@ -48,63 +45,21 @@ pub fn global_search_panel(
                         .children((
                             TextInputBuilder::new()
                                 .routed()
-                                .tab_does_nothing()
                                 .is_focused(is_focused)
                                 .build_editor(editor.clone())
                                 .accessible_label("Search")
-                                .style(|s| s.width_full()),
-                            clickable_icon(
-                                || LapceIcons::SEARCH_CASE_SENSITIVE,
-                                move || {
-                                    let new = match case_matching.get_untracked() {
-                                        CaseMatching::Exact => {
-                                            CaseMatching::CaseInsensitive
-                                        }
-                                        CaseMatching::CaseInsensitive => {
-                                            CaseMatching::Exact
-                                        }
-                                    };
-                                    case_matching.set(new);
-                                },
-                                move || case_matching.get() == CaseMatching::Exact,
-                                || false,
-                                || "Case Sensitive",
-                                config,
-                            )
-                            .style(|s| s.padding_vert(4.0)),
-                            clickable_icon(
-                                || LapceIcons::SEARCH_WHOLE_WORD,
-                                move || {
-                                    whole_word.update(|whole_word| {
-                                        *whole_word = !*whole_word;
-                                    });
-                                },
-                                move || whole_word.get(),
-                                || false,
-                                || "Whole Word",
-                                config,
-                            )
-                            .style(|s| s.padding_left(6.0)),
-                            clickable_icon(
-                                || LapceIcons::SEARCH_REGEX,
-                                move || {
-                                    is_regex.update(|is_regex| {
-                                        *is_regex = !*is_regex;
-                                    });
-                                },
-                                move || is_regex.get(),
-                                || false,
-                                || "Use Regex",
-                                config,
-                            )
-                            .style(|s| s.padding_left(6.0)),
+                                .style(|s| {
+                                    s.width_full()
+                                        .min_width(0.0)
+                                        .keyboard_navigable()
+                                }),
+                            search_switches(&global_search.common.find, config),
                         ))
                         .on_event_cont(listener::PointerDown, move |_, _| {
                             focus.set(Focus::Panel(PanelKind::Search));
                         })
                         .style(move |s| {
                             s.width_full()
-                                .padding_right(6.0)
                                 .items_center()
                                 .border(1.0)
                                 .border_radius(6.0)
@@ -114,7 +69,7 @@ pub fn global_search_panel(
                         }),
                 )
                 .style(|s| s.width_full().padding(10.0)),
-            search_result(workspace, global_search, internal_command, config),
+            search_result(workspace, global_search, config),
         ))
         .style(|s| s.absolute().size_full().flex_col())
         .debug_name("Global Search Panel")
@@ -123,17 +78,34 @@ pub fn global_search_panel(
 fn search_result(
     workspace: Arc<LapceWorkspace>,
     global_search_data: GlobalSearchData,
-    internal_command: Listener<InternalCommand>,
     config: ReadSignal<Arc<LapceConfig>>,
 ) -> impl View {
     let ui_line_height = global_search_data.common.ui_line_height;
+    let has_focus = RwSignal::new(false);
+    let selected = global_search_data.selected;
+    let selected_colour = move |s: Style, row: &ResultRow| {
+        let is_selected = has_focus.get()
+            && selected.with(|selected| selected.as_ref() == Some(row));
+        s.apply_if(is_selected, |s| {
+            s.background(config.get().color(LapceColor::PANEL_CURRENT_BACKGROUND))
+        })
+    };
+    let (keys_data, seen_data) =
+        (global_search_data.clone(), global_search_data.clone());
     Stack::new()
         .children({
             Scroll::new({
+                let data = global_search_data.clone();
                 VirtualStack::full(
                     move || global_search_data.clone(),
                     move |(path, _)| path.to_owned(),
                     move |(path, match_data)| {
+                        let (data, file_data) = (data.clone(), data.clone());
+                        let file_row = ResultRow {
+                            path: path.clone(),
+                            found: None,
+                        };
+                        let pressed_file = file_row.clone();
                         let full_path = path.clone();
                         let path =
                             if let Some(workspace_path) = workspace.path.as_ref() {
@@ -218,12 +190,10 @@ fn search_result(
                                             }),
                                     ))
                                     .on_event_stop(listener::Click, move |_, _| {
-                                        expanded.update(|expanded| {
-                                            *expanded = !*expanded
-                                        });
+                                        file_data.press(&pressed_file);
                                     })
                                     .style(move |s| {
-                                        s.width_full()
+                                        selected_colour(s, &file_row).width_full()
                                 .min_width_full()
                                 .items_center()
                                 .hover(|s| {
@@ -255,8 +225,12 @@ fn search_result(
                                         )
                                     },
                                     move |m| {
-                                        let path = full_path.clone();
-                                        let line_number = m.line;
+                                        let data = data.clone();
+                                        let row = ResultRow {
+                                            path: full_path.clone(),
+                                            found: Some((m.line, m.start)),
+                                        };
+                                        let pressed = row.clone();
                                         let trims = move || {
                                             let config = config.get();
                                             config.ui.trim_search_results_whitespace
@@ -278,7 +252,8 @@ fn search_result(
                                             let config = config.get();
                                             let icon_size =
                                                 config.ui.icon_size() as f32;
-                                            s.margin_left(10.0 + icon_size + 6.0)
+                                            selected_colour(s, &row)
+                                                .margin_left(10.0 + icon_size + 6.0)
                                                 .hover(|s| {
                                                     s.cursor(CursorStyle::Pointer)
                                                 .background(config.color(
@@ -289,24 +264,7 @@ fn search_result(
                                         .on_event_stop(
                                             listener::Click,
                                             move |_, _| {
-                                                internal_command.send(
-                                                InternalCommand::JumpToLocation {
-                                                    location: EditorLocation {
-                                                        path: path.clone(),
-                                                        position: Some(
-                                                            EditorPosition::Line(
-                                                                line_number
-                                                                    .saturating_sub(
-                                                                        1,
-                                                                    ),
-                                                            ),
-                                                        ),
-                                                        scroll_offset: None,
-                                                        ignore_unconfirmed: false,
-                                                        same_editor_tab: false,
-                                                    },
-                                                },
-                                            );
+                                                data.press(&pressed);
                                             },
                                         )
                                     },
@@ -322,9 +280,43 @@ fn search_result(
                 })
                 .style(|s| s.flex_col().min_width_full().line_height(1.8))
             })
+            .ensure_visible(move || {
+                selected.track();
+                let height = ui_line_height.get_untracked();
+                let index = seen_data.selected_index().unwrap_or(0);
+                let top = index as f64 * height;
+                Rect::new(0.0, top, 1.0, top + height)
+            })
             .style(|s| s.absolute().size_full())
         })
-        .style(|s| s.size_full())
+        .semantics(|node| {
+            node.set_role(Role::List);
+            node.set_label("Search Results");
+        })
+        .on_event_cont(listener::FocusGained, move |_, _| has_focus.set(true))
+        .on_event_cont(listener::FocusLost, move |_, _| has_focus.set(false))
+        .on_event(listener::KeyDown, move |cx, event| {
+            if !(event.modifiers - Modifiers::SHIFT).is_empty() {
+                return EventPropagation::Continue;
+            }
+            match event.key {
+                Key::Named(NamedKey::ArrowDown) => keys_data.select_beside(true),
+                Key::Named(NamedKey::ArrowUp) => keys_data.select_beside(false),
+                Key::Named(NamedKey::Enter) => {
+                    if keys_data.selected_index().is_some()
+                        && let Some(row) = selected.get_untracked()
+                    {
+                        keys_data.press(&row);
+                    }
+                }
+                // Lapce would type it into the field, and floem moves the focus after this.
+                Key::Named(NamedKey::Tab) => return EventPropagation::Stop,
+                _ => return EventPropagation::Continue,
+            }
+            cx.prevent_default();
+            EventPropagation::Stop
+        })
+        .style(move |s| navigable(s.size_full(), &config.get()))
 }
 
 /// A line of the results, and the place of the match in it.
