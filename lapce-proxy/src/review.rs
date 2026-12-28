@@ -1302,7 +1302,10 @@ mod tests {
         COMPARED_AT_MOST, COUNTED_AT_MOST, LARGEST_COUNTED, Reviews, Work,
         references, review,
     };
-    use crate::dispatch::leave_out_settings_of_the_user;
+    use crate::{
+        dispatch::leave_out_settings_of_the_user,
+        piece_of_work::tests::{assert_is_as_before, contents},
+    };
 
     struct Repo {
         folder: tempfile::TempDir,
@@ -1470,13 +1473,13 @@ mod tests {
         /// what the first has found.
         #[track_caller]
         fn assert_is_gits(&mut self, base: &str, when: &str) -> Review {
-            let index = self.folder.path().join(".git/index");
-            let index = || fs::read(&index).ok();
+            let git = self.folder.path().join(".git");
             let status = self.git(&["status", "--porcelain"]);
-            let index_before = index();
             let mut last = None;
             for time in ["first", "again"] {
+                let before = contents(&git);
                 let review = self.against(base);
+                assert_is_as_before(&before, &git);
                 let commit = review.commit.clone().unwrap();
                 let bases = self.run(&["merge-base", "--all", "HEAD", base], None);
                 let bases = String::from_utf8(bases.stdout).unwrap();
@@ -1500,7 +1503,6 @@ mod tests {
                 }
                 last = Some(review);
             }
-            assert!(index() == index_before, "{when}: the index is written");
             last.unwrap()
         }
     }
