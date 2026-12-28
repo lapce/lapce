@@ -7,9 +7,9 @@ use std::{
     ffi::OsString,
     io::{ErrorKind, Read, Write},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
     sync::OnceLock,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use anyhow::{Result, anyhow};
@@ -18,6 +18,7 @@ use serde::Deserialize;
 
 mod folder;
 mod place;
+mod program;
 mod successor;
 
 use folder::Folder;
@@ -296,71 +297,19 @@ fn download(
 }
 
 /// Runs `program` for its version, which must come within `bound`.
-fn try_out(program: &Path, bound: Duration) -> Result<(), Failure> {
+fn try_out(new: &Path, bound: Duration) -> Result<(), Failure> {
     let fails = |why: &dyn std::fmt::Display| {
-        tracing::error!("{} does not start: {why}", program.display());
+        tracing::error!("{} does not start: {why}", new.display());
         Failure::DoesNotStart
     };
-    let started = Instant::now();
-    let mut command = Command::new(program);
-    command
-        .arg("--version")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    #[cfg(windows)]
-    std::os::windows::process::CommandExt::creation_flags(
-        &mut command,
-        windows_sys::Win32::System::Threading::CREATE_NO_WINDOW,
-    );
-    let mut child = loop {
-        match command.spawn() {
-            Ok(child) => break child,
-            // A process that another thread starts can have the file open for writing until then.
-            Err(err)
-                if err.kind() == ErrorKind::ExecutableFileBusy
-                    && started.elapsed() < Duration::from_secs(5) =>
-            {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            Err(err) => return Err(fails(&err)),
-        }
-    };
-    // On a thread, as what the program has started can hold the pipe open after it.
-    let mut output = child.stdout.take().expect("a pipe");
-    let (sender, answer) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let mut text = vec![0; 256];
-        let mut read = 0;
-        while read < text.len() && !text[..read].contains(&b'\n') {
-            match output.read(&mut text[read..]) {
-                Ok(n) if n > 0 => read += n,
-                _ => break,
-            }
-        }
-        let _ = sender.send(String::from_utf8_lossy(&text[..read]).into_owned());
-    });
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if started.elapsed() < bound => {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            waited => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(fails(&format!("no end after {bound:?}: {waited:?}")));
-            }
-        }
-    };
-    let answer = answer
-        .recv_timeout(Duration::from_secs(5))
-        .unwrap_or_default();
-    let version = answer.trim_end().strip_prefix("Lapce ");
+    let output = program::output(Command::new(new).arg("--version"), bound)
+        .map_err(|err| fails(&err))?;
+    let answer = String::from_utf8_lossy(&output.stdout);
+    let version = answer.lines().next().and_then(|l| l.strip_prefix("Lapce "));
     let is_version =
         version.is_some_and(|v| v.starts_with(|c: char| c.is_ascii_digit()));
-    if !status.success() || !is_version {
-        return Err(fails(&format!("{status}, it says {answer:?}")));
+    if !output.status.success() || !is_version {
+        return Err(fails(&format!("{}, it says {answer:?}", output.status)));
     }
     Ok(())
 }
