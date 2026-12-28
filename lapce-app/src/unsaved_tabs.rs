@@ -178,7 +178,11 @@ mod tests {
     use lapce_rpc::buffer::BufferId;
 
     use super::*;
-    use crate::{editor::EditorInfo, workspace::SshHost};
+    use crate::{
+        editor::{EditorInfo, diff::DiffEditorInfo},
+        main_split::UnsavedText,
+        workspace::SshHost,
+    };
 
     fn tab(content: DocContent) -> EditorTabChildInfo {
         EditorTabChildInfo::Editor(EditorInfo {
@@ -206,6 +210,11 @@ mod tests {
         })
     }
 
+    fn names(mut tabs: Tabs) -> Vec<String> {
+        let names = tabs.iter_mut().flat_map(|tab| tab.untitled());
+        names.map(|name| name.clone()).collect()
+    }
+
     fn ssh(host: &str) -> LapceWorkspaceType {
         LapceWorkspaceType::RemoteSSH(SshHost {
             user: None,
@@ -230,6 +239,39 @@ mod tests {
     }
 
     #[test]
+    fn each_of_two_machines_gets_its_own_tabs() {
+        let mut tabs = UnsavedTabs::default();
+        tabs.add(&ssh("one"), vec![untitled("Untitled-1")]);
+        tabs.add(&ssh("two"), vec![untitled("Untitled-2")]);
+        assert_eq!(names(tabs.take(&ssh("two"))), ["Untitled-2"]);
+        assert_eq!(names(tabs.take(&ssh("one"))), ["Untitled-1"]);
+    }
+
+    #[test]
+    fn a_diff_has_unsaved_text_of_the_side_that_changed() {
+        let file = |path: &str| DocContent::File {
+            path: path.into(),
+            read_only: false,
+        };
+        let diff = EditorTabChildInfo::DiffEditor(DiffEditorInfo {
+            left_content: file("/left"),
+            right_content: file("/right"),
+            left_unsaved: None,
+            right_unsaved: Some(UnsavedText {
+                text: "MINE".to_string(),
+                was_on_disk: true,
+                text_from: None,
+            }),
+        });
+        assert!(diff.is_unsaved());
+        let local = LapceWorkspaceType::Local;
+        let mut tabs = UnsavedTabs::default();
+        tabs.add(&local, vec![diff]);
+        assert!(tabs.has_text_of(&local, Path::new("/right")));
+        assert!(!tabs.has_text_of(&local, Path::new("/left")));
+    }
+
+    #[test]
     fn untitled_files_of_one_name_get_the_next_free_one() {
         let local = LapceWorkspaceType::Local;
         let mut tabs = UnsavedTabs::default();
@@ -237,13 +279,19 @@ mod tests {
         // The same document in two tabs keeps one name.
         let more = ["Untitled-1", "Untitled-2", "Untitled-1"].map(untitled);
         tabs.add(&local, more.into());
-        let mut tabs = tabs.take(&local);
-        let names: Vec<_> = tabs
-            .iter_mut()
-            .flat_map(|tab| tab.untitled())
-            .map(|name| name.clone())
-            .collect();
         let expected = [1, 3, 4, 2, 4].map(|n| format!("Untitled-{n}"));
-        assert_eq!(names, expected);
+        assert_eq!(names(tabs.take(&local)), expected);
+    }
+
+    #[test]
+    fn two_untitled_files_whose_names_are_taken_get_one_each() {
+        let local = LapceWorkspaceType::Local;
+        let mut tabs = UnsavedTabs::default();
+        for _ in 0..2 {
+            let two = ["Untitled-1", "Untitled-2"].map(untitled);
+            tabs.add(&local, two.into());
+        }
+        let expected = [1, 2, 3, 4].map(|n| format!("Untitled-{n}"));
+        assert_eq!(names(tabs.take(&local)), expected);
     }
 }
