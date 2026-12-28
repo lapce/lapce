@@ -179,21 +179,18 @@ mod tests {
 
     use super::*;
     use crate::{
-        editor::{EditorInfo, diff::DiffEditorInfo},
-        main_split::UnsavedText,
-        workspace::SshHost,
+        editor::diff::DiffEditorInfo, main_split::UnsavedText, workspace::SshHost,
     };
 
     fn tab(content: DocContent) -> EditorTabChildInfo {
-        EditorTabChildInfo::Editor(EditorInfo {
-            content,
-            unsaved: Some("MINE".to_string()),
-            was_on_disk: true,
-            text_from: None,
-            offset: 0,
-            scroll_offset: (0.0, 0.0),
-            confirmed: None,
-        })
+        let info = serde_json::json!({
+            "content": content,
+            "unsaved": "MINE",
+            "was_on_disk": true,
+            "offset": 0,
+            "scroll_offset": [0.0, 0.0],
+        });
+        EditorTabChildInfo::Editor(serde_json::from_value(info).unwrap())
     }
 
     fn hosts() -> EditorTabChildInfo {
