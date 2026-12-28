@@ -199,6 +199,9 @@ pub struct DocInfo {
     pub workspace: LapceWorkspace,
     pub path: PathBuf,
     pub scroll_offset: (f64, f64),
+    /// As in [`EditorInfo::first_row`](crate::editor::EditorInfo::first_row).
+    #[serde(default)]
+    pub first_row: Option<(usize, f64)>,
     pub cursor_offset: usize,
 }
 

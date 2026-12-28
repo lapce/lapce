@@ -51,6 +51,7 @@ pub mod text_field;
 pub mod text_input;
 pub mod title;
 pub mod tracing;
+mod unsaved_tabs;
 pub mod update;
 pub mod viewport;
 pub mod wave;

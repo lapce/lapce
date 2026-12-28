@@ -253,6 +253,7 @@ impl AppData {
     ) -> (AppData, floem::Application) {
         let scope = Scope::new();
         LapceDb::set_global(db.clone());
+        LapceDb::global().read_unsaved_tabs();
         let config =
             LapceConfig::load(&LapceWorkspace::default(), &[], &plugin_paths);
         let app_data = AppData {
@@ -280,7 +281,8 @@ impl AppData {
             app.on_event(move |event| match event {
                 floem::AppEvent::WillTerminate => {
                     app_data.app_terminated.set(true);
-                    if let Err(err) = db.insert_app(app_data.clone()) {
+                    if let Err(err) = LapceDb::global().insert_app(app_data.clone())
+                    {
                         tracing::error!("{:?}", err);
                     }
                 }
@@ -368,7 +370,8 @@ impl AppData {
                     return;
                 }
                 let db = LapceDb::global();
-                if self.windows.with_untracked(|w| w.len()) == 1 {
+                let is_last = self.windows.with_untracked(|w| w.len()) == 1;
+                if is_last {
                     if let Err(err) = db.insert_app(self.clone()) {
                         tracing::error!("{:?}", err);
                     }
@@ -378,6 +381,13 @@ impl AppData {
                     .try_update(|windows| windows.remove(&window_id))
                     .unwrap();
                 if let Some(window_data) = window_data {
+                    for (_, tab) in window_data.window_tabs.get_untracked() {
+                        db.put_back_unsaved_tabs(&tab);
+                        // The last window's are stored above, before Lapce can end.
+                        if !is_last && let Err(err) = db.save_window_tab(tab) {
+                            tracing::error!("{:?}", err);
+                        }
+                    }
                     window_data.shutdown_proxies();
                     dispose_after_update(window_data.scope);
                 }
@@ -1594,7 +1604,11 @@ fn editor_tab_content(
             .map(|(_, _, child)| child)
     };
     let key = |child: &EditorTabChild| child.id();
+    let in_front = Memo::new(move |_| {
+        editor_tab.with(|tab| Some(tab.children.get(tab.active)?.2.id()))
+    });
     let view_fn = move |child: EditorTabChild| {
+        let id = child.id();
         let common = common.clone();
         let focus_targets = common.focus_targets;
         let target = child.clone();
@@ -1678,7 +1692,12 @@ fn editor_tab_content(
             ),
             None => child,
         };
-        child.style(|s| s.size_full())
+        // `Tab` hides one a layout later than it shows another, and with half the width each the
+        // lines of both would wrap anew.
+        child.style(move |s| {
+            s.size_full()
+                .apply_if(in_front.get() != Some(id), |s| s.hide())
+        })
     };
     let active = move || editor_tab.with(|t| t.active);
 

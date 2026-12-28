@@ -27,8 +27,8 @@ use crate::{
     driver::{Fixture, Lapce},
     review_on::{active, is_on, press_the_button, start, turn_on},
     tests::{
-        active_editor_text, git_in, read_first_tab, restart, with_first_tab,
-        write_from_outside,
+        active_editor_text, git_in, read_first_tab, resized_window_layout, restart,
+        with_first_tab, write_from_outside,
     },
 };
 
@@ -718,6 +718,112 @@ pub fn a_caret_in_view_keeps_its_height_where_lines_are_hidden() {
     show_tab(&mut lapce, 0);
     wait_for_kind(&mut lapce, "a.txt", false);
     assert_eq!(line_in_view(&lapce), Some(1500));
+    assert_near(caret_height(&lapce), height);
+}
+
+/// The view begins with the bar over them, and the line below it is the first one shown.
+pub fn the_line_below_hidden_ones_is_the_first_of_the_file() {
+    let mut lapce = start(files(&["a.txt"], &[]));
+    turn_on(&mut lapce);
+    wait_for_the_answer(&mut lapce);
+    go_to(&mut lapce, "a.txt", None, true);
+    wait_for_kind(&mut lapce, "a.txt", true);
+    let first = with_the_second_bar_on_top(&mut lapce);
+    turn_off(&mut lapce);
+    wait_for_kind(&mut lapce, "a.txt", false);
+    lapce.settle();
+    let shown = read_first_tab(&lapce, shown_of).unwrap();
+    assert_eq!((shown.line, shown.first), (20, Some(first)));
+}
+
+/// Gives the line below the bar, from 1.
+fn with_the_second_bar_on_top(lapce: &mut Lapce) -> usize {
+    let (first, y) = read_first_tab(lapce, |tab| {
+        let editor = active(tab);
+        let (rows, _) = editor.diff_rows().unwrap();
+        let rows = rows.get_untracked();
+        let bar = rows.bars().nth(1).unwrap().0;
+        let Place::Line { line, .. } = rows.at(Side::Right, bar + 1) else {
+            panic!("no line below the bar")
+        };
+        (line + 1, bar as f64 * line_height(&editor))
+    });
+    with_first_tab(lapce, move |tab| {
+        let to = Vec2::new(0.0, y);
+        active(tab).scroll_to().set(Some(to));
+    });
+    lapce.settle();
+    let top = read_first_tab(lapce, |tab| active(tab).viewport().get_untracked().y0);
+    assert_near(top, y);
+    first
+}
+
+/// The row it is in begins at another letter in half the width.
+pub fn a_caret_far_into_a_wrapped_line_keeps_its_height_at_each_turn() {
+    let long =
+        |text: String| text.replace('\n', &format!("{}\n", " words".repeat(60)));
+    let [before, after] = [false, true].map(|is| long(text("a.txt", is)));
+    let fixture = Fixture::new()
+        .settings("[editor]\nwrap-style = \"editor-width\"\n")
+        .file("a.txt", &before)
+        .git("main", &[("a.txt", &after)]);
+    let mut lapce = start(fixture);
+    resized_window_layout(&mut lapce, 1200, 900);
+    go_to(&mut lapce, "a.txt", Some(100), true);
+    wait_for_kind(&mut lapce, "a.txt", false);
+    with_first_tab(&mut lapce, |tab| {
+        let editor = active(tab);
+        editor.cursor().update(|cursor| {
+            let offset = cursor.offset() + 320;
+            cursor.set_offset(offset, CursorAffinity::Backward, false, false)
+        });
+    });
+    lapce.settle();
+    let height = caret_height(&lapce);
+    for _ in 0..3 {
+        turn_on(&mut lapce);
+        wait_for_kind(&mut lapce, "a.txt", true);
+        assert_near(caret_height(&lapce), height);
+        turn_off(&mut lapce);
+        wait_for_kind(&mut lapce, "a.txt", false);
+        assert_near(caret_height(&lapce), height);
+    }
+}
+
+/// Its lines fit half the window, and wrap in a quarter of it.
+pub fn a_caret_keeps_its_height_when_a_file_opens_in_front_of_its_difference() {
+    let text = |changed: &[usize]| -> String {
+        let line = |n| match changed.contains(&n) {
+            true => format!("{n} others words here\n"),
+            false => format!("{n} some words here\n"),
+        };
+        (1..=300).map(line).collect()
+    };
+    let fixture = Fixture::new()
+        .file("a.txt", &text(&[]))
+        .file("b.txt", &text(&[]))
+        .git(
+            "main",
+            &[("a.txt", &text(&[20, 43, 150])), ("b.txt", &text(&[80]))],
+        );
+    let mut lapce = start(fixture);
+    turn_on(&mut lapce);
+    wait_for_the_answer(&mut lapce);
+    go_to(&mut lapce, "a.txt", None, true);
+    wait_for_kind(&mut lapce, "a.txt", true);
+    lapce.press_key("J", &["shift"]);
+    lapce.settle();
+    assert_eq!(line_in_view(&lapce), Some(43));
+    let height = caret_height(&lapce);
+    with_first_tab(&mut lapce, |tab| {
+        tab.main_split.active_diff().unwrap().confirmed.set(true)
+    });
+    go_to(&mut lapce, "b.txt", None, false);
+    wait_for_kind(&mut lapce, "b.txt", true);
+    turn_off(&mut lapce);
+    show_tab(&mut lapce, 0);
+    wait_for_kind(&mut lapce, "a.txt", false);
+    assert_eq!(line_in_view(&lapce), Some(43));
     assert_near(caret_height(&lapce), height);
 }
 
