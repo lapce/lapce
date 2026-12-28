@@ -27,6 +27,7 @@ mod review_panel;
 mod settings_list;
 mod terminal;
 mod tests;
+mod typed_shortcut;
 mod unsaved_diff;
 mod wrapped;
 
