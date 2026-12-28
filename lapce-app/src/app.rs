@@ -979,6 +979,16 @@ fn editor_tab_header(
 
     let editor_tab_active =
         Memo::new(move |_| editor_tab.with(|editor_tab| editor_tab.active));
+    // The tab in front once it has a place, which a new one has not before its layout. A tab that
+    // changes its width later does not bring back a strip that was scrolled by hand.
+    let shown_tab = Memo::new(move |_| {
+        // The group can have lost its tabs by now.
+        editor_tab.with(|editor_tab| {
+            let (_, rect, child) = editor_tab.children.get(editor_tab.active)?;
+            let has_place = rect.with(|rect| !rect.is_zero_area());
+            has_place.then(|| (editor_tab.active, child.clone(), *rect))
+        })
+    });
     let items = move || {
         let editor_tab = editor_tab.get();
         for (i, (index, _, _)) in editor_tab.children.iter().enumerate() {
@@ -1455,13 +1465,9 @@ fn editor_tab_header(
                         scroll_offset.set(rect);
                     })
                     .ensure_visible(move || {
-                        let active = editor_tab_active.get();
-                        // The group can have lost its tabs by now.
-                        editor_tab
-                            .with_untracked(|editor_tab| {
-                                Some(editor_tab.children.get(active)?.1)
-                            })
-                            .map_or(Rect::ZERO, |rect| rect.get_untracked())
+                        shown_tab
+                            .get()
+                            .map_or(Rect::ZERO, |(_, _, rect)| rect.get_untracked())
                     })
                     .custom_style(|s| s.hide_bars(true))
                     .style(|s| {

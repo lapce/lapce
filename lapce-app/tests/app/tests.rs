@@ -476,6 +476,8 @@ pub const ALL: &[Test] = &[
         "new_window_opens_a_second_window",
         new_window_opens_a_second_window,
     ),
+    Test::headless_only("the_tab_strip_follows_a_file_that_opens", the_tab_strip_follows_a_file_that_opens),
+    Test::headless_only("the_tab_strip_is_at_the_front_tab_after_a_restart", the_tab_strip_is_at_the_front_tab_after_a_restart),
     Test::both(
         "closing_a_confirmed_editor_tab_raises_no_diagnostic",
         closing_a_confirmed_editor_tab_raises_no_diagnostic,
@@ -2781,6 +2783,52 @@ pub fn open_a_diff_editor(lapce: &mut Lapce) {
     });
     lapce.click_node("Label value=\"changed.txt\"");
     lapce.settle();
+}
+
+/// How far the tab of `name` reaches out of its strip at either end.
+fn out_of_the_strip(lapce: &mut Lapce, name: &str) -> f64 {
+    let outline = lapce.snapshot();
+    let place = |node: &str| find_node(&outline, node).and_then(bounds).unwrap();
+    let (before, _, width, _) = place("Button \"Next Tab\"");
+    let (after, ..) = place("Button \"Split Horizontally\"");
+    let (left, _, tab_width, _) = place(&format!("Tab \"{name}\""));
+    (before + width - left)
+        .max(left + tab_width - after)
+        .max(0.0)
+}
+
+/// Opens ten files, and looks after each.
+fn open_ten_files(look: impl Fn(&mut Lapce, &str)) -> Lapce {
+    let names: Vec<String> = (0..10).map(|n| format!("file{n}.txt")).collect();
+    let files = names.iter().fold(Fixture::new(), |f, n| f.file(n, "a\n"));
+    let mut lapce = Lapce::start(files);
+    for name in &names {
+        open_confirmed(&mut lapce, name);
+        lapce.settle();
+        look(&mut lapce, name);
+    }
+    lapce
+}
+
+fn the_tab_strip_follows_a_file_that_opens() {
+    let mut lapce = open_ten_files(|lapce, name| {
+        assert_eq!(out_of_the_strip(lapce, name), 0.0, "{name}");
+    });
+    // A strip that is scrolled by hand stays, also as a tab's width changes.
+    turn_wheel(&lapce, 450.0, 50.0, 0.0, 100.0);
+    lapce.settle();
+    let away = out_of_the_strip(&mut lapce, "file9.txt");
+    assert!(away > 100.0, "scrolled to its start: {away}");
+    lapce.type_text("x");
+    lapce.settle();
+    assert_eq!(out_of_the_strip(&mut lapce, "file9.txt"), away);
+}
+
+fn the_tab_strip_is_at_the_front_tab_after_a_restart() {
+    let mut lapce = restart(open_ten_files(|_, _| ()));
+    lapce.wait_for("the tabs", |o| has_node(o, "Tab \"file9.txt\""));
+    lapce.settle();
+    assert_eq!(out_of_the_strip(&mut lapce, "file9.txt"), 0.0);
 }
 
 fn closing_a_confirmed_editor_tab_raises_no_diagnostic() {
