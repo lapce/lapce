@@ -2509,6 +2509,16 @@ fn git_diff_new(workspace_path: &Path) -> Option<DiffInfo> {
         }
     }
 
+    // Whatever is staged of one that is gone from the disk, it is deleted.
+    let gone: HashMap<PathBuf, usize> = deltas
+        .iter()
+        .enumerate()
+        .filter(|(_, (kind, ..))| *kind == git2::Delta::Deleted)
+        .map(|(i, (_, _, path))| (path.clone(), i))
+        .collect();
+    // Those that no commit has, so nothing is renamed from them.
+    let mut never_committed = HashSet::new();
+
     let head = repo.head().and_then(|head| head.peel_to_tree()).ok();
     // The new and the deleted ones in it, by git's names.
     let (mut added, mut deleted) = (Vec::new(), Vec::new());
@@ -2516,6 +2526,13 @@ fn git_diff_new(workspace_path: &Path) -> Option<DiffInfo> {
         repo.diff_tree_to_index(head.as_ref(), Some(&index), None)
     {
         for delta in staged_diff.deltas() {
+            let path = delta.new_file().path().map(|path| files.path_of(path));
+            if let Some(i) = path.and_then(|path| gone.get(&path)) {
+                if delta.status() == git2::Delta::Added {
+                    never_committed.insert(*i);
+                }
+                continue;
+            }
             let of_its_kind = match delta.status() {
                 git2::Delta::Added => Some(&mut added),
                 git2::Delta::Deleted => Some(&mut deleted),
@@ -2532,7 +2549,7 @@ fn git_diff_new(workspace_path: &Path) -> Option<DiffInfo> {
     // Those with the same text first, of which there can be thousands.
     let mut deleted_by_id: HashMap<Oid, VecDeque<usize>> = HashMap::new();
     for (i, (kind, id, _)) in deltas.iter().enumerate() {
-        if *kind == git2::Delta::Deleted {
+        if *kind == git2::Delta::Deleted && !never_committed.contains(&i) {
             deleted_by_id.entry(*id).or_default().push_back(i);
         }
     }
@@ -4024,6 +4041,40 @@ mod tests {
         assert_eq!(commit.tree_id().to_string(), tree, "{what}");
         assert_eq!(git_diff_new(root).unwrap().diffs, [], "{what}");
         assert_eq!(status(root), [], "{what}");
+    }
+
+    #[test]
+    fn a_staged_file_that_is_gone_from_the_disk_is_deleted_and_nothing_else() {
+        type Change = fn(&Path);
+        let changes: [(&str, Change); 4] = [
+            ("an edited one", |root| {
+                write(root, "a", "staged");
+                git(root, &["add", "."], None);
+                fs::remove_file(root.join("a")).unwrap();
+            }),
+            ("a new one", |root| {
+                write(root, "new", "staged");
+                git(root, &["add", "."], None);
+                fs::remove_file(root.join("new")).unwrap();
+            }),
+            ("a new one, with another of its text", |root| {
+                write(root, "new", "staged");
+                write(root, "other", "staged");
+                git(root, &["add", "."], None);
+                fs::remove_file(root.join("new")).unwrap();
+            }),
+            ("a renamed one", |root| {
+                git(root, &["mv", "a", "new"], None);
+                fs::remove_file(root.join("new")).unwrap();
+            }),
+        ];
+        for (what, change) in changes {
+            let (folder, repo) = repository(&["a", "b"]);
+            let root = folder.path();
+            write(root, "b", "edited");
+            change(root);
+            assert_as_git(root, &repo, what);
+        }
     }
 
     #[test]
