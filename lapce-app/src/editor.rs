@@ -1312,6 +1312,11 @@ impl EditorData {
                 self.cancel_inline_completion();
             }
             FocusCommand::GetCompletion => {
+                let completion = self.common.completion;
+                // A server that still indexes may have answered with nothing.
+                if completion.with_untracked(|c| c.filtered_items.is_empty()) {
+                    self.cancel_completion();
+                }
                 self.update_completion(true);
             }
             FocusCommand::InlineCompletionInvoke => {

@@ -928,6 +928,7 @@ pub const ALL: &[Test] = &[
         a_server_that_wants_no_saves_is_told_of_none,
     ),
     Test::headless_only("ctrl_space_asks_for_completions_at_the_caret", ctrl_space_asks_for_completions_at_the_caret),
+    Test::headless_only("ctrl_space_asks_again_after_an_answer_without_items", ctrl_space_asks_again_after_an_answer_without_items),
     Test::headless_only("a_server_that_is_ready_after_a_letter_is_asked_for_its_completion", a_server_that_is_ready_after_a_letter_is_asked_for_its_completion),
     Test::headless_only("a_server_that_is_ready_after_the_caret_has_left_is_asked_nothing", a_server_that_is_ready_after_the_caret_has_left_is_asked_nothing),
     Test::headless_only("a_list_of_completions_stays_as_another_server_starts", a_list_of_completions_stays_as_another_server_starts),
@@ -9454,6 +9455,27 @@ fn ctrl_space_asks_for_completions_at_the_caret() {
     lapce.press_key("Enter", &[]);
     lapce.settle();
     assert_eq!(active_editor_text(&lapce), "alphabet\n");
+}
+
+fn ctrl_space_asks_again_after_an_answer_without_items() {
+    use crate::language_server::Script;
+    let script = Script::new()
+        .completion("zero", "zero_inserted")
+        .first_completion_is_empty();
+    let fixture = Fixture::new().file("a.txt", "alpha\n");
+    let mut lapce = Lapce::start(fixture.language_server(script));
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.focus_editor();
+    let fixture = lapce.fixture.clone();
+    lapce.press_key("Space", &["ctrl"]);
+    lapce.wait_until("the server is asked", move || {
+        let received = fixture.server_received();
+        let of = |m: &serde_json::Value| m["method"] == "textDocument/completion";
+        received.iter().any(of)
+    });
+    lapce.settle();
+    lapce.press_key("Space", &["ctrl"]);
+    wait_for_completions(&mut lapce);
 }
 
 fn a_server_that_is_ready_after_a_letter_is_asked_for_its_completion() {
