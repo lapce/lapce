@@ -115,7 +115,7 @@ pub fn a_saved_diff_opens_at_its_commit() {
             "left_content": { "History": { "path": path, "version": version } },
             "right_content": { "File": { "path": path, "read_only": false } },
         });
-        let mut lapce_of_diff = |read: fn(&DiffEditorData) -> bool| {
+        let lapce_of_diff = |read: fn(&DiffEditorData) -> bool| {
             read_first_tab(&lapce, move |tab| {
                 let diffs = tab.main_split.diff_editors.get_untracked();
                 diffs.values().all(read)

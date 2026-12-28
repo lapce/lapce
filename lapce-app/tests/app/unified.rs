@@ -28,7 +28,7 @@ use lapce_rpc::source_control::ReviewFile;
 use crate::{
     diff::open_changes,
     driver::{Fixture, Lapce, bounds, count_nodes, find_node, has_node, nodes},
-    language_server::Script,
+    language_server::{Script, diagnostic},
     review_files::{
         files, go_to, kinds, line_height, text, turn_off, wait_for_kind,
         wait_for_the_answer,
@@ -38,7 +38,7 @@ use crate::{
         start, turn_on,
     },
     tests::{
-        active_editor_text, close_focused_editor, give_answer, on_disk,
+        active_editor_text, close_focused_editor, git_in, give_answer, on_disk,
         read_first_tab, restart, save, with_first_tab, write_from_outside,
     },
 };
@@ -862,4 +862,43 @@ pub fn a_split_goes_on_with_the_same_lines_in_one_column() {
     lapce.press_key("s", &[]);
     lapce.settle();
     assert_eq!(front(&lapce), Front::Sides);
+}
+
+pub fn a_renamed_file_and_a_problem_in_it_are_in_one_column() {
+    let fixture = files(&[], &["old.txt"]);
+    let folder = fixture.workspace().to_path_buf();
+    std::fs::remove_file(folder.join("old.txt")).unwrap();
+    std::fs::write(folder.join("moved.txt"), text("old.txt", true)).unwrap();
+    git_in(&folder, &["add", "-A"]);
+    let script = Script::new().on_open(vec![
+        diagnostic(100, 3, 1, "hidden"),
+        diagnostic(151, 3, 1, "far"),
+    ]);
+    let mut lapce = start(fixture.language_server(script));
+    turn_on(&mut lapce);
+    wait_for_the_answer(&mut lapce);
+    go_to(&mut lapce, "moved.txt", None, true);
+    wait_for_kind(&mut lapce, "moved.txt", true);
+    show_as(&mut lapce, DiffView::Unified);
+    is_open_as(&mut lapce, Front::Both);
+    assert_is_of_the_sides(&lapce);
+    assert_eq!(read_first_tab(&lapce, |tab| active(tab).drawn_rows()), 19);
+    let path = folder.join("moved.txt");
+    lapce.wait_until_app("the problems", move |lapce| {
+        let path = path.clone();
+        read_first_tab(lapce, move |tab| {
+            let all = tab.main_split.diagnostics.get_untracked();
+            all.get(&path).is_some_and(|of| {
+                of.diagnostics.with_untracked(|all| all.len()) == 2
+            })
+        })
+    });
+    // In hidden lines, and below a removed one.
+    for line in [101, 152] {
+        send(&mut lapce, LapceWorkbenchCommand::NextError);
+        lapce.settle();
+        let now = seat(&lapce);
+        assert_eq!((now.side, now.line), (Side::Right, line));
+        assert_eq!(front(&lapce), Front::Both);
+    }
 }

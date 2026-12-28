@@ -90,7 +90,7 @@ pub struct CaretNote {
 struct NoteAction {
     name: String,
     /// The one whose key does the same.
-    command: &'static str,
+    command: Option<&'static str>,
 }
 
 /// A button of the note with its key, while there is an action for it.
@@ -129,12 +129,13 @@ impl<A: Fn() -> Option<NoteAction> + Copy + 'static> IntoView for NoteButton<A> 
             on_press,
         } = self;
         let name = move || action().map(|action| action.name).unwrap_or_default();
+        let command = move || action().and_then(|action| action.command);
         let key = Label::new(move || {
-            let Some(action) = action() else {
+            let Some(command) = command() else {
                 return String::new();
             };
             keypress.with(|keypress| {
-                let keymaps = keypress.command_keymaps.get(action.command);
+                let keymaps = keypress.command_keymaps.get(command);
                 let keymap = keymaps.and_then(|keymaps| keymaps.first());
                 let keys = keymap.map(|keymap| {
                     let keys = keymap.key.iter().map(|key| key.label());
@@ -146,6 +147,7 @@ impl<A: Fn() -> Option<NoteAction> + Copy + 'static> IntoView for NoteButton<A> 
         .style(move |s| {
             s.margin_left(6.0)
                 .color(config.get().color(LapceColor::PANEL_FOREGROUND_DIM))
+                .apply_if(command().is_none(), |s| s.hide())
         });
         Stack::horizontal()
             .children((Label::new(name), key))
@@ -242,7 +244,7 @@ impl IntoView for CaretNoteView {
                     note.get()?.why == Why::ReadOnly(ReadOnly::InReview);
                 is_in_review.then(|| NoteAction {
                     name: "Turn Off".to_string(),
-                    command: LapceWorkbenchCommand::ToggleReview.into(),
+                    command: Some(LapceWorkbenchCommand::ToggleReview.into()),
                 })
             })
             .on_press(move || tab.turn_review_off(false))
@@ -254,7 +256,7 @@ impl IntoView for CaretNoteView {
                     note.get()?.why == Why::ReadOnly(ReadOnly::OneColumn);
                 is_in_one_column.then(|| NoteAction {
                     name: "Open File".to_string(),
-                    command: LapceWorkbenchCommand::GoToLocation.into(),
+                    command: None,
                 })
             })
             .on_press(move || {
@@ -269,10 +271,10 @@ impl IntoView for CaretNoteView {
             let name = file?.file_name()?.to_string_lossy().into_owned();
             Some(NoteAction {
                 name: format!("Go to {name}"),
-                command: match step {
+                command: Some(match step {
                     Step::Next => FocusCommand::NextDiff.into(),
                     Step::Previous => FocusCommand::PreviousDiff.into(),
-                },
+                }),
             })
         })
         .on_press(move || {

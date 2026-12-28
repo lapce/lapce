@@ -1407,6 +1407,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_long_file_lays_out_what_is_shown_alone", crate::unified::a_long_file_lays_out_what_is_shown_alone),
     Test::headless_only("the_switch_shows_the_view_that_is_chosen", crate::unified::the_switch_shows_the_view_that_is_chosen),
     Test::headless_only("a_split_goes_on_with_the_same_lines_in_one_column", crate::unified::a_split_goes_on_with_the_same_lines_in_one_column),
+    Test::headless_only("a_renamed_file_and_a_problem_in_it_are_in_one_column", crate::unified::a_renamed_file_and_a_problem_in_it_are_in_one_column),
     Test::headless_only("a_caret_in_view_keeps_its_height_where_lines_are_hidden", crate::review_files::a_caret_in_view_keeps_its_height_where_lines_are_hidden),
     Test::headless_only("what_is_read_before_the_old_text_is_there_stays", crate::review_files::what_is_read_before_the_old_text_is_there_stays),
     Test::headless_only("the_next_file_in_a_preview_opens_at_its_own_place", crate::review_files::the_next_file_in_a_preview_opens_at_its_own_place),
