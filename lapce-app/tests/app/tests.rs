@@ -131,6 +131,10 @@ pub const ALL: &[Test] = &[
         ime_text_reaches_the_palette_input,
     ),
     Test::headless_only(
+        "a_line_previewed_in_the_palette_leaves_its_input_method_on",
+        a_line_previewed_in_the_palette_leaves_its_input_method_on,
+    ),
+    Test::headless_only(
         "ime_text_reaches_the_find_input",
         ime_text_reaches_the_find_input,
     ),
@@ -6585,6 +6589,35 @@ fn ime_text_reaches_the_palette_input() {
         shown < all,
         "the typed text filters the items: {shown} of {all} shown"
     );
+}
+
+fn a_line_previewed_in_the_palette_leaves_its_input_method_on() {
+    use floem::reactive::SignalGet;
+    let fixture = Fixture::new().file("a.txt", "alpha\nbeta\n");
+    let mut lapce = Lapce::start(vim(fixture));
+    lapce.settle();
+    lapce.click_node("Label value=\"a.txt\"");
+    lapce.settle();
+    lapce.focus_editor();
+    lapce.settle();
+    let is_on = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| {
+            tab.common.window_common.ime_allowed.get_untracked()
+        })
+    };
+    assert!(!is_on(&lapce), "in vim's normal mode");
+    lapce.press_command_key("p", &[]);
+    lapce.settle();
+    assert!(is_on(&lapce), "in the palette");
+    lapce.type_text("/");
+    lapce.settle();
+    let previews =
+        read_first_tab(&lapce, |tab| tab.palette.has_preview.get_untracked());
+    assert!(previews);
+    assert!(is_on(&lapce), "with a line previewed");
+    lapce.press_key("Escape", &[]);
+    lapce.settle();
+    assert!(!is_on(&lapce), "in the editor again");
 }
 
 fn ime_text_reaches_the_find_input() {

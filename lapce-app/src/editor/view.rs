@@ -325,8 +325,10 @@ pub fn editor_view(
     let ime_allowed = e_data.common.window_common.ime_allowed;
     let editor_viewport = e_data.viewport();
     Effect::new(move |_| {
-        let active = is_active.get();
-        if active && !find_focus.get() {
+        // The palette's preview is active and in no tab: the keyboard is with the palette's field.
+        let in_a_tab = area_of.editor_tab_id.with(Option::is_some)
+            || area_of.diff_editor_id.with(Option::is_some);
+        if in_a_tab && is_active.get() && !find_focus.get() {
             if !cursor.with(|c| c.is_insert()) || !area_of.takes_text() {
                 if ime_allowed.get_untracked() {
                     ime_allowed.set(false);
