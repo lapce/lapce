@@ -545,6 +545,10 @@ fn rows(
             let editor = editor.clone();
             cx.create_memo(move |_| Wrap(resolved_wrap(&editor)))
         };
+        let has_width = {
+            let viewport = editor.viewport;
+            cx.create_memo(move |_| viewport.with(|viewport| viewport.width() > 0.0))
+        };
         let counts = Rc::new(RefCell::new(Counts::default()));
         move || {
             doc.get().cache_rev().track();
@@ -554,13 +558,17 @@ fn rows(
             editor.lines().set_wrap(wrap.get().0);
             let editor = editor.clone();
             let counts = counts.clone();
-            counts.borrow_mut().begin(&editor, wrap.get().0);
-            side.lay_out_carets(&side.cursor().get_untracked(), 0);
+            // Nothing is seen until the first layout has told the editor its width.
+            let has_width = has_width.get();
+            if has_width {
+                counts.borrow_mut().begin(&editor, wrap.get().0);
+                side.lay_out_carets(&side.cursor().get_untracked(), 0);
+            }
             let last_line = editor.last_line();
             move |line: usize| {
                 // Until the changes of an edit are there, those before it can name lines that
                 // are gone.
-                if line > last_line {
+                if !has_width || line > last_line {
                     return 1;
                 }
                 counts.borrow_mut().rows(&editor, line)

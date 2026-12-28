@@ -2826,13 +2826,16 @@ impl Styling for DocStyling {
         default: Attrs,
         attrs_list: &mut AttrsList,
     ) {
+        #[cfg(feature = "test-support")]
+        crate::test_support::count_a_line_laid_out();
         let config = self.doc.common.config.get_untracked();
 
         self.apply_colorization(edid, style, line, &default, attrs_list);
 
         let phantom_text = self.doc.phantom_text(edid, style, line);
         // A style that changes how wide a letter is, such as bold, has to be in the key of a line
-        // in diff_counts.rs too: a diff keeps the number of a line's rows over a change of styles.
+        // in diff_counts.rs too, and in the widest letter there: a diff keeps the number of a
+        // line's rows over a change of styles.
         for line_style in self.doc.line_style(line).iter() {
             if let Some(fg_color) = line_style.style.fg_color.as_ref() {
                 if let Some(fg_color) = config.style_color(fg_color) {
