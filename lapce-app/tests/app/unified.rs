@@ -916,22 +916,45 @@ pub fn the_keys_of_a_find_field_go_along_and_leave_the_view_before() {
 
 pub fn a_view_that_comes_back_waits_for_nothing() {
     let mut lapce = open_in_review(&["a.txt"]);
-    let away_and_back = |lapce: &mut Lapce| {
-        show_as(lapce, DiffView::SideBySide);
-        show_as(lapce, DiffView::Unified);
-    };
-    show_as(&mut lapce, DiffView::Unified);
     // Before the letter that is to be found.
-    for command in [FocusCommand::InlineFindRight, FocusCommand::OnScreenFind] {
-        put_caret_on(&mut lapce, Side::Right, 18, 0);
-        read_first_tab(&lapce, {
-            let command = command.clone();
-            move |tab| run_on(&active(tab), &CommandKind::Focus(command))
-        });
-        away_and_back(&mut lapce);
-        lapce.press_key("l", &[]);
-        assert_eq!(seat(&lapce).col, 1, "{command:?}");
+    for (first, then) in [
+        (DiffView::Unified, DiffView::SideBySide),
+        (DiffView::SideBySide, DiffView::Unified),
+    ] {
+        for command in [FocusCommand::InlineFindRight, FocusCommand::OnScreenFind] {
+            show_as(&mut lapce, first);
+            match first {
+                DiffView::SideBySide => put_caret(&mut lapce, Side::Right, 18, 0),
+                _ => put_caret_on(&mut lapce, Side::Right, 18, 0),
+            }
+            read_first_tab(&lapce, {
+                let command = command.clone();
+                move |tab| run_on(&active(tab), &CommandKind::Focus(command))
+            });
+            show_as(&mut lapce, then);
+            show_as(&mut lapce, first);
+            lapce.press_key("l", &[]);
+            assert_eq!(seat(&lapce).col, 1, "{first:?} {command:?}");
+        }
     }
+
+    // The other side has not the find field's keys either.
+    show_as(&mut lapce, DiffView::SideBySide);
+    put_caret(&mut lapce, Side::Left, 18, 0);
+    lapce.press_command_key("f", &[]);
+    lapce.settle();
+    show_as(&mut lapce, DiffView::Unified);
+    let (x, y) = point_at_caret(&lapce);
+    lapce.click_at(x, y);
+    lapce.settle();
+    show_as(&mut lapce, DiffView::SideBySide);
+    assert_eq!(seat(&lapce).side, Side::Right);
+    lapce.press_key("Tab", &[]);
+    assert_eq!(seat(&lapce).side, Side::Left);
+    let before = seat(&lapce).col;
+    lapce.press_key("l", &[]);
+    assert_eq!(seat(&lapce).col, before + 1);
+    show_as(&mut lapce, DiffView::Unified);
 
     // With the button of the mouse held.
     let (x, y) = point_at_caret(&lapce);
