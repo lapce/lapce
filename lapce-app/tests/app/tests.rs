@@ -218,8 +218,8 @@ pub const ALL: &[Test] = &[
         the_editor_and_terminal_keep_tab_and_alt_arrows,
     ),
     Test::both(
-        "tab_does_nothing_in_the_search_input_and_the_naming_box",
-        tab_does_nothing_in_the_search_input_and_the_naming_box,
+        "tab_writes_nothing_in_the_search_input_and_the_naming_box",
+        tab_writes_nothing_in_the_search_input_and_the_naming_box,
     ),
     Test::headless_only(
         "popups_keep_tab_inside",
@@ -832,6 +832,14 @@ pub const ALL: &[Test] = &[
     Test::headless_only("the_match_that_is_selected_or_has_the_caret_in_it_is_replaced", crate::find_bar::the_match_that_is_selected_or_has_the_caret_in_it_is_replaced),
     Test::headless_only("nothing_is_replaced_in_the_old_side_of_a_diff", crate::find_bar::nothing_is_replaced_in_the_old_side_of_a_diff),
     Test::headless_only("replace_next_is_a_command", crate::find_bar::replace_next_is_a_command),
+    Test::headless_only("tab_goes_through_the_find_bar_and_back", crate::find_bar::tab_goes_through_the_find_bar_and_back),
+    Test::headless_only("tab_goes_by_the_replace_field_where_it_is_open", crate::find_bar::tab_goes_by_the_replace_field_where_it_is_open),
+    Test::headless_only("a_button_of_the_find_bar_is_pressed_by_key", crate::find_bar::a_button_of_the_find_bar_is_pressed_by_key),
+    Test::headless_only("tab_goes_from_the_search_field_to_its_results", crate::find_bar::tab_goes_from_the_search_field_to_its_results),
+    Test::headless_only("enter_on_a_result_goes_to_its_line", crate::find_bar::enter_on_a_result_goes_to_its_line),
+    Test::headless_only("a_click_on_a_result_is_where_the_arrow_keys_go_on_from", crate::find_bar::a_click_on_a_result_is_where_the_arrow_keys_go_on_from),
+    Test::headless_only("the_results_of_a_search_are_gone_through_by_key", crate::find_bar::the_results_of_a_search_are_gone_through_by_key),
+    Test::headless_only("a_click_on_a_switch_leaves_the_keys_to_the_field", crate::find_bar::a_click_on_a_switch_leaves_the_keys_to_the_field),
     Test::headless_only("matches_that_touch_are_replaced_one_by_one", crate::find_bar::matches_that_touch_are_replaced_one_by_one),
     Test::headless_only("the_next_occurrence_shows_its_text_in_the_find_bar", crate::find_bar::the_next_occurrence_shows_its_text_in_the_find_bar),
     Test::headless_only("the_search_field_has_one_line", crate::find_bar::the_search_field_has_one_line),
@@ -1153,6 +1161,8 @@ pub const ALL: &[Test] = &[
     Test::headless_only("scope_lines_are_shown_without_the_brackets", brackets::scope_lines_are_shown_without_the_brackets),
     Test::headless_only("brackets_far_away_are_not_looked_for_in_plain_text", brackets::brackets_far_away_are_not_looked_for_in_plain_text),
     Test::headless_only("a_drag_after_a_double_click_goes_on_by_words", crate::drag_selection::a_drag_after_a_double_click_goes_on_by_words),
+    Test::headless_only("a_drag_by_words_takes_the_signs_up_to_the_pointer", crate::drag_selection::a_drag_by_words_takes_the_signs_up_to_the_pointer),
+    Test::headless_only("a_drag_by_words_in_visual_mode_takes_the_signs_up_to_the_pointer", crate::drag_selection::a_drag_by_words_in_visual_mode_takes_the_signs_up_to_the_pointer),
     Test::headless_only("a_drag_after_a_triple_click_goes_on_by_lines", crate::drag_selection::a_drag_after_a_triple_click_goes_on_by_lines),
     Test::headless_only("a_drag_after_one_click_goes_on_by_letters", crate::drag_selection::a_drag_after_one_click_goes_on_by_letters),
     Test::headless_only("a_drag_of_another_selection_leaves_the_first", crate::drag_selection::a_drag_of_another_selection_leaves_the_first),
@@ -1187,7 +1197,13 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_click_on_the_icon_of_a_related_place_in_the_problems_opens_it", a_click_on_the_icon_of_a_related_place_in_the_problems_opens_it),
     Test::headless_only("a_click_on_the_arrow_of_a_file_in_the_problems_folds_it", a_click_on_the_arrow_of_a_file_in_the_problems_folds_it),
     Test::headless_only("a_file_is_ticked_and_unticked_in_source_control_by_the_pointer", a_file_is_ticked_and_unticked_in_source_control_by_the_pointer),
-    Test::headless_only("tab_goes_from_the_commit_box_to_the_ticks_of_the_files_and_back", commit_box::tab_goes_from_the_commit_box_to_the_ticks_of_the_files_and_back),
+    Test::headless_only("tab_goes_from_the_commit_box_to_commit_and_the_ticks_of_the_files_and_back", commit_box::tab_goes_from_the_commit_box_to_commit_and_the_ticks_of_the_files_and_back),
+    Test::headless_only("enter_on_commit_commits", crate::commit_box::enter_on_commit_commits),
+    Test::headless_only("space_on_commit_commits", crate::commit_box::space_on_commit_commits),
+    Test::headless_only("a_commit_message_is_there_after_a_restart_until_its_commit", crate::commit_box::a_commit_message_is_there_after_a_restart_until_its_commit),
+    Test::headless_only("an_open_diff_follows_a_commit_made_in_lapce", crate::source_control::an_open_diff_follows_a_commit_made_in_lapce),
+    Test::headless_only("an_open_diff_and_the_change_marks_follow_a_commit_of_a_part", crate::source_control::an_open_diff_and_the_change_marks_follow_a_commit_of_a_part),
+    Test::headless_only("an_open_diff_of_a_renamed_file_follows_its_commit", crate::source_control::an_open_diff_of_a_renamed_file_follows_its_commit),
     Test::headless_only("a_click_beside_the_commit_box_leaves_the_keys_to_it", commit_box::a_click_beside_the_commit_box_leaves_the_keys_to_it),
     Test::headless_only("a_right_click_in_the_commit_box_shows_its_menu", commit_box::a_right_click_in_the_commit_box_shows_its_menu),
     #[cfg(target_os = "macos")]
@@ -1353,6 +1369,28 @@ pub const ALL: &[Test] = &[
     Test::headless_only("the_menu_of_a_changed_file_discards_nothing_in_review", crate::review_on::the_menu_of_a_changed_file_discards_nothing_in_review),
     Test::headless_only("the_focus_goes_to_the_editors_when_its_panel_closes", crate::review_on::the_focus_goes_to_the_editors_when_its_panel_closes),
     Test::headless_only("an_emptied_file_can_be_typed_in_beside_its_old_text", crate::review_on::an_emptied_file_can_be_typed_in_beside_its_old_text),
+    Test::headless_only("a_letter_does_the_same_with_and_without_modal_editing", crate::review_keys::a_letter_does_the_same_with_and_without_modal_editing),
+    Test::headless_only("v_selects_until_it_is_over", crate::review_keys::v_selects_until_it_is_over),
+    Test::headless_only("a_key_that_types_nothing_does_what_it_does_without_review", crate::review_keys::a_key_that_types_nothing_does_what_it_does_without_review),
+    Test::headless_only("a_letter_goes_on_from_a_selection_of_the_arrows", crate::review_keys::a_letter_goes_on_from_a_selection_of_the_arrows),
+    Test::headless_only("y_copies_to_the_clipboard_without_modal_editing", crate::review_keys::y_copies_to_the_clipboard_without_modal_editing),
+    Test::headless_only("a_letter_does_something_with_several_selections_too", crate::review_keys::a_letter_does_something_with_several_selections_too),
+    Test::headless_only("the_other_keys_of_a_person_hold_in_review", crate::review_keys::the_other_keys_of_a_person_hold_in_review),
+    Test::headless_only("shift_j_and_k_go_from_change_to_change_and_into_the_next_file", crate::review_keys::shift_j_and_k_go_from_change_to_change_and_into_the_next_file),
+    Test::headless_only("a_press_while_a_difference_loads_passes_no_change", crate::review_keys::a_press_while_a_difference_loads_passes_no_change),
+    Test::headless_only("the_last_change_of_a_file_is_shown_when_its_old_text_comes_late", crate::review_keys::the_last_change_of_a_file_is_shown_when_its_old_text_comes_late),
+    Test::headless_only("a_press_before_the_old_text_is_there_passes_no_change", crate::review_keys::a_press_before_the_old_text_is_there_passes_no_change),
+    Test::headless_only("the_next_change_goes_on_from_a_file_that_cannot_be_compared", crate::review_keys::the_next_change_goes_on_from_a_file_that_cannot_be_compared),
+    Test::headless_only("a_bracket_and_c_go_from_change_to_change_and_into_the_next_file", crate::review_keys::a_bracket_and_c_go_from_change_to_change_and_into_the_next_file),
+    Test::headless_only("a_bracket_typed_with_altgr_or_option_goes_to_the_next_change", crate::review_keys::a_bracket_typed_with_altgr_or_option_goes_to_the_next_change),
+    Test::headless_only("the_note_has_a_button_into_the_next_file", crate::review_keys::the_note_has_a_button_into_the_next_file),
+    Test::headless_only("the_next_change_from_a_file_is_in_its_difference_or_the_next_one", crate::review_keys::the_next_change_from_a_file_is_in_its_difference_or_the_next_one),
+    Test::headless_only("tab_goes_to_the_other_side", crate::review_keys::tab_goes_to_the_other_side),
+    Test::headless_only("a_letter_out_of_a_file_does_what_it_does_without_review", crate::review_keys::a_letter_out_of_a_file_does_what_it_does_without_review),
+    Test::headless_only("the_keys_of_vims_modes_are_listed_with_modal_editing_alone", crate::review_keys::the_keys_of_vims_modes_are_listed_with_modal_editing_alone),
+    Test::headless_only("modal_editing_can_be_turned_on_and_off_in_review", crate::review_keys::modal_editing_can_be_turned_on_and_off_in_review),
+    Test::headless_only("the_next_file_can_be_one_that_a_sparse_checkout_leaves_out", crate::review_keys::the_next_file_can_be_one_that_a_sparse_checkout_leaves_out),
+    Test::headless_only("review_ends_the_insert_mode_of_modal_editing", crate::review_keys::review_ends_the_insert_mode_of_modal_editing),
     Test::headless_only("a_closed_diff_lets_go_of_the_heads_text", diff::a_closed_diff_lets_go_of_the_heads_text),
     Test::headless_only("closing_a_diff_with_unsaved_text_can_save_it", unsaved_diff::closing_a_diff_with_unsaved_text_can_save_it),
     Test::headless_only("closing_a_diff_with_unsaved_text_can_give_it_up", unsaved_diff::closing_a_diff_with_unsaved_text_can_give_it_up),
@@ -4003,12 +4041,12 @@ fn the_focused_node_follows_find_open_and_close() {
         "TextInput \"Replace\"",
         "Tab to the replace input",
     );
-    lapce.press_key("Tab", &[]);
+    lapce.press_key("Tab", &["shift"]);
     lapce.settle();
     assert_focused(
         &mut lapce,
         "TextInput \"Find\"",
-        "Tab back to the find input",
+        "Shift+Tab back to the find input",
     );
     lapce.press_key("Escape", &[]);
     lapce.settle();
@@ -6125,7 +6163,7 @@ fn the_editor_and_terminal_keep_tab_and_alt_arrows() {
     );
 }
 
-fn tab_does_nothing_in_the_search_input_and_the_naming_box() {
+fn tab_writes_nothing_in_the_search_input_and_the_naming_box() {
     let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
     editor_on_a_txt(&mut lapce);
     lapce.run_command("Rename File");
@@ -6163,11 +6201,8 @@ fn tab_does_nothing_in_the_search_input_and_the_naming_box() {
     for key in [&[][..], &["shift"][..]] {
         lapce.press_key("Tab", key);
         lapce.settle();
-        assert_eq!(
-            focused_id(&mut lapce),
-            search,
-            "Tab {key:?} leaves focus in the search input"
-        );
+        let is_there = focused_id(&mut lapce) == search;
+        assert_eq!(is_there, !key.is_empty(), "Tab {key:?}");
         assert_eq!(
             value_of(&node_by_id(&lapce.snapshot(), search)).as_deref(),
             Some("al"),

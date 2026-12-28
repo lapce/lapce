@@ -5,6 +5,7 @@
 ### Features/Changes
 - A Review panel lists the files that differ from a branch, a tag or the last commit, whether committed or not, and opens each beside its old text. "Review: Next File" and "Review: Previous File" go through them
 - The button "Review Changes" beside Run and Debug, and Ctrl+Alt+R (Cmd+Option+R on macOS), turn review on and off. While it is on, files are read only: a command that would edit says so under the caret, and nothing is formatted on save
+- While review is on, a letter moves as in vim's normal mode, without modal editing too: h j k l, w, b, gg, G, / and the rest, and v to select. With Ctrl, Alt or Cmd every key stays as it is. Shift+J and Shift+K, or ] c and [ c, go to the next and the previous change and on into the next file, and Tab to the other side of a difference
 - Add file type detection for jinja2 (syntax highlighting added previously)
 - Add file type detection and syntax highlighting for Verilog, SystemVerilog and VHDL
 - Added document highlight for LSPs which support this feature
@@ -41,9 +42,11 @@
 - Typing in a commit message of thousands of lines is as quick as in a short one, and undo after a commit no longer brings the message back
 - New File, Open Settings and Open Keyboard Shortcuts give the keys to what they open. A terminal or a panel that had them kept them
 - Cut, Copy, Paste, Undo and Redo of the window's Edit menu act on the field or terminal that has the focus, and no longer on the file behind it
-- Tab goes from the commit message on to the files' ticks, and Space sets one
+- A commit message that is typed is there again after a restart, until its commit is made
+- Tab goes from the commit message to Commit, which Enter and Space press, and on to the files' ticks, where Space sets one
 - Tab goes from the open list of a setting on to the next setting, and Shift+Tab back to its box
 - An entry of a list in the Settings, as of the colour theme, can be picked again, by a click and by the keys: Up, Down, Home and End mark one, Enter picks it and Escape closes the list. The list opens at the current entry
+- Tab goes from the fields of the find bar and the Search panel on to their switches and buttons, which Enter and Space press, and to the results of the panel, where Up, Down and Enter go through them. From the replace field it no longer goes back to the find field, which Shift+Tab does
 - The Settings show the current place of a tab's close button, and not another one
 - Fix the code in a hover box being in two fonts where only parts of it have a colour
 - Fix a letter typed over selections that touch leaving a single caret, and a closing bracket typed over a selection not taking its place
@@ -98,6 +101,7 @@
 - Fix a renamed file in Source Control and the explorer: it goes by its new name and tells the old one, and Discard Changes takes it back to the old name. It did nothing, or put another file in the trash that had come to the old path
 - Fix Source Control with a folder open that is inside a repository: files were listed under wrong paths, Discard Changes could put another file in the trash, and an editor's change marks could compare with another file. Its list now also follows what is saved and discarded above the folder, and commits and branches made in a terminal
 - Fix the old side of a diff that looked like an empty file, with every line as new, when git could not read the file's old text: it says so now
+- Fix an open diff of Source Control that compared with the commit before the last after a commit, and an editor's change marks that did after a commit of a part of its changes
 - Copy Remote File Url works on a branch without an upstream, and on the old side of a diff it links to the commit that is shown
 - Fix a rename that missed files that were not open, or froze Lapce, with `show-tab` off
 - Fix a rename or a code action over several files leaving another file in front, and the caret elsewhere: you stay where you were
@@ -181,6 +185,8 @@
 - Fix the tabs without an icon and a close button with "Tab Close Button" at Left
 - Fix a click far to the right of a check box in the settings setting it
 - Fix Ctrl+W on Linux and Windows not closing the settings and the other tabs without an editor
+- Escape ends a `d`, `y`, `<` or `>` that waits for a motion
+- Shift, pressed for the second key of a sequence, no longer ends it: `] }` and `[ (` work
 - Fix a split terminal starting another shell than the default profile's
 - Closing one debug terminal of a split ends its debug session, as closing its tab does
 

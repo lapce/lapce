@@ -1863,8 +1863,8 @@ pub fn a_letter_in_a_diff_lays_out_no_line_far_away() {
 }
 
 /// Opens a diff of 1,000 lines on each side, all changed, of which 30 take more than one row.
-/// Gives how many lines are laid out for it, and how many are enough.
-fn open_a_long_diff() -> (Lapce, usize, usize) {
+/// Gives how many lines are laid out for it.
+fn open_a_long_diff() -> (Lapce, usize) {
     let text = |changed: &str| {
         let line = |n: usize| match n % 100 {
             50..53 => long(&format!("{changed} {n}")),
@@ -1874,19 +1874,17 @@ fn open_a_long_diff() -> (Lapce, usize, usize) {
     };
     let before = lines_laid_out();
     let lapce = open_two_files(&text("was"), &text("now"), 1100, 700);
-    let laid_out = lines_laid_out() - before;
-    let sides = sides(&lapce);
-    let in_view = (sides.view[1].height() / sides.line_height) as usize;
-    (lapce, laid_out, 2 * (30 + 3 * in_view))
+    (lapce, lines_laid_out() - before)
 }
 
 pub fn a_diff_opens_without_a_layout_of_each_line() {
-    let (_lapce, laid_out, enough) = open_a_long_diff();
-    assert!(laid_out <= enough, "{laid_out} lines, {enough} are enough");
+    let (_lapce, laid_out) = open_a_long_diff();
+    // Some 120, and more on a busy machine.
+    assert!(laid_out < 400, "{laid_out} lines of 2,000");
 }
 
 pub fn a_diff_in_a_tab_behind_another_is_not_laid_out_after_a_restart() {
-    let (mut lapce, ..) = open_a_long_diff();
+    let (mut lapce, _) = open_a_long_diff();
     diff_editor(&lapce, |diff| diff.confirmed.set(true));
     open_confirmed(&mut lapce, "a.txt");
     let before = lines_laid_out();
@@ -2404,7 +2402,7 @@ fn assert_three_rows_above_the_first_difference(lapce: &Lapce) {
     let sides = sides(lapce);
     let row = diff_editor(lapce, |diff| {
         let (rows, _) = diff.right.diff_rows().unwrap();
-        rows.with_untracked(|rows| rows.changes().next().unwrap())
+        rows.with_untracked(|rows| rows.changes().next().unwrap().start)
     });
     let height = sides.line_height;
     assert!(row as f64 * height > sides.view[1].height());

@@ -71,11 +71,11 @@ use view::{StickyHeaderInfo, TEXT_FROM};
 
 use self::{
     diff::DiffInfo,
-    diff_rows::{DiffRows, Place, SectionKind, Side},
+    diff_rows::{DiffRows, Difference, Place, SectionKind, Side},
     location::{EditorLocation, EditorPosition},
 };
 use crate::{
-    caret_note::{CaretNote, ReadOnly},
+    caret_note::{CaretNote, ReadOnly, Why},
     command::{
         CommandKind, InternalCommand, LapceCommand, LapceWorkbenchCommand, OnText,
     },
@@ -104,6 +104,7 @@ use crate::{
         implementation_view::{init_implementation_root, map_to_location},
         kind::PanelKind,
     },
+    review::Step,
     snippet::Snippet,
     tracing::*,
     window_tab::{CommonData, Focus, WindowTabData},
@@ -118,6 +119,7 @@ pub mod diff_scroll;
 pub mod first_line;
 pub mod gutter;
 pub mod location;
+pub mod reading;
 pub mod view;
 
 #[derive(Clone, Debug)]
@@ -369,7 +371,7 @@ impl EditorData {
             && new.buffer.with_untracked(|buffer| buffer.is_empty())
     }
 
-    pub fn show_note(&self, why: ReadOnly) {
+    pub fn show_note(&self, why: Why) {
         let editor_id = self.id();
         self.common
             .caret_note
@@ -583,7 +585,9 @@ impl EditorData {
         let doc = self.doc();
         let text = self.editor.rope_text();
         let is_local = doc.content.with_untracked(|content| content.is_local());
-        let modal = self.editor.es.with_untracked(|s| s.modal()) && !is_local;
+        let is_insert = self.cursor().with_untracked(Cursor::is_insert);
+        let is_modal = self.editor.es.with_untracked(|s| s.modal());
+        let modal = (is_modal || self.is_read() && !is_insert) && !is_local;
         let smart_tab = self
             .common
             .config
@@ -609,6 +613,9 @@ impl EditorData {
             }
         }
 
+        if *cmd == EditCommand::NormalMode {
+            cursor.motion_mode = None;
+        }
         self.set_cursor_after_edit(cursor);
         self.editor.register.set(register);
 
@@ -1234,12 +1241,8 @@ impl EditorData {
             FocusCommand::GotoDefinition => {
                 self.go_to_definition();
             }
-            FocusCommand::NextDiff => {
-                self.go_to_difference(true);
-            }
-            FocusCommand::PreviousDiff => {
-                self.go_to_difference(false);
-            }
+            FocusCommand::NextDiff => self.go_to_change(Step::Next),
+            FocusCommand::PreviousDiff => self.go_to_change(Step::Previous),
             FocusCommand::ShowCodeActions => {
                 self.show_code_actions(false);
             }
@@ -2727,28 +2730,58 @@ impl EditorData {
         }
     }
 
-    /// Puts the caret on the next or the previous difference of a diff, and brings it into view, the
-    /// whole of it if it fits. Without one further on the caret stays.
-    fn go_to_difference(&self, next: bool) {
-        /// The rows shown above a difference that fits with them.
-        const ABOVE: usize = 3;
+    /// Goes to the next or the previous difference, in review on into the next file.
+    fn go_to_change(&self, step: Step) {
+        if !self.go_to_difference(step) && self.common.is_reviewing_untracked() {
+            self.common
+                .internal_command
+                .send(InternalCommand::LeaveLastChange { step });
+        }
+    }
 
+    /// Puts the caret on the next or the previous difference of a diff. False without one further
+    /// on, where the caret stays.
+    fn go_to_difference(&self, step: Step) -> bool {
         let Some((rows, side)) = self.diff_rows() else {
-            return;
+            return false;
         };
         let rows = rows.get_untracked();
         let offset = self.cursor().with_untracked(|cursor| cursor.offset());
         let caret = self.editor.line_of_offset(offset);
         let mut differences = rows.differences(side);
-        let difference = match next {
-            true => differences.find(|difference| difference.lines.0 > caret),
-            false => differences
+        let difference = match step {
+            Step::Next => differences.find(|difference| difference.lines.0 > caret),
+            Step::Previous => differences
                 .take_while(|difference| difference.lines.1 < caret)
                 .last(),
         };
         let Some(difference) = difference else {
+            return false;
+        };
+        self.show_difference(&rows, side, &difference);
+        true
+    }
+
+    /// Puts the caret on the difference that one comes to first with `step`.
+    pub fn go_to_first_difference(&self, step: Step) {
+        let Some((rows, side)) = self.diff_rows() else {
             return;
         };
+        let rows = rows.get_untracked();
+        let mut differences = rows.differences(side);
+        let difference = match step {
+            Step::Next => differences.next(),
+            Step::Previous => differences.last(),
+        };
+        if let Some(difference) = difference {
+            self.show_difference(&rows, side, &difference);
+        }
+    }
+
+    /// Puts the caret on a difference, and brings it into view, the whole of it if it fits.
+    fn show_difference(&self, rows: &DiffRows, side: Side, difference: &Difference) {
+        /// The rows shown above a difference that fits with them.
+        const ABOVE: usize = 3;
 
         let line = difference.lines.0.min(self.editor.last_line());
         let movement = Movement::Offset(self.editor.offset_of_line(line));
@@ -3241,6 +3274,7 @@ impl EditorData {
             }
             _ => {}
         }
+        self.end_visual_mode();
         if count == 2 || count == 3 {
             self.clicked.replace(Some(Clicked {
                 cursor: self.cursor().get_untracked(),
@@ -3282,6 +3316,8 @@ impl EditorData {
             true => to,
             false => rope.prev_grapheme_offset(to, 1, from),
         };
+        // The word at a sign ends before it.
+        let to = to.max(offset);
         let (from, to) = if from < start {
             (end, from)
         } else if to > end {
@@ -3422,6 +3458,7 @@ impl EditorData {
         if !pointer_inside_selection {
             // move cursor to pointer position if outside current selection
             self.single_click(pointer_event);
+            self.end_visual_mode();
         }
 
         let (path, is_file) = doc.content.with_untracked(|content| match content {
@@ -3940,6 +3977,7 @@ impl KeyPressFocus for EditorData {
                 self.on_screen_find.with_untracked(|f| f.active)
             }
             Condition::InSnippet => self.snippet.with_untracked(|s| s.is_some()),
+            Condition::ReviewOn => self.is_read(),
             Condition::EditorFocus => self
                 .doc()
                 .content
@@ -4006,11 +4044,19 @@ impl KeyPressFocus for EditorData {
         if command.kind.on_text() != OnText::Keeps
             && let Some(why) = self.read_only()
         {
-            self.show_note(why);
+            self.show_note(Why::ReadOnly(why));
             return CommandExecuted::Yes;
         }
 
-        match &command.kind {
+        let executed = match &command.kind {
+            CommandKind::Workbench(LapceWorkbenchCommand::OtherSideOfDiff)
+                if self.diff_editor_id.get_untracked().is_some() =>
+            {
+                self.common
+                    .workbench_command
+                    .send(LapceWorkbenchCommand::OtherSideOfDiff);
+                CommandExecuted::Yes
+            }
             crate::command::CommandKind::Workbench(_) => CommandExecuted::No,
             crate::command::CommandKind::Edit(cmd) => self.run_edit_command(cmd),
             crate::command::CommandKind::Move(cmd) => {
@@ -4043,7 +4089,9 @@ impl KeyPressFocus for EditorData {
             crate::command::CommandKind::MultiSelection(cmd) => {
                 self.run_multi_selection_command(cmd)
             }
-        }
+        };
+        self.end_visual_mode();
+        executed
     }
 
     fn expect_char(&self) -> bool {
@@ -4071,9 +4119,10 @@ impl KeyPressFocus for EditorData {
             }
         } else {
             // normal editor receive char
-            if self.get_mode() == Mode::Insert {
+            let is_to_find = self.is_read() && self.expect_char();
+            if self.get_mode() == Mode::Insert && !is_to_find {
                 if let Some(why) = self.read_only() {
-                    self.show_note(why);
+                    self.show_note(Why::ReadOnly(why));
                     return;
                 }
                 let mut cursor = self.cursor().get_untracked();
@@ -4116,7 +4165,7 @@ impl KeyPressFocus for EditorData {
         if text.is_empty() {
             self.editor.clear_preedit();
         } else if let Some(why) = self.read_only() {
-            self.show_note(why);
+            self.show_note(Why::ReadOnly(why));
         } else {
             let offset = self.cursor().with_untracked(|c| c.offset());
             // The caret stands behind what is composed.

@@ -90,7 +90,9 @@ use crate::{
         view::{editor_container_view, find_view},
     },
     editor_tab::{EditorTabChild, EditorTabData},
-    focus_target::{FocusTarget, focus_target_view, popup_focus_scope},
+    focus_target::{
+        FocusTarget, button_beside_field, focus_target_view, popup_focus_scope,
+    },
     focus_text::focus_text,
     id::{EditorTabId, SplitId, WindowTabId},
     keyed_stack::keyed_stack,
@@ -106,7 +108,10 @@ use crate::{
         PaletteStatus,
         item::{PaletteItem, PaletteItemContent},
     },
-    panel::{position::PanelContainerPosition, view::panel_container_view},
+    panel::{
+        kind::PanelKind, position::PanelContainerPosition,
+        view::panel_container_view,
+    },
     plugin::{PluginData, plugin_info_view},
     settings::{settings_view, theme_color_settings_view},
     status::status,
@@ -888,11 +893,17 @@ impl AppData {
                 // as an input or a list shown in an overlay.
                 let outside_targets =
                     focused != Some(view_id) && tab.is_some() && holder.is_none();
-                // A control beside a field that edits itself, which Tab goes on to from there. A
+                // A control beside a field of a panel, which Tab goes on to from there. A
                 // click gives the focus to a label too, which has no use for keys.
                 let beside_field = tab.as_ref().is_some_and(|tab| {
-                    tab.focus_target()
-                        .is_some_and(|target| target.edits_itself())
+                    let search = FocusTarget::Editor(tab.global_search.editor.id());
+                    let panel = FocusTarget::Panel(PanelKind::Search);
+                    tab.focus_target().is_some_and(|target| {
+                        let is_in_search = || {
+                            holder.as_ref().is_some_and(|(held, _)| *held == panel)
+                        };
+                        target.edits_itself() || target == search && is_in_search()
+                    })
                 }) && holder
                     .as_ref()
                     .is_some_and(|(_, view)| focused != Some(*view))
@@ -2558,6 +2569,24 @@ pub fn clickable_icon_with_state<S: std::fmt::Display + 'static>(
             }),
         tooltip_,
     )
+}
+
+/// A [`clickable_icon`] beside a field that Lapce sends keys to, which Tab reaches from there.
+pub fn field_icon(
+    icon: impl Fn() -> &'static str + 'static,
+    on_click: impl Fn() + 'static,
+    active_fn: impl Fn() -> bool + 'static,
+    disabled_fn: impl Fn() -> bool + 'static + Copy,
+    name: &'static str,
+    config: ReadSignal<Arc<LapceConfig>>,
+) -> impl View {
+    let button =
+        clickable_icon_base(icon, Some(on_click), active_fn, disabled_fn, config)
+            .semantics(move |node| {
+                node.set_role(Role::Button);
+                node.set_label(name);
+            });
+    tooltip_label(config, button_beside_field(button, config), move || name)
 }
 
 pub fn clickable_icon_base(

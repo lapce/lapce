@@ -528,10 +528,11 @@ impl Doc {
         self.read_version(history);
     }
 
-    /// Reads the text anew if it is the one in git's index, which can be another by now.
-    pub fn follow_index(self: &Rc<Self>) {
+    /// Reads the text anew if it is the one at `version`, [`INDEX`] or [`HEAD`], which can be
+    /// another by now.
+    pub fn read_anew(self: &Rc<Self>, version: &str) {
         if let Some(DocContent::History(history)) = self.content.try_get_untracked()
-            && history.version == INDEX
+            && history.version == version
         {
             self.read_version(history);
         }
@@ -2974,7 +2975,7 @@ impl Styling for DocStyling {
         };
 
         // If the find is active, then we don't want to paint the caret
-        !e_data.find_focus.get_untracked()
+        !e_data.find_focus.get_untracked() && !e_data.has_a_block_caret()
     }
 }
 

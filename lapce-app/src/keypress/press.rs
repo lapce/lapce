@@ -16,10 +16,14 @@ impl KeyPress {
     /// unidentified key) or a repeated modifier. By position, a US character key's press is
     /// written as on a US layout.
     pub fn typed_form(&self, by_position: bool) -> Option<KeyMapPress> {
+        self.typed_form_on(Os::CURRENT, by_position)
+    }
+
+    fn typed_form_on(&self, os: Os, by_position: bool) -> Option<KeyMapPress> {
         by_position
             .then(|| self.position_typed())
             .flatten()
-            .or_else(|| self.typed_and_base(Os::CURRENT).0)
+            .or_else(|| self.typed_and_base(os).0)
     }
 
     /// The press the shortcut recorder writes: the typed form when it loads back as itself, or a
@@ -146,6 +150,27 @@ impl KeyPress {
             .intersects(Modifiers::CONTROL | Modifiers::ALT | Modifiers::META)
     }
 
+    /// Whether the press types a character, with AltGr or Option too. By position a US character
+    /// key does not with Option, which is a modifier there.
+    pub fn types_a_character(&self, by_position: bool) -> bool {
+        self.types_a_character_on(Os::CURRENT, by_position)
+    }
+
+    fn types_a_character_on(&self, os: Os, by_position: bool) -> bool {
+        let is_character = matches!(
+            &self.key,
+            KeyInput::Keyboard {
+                logical: Key::Character(_) | Key::Named(NamedKey::Dead),
+                ..
+            }
+        );
+        let command = Modifiers::CONTROL | Modifiers::ALT | Modifiers::META;
+        is_character
+            && self
+                .typed_form_on(os, by_position)
+                .is_none_or(|press| !press.mods.intersects(command))
+    }
+
     /// The key's code with the modifiers as reported, or `None` for a pointer button, a key the
     /// platform did not identify, or a repeated modifier.
     fn physical(&self) -> Option<KeyMapPress> {
@@ -160,6 +185,23 @@ impl KeyPress {
             }
             _ => None,
         }
+    }
+
+    /// Whether the key is one that is held for another, as Shift is.
+    pub fn is_modifier(&self) -> bool {
+        matches!(
+            &self.key,
+            KeyInput::Keyboard {
+                logical: Key::Named(
+                    NamedKey::Meta
+                        | NamedKey::Shift
+                        | NamedKey::Alt
+                        | NamedKey::AltGraph
+                        | NamedKey::Control
+                ),
+                ..
+            }
+        )
     }
 
     fn repeated_modifier(&self) -> bool {
@@ -394,6 +436,101 @@ mod tests {
 
     fn chr(c: &str) -> Key {
         Key::Character(c.into())
+    }
+
+    #[test]
+    fn a_press_types_a_character_unless_a_modifier_makes_it_a_shortcut() {
+        const ALTGR: Modifiers = Modifiers::ALT_GRAPH;
+        let ctrl_alt = Modifiers::CONTROL | Modifiers::ALT;
+        let bracket = |code, own, mods| press(code, chr("]"), chr(own), mods);
+        for (press, os, by_position, types) in [
+            (
+                press(Code::KeyJ, chr("j"), chr("j"), Modifiers::empty()),
+                Os::Linux,
+                false,
+                true,
+            ),
+            (
+                press(Code::KeyJ, chr("J"), chr("j"), Modifiers::SHIFT),
+                Os::Linux,
+                false,
+                true,
+            ),
+            (
+                press(Code::KeyJ, chr("j"), chr("j"), Modifiers::CONTROL),
+                Os::Linux,
+                false,
+                false,
+            ),
+            (
+                press(Code::KeyJ, chr("j"), chr("j"), Modifiers::META),
+                Os::MacOs,
+                false,
+                false,
+            ),
+            (
+                press(Code::KeyJ, chr("j"), chr("j"), Modifiers::ALT),
+                Os::Linux,
+                false,
+                false,
+            ),
+            (
+                press(
+                    Code::Enter,
+                    Key::Named(NamedKey::Enter),
+                    Key::Named(NamedKey::Enter),
+                    Modifiers::empty(),
+                ),
+                Os::Linux,
+                false,
+                false,
+            ),
+            // German: AltGr+9, which Windows can tell as Ctrl+Alt, and Option+6.
+            (bracket(Code::Digit9, "9", ALTGR), Os::Linux, false, true),
+            (
+                bracket(Code::Digit9, "9", Modifiers::empty()),
+                Os::Linux,
+                false,
+                true,
+            ),
+            (
+                bracket(Code::Digit9, "9", ctrl_alt),
+                Os::Windows,
+                false,
+                true,
+            ),
+            (
+                bracket(Code::Digit9, "9", ctrl_alt),
+                Os::Linux,
+                false,
+                false,
+            ),
+            (
+                bracket(Code::Digit6, "6", Modifiers::ALT),
+                Os::MacOs,
+                false,
+                true,
+            ),
+            (
+                bracket(Code::Digit6, "6", Modifiers::ALT | Modifiers::META),
+                Os::MacOs,
+                false,
+                false,
+            ),
+            // By position Option is a modifier of the US character.
+            (
+                bracket(Code::Digit6, "6", Modifiers::ALT),
+                Os::MacOs,
+                true,
+                false,
+            ),
+        ] {
+            let told = press.types_a_character_on(os, by_position);
+            assert_eq!(
+                told, types,
+                "{press:?} on {os:?}, by position: {by_position}"
+            );
+        }
     }
 
     /// Each binding's press.
