@@ -9,6 +9,7 @@ use std::{path::PathBuf, rc::Rc, str::FromStr, time::SystemTime};
 use anyhow::Result;
 use floem::{
     event::KeyEvent,
+    menu::Accelerator,
     reactive::{RwSignal, Scope, SignalUpdate, SignalWith},
     ui_events::{
         keyboard::{Key, Modifiers, NamedKey},
@@ -225,6 +226,27 @@ impl KeyPressData {
         keypress.read_settings(config);
         keypress.load_commands();
         keypress
+    }
+
+    /// The key for `command`'s entry in a menu bar, which takes it whatever has the focus: its
+    /// first that is one press and holds everywhere. A key that another command was given later,
+    /// under a condition or as the start of its own, is that command's.
+    pub fn menu_key(&self, command: &str) -> Option<Accelerator> {
+        let is_last = |keymap: &&KeyMap| {
+            let same = self.keymaps.get(&keymap.key).into_iter().flatten();
+            let last = same.max_by_key(|(order, _)| *order);
+            last.is_some_and(|(_, last)| last.command == command)
+        };
+        let keymaps = self.command_keymaps.get(command)?;
+        let keymap = keymaps
+            .iter()
+            .filter(|keymap| {
+                keymap.key.len() == 1
+                    && keymap.when.is_none()
+                    && keymap.modes.is_empty()
+            })
+            .find(is_last)?;
+        keymap.text().replace("Meta+", "Cmd+").parse().ok()
     }
 
     pub fn update_keymaps(&mut self, config: &LapceConfig) {

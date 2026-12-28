@@ -1024,4 +1024,6 @@ pub enum WindowCommand {
     PreviousWorkspaceTab,
     NewWindow,
     CloseWindow,
+    /// Quits Lapce, all its windows.
+    Quit,
 }

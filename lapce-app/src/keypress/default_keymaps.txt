@@ -149,6 +149,7 @@ macos	Alt+Meta+r	toggle_review	Some("!terminal_focus && !search_focus && !replac
 macos	Meta+e	toggle_code_glance	None	2
 macos	Meta+,	open_settings	None	0
 macos	Meta+k Meta+s	open_keyboard_shortcuts	None	0
+macos	Meta+q	quit	None	0
 macos	Meta+=	zoom_in	None	0
 macos	Meta+-	zoom_out	None	0
 macos	Meta+Enter	source_control_commit	Some("source_control_focus")	0
