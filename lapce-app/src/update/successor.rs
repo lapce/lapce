@@ -90,8 +90,10 @@ pub fn start_program_when_gone(
 
     use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
+    use super::place::without_prefix;
+
     // Every value comes by the environment, where no character has a meaning to PowerShell. What is
-    // started gets none of it.
+    // started gets none of it. It calls no method: a policy can forbid PowerShell to.
     const WAIT: &str = r#"
 $bound = [int]$env:LAPCE_UPDATE_BOUND
 $program = $env:LAPCE_UPDATE_PROGRAM
@@ -100,15 +102,22 @@ $msiexec = $env:LAPCE_UPDATE_MSIEXEC
 $installer = $env:LAPCE_UPDATE_INSTALLER
 $old = Get-Process -Id $env:LAPCE_UPDATE_OLD -ErrorAction SilentlyContinue
 Get-ChildItem env:LAPCE_UPDATE_* | Remove-Item
-if ($old -and -not $old.WaitForExit($bound)) { exit }
+if ($old) {
+    Wait-Process -InputObject $old -Timeout $bound -ErrorAction SilentlyContinue
+    if (-not $old.HasExited) { exit }
+}
 if ($installer) {
     $line = '/i "' + $installer + '" /qb! /norestart'
-    [Diagnostics.Process]::Start($msiexec, $line).WaitForExit()
+    Start-Process -FilePath $msiexec -ArgumentList $line -PassThru | Wait-Process
 }
 if (Test-Path -LiteralPath $program) {
-    [void][Diagnostics.Process]::Start($program, $arguments)
+    Start-Process -FilePath $program -ArgumentList $arguments
 }
 "#;
+    #[cfg(feature = "test-support")]
+    let text = super::testing::as_limited(WAIT);
+    #[cfg(not(feature = "test-support"))]
+    let text = WAIT;
     let system = system_folder()?;
     let line: Vec<_> = args
         .iter()
@@ -116,16 +125,19 @@ if (Test-Path -LiteralPath $program) {
         .collect();
     let mut wait =
         Command::new(system.join(r"WindowsPowerShell\v1.0\powershell.exe"));
-    wait.args(["-NoProfile", "-NonInteractive", "-Command", WAIT])
+    wait.args(["-NoProfile", "-NonInteractive", "-Command"])
+        .arg(text)
+        // PowerShell takes some names of a folder for a pattern, and starts nothing in one.
+        .current_dir(&system)
         .env("LAPCE_UPDATE_OLD", old.to_string())
-        .env("LAPCE_UPDATE_BOUND", bound.as_millis().to_string())
-        .env("LAPCE_UPDATE_PROGRAM", program)
+        .env("LAPCE_UPDATE_BOUND", bound.as_secs().to_string())
+        .env("LAPCE_UPDATE_PROGRAM", without_prefix(program.into()))
         .env("LAPCE_UPDATE_ARGS", line.join(" "));
     if let Some((msiexec, installer)) = installer {
         let msiexec = msiexec
             .map_or_else(|| system.join("msiexec.exe"), |path| path.to_path_buf());
-        wait.env("LAPCE_UPDATE_MSIEXEC", msiexec)
-            .env("LAPCE_UPDATE_INSTALLER", installer);
+        wait.env("LAPCE_UPDATE_MSIEXEC", without_prefix(msiexec))
+            .env("LAPCE_UPDATE_INSTALLER", without_prefix(installer.into()));
     }
     wait.stdin(Stdio::null())
         .stdout(Stdio::null())

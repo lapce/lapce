@@ -496,6 +496,11 @@ fn detach(at: &Path) {
     eprintln!("{} stays mounted: {last:?}", at.display());
 }
 
+/// `path` without the prefix that `canonicalize` gives it on Windows.
+fn plain(path: PathBuf) -> PathBuf {
+    path.to_str().unwrap().replace(r"\\?\", "").into()
+}
+
 #[track_caller]
 fn system(command: &mut Command) {
     let output = command.output().unwrap();
@@ -572,6 +577,15 @@ pub fn a_clean_up_in_a_process_of_its_own() {
     std::fs::write(updates.join("Lapce-macos.dmg"), "").unwrap();
     std::fs::create_dir(updates.join("Lapce")).unwrap();
     std::fs::write(updates.join("Lapce/lapce"), "").unwrap();
+    // The installer is there, and held by nobody, until msiexec opens it.
+    for (name, hours) in [("young", 0), ("older", 2)] {
+        let folder = updates.join(format!(".lapce-update-{name}"));
+        std::fs::create_dir(&folder).unwrap();
+        let file = std::fs::File::create(folder.join("Lapce-windows.msi")).unwrap();
+        let ago = Duration::from_secs(hours * 60 * 60);
+        file.set_modified(std::time::SystemTime::now() - ago)
+            .unwrap();
+    }
     let folder = run_as_told();
     let old = folder.join("apps/lapce.exe.bak");
     let is_portable = folder.join("apps/lapce.exe").exists();
@@ -579,7 +593,7 @@ pub fn a_clean_up_in_a_process_of_its_own() {
         std::fs::write(&old, "").unwrap();
     }
     update::clean_up();
-    assert!(names_in(&updates).is_empty(), "{:?}", names_in(&updates));
+    assert_eq!(names_in(&updates), [".lapce-update-young"]);
     assert!(!old.exists());
 }
 
@@ -612,7 +626,7 @@ pub fn a_lapce_that_notes_what_it_is_in_a_process_of_its_own() {
 
 pub fn a_restart_has_the_arguments_that_say_which_lapce_it_is() {
     let folder = tempfile::tempdir().unwrap();
-    let folder = std::fs::canonicalize(folder.path()).unwrap();
+    let folder = plain(std::fs::canonicalize(folder.path()).unwrap());
     let own = std::env::current_exe().unwrap();
     // As "Install to PATH" makes one.
     #[cfg(unix)]
@@ -636,10 +650,10 @@ pub fn a_restart_has_the_arguments_that_say_which_lapce_it_is() {
     let noted = output.lines().find_map(|line| line.strip_prefix("RESULT "));
     let noted: Vec<String> = serde_json::from_str(noted.unwrap()).unwrap();
     let whole = |name: &str| std::path::absolute(folder.join(name)).unwrap();
-    let in_folder = |name: &str| whole(name).to_str().unwrap().replace(r"\\?\", "");
-    let own = std::fs::canonicalize(own).unwrap();
+    let in_folder = |name: &str| whole(name).to_str().unwrap().to_string();
+    let own = plain(std::fs::canonicalize(own).unwrap());
     let expected = [
-        &own.to_str().unwrap().replace(r"\\?\", ""),
+        own.to_str().unwrap(),
         "--profile-dir",
         &in_folder("a \"profile\""),
         "--offline",
@@ -907,6 +921,7 @@ pub fn an_update_that_somebody_else_has_signed_is_not_taken() {
     assert!(app.join("Contents/MacOS/Stickies").exists());
 }
 
+#[cfg(unix)]
 const DOES_NOT_START: &str = "The new version does not start on this computer.";
 
 #[cfg(unix)]
@@ -1247,7 +1262,7 @@ pub fn nothing_is_started_beside_an_old_one_that_does_not_end() {
             old,
             Duration::from_secs(1),
             &lapce.program(),
-            &[],
+            &["--new".as_ref()],
             None,
         )
         .unwrap()
@@ -1265,10 +1280,16 @@ pub fn nothing_is_started_beside_an_old_one_that_does_not_end() {
     assert_eq!(lapce.started(1).len(), 1);
 }
 
-/// The line for the installer, with a stand-in for `msiexec`.
+/// The line for the installer, with a stand-in for `msiexec`. A policy can hold PowerShell to a
+/// language that calls no method.
 #[cfg(windows)]
 pub fn the_installer_runs_after_the_old_one_and_before_the_new() {
-    for says in ["installer", "installer that is declined"] {
+    for (says, limited) in [
+        ("installer", false),
+        ("installer that is declined", false),
+        ("installer", true),
+    ] {
+        testing::limit_powershell(limited);
         let lapce = Installed::new(Kind::Portable);
         let msiexec = lapce.path().join("msi exec.exe");
         lapce.stand_in(&msiexec, says);
@@ -1288,20 +1309,20 @@ pub fn the_installer_runs_after_the_old_one_and_before_the_new() {
         old.wait().unwrap();
         let mut started = lapce.started(2);
         started.sort();
+        let installer = plain(installer);
         let installer = installer.to_str().unwrap();
         let expected: [&[&str]; 2] = [
             &[OLD, "after the old one", "--new"],
             &[says, "/i", installer, "/qb!", "/norestart"],
         ];
-        assert_eq!(started, expected);
+        assert_eq!(started, expected, "limited: {limited}");
     }
 }
 
 #[cfg(windows)]
 pub fn the_installer_waits_for_the_other_lapce_to_be_closed() {
     let lapce = Installed::new(Kind::Portable);
-    let program =
-        PathBuf::from(lapce.program().to_str().unwrap().replace(r"\\?\", ""));
+    let program = plain(lapce.program());
     let place = Place::Installed(program.clone());
     place.look().unwrap();
     let mut other = Command::new(&program).arg("--stay").spawn().unwrap();
