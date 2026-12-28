@@ -899,6 +899,19 @@ pub fn a_file_closed_behind_another_tab_opens_at_its_start() {
     assert_eq!(across(&lapce), before);
 }
 
+pub fn an_editor_scrolled_sideways_is_split_there() {
+    let mut lapce = start(false);
+    resized_window_layout(&mut lapce, 1200, 800);
+    put_caret_into_line(&mut lapce, 0);
+    turn_wheel(&lapce, 600.0, 180.0, -1.0, 0.0);
+    lapce.settle();
+    let before = across(&lapce);
+    assert!(before[0] > 20.0, "{before:?}");
+    lapce.run_command("Split Vertical");
+    lapce.settle();
+    assert_eq!(across(&lapce), [before[0]; 2]);
+}
+
 pub fn a_file_closed_while_scrolled_sideways_opens_there() {
     let mut lapce = start(false);
     resized_window_layout(&mut lapce, 900, 800);

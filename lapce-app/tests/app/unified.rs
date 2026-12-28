@@ -1597,3 +1597,75 @@ pub fn the_note_says_that_the_file_of_one_column_is_not_on_disk() {
     lapce.settle();
     assert_eq!(note(&lapce), Some(ReadOnly::NotOnDisk));
 }
+
+/// A difference scrolled sideways keeps that in the next view, over a restart, in a split and as
+/// the file that it turns back to.
+pub fn a_place_to_the_right_stays_in_every_view() {
+    let long = |text: String| -> String {
+        let line = |line: &str| format!("{line} {}\n", "that is long ".repeat(30));
+        text.lines().map(line).collect()
+    };
+    let fixture = Fixture::new()
+        .settings("[editor]\nwrap-style = \"none\"\n")
+        .file("a.txt", &long(text("a.txt", false)))
+        .git("main", &[("a.txt", &long(text("a.txt", true)))]);
+    let mut lapce = start(fixture);
+    turn_on(&mut lapce);
+    wait_for_the_answer(&mut lapce);
+    go_to(&mut lapce, "a.txt", None, true);
+    wait_for_kind(&mut lapce, "a.txt", true);
+    lapce.settle();
+    let across = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| active(tab).viewport().get_untracked().x0)
+    };
+    put_caret(&mut lapce, Side::Left, 150, 40);
+    with_first_tab(&mut lapce, |tab| {
+        let editor = active(tab);
+        let y0 = editor.viewport().get_untracked().y0;
+        editor.scroll_to().set(Some(Vec2::new(60.0, y0)));
+    });
+    lapce.settle();
+    let before = (across(&lapce), seat(&lapce));
+    assert!(before.0 > 50.0, "{before:?}");
+    assert_eq!((before.1.side, before.1.line), (Side::Left, 150));
+    let is_the_same = |lapce: &Lapce, of: &str| {
+        assert!(
+            (across(lapce) - before.0).abs() < 1.0,
+            "{of}: {}",
+            across(lapce)
+        );
+        assert_near(&seat(lapce), &before.1, of);
+    };
+    for view in [DiffView::Unified, DiffView::FullFile, DiffView::SideBySide] {
+        show_as(&mut lapce, view);
+        is_the_same(&lapce, &format!("{view:?}"));
+        let wanted = match view {
+            DiffView::SideBySide => Front::Sides,
+            _ => Front::Both,
+        };
+        lapce = restart(lapce);
+        // A headless window tells its size once it is given one, and the next run asks for that.
+        resized_window_layout(&mut lapce, 1200, 900);
+        is_open_as(&mut lapce, wanted);
+        is_the_same(&lapce, &format!("{view:?} after a restart"));
+    }
+    show_as(&mut lapce, DiffView::Unified);
+    lapce.run_command("Split Vertical");
+    lapce.settle();
+    let all = read_first_tab(&lapce, |tab| {
+        let diffs = tab.main_split.diff_editors.get_untracked();
+        let x0 = |diff: &DiffEditorData| {
+            diff.editor_in_front().viewport().get_untracked().x0
+        };
+        diffs.values().map(x0).collect::<Vec<_>>()
+    });
+    assert_eq!(all.len(), 2);
+    assert!(all.iter().all(|x| (x - before.0).abs() < 1.0), "{all:?}");
+    turn_off(&mut lapce);
+    assert!(kinds(&lapce).iter().all(|is_diff| !is_diff));
+    assert!(
+        (across(&lapce) - before.0).abs() < 1.0,
+        "{}",
+        across(&lapce)
+    );
+}

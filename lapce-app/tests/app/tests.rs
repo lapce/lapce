@@ -953,6 +953,8 @@ pub const ALL: &[Test] = &[
         "a_server_that_wants_no_saves_is_told_of_none",
         a_server_that_wants_no_saves_is_told_of_none,
     ),
+    Test::headless_only("ctrl_space_asks_for_completions_at_the_caret", ctrl_space_asks_for_completions_at_the_caret),
+    Test::headless_only("ctrl_space_asks_again_after_an_answer_without_items", ctrl_space_asks_again_after_an_answer_without_items),
     Test::headless_only("a_server_that_is_ready_after_a_letter_is_asked_for_its_completion", a_server_that_is_ready_after_a_letter_is_asked_for_its_completion),
     Test::headless_only("a_server_that_is_ready_after_the_caret_has_left_is_asked_nothing", a_server_that_is_ready_after_the_caret_has_left_is_asked_nothing),
     Test::headless_only("a_list_of_completions_stays_as_another_server_starts", a_list_of_completions_stays_as_another_server_starts),
@@ -1150,6 +1152,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_view_scrolled_sideways_stays_there_over_an_edit_above_it", first_line::a_view_scrolled_sideways_stays_there_over_an_edit_above_it),
     Test::headless_only("a_file_closed_behind_another_tab_opens_at_its_start", first_line::a_file_closed_behind_another_tab_opens_at_its_start),
     Test::headless_only("a_file_closed_while_scrolled_sideways_opens_there", first_line::a_file_closed_while_scrolled_sideways_opens_there),
+    Test::headless_only("an_editor_scrolled_sideways_is_split_there", first_line::an_editor_scrolled_sideways_is_split_there),
     Test::headless_only("the_first_line_stays_in_a_view_made_anew_where_lines_wrap", first_line::the_first_line_stays_in_a_view_made_anew_where_lines_wrap),
     Test::headless_only("the_first_line_stays_over_letters_typed_in_view", first_line::the_first_line_stays_over_letters_typed_in_view),
     Test::headless_only("letters_go_in_at_the_end_of_a_text_whose_lines_wrap", first_line::letters_go_in_at_the_end_of_a_text_whose_lines_wrap),
@@ -1288,6 +1291,16 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_view_within_a_row_stays_within_it", diff::a_view_within_a_row_stays_within_it),
     Test::headless_only("a_diff_scrolled_sideways_stays_there_as_it_goes_up_and_down", diff::a_diff_scrolled_sideways_stays_there_as_it_goes_up_and_down),
     Test::headless_only("a_diff_goes_a_pixel_sideways", diff::a_diff_goes_a_pixel_sideways),
+    Test::headless_only("a_diff_is_where_it_was_after_a_restart", diff::a_diff_is_where_it_was_after_a_restart),
+    Test::headless_only("a_diff_behind_is_where_it_was_after_two_restarts", diff::a_diff_behind_is_where_it_was_after_two_restarts),
+    Test::headless_only("a_diff_stored_before_it_is_compared_opens_at_its_first_difference", diff::a_diff_stored_before_it_is_compared_opens_at_its_first_difference),
+    Test::headless_only("a_diff_scrolled_sideways_is_split_there", diff::a_diff_scrolled_sideways_is_split_there),
+    Test::headless_only("the_next_diff_of_a_tab_in_front_starts_at_the_left", diff::the_next_diff_of_a_tab_in_front_starts_at_the_left),
+    Test::headless_only("the_next_diff_of_a_tab_behind_starts_at_the_left", diff::the_next_diff_of_a_tab_behind_starts_at_the_left),
+    Test::headless_only("the_next_diff_of_a_tab_in_front_starts_at_the_left_after_a_restart", diff::the_next_diff_of_a_tab_in_front_starts_at_the_left_after_a_restart),
+    Test::headless_only("the_next_diff_of_a_tab_behind_starts_at_the_left_after_a_restart", diff::the_next_diff_of_a_tab_behind_starts_at_the_left_after_a_restart),
+    Test::headless_only("the_sides_of_a_diff_are_level_at_the_right_in_a_wider_view", diff::the_sides_of_a_diff_are_level_at_the_right_in_a_wider_view),
+    Test::headless_only("a_diff_is_where_it_was_on_its_old_side_after_a_restart", diff::a_diff_is_where_it_was_on_its_old_side_after_a_restart),
     Test::headless_only("hidden_lines_shown_above_the_view_give_it_another_first_line", diff::hidden_lines_shown_above_the_view_give_it_another_first_line),
     Test::headless_only("a_diff_opens_three_rows_above_a_difference_that_is_far_down", diff::a_diff_opens_three_rows_above_a_difference_that_is_far_down),
     Test::headless_only("a_diff_whose_rows_change_as_it_opens_shows_three_rows_above_the_difference", diff::a_diff_whose_rows_change_as_it_opens_shows_three_rows_above_the_difference),
@@ -1472,6 +1485,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("the_line_below_hidden_ones_is_the_first_after_one_column", crate::unified::the_line_below_hidden_ones_is_the_first_after_one_column),
     Test::headless_only("the_mode_goes_along_to_the_other_view", crate::unified::the_mode_goes_along_to_the_other_view),
     Test::headless_only("one_column_opens_where_the_file_and_the_session_were", crate::unified::one_column_opens_where_the_file_and_the_session_were),
+    Test::headless_only("a_place_to_the_right_stays_in_every_view", crate::unified::a_place_to_the_right_stays_in_every_view),
     Test::headless_only("a_caret_whose_line_goes_is_on_the_line_above_it", crate::unified::a_caret_whose_line_goes_is_on_the_line_above_it),
     Test::headless_only("each_change_in_view_has_its_colour", crate::unified::each_change_in_view_has_its_colour),
     Test::headless_only("colours_that_come_later_are_in_one_column_too", crate::unified::colours_that_come_later_are_in_one_column_too),
@@ -9625,6 +9639,66 @@ fn wait_for_completions(lapce: &mut Lapce) {
             completion.with_untracked(|c| !c.filtered_items.is_empty())
         })
     });
+}
+
+fn ctrl_space_asks_for_completions_at_the_caret() {
+    use crate::language_server::Script;
+    let script = Script::new()
+        .completion("zero", "zero_inserted")
+        .completion("alphabet", "alphabet");
+    let fixture = Fixture::new().file("a.txt", "alpha\n");
+    let mut lapce = Lapce::start(fixture.language_server(script));
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.focus_editor();
+    let labels = |lapce: &Lapce| {
+        use floem::reactive::SignalWith;
+        with_active_editor(lapce, |editor| {
+            let completion = editor.common.completion;
+            completion.with_untracked(|c| {
+                let items = c.filtered_items.iter();
+                items.map(|i| i.item.label.clone()).collect::<Vec<_>>()
+            })
+        })
+    };
+    // Where no word is.
+    assert!(labels(&lapce).is_empty());
+    lapce.press_key("Space", &["ctrl"]);
+    wait_for_completions(&mut lapce);
+    assert_eq!(labels(&lapce).len(), 2);
+    lapce.press_key("Escape", &[]);
+    lapce.settle();
+    // At the end of a word.
+    lapce.press_key("ArrowUp", &[]);
+    lapce.press_key("End", &[]);
+    lapce.settle();
+    assert!(labels(&lapce).is_empty());
+    lapce.press_command_key("i", &[]);
+    wait_for_completions(&mut lapce);
+    assert_eq!(labels(&lapce), ["alphabet"]);
+    lapce.press_key("Enter", &[]);
+    lapce.settle();
+    assert_eq!(active_editor_text(&lapce), "alphabet\n");
+}
+
+fn ctrl_space_asks_again_after_an_answer_without_items() {
+    use crate::language_server::Script;
+    let script = Script::new()
+        .completion("zero", "zero_inserted")
+        .first_completion_is_empty();
+    let fixture = Fixture::new().file("a.txt", "alpha\n");
+    let mut lapce = Lapce::start(fixture.language_server(script));
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.focus_editor();
+    let fixture = lapce.fixture.clone();
+    lapce.press_key("Space", &["ctrl"]);
+    lapce.wait_until("the server is asked", move || {
+        let received = fixture.server_received();
+        let of = |m: &serde_json::Value| m["method"] == "textDocument/completion";
+        received.iter().any(of)
+    });
+    lapce.settle();
+    lapce.press_key("Space", &["ctrl"]);
+    wait_for_completions(&mut lapce);
 }
 
 fn a_server_that_is_ready_after_a_letter_is_asked_for_its_completion() {
