@@ -16513,10 +16513,14 @@ fn a_lapce_started_by_launchd_goes_on_in_its_process() {
     std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755))
         .unwrap();
     let command = lapce.command("str", &[]);
-    // The parent is gone by the time Lapce starts, and launchd takes its place.
+    // Lapce starts once the parent is gone and launchd has taken its place.
+    let parent_is_gone = lapce.profile.path().join("parent-is-gone");
     let mut orphan = std::process::Command::new("/bin/sh");
     orphan
-        .args(["-c", r#"(sleep 1; exec "$0" "$@") &"#])
+        .args([
+            "-c",
+            r#"(until [ -e "$GONE" ]; do sleep 0.1; done; exec "$0" "$@") &"#,
+        ])
         .arg(command.get_program())
         .args(command.get_args())
         .stdin(std::process::Stdio::null())
@@ -16528,8 +16532,13 @@ fn a_lapce_started_by_launchd_goes_on_in_its_process() {
             None => orphan.env_remove(name),
         };
     }
-    let started = orphan.env("SHELL", &shell).status().unwrap();
+    let started = orphan
+        .env("SHELL", &shell)
+        .env("GONE", &parent_is_gone)
+        .status()
+        .unwrap();
     assert!(started.success(), "{started:?}");
+    std::fs::write(&parent_is_gone, "").unwrap();
     // The notice comes last.
     wait_for_file(&lapce.notice());
     let asked = std::fs::read_to_string(asked).unwrap();
