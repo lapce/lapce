@@ -542,6 +542,15 @@ pub fn a_press_in_a_box_has_the_keys_there() {
     lapce.settle();
     press(&mut lapce, "j");
     assert_eq!(seat(&lapce).line, line + 1);
+
+    // It brings its side in front.
+    put_caret(&mut lapce, Side::Left, 18, 0);
+    lapce.click_node(of_box);
+    lapce.settle();
+    let line = seat(&lapce).line;
+    press(&mut lapce, "j");
+    let now = seat(&lapce);
+    assert_eq!((now.side, now.line), (Side::Right, line + 1));
 }
 
 /// Another window writes in the same comment.
