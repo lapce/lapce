@@ -1556,11 +1556,13 @@ fn editor_gutter_breakpoint_view(
             let doc = doc.get_untracked();
             let offset = doc.buffer.with_untracked(|b| b.offset_of_line(line));
             if let Some(path) = doc.content.get_untracked().path() {
-                internal_command.send(InternalCommand::ToggleBreakpoint {
-                    path: path.clone(),
-                    line,
-                    offset,
-                });
+                internal_command.send(
+                    crate::command::InternalCommand::ToggleBreakpoint {
+                        path: path.clone(),
+                        line,
+                        offset,
+                    },
+                );
             }
         })
         .on_event_stop(listener::PointerEnter, move |_, _| {
