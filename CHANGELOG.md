@@ -42,7 +42,8 @@
 - Typing in a commit message of thousands of lines is as quick as in a short one, and undo after a commit no longer brings the message back
 - New File, Open Settings and Open Keyboard Shortcuts give the keys to what they open. A terminal or a panel that had them kept them
 - Cut, Copy, Paste, Undo and Redo of the window's Edit menu act on the field or terminal that has the focus, and no longer on the file behind it
-- Tab goes from the commit message on to the files' ticks, and Space sets one
+- A commit message that is typed is there again after a restart, until its commit is made
+- Tab goes from the commit message to Commit, which Enter and Space press, and on to the files' ticks, where Space sets one
 - Tab goes from the open list of a setting on to the next setting, and Shift+Tab back to its box
 - An entry of a list in the Settings, as of the colour theme, can be picked again, by a click and by the keys: Up, Down, Home and End mark one, Enter picks it and Escape closes the list. The list opens at the current entry
 - The Settings show the current place of a tab's close button, and not another one
@@ -98,6 +99,7 @@
 - Fix a renamed file in Source Control and the explorer: it goes by its new name and tells the old one, and Discard Changes takes it back to the old name. It did nothing, or put another file in the trash that had come to the old path
 - Fix Source Control with a folder open that is inside a repository: files were listed under wrong paths, Discard Changes could put another file in the trash, and an editor's change marks could compare with another file. Its list now also follows what is saved and discarded above the folder, and commits and branches made in a terminal
 - Fix the old side of a diff that looked like an empty file, with every line as new, when git could not read the file's old text: it says so now
+- Fix an open diff of Source Control that compared with the commit before the last after a commit, and an editor's change marks that did after a commit of a part of its changes
 - Copy Remote File Url works on a branch without an upstream, and on the old side of a diff it links to the commit that is shown
 - Fix a rename that missed files that were not open, or froze Lapce, with `show-tab` off
 - Fix a rename or a code action over several files leaving another file in front, and the caret elsewhere: you stay where you were
