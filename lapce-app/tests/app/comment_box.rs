@@ -3,15 +3,14 @@
 use std::cell::RefCell;
 
 use floem::{
-    reactive::{Effect, Scope, SignalGet, SignalTrack, SignalWith},
+    kurbo::Vec2,
+    menu::items::MenuItemKind,
+    reactive::{Effect, Scope, SignalGet, SignalTrack, SignalUpdate, SignalWith},
     views::editor::visual_line::RVLine,
 };
 use lapce_app::{
-    caret_note::{CaretNote, Why},
-    editor::{
-        diff::DiffEditorData, diff_rows::Side, location::EditorLocation,
-        unified::DiffView,
-    },
+    caret_note::{CaretNote, ReadOnly, Why},
+    editor::{diff_rows::Side, location::EditorLocation, unified::DiffView},
     review::{
         comment::{About, Comment, CommentSide},
         commented::NoComment,
@@ -26,7 +25,7 @@ use crate::{
     review_files::{
         files, go_to, line_height, turn_off, wait_for_kind, wait_for_the_answer,
     },
-    review_on::{active, has_words, start, turn_on},
+    review_on::{active, has_words, note, start, turn_on},
     tests::{
         git_in, move_pointer, read_first_tab, resized_window_layout, restart,
         with_first_tab, write_from_outside,
@@ -785,4 +784,83 @@ pub fn a_letter_in_one_of_many_boxes_in_a_long_file_is_quick() {
     assert_eq!(texts(&lapce)[0].len(), "why 0".len() + 10);
     let drawn = count_nodes(&lapce.snapshot(), "Group \"Comment");
     assert!(drawn < 10, "{drawn} boxes are drawn");
+}
+
+pub fn the_note_and_the_menu_of_a_line_open_a_box_too() {
+    let mut lapce = in_review(files(&["a.txt"], &[]));
+    put(&mut lapce, DiffView::SideBySide, Side::Right, 18);
+    press(&mut lapce, "x");
+    assert_eq!(note(&lapce), Some(ReadOnly::InReview));
+    // The pointer is elsewhere, so that this is the note's.
+    move_pointer(&lapce, 5.0, 5.0);
+    lapce.settle();
+    lapce.click_node(BUTTON);
+    lapce.settle();
+    assert!(is_open(&lapce));
+    assert_eq!(note(&lapce), None);
+    press(&mut lapce, "Escape");
+
+    let (x, y) = point_of(&lapce, 22);
+    lapce.click_at_with("secondary", x, y);
+    lapce.settle();
+    let first = lapce.with_headless(|lapce| {
+        let window = lapce.app.windows()[0];
+        let menu = lapce.app.context_menu(window).expect("a menu");
+        match &menu.items()[0] {
+            MenuItemKind::MenuItem(item) => item.text(),
+            _ => String::new(),
+        }
+    });
+    assert_eq!(first, "Comment");
+}
+
+/// It has the keys and its text whatever is in view.
+pub fn a_box_out_of_sight_stays_open() {
+    let mut lapce = in_review(files(&["a.txt"], &[]));
+    show_as(&mut lapce, DiffView::FullFile);
+    put_caret_on(&mut lapce, Side::Right, 20, 0);
+    press(&mut lapce, "c");
+    lapce.type_keys("why");
+    lapce.settle();
+    let top = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| active(tab).viewport().get_untracked().y0)
+    };
+    with_first_tab(&mut lapce, |tab| {
+        active(tab).scroll_to().set(Some(Vec2::new(0.0, 2500.0)));
+    });
+    lapce.settle();
+    assert!(top(&lapce) > 2000.0);
+    assert!(is_open(&lapce));
+    lapce.type_keys("x");
+    lapce.settle();
+    assert_eq!(texts(&lapce), ["whyx"]);
+    press(&mut lapce, "Escape");
+    assert_eq!(caret(&lapce).0, 21, "the caret is where it was");
+}
+
+/// The lines that are selected are those of a comment, or it is another one.
+pub fn c_on_the_same_selection_opens_the_same_comment() {
+    let mut lapce = in_review(files(&["a.txt"], &[]));
+    let select = |lapce: &mut Lapce, rows: usize| {
+        put(lapce, DiffView::SideBySide, Side::Right, 17);
+        for _ in 0..rows {
+            lapce.press_key("ArrowDown", &["shift"]);
+        }
+        lapce.press_key("End", &["shift"]);
+        lapce.settle();
+    };
+    for (rows, text) in [(1, "two"), (2, "three"), (1, "")] {
+        select(&mut lapce, rows);
+        press(&mut lapce, "c");
+        lapce.type_keys(text);
+        press(&mut lapce, "Escape");
+    }
+    assert_eq!(texts(&lapce), ["two", "three"]);
+    assert_eq!(lines(&lapce), [[(17, 18)], [(17, 19)]]);
+    select(&mut lapce, 1);
+    press(&mut lapce, "c");
+    lapce.type_keys("x");
+    press(&mut lapce, "Escape");
+    assert_eq!(texts(&lapce)[0].len(), 4);
+    assert_eq!(texts(&lapce)[1], "three");
 }
