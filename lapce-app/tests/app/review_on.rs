@@ -805,19 +805,24 @@ pub fn the_old_text_says_why_it_takes_no_edit_in_review() {
     assert_eq!(note(&lapce), Some(ReadOnly::InReview));
 }
 
-/// Its new side is the text in git's index, which is not old, and nobody deleted the file.
-pub fn a_file_left_out_of_the_disk_says_why_it_takes_no_edit_in_review() {
+/// A sparse checkout without out/a.rs, which became `text` on a branch.
+pub fn left_out(text: &str) -> Fixture {
     let fixture = Fixture::new()
         .file("in/kept.txt", "kept\n")
         .file("out/a.rs", "alpha\n")
         .git("main", &[]);
     let folder = fixture.workspace().to_path_buf();
     git_in(&folder, &["checkout", "-q", "-b", "work"]);
-    std::fs::write(folder.join("out/a.rs"), "").unwrap();
-    git_in(&folder, &["commit", "-q", "-a", "-m", "empty"]);
+    std::fs::write(folder.join("out/a.rs"), text).unwrap();
+    git_in(&folder, &["commit", "-q", "-a", "-m", "change"]);
     git_in(&folder, &["sparse-checkout", "set", "in"]);
     assert!(!folder.join("out/a.rs").exists());
-    let mut lapce = start(fixture);
+    fixture
+}
+
+/// Its new side is the text in git's index, which is not old, and nobody deleted the file.
+pub fn a_file_left_out_of_the_disk_says_why_it_takes_no_edit_in_review() {
+    let mut lapce = start(left_out(""));
     lapce.click_panel_switcher("Review");
     lapce.wait_for("the file", |o| has_node(o, "ListBoxOption \"a.rs\""));
     lapce.click_node("ListBoxOption \"a.rs\"");

@@ -59,7 +59,7 @@ fn press(lapce: &mut Lapce, keys: &str) {
     lapce.settle();
 }
 
-fn set_modal(lapce: &mut Lapce, is_modal: bool) {
+pub fn set_modal(lapce: &mut Lapce, is_modal: bool) {
     let command = match is_modal {
         true => LapceWorkbenchCommand::EnableModal,
         false => LapceWorkbenchCommand::DisableModal,

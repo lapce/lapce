@@ -79,6 +79,7 @@ enum Going {
 
 /// Where the lines of a side went, for a change of its text.
 pub type Moves = Option<Rc<dyn Fn(usize) -> usize>>;
+
 /// Which of a line's rows.
 #[derive(Clone, Copy, Debug)]
 pub enum RowOfLine {
@@ -671,7 +672,6 @@ impl DiffScroll {
             into_row: held.into_row * scale,
             ..held
         };
-
         if leaves_view {
             self.held.set(None);
         } else if self.is_to_go.get() || self.view_height() <= 0.0 {
