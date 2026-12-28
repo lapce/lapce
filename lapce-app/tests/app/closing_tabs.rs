@@ -102,7 +102,7 @@ fn front(lapce: &mut Lapce, name: &str) {
 }
 
 /// Clicks the button in the tab of `name` that closes it.
-fn click_close(lapce: &mut Lapce, name: &str) {
+pub fn click_close(lapce: &mut Lapce, name: &str) {
     let outline = lapce.snapshot();
     let tab = find_node(&outline, &format!("Tab {name:?}")).and_then(bounds);
     let (left, top, width, height) = tab.unwrap();
