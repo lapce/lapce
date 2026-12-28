@@ -842,8 +842,27 @@ impl AppData {
                 let edits_itself = holder
                     .as_ref()
                     .is_some_and(|(target, _)| target.edits_itself());
+                // An input that Lapce does not route keys to, such as a name in the explorer.
+                let input = focused.is_some_and(|view| {
+                    tab.as_ref()
+                        .is_some_and(|tab| tab.common.focus_targets.is_input(view))
+                });
+                let has_text = tab
+                    .as_ref()
+                    .and_then(|tab| tab.focus_state_target())
+                    .is_some_and(|target| target.has_text());
+                if (input || !has_text) && ime_allowed.get_untracked() != input {
+                    ime_allowed.set(input);
+                    Window::current().set_ime_allowed(input);
+                }
                 if moved && !edits_itself {
-                    Window::current().set_ime_allowed(ime_allowed.get_untracked());
+                    // An alert has no text, and Lapce's focus stays where it was under it.
+                    let in_an_alert = holder
+                        .as_ref()
+                        .is_some_and(|(target, _)| *target == FocusTarget::Alert);
+                    Window::current().set_ime_allowed(
+                        ime_allowed.get_untracked() && !in_an_alert,
+                    );
                 }
                 let written = focus_written.replace(false);
                 // A Lapce focus write earlier in this update wins over floem's move.
@@ -879,10 +898,6 @@ impl AppData {
                 });
                 // A pocket: a view Lapce does not route keys to that took floem's focus itself, such
                 // as an input or a list shown in an overlay.
-                let input = focused.is_some_and(|view| {
-                    tab.as_ref()
-                        .is_some_and(|tab| tab.common.focus_targets.is_input(view))
-                });
                 let outside_targets =
                     focused != Some(view_id) && tab.is_some() && holder.is_none();
                 // A control beside a field of a panel, which Tab goes on to from there. A
@@ -1525,6 +1540,7 @@ fn editor_tab_header(
                                     .margin_left(-30.0)
                                     .width(size.get().width as f32 + 30.0)
                                     .height_full()
+                                    .pointer_events_none()
                                     .apply_if(
                                         scroll_offset.x1 >= content_size.width,
                                         |s| s.hide(),

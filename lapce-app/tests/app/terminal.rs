@@ -2,26 +2,30 @@
 
 use std::{collections::HashMap, rc::Rc};
 
+use alacritty_terminal::grid::Dimensions;
 use floem::reactive::{SignalGet, SignalUpdate, SignalWith};
 use lapce_app::{
-    command::InternalCommand,
+    command::{CommandKind, InternalCommand, LapceCommand},
     debug::{DapData, RunDebugConfigs, RunDebugMode, RunDebugProcess},
+    keypress::KeyPressFocus,
     panel::{kind::PanelKind, position::PanelPosition},
     terminal::data::TerminalData,
     window_tab::Focus,
 };
+use lapce_core::command::EditCommand;
 use lapce_rpc::{
     dap_types::{StackFrame, Stopped, ThreadId},
     proxy::{ProxyNotification, ProxyRpc, ProxyRpcHandler},
     terminal::TermId,
 };
+use winit::event::Ime;
 
 use crate::{
     driver::{Fixture, Lapce, bounds, has_node, nodes},
     tests::{
         Screenshot, close, drag, hold, move_pointer, open_confirmed, pass_time,
         read_first_tab, still_alive, terminal_buttons, terminals, theme_colour_over,
-        two_files, with_first_tab,
+        turn_wheel, two_files, with_first_tab,
     },
 };
 
@@ -524,6 +528,29 @@ pub fn every_panel_can_be_moved() {
     }
 }
 
+pub fn what_an_input_method_commits_goes_to_a_terminals_program() {
+    let mut lapce = Lapce::start(two_files());
+    lapce.settle();
+    let id = terminals(&lapce).0[0][0];
+    answers(&mut lapce, id, "ready");
+    if !cfg!(windows) {
+        // It leaves the letters to the terminal, which writes them back as they are.
+        lapce.type_keys("cat");
+        lapce.press_key("Enter", &[]);
+    }
+    lapce.type_keys("a");
+    lapce.send_ime(Ime::Preedit("ni hao".to_string(), Some((6, 6))));
+    lapce.settle();
+    lapce.send_ime(Ime::Preedit(String::new(), None));
+    lapce.send_ime(Ime::Commit("\u{4f60}\u{597d}".to_string()));
+    lapce.type_keys("z");
+    // Each takes two cells.
+    lapce.wait_until_app("what is committed comes back", move |lapce| {
+        text(lapce, id).contains("a\u{4f60} \u{597d} z")
+    });
+    assert!(!text(&lapce, id).contains("ni hao"));
+}
+
 /// A terminal that shows a text, with nothing in it that the shell wrote.
 struct Shown {
     lapce: Lapce,
@@ -828,6 +855,56 @@ pub fn the_cursor_keys_go_by_what_the_terminals_program_asks_for() {
     }
 }
 
+/// The wheel over a program that fills the screen, as `less`, is the up and down keys.
+pub fn the_wheel_is_the_cursor_keys_of_a_program_on_the_other_screen() {
+    if cfg!(windows) {
+        // Its console reads the keys, and says them in its own way.
+        return;
+    }
+    let mut lapce = Lapce::start(two_files());
+    lapce.settle();
+    let id = terminals(&lapce).0[0][0];
+    answers(&mut lapce, id, "ready");
+    // It leaves the keys to the terminal, which writes back what is typed.
+    lapce.type_keys("cat >/dev/null");
+    lapce.press_key("Enter", &[]);
+    lapce.type_keys("typed");
+    lapce.wait_until_app("what is typed comes back", move |lapce| {
+        text(lapce, id).trim_end().ends_with("typed")
+    });
+    let target = lapce_app::focus_target::FocusTarget::Terminal(id);
+    let at = read_first_tab(&lapce, move |tab| {
+        let view = tab.common.focus_targets.view(&target).expect("its view");
+        view.visual_rect().center()
+    });
+    // What a turn sends stands before a letter that is typed after it.
+    for (number, (asks, turn, sent)) in [
+        ("", 2.0, ""),
+        ("\x1b[?1049h", 2.0, "^[[A^[[A"),
+        ("", -1.0, "^[[B"),
+        ("\x1b[?1h", 1.0, "^[OA"),
+        ("\x1b[?1007l", 1.0, ""),
+        ("\x1b[?1007h\x1b[?1000h", 1.0, ""),
+        ("\x1b[?1000l\x1b[?1049l", 1.0, ""),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        read_terminal(&lapce, id, move |terminal| {
+            let raw = terminal.raw.get_untracked();
+            raw.write().update_content(asks.into());
+        });
+        lapce.type_keys("<");
+        crate::tests::turn_wheel(&lapce, at.x, at.y, 0.0, turn);
+        lapce.type_keys(&number.to_string());
+        let all = format!("<{sent}{number}");
+        let what = format!("{all} after {asks:?}");
+        lapce.wait_until_app(&what, move |lapce| {
+            text(lapce, id).trim_end().ends_with(&all)
+        });
+    }
+}
+
 pub fn a_right_click_on_what_is_selected_in_a_terminal_copies_it() {
     let mut shown = Shown::new(two_files(), FIRST_LINES);
     let copied = |shown: &Shown| {
@@ -951,4 +1028,165 @@ pub fn two_clicks_select_a_word_in_a_single_line_field_and_three_all() {
     move_pointer(&lapce, places[2], row);
     assert_eq!(selected(&mut lapce).1, "alpha beta gamma", "a drag");
     lapce.pointer_up("primary", places[2], row);
+}
+
+/// The composed text that a terminal holds, and where its input method's window goes round, from
+/// the terminal's corner: the first and the last column, and the row.
+fn composing(lapce: &Lapce, id: TermId) -> (Option<String>, Option<[f64; 3]>) {
+    read_first_tab(lapce, move |tab| {
+        let terminal = tab.terminal.get_terminal(&id).unwrap();
+        let text = terminal.composed.get_untracked().map(|c| c.text);
+        let target = lapce_app::focus_target::FocusTarget::Terminal(id);
+        let at = tab.common.focus_targets.view(&target).unwrap();
+        let at = at.visual_rect();
+        let config = tab.common.config.get_untracked();
+        let height = config.terminal_line_height() as f64;
+        let family: Vec<_> =
+            floem::text::FamilyOwned::parse_list(config.terminal_font_family())
+                .collect();
+        let attrs = floem::text::Attrs::new()
+            .family(&family)
+            .font_size(config.terminal_font_size() as f32);
+        let mut letter = floem::text::TextLayout::new();
+        letter.set_text("W", floem::text::AttrsList::new(attrs), None);
+        let width = letter.size().width;
+        let area = terminal.input_method_area.get().map(|area| {
+            assert!((area.height() - height).abs() < 0.01, "{area:?}");
+            let cells = area - at.origin().to_vec2();
+            [cells.x0 / width, cells.x1 / width, cells.y0 / height]
+                .map(|cells| (cells * 100.0).round() / 100.0)
+        });
+        (text, area)
+    })
+}
+
+fn compose(lapce: &mut Lapce, text: &str) {
+    let end = text.len();
+    let cursor = (end > 0).then_some((end, end));
+    lapce.send_ime(Ime::Preedit(text.to_string(), cursor));
+    lapce.settle();
+}
+
+pub fn what_is_composed_shows_at_a_terminals_caret() {
+    let mut shown = Shown::new(two_files(), FIRST_LINES);
+    let id = shown.id;
+    // It paints what `Shown` has put there.
+    compose(&mut shown.lapce, "");
+    let nothing = (None, Some([4.0, 4.0, 3.0]));
+    assert_eq!(composing(&shown.lapce, id), nothing);
+    let before = text(&shown.lapce, id);
+    let line = |shown: &mut Shown, column: f64| {
+        let (x, y) = shown.place(column + 0.5, 3.0);
+        let image = Screenshot::take(&mut shown.lapce);
+        let at = image.at(x, y + shown.cell.height / 2.0 - 1.0).unwrap();
+        let under =
+            theme_colour_over(&shown.lapce, "terminal.background", 1.0, [0; 3]);
+        !close(at, under)
+    };
+    // Letters of one cell, and of two.
+    for (composed, end) in [("n", 5.0), ("ni hao", 10.0), ("\u{4f60}hao", 9.0)] {
+        compose(&mut shown.lapce, composed);
+        let area = Some([4.0, end, 3.0]);
+        assert_eq!(composing(&shown.lapce, id), (some(composed), area));
+        let last = end - 1.0;
+        for (column, is_there) in [(3.0, false), (4.0, true), (last, true)] {
+            assert_eq!(line(&mut shown, column), is_there, "{composed}, {column}");
+        }
+        assert!(!line(&mut shown, end + 1.0), "{composed}, behind it");
+    }
+    compose(&mut shown.lapce, "");
+    assert_eq!(composing(&shown.lapce, id), nothing);
+    assert!(!line(&mut shown, 5.0), "after Escape");
+    assert_eq!(text(&shown.lapce, id), before);
+}
+
+pub fn what_is_composed_fits_a_terminals_row() {
+    let mut shown = Shown::new(two_files(), "");
+    let id = shown.id;
+    let columns = read_terminal(&shown.lapce, id, |terminal| {
+        terminal.raw.get_untracked().read().term.columns()
+    });
+    let line = "x".repeat(columns - 2);
+    read_terminal(&shown.lapce, id, |terminal| {
+        let raw = terminal.raw.get_untracked();
+        raw.write().update_content(line.into());
+    });
+    let end = columns as f64;
+    for (letters, area) in [
+        (2, [end - 2.0, end, 0.0]),
+        (6, [end - 6.0, end, 0.0]),
+        (columns + 20, [0.0, end, 0.0]),
+    ] {
+        compose(&mut shown.lapce, &"n".repeat(letters));
+        assert_eq!(composing(&shown.lapce, id).1, Some(area), "{letters}");
+    }
+}
+
+pub fn a_terminal_scrolled_up_shows_its_caret_for_what_is_composed() {
+    let lines: String = (0..200).map(|n| format!("line {n}\r\n")).collect();
+    // The caret is above the last row.
+    let mut shown = Shown::new(two_files(), &format!("{lines}\x1b[4A"));
+    let id = shown.id;
+    let (x, y) = shown.place(3.0, 1.0);
+    turn_wheel(&shown.lapce, x, y, 0.0, 5.0);
+    shown.lapce.settle();
+    let look = |shown: &Shown| {
+        read_terminal(&shown.lapce, id, |terminal| {
+            let raw = terminal.raw.get_untracked();
+            let raw = raw.read();
+            let rows = raw.term.screen_lines() as f64;
+            (raw.term.grid().display_offset(), rows)
+        })
+    };
+    let (offset, rows) = look(&shown);
+    assert!(offset > 0, "it is scrolled");
+    // The input method asks for the place with the first letter, before a paint.
+    let row = rows - 5.0;
+    assert_eq!(composing(&shown.lapce, id), (None, Some([0.0, 0.0, row])));
+    compose(&mut shown.lapce, "ni");
+    assert_eq!(look(&shown).0, 0);
+    let area = Some([0.0, 2.0, row]);
+    assert_eq!(composing(&shown.lapce, id), (some("ni"), area));
+}
+
+pub fn what_is_composed_is_in_the_terminal_that_has_the_focus() {
+    let mut lapce = Lapce::start(two_files());
+    lapce.settle();
+    let first = terminals(&lapce).0[0][0];
+    split(&mut lapce);
+    lapce.settle();
+    let second = terminals(&lapce).0[0][1];
+    for (id, other) in [(first, second), (second, first)] {
+        answers(&mut lapce, id, "ready");
+        compose(&mut lapce, "ni");
+        let (text, area) = composing(&lapce, id);
+        assert_eq!(text, some("ni"));
+        assert!(area.is_some_and(|[x0, x1, _]| x0 >= 0.0 && x1 - x0 == 2.0));
+        assert_eq!(composing(&lapce, other), (None, None));
+    }
+    // It goes with the focus, and is not given to the shell.
+    open_confirmed(&mut lapce, "a.txt");
+    assert_eq!(composing(&lapce, second), (None, None));
+    assert!(!text(&lapce, second).trim_end().ends_with("ni"));
+}
+
+pub fn nothing_is_composed_in_a_terminal_in_vims_normal_mode() {
+    let fixture = two_files().settings("[core]\nmodal = true\n");
+    let mut shown = Shown::new(fixture, FIRST_LINES);
+    let id = shown.id;
+    compose(&mut shown.lapce, "ni");
+    assert_eq!(composing(&shown.lapce, id).0, some("ni"));
+    let before = text(&shown.lapce, id);
+    read_terminal(&shown.lapce, id, |terminal| {
+        let kind = CommandKind::Edit(EditCommand::NormalMode);
+        let command = LapceCommand { kind, data: None };
+        terminal.run_command(&command, None, Default::default());
+    });
+    shown.lapce.settle();
+    assert_eq!(composing(&shown.lapce, id).0, None);
+    compose(&mut shown.lapce, "ni");
+    assert_eq!(composing(&shown.lapce, id).0, None);
+    shown.lapce.send_ime(Ime::Commit("ni".to_string()));
+    shown.lapce.settle();
+    assert_eq!(text(&shown.lapce, id), before);
 }

@@ -125,7 +125,11 @@ pub fn a_saved_diff_opens_at_its_commit() {
         let id = read_first_tab(&lapce, move |tab| {
             let info: DiffEditorInfo = serde_json::from_value(saved).unwrap();
             let diff = info.to_data(tab.main_split.clone(), EditorTabId::next());
-            let info = serde_json::to_value(diff.diff_editor_info()).unwrap();
+            let mut info = serde_json::to_value(diff.diff_editor_info()).unwrap();
+            info.as_object_mut()
+                .unwrap()
+                .remove("file")
+                .expect("its place");
             assert_eq!(info, saved_again);
             diff.id
         });

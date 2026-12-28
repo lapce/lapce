@@ -1,9 +1,6 @@
 use crate::viewport::OnViewport;
 use floem::style::CustomStylable;
-use std::{
-    cell::Cell, cmp, collections::BTreeMap, ops::DerefMut, path::PathBuf, rc::Rc,
-    sync::Arc,
-};
+use std::{cell::Cell, cmp, ops::DerefMut, path::PathBuf, rc::Rc, sync::Arc};
 
 use floem::{
     IntoView, ParentView, Renderer, View, ViewId,
@@ -54,10 +51,7 @@ use lapce_core::{
     cursor::{CursorAffinity, CursorMode},
     selection::SelRegion,
 };
-use lapce_rpc::{
-    dap_types::{DapId, SourceBreakpoint},
-    plugin::PluginId,
-};
+use lapce_rpc::plugin::PluginId;
 use lsp_types::CodeLens;
 
 use super::{
@@ -65,14 +59,12 @@ use super::{
     diff_rows::Side,
     diff_tab::ViewSwitch,
     first_line::keep_first_line,
-    gutter::{NUMBERS_APART, editor_gutter_view},
+    gutter::{NUMBERS_APART, editor_gutter_view, numbers_width},
     reading::block_of,
 };
 use crate::{
     app::field_icon,
-    command::InternalCommand,
     config::{LapceConfig, color::LapceColor, editor::WrapStyle, icon::LapceIcons},
-    debug::{DapData, LapceBreakpoint},
     doc::DocContent,
     editor::gutter::FoldingDisplayItem,
     find::Find,
@@ -335,8 +327,10 @@ pub fn editor_view(
     let ime_allowed = e_data.common.window_common.ime_allowed;
     let editor_viewport = e_data.viewport();
     Effect::new(move |_| {
-        let active = is_active.get();
-        if active && !find_focus.get() {
+        // The palette's preview is active and in no tab: the keyboard is with the palette's field.
+        let in_a_tab = area_of.editor_tab_id.with(Option::is_some)
+            || area_of.diff_editor_id.with(Option::is_some);
+        if in_a_tab && is_active.get() && !find_focus.get() {
             if !cursor.with(|c| c.is_insert()) || !area_of.takes_text() {
                 if ime_allowed.get_untracked() {
                     ime_allowed.set(false);
@@ -1603,14 +1597,15 @@ pub fn editor_container_view(
 fn editor_gutter_breakpoint_view(
     i: usize,
     doc: DocSignal,
-    daps: RwSignal<im::HashMap<DapId, DapData>>,
-    breakpoints: RwSignal<BTreeMap<PathBuf, BTreeMap<usize, LapceBreakpoint>>>,
     screen_lines: Memo<ScreenLines>,
+    rows: Memo<Vec<Option<f64>>>,
+    more: Memo<f32>,
     common: Rc<CommonData>,
     icon_padding: f32,
 ) -> impl View {
     let hovered = RwSignal::new(false);
     let config = common.config;
+    let internal_command = common.internal_command;
     Stack::new()
         .children(
             Svg::new(move || config.get().ui_svg(LapceIcons::DEBUG_BREAKPOINT))
@@ -1624,72 +1619,21 @@ fn editor_gutter_breakpoint_view(
         )
         .on_event_stop(listener::Click, move |_, _| {
             let screen_lines = screen_lines.get_untracked();
-            let line = screen_lines.lines.get(i).map(|r| r.line).unwrap_or(0);
-            // let line = (viewport.get_untracked().y0
-            //     / config.get_untracked().editor.line_height() as f64)
-            //     .floor() as usize
-            //     + i;
-            let Some((doc, line)) = doc.get_untracked().file_line(line) else {
+            let line = screen_lines.lines.get(i).map(|r| r.line);
+            let of_the_file =
+                line.and_then(|line| doc.get_untracked().file_line(line));
+            let Some((doc, line)) = of_the_file else {
                 return;
             };
             let offset = doc.buffer.with_untracked(|b| b.offset_of_line(line));
             if let Some(path) = doc.content.get_untracked().path() {
-                let path_breakpoints = breakpoints
-                    .try_update(|breakpoints| {
-                        let breakpoints =
-                            breakpoints.entry(path.clone()).or_default();
-                        if let std::collections::btree_map::Entry::Vacant(e) =
-                            breakpoints.entry(line)
-                        {
-                            e.insert(LapceBreakpoint {
-                                id: None,
-                                verified: false,
-                                message: None,
-                                line,
-                                offset,
-                                dap_line: None,
-                                active: true,
-                            });
-                        } else {
-                            let mut toggle_active = false;
-                            if let Some(breakpoint) = breakpoints.get_mut(&line) {
-                                if !breakpoint.active {
-                                    breakpoint.active = true;
-                                    toggle_active = true;
-                                }
-                            }
-                            if !toggle_active {
-                                breakpoints.remove(&line);
-                            }
-                        }
-                        breakpoints.clone()
-                    })
-                    .unwrap();
-                let source_breakpoints: Vec<SourceBreakpoint> = path_breakpoints
-                    .iter()
-                    .filter_map(|(_, b)| {
-                        if b.active {
-                            Some(SourceBreakpoint {
-                                line: b.line + 1,
-                                column: None,
-                                condition: None,
-                                hit_condition: None,
-                                log_message: None,
-                            })
-                        } else {
-                            None
-                        }
-                    })
-                    .collect();
-                let daps: Vec<DapId> =
-                    daps.with_untracked(|daps| daps.keys().cloned().collect());
-                for dap_id in daps {
-                    common.proxy.dap_set_breakpoints(
-                        dap_id,
-                        path.to_path_buf(),
-                        source_breakpoints.clone(),
-                    );
-                }
+                internal_command.send(
+                    crate::command::InternalCommand::ToggleBreakpoint {
+                        path: path.clone(),
+                        line,
+                        offset,
+                    },
+                );
             }
         })
         .on_event_stop(listener::PointerEnter, move |_, _| {
@@ -1700,9 +1644,15 @@ fn editor_gutter_breakpoint_view(
         })
         .style(move |s| {
             let config = config.get();
-            s.width(config.ui.icon_size() as f32 + icon_padding * 2.0)
+            let y = rows.with(|rows| rows.get(i).copied()).flatten();
+            s.absolute()
+                .apply_if(y.is_none(), |s| s.hide())
+                .margin_top(y.unwrap_or_default())
+                .width(
+                    config.ui.icon_size() as f32 + icon_padding * 2.0 + more.get(),
+                )
                 .height(config.editor.line_height() as f32)
-                .justify_center()
+                .padding_left(icon_padding - 1.0)
                 .items_center()
                 .cursor(CursorStyle::Pointer)
         })
@@ -1714,7 +1664,6 @@ fn editor_gutter_breakpoints(
     icon_padding: f32,
 ) -> impl View {
     let breakpoints = window_tab_data.terminal.debug.breakpoints;
-    let daps = window_tab_data.terminal.debug.daps;
     let common = window_tab_data.common.clone();
 
     let (ed, doc, config) = e_data
@@ -1722,12 +1671,42 @@ fn editor_gutter_breakpoints(
     let viewport = ed.viewport;
     let screen_lines = ed.screen_lines;
 
-    let num_display_lines = Memo::new(move |_| {
-        let screen_lines = screen_lines.get();
-        screen_lines.lines.len()
-        // let viewport = viewport.get();
-        // let line_height = config.get().editor.line_height() as f64;
-        // (viewport.height() / line_height).ceil() as usize + 1
+    // Where each line in view is, from the first row in view. A scroll of a plain file leaves it
+    // as it is, and so the rows' styles. None for a removed line, which the file does not have.
+    let rows = Memo::new(move |_| {
+        let doc = doc.get();
+        let both = doc.both();
+        let of = both.as_ref().map(|both| both.doc(Side::Right));
+        let content = of.unwrap_or(&doc).content;
+        if content.with(|content| content.path().is_none()) {
+            return Vec::new();
+        }
+        let is_in_the_file = |line: usize| match &both {
+            Some(both) => both.table.numbers(line)[1].is_some(),
+            None => true,
+        };
+        let line_height = config.get().editor.line_height() as f64;
+        let first = (viewport.get().y0 / line_height).floor() * line_height;
+        screen_lines.with(|lines| {
+            let lines = lines.iter_line_info();
+            lines
+                .map(|line| {
+                    let is_there = is_in_the_file(line.vline_info.rvline.line);
+                    is_there.then(|| (line.vline_y - first).round())
+                })
+                .collect()
+        })
+    });
+
+    // In the text of both sides the old numbers are of the place for a mark, too.
+    let more = Memo::new(move |_| {
+        screen_lines.track();
+        let config = config.get();
+        let both = doc.get().both();
+        both.map_or(0.0, |both| {
+            let icon = config.ui.icon_size() as f32 + icon_padding * 2.0;
+            icon - 8.0 + numbers_width(&both, &config) as f32
+        })
     });
 
     Clip::new()
@@ -1736,7 +1715,7 @@ fn editor_gutter_breakpoints(
                 .children((
                     keyed_stack(
                         move || {
-                            let num = num_display_lines.get();
+                            let num = rows.with(|rows| rows.len());
                             0..num
                         },
                         move |i| *i,
@@ -1744,16 +1723,16 @@ fn editor_gutter_breakpoints(
                             editor_gutter_breakpoint_view(
                                 i,
                                 doc,
-                                daps,
-                                breakpoints,
                                 screen_lines,
+                                rows,
+                                more,
                                 common.clone(),
                                 icon_padding,
                             )
                         },
                     )
                     .style(move |s| {
-                        s.absolute().flex_col().margin_top(
+                        s.absolute().margin_top(
                             -(viewport.get().y0
                                 % config.get().editor.line_height() as f64)
                                 as f32,
@@ -1808,13 +1787,15 @@ fn editor_gutter_breakpoints(
                                         },
                                     ),
                                 )
+                                .accessible_role(floem::accesskit::Role::Image)
+                                .accessible_label("Breakpoint")
                                 .style(move |s| {
                                     let config = config.get();
                                     let line_y = screen_lines
                                         .with(|s| s.info_for_line(line))
-                                        .map(|l| l.y)
-                                        .unwrap_or_default();
+                                        .map(|l| l.y);
                                     s.absolute()
+                                        .apply_if(line_y.is_none(), |s| s.hide())
                                         .width(
                                             config.ui.icon_size() as f32
                                                 + icon_padding * 2.0,
@@ -1823,12 +1804,14 @@ fn editor_gutter_breakpoints(
                                         .justify_center()
                                         .items_center()
                                         .margin_top(
-                                            line_y as f32 - viewport.get().y0 as f32,
+                                            line_y.unwrap_or_default() as f32
+                                                - viewport.get().y0 as f32,
                                         )
                                 })
                         },
                     )
-                    .style(|s| s.absolute().size_full()),
+                    // A click takes a mark away, which the row under it does.
+                    .style(|s| s.absolute().size_full().pointer_events_none()),
                 ))
                 .style(|s| s.size_full()),
         )
@@ -1861,7 +1844,8 @@ fn editor_gutter_code_lens_view(
         )
         .style(move |s| {
             let config = config.get();
-            s.padding(4.0)
+            s.pointer_events_auto()
+                .padding(4.0)
                 .border_radius(6.0)
                 .hover(|s| {
                     s.cursor(CursorStyle::Pointer).background(
@@ -2093,7 +2077,8 @@ fn editor_gutter_code_actions(
                 })
                 .style(move |s| {
                     let config = config.get();
-                    s.padding(4.0)
+                    s.pointer_events_auto()
+                        .padding(4.0)
                         .border_radius(6.0)
                         .hover(|s| {
                             s.cursor(CursorStyle::Pointer).background(
@@ -2209,7 +2194,8 @@ fn editor_gutter(
                         ))
                         .style(|s| s.size_full()),
                 )
-                .style(move |s| s.absolute().size_full()),
+                // It lies over the breakpoints.
+                .style(|s| s.absolute().size_full().pointer_events_none()),
         ))
         .on_event(listener::PointerWheel, move |cx, _| {
             crate::pointer::wheel_to_text(cx, &ed)
@@ -2623,7 +2609,7 @@ pub fn find_view(
     editor: RwSignal<EditorData>,
     is_active: impl Fn(bool) -> bool + 'static + Copy,
 ) -> impl View {
-    let main_split = &window_tab_data.main_split;
+    let main_split = window_tab_data.main_split.clone();
     let find_editor = main_split.find_editor.clone();
     let replace_editor = main_split.replace_editor.clone();
     let replace_active = main_split.common.find.replace_active;
@@ -2842,17 +2828,14 @@ pub fn find_view(
                         .items_center()
                 })
                 .on_event_stop(listener::PointerDown, move |_, _| {
-                    // Shift the editor tab focus to the editor the find search is attached to
-                    // So that if you have two tabs open side-by-side (and thus two find views),
-                    // clicking on one will shift the focus to the editor it's attached to
-                    let editor = editor.get_untracked();
-                    if let Some(editor_tab_id) = editor.editor_tab_id.get_untracked()
-                    {
-                        editor
-                            .common
-                            .internal_command
-                            .send(InternalCommand::FocusEditorTab { editor_tab_id });
-                    }
+                    // Of two views side by side, the one that the bar is on has the keys from
+                    // here on, and the bar's field in it.
+                    let replace = replace_active.get_untracked()
+                        && replace_focus.get_untracked();
+                    main_split.focus_editor(
+                        editor.with_untracked(|e| e.id()),
+                        Some(replace),
+                    );
                     focus.set(Focus::Workbench);
                     // Request focus on the app view, as our current method of dispatching pointer events
                     // is from the app_view to the actual editor. That's also why this stops the pointer
@@ -2876,9 +2859,11 @@ pub fn find_view(
             }
         })
         .style(move |s| {
+            // The text on both sides of the bar takes its clicks.
             s.absolute()
                 .margin_top(-1.0)
                 .width_full()
+                .pointer_events_none()
                 .apply_if(!find_visual.get(), |s| s.hide())
         })
 }

@@ -8,6 +8,7 @@
 //! drive the Lapce binary in a real window instead; that needs a display.
 
 mod brackets;
+mod breakpoints;
 mod caret;
 mod comment_box;
 mod comment_rows;
@@ -19,6 +20,7 @@ mod edit_menu;
 mod extension_search;
 mod find_bar;
 mod first_line;
+mod input_method;
 mod kept_places;
 mod language_server;
 mod line_errors;

@@ -28,6 +28,7 @@
 - A swipe stays in the list or editor it began over, and near an axis on that axis. On Wayland the text goes on after a swipe on a touchpad
 - The wheel over the line numbers and over the hidden lines of a diff scrolls as over the text
 - A selection by the mouse in a terminal shows while it is dragged and scrolls the terminal at its edges. Three clicks select a line, and a key ends the selection
+- The wheel scrolls a program that fills the terminal, as `less` and `man`. It did nothing there
 - The caret goes over the hidden lines of a diff in one step, and a jump or a find into them shows them. A diff opens with the caret on its first difference, and has a row for the empty line after a file's last line break
 - Typing in a large diff and changing its width are several times quicker
 - A large diff opens faster
@@ -41,6 +42,7 @@
 
 - Quitting from the Dock on macOS keeps every window and its unsaved text for the next start. All windows but the last were lost
 - Closing a diff asks whether to save unsaved text that no other tab has, of either side, as closing a file does. The text was lost. A diff keeps it over a restart too, and a tab in italics that has such text does not give way to the next file
+- A diff is where it was after a restart: its caret, the side that has it, its first line and how far it is scrolled sideways. A split of a diff that is scrolled sideways shows both sides there
 - Typing in a commit message of thousands of lines is as quick as in a short one, and undo after a commit no longer brings the message back
 - New File, Open Settings and Open Keyboard Shortcuts give the keys to what they open. A terminal or a panel that had them kept them
 - Cut, Copy, Paste, Undo and Redo of the window's Edit menu act on the field or terminal that has the focus, and no longer on the file behind it
@@ -50,10 +52,13 @@
 - An entry of a list in the Settings, as of the colour theme, can be picked again, by a click and by the keys: Up, Down, Home and End mark one, Enter picks it and Escape closes the list. The list opens at the current entry
 - Tab goes from the fields of the find bar and the Search panel on to their switches and buttons, which Enter and Space press, and to the results of the panel, where Up, Down and Enter go through them. From the replace field it no longer goes back to the find field, which Shift+Tab does
 - The Settings show the current place of a tab's close button, and not another one
+- A search of the Settings shows the title of a group only where a setting of it matches, and the file explorer of a window without a folder has no row without a name
 - Fix the code in a hover box being in two fonts where only parts of it have a colour
 - Fix a letter typed over selections that touch leaving a single caret, and a closing bracket typed over a selection not taking its place
 - Fix a list going back to a row that was cut off when it is scrolled right after a click on that row
+- With a Chinese input method on macOS the shortcuts on sign keys work, as Cmd+\\ and Ctrl+\`. Its layout gives those keys Chinese signs, also with Cmd held
 - With an input method, its list of candidates is right below the line on macOS, and not 600 pixels further down or in the window's corner
+- An input method is off where there is nothing to type into, as in the file explorer or a list of the settings. It stayed on there after an editor or the palette
 - Fix a commit taking files that are unticked in Source Control, where a change of theirs was staged. They stay staged
 - A merge is committed as one, with both its parents. One that has put changes aside, by `--autostash`, is left to git
 - A picked commit keeps its author when it is committed from Lapce
@@ -77,6 +82,8 @@
 - Fix the shell of a closed terminal staying until Lapce quits, where it had written something that was not read yet
 - A paste of an empty text no longer stops a terminal from taking keys
 - The arrow keys, Home and End work in a terminal's program that asks for its own form of them, as `less` does
+- An input method, such as Pinyin, types into a terminal. What it composed was lost, and with it every letter typed while it was on. It shows at the caret, and the candidates beside it
+- An input method's candidates open beside the palette's field while it is empty, not over it, and with vim's keys or in review it stays on there while a line or a symbol is previewed
 - Cmd and a click open a file named in a terminal on macOS, as in the editor. It was Ctrl
 - A selection in a terminal is drawn to the end of its lines, over colours too, and right where it began above the first row
 - Fix a crash on closing all tabs of a group, or when another program deletes an open file, with a tab other than the first active
@@ -94,6 +101,9 @@
 - Fix Discard Changes on a deleted file taking what is now in its place, such as a folder of its name with new files: Lapce says what is in the way
 - A file can be unticked in Source Control by a click again, to leave it out of a commit. The click opened its diff
 - A click on the arrow of a file in the Problems panel folds its problems, as one on its name does. The lines of its related places are counted from 1
+- A click beside a line number sets a breakpoint again and takes it away, also below the hidden lines of a diff, and a click on a code lens there lists its commands. A breakpoint out of view has no mark at the first line
+- `Toggle Breakpoint` in the palette sets a breakpoint at the caret's line, or takes it away. It did nothing
+- A click in the text beside the find bar goes to the text, and one on a tab close to the split icons shows the tab
 - Show a message when git refuses a commit, a checkout or a discard, or leaves the change, with the file's name and git's reason. A refused commit keeps its message in the field, and undo brings back that of one that was made
 - Fix Open Remote File Url, which opened the line above the caret's. It opens all the lines of a selection
 - Fix the palette showing commands where it had files, and opening a file where a command was shown, when a letter was typed right after its ":" was deleted, or showing files in a palette that was opened right after Go to File
@@ -127,6 +137,7 @@
 - Tell language servers of a renamed file
 - Fix every language server being sent the changes to files of every language: each hears of its own now
 - Fix a word typed before its language server was ready having no completion: the server is asked once it is there
+- Ctrl+Space, or Cmd+I on macOS and Ctrl+I elsewhere, asks for completions at the caret, also where no word is. The keys were bound and did nothing
 - Fix what waits for a language server going on for ever when the server dies, and the errors that a plugin reported itself staying after it has stopped
 - Fix a file open in two splits losing the caret of one of them on a restart
 - Fix a tab that was not looked at between two restarts opening at the top of its file, with the caret out of sight
@@ -172,6 +183,8 @@
 - Fix Enter in the field of the Search panel putting a line break into it, and a selection of several lines going into it
 - Fix the find bar showing the last search's text while it counts what "Select Next Current" searches for
 - Fix the find bar lying under a diff's row of hidden lines, and going out of a pane that is narrower than it
+- Cmd+F, or Ctrl+F, in a panel goes to the find bar of the editor in front. A click on a button of the find bar takes the keys from the text, where letters typed after it went
+- Cmd+Shift+F, or Ctrl+Shift+F, selects the text of the Search panel's field where the caret is at no word too
 - Fix the wrong letters marked in the palette, the completion list and the results of the global search, beside letters beyond ASCII, in long lines, and in the run configurations
 - Fix the global search never ending for a regular expression with "$" in the middle of a file
 - A regular expression no longer takes the line break for a part of the line, in the find and in the search of the files, unless it names one: "foo$" finds each line that ends so, with Windows line breaks too, and Replace All of "\s" no longer joins lines

@@ -1358,6 +1358,7 @@ impl EditorData {
             FocusCommand::Search => {
                 self.search();
             }
+            FocusCommand::ToggleBreakpoint => self.toggle_breakpoint(),
             FocusCommand::FocusFindEditor => {
                 self.common.find.replace_focus.set(false);
             }
@@ -1377,6 +1378,14 @@ impl EditorData {
             }
             FocusCommand::InlineCompletionCancel => {
                 self.cancel_inline_completion();
+            }
+            FocusCommand::GetCompletion => {
+                let completion = self.common.completion;
+                // A server that still indexes may have answered with nothing.
+                if completion.with_untracked(|c| c.filtered_items.is_empty()) {
+                    self.cancel_completion();
+                }
+                self.update_completion(true);
             }
             FocusCommand::InlineCompletionInvoke => {
                 self.update_inline_completion(InlineCompletionTriggerKind::Invoked);
@@ -1450,7 +1459,7 @@ impl EditorData {
         }
     }
 
-    fn quit_on_screen_find(&self) {
+    pub fn quit_on_screen_find(&self) {
         if self.on_screen_find.with_untracked(|s| s.active) {
             self.on_screen_find.update(|f| {
                 f.active = false;
@@ -3262,6 +3271,25 @@ impl EditorData {
     pub fn clear_search(&self) {
         self.common.find.visual.set(false);
         self.find_focus.set(false);
+    }
+
+    /// Sets a breakpoint at the caret's line, or takes it away. A text that is not in a file has none.
+    fn toggle_breakpoint(&self) {
+        let caret = self.cursor().with_untracked(|cursor| cursor.offset());
+        let line = self.editor.line_of_offset(caret);
+        let Some((doc, line)) = self.doc().file_line(line) else {
+            return;
+        };
+        let Some(path) = doc.content.with_untracked(|c| c.path().cloned()) else {
+            return;
+        };
+        let offset = doc.buffer.with_untracked(|b| b.offset_of_line(line));
+        let internal_command = self.common.internal_command;
+        internal_command.send(InternalCommand::ToggleBreakpoint {
+            path,
+            line,
+            offset,
+        });
     }
 
     #[instrument]

@@ -7,7 +7,10 @@ use floem::{
 };
 use floem_rope::Rope;
 use indexmap::IndexMap;
-use lapce_core::{command::EditCommand, mode::Mode, selection::Selection};
+use lapce_core::{
+    buffer::rope_text::RopeText, command::EditCommand, mode::Mode,
+    selection::Selection,
+};
 use lapce_rpc::proxy::{ProxyResponse, SearchMatch};
 
 use crate::{
@@ -299,10 +302,15 @@ impl GlobalSearchData {
     }
 
     pub fn set_pattern(&self, pattern: String) {
-        let pattern_len = pattern.len();
         self.editor.doc().reload(Rope::from(pattern), true);
+        self.select_pattern();
+    }
+
+    pub fn select_pattern(&self) {
+        let buffer = self.editor.doc().buffer;
+        let len = buffer.with_untracked(|buffer| buffer.len());
         self.editor.cursor().update(|cursor| {
-            cursor.set_insert(Selection::region(0, pattern_len, cursor.affinity()))
+            cursor.set_insert(Selection::region(0, len, cursor.affinity()))
         });
     }
 }

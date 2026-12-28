@@ -1460,6 +1460,7 @@ impl Doc {
             });
             let after = self.buffer.with_untracked(text);
             let new_offset = |offset: usize| {
+                let offset = offset_within(&before, offset);
                 let line = before.line_of_offset(offset);
                 let col = offset - before.offset_of_line(line);
                 let line = line_now(line).min(after.last_line());
@@ -1471,6 +1472,7 @@ impl Doc {
                 let mut cursor = editor.cursor().get_untracked();
                 move_cursor(&mut cursor, new_offset);
                 editor.move_caret_along(cursor);
+                editor.quit_on_screen_find();
             }
             self.find_result
                 .occurrences
@@ -1488,7 +1490,9 @@ impl Doc {
             for editor in self.editors_on_it() {
                 let modal = editor.is_modal();
                 editor.move_caret_along(Cursor::origin(modal));
+                editor.quit_on_screen_find();
             }
+            self.find_result.occurrences.set(Selection::new());
             self.find_result.reset();
             self.clear_style_cache();
         });

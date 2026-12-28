@@ -806,19 +806,24 @@ pub fn the_old_text_says_why_it_takes_no_edit_in_review() {
     assert_eq!(note(&lapce), Some(ReadOnly::InReview));
 }
 
-/// Its new side is the text in git's index, which is not old, and nobody deleted the file.
-pub fn a_file_left_out_of_the_disk_says_why_it_takes_no_edit_in_review() {
+/// A sparse checkout without out/a.rs, which became `text` on a branch.
+pub fn left_out(text: &str) -> Fixture {
     let fixture = Fixture::new()
         .file("in/kept.txt", "kept\n")
         .file("out/a.rs", "alpha\n")
         .git("main", &[]);
     let folder = fixture.workspace().to_path_buf();
     git_in(&folder, &["checkout", "-q", "-b", "work"]);
-    std::fs::write(folder.join("out/a.rs"), "").unwrap();
-    git_in(&folder, &["commit", "-q", "-a", "-m", "empty"]);
+    std::fs::write(folder.join("out/a.rs"), text).unwrap();
+    git_in(&folder, &["commit", "-q", "-a", "-m", "change"]);
     git_in(&folder, &["sparse-checkout", "set", "in"]);
     assert!(!folder.join("out/a.rs").exists());
-    let mut lapce = start(fixture);
+    fixture
+}
+
+/// Its new side is the text in git's index, which is not old, and nobody deleted the file.
+pub fn a_file_left_out_of_the_disk_says_why_it_takes_no_edit_in_review() {
+    let mut lapce = start(left_out(""));
     lapce.click_panel_switcher("Review");
     lapce.wait_for("the file", |o| has_node(o, "ListBoxOption \"a.rs\""));
     lapce.click_node("ListBoxOption \"a.rs\"");
@@ -926,7 +931,12 @@ pub fn the_buttons_that_replace_are_grey_in_review() {
     let stops = tabbed(&mut lapce, &[], 7);
     assert!(stops[5].starts_with("Button \"Next Match"), "{stops:?}");
     assert!(stops[6].starts_with("Button \"Close"), "{stops:?}");
-    lapce.click_node("Button \"Replace All\"");
+    // The file's own bar is the last one, where its difference is shown.
+    let outline = lapce.snapshot();
+    let bars = crate::driver::nodes(&outline)
+        .filter(|n| n.starts_with("Button \"Replace All\""));
+    let (x, y, w, h) = bars.last().and_then(bounds).unwrap();
+    lapce.click_at(x + w / 2.0, y + h / 2.0);
     lapce.settle();
     assert_eq!(active_editor_text(&lapce), "alpha\nchanged\n");
     // By its key and its entry in the palette it says why.

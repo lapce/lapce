@@ -23,6 +23,7 @@ pub struct Script {
     on_change: Option<Vec<Value>>,
     on_signal: Vec<(Option<String>, Vec<Value>)>,
     completion: Vec<(String, String)>,
+    first_completion_is_empty: bool,
     marks: Option<String>,
     hover: Option<String>,
     definition: Option<(String, u32)>,
@@ -80,6 +81,12 @@ impl Script {
     pub fn completion(mut self, label: &str, insert: &str) -> Script {
         self.completion
             .push((label.to_string(), insert.to_string()));
+        self
+    }
+
+    /// Answers the first request for completions with none, as a server does that still indexes.
+    pub fn first_completion_is_empty(mut self) -> Script {
+        self.first_completion_is_empty = true;
         self
     }
 
@@ -187,6 +194,7 @@ impl Fixture {
                 "on_change": script.on_change,
                 "marks": script.marks,
                 "completion": completion,
+                "first_completion_is_empty": script.first_completion_is_empty,
                 "inline_completion": script.inline_completion,
                 "hover": script.hover.map(|text| json!({ "contents": text })),
                 "definition": script.definition.map(|(file, line)| {
@@ -312,6 +320,7 @@ pub fn serve(script: &Path) -> ! {
     let mut inline_completions =
         script["inline_completion"].as_array().unwrap().iter();
     let mut held = Vec::new();
+    let mut completion_is_empty = script["first_completion_is_empty"] == true;
     let mut record = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -452,7 +461,11 @@ pub fn serve(script: &Path) -> ! {
                 }
             }
             "textDocument/completion" => {
-                send(json!({ "id": message["id"], "result": script["completion"] }))
+                let items = match std::mem::take(&mut completion_is_empty) {
+                    true => json!([]),
+                    false => script["completion"].clone(),
+                };
+                send(json!({ "id": message["id"], "result": items }))
             }
             "workspace/symbol" => {
                 let place = json!({ "line": 2, "character": 0 });

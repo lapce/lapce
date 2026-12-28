@@ -110,6 +110,24 @@ impl FocusTarget {
                 | FocusTarget::Comment(_)
         )
     }
+
+    /// Whether it is a field, an editor or a terminal, which tells itself whether an input method
+    /// may type into it.
+    pub fn has_text(&self) -> bool {
+        match self {
+            FocusTarget::Editor(_)
+            | FocusTarget::Find(_)
+            | FocusTarget::Replace(_)
+            | FocusTarget::CommitMessage
+            | FocusTarget::ExtensionSearch
+            | FocusTarget::Terminal(_) => true,
+            FocusTarget::EditorTabChild(_)
+            | FocusTarget::CodeAction
+            | FocusTarget::About
+            | FocusTarget::Alert
+            | FocusTarget::Panel(_) => false,
+        }
+    }
 }
 
 impl FocusTargets {
