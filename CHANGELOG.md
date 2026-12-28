@@ -13,15 +13,21 @@
 - (Un)confirmed state of the editor is properly (re)stored
 - Implemented Folder/File choosing in remotes
 - The file explorer can now be focused with the mouse, and has keybinds for renaming/deleting files
+- A shortcut can be recorded and saved without the mouse: Escape twice ends the recording and goes to Save, which Enter presses. A single Escape is recorded as before
 - Moving a file to the trash closes its tabs, except where they have unsaved text
 - Text on macOS is as thick as in other apps
 - A scroll bar's handle lights up in the theme's text colour under the pointer and while dragged
 - Lapce runs on floem 0.3
+- Cmd+Q quits Lapce on macOS, from wherever the focus is while a window is open
+- Quit asks once about the unsaved text of all windows and can save it all. It says whether what is not saved is there at the next start
+- Escape closes a question, as Cancel does
 - The mouse wheel glides, and a step of it goes as far as in a browser: 120 pixels on Linux, 100 on Windows, where the system's setting counts, and on macOS about twice as far as before. With Shift it goes sideways
 - A swipe stays in the list or editor it began over, and near an axis on that axis. On Wayland the text goes on after a swipe on a touchpad
 - The wheel over the line numbers and over the hidden lines of a diff scrolls as over the text
+- A selection by the mouse in a terminal shows while it is dragged and scrolls the terminal at its edges. Three clicks select a line, and a key ends the selection
 - The caret goes over the hidden lines of a diff in one step, and a jump or a find into them shows them. A diff opens with the caret on its first difference, and has a row for the empty line after a file's last line break
 - Typing in a large diff and changing its width are several times quicker
+- A large diff opens faster
 - Typing in a file with thousands of errors and warnings is quicker
 - Typing and scrolling in a large file are quicker: the brackets around the caret are looked for once for each place of it, and within 100,000 bytes where a file has no highlighting
 - Typing after thousands of edits without a save is quicker
@@ -30,21 +36,32 @@
 
 ### Bug Fixes
 
+- Quitting from the Dock on macOS keeps every window and its unsaved text for the next start. All windows but the last were lost
 - Closing a diff asks whether to save unsaved text that no other tab has, of either side, as closing a file does. The text was lost. A diff keeps it over a restart too, and a tab in italics that has such text does not give way to the next file
 - Typing in a commit message of thousands of lines is as quick as in a short one, and undo after a commit no longer brings the message back
+- New File, Open Settings and Open Keyboard Shortcuts give the keys to what they open. A terminal or a panel that had them kept them
 - Cut, Copy, Paste, Undo and Redo of the window's Edit menu act on the field or terminal that has the focus, and no longer on the file behind it
 - Tab goes from the commit message on to the files' ticks, and Space sets one
 - Tab goes from the open list of a setting on to the next setting, and Shift+Tab back to its box
+- An entry of a list in the Settings, as of the colour theme, can be picked again, by a click and by the keys: Up, Down, Home and End mark one, Enter picks it and Escape closes the list. The list opens at the current entry
+- The Settings show the current place of a tab's close button, and not another one
 - Fix the code in a hover box being in two fonts where only parts of it have a colour
 - Fix a letter typed over selections that touch leaving a single caret, and a closing bracket typed over a selection not taking its place
 - Fix a list going back to a row that was cut off when it is scrolled right after a click on that row
 - With an input method, its list of candidates is right below the line on macOS, and not 600 pixels further down or in the window's corner
+- Fix a commit taking files that are unticked in Source Control, where a change of theirs was staged. They stay staged
+- A merge is committed as one, with both its parents. One that has put changes aside, by `--autostash`, is left to git
+- A picked commit keeps its author when it is committed from Lapce
+- Fix a commit failing where a staged file was deleted on the disk. Source Control had it as deleted and as new or modified
+- A file that is edited after it was staged is in Source Control once. Unticked, a new one was committed all the same
 - Fix a commit in a sparse checkout deleting the files that are not checked out. They are no longer in the list of changes either
 - Fix a crash with "RefCell already borrowed" on typing at the end of a long file whose lines are wrapped
 - Fix a crash on splitting an editor at the end of a long file whose lines are wrapped
 - Fix the two sides of a diff, its line numbers and its colours coming apart where a line wraps, and its last lines being out of reach
 - Fix lines of a diff being hidden again at every edit after they were expanded
 - Fix a scroll bar under text that is wrapped to the editor's width
+- Fix the last letters of a full line lying under the scroll bar in text that is wrapped to the editor's width
+- Fix a double click whose pointer moves a little selecting only a part of the word. A drag from a double click goes on by words, and from a triple click by lines
 - Fix the caret being out of sight at every other letter in a commit message higher than its box
 - Fix the caret being out of sight in a split that is lower than `cursor-surrounding-lines` asks for
 - Fix the scroll bar and the end of a file whose lines are wrapped lagging behind while it is scrolled
@@ -53,6 +70,10 @@
 - Fix a crash on Windows when a workspace is closed while a plugin still waits for its language server to start
 - End the plugins, language servers and terminals of a window when it is closed and others stay open
 - Fix the shell of a closed terminal staying until Lapce quits, where it had written something that was not read yet
+- A paste of an empty text no longer stops a terminal from taking keys
+- The arrow keys, Home and End work in a terminal's program that asks for its own form of them, as `less` does
+- Cmd and a click open a file named in a terminal on macOS, as in the editor. It was Ctrl
+- A selection in a terminal is drawn to the end of its lines, over colours too, and right where it began above the first row
 - Fix a crash on closing all tabs of a group, or when another program deletes an open file, with a tab other than the first active
 - Fix a crash on moving a diff's tab to another split or splitting a diff in two directions, and a closed diff keeping the old text of its file in memory
 - Fix a crash, or another tab being moved, when a tab closed while dragged is dropped. Clicks into the editor went nowhere after that
@@ -66,6 +87,8 @@
 - Close the hover box when its file is closed or another tab comes to the front
 - Fix Discard Changes on a file such as `[id].txt` also throwing away the changes of `i.txt`: its name was taken as a pattern
 - Fix Discard Changes on a deleted file taking what is now in its place, such as a folder of its name with new files: Lapce says what is in the way
+- A file can be unticked in Source Control by a click again, to leave it out of a commit. The click opened its diff
+- A click on the arrow of a file in the Problems panel folds its problems, as one on its name does. The lines of its related places are counted from 1
 - Show a message when git refuses a commit, a checkout or a discard, or leaves the change, with the file's name and git's reason. A refused commit keeps its message in the field, and undo brings back that of one that was made
 - Fix Open Remote File Url, which opened the line above the caret's. It opens all the lines of a selection
 - Fix the palette showing commands where it had files, and opening a file where a command was shown, when a letter was typed right after its ":" was deleted, or showing files in a palette that was opened right after Go to File
@@ -76,6 +99,7 @@
 - Fix the old side of a diff that looked like an empty file, with every line as new, when git could not read the file's old text: it says so now
 - Copy Remote File Url works on a branch without an upstream, and on the old side of a diff it links to the commit that is shown
 - Fix a rename that missed files that were not open, or froze Lapce, with `show-tab` off
+- Fix a rename or a code action over several files leaving another file in front, and the caret elsewhere: you stay where you were
 - Fix an open file read half written when another program empties it before writing it
 - Fix a save that rust-analyzer was not told of, so that it never ran `cargo check` after one
 - An open file that another program changes is told to language servers as saved, so that the errors of `cargo check` are renewed
@@ -96,8 +120,11 @@
 - Fix a renamed open file whose saves were lost or that did not take another program's changes: it is now the same open file under its new name, with its breakpoints, problems and places to go back to
 - Tell language servers of a renamed file
 - Fix every language server being sent the changes to files of every language: each hears of its own now
+- Fix a word typed before its language server was ready having no completion: the server is asked once it is there
 - Fix what waits for a language server going on for ever when the server dies, and the errors that a plugin reported itself staying after it has stopped
 - Fix a file open in two splits losing the caret of one of them on a restart
+- Fix a tab that was not looked at between two restarts opening at the top of its file, with the caret out of sight
+- Fix a folder having two sessions, one for its path with "/" at the end and one without
 - Fix a view that jumped to its caret on a save, on an edit in another split and on a change by another program: it goes to the caret only when that has moved in the view itself
 - Fix an editor or a diff that showed other lines after a split, after its tab was moved or came back to the front, at another width, or after lines came in above by another split or another program: the first line in view stays the first
 - Fix a diff's split showing its hidden lines as they were at first, and with the right side in front
@@ -127,11 +154,17 @@
 - Fix a diff that stops before its end after its hidden lines are shown, or does not scroll at all
 - Fix an editor near its end scrolling up when its window gets higher
 - Fix the two sides of a diff standing rows apart after a jump to a hidden line above them
+- Fix a diff that is scrolled sideways moving two pixels to the left with each turn of the wheel up or down, and its two sides standing a pixel apart
 - Fix errors that the status line counted but that had no mark and were not in the Problems panel, such as Rust's syntax errors
 - Fix the global search building every file it found, not only those in view (<https://github.com/lapce/lapce/issues/4044>)
 - Fix a crash on a search for whole words, on a search for a regular expression that can match nothing, and on the on-screen find, in a text with letters beyond ASCII
 - Fix Next, Previous and Replace that never end with a regular expression that can match nothing, and "^" found at each letter that repeats the first
 - Fix Replace All and the marks of a search going by the text before the last edit
+- Enter in the replace field replaces a match and goes to the next. It did nothing. The command is "Replace Next", `replace_next` in the keymaps
+- Fix Replace Next leaving out the match that the caret is at
+- Fix Enter in the field of the Search panel putting a line break into it, and a selection of several lines going into it
+- Fix the find bar showing the last search's text while it counts what "Select Next Current" searches for
+- Fix the find bar lying under a diff's row of hidden lines, and going out of a pane that is narrower than it
 - Fix the wrong letters marked in the palette, the completion list and the results of the global search, beside letters beyond ASCII, in long lines, and in the run configurations
 - Fix the global search never ending for a regular expression with "$" in the middle of a file
 - A regular expression no longer takes the line break for a part of the line, in the find and in the search of the files, unless it names one: "foo$" finds each line that ends so, with Windows line breaks too, and Replace All of "\s" no longer joins lines
@@ -143,6 +176,8 @@
 - Fix the gigabytes of memory taken to compare a file with its last commit, or the two sides of a diff, where tens of thousands of lines had changed
 - Fix Lapce's windows having no icon of their own in a Wayland dock. On X11 the window class is `dev.lapce.lapce` now, no longer `lapce`
 - Fix a crash, or the terminals being closed, on moving the terminal panel to another side (<https://github.com/lapce/lapce/issues/3338>)
+- Fix the tabs without an icon and a close button with "Tab Close Button" at Left
+- Fix a click far to the right of a check box in the settings setting it
 - Fix Ctrl+W on Linux and Windows not closing the settings and the other tabs without an editor
 - Escape ends a `d`, `y`, `<` or `>` that waits for a motion
 - Shift, pressed for the second key of a sequence, no longer ends it: `] }` and `[ (` work

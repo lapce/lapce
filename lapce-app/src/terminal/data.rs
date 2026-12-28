@@ -296,11 +296,10 @@ impl KeyPressFocus for TerminalData {
             self.common
                 .proxy
                 .terminal_write(self.term_id, c.to_string());
-            self.raw
-                .get_untracked()
-                .write()
-                .term
-                .scroll_display(Scroll::Bottom);
+            let raw = self.raw.get_untracked();
+            let term = &mut raw.write().term;
+            term.selection = None;
+            term.scroll_display(Scroll::Bottom);
         }
     }
 }
@@ -431,7 +430,12 @@ impl TerminalData {
     }
 
     pub fn send_keypress(&self, key: &KeyEvent) -> bool {
-        if let Some(command) = Self::resolve_key_event(key) {
+        let app_cursor = {
+            let raw = self.raw.get_untracked();
+            let raw = raw.read();
+            raw.term.mode().contains(TermMode::APP_CURSOR)
+        };
+        if let Some(command) = Self::resolve_key_event(key, app_cursor) {
             self.receive_char(command);
             true
         } else if key.modifiers == Modifiers::ALT
@@ -451,7 +455,12 @@ impl TerminalData {
         }
     }
 
-    pub fn resolve_key_event(key: &KeyEvent) -> Option<&str> {
+    /// What `key` writes. `app_cursor` is whether the program asked for the application mode of
+    /// the cursor keys (DECCKM).
+    pub fn resolve_key_event(
+        key: &KeyEvent,
+        app_cursor: bool,
+    ) -> Option<&'static str> {
         let key = key.clone();
 
         // Generates a `Modifiers` value to check against.
@@ -537,6 +546,21 @@ impl TerminalData {
             };
         }
 
+        if app_cursor && key.modifiers.is_empty() {
+            let sent = match &key.key {
+                Key::Named(NamedKey::ArrowUp) => Some("\x1bOA"),
+                Key::Named(NamedKey::ArrowDown) => Some("\x1bOB"),
+                Key::Named(NamedKey::ArrowRight) => Some("\x1bOC"),
+                Key::Named(NamedKey::ArrowLeft) => Some("\x1bOD"),
+                Key::Named(NamedKey::Home) => Some("\x1bOH"),
+                Key::Named(NamedKey::End) => Some("\x1bOF"),
+                _ => None,
+            };
+            if sent.is_some() {
+                return sent;
+            }
+        }
+
         match &key.key {
             Key::Character(c) => {
                 if key.modifiers == Modifiers::CONTROL {
@@ -611,10 +635,10 @@ impl TerminalData {
                 term_sequence!([all], key, "\x1b[D", "\x1b[1;", "D")
             }
             Key::Named(NamedKey::Home) => {
-                term_sequence!([all], key, "\x1bOH", "\x1b[1;", "H")
+                term_sequence!([all], key, "\x1b[H", "\x1b[1;", "H")
             }
             Key::Named(NamedKey::End) => {
-                term_sequence!([all], key, "\x1bOF", "\x1b[1;", "F")
+                term_sequence!([all], key, "\x1b[F", "\x1b[1;", "F")
             }
             Key::Named(NamedKey::Insert) => {
                 term_sequence!([all], key, "\x1b[2~", "\x1b[2;", "~")

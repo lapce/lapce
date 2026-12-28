@@ -644,6 +644,10 @@ pub enum LapceWorkbenchCommand {
     #[strum(serialize = "toggle_search_visual")]
     ToggleSearchVisual,
 
+    #[strum(serialize = "replace_next")]
+    #[strum(message = "Replace Next")]
+    ReplaceNext,
+
     #[strum(serialize = "focus_editor")]
     FocusEditor,
 
@@ -786,12 +790,125 @@ impl LapceWorkbenchCommand {
             | FileExplorerRename
             | FileExplorerTrash
             | ChangeFileLineEnding
+            | ReplaceNext
             | PaletteSCMReferences
             | CheckoutReference
             | SourceControlDiscardActiveFileChanges
             | SourceControlDiscardTargetFileChanges
             | AddRunDebugConfig => OnText::Edits,
-            _ => OnText::Keeps,
+            EnableModal
+            | DisableModal
+            | OpenFolder
+            | CloseFolder
+            | OpenFile
+            | ShowCallHierarchy
+            | FindReferences
+            | GoToImplementation
+            | RevealInPanel
+            | SourceControlOpenActiveFileRemoteUrl
+            | RevealInFileExplorer
+            | RunInTerminal
+            | RevealActiveFileInFileExplorer
+            | OpenUIInspector
+            | ShowEnvironment
+            | ChangeColorTheme
+            | ChangeIconTheme
+            | OpenSettings
+            | OpenSettingsFile
+            | OpenSettingsDirectory
+            | OpenThemeColorSettings
+            | OpenKeyboardShortcuts
+            | OpenKeyboardShortcutsFile
+            | OpenLogFile
+            | OpenLogsDirectory
+            | OpenProxyDirectory
+            | OpenThemesDirectory
+            | OpenPluginsDirectory
+            | OpenGrammarsDirectory
+            | OpenQueriesDirectory
+            | ZoomIn
+            | ZoomOut
+            | ZoomReset
+            | CloseWindowTab
+            | NewWindowTab
+            | NewTerminalTab
+            | CloseTerminalTab
+            | NextTerminalTab
+            | PreviousTerminalTab
+            | NextWindowTab
+            | PreviousWindowTab
+            | ReloadWindow
+            | NewWindow
+            | CloseWindow
+            | ConnectSshHost
+            | DisconnectRemote
+            | PaletteLine
+            | Palette
+            | PaletteSymbol
+            | PaletteWorkspaceSymbol
+            | PaletteCommand
+            | PaletteWorkspace
+            | PaletteRunAndDebug
+            | PaletteHelp
+            | PaletteHelpAndFile
+            | RunAndDebugRestart
+            | RunAndDebugStop
+            | ToggleMaximizedPanel
+            | HidePanel
+            | ShowPanel
+            | TogglePanelFocus
+            | TogglePanelVisual
+            | TogglePanelLeftVisual
+            | TogglePanelRightVisual
+            | TogglePanelBottomVisual
+            | ToggleTerminalFocus
+            | ToggleSourceControlFocus
+            | ToggleReviewFocus
+            | TogglePluginFocus
+            | ToggleFileExplorerFocus
+            | ToggleProblemFocus
+            | ToggleSearchFocus
+            | ToggleTerminalVisual
+            | ToggleSourceControlVisual
+            | ToggleReviewVisual
+            | TogglePluginVisual
+            | ToggleFileExplorerVisual
+            | ToggleProblemVisual
+            | ToggleDebugVisual
+            | ToggleSearchVisual
+            | FocusEditor
+            | FocusTerminal
+            | SourceControlInit
+            | SourceControlCommit
+            | SourceControlCopyActiveFileRemoteUrl
+            | ToggleReview
+            | ReviewChooseBase
+            | ReviewNextFile
+            | ReviewPreviousFile
+            | OtherSideOfDiff
+            | ExportCurrentThemeSettings
+            | ChangeFileLanguage
+            | NextEditorTab
+            | PreviousEditorTab
+            | ToggleInlayHints
+            | RestartToUpdate
+            | ShowAbout
+            | SaveAll
+            | JumpLocationBackward
+            | JumpLocationForward
+            | JumpLocationBackwardLocal
+            | JumpLocationForwardLocal
+            | NextError
+            | PreviousError
+            | DiffFiles
+            | Quit
+            | GoToLocation
+            | JumpHighlightNext
+            | JumpHighlightPrev => OnText::Keeps,
+            #[cfg(windows)]
+            ConnectWslHost => OnText::Keeps,
+            #[cfg(target_os = "macos")]
+            InstallToPATH | UninstallFromPATH => OnText::Keeps,
         }
     }
 }
@@ -1033,4 +1150,6 @@ pub enum WindowCommand {
     PreviousWorkspaceTab,
     NewWindow,
     CloseWindow,
+    /// Quits Lapce, all its windows.
+    Quit,
 }

@@ -13,7 +13,7 @@ use std::{
 
 use alacritty_terminal::vte::ansi::Handler;
 use floem::{
-    Application, Timer, ViewId,
+    Timer, ViewId,
     event::ImeEvent,
     file::FileDialog,
     kurbo::Size,
@@ -1476,6 +1476,16 @@ impl WindowTabData {
             ToggleProblemFocus => {
                 self.toggle_panel_focus(PanelKind::Problem);
             }
+            ReplaceNext => {
+                let main_split = &self.main_split;
+                let editor = main_split.active_editor.get_untracked();
+                if let Some(editor) = editor
+                    && self.common.find.visual.get_untracked()
+                {
+                    let text = main_split.replace_editor.text().to_string();
+                    editor.replace_next(&text);
+                }
+            }
             ToggleSearchFocus => {
                 self.toggle_panel_focus(PanelKind::Search);
             }
@@ -1646,7 +1656,10 @@ impl WindowTabData {
                 self.main_split.previous_error();
             }
             Quit => {
-                Application::quit();
+                self.common
+                    .window_common
+                    .window_command
+                    .send(WindowCommand::Quit);
             }
             RevealInPanel => {
                 if let Some(editor_data) =
@@ -2368,6 +2381,9 @@ impl WindowTabData {
                 let docs = self.main_split.docs.get_untracked();
                 for doc in docs.values() {
                     doc.renew_what_servers_gave();
+                }
+                if let Some(editor) = self.main_split.active_editor.get_untracked() {
+                    editor.ask_again_for_completions();
                 }
             }
             CoreNotification::TerminalProcessStopped { term_id, exit_code } => {
@@ -3294,7 +3310,7 @@ impl WindowTabData {
             let active_editor = self.main_split.active_editor.get_untracked();
             let word = active_editor.map(|editor| editor.word_at_cursor());
             if let Some(word) = word {
-                if !word.is_empty() {
+                if !word.is_empty() && !word.contains('\n') {
                     self.global_search.set_pattern(word);
                 }
             }
@@ -3424,6 +3440,7 @@ impl WindowTabData {
         self.alert_data.title.set(title);
         self.alert_data.msg.set(msg);
         self.alert_data.buttons.set(buttons);
+        self.alert_data.enter_answers.set(false);
         self.alert_data.active.set(true);
     }
 
