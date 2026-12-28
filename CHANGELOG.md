@@ -40,6 +40,7 @@
 ### Bug Fixes
 
 - Quitting from the Dock on macOS keeps every window and its unsaved text for the next start. All windows but the last were lost
+- Fix a second icon of Lapce in the Dock on macOS, now and then, beside the one it was started from
 - Closing a diff asks whether to save unsaved text that no other tab has, of either side, as closing a file does. The text was lost. A diff keeps it over a restart too, and a tab in italics that has such text does not give way to the next file
 - Typing in a commit message of thousands of lines is as quick as in a short one, and undo after a commit no longer brings the message back
 - New File, Open Settings and Open Keyboard Shortcuts give the keys to what they open. A terminal or a panel that had them kept them

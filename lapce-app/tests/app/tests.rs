@@ -2034,6 +2034,11 @@ pub const ALL: &[Test] = &[
         "a_panic_of_a_normally_started_lapce_leaves_its_backtrace",
         a_panic_of_a_normally_started_lapce_leaves_its_backtrace,
     ),
+    #[cfg(target_os = "macos")]
+    Test::headless_only(
+        "a_lapce_started_by_launchd_goes_on_in_its_process",
+        a_lapce_started_by_launchd_goes_on_in_its_process,
+    ),
     Test::headless_only(
         "a_job_that_panics_leaves_a_crash_file_and_lapce_goes_on",
         a_job_that_panics_leaves_a_crash_file_and_lapce_goes_on,
@@ -16488,6 +16493,54 @@ fn a_panic_of_a_normally_started_lapce_leaves_its_backtrace() {
         assert!(started.elapsed() < Duration::from_secs(10), "{logged}");
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+/// As the Dock, Finder and `open` start it. The Dock can give the child of a start its own icon.
+#[cfg(target_os = "macos")]
+fn a_lapce_started_by_launchd_goes_on_in_its_process() {
+    use std::os::unix::fs::PermissionsExt;
+    let lapce = Crashing::new();
+    std::fs::create_dir_all(lapce.logs()).unwrap();
+    std::fs::write(lapce.logs().join("stderr.log"), "of the last run\n").unwrap();
+    // Each process asks it for its environment.
+    let shell = lapce.profile.path().join("shell");
+    let asked = lapce.profile.path().join("asked");
+    let script = format!(
+        "#!/bin/sh\necho \"$PPID $LAPCE_LOG\" >> '{}'\nexec printenv\n",
+        asked.display()
+    );
+    std::fs::write(&shell, script).unwrap();
+    std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755))
+        .unwrap();
+    let command = lapce.command("str", &[]);
+    // The parent is gone by the time Lapce starts, and launchd takes its place.
+    let mut orphan = std::process::Command::new("/bin/sh");
+    orphan
+        .args(["-c", r#"(sleep 1; exec "$0" "$@") &"#])
+        .arg(command.get_program())
+        .args(command.get_args())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    for (name, value) in command.get_envs() {
+        match value {
+            Some(value) => orphan.env(name, value),
+            None => orphan.env_remove(name),
+        };
+    }
+    let started = orphan.env("SHELL", &shell).status().unwrap();
+    assert!(started.success(), "{started:?}");
+    // The notice comes last.
+    wait_for_file(&lapce.notice());
+    let asked = std::fs::read_to_string(asked).unwrap();
+    let asked: Vec<_> = asked
+        .lines()
+        .map(|line| line.split_once(' ').unwrap().1)
+        .collect();
+    assert_eq!(asked, ["lapce_app::app=error,off"], "one process");
+    let stderr = std::fs::read_to_string(lapce.logs().join("stderr.log")).unwrap();
+    assert!(stderr.contains("a test's panic"), "{stderr}");
+    assert!(!stderr.contains("of the last run"), "{stderr}");
 }
 
 fn a_crash_file_has_the_message_whatever_its_type() {
