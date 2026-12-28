@@ -3965,7 +3965,8 @@ impl KeyPressFocus for EditorData {
             }
         } else {
             // normal editor receive char
-            if self.get_mode() == Mode::Insert {
+            let is_to_find = self.is_read() && self.expect_char();
+            if self.get_mode() == Mode::Insert && !is_to_find {
                 if let Some(why) = self.read_only() {
                     self.show_note(Why::ReadOnly(why));
                     return;

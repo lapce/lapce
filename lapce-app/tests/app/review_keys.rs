@@ -400,6 +400,13 @@ pub fn a_letter_goes_on_from_a_selection_of_the_arrows() {
     press(&mut lapce, "y");
     assert_eq!(seen(&lapce).register, "one");
 
+    // The first letter after the arrows is one of visual mode already.
+    put_caret(&mut lapce, 3);
+    lapce.press_key("ArrowRight", &["shift"]);
+    lapce.press_key("ArrowRight", &["shift"]);
+    press(&mut lapce, "y");
+    assert_eq!(seen(&lapce).register, "on");
+
     // A key that is refused leaves the selection as it was made.
     lapce.press_key("ArrowRight", &["shift"]);
     let before = cursor(&lapce);
@@ -435,6 +442,8 @@ pub fn y_copies_to_the_clipboard_without_modal_editing() {
         for (keys, text) in [
             ("vly", "on"),
             ("yw", "one"),
+            ("yf(", "one"),
+            ("yF ", " "),
             ("yy", "fn one(a: (u8, u8)) {\n"),
             ("Vy", "fn one(a: (u8, u8)) {\n"),
         ] {
@@ -463,6 +472,54 @@ pub fn y_copies_to_the_clipboard_without_modal_editing() {
         assert_eq!(clipboard(&lapce).unwrap(), "before", "{keys}");
         assert_eq!(seen(&lapce).register, line, "{keys}");
     }
+}
+
+/// Vim has one caret alone.
+pub fn a_letter_does_something_with_several_selections_too() {
+    let mut lapce = start(with_text());
+    open_confirmed(&mut lapce, "a.txt");
+    turn_on(&mut lapce);
+    let select_two = |lapce: &mut Lapce| {
+        put_caret(lapce, 3);
+        lapce.press_key("d", &["ctrl"]);
+        lapce.press_key("d", &["ctrl"]);
+        lapce.settle();
+        let two = seen(lapce).selected.map(|selected| selected.len());
+        assert_eq!(two, Some(2));
+    };
+    let second = TEXT.find("{ one }").unwrap();
+    for (keys, found) in [("f}", second + 6), ("F{", second), ("fq", second + 4)] {
+        select_two(&mut lapce);
+        press(&mut lapce, keys);
+        let seen_now = seen(&lapce);
+        assert_eq!(
+            (seen_now.caret, seen_now.has_note),
+            (found, false),
+            "{keys}"
+        );
+        let waits = read_first_tab(&lapce, |tab| {
+            active(tab).inline_find.get_untracked().is_some()
+        });
+        assert!(!waits, "{keys}");
+        if keys != "fq" {
+            press(&mut lapce, "l");
+            assert_eq!(seen(&lapce).caret, found + 1, "{keys}");
+        }
+    }
+
+    select_two(&mut lapce);
+    let clipboard =
+        |lapce: &Lapce| read_first_tab(lapce, |_| floem::Clipboard::get_contents());
+    lapce.press_key("c", &["ctrl"]);
+    lapce.settle();
+    let copied = clipboard(&lapce).unwrap();
+    assert_eq!(copied.matches("one").count(), 2);
+    read_first_tab(&lapce, |_| {
+        floem::Clipboard::set_contents("before".to_string()).unwrap();
+    });
+    press(&mut lapce, "y");
+    assert_eq!(clipboard(&lapce).unwrap(), copied);
+    assert_eq!(note(&lapce), None);
 }
 
 pub fn the_other_keys_of_a_person_hold_in_review() {
@@ -614,6 +671,53 @@ pub fn shift_j_and_k_go_from_change_to_change_and_into_the_next_file() {
     goes_through_the_changes(&mut lapce, "J", "K");
 }
 
+/// The keys come faster than the differences of a file that opens.
+pub fn a_press_while_a_difference_loads_passes_no_change() {
+    let mut lapce = start(two_changed_files());
+    first_file(&mut lapce);
+    place(&mut lapce, ("a.txt", true, 2));
+    press(&mut lapce, "JJ");
+    assert!(told(&lapce).is_some());
+    read_first_tab(&lapce, |tab| {
+        for _ in 0..3 {
+            tab.key_down(&key_event('J'));
+            assert!(active(tab).diff_rows().is_none());
+            assert!(tab.common.caret_note.get_untracked().is_none());
+        }
+    });
+    place(&mut lapce, ("b.txt", true, 2));
+    assert_eq!(told(&lapce), None);
+}
+
+/// It has no differences to go to, and none that are still to come.
+pub fn the_next_change_goes_on_from_a_file_that_cannot_be_compared() {
+    let fixture = two_changed_files();
+    let path = fixture.workspace().join("b.txt");
+    let text = std::fs::read(&path).unwrap();
+    std::fs::write(&path, [0xff, 0xfe, 0, 1]).unwrap();
+    git_in(&fixture.workspace(), &["commit", "-qm", "bytes", "b.txt"]);
+    std::fs::write(&path, text).unwrap();
+    let mut lapce = start(fixture);
+    first_file(&mut lapce);
+    place(&mut lapce, ("a.txt", true, 2));
+    press(&mut lapce, "JJJ");
+    lapce.wait_until_app("what cannot be read", |lapce| {
+        read_first_tab(lapce, |tab| {
+            tab.main_split
+                .active_diff()
+                .is_some_and(|diff| diff.left.doc().is_unreadable.get())
+        })
+    });
+    lapce.settle();
+    press(&mut lapce, "K");
+    assert_eq!(
+        told(&lapce),
+        Some((Step::Previous, Some("a.txt".to_string())))
+    );
+    press(&mut lapce, "K");
+    place(&mut lapce, ("a.txt", true, 59));
+}
+
 pub fn a_bracket_and_c_go_from_change_to_change_and_into_the_next_file() {
     let fixture = two_changed_files().settings("[core]\nmodal = true\n");
     let mut lapce = start(fixture);
@@ -706,6 +810,20 @@ pub fn tab_goes_to_the_other_side() {
     place(&mut lapce, ("a.txt", false, 3));
     lapce.press_key("Tab", &[]);
     place(&mut lapce, ("a.txt", true, 3));
+
+    // The caret of normal mode is on a letter, on a shorter line too.
+    set_modal(&mut lapce, true);
+    press(&mut lapce, "k$");
+    assert_eq!(col(&lapce), "a two".len() - 1);
+    lapce.press_key("Tab", &[]);
+    place(&mut lapce, ("a.txt", false, 2));
+    let offset = read_first_tab(&lapce, |tab| {
+        active(tab).cursor().with_untracked(|c| c.offset())
+    });
+    assert_eq!(offset, "a 1\na 2".len() - 1);
+    lapce.press_key("Tab", &[]);
+    place(&mut lapce, ("a.txt", true, 2));
+    set_modal(&mut lapce, false);
 
     // Off, it is a key of the text again.
     press_the_button(&mut lapce);

@@ -8,6 +8,7 @@ use floem::{
 };
 use lapce_core::{
     buffer::rope_text::RopeText,
+    command::EditCommand,
     cursor::{Cursor, CursorAffinity, CursorMode},
     mode::{Mode, VisualMode},
     register::{Clipboard, RegisterData},
@@ -42,6 +43,10 @@ pub fn block_of(region: &SelRegion, text: &impl RopeText) -> usize {
     } else {
         region.end
     }
+}
+
+fn has_several(cursor: &Cursor) -> bool {
+    matches!(&cursor.mode, CursorMode::Insert(selection) if selection.len() > 1)
 }
 
 /// A caret or a selection of insert mode as vim has it. None for several, which it has not.
@@ -242,6 +247,16 @@ impl KeyPressFocus for Reading<'_> {
                 editor.set_insert_mode();
             }
         }
+        // Vim has nothing to yank of several selections.
+        let copy = LapceCommand {
+            kind: CommandKind::Edit(EditCommand::ClipboardCopy),
+            data: None,
+        };
+        let is_yank = command.kind == CommandKind::Edit(EditCommand::Yank);
+        let command = match is_yank && editor.cursor().with_untracked(has_several) {
+            true => &copy,
+            false => command,
+        };
         self.copying_what_is_yanked(|| editor.run_command(command, count, mods))
     }
 
@@ -254,7 +269,7 @@ impl KeyPressFocus for Reading<'_> {
             self.editor.receive_char(c);
         } else if self.expect_char() {
             self.editor.set_vims_mode();
-            self.editor.receive_char(c);
+            self.copying_what_is_yanked(|| self.editor.receive_char(c));
             self.editor.end_visual_mode();
         }
     }

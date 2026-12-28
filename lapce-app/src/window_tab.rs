@@ -3136,11 +3136,13 @@ impl WindowTabData {
         }
     }
 
-    /// Shows the panel too, as there is a list only with it, and leaves the focus where it is.
     /// From the last change of a file, or the first: tells so, and the next time goes on.
     fn leave_last_change(&self, step: Step) {
-        let is_diff = Effect::untrack(|| self.main_split.active_diff()).is_some();
-        if is_diff && self.common.no_change_told.take() != Some(step) {
+        let diff = Effect::untrack(|| self.main_split.active_diff());
+        if diff.as_ref().is_some_and(|diff| diff.is_to_be_compared()) {
+            return;
+        }
+        if diff.is_some() && self.common.no_change_told.take() != Some(step) {
             if let Some(editor) = self.main_split.key_editor() {
                 let file = self.review.beside_active(step);
                 editor.show_note(Why::NoChange {
@@ -3172,6 +3174,7 @@ impl WindowTabData {
         }
     }
 
+    /// Shows the panel too, as there is a list only with it, and leaves the focus where it is.
     fn review_step(&self, step: Step) {
         if !self.panel.is_panel_visible(&PanelKind::Review) {
             self.panel.show_panel(&PanelKind::Review);

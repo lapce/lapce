@@ -263,6 +263,14 @@ impl DiffEditorData {
         }
     }
 
+    /// Whether its differences are still to come. They never do for a text that cannot be read.
+    pub fn is_to_be_compared(&self) -> bool {
+        self.right.kind.with_untracked(EditorViewKind::is_normal)
+            && ![&self.left, &self.right]
+                .iter()
+                .any(|side| side.doc().is_unreadable.get())
+    }
+
     /// Has the caret on the other side, beside the line it is in. Not where that side has no line.
     pub fn go_to_other_side(&self) {
         let is_right = self.focus_right.get_untracked();
@@ -287,8 +295,14 @@ impl DiffEditorData {
             _ => return,
         };
         let offset = to.editor.offset_of_line_col(line, col);
+        let last = to.editor.rope_text().offset_line_end(offset, false);
         self.focus_right.set(!is_right);
         to.cursor().update(|cursor| {
+            let offset = if cursor.is_insert() {
+                offset
+            } else {
+                offset.min(last)
+            };
             cursor.set_offset(offset, CursorAffinity::Backward, false, false)
         });
         to.end_visual_mode();
