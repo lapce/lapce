@@ -545,7 +545,8 @@ pub fn a_press_in_a_box_has_the_keys_there() {
 
     // It brings its side in front.
     put_caret(&mut lapce, Side::Left, 18, 0);
-    lapce.click_node(of_box);
+    // Elsewhere in it, as two clicks at one place open it.
+    lapce.click_at(at.0 + 3.0, at.1 + 3.0);
     lapce.settle();
     let line = seat(&lapce).line;
     press(&mut lapce, "j");
