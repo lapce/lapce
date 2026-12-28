@@ -1153,6 +1153,8 @@ pub const ALL: &[Test] = &[
     Test::headless_only("scope_lines_are_shown_without_the_brackets", brackets::scope_lines_are_shown_without_the_brackets),
     Test::headless_only("brackets_far_away_are_not_looked_for_in_plain_text", brackets::brackets_far_away_are_not_looked_for_in_plain_text),
     Test::headless_only("a_drag_after_a_double_click_goes_on_by_words", crate::drag_selection::a_drag_after_a_double_click_goes_on_by_words),
+    Test::headless_only("a_drag_by_words_takes_the_signs_up_to_the_pointer", crate::drag_selection::a_drag_by_words_takes_the_signs_up_to_the_pointer),
+    Test::headless_only("a_drag_by_words_in_visual_mode_takes_the_signs_up_to_the_pointer", crate::drag_selection::a_drag_by_words_in_visual_mode_takes_the_signs_up_to_the_pointer),
     Test::headless_only("a_drag_after_a_triple_click_goes_on_by_lines", crate::drag_selection::a_drag_after_a_triple_click_goes_on_by_lines),
     Test::headless_only("a_drag_after_one_click_goes_on_by_letters", crate::drag_selection::a_drag_after_one_click_goes_on_by_letters),
     Test::headless_only("a_drag_of_another_selection_leaves_the_first", crate::drag_selection::a_drag_of_another_selection_leaves_the_first),
