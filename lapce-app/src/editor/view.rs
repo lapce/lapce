@@ -2483,6 +2483,9 @@ pub fn search_switches(
         .style(|s| s.items_center())
 }
 
+/// How wide the fields of the find bar are where there is room.
+const FIELD_WIDTH: f32 = 200.0;
+
 /// How wide [`search_switches`] are.
 fn switches_width(config: &LapceConfig) -> f32 {
     3.0 * icon_width(config) + 3.0 * 6.0
@@ -2493,13 +2496,17 @@ fn icon_width(config: &LapceConfig) -> f32 {
     config.ui.icon_size() as f32 + 10.0
 }
 
-/// The place in the find bar's grid, which can have more than one view.
-fn in_cell(s: Style, column: i16, row: i16) -> Style {
-    let one = |at| taffy::Line {
+/// The place in the find bar's grid, over `columns`. More than one view can be in one.
+fn in_cells(s: Style, column: i16, columns: u16, row: i16) -> Style {
+    let from = |at, span| taffy::Line {
         start: style_helpers::line(at),
-        end: style_helpers::span(1),
+        end: style_helpers::span(span),
     };
-    s.grid_column(one(column)).grid_row(one(row))
+    s.grid_column(from(column, columns)).grid_row(from(row, 1))
+}
+
+fn in_cell(s: Style, column: i16, row: i16) -> Style {
+    in_cells(s, column, 1, row)
 }
 
 /// The bar to find and replace in `editor`, at the top right of the view it is in.
@@ -2540,6 +2547,15 @@ pub fn find_view(
         })
     });
 
+    let pane_width = RwSignal::new(f64::INFINITY);
+    // Where the pane is narrow, what is beside the find field goes below it.
+    let is_narrow = Memo::new(move |_| {
+        let icons = 4.0 * icon_width(&config.get()) as f64;
+        pane_width.get() < icons + 6.0 * 6.0 + FIELD_WIDTH as f64 + 76.0 + 2.0
+    });
+    let replace_row = move || if is_narrow.get() { 3 } else { 2 };
+    let of_find_field =
+        move |s: Style| in_cells(s, 2, if is_narrow.get() { 2 } else { 1 }, 1);
     let field = move |s: Style| {
         let config = config.get();
         s.min_width(0.0)
@@ -2579,7 +2595,7 @@ pub fn find_view(
                 .style(|s| s.width_full()),
         )
         .style(move |s| {
-            in_cell(field(s), 2, 1)
+            of_find_field(field(s))
                 .min_height(icon_width(&config.get()) + 10.0)
                 .padding_right(switches_width(&config.get()))
         });
@@ -2597,7 +2613,7 @@ pub fn find_view(
                 })
                 .style(|s| s.width_full()),
         )
-        .style(move |s| of_replace(in_cell(field(s), 2, 2)));
+        .style(move |s| of_replace(in_cell(field(s), 2, replace_row())));
     let toggle_replace = field_icon(
         move || match replace_active.get() {
             true => LapceIcons::ITEM_OPENED,
@@ -2637,7 +2653,13 @@ pub fn find_view(
             )
             .style(|s| s.padding_left(6.0)),
         ))
-        .style(|s| in_cell(s, 3, 1).items_center());
+        .style(move |s| {
+            let s = match is_narrow.get() {
+                true => in_cells(s, 2, 3, 2).margin_top(4.0),
+                false => in_cell(s, 3, 1),
+            };
+            s.items_center()
+        });
     let replace_buttons = Stack::new()
         .children((
             field_icon(
@@ -2657,7 +2679,7 @@ pub fn find_view(
             )
             .style(|s| s.padding_left(6.0)),
         ))
-        .style(move |s| of_replace(in_cell(s, 3, 2)).items_center());
+        .style(move |s| of_replace(in_cell(s, 3, replace_row())).items_center());
     let close = field_icon(
         || LapceIcons::CLOSE,
         move || editor.get_untracked().clear_search(),
@@ -2675,8 +2697,8 @@ pub fn find_view(
                     toggle_replace,
                     find_field,
                     replace_field,
-                    search_switches(&common.find, config).style(|s| {
-                        in_cell(s, 2, 1)
+                    search_switches(&common.find, config).style(move |s| {
+                        of_find_field(s)
                             .justify_self(AlignItems::END)
                             .margin_right(1.0)
                     }),
@@ -2698,7 +2720,7 @@ pub fn find_view(
                         .grid()
                         .grid_template_columns(vec![
                             auto(),
-                            minmax(zero(), length(200.0)),
+                            minmax(zero(), length(FIELD_WIDTH)),
                             auto(),
                             auto(),
                         ])
@@ -2727,10 +2749,17 @@ pub fn find_view(
                         .get_untracked()
                         .request_focus();
                 }),
-            // Where the pane is narrow, this gives way before the bar's fields do.
+            // Where the pane is narrow, this gives way before the bar does.
             Empty::new()
                 .style(|s| s.width(50.0).min_width(0.0).flex_shrink(1000.0f32)),
         ))
+        .on_event_cont(listener::LayoutChanged, move |_, event| {
+            let width = event.new_box.width();
+            // Hidden, it has none.
+            if width > 0.0 && width != pane_width.get_untracked() {
+                pane_width.set(width);
+            }
+        })
         .style(move |s| {
             s.absolute()
                 .margin_top(-1.0)
