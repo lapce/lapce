@@ -19,6 +19,7 @@ use super::{
     diff_rows::{DiffRows, Place, Side},
     view::after_layout,
 };
+use crate::review::Step;
 
 /// The rounds of floem's update after which a scroll that was asked for has been carried out and
 /// told: one asks the scroll view, one scrolls, one tells of it.
@@ -68,8 +69,9 @@ struct Held {
 enum Going {
     /// Both go to one height.
     To(f64),
-    /// Both go to where the first difference is shown, at this height with the rows known so far.
-    ToDifference(f64),
+    /// Both go to where the difference is shown that one comes to first with the step, at this
+    /// height with the rows known so far.
+    ToDifference(f64, Step),
     /// One side goes where it wants and the other follows it.
     After { leader: Side, to_caret: bool },
 }
@@ -97,8 +99,9 @@ pub struct DiffScroll {
     changes_came: RwSignal<()>,
     /// Where the lines went, for a change of the rows to those of another text.
     pub moved: Rc<RefCell<[Moved; 2]>>,
-    /// Set for a diff that opens at its first difference and has no views yet.
-    is_to_open: Rc<Cell<bool>>,
+    /// Set for a diff that opens at the difference that one comes to first with the step, and has no
+    /// views yet.
+    is_to_open: Rc<Cell<Option<Step>>>,
     /// Set for a change of the rows after which the view does not keep its first line.
     pub leaves_view: Rc<Cell<bool>>,
 }
@@ -139,7 +142,7 @@ impl DiffScroll {
         self.held.set(None);
         self.caret_waits.set(None);
         self.is_to_go.set(false);
-        self.is_to_open.set(false);
+        self.is_to_open.set(None);
     }
 
     fn view_origin(&self, side: Side) -> Point {
@@ -203,7 +206,7 @@ impl DiffScroll {
     fn is_there(&self, tries: usize) -> bool {
         match self.going.get_untracked() {
             None => true,
-            Some(Going::To(top) | Going::ToDifference(top)) => {
+            Some(Going::To(top) | Going::ToDifference(top, _)) => {
                 let is_there = Side::BOTH
                     .iter()
                     .all(|side| (self.view_origin(*side).y - top).abs() < ROUNDING);
@@ -253,8 +256,8 @@ impl DiffScroll {
                 }
                 return now;
             }
-            if scroll.is_to_open.take() {
-                scroll.open_at_first_difference();
+            if let Some(step) = scroll.is_to_open.take() {
+                scroll.open_at_difference(step);
                 return now;
             }
             if let Some(leader) = scroll.caret_waits.take() {
@@ -271,7 +274,7 @@ impl DiffScroll {
             let has_moved =
                 |side: Side| !are_near(now[side as usize], before[side as usize]);
             match scroll.going.get() {
-                Some(Going::To(_) | Going::ToDifference(_)) => {}
+                Some(Going::To(_) | Going::ToDifference(..)) => {}
                 Some(Going::After { leader, .. }) => {
                     if has_moved(leader) {
                         scroll.scroll(leader.other(), now[leader as usize]);
@@ -328,24 +331,33 @@ impl DiffScroll {
         }
     }
 
-    /// Shows the first row of the first difference of a diff that opens. A caret can be far from it,
-    /// where the side has no line above the difference.
-    pub fn open_at_first_difference(&self) {
+    /// Shows the first row of the difference that one comes to first with `step`, in a diff that
+    /// opens. A caret can be far from it, where the side has no line above the difference.
+    ///
+    /// The views can still stand where they were beside an empty text, and be pushed from there.
+    pub fn open_at_difference(&self, step: Step) {
         /// What is shown above it, if it is not in view from the top.
         const ABOVE: usize = 3;
 
         let height = self.view_height();
         if height == 0.0 {
             // The rows are others once the views have a width.
-            self.is_to_open.set(true);
+            self.is_to_open.set(Some(step));
             return;
         }
         let rows = self.rows.get_untracked();
-        let Some(row) = rows.changes().next() else {
+        let mut changes = rows.changes();
+        let shown = match step {
+            Step::Next => {
+                changes.next().map(|rows| (rows.start, rows.start + ABOVE))
+            }
+            Step::Previous => changes.next_back().map(|rows| (rows.start, rows.end)),
+        };
+        let Some((row, end)) = shown else {
             return;
         };
         let line_height = self.sides[1].line_height();
-        let fits = (row + ABOVE) as f64 * line_height <= height;
+        let fits = end as f64 * line_height <= height;
         let first = if fits { 0 } else { row.saturating_sub(ABOVE) };
         for side in &self.sides {
             side.first_line.leave_caret();
@@ -357,7 +369,7 @@ impl DiffScroll {
         // The change to these rows can still be on its way to `follow_change`.
         self.held.set(self.first_line(&rows, top, line_height));
         self.scroll_both(top);
-        self.go(Going::ToDifference(top));
+        self.go(Going::ToDifference(top, step));
     }
 
     /// The rows are those of the text the carets are in.
@@ -466,8 +478,8 @@ impl DiffScroll {
         leaves_view: bool,
     ) {
         // Line numbers of more digits can leave the text less width as soon as it is there.
-        if let Some(Going::ToDifference(_)) = self.going.get_untracked() {
-            return self.open_at_first_difference();
+        if let Some(Going::ToDifference(_, step)) = self.going.get_untracked() {
+            return self.open_at_difference(step);
         }
         let scale = self.sides[1].line_height() / height_before;
         let scaled = |held: Held| Held {
@@ -484,7 +496,7 @@ impl DiffScroll {
         } else {
             // The rows can change more than once before the view is where it was sent.
             let top = match self.going.get_untracked() {
-                Some(Going::To(top) | Going::ToDifference(top)) => top,
+                Some(Going::To(top) | Going::ToDifference(top, _)) => top,
                 Some(Going::After { leader, .. }) => self.view_origin(leader).y,
                 None => self.view_origin(Side::Right).y,
             };
