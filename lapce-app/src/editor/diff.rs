@@ -1032,7 +1032,6 @@ impl DiffEditorData {
 
         let shown_of = self.shown_of.clone();
         let starts_at = self.starts_at.clone();
-        let focus_right = self.focus_right;
         let latest = Rc::new(Cell::new(0_u64));
         let scroll = self.scroll.clone();
         self.keep_caret_shown(shown_of.clone(), scroll.leaves_view.clone());
