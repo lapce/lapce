@@ -80,3 +80,39 @@ pub fn an_input_method_is_on_in_the_fields_of_the_settings_alone() {
     assert_eq!(lapce_focus(&lapce), Focus::Workbench);
     assert!(!is_on(&lapce), "in a list to pick from");
 }
+
+/// Where an input method is on, Space after a dead key is text and presses no button.
+pub fn an_input_method_is_off_in_an_alert_and_on_after_it() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.focus_editor();
+    lapce.type_text("x");
+    lapce.settle();
+    lapce.press_command_key("w", &[]);
+    lapce.settle();
+    let asks = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| tab.alert_data.active.get_untracked())
+    };
+    assert!(asks(&lapce));
+    let is_on_cancel = |lapce: &mut Lapce| {
+        let outline = lapce.snapshot();
+        let mut all = nodes(&outline);
+        all.any(|n| n.contains("value=\"Cancel\"") && n.contains(" focused"))
+    };
+    for _ in 0..4 {
+        if !is_on_cancel(&mut lapce) {
+            lapce.press_key("Tab", &[]);
+            lapce.settle();
+        }
+    }
+    assert!(is_on_cancel(&mut lapce), "{}", lapce.snapshot());
+    lapce.press_physical_key("Backquote", "de", "linux", &[]);
+    lapce.press_physical_key("Space", "de", "linux", &[]);
+    lapce.settle();
+    assert!(!asks(&lapce), "Space was no key for the button");
+    lapce.press_physical_key("Backquote", "de", "linux", &[]);
+    lapce.press_physical_key("KeyA", "de", "linux", &[]);
+    lapce.settle();
+    let text = lapce.document_text("a.txt").unwrap();
+    assert!(text.contains('â'), "in the editor again: {text}");
+}

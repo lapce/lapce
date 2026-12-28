@@ -1180,6 +1180,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("the_commit_box_is_edited_by_pointer_and_clipboard", commit_box::the_commit_box_is_edited_by_pointer_and_clipboard),
     Test::headless_only("an_editor_has_its_input_method_after_the_commit_box", commit_box::an_editor_has_its_input_method_after_the_commit_box),
     Test::headless_only("an_input_method_is_off_in_the_file_explorer_after_a_palette_too", crate::input_method::an_input_method_is_off_in_the_file_explorer_after_a_palette_too),
+    Test::headless_only("an_input_method_is_off_in_an_alert_and_on_after_it", crate::input_method::an_input_method_is_off_in_an_alert_and_on_after_it),
     Test::headless_only("an_input_method_is_on_in_the_name_of_a_file_in_the_explorer", crate::input_method::an_input_method_is_on_in_the_name_of_a_file_in_the_explorer),
     Test::headless_only("an_input_method_is_on_in_the_fields_of_the_settings_alone", crate::input_method::an_input_method_is_on_in_the_fields_of_the_settings_alone),
     Test::headless_only("an_editor_in_normal_mode_has_no_input_method_after_the_commit_box", commit_box::an_editor_in_normal_mode_has_no_input_method_after_the_commit_box),

@@ -844,7 +844,13 @@ impl AppData {
                     Window::current().set_ime_allowed(input);
                 }
                 if moved && !edits_itself {
-                    Window::current().set_ime_allowed(ime_allowed.get_untracked());
+                    // An alert has no text, and Lapce's focus stays where it was under it.
+                    let in_an_alert = holder
+                        .as_ref()
+                        .is_some_and(|(target, _)| *target == FocusTarget::Alert);
+                    Window::current().set_ime_allowed(
+                        ime_allowed.get_untracked() && !in_an_alert,
+                    );
                 }
                 let written = focus_written.replace(false);
                 // A Lapce focus write earlier in this update wins over floem's move.
