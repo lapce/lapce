@@ -3,6 +3,7 @@
 use std::{
     fs::{File, OpenOptions},
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use super::Failure;
@@ -113,13 +114,13 @@ pub fn is_one(path: &Path) -> bool {
 }
 
 /// Deletes the folders of updates in `beside` that no process holds, with the old app or program
-/// that each names. `running` is the program of this process.
-pub fn clean_up(beside: &Path, running: &Path) {
+/// that each names. `running` is the program of this process. What is younger than `keep` stays.
+pub fn clean_up(beside: &Path, running: &Path, keep: Duration) {
     for entry in std::fs::read_dir(beside).into_iter().flatten().flatten() {
         let folder = entry.path();
         // A link would have what it leads to deleted.
         let is_folder = entry.file_type().is_ok_and(|kind| kind.is_dir());
-        if !is_folder || !is_one(&folder) {
+        if !is_folder || !is_one(&folder) || is_younger(&folder, keep) {
             continue;
         }
         let lock = match OpenOptions::new().write(true).open(folder.join(LOCK)) {
@@ -132,6 +133,13 @@ pub fn clean_up(beside: &Path, running: &Path) {
             delete(&folder, lock);
         }
     }
+}
+
+/// Whether something was put into `folder` within `age`.
+fn is_younger(folder: &Path, age: Duration) -> bool {
+    let files = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    let mut dates = files.filter_map(|file| file.metadata().ok()?.modified().ok());
+    dates.any(|date| date.elapsed().is_ok_and(|elapsed| elapsed < age))
 }
 
 /// Deletes the old app or program that `folder` names. False if it has to stay for now: this

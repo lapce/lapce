@@ -244,15 +244,21 @@ pub fn clean_up() {
     let Some(running) = RUNNING.get() else {
         return;
     };
+    let updates = Directory::updates_directory();
     if let Ok(place) = running.place() {
-        folder::clean_up(&place.folder_for_update(), &running.program);
+        let folder = place.folder_for_update();
+        if updates.as_ref() != Some(&folder) {
+            folder::clean_up(&folder, &running.program, Duration::ZERO);
+        }
         // What versions up to 0.4.6 left.
         if let Place::Portable(program) = &place {
             let _ = std::fs::remove_file(program.with_file_name("lapce.exe.bak"));
         }
     }
-    if let Some(updates) = Directory::updates_directory() {
-        folder::clean_up(&updates, &running.program);
+    if let Some(updates) = updates {
+        // No process holds the installer from the end of the old Lapce until msiexec opens it.
+        const TAKEN_SOON: Duration = Duration::from_secs(60 * 60);
+        folder::clean_up(&updates, &running.program, TAKEN_SOON);
         for entry in std::fs::read_dir(&updates).into_iter().flatten().flatten() {
             if folder::is_one(&entry.path()) {
                 continue;
@@ -344,6 +350,9 @@ pub mod testing {
         time::Duration,
     };
 
+    #[cfg(windows)]
+    use std::sync::atomic::{AtomicBool, Ordering};
+
     use super::RUNNING;
     pub use super::{
         Failure, Running, Step,
@@ -390,6 +399,26 @@ pub mod testing {
             PLACE.set(place).expect("set once");
         }
         RUNNING.set(Running { program, args }).expect("set once");
+    }
+
+    /// Has PowerShell run as where a policy lets it call no method.
+    #[cfg(windows)]
+    static LIMITED: AtomicBool = AtomicBool::new(false);
+
+    #[cfg(windows)]
+    pub fn limit_powershell(limited: bool) {
+        LIMITED.store(limited, Ordering::Relaxed);
+    }
+
+    #[cfg(windows)]
+    pub(super) fn as_limited(text: &str) -> String {
+        let limit = match LIMITED.load(Ordering::Relaxed) {
+            true => {
+                "$ExecutionContext.SessionState.LanguageMode = 'ConstrainedLanguage'"
+            }
+            false => "",
+        };
+        format!("{limit}\n{text}")
     }
 
     pub fn try_out(
