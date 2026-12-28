@@ -1466,6 +1466,8 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_word_is_found_in_a_removed_line_too", crate::unified::a_word_is_found_in_a_removed_line_too),
     Test::headless_only("a_search_and_carets_in_one_column_do_not_go_along_to_another_file", crate::unified::a_search_and_carets_in_one_column_do_not_go_along_to_another_file),
     Test::headless_only("each_column_has_the_find_bar_over_it", crate::unified::each_column_has_the_find_bar_over_it),
+    Test::headless_only("the_keys_of_a_find_field_go_along_and_leave_the_view_before", crate::unified::the_keys_of_a_find_field_go_along_and_leave_the_view_before),
+    Test::headless_only("a_view_that_comes_back_waits_for_nothing", crate::unified::a_view_that_comes_back_waits_for_nothing),
     Test::headless_only("what_the_full_file_shows_is_hidden_again_after_it", crate::unified::what_the_full_file_shows_is_hidden_again_after_it),
     Test::headless_only("a_text_of_any_shape_is_shown_in_one_column", crate::unified::a_text_of_any_shape_is_shown_in_one_column),
     Test::headless_only("the_view_is_the_window_tabs_and_is_there_after_a_restart", crate::unified::the_view_is_the_window_tabs_and_is_there_after_a_restart),

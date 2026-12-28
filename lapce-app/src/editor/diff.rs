@@ -583,7 +583,19 @@ impl DiffEditorData {
                 self.scroll.open_at_row(row, across);
             }
             self.set_front(front);
+            self.go_on_in_front(&from);
         });
+    }
+
+    /// Has the keys go on in front as they did in `from`, and nothing wait in the other editors.
+    fn go_on_in_front(&self, from: &EditorData) {
+        let front = self.editor_in_front();
+        if front != from {
+            front.take_keys_of(from);
+        }
+        for editor in self.editors().filter(|editor| *editor != front) {
+            editor.wait_for_nothing();
+        }
     }
 
     /// The caret's place, by a line of one of the sides.
@@ -811,11 +823,13 @@ impl DiffEditorData {
             Some(Start::Place(place)) if self.is_to_be_compared() => place.across,
             _ => Effect::untrack(|| self.across()),
         };
+        let front = Effect::untrack(|| self.editor_in_front().clone());
         Effect::untrack(|| self.take_caret_of_both());
         if !self.focus_right.get_untracked() {
             self.go_to_other_side();
         }
         file.take_caret_of(&self.right);
+        file.take_keys_of(&front);
         file.first_line.begin_across(across);
         let caret = self.caret_in_the_file();
         // What it was to show is not there before it is compared.
@@ -1373,6 +1387,7 @@ impl DiffEditorData {
             });
             self.put_caret(&from, caret);
             self.set_front(front);
+            self.go_on_in_front(&from);
         });
         let difference = match start {
             Some(Start::Difference(step)) => Some(step),
