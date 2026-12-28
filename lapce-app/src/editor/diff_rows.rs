@@ -334,12 +334,12 @@ impl DiffRows {
             })
     }
 
-    /// The first row of each changed block.
-    pub fn changes(&self) -> impl DoubleEndedIterator<Item = usize> + '_ {
+    /// The rows of each changed block.
+    pub fn changes(&self) -> impl DoubleEndedIterator<Item = Range<usize>> + '_ {
         self.blocks
             .iter()
             .filter(|block| matches!(block.kind, Kind::Changed { .. }))
-            .map(|block| block.top)
+            .map(|block| block.top..block.top + block.height)
     }
 }
 

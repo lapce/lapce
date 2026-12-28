@@ -2404,7 +2404,7 @@ fn assert_three_rows_above_the_first_difference(lapce: &Lapce) {
     let sides = sides(lapce);
     let row = diff_editor(lapce, |diff| {
         let (rows, _) = diff.right.diff_rows().unwrap();
-        rows.with_untracked(|rows| rows.changes().next().unwrap())
+        rows.with_untracked(|rows| rows.changes().next().unwrap().start)
     });
     let height = sides.line_height;
     assert!(row as f64 * height > sides.view[1].height());

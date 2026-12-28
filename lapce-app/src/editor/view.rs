@@ -59,6 +59,7 @@ use lsp_types::CodeLens;
 
 use super::{
     DocSignal, EditorData, first_line::keep_first_line, gutter::editor_gutter_view,
+    reading::block_of,
 };
 use crate::{
     app::clickable_icon,
@@ -616,6 +617,36 @@ impl EditorView {
                 }
             }
         });
+    }
+
+    /// The carets of insert mode where review is on, as those of vim's normal mode.
+    fn paint_block_carets(
+        &self,
+        cx: &mut PaintCx,
+        screen_lines: &ScreenLines,
+        config: &LapceConfig,
+    ) {
+        let e_data = &self.editor;
+        let ed = &e_data.editor;
+        if !e_data.has_a_block_caret() || ed.cursor_info.hidden.get_untracked() {
+            return;
+        }
+        let cursor = e_data.cursor().get_untracked();
+        let CursorMode::Insert(selection) = &cursor.mode else {
+            return;
+        };
+        let text = ed.rope_text();
+        let line_height = config.editor.line_height() as f64;
+        for region in selection.regions() {
+            let offset = block_of(region, &text);
+            let LineRegion { x, width, rvline } =
+                cursor_caret(ed, offset, true, region.affinity);
+            if let Some(info) = screen_lines.info(rvline) {
+                let rect =
+                    Rect::from_origin_size((x, info.vline_y), (width, line_height));
+                cx.fill(&rect, config.color(LapceColor::EDITOR_CARET), 0.0);
+            }
+        }
     }
 
     fn paint_find(&self, cx: &mut PaintCx, screen_lines: &ScreenLines) {
@@ -1299,6 +1330,9 @@ impl View for EditorView {
         let screen_lines = ed.screen_lines.get_untracked();
         self.paint_bracket_highlights_scope_lines(cx, viewport, &screen_lines);
         let screen_lines = ed.screen_lines.get_untracked();
+        if is_active {
+            self.paint_block_carets(cx, &screen_lines, &config);
+        }
         FloemEditorView::paint_text(
             cx,
             None,

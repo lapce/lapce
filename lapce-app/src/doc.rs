@@ -2974,7 +2974,7 @@ impl Styling for DocStyling {
         };
 
         // If the find is active, then we don't want to paint the caret
-        !e_data.find_focus.get_untracked()
+        !e_data.find_focus.get_untracked() && !e_data.has_a_block_caret()
     }
 }
 

@@ -71,13 +71,18 @@ pub fn status(
     };
 
     let progresses = window_tab_data.progresses;
+    let common = window_tab_data.common.clone();
     let mode = Memo::new(move |_| window_tab_data.mode());
+    let is_reviewing = move || common.reviewing.with(Option::is_some);
 
     Stack::new()
         .children((
             Stack::new()
                 .children((
                     Label::new(move || match mode.get() {
+                        Mode::Normal if !config.with(|c| c.core.modal) => {
+                            "Review".to_string()
+                        }
                         Mode::Normal => "Normal".to_string(),
                         Mode::Insert => "Insert".to_string(),
                         Mode::Visual(mode) => match mode {
@@ -89,7 +94,7 @@ pub fn status(
                     })
                     .style(move |s| {
                         let config = config.get();
-                        let display = if config.core.modal {
+                        let display = if config.core.modal || is_reviewing() {
                             Display::Flex
                         } else {
                             Display::None

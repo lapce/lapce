@@ -1,4 +1,5 @@
 use std::{
+    cell::Cell,
     collections::{BTreeMap, HashSet},
     env,
     path::{Path, PathBuf},
@@ -59,7 +60,7 @@ use tracing::{Level, debug, error, event};
 use crate::{
     about::AboutData,
     alert::{AlertBoxData, AlertButton},
-    caret_note::{CaretNote, ReadOnly},
+    caret_note::{CaretNote, ReadOnly, Why},
     code_action::{CodeActionData, CodeActionStatus},
     command::{
         CommandExecuted, CommandKind, InternalCommand, LapceCommand,
@@ -72,8 +73,9 @@ use crate::{
     diagnostics::EditorDiagnostic,
     doc::{DocContent, DocHistory, LeftOut, SaveBy},
     editor::{
-        InlineFindDirection,
+        EditorData, InlineFindDirection,
         location::{EditorLocation, EditorPosition},
+        reading::mode_to_read,
     },
     editor_tab::EditorTabChild,
     file_explorer::data::FileExplorerData,
@@ -174,6 +176,8 @@ pub struct CommonData {
     pub caret_note: RwSignal<Option<CaretNote>>,
     /// The note's place in the window.
     pub caret_note_rect: RwSignal<Rect>,
+    /// The key pressed last found the note that there is no change further on.
+    no_change_told: Rc<Cell<Option<Step>>>,
 }
 
 impl CommonData {
@@ -491,6 +495,7 @@ impl WindowTabData {
             ),
             caret_note: cx.create_rw_signal(None),
             caret_note_rect: cx.create_rw_signal(Rect::ZERO),
+            no_change_told: Rc::default(),
         });
 
         let main_split = MainSplitData::new(cx, common.clone());
@@ -718,6 +723,23 @@ impl WindowTabData {
                 if focus != Focus::Rename && rename_active.get_untracked() {
                     rename_active.set(false);
                 }
+            });
+        }
+
+        {
+            let editors = window_tab_data.main_split.editors;
+            let common = window_tab_data.common.clone();
+            cx.create_effect(move |before: Option<(bool, bool)>| {
+                let is_modal = common.config.with(|config| config.core.modal);
+                let now = (is_modal, common.is_reviewing());
+                let has_review = |(_, is_reviewing): (bool, bool)| is_reviewing;
+                if before.is_some_and(|before| {
+                    before != now && (has_review(before) || has_review(now))
+                }) {
+                    let editors = editors.0.get_untracked();
+                    editors.values().for_each(EditorData::take_the_mode_left);
+                }
+                now
             });
         }
 
@@ -1532,6 +1554,12 @@ impl WindowTabData {
             }
             ReviewNextFile => self.review_step(Step::Next),
             ReviewPreviousFile => self.review_step(Step::Previous),
+            OtherSideOfDiff => {
+                if let Some(diff) = Effect::untrack(|| self.main_split.active_diff())
+                {
+                    diff.go_to_other_side();
+                }
+            }
 
             // ==== UI ====
             ShowAbout => {
@@ -1837,6 +1865,9 @@ impl WindowTabData {
             InternalCommand::SetReviewBase { base } => {
                 self.review.choose(base);
                 self.panel.show_panel(&PanelKind::Review);
+            }
+            InternalCommand::LeaveLastChange { step } => {
+                self.leave_last_change(step);
             }
             InternalCommand::ReloadFileExplorer => {
                 self.file_explorer.reload();
@@ -2733,9 +2764,19 @@ impl WindowTabData {
         if self.alert_data.active.get_untracked() {
             return false;
         }
-        self.leave_caret_note();
-        let focus = self.common.focus.get_untracked();
         let keypress = self.common.keypress.get_untracked();
+        // Shift is held for the key that comes.
+        if KeyPressData::keypress(event).is_none_or(|key| !key.is_modifier()) {
+            let note = self.common.caret_note.get_untracked();
+            let told = &self.common.no_change_told;
+            match note.map(|note| note.why) {
+                Some(Why::NoChange { step, .. }) => told.set(Some(step)),
+                _ if !keypress.is_in_a_sequence() => told.set(None),
+                _ => {}
+            }
+            self.leave_caret_note();
+        }
+        let focus = self.common.focus.get_untracked();
         let handle = match focus {
             Focus::Workbench => self.main_split.key_down(event, &keypress),
             Focus::Panel(PanelKind::Terminal) => {
@@ -2990,12 +3031,15 @@ impl WindowTabData {
 
     /// Get the mode for the current editor or terminal
     pub fn mode(&self) -> Mode {
-        if self.common.config.get().core.modal {
+        let is_reviewing = self.common.is_reviewing();
+        if self.common.config.get().core.modal || is_reviewing {
             let mode = if self.common.focus.get() == Focus::Workbench {
-                self.main_split
-                    .active_editor
-                    .get()
-                    .map(|editor| editor.cursor().with(|c| c.get_mode()))
+                self.main_split.active_editor.get().map(|editor| {
+                    editor.cursor().with(|c| match is_reviewing {
+                        true => mode_to_read(c),
+                        false => c.get_mode(),
+                    })
+                })
             } else {
                 None
             };
@@ -3086,7 +3130,7 @@ impl WindowTabData {
         let editor =
             editor.filter(|_| self.common.focus.get_untracked() == Focus::Workbench);
         if let Some(editor) = editor {
-            editor.show_note(ReadOnly::InReview);
+            editor.show_note(Why::ReadOnly(ReadOnly::InReview));
             return;
         }
         let message = ShowMessageParams {
@@ -3100,6 +3144,44 @@ impl WindowTabData {
     pub fn leave_caret_note(&self) {
         if self.common.caret_note.with_untracked(Option::is_some) {
             self.common.caret_note.set(None);
+        }
+    }
+
+    /// From the last change of a file, or the first: tells so, and the next time goes on.
+    fn leave_last_change(&self, step: Step) {
+        let diff = Effect::untrack(|| self.main_split.active_diff());
+        if diff.as_ref().is_some_and(|diff| diff.is_to_be_compared()) {
+            return;
+        }
+        if diff.is_some() && self.common.no_change_told.take() != Some(step) {
+            if let Some(editor) = self.main_split.key_editor() {
+                let file = self.review.beside_active(step);
+                editor.show_note(Why::NoChange {
+                    step,
+                    file: file.map(|file| file.diff.path().clone()),
+                });
+            }
+            return;
+        }
+        self.go_to_change_beside(step);
+    }
+
+    /// Goes to the next change in another file. One that is in the list and open as itself shows
+    /// its own changes first.
+    pub fn go_to_change_beside(&self, step: Step) {
+        let is_diff = Effect::untrack(|| self.main_split.active_diff()).is_some();
+        let itself = (!is_diff).then(|| self.review.active_in_list()).flatten();
+        let Some(file) = itself.or_else(|| self.review.beside_active(step)) else {
+            return;
+        };
+        let Some(old) = self.review.old_of(&file) else {
+            return;
+        };
+        let path = file.diff.path().clone();
+        let is_left_out = file.left_out.is_some();
+        self.main_split.open_file_changes(old, path, is_left_out);
+        if let Some(diff) = Effect::untrack(|| self.main_split.active_diff()) {
+            diff.start_at(step);
         }
     }
 

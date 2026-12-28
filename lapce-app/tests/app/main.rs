@@ -23,6 +23,7 @@ mod line_errors;
 mod no_folder;
 mod quit;
 mod review;
+mod review_keys;
 mod review_on;
 mod review_panel;
 mod settings_list;

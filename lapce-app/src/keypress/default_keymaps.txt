@@ -143,6 +143,11 @@ common	Space	toggle_code_glance	None	5
 common	>	indent_line	None	4
 common	<	outdent_line	None	4
 common	Shift+c	delete_to_end_and_insert	None	1
+common	Shift+j	next_diff	Some("review_on")	0
+common	Shift+k	previous_diff	Some("review_on")	0
+common	] c	next_diff	Some("review_on")	0
+common	[ c	previous_diff	Some("review_on")	0
+common	Tab	other_side_of_diff	Some("review_on")	0
 macos	Meta+Shift+w	window_close	None	0
 macos	Meta+p	palette	None	0
 macos	Meta+Shift+p	palette.command	None	0

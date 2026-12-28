@@ -5,6 +5,7 @@
 ### Features/Changes
 - A Review panel lists the files that differ from a branch, a tag or the last commit, whether committed or not, and opens each beside its old text. "Review: Next File" and "Review: Previous File" go through them
 - The button "Review Changes" beside Run and Debug, and Ctrl+Alt+R (Cmd+Option+R on macOS), turn review on and off. While it is on, files are read only: a command that would edit says so under the caret, and nothing is formatted on save
+- While review is on, a letter moves as in vim's normal mode, without modal editing too: h j k l, w, b, gg, G, / and the rest, and v to select. With Ctrl, Alt or Cmd every key stays as it is. Shift+J and Shift+K, or ] c and [ c, go to the next and the previous change and on into the next file, and Tab to the other side of a difference
 - Add file type detection for jinja2 (syntax highlighting added previously)
 - Add file type detection and syntax highlighting for Verilog, SystemVerilog and VHDL
 - Added document highlight for LSPs which support this feature
@@ -180,6 +181,8 @@
 - Fix the tabs without an icon and a close button with "Tab Close Button" at Left
 - Fix a click far to the right of a check box in the settings setting it
 - Fix Ctrl+W on Linux and Windows not closing the settings and the other tabs without an editor
+- Escape ends a `d`, `y`, `<` or `>` that waits for a motion
+- Shift, pressed for the second key of a sequence, no longer ends it: `] }` and `[ (` work
 - Fix a split terminal starting another shell than the default profile's
 - Closing one debug terminal of a split ends its debug session, as closing its tab does
 
