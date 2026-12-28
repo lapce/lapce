@@ -19,7 +19,9 @@ use floem::{
         Effect, Memo, ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate,
         SignalWith,
     },
-    style::{CursorColor, CursorStyle, PropExtractorExt, Style, TextColor},
+    style::{
+        CursorColor, CursorStyle, FlexWrap, PropExtractorExt, Style, TextColor,
+    },
     taffy,
     ui_events::keyboard::Modifiers,
     unit::LengthAuto,
@@ -2683,7 +2685,10 @@ pub fn find_view(
                             )
                             .style(|s| s.padding_horiz(6.0)),
                         ))
-                        .style(|s| s.items_center()),
+                        // Where the pane is narrow, what is after the field goes below it.
+                        .style(|s| {
+                            s.items_center().flex_wrap(FlexWrap::Wrap).row_gap(4.0)
+                        }),
                     Stack::new()
                         .children((
                             Empty::new().style(move |s| {
@@ -2773,7 +2778,7 @@ pub fn find_view(
                         .get_untracked()
                         .request_focus();
                 }),
-            // Where the pane is narrow, this gives way before the bar's fields do.
+            // Where the pane is narrow, this gives way before the bar does.
             Empty::new()
                 .style(|s| s.width(50.0).min_width(0.0).flex_shrink(1000.0f32)),
         ))

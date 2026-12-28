@@ -114,6 +114,32 @@ pub fn matches_that_touch_are_replaced_one_by_one() {
 }
 
 /// The palette has it too, where the find bar can be closed.
+pub fn nothing_is_replaced_in_the_old_side_of_a_diff() {
+    let fixture = Fixture::new()
+        .file("changed.txt", "one cat, a cat and the cat\n")
+        .git("main", &[("changed.txt", "none\n")]);
+    let mut lapce = Lapce::start(fixture);
+    open_a_diff_editor(&mut lapce);
+    let old = |tab: &WindowTabData| {
+        let diffs = tab.main_split.diff_editors.get_untracked();
+        diffs.values().next().unwrap().left.clone()
+    };
+    lapce.wait_until_app("the old text", move |lapce| {
+        text_in(lapce, old).starts_with("one cat")
+    });
+    for with in ["", "a much longer text"] {
+        with_first_tab(&mut lapce, move |tab| {
+            tab.common.find.set_find("cat");
+            old(tab).replace_next(with);
+        });
+        let caret = read_first_tab(&lapce, move |tab| {
+            old(tab).cursor().with_untracked(|cursor| cursor.offset())
+        });
+        assert_eq!(caret, 0, "{with:?}");
+    }
+    assert!(text_in(&lapce, old).starts_with("one cat, a cat"));
+}
+
 pub fn replace_next_is_a_command() {
     let mut lapce = on_a_txt("cat, a cat\n");
     lapce.run_command("Replace Next");
@@ -207,19 +233,20 @@ pub fn the_find_bar_is_over_the_hidden_lines_of_a_diff() {
             .find(|node| node.contains("Hidden Lines\""))
             .and_then(bounds)
             .expect("the row is in view");
-        let mut close: Vec<_> = nodes(&outline)
-            .filter(|node| node.starts_with("Button \"Close\""))
+        let mut toggles: Vec<_> = nodes(&outline)
+            .filter(|node| node.starts_with("Button \"Toggle Replace\""))
             .filter_map(bounds)
             .filter(|(_, y, _, h)| (*y..y + h).contains(&(hidden.1 + hidden.3)))
             .collect();
-        close.sort_by(|a, b| a.0.total_cmp(&b.0));
-        assert_eq!(close.len(), 2, "each side has a bar; outline:\n{outline}");
-        let (x, _, w, _) = close[side];
+        toggles.sort_by(|a, b| a.0.total_cmp(&b.0));
+        assert_eq!(toggles.len(), 2, "each side has a bar; outline:\n{outline}");
+        let (x, _, w, _) = toggles[side];
         lapce.click_at(x + w / 2.0, hidden.1 + hidden.3 - 1.0);
         lapce.settle();
-        let is_open =
-            read_first_tab(&lapce, |tab| tab.common.find.visual.get_untracked());
-        assert!(!is_open, "the {name} bar is closed by its button");
+        let is_on = read_first_tab(&lapce, |tab| {
+            tab.common.find.replace_active.get_untracked()
+        });
+        assert_eq!(is_on, side == 0, "the {name} bar has the click");
     }
 }
 
@@ -255,4 +282,10 @@ pub fn the_find_bar_stays_in_a_narrow_pane() {
             });
         assert!(in_pane, "{name} is not in {pane:?}; outline:\n{outline}");
     }
+    let field = nodes(&outline)
+        .filter(|node| node.starts_with("TextInput \"Find\""))
+        .filter_map(bounds)
+        .find(|field| field.0 >= left)
+        .unwrap();
+    assert!(field.2 > 80.0, "the text has {field:?}");
 }

@@ -2744,7 +2744,13 @@ impl EditorData {
         };
         let (start, end) = (region.start, region.end);
         let selection = Selection::region(start, end, CursorAffinity::Backward);
+        let rev = self.doc().rev();
         self.do_edit(&selection, &[(selection.clone(), text)]);
+        // Such as the old text of a diff.
+        let takes_no_edit = self.doc().rev() == rev;
+        if takes_no_edit {
+            return;
+        }
         let next = match found.get(at + 1) {
             Some(next) => next.start - end + start + text.len(),
             None if at > 0 => found[0].start,

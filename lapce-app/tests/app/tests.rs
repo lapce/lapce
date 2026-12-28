@@ -820,6 +820,7 @@ pub const ALL: &[Test] = &[
     ),
     Test::headless_only("enter_in_the_replace_field_replaces_and_goes_to_the_next", crate::find_bar::enter_in_the_replace_field_replaces_and_goes_to_the_next),
     Test::headless_only("the_match_that_is_found_is_the_one_that_is_replaced", crate::find_bar::the_match_that_is_found_is_the_one_that_is_replaced),
+    Test::headless_only("nothing_is_replaced_in_the_old_side_of_a_diff", crate::find_bar::nothing_is_replaced_in_the_old_side_of_a_diff),
     Test::headless_only("replace_next_is_a_command", crate::find_bar::replace_next_is_a_command),
     Test::headless_only("matches_that_touch_are_replaced_one_by_one", crate::find_bar::matches_that_touch_are_replaced_one_by_one),
     Test::headless_only("the_next_occurrence_shows_its_text_in_the_find_bar", crate::find_bar::the_next_occurrence_shows_its_text_in_the_find_bar),
