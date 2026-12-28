@@ -692,7 +692,8 @@ pub fn a_press_while_a_difference_loads_passes_no_change() {
 }
 
 /// The file is there before its old text, and stands beside an empty one till then.
-pub fn a_press_before_the_old_text_is_there_passes_no_change() {
+/// `key` goes into the file, and is pressed `more` times while its old text is not there.
+fn press_before_the_old_text_is_there(key: char, more: usize, line: usize) {
     let mut lapce = start(two_changed_files());
     open_confirmed(&mut lapce, "b.txt");
     turn_on(&mut lapce);
@@ -702,7 +703,7 @@ pub fn a_press_before_the_old_text_is_there_passes_no_change() {
     let old = |tab: &WindowTabData| tab.main_split.active_diff().unwrap().left.doc();
     // An answer to another version than the one there is now is dropped.
     let version = read_first_tab(&lapce, move |tab| {
-        tab.key_down(&key_event('J'));
+        tab.key_down(&key_event(key));
         let old = old(tab);
         assert!(!old.loaded());
         let content = old.content.get_untracked();
@@ -719,8 +720,8 @@ pub fn a_press_before_the_old_text_is_there_passes_no_change() {
         read_first_tab(lapce, |tab| active(tab).diff_rows().is_some())
     });
     lapce.settle();
-    for _ in 0..2 {
-        press(&mut lapce, "J");
+    for _ in 0..more {
+        press(&mut lapce, &key.to_string());
         assert_eq!(told(&lapce), None);
     }
     read_first_tab(&lapce, move |tab| {
@@ -730,8 +731,20 @@ pub fn a_press_before_the_old_text_is_there_passes_no_change() {
         let path = path.unwrap();
         old.show_version(DocHistory { path, version });
     });
-    place(&mut lapce, ("b.txt", true, 2));
+    place(&mut lapce, ("b.txt", true, line));
     assert_eq!(told(&lapce), None);
+    lapce.settle();
+    assert!(read_first_tab(&lapce, |tab| is_in_view(&active(tab))));
+}
+
+pub fn a_press_before_the_old_text_is_there_passes_no_change() {
+    press_before_the_old_text_is_there('J', 2, 2);
+}
+
+/// The old side has its one line below all of the file's then, and its caret there takes the view
+/// to the end.
+pub fn the_last_change_of_a_file_is_shown_when_its_old_text_comes_late() {
+    press_before_the_old_text_is_there('K', 0, 59);
 }
 
 /// It has no differences to go to, and none that are still to come.

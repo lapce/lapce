@@ -1,5 +1,6 @@
 use std::{
     cell::{Cell, RefCell},
+    ops::Range,
     rc::Rc,
     sync::atomic,
 };
@@ -484,16 +485,16 @@ impl DiffEditorData {
                         });
                         scroll.changes_have_come();
                         if opens_at_difference {
-                            scroll.open_at_first_difference();
+                            scroll.open_at_difference(Step::Next);
                         }
                         if starts_at_last {
-                            let [left, right] = &sides;
-                            let is_right = focus_right.get_untracked();
-                            let editor = if is_right { right } else { left };
-                            go_to_first_once_laid_out(
-                                editor.clone(),
-                                Step::Previous,
+                            let side = Side::right(focus_right.get_untracked());
+                            put_caret_on_last_difference(
+                                &sides[side as usize],
+                                &rows.get_untracked(),
+                                side,
                             );
+                            scroll.open_at_difference(Step::Previous);
                         }
                     },
                 )
@@ -600,6 +601,16 @@ fn go_to_first_once_laid_out(editor: EditorData, step: Step) {
     }
 }
 
+fn put_caret_on_last_difference(editor: &EditorData, rows: &DiffRows, side: Side) {
+    if let Some(difference) = rows.differences(side).last() {
+        let line = difference.lines.0.min(editor.editor.last_line());
+        let offset = editor.editor.offset_of_line(line);
+        let mut cursor = editor.cursor().get_untracked();
+        cursor.set_offset(offset, CursorAffinity::Backward, false, false);
+        editor.move_caret_along(cursor);
+    }
+}
+
 /// Puts the caret of a diff that has just opened on the first change, if it was not put anywhere.
 /// With `shows_caret` the view goes there.
 fn go_to_first_change(
@@ -611,7 +622,7 @@ fn go_to_first_change(
     if !is_at_the_start(editor) {
         return;
     }
-    let Some(row) = rows.changes().next() else {
+    let Some(Range { start: row, .. }) = rows.changes().next() else {
         return;
     };
     let line = match rows.at(side, row) {
