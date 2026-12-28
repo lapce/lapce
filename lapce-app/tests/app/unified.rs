@@ -8,7 +8,7 @@ use floem::{
 use floem_rope::Rope;
 use lapce_app::{
     caret_note::ReadOnly,
-    command::{LapceWorkbenchCommand, OnText},
+    command::{CommandKind, LapceWorkbenchCommand, OnText},
     doc::{Doc, DocContent},
     editor::{
         EditorData,
@@ -25,6 +25,7 @@ use lapce_app::{
 };
 use lapce_core::{
     buffer::rope_text::RopeText,
+    command::FocusCommand,
     cursor::{Cursor, CursorAffinity, CursorMode},
     editor::EditType,
     language::LapceLanguage,
@@ -847,6 +848,126 @@ pub fn each_column_has_the_find_bar_over_it() {
         lapce.press_key("Escape", &[]);
         lapce.settle();
     }
+}
+
+fn looked_for(lapce: &Lapce) -> String {
+    read_first_tab(lapce, |tab| {
+        let find = tab.common.find.search_string.get_untracked();
+        find.map(|find| find.content).unwrap_or_default()
+    })
+}
+
+/// A point in the line of the caret.
+fn point_at_caret(lapce: &Lapce) -> (f64, f64) {
+    read_first_tab(lapce, |tab| {
+        let editor = active(tab);
+        let origin = editor.window_origin().get_untracked();
+        let y = seat_in(&editor).y + line_height(&editor) / 2.0;
+        (origin.x + 30.0, origin.y + y)
+    })
+}
+
+pub fn the_keys_of_a_find_field_go_along_and_leave_the_view_before() {
+    let mut lapce = open_in_review(&["a.txt"]);
+    for (first, then, button) in [
+        (DiffView::Unified, DiffView::SideBySide, "Side by Side"),
+        (DiffView::SideBySide, DiffView::FullFile, "Full File"),
+    ] {
+        show_as(&mut lapce, first);
+        match first {
+            DiffView::SideBySide => put_caret(&mut lapce, Side::Left, 20, 0),
+            _ => put_caret_on(&mut lapce, Side::Left, 20, 0),
+        }
+        lapce.press_command_key("f", &[]);
+        lapce.settle();
+        lapce.click_node(&format!("Button \"{button}\""));
+        lapce.settle();
+        lapce.type_keys("txt");
+        lapce.settle();
+        assert_eq!(looked_for(&lapce), "txt", "{then:?}");
+
+        let (x, y) = point_at_caret(&lapce);
+        lapce.click_at(x, y);
+        lapce.settle();
+        for view in [then, first, then] {
+            show_as(&mut lapce, view);
+            let before = seat(&lapce);
+            lapce.press_key("l", &[]);
+            assert_eq!(seat(&lapce).col, before.col + 1, "{view:?}");
+            assert_eq!(looked_for(&lapce), "txt", "{view:?}");
+        }
+
+        // The file that comes in the difference's place has them too.
+        show_as(&mut lapce, DiffView::Unified);
+        lapce.press_command_key("f", &[]);
+        lapce.settle();
+        turn_off(&mut lapce);
+        lapce.type_keys("new");
+        lapce.settle();
+        assert_eq!(looked_for(&lapce), "new");
+        turn_on(&mut lapce);
+        wait_for_kind(&mut lapce, "a.txt", true);
+        lapce.type_keys("er");
+        lapce.settle();
+        assert_eq!(looked_for(&lapce), "newer");
+        lapce.press_key("Escape", &[]);
+    }
+}
+
+pub fn a_view_that_comes_back_waits_for_nothing() {
+    let mut lapce = open_in_review(&["a.txt"]);
+    // Before the letter that is to be found.
+    for (first, then) in [
+        (DiffView::Unified, DiffView::SideBySide),
+        (DiffView::SideBySide, DiffView::Unified),
+    ] {
+        for command in [FocusCommand::InlineFindRight, FocusCommand::OnScreenFind] {
+            show_as(&mut lapce, first);
+            match first {
+                DiffView::SideBySide => put_caret(&mut lapce, Side::Right, 18, 0),
+                _ => put_caret_on(&mut lapce, Side::Right, 18, 0),
+            }
+            read_first_tab(&lapce, {
+                let command = command.clone();
+                move |tab| run_on(&active(tab), &CommandKind::Focus(command))
+            });
+            show_as(&mut lapce, then);
+            show_as(&mut lapce, first);
+            lapce.press_key("l", &[]);
+            assert_eq!(seat(&lapce).col, 1, "{first:?} {command:?}");
+        }
+    }
+
+    // The other side has not the find field's keys either.
+    show_as(&mut lapce, DiffView::SideBySide);
+    put_caret(&mut lapce, Side::Left, 18, 0);
+    lapce.press_command_key("f", &[]);
+    lapce.settle();
+    show_as(&mut lapce, DiffView::Unified);
+    let (x, y) = point_at_caret(&lapce);
+    lapce.click_at(x, y);
+    lapce.settle();
+    show_as(&mut lapce, DiffView::SideBySide);
+    assert_eq!(seat(&lapce).side, Side::Right);
+    lapce.press_key("Tab", &[]);
+    assert_eq!(seat(&lapce).side, Side::Left);
+    let before = seat(&lapce).col;
+    lapce.press_key("l", &[]);
+    assert_eq!(seat(&lapce).col, before + 1);
+    show_as(&mut lapce, DiffView::Unified);
+
+    // With the button of the mouse held.
+    let (x, y) = point_at_caret(&lapce);
+    lapce.pointer_down("primary", x, y);
+    lapce.settle();
+    show_as(&mut lapce, DiffView::SideBySide);
+    lapce.pointer_up("primary", x, y);
+    lapce.settle();
+    show_as(&mut lapce, DiffView::Unified);
+    let before = seat(&lapce);
+    move_pointer(&lapce, x + 30.0, y + 60.0);
+    lapce.settle();
+    assert_eq!(seat(&lapce), before);
 }
 
 pub fn what_the_full_file_shows_is_hidden_again_after_it() {

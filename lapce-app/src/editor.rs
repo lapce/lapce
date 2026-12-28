@@ -543,11 +543,29 @@ impl EditorData {
     /// Has what is done with the caret go on from another editor of the same text.
     pub fn take_caret_of(&self, other: &EditorData) {
         self.move_caret_along(other.cursor().get_untracked());
+        self.take_keys_of(other);
+    }
+
+    /// Has the keys go on as in another editor, but for the caret's place.
+    pub fn take_keys_of(&self, other: &EditorData) {
         let last_movement = other.editor.last_movement.get_untracked();
         self.editor.last_movement.set(last_movement);
         let last_find = other.last_inline_find.get_untracked();
         self.last_inline_find.set(last_find);
         self.find_focus.set(other.find_focus.get_untracked());
+    }
+
+    /// Ends what would go on once this editor is shown again.
+    pub fn wait_for_nothing(&self) {
+        self.find_focus.set(false);
+        self.inline_find.set(None);
+        self.quit_on_screen_find();
+        self.active().set(false);
+        self.clicked.take();
+        if self.common.hover.editor_id.get_untracked() == self.id() {
+            self.common.hover.active.set(false);
+        }
+        self.set_mouse_hover_timer(None);
     }
 
     pub fn id(&self) -> EditorId {
