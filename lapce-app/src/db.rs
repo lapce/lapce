@@ -34,7 +34,7 @@ const RECENT_WORKSPACES: &str = "recent_workspaces";
 
 pub enum SaveEvent {
     App(AppInfo),
-    Workspace(LapceWorkspace, WorkspaceInfo),
+    Workspace(LapceWorkspace, Box<WorkspaceInfo>),
     RecentWorkspace(LapceWorkspace),
     Doc(DocInfo),
     DisabledVolts(Vec<VoltID>),
@@ -295,7 +295,7 @@ impl LapceDb {
         let workspace_info = data.workspace_info();
 
         self.save_tx
-            .send(SaveEvent::Workspace(workspace, workspace_info))?;
+            .send(SaveEvent::Workspace(workspace, Box::new(workspace_info)))?;
         // self.insert_unsaved_buffer(main_split)?;
 
         Ok(())

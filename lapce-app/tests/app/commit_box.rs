@@ -5,7 +5,7 @@ use lapce_app::{panel::kind::PanelKind, window_tab::Focus};
 use crate::{
     driver::{Fixture, Lapce, has_node, nodes},
     tests::{
-        commit_message, lapce_focus, move_pointer, read_first_tab,
+        commit_message, git_in, lapce_focus, move_pointer, read_first_tab,
         repository_to_commit_in, with_first_tab,
     },
 };
@@ -223,25 +223,93 @@ pub fn an_editor_in_normal_mode_has_no_input_method_after_the_commit_box() {
     assert_eq!(text.as_deref(), Some("kept\n    bc"), "^ and x");
 }
 
-pub fn tab_goes_from_the_commit_box_to_the_ticks_of_the_files_and_back() {
+fn focused(lapce: &mut Lapce) -> String {
+    lapce.settle();
+    let outline = lapce.snapshot();
+    let node = nodes(&outline).find(|node| node.contains(" focused"));
+    node.expect("a view has the focus").to_string()
+}
+
+pub fn tab_goes_from_the_commit_box_to_commit_and_the_ticks_of_the_files_and_back() {
     let (mut lapce, the_box) = with_box(Fixture::new());
     click_the_box(&mut lapce, the_box);
     lapce.press_key("Tab", &[]);
-    lapce.settle();
-    let focused = |lapce: &mut Lapce| {
-        let outline = lapce.snapshot();
-        let node = nodes(&outline).find(|node| node.contains(" focused"));
-        node.map(str::to_string)
-    };
-    let tick = focused(&mut lapce).unwrap();
+    let commit = focused(&mut lapce);
+    assert!(
+        commit.starts_with("Button \"Commit\" value=\"Commit\" focused"),
+        "{commit}"
+    );
+    lapce.press_key("Tab", &[]);
+    let tick = focused(&mut lapce);
     assert!(tick.starts_with("CheckBox focused checked"), "{tick}");
     lapce.press_key("Space", &[]);
-    lapce.settle();
-    let tick = focused(&mut lapce).unwrap();
+    let tick = focused(&mut lapce);
     assert!(tick.starts_with("CheckBox focused #"), "{tick}");
+    lapce.press_key("Tab", &["shift"]);
+    let commit = focused(&mut lapce);
+    assert!(
+        commit.starts_with("Button \"Commit\" value=\"Commit\" focused"),
+        "{commit}"
+    );
     lapce.press_key("Tab", &["shift"]);
     box_has_the_focus(&mut lapce, "Shift+Tab");
     assert_eq!(commit_message(&lapce), "");
+}
+
+fn commits_by_key(key: &str) {
+    let mut lapce = Lapce::start(repository_to_commit_in());
+    lapce.wait_for("the change mark", |o| {
+        has_node(o, "Button \"Source Control\" value=\"main*\"")
+    });
+    lapce.open_source_control();
+    lapce.settle();
+    let the_box = lapce.node_bounds("MultilineTextInput \"Commit Message\"");
+    click_the_box(&mut lapce, the_box);
+    lapce.type_text("Mine");
+    lapce.press_key("Tab", &[]);
+    lapce.press_key(key, &[]);
+    lapce.wait_for("no change mark", |o| {
+        has_node(o, "Button \"Source Control\" value=\"main\"")
+    });
+    assert_eq!(commit_message(&lapce), "");
+    let log = git_in(lapce.fixture.workspace(), &["log", "--format=%s"]);
+    assert_eq!(log, "Mine\nfixture\n");
+}
+
+pub fn enter_on_commit_commits() {
+    commits_by_key("Enter");
+}
+
+pub fn space_on_commit_commits() {
+    commits_by_key("Space");
+}
+
+pub fn a_commit_message_is_there_after_a_restart_until_its_commit() {
+    let typed = "First line\n\nand é";
+    let mut lapce = Lapce::start(repository_to_commit_in());
+    lapce.wait_for("the change mark", |o| {
+        has_node(o, "Button \"Source Control\" value=\"main*\"")
+    });
+    with_first_tab(&mut lapce, move |tab| {
+        use floem::reactive::SignalUpdate;
+        tab.source_control.message.set(typed.to_string());
+    });
+    let restarted = |mut lapce: Lapce| {
+        lapce.close_the_last_window_by_request();
+        let fixture = lapce.fixture.clone();
+        drop(lapce);
+        let mut lapce = Lapce::start(fixture);
+        lapce.settle();
+        lapce
+    };
+    let mut lapce = restarted(lapce);
+    assert_eq!(commit_message(&lapce), typed);
+    lapce.wait_for("the change mark again", |o| {
+        has_node(o, "Button \"Source Control\" value=\"main*\"")
+    });
+    with_first_tab(&mut lapce, |tab| tab.source_control.commit());
+    lapce.wait_until_app("the commit", |lapce| commit_message(lapce).is_empty());
+    assert_eq!(commit_message(&restarted(lapce)), "");
 }
 
 /// floem gives its focus to a label that is clicked, which has no use for keys.
@@ -262,7 +330,7 @@ pub fn a_click_beside_the_commit_box_leaves_the_keys_to_it() {
         assert_eq!(commit_message(&lapce), text);
         box_has_the_focus(&mut lapce, "a click on the heading");
     }
-    lapce.click_node("Label value=\"Commit\"");
+    lapce.click_node("Button \"Commit\" value=\"Commit\"");
     lapce.wait_for("no change mark", |o| {
         has_node(o, "Button \"Source Control\" value=\"main\"")
     });

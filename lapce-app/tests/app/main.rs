@@ -28,6 +28,7 @@ mod review_keys;
 mod review_on;
 mod review_panel;
 mod settings_list;
+mod source_control;
 mod terminal;
 mod tests;
 mod typed_shortcut;
