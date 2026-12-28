@@ -2109,14 +2109,15 @@ fn git_commit(
         Err(e) if e.code() == git2::ErrorCode::UnbornBranch => vec![],
         Err(e) => return Err(e.into()),
     };
-    let merged = merged_commits(repo)?;
+    let merged = commits_in(repo, "MERGE_HEAD")?;
     if !merged.is_empty() && repo.path().join("MERGE_AUTOSTASH").exists() {
         bail!(
             "This merge has put changes aside (--autostash). Finish it with git commit in a terminal."
         );
     }
-    let is_whole =
-        !merged.is_empty() || repo.path().join("CHERRY_PICK_HEAD").exists();
+    let picked = commits_in(repo, "CHERRY_PICK_HEAD")?;
+    let is_whole = !merged.is_empty() || !picked.is_empty();
+    let author = picked.first().map(|picked| picked.author().to_owned());
     let head = parents.first().map(|head| head.tree()).transpose()?;
     parents.extend(merged);
 
@@ -2191,7 +2192,7 @@ fn git_commit(
     let parents = parents.iter().collect::<Vec<_>>();
     let commit = repo.commit(
         Some("HEAD"),
-        &signature,
+        author.as_ref().unwrap_or(&signature),
         &signature,
         message,
         &tree,
@@ -2211,9 +2212,12 @@ fn git_commit(
     Ok(())
 }
 
-/// The commits that are being merged into the current one.
-fn merged_commits(repo: &Repository) -> Result<Vec<git2::Commit<'_>>> {
-    match fs::read_to_string(repo.path().join("MERGE_HEAD")) {
+/// The commits that git has noted in its file `name`, or none without the file.
+fn commits_in<'a>(
+    repo: &'a Repository,
+    name: &str,
+) -> Result<Vec<git2::Commit<'a>>> {
+    match fs::read_to_string(repo.path().join(name)) {
         Ok(ids) => ids
             .lines()
             .map(|id| Ok(repo.find_commit(Oid::from_str(id)?)?))
@@ -4307,7 +4311,7 @@ mod tests {
             write(root, "a.txt", "other");
             write(root, "new.txt", "other");
             git(root, &["add", "."], None);
-            git(root, &["commit", "-q", "-m", "other"], None);
+            commit_of_another(root);
             git(root, &["checkout", "-q", "-"], None);
             git(root, args, None);
             write(root, "b.txt", "edited");
@@ -4331,7 +4335,28 @@ mod tests {
             git_commit(root, "The ticked", ticked).unwrap();
             assert_eq!(left(root), left(by_git.path()), "{what}");
             assert_eq!(repo.state(), git2::RepositoryState::Clean, "{what}");
+            let is_picked = what == "pick";
+            assert_eq!(signed(root).contains("Another"), is_picked, "{what}");
+            // The time of this commit is that of a merge's author.
+            if is_picked {
+                assert_eq!(signed(root), signed(by_git.path()));
+            }
         }
+    }
+
+    fn commit_of_another(root: &Path) {
+        let author = "--author=Another <another@example.invalid>";
+        let date = "--date=2001-02-03T04:05:06+0700";
+        git(
+            root,
+            &["commit", "-q", "-a", "-m", "other", author, date],
+            None,
+        );
+    }
+
+    /// The author of the last commit, with the time, and its committer.
+    fn signed(root: &Path) -> String {
+        git(root, &["log", "-1", "--format=%an %ae %ad, %cn %ce"], None)
     }
 
     /// Git's own commit brings the changes back that `--autostash` has put aside.
