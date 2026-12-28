@@ -114,6 +114,7 @@ use crate::{
     },
     plugin::{PluginData, plugin_info_view},
     quit::Leaving,
+    review::all_comments::AllComments,
     settings::{settings_view, theme_color_settings_view},
     status::status,
     text_input::TextInputBuilder,
@@ -221,6 +222,8 @@ pub struct AppData {
     /// What Lapce was last asked to leave for.
     pub leaving: Leaving,
     pub typing: Typing,
+    /// The comments in Review.
+    pub comments: AllComments,
 }
 
 impl AppData {
@@ -285,6 +288,7 @@ impl AppData {
             typing: Typing::new(move || {
                 windows.get_untracked().values().any(WindowData::is_asked)
             }),
+            comments: AllComments::new(db.comments_folder()),
         };
         let app = app_data.create_windows(app, db.clone(), paths);
         {
@@ -300,6 +304,7 @@ impl AppData {
             app.on_event(move |event| match event {
                 floem::AppEvent::WillTerminate => {
                     app_data.app_terminated.set(true);
+                    app_data.comments.flush();
                     if let Err(err) = LapceDb::global().insert_app(app_data.clone())
                     {
                         tracing::error!("{:?}", err);
@@ -392,6 +397,7 @@ impl AppData {
                 let db = LapceDb::global();
                 let is_last = self.windows.with_untracked(|w| w.len()) == 1;
                 if is_last {
+                    self.comments.flush();
                     if let Err(err) = db.insert_app(self.clone()) {
                         tracing::error!("{:?}", err);
                     }
@@ -590,6 +596,7 @@ impl AppData {
             self.typing.clone(),
             self.plugin_paths.clone(),
             self.app_command,
+            self.comments.clone(),
         );
 
         {

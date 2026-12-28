@@ -27,6 +27,7 @@ mod no_folder;
 mod quit;
 mod restarting;
 mod review;
+mod review_comments;
 mod review_files;
 mod review_keys;
 mod review_on;

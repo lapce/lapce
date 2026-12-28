@@ -30,6 +30,7 @@ const WORKSPACE_FILES: &str = "workspace_files";
 const PANEL_ORDERS: &str = "panel_orders";
 const DIFF_VIEW: &str = "diff_view";
 const UNSAVED_TABS: &str = "unsaved_tabs";
+const COMMENTS: &str = "comments";
 const DISABLED_VOLTS: &str = "disabled_volts";
 const RECENT_WORKSPACES: &str = "recent_workspaces";
 
@@ -170,6 +171,10 @@ impl LapceDb {
             })
             .unwrap();
         Ok(db)
+    }
+
+    pub fn comments_folder(&self) -> PathBuf {
+        self.folder.join(COMMENTS)
     }
 
     pub fn get_disabled_volts(&self) -> Result<Vec<VoltID>> {
