@@ -1076,6 +1076,51 @@ pub fn a_turn_shows_no_more_of_the_hidden_lines() {
     }
 }
 
+/// With each row between two bars at the top of the view.
+pub fn a_turn_leaves_the_bars_whatever_is_at_the_top() {
+    let text = |changed: &str| -> String {
+        let line = |n: usize| match n % 40 {
+            20 => format!("{changed} {n}\n"),
+            _ => format!("line {n}\n"),
+        };
+        (1..=2000).map(line).collect()
+    };
+    let fixture = Fixture::new()
+        .file("a.txt", &text("old"))
+        .git("main", &[("a.txt", &text("new"))]);
+    let mut lapce = start(fixture);
+    turn_on(&mut lapce);
+    wait_for_the_answer(&mut lapce);
+    go_to(&mut lapce, "a.txt", Some(220), true);
+    wait_for_kind(&mut lapce, "a.txt", true);
+    lapce.settle();
+    let bars = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| {
+            let (rows, _) = active(tab).diff_rows().unwrap();
+            rows.with_untracked(|rows| rows.bars().collect::<Vec<_>>())
+        })
+    };
+    let before = bars(&lapce);
+    let at = before.iter().position(|(_, [_, right], _)| *right >= 220);
+    let at = at.expect("a bar below line 220");
+    let rows = before[at - 1].0 + 1..before[at].0;
+    assert!(rows.len() >= 7, "{rows:?}");
+    for row in rows {
+        with_first_tab(&mut lapce, move |tab| {
+            let editor = active(tab);
+            let y = row as f64 * line_height(&editor);
+            editor.scroll_to().set(Some(Vec2::new(0.0, y)));
+        });
+        lapce.settle();
+        turn_off(&mut lapce);
+        wait_for_kind(&mut lapce, "a.txt", false);
+        turn_on(&mut lapce);
+        wait_for_kind(&mut lapce, "a.txt", true);
+        lapce.settle();
+        assert_eq!(bars(&lapce), before, "row {row} at the top");
+    }
+}
+
 /// The view goes by its first line once it is there, as after a scroll.
 pub fn what_is_expanded_after_a_turn_is_in_view() {
     let old: String = (1..=2000).map(|n| format!("{n}\n")).collect();

@@ -39,7 +39,8 @@ use super::{
     EditorData, EditorViewKind,
     diff_counts::Counts,
     diff_lines::{
-        Moved, diff_lines, hide_far_lines, hide_what_was_hidden, show_line,
+        Moved, diff_lines, hide_far_lines, hide_what_was_hidden, is_hidden,
+        show_line,
     },
     diff_rows::{DiffRows, Place, Side},
     diff_scroll::{DiffScroll, Row, RowOfLine},
@@ -718,13 +719,13 @@ impl DiffEditorData {
                         let caret = keeps_caret
                             .then(|| right.cursor().with_untracked(Cursor::offset));
                         // The bar takes the row of the last line that it hides.
-                        let lines = first.map(|at| (at, 1)).into_iter();
-                        for (offset, below) in lines.chain(caret.map(|at| (at, 0))) {
+                        let first = first.map(|at| (at, 1));
+                        for (offset, below) in
+                            first.into_iter().chain(caret.map(|at| (at, 0)))
+                        {
                             let line = right.editor.line_of_offset(offset);
-                            let line_below = line + below;
-                            if super::diff_lines::is_hidden(
-                                &changes, true, line_below,
-                            ) {
+                            let mut lines = line..=line + below;
+                            if lines.all(|line| is_hidden(&changes, true, line)) {
                                 changes = show_line(&changes, true, line);
                             }
                         }
