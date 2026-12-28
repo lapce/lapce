@@ -770,4 +770,13 @@ pub fn cmd_shift_f_selects_the_text_of_the_search_field() {
     lapce.settle();
     lapce.type_text("two");
     assert_eq!(pattern(&lapce), "two");
+    // From another panel the caret's word is not taken.
+    select(&mut lapce, 0, 0);
+    with_first_tab(&mut lapce, |tab| tab.show_panel(PanelKind::FileExplorer));
+    lapce.settle();
+    lapce.press_command_key("f", &["shift"]);
+    lapce.settle();
+    assert_eq!(pattern(&lapce), "two");
+    lapce.type_text("three");
+    assert_eq!(pattern(&lapce), "three");
 }

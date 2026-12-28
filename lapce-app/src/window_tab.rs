@@ -3305,11 +3305,13 @@ impl WindowTabData {
             self.terminal.new_tab(self.terminal.default_profile());
         }
         self.panel.show_panel(&kind);
-        if kind == PanelKind::Search
-            && self.common.focus.get_untracked() == Focus::Workbench
-        {
-            let active_editor = self.main_split.active_editor.get_untracked();
-            let word = active_editor.map(|editor| editor.word_at_cursor());
+        if kind == PanelKind::Search {
+            let is_in_an_editor =
+                self.common.focus.get_untracked() == Focus::Workbench;
+            let word = is_in_an_editor
+                .then(|| self.main_split.active_editor.get_untracked())
+                .flatten()
+                .map(|editor| editor.word_at_cursor());
             match word.filter(|word| !word.is_empty() && !word.contains('\n')) {
                 Some(word) => self.global_search.set_pattern(word),
                 None => self.global_search.select_pattern(),
