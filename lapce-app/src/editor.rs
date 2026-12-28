@@ -3282,8 +3282,8 @@ impl EditorData {
             true => to,
             false => rope.prev_grapheme_offset(to, 1, from),
         };
-        // The word at a sign can be none, or end before it.
-        let (from, to) = (from.min(offset), to.max(offset));
+        // The word at a sign ends before it.
+        let to = to.max(offset);
         let (from, to) = if from < start {
             (end, from)
         } else if to > end {
