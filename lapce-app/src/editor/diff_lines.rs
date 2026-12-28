@@ -123,6 +123,17 @@ pub fn hide_only(
     only
 }
 
+/// Whether a line of the left or the right side is among the hidden ones.
+pub fn is_hidden(changes: &[DiffLines], is_right: bool, line: usize) -> bool {
+    changes.iter().any(|change| match change {
+        DiffLines::Both(both) => both.skip.as_ref().is_some_and(|skip| {
+            let start = if is_right { &both.right } else { &both.left }.start;
+            skip.contains(&line.wrapping_sub(start))
+        }),
+        _ => false,
+    })
+}
+
 /// Shows a line of the left or the right side, and the lines around it.
 pub fn show_line(
     changes: &[DiffLines],

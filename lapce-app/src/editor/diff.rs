@@ -1380,9 +1380,18 @@ impl DiffEditorData {
                         };
                         let caret = keeps_caret
                             .then(|| right.cursor().with_untracked(Cursor::offset));
-                        for offset in first.into_iter().chain(caret) {
+                        // The bar takes the row of the last line that it hides.
+                        let first = first.map(|at| (at, 1));
+                        for (offset, below) in
+                            first.into_iter().chain(caret.map(|at| (at, 0)))
+                        {
                             let line = right.editor.line_of_offset(offset);
-                            changes = show_line(&changes, true, line);
+                            let mut lines = line..=line + below;
+                            if lines.all(|line| {
+                                super::diff_lines::is_hidden(&changes, true, line)
+                            }) {
+                                changes = show_line(&changes, true, line);
+                            }
                         }
                         diff.count_rows_of(diff.wanted_front());
                         Effect::batch(|| {

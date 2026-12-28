@@ -1158,6 +1158,10 @@ pub const ALL: &[Test] = &[
     Test::headless_only("letters_go_in_at_the_end_of_a_text_whose_lines_wrap", first_line::letters_go_in_at_the_end_of_a_text_whose_lines_wrap),
     Test::headless_only("the_first_line_stays_over_letters_typed_in_view_where_lines_wrap", first_line::the_first_line_stays_over_letters_typed_in_view_where_lines_wrap),
     Test::headless_only("the_first_line_stays_when_a_line_right_above_it_is_laid_out", first_line::the_first_line_stays_when_a_line_right_above_it_is_laid_out),
+    Test::headless_only("a_touchpad_goes_up_through_wrapped_lines", first_line::a_touchpad_goes_up_through_wrapped_lines),
+    Test::headless_only("a_long_swipe_goes_up_through_wrapped_lines", first_line::a_long_swipe_goes_up_through_wrapped_lines),
+    Test::headless_only("a_wheel_goes_up_through_wrapped_lines", first_line::a_wheel_goes_up_through_wrapped_lines),
+    Test::headless_only("a_touchpad_goes_up_through_wrapped_code_that_gets_its_colours", first_line::a_touchpad_goes_up_through_wrapped_code_that_gets_its_colours),
     Test::headless_only("the_first_line_stays_over_each_letter_above_it_at_many_places", first_line::the_first_line_stays_over_each_letter_above_it_at_many_places),
     Test::headless_only("the_first_line_stays_when_all_lines_are_laid_out_anew_twice", first_line::the_first_line_stays_when_all_lines_are_laid_out_anew_twice),
     Test::headless_only("the_first_line_stays_over_a_change_above_it", first_line::the_first_line_stays_over_a_change_above_it),
@@ -1542,9 +1546,22 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_preview_that_has_turned_opens_where_it_was_left", crate::review_files::a_preview_that_has_turned_opens_where_it_was_left),
     Test::headless_only("a_file_without_its_text_comes_to_the_front_and_turns_later", crate::review_files::a_file_without_its_text_comes_to_the_front_and_turns_later),
     Test::headless_only("the_first_lines_in_view_are_the_same_each_time_review_is_on", crate::review_files::the_first_lines_in_view_are_the_same_each_time_review_is_on),
+    Test::headless_only("a_turn_shows_no_more_of_the_hidden_lines", crate::review_files::a_turn_shows_no_more_of_the_hidden_lines),
+    Test::headless_only("a_turn_leaves_the_bars_whatever_is_at_the_top", crate::review_files::a_turn_leaves_the_bars_whatever_is_at_the_top),
     Test::headless_only("what_is_expanded_after_a_turn_is_in_view", crate::review_files::what_is_expanded_after_a_turn_is_in_view),
     Test::headless_only("a_file_opens_in_review_in_the_split_it_would_open_in_without", crate::review_files::a_file_opens_in_review_in_the_split_it_would_open_in_without),
     Test::headless_only("a_closed_diff_lets_go_of_the_heads_text", diff::a_closed_diff_lets_go_of_the_heads_text),
+    Test::headless_only("a_tab_closed_by_its_button_leaves_the_one_in_front", crate::closing_tabs::a_tab_closed_by_its_button_leaves_the_one_in_front),
+    Test::headless_only("a_tab_closed_by_a_middle_click_leaves_the_one_in_front", crate::closing_tabs::a_tab_closed_by_a_middle_click_leaves_the_one_in_front),
+    Test::headless_only("a_tab_closed_by_its_menu_leaves_the_one_in_front", crate::closing_tabs::a_tab_closed_by_its_menu_leaves_the_one_in_front),
+    Test::headless_only("closing_the_others_leaves_the_tab_in_front", crate::closing_tabs::closing_the_others_leaves_the_tab_in_front),
+    Test::headless_only("closing_the_others_brings_the_tab_that_stays_to_the_front", crate::closing_tabs::closing_the_others_brings_the_tab_that_stays_to_the_front),
+    Test::headless_only("closing_those_on_one_side_leaves_the_tab_in_front", crate::closing_tabs::closing_those_on_one_side_leaves_the_tab_in_front),
+    Test::headless_only("the_tab_in_front_closed_with_those_on_one_side_brings_the_one_beside_them", crate::closing_tabs::the_tab_in_front_closed_with_those_on_one_side_brings_the_one_beside_them),
+    Test::headless_only("the_tab_in_front_closed_by_a_key_brings_its_neighbour", crate::closing_tabs::the_tab_in_front_closed_by_a_key_brings_its_neighbour),
+    Test::headless_only("a_tab_closed_after_the_question_leaves_the_one_in_front", crate::closing_tabs::a_tab_closed_after_the_question_leaves_the_one_in_front),
+    Test::headless_only("tabs_that_are_kept_leave_the_one_in_front", crate::closing_tabs::tabs_that_are_kept_leave_the_one_in_front),
+    Test::headless_only("a_tab_closed_in_a_split_leaves_the_focus_in_the_other", crate::closing_tabs::a_tab_closed_in_a_split_leaves_the_focus_in_the_other),
     Test::headless_only("closing_a_diff_with_unsaved_text_can_save_it", unsaved_diff::closing_a_diff_with_unsaved_text_can_save_it),
     Test::headless_only("closing_a_diff_with_unsaved_text_can_give_it_up", unsaved_diff::closing_a_diff_with_unsaved_text_can_give_it_up),
     Test::headless_only("closing_a_diff_with_unsaved_text_can_be_cancelled", unsaved_diff::closing_a_diff_with_unsaved_text_can_be_cancelled),
@@ -1572,6 +1589,12 @@ pub const ALL: &[Test] = &[
     Test::headless_only("quit_counts_the_text_that_waits", crate::no_folder::quit_counts_the_text_that_waits),
     Test::headless_only("a_folders_window_closed_beside_another_keeps_its_unsaved_text", crate::no_folder::a_folders_window_closed_beside_another_keeps_its_unsaved_text),
     Test::headless_only("a_window_without_a_folder_closed_beside_another_leaves_its_unsaved_text", crate::no_folder::a_window_without_a_folder_closed_beside_another_leaves_its_unsaved_text),
+    #[cfg(target_os = "macos")]
+    Test::headless_only("the_menu_bar_opens_a_window_when_there_is_none", crate::no_folder::the_menu_bar_opens_a_window_when_there_is_none),
+    #[cfg(target_os = "macos")]
+    Test::headless_only("the_menu_bar_quits_when_there_is_no_window", crate::no_folder::the_menu_bar_quits_when_there_is_no_window),
+    #[cfg(target_os = "macos")]
+    Test::headless_only("the_menu_bar_without_a_window_has_the_keys_of_the_keymap", crate::no_folder::the_menu_bar_without_a_window_has_the_keys_of_the_keymap),
     #[cfg(target_os = "macos")]
     Test::headless_only("the_last_window_closed_leaves_its_unsaved_text_to_the_next", crate::no_folder::the_last_window_closed_leaves_its_unsaved_text_to_the_next),
     Test::headless_only("quit_with_nothing_unsaved_ends_at_once", crate::quit::quit_with_nothing_unsaved_ends_at_once),
@@ -1606,6 +1629,12 @@ pub const ALL: &[Test] = &[
     Test::headless_only("the_menu_bar_has_no_key_that_quit_has_under_a_condition", crate::quit::the_menu_bar_has_no_key_that_quit_has_under_a_condition),
     #[cfg(target_os = "macos")]
     Test::headless_only("the_menu_bar_has_no_key_that_quit_has_in_one_mode", crate::quit::the_menu_bar_has_no_key_that_quit_has_in_one_mode),
+    #[cfg(target_os = "macos")]
+    Test::headless_only("the_menu_bar_has_the_systems_entries_that_hide_apps", crate::quit::the_menu_bar_has_the_systems_entries_that_hide_apps),
+    #[cfg(target_os = "macos")]
+    Test::headless_only("the_menu_bar_leaves_the_keys_of_hiding_to_the_commands_that_have_them", crate::quit::the_menu_bar_leaves_the_keys_of_hiding_to_the_commands_that_have_them),
+    #[cfg(target_os = "macos")]
+    Test::headless_only("the_menu_bar_without_a_window_leaves_the_key_of_hiding_too", crate::quit::the_menu_bar_without_a_window_leaves_the_key_of_hiding_too),
     #[cfg(target_os = "macos")]
     Test::headless_only("the_menu_bar_has_the_key_of_quit", crate::quit::the_menu_bar_has_the_key_of_quit),
     #[cfg(target_os = "macos")]
@@ -2128,6 +2157,11 @@ pub const ALL: &[Test] = &[
         "a_panic_of_a_normally_started_lapce_leaves_its_backtrace",
         a_panic_of_a_normally_started_lapce_leaves_its_backtrace,
     ),
+    #[cfg(target_os = "macos")]
+    Test::headless_only(
+        "a_lapce_started_by_launchd_goes_on_in_its_process",
+        a_lapce_started_by_launchd_goes_on_in_its_process,
+    ),
     Test::headless_only(
         "a_job_that_panics_leaves_a_crash_file_and_lapce_goes_on",
         a_job_that_panics_leaves_a_crash_file_and_lapce_goes_on,
@@ -2276,6 +2310,13 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_wrapped_file_closed_behind_another_opens_where_it_was", crate::kept_places::a_wrapped_file_closed_behind_another_opens_where_it_was),
     Test::headless_only("what_a_menu_opens_has_the_keys", crate::kept_places::what_a_menu_opens_has_the_keys),
     Test::headless_only("a_rename_over_files_leaves_you_where_you_were", crate::kept_places::a_rename_over_files_leaves_you_where_you_were),
+    Test::headless_only("the_tab_strip_follows_a_file_that_opens", the_tab_strip_follows_a_file_that_opens),
+    Test::headless_only("the_tab_strip_stays_as_the_front_tab_grows_out_of_sight_to_the_right", the_tab_strip_stays_as_the_front_tab_grows_out_of_sight_to_the_right),
+    Test::headless_only("the_tab_strip_stays_as_the_front_tab_grows_out_of_sight_to_the_left", the_tab_strip_stays_as_the_front_tab_grows_out_of_sight_to_the_left),
+    Test::headless_only("the_tab_strip_stays_as_a_tab_before_the_front_one_closes", the_tab_strip_stays_as_a_tab_before_the_front_one_closes),
+    Test::headless_only("the_tab_strip_stays_as_a_file_opens_at_a_place_in_view", the_tab_strip_stays_as_a_file_opens_at_a_place_in_view),
+    Test::headless_only("the_tab_strip_follows_a_file_that_takes_a_previews_place", the_tab_strip_follows_a_file_that_takes_a_previews_place),
+    Test::headless_only("the_tab_strip_is_at_the_front_tab_after_a_restart", the_tab_strip_is_at_the_front_tab_after_a_restart),
     Test::headless_only(
         "a_file_moved_by_a_name_with_dots_is_the_same_one",
         a_file_moved_by_a_name_with_dots_is_the_same_one,
@@ -2418,6 +2459,10 @@ pub const ALL: &[Test] = &[
     Test::headless_only(
         "a_click_on_the_light_bulb_beside_a_line_number_lists_its_actions",
         breakpoints::a_click_on_the_light_bulb_beside_a_line_number_lists_its_actions,
+    ),
+    Test::headless_only(
+        "the_light_bulb_stays_at_its_row_as_lines_above_are_wrapped",
+        breakpoints::the_light_bulb_stays_at_its_row_as_lines_above_are_wrapped,
     ),
     Test::headless_only(
         "a_click_beside_a_line_of_a_folded_diff_is_for_that_line",
@@ -4616,7 +4661,12 @@ fn an_open_settings_list_closes_when_neither_it_nor_its_box_has_the_focus() {
     );
     let next = focused_id(&mut lapce);
     assert!(in_settings(&lapce.snapshot(), next), "Tab from the list");
-    let below = focused_bounds(&mut lapce).1 - the_box.y1;
+    // Tab scrolls to the next setting, and the box goes with the page.
+    lapce.settle();
+    let outline = lapce.snapshot();
+    let the_box = find_node(&outline, "ComboBox \"Core: Color Theme\"");
+    let (_, y, _, h) = the_box.and_then(bounds).unwrap();
+    let below = focused_bounds(&mut lapce).1 - (y + h);
     assert!((0.0..200.0).contains(&below), "{below} below the box");
 }
 
@@ -11191,7 +11241,8 @@ fn color_theme_dropdown(outline: &str) -> (f64, f64) {
 
 /// Opens the "Core: Color Theme" dropdown and returns its list's left and right edges.
 fn open_color_theme_list(lapce: &mut Lapce) -> (f64, f64) {
-    lapce.scroll_into_view("Label value=\"Lapce Dark\"");
+    // The whole box: Tab to one that is cut off scrolls the page, which closes the list.
+    lapce.scroll_into_view("ComboBox \"Core: Color Theme\"");
     lapce.settle();
     lapce.click_node("Label value=\"Lapce Dark\"");
     lapce.settle();
@@ -14780,6 +14831,139 @@ fn type_new_name(lapce: &mut Lapce, name: &str) {
     lapce.settle();
 }
 
+/// How far the tab of `name` reaches out of its strip at either end.
+fn out_of_the_strip(lapce: &mut Lapce, name: &str) -> f64 {
+    let outline = lapce.snapshot();
+    let place = |node: &str| find_node(&outline, node).and_then(bounds).unwrap();
+    let (before, _, width, _) = place("Button \"Next Tab\"");
+    let (after, ..) = place("Button \"Split Horizontally\"");
+    let (left, _, tab_width, _) = place(&format!("Tab \"{name}\""));
+    (before + width - left)
+        .max(left + tab_width - after)
+        .max(0.0)
+}
+
+/// Opens ten files, and looks after each.
+fn open_ten_files(look: impl Fn(&mut Lapce, &str)) -> Lapce {
+    let names: Vec<String> = (0..10).map(|n| format!("file{n}.txt")).collect();
+    let files = names
+        .iter()
+        .map(String::as_str)
+        .chain(["new.txt", "other.txt"]);
+    let files = files.fold(Fixture::new(), |f, n| f.file(n, "a\n"));
+    let mut lapce = Lapce::start(files);
+    for name in &names {
+        open_confirmed(&mut lapce, name);
+        lapce.settle();
+        look(&mut lapce, name);
+    }
+    lapce
+}
+
+fn the_tab_strip_follows_a_file_that_opens() {
+    let mut lapce = open_ten_files(|lapce, name| {
+        assert_eq!(out_of_the_strip(lapce, name), 0.0, "{name}");
+    });
+    // A strip that is scrolled by hand stays.
+    turn_wheel(&lapce, 450.0, 50.0, 0.0, 100.0);
+    lapce.settle();
+    let away = out_of_the_strip(&mut lapce, "file9.txt");
+    assert!(away > 100.0, "scrolled to its start: {away}");
+    lapce.type_text("x");
+    lapce.settle();
+    assert_eq!(out_of_the_strip(&mut lapce, "file9.txt"), away);
+}
+
+/// Opens the file at `front` from the tree, scrolls the strip until its tab is out of sight, and
+/// gives the file a longer name.
+fn the_front_tab_grows_out_of_sight(front: usize, turn: f32) {
+    let mut lapce = open_ten_files(|_, _| ());
+    let name = format!("file{front}.txt");
+    // The row is wider than its panel.
+    let row = find_node(&lapce.snapshot(), &format!("TreeItem \"{name}\""))
+        .and_then(bounds);
+    let (left, top, ..) = row.unwrap();
+    lapce.click_at(left + 80.0, top + 10.0);
+    lapce.settle();
+    assert_eq!(out_of_the_strip(&mut lapce, &name), 0.0);
+    turn_wheel(&lapce, 450.0, 50.0, 0.0, turn);
+    lapce.settle();
+    let away = out_of_the_strip(&mut lapce, &name);
+    assert!(away > 100.0, "{away}");
+    let left = left_of_tab(&mut lapce, &name);
+    let longer = format!("a_name_longer_than_file{front}.txt");
+    type_new_name(&mut lapce, &longer);
+    let tab = format!("Tab \"{longer}\" selected");
+    lapce.wait_for("the new name", |o| has_node(o, &tab));
+    lapce.settle();
+    // The strip is on whole pixels, and a tab's edge need not be.
+    let moved = left_of_tab(&mut lapce, &longer) - left;
+    assert!(moved.abs() < 1.0, "moved by {moved}");
+}
+
+fn the_tab_strip_stays_as_the_front_tab_grows_out_of_sight_to_the_right() {
+    the_front_tab_grows_out_of_sight(9, 100.0);
+}
+
+fn the_tab_strip_stays_as_the_front_tab_grows_out_of_sight_to_the_left() {
+    the_front_tab_grows_out_of_sight(0, -100.0);
+}
+
+/// The left edge of the tab of `name`.
+fn left_of_tab(lapce: &mut Lapce, name: &str) -> f64 {
+    let outline = lapce.snapshot();
+    let tab = find_node(&outline, &format!("Tab \"{name}\""));
+    tab.and_then(bounds).unwrap().0
+}
+
+fn the_tab_strip_stays_as_a_tab_before_the_front_one_closes() {
+    let mut lapce = open_ten_files(|_, _| ());
+    turn_wheel(&lapce, 450.0, 50.0, 0.0, 100.0);
+    lapce.settle();
+    let left = left_of_tab(&mut lapce, "file0.txt");
+    assert!(out_of_the_strip(&mut lapce, "file9.txt") > 200.0);
+    crate::closing_tabs::click_close(&mut lapce, "file0.txt");
+    lapce.settle();
+    assert!(!has_node(&lapce.snapshot(), "Tab \"file0.txt\""));
+    assert_eq!(left_of_tab(&mut lapce, "file1.txt"), left);
+    assert!(out_of_the_strip(&mut lapce, "file9.txt") > 100.0);
+}
+
+fn the_tab_strip_stays_as_a_file_opens_at_a_place_in_view() {
+    let mut lapce = open_ten_files(|_, _| ());
+    with_first_tab(&mut lapce, |tab| {
+        use floem::reactive::{SignalGet, SignalUpdate};
+        let id = tab.main_split.active_editor_tab.get_untracked().unwrap();
+        let tabs = tab.main_split.editor_tabs.get_untracked();
+        tabs[&id].update(|tab| tab.active = 4);
+    });
+    lapce.settle();
+    let left = left_of_tab(&mut lapce, "file4.txt");
+    lapce.click_node("Label value=\"new.txt\"");
+    lapce.settle();
+    assert_eq!(out_of_the_strip(&mut lapce, "new.txt"), 0.0);
+    assert_eq!(left_of_tab(&mut lapce, "file4.txt"), left);
+}
+
+fn the_tab_strip_follows_a_file_that_takes_a_previews_place() {
+    let mut lapce = open_ten_files(|_, _| ());
+    lapce.click_node("Label value=\"new.txt\"");
+    lapce.settle();
+    turn_wheel(&lapce, 450.0, 50.0, 0.0, 100.0);
+    lapce.settle();
+    assert!(out_of_the_strip(&mut lapce, "new.txt") > 100.0);
+    lapce.click_node("Label value=\"other.txt\"");
+    lapce.settle();
+    assert_eq!(out_of_the_strip(&mut lapce, "other.txt"), 0.0);
+}
+
+fn the_tab_strip_is_at_the_front_tab_after_a_restart() {
+    let mut lapce = restart(open_ten_files(|_, _| ()));
+    lapce.wait_for("the tabs", |o| has_node(o, "Tab \"file9.txt\""));
+    lapce.settle();
+    assert_eq!(out_of_the_strip(&mut lapce, "file9.txt"), 0.0);
+}
+
 pub fn restart(lapce: Lapce) -> Lapce {
     let fixture = lapce.fixture.clone();
     drop(lapce);
@@ -16582,6 +16766,63 @@ fn a_panic_of_a_normally_started_lapce_leaves_its_backtrace() {
         assert!(started.elapsed() < Duration::from_secs(10), "{logged}");
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+/// As the Dock, Finder and `open` start it. The Dock can give the child of a start its own icon.
+#[cfg(target_os = "macos")]
+fn a_lapce_started_by_launchd_goes_on_in_its_process() {
+    use std::os::unix::fs::PermissionsExt;
+    let lapce = Crashing::new();
+    std::fs::create_dir_all(lapce.logs()).unwrap();
+    std::fs::write(lapce.logs().join("stderr.log"), "of the last run\n").unwrap();
+    // Each process asks it for its environment.
+    let shell = lapce.profile.path().join("shell");
+    let asked = lapce.profile.path().join("asked");
+    let script = format!(
+        "#!/bin/sh\necho \"$PPID $LAPCE_LOG\" >> '{}'\nexec printenv\n",
+        asked.display()
+    );
+    std::fs::write(&shell, script).unwrap();
+    std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755))
+        .unwrap();
+    let command = lapce.command("str", &[]);
+    // Lapce starts once the parent is gone and launchd has taken its place.
+    let parent_is_gone = lapce.profile.path().join("parent-is-gone");
+    let mut orphan = std::process::Command::new("/bin/sh");
+    orphan
+        .args([
+            "-c",
+            r#"(until [ -e "$GONE" ]; do sleep 0.1; done; exec "$0" "$@") &"#,
+        ])
+        .arg(command.get_program())
+        .args(command.get_args())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    for (name, value) in command.get_envs() {
+        match value {
+            Some(value) => orphan.env(name, value),
+            None => orphan.env_remove(name),
+        };
+    }
+    let started = orphan
+        .env("SHELL", &shell)
+        .env("GONE", &parent_is_gone)
+        .status()
+        .unwrap();
+    assert!(started.success(), "{started:?}");
+    std::fs::write(&parent_is_gone, "").unwrap();
+    // The notice comes last.
+    wait_for_file(&lapce.notice());
+    let asked = std::fs::read_to_string(asked).unwrap();
+    let asked: Vec<_> = asked
+        .lines()
+        .map(|line| line.split_once(' ').unwrap().1)
+        .collect();
+    assert_eq!(asked, ["lapce_app::app=error,off"], "one process");
+    let stderr = std::fs::read_to_string(lapce.logs().join("stderr.log")).unwrap();
+    assert!(stderr.contains("a test's panic"), "{stderr}");
+    assert!(!stderr.contains("of the last run"), "{stderr}");
 }
 
 fn a_crash_file_has_the_message_whatever_its_type() {

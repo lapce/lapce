@@ -260,6 +260,13 @@ impl KeyPressData {
         keymap.text().replace("Meta+", "Cmd+").parse().ok()
     }
 
+    /// Whether a command has `key` in some state, or as the start of its own.
+    pub fn is_taken(&self, key: &str) -> bool {
+        let presses = KeyMapPress::parse(key).expect("a key");
+        let keymaps = self.keymaps.get(&presses);
+        keymaps.is_some_and(|keymaps| !keymaps.is_empty())
+    }
+
     pub fn update_keymaps(&mut self, config: &LapceConfig) {
         self.read_settings(config);
         if let Ok((new_keymaps, new_command_keymaps)) = Self::get_keymaps(config) {

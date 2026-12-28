@@ -1,5 +1,7 @@
 //! Quit asks once about the unsaved text of all windows.
 
+#[cfg(target_os = "macos")]
+use floem::menu::items::PredefinedKind::{self, Hide, HideOthers, ShowAll};
 use floem::{
     menu::items::MenuItemKind,
     reactive::{SignalGet, SignalUpdate, SignalWith},
@@ -14,6 +16,8 @@ use lapce_app::{
 };
 use lapce_core::{cursor::CursorAffinity, editor::EditType, selection::Selection};
 
+#[cfg(target_os = "macos")]
+use crate::no_folder::{change_keymaps, close_all};
 use crate::{
     driver::{Fixture, Lapce, has_node, nodes},
     tests::{
@@ -582,6 +586,71 @@ fn quit_key(keymaps: &str) -> Option<String> {
             _ => None,
         });
         quit.collect::<Vec<_>>().remove(0)
+    })
+}
+
+/// An entry of Lapce's own would do nothing.
+#[cfg(target_os = "macos")]
+pub fn the_menu_bar_has_the_systems_entries_that_hide_apps() {
+    let mut lapce = Lapce::start(two_files());
+    lapce.settle();
+    assert_eq!(hide_entries(&lapce), [Hide, HideOthers, ShowAll]);
+}
+
+/// The system's entries can't be without their keys.
+#[cfg(target_os = "macos")]
+pub fn the_menu_bar_leaves_the_keys_of_hiding_to_the_commands_that_have_them() {
+    const TAKES: &str = "command = \"toggle_panel_left_visual\"";
+    let hide = format!("[[keymaps]]\n{TAKES}\nkey = \"Meta+h\"\n");
+    let others = format!(
+        "[[keymaps]]\n{TAKES}\nkey = \"Meta+Alt+h\"\nwhen = \"editor_focus\"\n"
+    );
+    let mut lapce = Lapce::start(two_files().keymaps(&hide));
+    lapce.settle();
+    assert_eq!(hide_entries(&lapce), [HideOthers, ShowAll]);
+    for (keymaps, entries) in [
+        (others.clone(), &[Hide, ShowAll][..]),
+        (hide + &others, &[ShowAll]),
+        (String::new(), &[Hide, HideOthers, ShowAll]),
+    ] {
+        change_keymaps(&lapce, keymaps);
+        lapce.settle();
+        assert_eq!(hide_entries(&lapce), entries);
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub fn the_menu_bar_without_a_window_leaves_the_key_of_hiding_too() {
+    let hide = "[[keymaps]]\ncommand = \"quit\"\nkey = \"Meta+h\"\n";
+    let mut lapce = Lapce::start(two_files().keymaps(hide));
+    lapce.settle();
+    close_all(&lapce);
+    assert_eq!(hide_entries(&lapce), [HideOthers, ShowAll]);
+    change_keymaps(&lapce, String::new());
+    lapce.with_headless(|lapce| lapce.app.settle().unwrap());
+    assert_eq!(hide_entries(&lapce), [Hide, HideOthers, ShowAll]);
+}
+
+#[cfg(target_os = "macos")]
+fn hide_entries(lapce: &Lapce) -> Vec<PredefinedKind> {
+    lapce.with_headless(|lapce| {
+        let window = lapce.app.windows().first().copied();
+        let menu = match window {
+            Some(window) => lapce.app.window_menu(window),
+            None => lapce.app.app_menu(),
+        };
+        let menu = menu.expect("a menu");
+        let items = menu.items().into_iter().flat_map(|item| match item {
+            MenuItemKind::Submenu(menu) => menu.items(),
+            _ => Vec::new(),
+        });
+        let kinds = items.filter_map(|item| match item {
+            MenuItemKind::Predefined(item) => Some(item.kind()),
+            _ => None,
+        });
+        kinds
+            .filter(|kind| [Hide, HideOthers, ShowAll].contains(kind))
+            .collect()
     })
 }
 

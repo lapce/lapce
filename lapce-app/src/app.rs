@@ -24,7 +24,7 @@ use floem::{
     IntoView, ParentView, View,
     accesskit::Role,
     event::{EventCallbackConfig, EventPropagation, Phases, listener},
-    menu::{Accelerator, Menu},
+    menu::{Menu, PredefinedMenuItem, Submenu},
     peniko::{
         Color,
         kurbo::{Point, Rect, Size},
@@ -97,7 +97,7 @@ use crate::{
     id::{EditorTabId, SplitId, WindowTabId},
     keyed_stack::keyed_stack,
     keymap::keymap_view,
-    keypress::keymap::KeyMap,
+    keypress::{KeyPressData, keymap::KeyMap},
     listener::Listener,
     main_split::{
         SplitContent, SplitData, SplitDirection, SplitMoveDirection, TabCloseKind,
@@ -285,6 +285,8 @@ impl AppData {
                 app_data.run_app_command(command);
             });
         }
+        #[cfg(target_os = "macos")]
+        app_data.keep_app_menu();
         let app = {
             let app_data = app_data.clone();
             app.on_event(move |event| match event {
@@ -1012,6 +1014,36 @@ fn editor_tab_header(
 
     let editor_tab_active =
         Memo::new(move |_| editor_tab.with(|editor_tab| editor_tab.active));
+    // Whether the strip was scrolled by hand to where its tab in front is not wholly in view.
+    let is_away = Rc::new(Cell::new(false));
+    let was_away = is_away.clone();
+    // The tab in front with its file, and the rectangle that the strip shows of it. A new tab has
+    // none before its layout, and until then this stays the one before.
+    let shown_tab = Memo::new(move |before: Option<&Option<(_, Rect)>>| {
+        let before = before.cloned().flatten();
+        // The group can have lost its tabs by now.
+        let shown = editor_tab.with(|editor_tab| {
+            let (_, rect, child) = editor_tab.children.get(editor_tab.active)?;
+            let rect = rect.get();
+            (!rect.is_zero_area()).then(|| (child.clone(), rect))
+        });
+        let Some((child, rect)) = shown else {
+            return before;
+        };
+        // A file that takes a preview's place keeps its editor and tab.
+        let editor = match &child {
+            EditorTabChild::Editor(id) => editors.editor(*id),
+            _ => None,
+        };
+        let file = editor.map(|editor| editor.doc().buffer_id);
+        let tab = (child, file);
+        let is_same = before.as_ref().is_some_and(|(before, _)| *before == tab);
+        if is_same && was_away.get() {
+            return before;
+        }
+        was_away.set(false);
+        Some((tab, rect))
+    });
     let items = move || {
         let editor_tab = editor_tab.get();
         for (i, (index, _, _)) in editor_tab.children.iter().enumerate() {
@@ -1218,9 +1250,13 @@ fn editor_tab_header(
                             );
                             EventPropagation::Stop
                         } else {
-                            editor_tab.update(|editor_tab| {
-                                editor_tab.active = i.get_untracked();
-                            });
+                            // A tab's menu leaves the one in front.
+                            if pointer_event.button != Some(PointerButton::Secondary)
+                            {
+                                editor_tab.update(|editor_tab| {
+                                    editor_tab.active = i.get_untracked();
+                                });
+                            }
                             EventPropagation::Continue
                         }
                     })
@@ -1485,16 +1521,14 @@ fn editor_tab_header(
                             .style(|s| s.height_full().items_center())
                     })
                     .on_viewport(move |rect| {
+                        let shown = shown_tab.get_untracked();
+                        is_away.set(shown.is_some_and(|(_, shown)| {
+                            shown.x0 < rect.x0 || shown.x1 > rect.x1
+                        }));
                         scroll_offset.set(rect);
                     })
                     .ensure_visible(move || {
-                        let active = editor_tab_active.get();
-                        // The group can have lost its tabs by now.
-                        editor_tab
-                            .with_untracked(|editor_tab| {
-                                Some(editor_tab.children.get(active)?.1)
-                            })
-                            .map_or(Rect::ZERO, |rect| rect.get_untracked())
+                        shown_tab.get().map_or(Rect::ZERO, |(_, rect)| rect)
                     })
                     .custom_style(|s| s.hide_bars(true))
                     .style(|s| {
@@ -4358,15 +4392,13 @@ fn window(window_data: WindowData) -> impl View {
             let workbench_command = window_tab.common.workbench_command;
             let lapce_command = window_tab.common.lapce_command;
             let internal_command = window_tab.common.internal_command;
-            let quit_key = window_tab
-                .common
-                .keypress
-                .with_untracked(|keypress| keypress.menu_key("quit"))
-                .filter(|_| cfg!(target_os = "macos"));
             let edit = move |command| {
                 internal_command.send(InternalCommand::EditInFocus { command })
             };
-            window_menu(lapce_command, workbench_command, edit, quit_key)
+            window_tab.common.keypress.with_untracked(|keys| {
+                let keys = cfg!(target_os = "macos").then_some(keys);
+                window_menu(lapce_command, workbench_command, edit, keys)
+            })
         } else {
             Menu::new()
         }
@@ -4435,6 +4467,73 @@ pub(crate) fn register_vendored_fonts() {
     }
 }
 
+/// What the console gets of the log in a Lapce that has no console.
+const LOG_WITHOUT_CONSOLE: &str = "lapce_app::app=error,off";
+
+/// Which process becomes the Lapce that was asked for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Start {
+    /// This one, for whoever waits for its end.
+    Here,
+    /// This one, with its output in the logs folder. Nobody waits for it.
+    HereToLogs,
+    /// A child, and this one ends, so that a terminal has its prompt back.
+    Child,
+}
+
+impl Start {
+    fn new(waits: bool, by_launchd: bool) -> Start {
+        match (waits, by_launchd) {
+            (true, _) => Start::Here,
+            (false, true) => Start::HereToLogs,
+            (false, false) => Start::Child,
+        }
+    }
+}
+
+/// Whether launchd started this process, as it does for the Dock, Finder and `open`. The Dock binds
+/// its icon to that process, and can give a child of it a second one.
+fn is_started_by_launchd() -> bool {
+    #[cfg(target_os = "macos")]
+    // SAFETY: `getppid` has no conditions and cannot fail.
+    return unsafe { libc::getppid() } == 1;
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
+/// An empty file of the logs folder for the standard output or error.
+fn output_file(name: &str) -> Option<std::fs::File> {
+    let path = Directory::logs_directory()?.join(name);
+    let opened = std::fs::OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .create(true)
+        .read(true)
+        .open(path);
+    opened
+        .inspect_err(|err| trace!(TraceLevel::ERROR, "no {name}: {err}"))
+        .ok()
+}
+
+/// Sends what this process writes to its standard output and error to the logs folder.
+#[cfg(target_os = "macos")]
+fn write_output_to_logs() {
+    use std::os::fd::AsRawFd;
+    let outputs = [
+        ("stdout.log", libc::STDOUT_FILENO),
+        ("stderr.log", libc::STDERR_FILENO),
+    ];
+    for (name, output) in outputs {
+        if let Some(file) = output_file(name)
+            // SAFETY: `file` is open, and no one else owns the standard descriptors.
+            && unsafe { libc::dup2(file.as_raw_fd(), output) } < 0
+        {
+            let err = std::io::Error::last_os_error();
+            trace!(TraceLevel::ERROR, "{name} gets nothing: {err}");
+        }
+    }
+}
+
 pub fn launch() {
     let cli = Cli::parse();
     if let Some(dir) = &cli.profile_dir {
@@ -4453,7 +4552,17 @@ pub fn launch() {
     #[cfg(not(feature = "automation"))]
     let (wait, new) = (cli.wait, cli.new);
 
+    let start = Start::new(wait, is_started_by_launchd());
+    if start == Start::HereToLogs {
+        // SAFETY: no other thread is there yet to read the environment.
+        unsafe { std::env::set_var("LAPCE_LOG", LOG_WITHOUT_CONSOLE) };
+    }
+
     let (reload_handle, _guard) = logging::logging();
+    #[cfg(target_os = "macos")]
+    if start == Start::HereToLogs {
+        write_output_to_logs();
+    }
     trace!(TraceLevel::INFO, "Starting up Lapce..");
 
     register_vendored_fonts();
@@ -4472,38 +4581,20 @@ pub fn launch() {
 
     // small hack to unblock terminal if launched from it
     // launch it as a separate process that waits
-    if !wait {
+    if start == Start::Child {
         let mut args = std::env::args().collect::<Vec<_>>();
         args.push("--wait".to_string());
         let mut cmd = std::process::Command::new(&args[0]);
         #[cfg(target_os = "windows")]
         cmd.creation_flags(windows::Win32::System::Threading::CREATE_NO_WINDOW);
 
-        let logs = Directory::logs_directory();
-        let output = |name: &str| {
-            let opened = logs.as_deref().map(|logs| {
-                std::fs::OpenOptions::new()
-                    .write(true)
-                    .truncate(true)
-                    .create(true)
-                    .read(true)
-                    .open(logs.join(name))
-            });
-            match opened {
-                Some(Ok(file)) => Stdio::from(file),
-                Some(Err(err)) => {
-                    trace!(TraceLevel::ERROR, "no {name}: {err}");
-                    Stdio::null()
-                }
-                None => Stdio::null(),
-            }
-        };
+        let output = |name| output_file(name).map_or_else(Stdio::null, Stdio::from);
 
         if let Err(why) = cmd
             .args(&args[1..])
             .stderr(output("stderr.log"))
             .stdout(output("stdout.log"))
-            .env("LAPCE_LOG", "lapce_app::app=error,off")
+            .env("LAPCE_LOG", LOG_WITHOUT_CONSOLE)
             .spawn()
         {
             eprintln!("Failed to launch lapce: {why}");
@@ -4861,11 +4952,28 @@ pub const EDIT_MENU: [(&str, EditCommand); 5] = [
     ("Redo", EditCommand::Redo),
 ];
 
+/// The entries of macOS that hide and show apps, with the system's own keys and words.
+pub(crate) fn hide_entries(
+    mut menu: Submenu,
+    keys: Option<&KeyPressData>,
+) -> Submenu {
+    // The bar takes their keys before the keymap sees them, and they can't be without.
+    let is_taken = |key| keys.is_some_and(|keys| keys.is_taken(key));
+    if !is_taken("Meta+h") {
+        menu = menu.predefined(&PredefinedMenuItem::hide(None));
+    }
+    if !is_taken("Meta+Alt+h") {
+        menu = menu.predefined(&PredefinedMenuItem::hide_others(None));
+    }
+    menu.predefined(&PredefinedMenuItem::show_all(None))
+}
+
+/// `keys` are for the menu bar of macOS alone, as other systems show no keys.
 pub fn window_menu(
     lapce_command: Listener<LapceCommand>,
     workbench_command: Listener<LapceWorkbenchCommand>,
     edit: impl Fn(EditCommand) + Clone + 'static,
-    quit_key: Option<Accelerator>,
+    keys: Option<&KeyPressData>,
 ) -> Menu {
     Menu::new()
         .submenu("Lapce", |s| {
@@ -4890,24 +4998,19 @@ pub fn window_menu(
                         })
                     })
                 })
-                .separator()
-                .item("Quit Lapce", |i| {
-                    let item = i.action(move || {
-                        workbench_command.send(LapceWorkbenchCommand::Quit);
-                    });
-                    match quit_key {
-                        Some(key) => item.accelerator(key),
-                        None => item,
-                    }
-                });
+                .separator();
             if cfg!(target_os = "macos") {
-                menu = menu
-                    .separator()
-                    .item("Hide Lapce", |i| i)
-                    .item("Hide Others", |i| i)
-                    .item("Show All", |i| i)
+                menu = hide_entries(menu, keys).separator();
             }
-            menu
+            menu.item("Quit Lapce", |i| {
+                let item = i.action(move || {
+                    workbench_command.send(LapceWorkbenchCommand::Quit);
+                });
+                match keys.and_then(|keys| keys.menu_key("quit")) {
+                    Some(key) => item.accelerator(key),
+                    None => item,
+                }
+            })
         })
         .separator()
         .submenu("File", |s| {
@@ -5028,4 +5131,21 @@ fn tab_secondary_click(
             })
         });
     Window::current().show_context_menu(menu, None);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Start;
+
+    #[test]
+    fn launchd_and_who_waits_get_the_process_they_started() {
+        for (waits, by_launchd, expected) in [
+            (false, false, Start::Child),
+            (false, true, Start::HereToLogs),
+            (true, false, Start::Here),
+            (true, true, Start::Here),
+        ] {
+            assert_eq!(Start::new(waits, by_launchd), expected);
+        }
+    }
 }
