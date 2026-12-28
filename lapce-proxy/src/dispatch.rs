@@ -2110,7 +2110,7 @@ fn git_commit(
         Err(e) => return Err(e.into()),
     };
     let merged = commits_in(repo, "MERGE_HEAD")?;
-    if !merged.is_empty() && repo.path().join("MERGE_AUTOSTASH").exists() {
+    if repo.path().join("MERGE_AUTOSTASH").exists() {
         bail!(
             "This merge has put changes aside (--autostash). Finish it with git commit in a terminal."
         );
@@ -2516,6 +2516,7 @@ fn git_diff_new(workspace_path: &Path) -> Option<DiffInfo> {
         .filter(|(_, (kind, ..))| *kind == git2::Delta::Deleted)
         .map(|(i, (_, _, path))| (path.clone(), i))
         .collect();
+    let unstaged = deltas.len();
     // Those that no commit has, so nothing is renamed from them.
     let mut never_committed = HashSet::new();
 
@@ -2605,8 +2606,14 @@ fn git_diff_new(workspace_path: &Path) -> Option<DiffInfo> {
         }
         file_diffs.push(FileDiff::Renamed { old, new, edited });
     }
+    let staged: HashSet<_> =
+        deltas[unstaged..].iter().map(|(_, _, path)| path).collect();
     for (i, delta) in deltas.iter().enumerate() {
-        if renamed_deltas.contains(&i) {
+        // One that is edited after it was staged is what it was staged as.
+        let is_listed = i < unstaged
+            && delta.0 == git2::Delta::Modified
+            && staged.contains(&delta.2);
+        if is_listed || renamed_deltas.contains(&i) {
             continue;
         }
         let diff = match delta.0 {
@@ -3907,7 +3914,8 @@ mod tests {
                 match kind {
                     "?? " | "A  " => FileDiff::Added(path),
                     " D " | "D  " | "AD " | "MD " => FileDiff::Deleted(path),
-                    " M " | "M  " => FileDiff::Modified(path),
+                    "AM " => FileDiff::Added(path),
+                    " M " | "M  " | "MM " => FileDiff::Modified(path),
                     _ => panic!("{line}"),
                 }
             })
@@ -4044,6 +4052,20 @@ mod tests {
     }
 
     #[test]
+    fn a_file_that_is_staged_and_edited_again_is_listed_once() {
+        let (folder, repo) = repository(&["a", "b"]);
+        let root = folder.path();
+        for text in ["staged", "edited"] {
+            write(root, "a", text);
+            write(root, "new", text);
+            if text == "staged" {
+                git(root, &["add", "."], None);
+            }
+        }
+        assert_as_git(root, &repo, "an old and a new one");
+    }
+
+    #[test]
     fn a_staged_file_that_is_gone_from_the_disk_is_deleted_and_nothing_else() {
         type Change = fn(&Path);
         let changes: [(&str, Change); 4] = [
@@ -4158,9 +4180,9 @@ mod tests {
         (folder, repo)
     }
 
-    /// What a commit leaves: its files and number of parents, git's index, and `git status` with
-    /// what goes on there.
-    fn left(root: &Path) -> [String; 4] {
+    /// What a commit leaves: its files and number of parents, git's index, `git status` with what
+    /// goes on there, and the files that git keeps while it does.
+    fn left(root: &Path) -> [String; 5] {
         let parents = ["log", "-1", "--format=%P"];
         let parents = git(root, &parents, None).split_whitespace().count();
         [
@@ -4168,6 +4190,10 @@ mod tests {
             parents.to_string(),
             git(root, &["ls-files", "--stage"], None),
             git(root, &["status", "--untracked-files=all"], None),
+            ["MERGE_MSG", "SQUASH_MSG", "AUTO_MERGE"]
+                .into_iter()
+                .filter(|name| root.join(".git").join(name).exists())
+                .collect(),
         ]
     }
 
@@ -4300,6 +4326,9 @@ mod tests {
                 "while a commit is reverted",
                 |root| {
                     git(root, &["update-ref", "REVERT_HEAD", "HEAD"], None);
+                    git(root, &["update-ref", "AUTO_MERGE", "HEAD^{tree}"], None);
+                    write(root, ".git/MERGE_MSG", "words");
+                    write(root, ".git/SQUASH_MSG", "words");
                     write(root, "a.txt", "staged");
                     git(root, &["add", "."], None);
                     write(root, "b.txt", "edited");
@@ -4413,34 +4442,38 @@ mod tests {
     /// Git's own commit brings the changes back that `--autostash` has put aside.
     #[test]
     fn a_merge_that_has_put_changes_aside_is_left_to_git() {
-        let (folder, repo) = changed_by(|root| {
-            git(root, &["checkout", "-q", "-b", "other"], None);
-            write(root, "a.txt", "other");
-            git(root, &["commit", "-q", "-a", "-m", "other"], None);
-            git(root, &["checkout", "-q", "-"], None);
-            write(root, "a.txt", "ours");
-            git(root, &["commit", "-q", "-a", "-m", "ours"], None);
-            write(root, "c.txt", "edited");
-            let merge = ["merge", "--autostash", "other"];
+        for squash in [&[][..], &["--squash"]] {
+            let (folder, repo) = changed_by(|root| {
+                git(root, &["checkout", "-q", "-b", "other"], None);
+                write(root, "a.txt", "other");
+                git(root, &["commit", "-q", "-a", "-m", "other"], None);
+                git(root, &["checkout", "-q", "-"], None);
+                write(root, "a.txt", "ours");
+                git(root, &["commit", "-q", "-a", "-m", "ours"], None);
+                write(root, "c.txt", "edited");
+            });
+            let root = folder.path();
+            let merge = [&["merge", "--autostash"], squash, &["other"]].concat();
             assert!(!output_of_git(root, &merge, None).status.success());
             assert_eq!(fs::read_to_string(root.join("c.txt")).unwrap(), "c.txt");
             write(root, "a.txt", "both");
-        });
-        let root = folder.path();
-        let index = || fs::read(repo.path().join("index")).unwrap();
-        let head = || repo.head().unwrap().target();
-        let before = (index(), head());
-        let ticked = vec![FileDiff::Modified(root.join("a.txt"))];
-        let commit = git_commit(root, "The ticked", ticked);
-        assert_eq!(
-            commit.unwrap_err().to_string(),
-            "This merge has put changes aside (--autostash). Finish it with git \
-             commit in a terminal."
-        );
-        assert!(before == (index(), head()));
-        assert_eq!(repo.state(), git2::RepositoryState::Merge);
-        git(root, &["commit", "-q", "-a", "-m", "by git"], None);
-        assert_eq!(fs::read_to_string(root.join("c.txt")).unwrap(), "edited");
+            let index = || fs::read(repo.path().join("index")).unwrap();
+            let head = || repo.head().unwrap().target();
+            let before = (index(), head(), repo.state());
+            let ticked = vec![FileDiff::Modified(root.join("a.txt"))];
+            let commit = git_commit(root, "The ticked", ticked);
+            assert_eq!(
+                commit.map_err(|e| e.to_string()),
+                Err("This merge has put changes aside (--autostash). Finish it \
+                     with git commit in a terminal."
+                    .to_string()),
+                "{squash:?}"
+            );
+            assert!(before == (index(), head(), repo.state()), "{squash:?}");
+            git(root, &["commit", "-q", "-a", "-m", "by git"], None);
+            let edited = fs::read_to_string(root.join("c.txt")).unwrap();
+            assert_eq!(edited, "edited", "{squash:?}");
+        }
     }
 
     #[test]
