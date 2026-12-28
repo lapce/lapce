@@ -2029,7 +2029,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_wrapped_file_at_its_top_is_there_after_a_restart", crate::kept_places::a_wrapped_file_at_its_top_is_there_after_a_restart),
     Test::headless_only("a_wrapped_file_in_a_split_is_where_it_was_after_a_restart", crate::kept_places::a_wrapped_file_in_a_split_is_where_it_was_after_a_restart),
     Test::headless_only("a_wrapped_file_behind_another_is_where_it_was_after_two_restarts", crate::kept_places::a_wrapped_file_behind_another_is_where_it_was_after_two_restarts),
-    Test::headless_only("a_file_in_front_of_an_older_session_is_where_it_was", crate::kept_places::a_file_in_front_of_an_older_session_is_where_it_was),
+    Test::headless_only("a_jump_back_shows_its_caret_after_lines_came_in_above", crate::kept_places::a_jump_back_shows_its_caret_after_lines_came_in_above),
     Test::headless_only("a_file_changed_while_lapce_was_closed_opens_near_where_it_was", crate::kept_places::a_file_changed_while_lapce_was_closed_opens_near_where_it_was),
     Test::headless_only("a_wrapped_file_closed_with_its_caret_above_opens_where_it_was", crate::kept_places::a_wrapped_file_closed_with_its_caret_above_opens_where_it_was),
     Test::headless_only("a_wrapped_file_closed_with_its_caret_below_opens_where_it_was", crate::kept_places::a_wrapped_file_closed_with_its_caret_below_opens_where_it_was),

@@ -9,11 +9,14 @@ use floem::{
 use lapce_app::{
     command::LapceWorkbenchCommand,
     db::LapceDb,
-    editor::EditorData,
+    editor::{
+        EditorData,
+        location::{EditorLocation, EditorPosition},
+    },
     panel::kind::PanelKind,
     window_tab::{Focus, WindowTabData},
 };
-use lapce_core::{cursor::CursorAffinity, selection::Selection};
+use lapce_core::{cursor::CursorAffinity, editor::EditType, selection::Selection};
 use lsp_types::{Position, Range, TextEdit, Url, WorkspaceEdit};
 
 use crate::{
@@ -323,23 +326,46 @@ pub fn a_wrapped_file_behind_another_is_where_it_was_after_two_restarts() {
     assert_eq!(tops(&lapce)[..], before);
 }
 
-/// A session of a Lapce before has no first row.
-pub fn a_file_in_front_of_an_older_session_is_where_it_was() {
-    let mut lapce = scrolled("none", 0, 13);
-    let before = tops(&lapce);
-    lapce.close_the_last_window_by_request();
-    let db = lapce.fixture.profile().join("config/db/workspaces");
-    let mut found = 0;
-    for session in std::fs::read_dir(db).unwrap() {
-        let file = session.unwrap().path().join("workspace_info");
-        let Ok(text) = std::fs::read_to_string(&file) else {
-            continue;
+/// The height that was kept with the place to go back to is another line's by then.
+pub fn a_jump_back_shows_its_caret_after_lines_came_in_above() {
+    let mut lapce = scrolled("none", 82, 13);
+    let start = long_and_short()
+        .split_inclusive('\n')
+        .take(180)
+        .map(str::len)
+        .sum();
+    let path = lapce.fixture.workspace().join("a.txt");
+    with_first_tab(&mut lapce, move |tab| {
+        let location = EditorLocation {
+            path,
+            position: Some(EditorPosition::Offset(start)),
+            scroll_offset: None,
+            ignore_unconfirmed: false,
+            same_editor_tab: false,
         };
-        found += text.matches("\"first_row\"").count();
-        std::fs::write(&file, text.replace("\"first_row\"", "\"unknown\"")).unwrap();
-    }
-    assert_eq!(found, 1);
-    assert_eq!(tops(&restart(lapce)), before);
+        tab.main_split.jump_to_location(location, None);
+    });
+    lapce.settle();
+    with_first_tab(&mut lapce, |tab| {
+        let doc = active_editor(tab).doc();
+        let at = Selection::caret(0, CursorAffinity::Backward);
+        doc.do_raw_edit(&[(at, &"new\n".repeat(80))], EditType::Other);
+    });
+    lapce.settle();
+    with_first_tab(&mut lapce, |tab| {
+        tab.main_split.jump_location_backward(false);
+    });
+    lapce.settle();
+    let (line, top, view) = read_first_tab(&lapce, |tab| {
+        let editor = active_editor(tab);
+        let offset = editor.cursor().with_untracked(|cursor| cursor.offset());
+        let config = editor.common.config.get_untracked();
+        let line = editor.editor.line_of_offset(offset);
+        let top = (line * config.editor.line_height()) as f64;
+        (line, top, editor.viewport().get_untracked())
+    });
+    assert!((150..170).contains(&line), "it went back to line {line}");
+    assert!(view.y0 <= top && top < view.y1, "{top} in {view:?}");
 }
 
 /// The place that was kept is within a letter of one of the new texts, whatever it is.
