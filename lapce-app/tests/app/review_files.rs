@@ -1043,6 +1043,39 @@ pub fn the_first_lines_in_view_are_the_same_each_time_review_is_on() {
     }
 }
 
+pub fn a_turn_shows_no_more_of_the_hidden_lines() {
+    let mut lapce = start(files(&["a.txt"], &[]));
+    turn_on(&mut lapce);
+    wait_for_the_answer(&mut lapce);
+    go_to(&mut lapce, "a.txt", None, true);
+    wait_for_kind(&mut lapce, "a.txt", true);
+    let hidden = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| {
+            let (rows, _) = active(tab).diff_rows().unwrap();
+            let bars = rows.get_untracked();
+            bars.bars().map(|(_, _, lines)| lines).collect::<Vec<_>>()
+        })
+    };
+    let mut before = hidden(&lapce);
+    for line in [19, 23, 152] {
+        go_to(&mut lapce, "a.txt", Some(line), true);
+        for turn in 0..3 {
+            turn_off(&mut lapce);
+            wait_for_kind(&mut lapce, "a.txt", false);
+            turn_on(&mut lapce);
+            wait_for_kind(&mut lapce, "a.txt", true);
+            lapce.settle();
+            let now = hidden(&lapce);
+            // The file by itself has begun among the lines between the changes.
+            if (line, turn) == (152, 0) {
+                assert_eq!(now.len(), 4);
+                before = now.clone();
+            }
+            assert_eq!(now, before, "the caret is in line {line}");
+        }
+    }
+}
+
 /// The view goes by its first line once it is there, as after a scroll.
 pub fn what_is_expanded_after_a_turn_is_in_view() {
     let old: String = (1..=2000).map(|n| format!("{n}\n")).collect();
