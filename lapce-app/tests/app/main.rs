@@ -20,6 +20,7 @@ mod line_errors;
 mod review;
 mod review_on;
 mod review_panel;
+mod settings_list;
 mod terminal;
 mod tests;
 mod unsaved_diff;

@@ -91,6 +91,17 @@ pub struct DropdownInfo {
     pub items: im::Vector<String>,
 }
 
+impl DropdownInfo {
+    fn sorted(names: &[&str], current: &str) -> Self {
+        let items: im::Vector<String> =
+            names.iter().sorted().map(|name| name.to_string()).collect();
+        Self {
+            active_index: items.iter().position(|i| i == current).unwrap_or(0),
+            items,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
 pub struct LapceConfig {
@@ -910,22 +921,14 @@ impl LapceConfig {
                     .unwrap_or(0),
                 items: self.wrap_style_list.clone(),
             }),
-            ("ui", "tab-close-button") => Some(DropdownInfo {
-                active_index: self.ui.tab_close_button as usize,
-                items: ui::TabCloseButton::VARIANTS
-                    .iter()
-                    .map(|s| s.to_string())
-                    .sorted()
-                    .collect(),
-            }),
-            ("ui", "tab-separator-height") => Some(DropdownInfo {
-                active_index: self.ui.tab_separator_height as usize,
-                items: ui::TabSeparatorHeight::VARIANTS
-                    .iter()
-                    .map(|s| s.to_string())
-                    .sorted()
-                    .collect(),
-            }),
+            ("ui", "tab-close-button") => Some(DropdownInfo::sorted(
+                ui::TabCloseButton::VARIANTS,
+                &self.ui.tab_close_button.to_string(),
+            )),
+            ("ui", "tab-separator-height") => Some(DropdownInfo::sorted(
+                ui::TabSeparatorHeight::VARIANTS,
+                &self.ui.tab_separator_height.to_string(),
+            )),
             ("terminal", "default-profile") => Some(DropdownInfo {
                 active_index: self
                     .terminal
