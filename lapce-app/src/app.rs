@@ -990,9 +990,9 @@ fn editor_tab_header(
         let shown = editor_tab.with(|editor_tab| {
             let (_, rect, child) = editor_tab.children.get(editor_tab.active)?;
             let rect = rect.get();
-            (!rect.is_zero_area()).then(|| (editor_tab.active, child.clone(), rect))
+            (!rect.is_zero_area()).then(|| (child.clone(), rect))
         });
-        let Some((active, child, rect)) = shown else {
+        let Some((child, rect)) = shown else {
             return before;
         };
         // A file that takes a preview's place keeps its editor and tab.
@@ -1001,7 +1001,7 @@ fn editor_tab_header(
             _ => None,
         };
         let file = editor.map(|editor| editor.doc().buffer_id);
-        let tab = (active, child, file);
+        let tab = (child, file);
         let is_same = before.as_ref().is_some_and(|(before, _)| *before == tab);
         if is_same && was_away.get() {
             return before;
