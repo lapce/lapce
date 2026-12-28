@@ -80,8 +80,10 @@ impl DiffTab {
             .children(
                 self.editor(editor, name, move || focus_right.get() == is_right),
             )
-            .on_event_cont(listener::PointerDown, move |_, _| {
-                focus_right.set(is_right);
+            .on_event_cont(listener::PointerDown, move |cx, _| {
+                if !cx.is_default_prevented() {
+                    focus_right.set(is_right);
+                }
             })
             .style(|s| s.height_full().flex_grow(1.0f32).flex_basis(0.0))
     }
@@ -260,6 +262,8 @@ impl IntoView for ViewSwitch {
                     .padding_horiz(6.0)
                     .flex_shrink(0.0)
             })
+            // It is for the whole difference, and lies in one side of it.
+            .on_event_cont(listener::PointerDown, |cx, _| cx.prevent_default())
             .debug_name("Diff View Switch")
     }
 }

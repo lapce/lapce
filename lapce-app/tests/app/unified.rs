@@ -180,6 +180,29 @@ pub fn s_goes_round_the_views_with_the_caret_on_its_line() {
     turn_off(&mut lapce);
 }
 
+pub fn a_press_of_the_switch_leaves_the_caret_on_the_old_side() {
+    let mut lapce = open_in_review(&["a.txt"]);
+    for (name, wanted) in [
+        ("Unified", DiffView::Unified),
+        ("Full File", DiffView::FullFile),
+        ("Side by Side", DiffView::SideBySide),
+    ] {
+        show_as(&mut lapce, DiffView::SideBySide);
+        put_caret(&mut lapce, Side::Right, 90, 1);
+        put_caret(&mut lapce, Side::Left, 150, 2);
+        let before = seat(&lapce);
+        assert_eq!((before.side, before.line), (Side::Left, 150));
+        lapce.click_node(&format!("Button \"{name}\""));
+        lapce.settle();
+        assert_eq!(view(&lapce), wanted);
+        assert_near(&seat(&lapce), &before, name);
+        // The keys go to it.
+        lapce.press_key("l", &[]);
+        assert_eq!(seat(&lapce).col, 3, "{name}");
+    }
+    turn_off(&mut lapce);
+}
+
 fn is_open_as(lapce: &mut Lapce, wanted: Front) {
     lapce.wait_until_app(&format!("{wanted:?}"), |lapce| {
         read_first_tab(lapce, |tab| {
@@ -1040,6 +1063,34 @@ pub fn a_split_goes_on_with_the_same_lines_in_one_column() {
     lapce.press_key("s", &[]);
     lapce.settle();
     assert_eq!(front(&lapce), Front::Sides);
+}
+
+pub fn a_press_of_the_switch_brings_its_group_in_front() {
+    let mut lapce = open_in_review(&["a.txt"]);
+    resized_window_layout(&mut lapce, 1200, 900);
+    show_as(&mut lapce, DiffView::Unified);
+    put_caret_on(&mut lapce, Side::Right, 120, 1);
+    lapce.run_command("Split Vertical");
+    lapce.settle();
+    let in_front = |lapce: &Lapce| read_first_tab(lapce, |tab| active_diff(tab).id);
+    let mut seen = vec![in_front(&lapce)];
+    for at in [0, 1, 0] {
+        let outline = lapce.snapshot();
+        let of_switch = |node: &&str| node.starts_with("Button \"Unified\"");
+        let buttons = nodes(&outline).filter(of_switch).filter_map(bounds);
+        let mut buttons = Vec::from_iter(buttons);
+        assert_eq!(buttons.len(), 2, "{outline}");
+        buttons.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let (x, y, w, h) = buttons[at];
+        lapce.click_at(x + w / 2.0, y + h / 2.0);
+        lapce.settle();
+        let before = seat(&lapce).col;
+        lapce.press_key("l", &[]);
+        assert_eq!(seat(&lapce).col, before + 1, "the keys go to group {at}");
+        seen.push(in_front(&lapce));
+    }
+    assert_ne!(seen[1], seen[2]);
+    assert_eq!(seen[1], seen[3]);
 }
 
 pub fn a_renamed_file_and_a_problem_in_it_are_in_one_column() {
