@@ -113,6 +113,7 @@ use crate::{
         view::panel_container_view,
     },
     plugin::{PluginData, plugin_info_view},
+    quit::Leaving,
     settings::{settings_view, theme_color_settings_view},
     status::status,
     text_input::TextInputBuilder,
@@ -196,6 +197,8 @@ pub enum AppCommand {
     WindowClosed(WindowId),
     /// Quits Lapce, after a question if there is unsaved text.
     Quit,
+    /// Quits Lapce as [`Quit`](Self::Quit) does, and starts the new version.
+    RestartToUpdate,
 }
 
 #[derive(Clone)]
@@ -207,13 +210,15 @@ pub struct AppData {
     pub app_terminated: RwSignal<bool>,
     /// The latest release information
     pub latest_release: RwSignal<Arc<Option<ReleaseInfo>>>,
+    /// Whether a new version is got ready, or what is unsaved is asked about for it.
+    pub is_updating: RwSignal<bool>,
     pub watcher: Arc<notify::RecommendedWatcher>,
     pub tracing_handle: Handle<Targets>,
     pub config: RwSignal<Arc<LapceConfig>>,
     /// Paths to extra plugins to load
     pub plugin_paths: Arc<Vec<PathBuf>>,
-    /// How often a quit was asked for.
-    pub quits: Rc<Cell<u64>>,
+    /// What Lapce was last asked to leave for.
+    pub leaving: Leaving,
 }
 
 impl AppData {
@@ -268,11 +273,12 @@ impl AppData {
             app_terminated: scope.create_rw_signal(false),
             watcher: Arc::new(watcher),
             latest_release: scope.create_rw_signal(Arc::new(None)),
+            is_updating: scope.create_rw_signal(false),
             app_command: Listener::new_empty(scope),
             tracing_handle,
             config: scope.create_rw_signal(Arc::new(config)),
             plugin_paths,
-            quits: Rc::default(),
+            leaving: Rc::default(),
         };
         let app = app_data.create_windows(app, db.clone(), paths);
         {
@@ -410,6 +416,7 @@ impl AppData {
                 self.active_window.set(window_id);
             }
             AppCommand::Quit => self.quit(),
+            AppCommand::RestartToUpdate => self.restart_to_update(),
         }
     }
 
@@ -570,6 +577,7 @@ impl AppData {
             info,
             self.window_scale,
             self.latest_release.read_only(),
+            self.is_updating.read_only(),
             self.plugin_paths.clone(),
             self.app_command,
         );
@@ -4644,6 +4652,7 @@ pub fn launch() {
     #[cfg(not(feature = "automation"))]
     let notice = true;
     crash::install(Directory::logs_directory(), notice);
+    crate::update::Running::note(cli.offline, cli.disable_plugins, &cli.plugin_path);
     set_start_flags(cli.offline, cli.disable_plugins);
     // The detached relaunch writes standard output to a log file, and the token must not land
     // in a file.
@@ -4725,9 +4734,6 @@ pub fn launch() {
             }
         }
     }
-
-    #[cfg(feature = "updater")]
-    crate::update::cleanup();
 
     if let Err(err) = lapce_proxy::register_lapce_path() {
         tracing::error!("{:?}", err);
@@ -4858,6 +4864,9 @@ pub fn launch() {
     }
 
     #[cfg(feature = "updater")]
+    clean_up_after_an_update(app_data.windows);
+
+    #[cfg(feature = "updater")]
     {
         let (tx, rx) = sync_channel(1);
         let notification = ChannelSignal::new(rx);
@@ -4906,6 +4915,24 @@ pub fn launch() {
     }
 
     app.run();
+}
+
+/// Deletes what updates have left once Lapce has a window, by which the new version works.
+#[cfg(feature = "updater")]
+fn clean_up_after_an_update(windows: RwSignal<im::HashMap<WindowId, WindowData>>) {
+    Effect::new(move |cleaned: Option<bool>| {
+        if cleaned == Some(true) {
+            return true;
+        }
+        let has_window = windows.with(|windows| !windows.is_empty());
+        if has_window {
+            let clean_up = std::thread::Builder::new().name("CleanUp".to_owned());
+            if let Err(err) = clean_up.spawn(crate::update::clean_up) {
+                tracing::error!("What updates left stays: {err}");
+            }
+        }
+        has_window
+    });
 }
 
 /// Uses a login shell to load the correct shell environment for the current user.

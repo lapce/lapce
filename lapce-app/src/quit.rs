@@ -1,9 +1,10 @@
-//! Quitting Lapce: one question for the unsaved text of all windows.
+//! Quitting Lapce, also for a new version: one question for the unsaved text of all windows.
 
 use std::{
+    cell::RefCell,
     collections::HashSet,
     path::{Path, PathBuf},
-    rc::Rc,
+    rc::{Rc, Weak},
 };
 
 use floem::{
@@ -92,21 +93,70 @@ impl Unsaved {
     }
 }
 
+/// What is said as Lapce is about to leave.
+pub struct Words {
+    /// The title of what is said when a file gets no name.
+    pub title: &'static str,
+    /// The answer that leaves unsaved text as it is.
+    pub without_saving: &'static str,
+    /// What becomes of such text, where the next start has it and where it has not.
+    pub kept: &'static str,
+    pub lost: &'static str,
+}
+
+const QUIT: Words = Words {
+    title: "Quit",
+    without_saving: "Quit Without Saving",
+    kept: "What you don't save is kept for the next start.",
+    lost: "What you don't save will be lost.",
+};
+
+/// Why Lapce leaves, and how, once no text is unsaved. Dropped before that if the person stays.
+pub struct Leave {
+    words: Words,
+    go: RefCell<Option<Box<dyn FnOnce()>>>,
+}
+
+/// The [`Leave`] that was asked for last. The save of an earlier one leaves no more.
+pub type Leaving = Rc<RefCell<Weak<Leave>>>;
+
+impl Leave {
+    pub fn new(words: Words, go: impl FnOnce() + 'static) -> Rc<Leave> {
+        let go: Box<dyn FnOnce()> = Box::new(go);
+        let go = RefCell::new(Some(go));
+        Rc::new(Leave { words, go })
+    }
+
+    fn go(&self) {
+        let go = self.go.take();
+        if let Some(go) = go {
+            go();
+        }
+    }
+}
+
 impl AppData {
     /// Quits, after a question in the front window if there is unsaved text in any.
     pub fn quit(&self) {
+        self.leave(Leave::new(QUIT, Application::quit));
+    }
+
+    /// Leaves as `leave` says, after a question in the front window if there is unsaved text in any.
+    pub fn leave(&self, leave: Rc<Leave>) {
         let unsaved = self.unsaved();
         let front = self.active_window_tab();
         let (Some(front), false) = (front, unsaved.is_empty()) else {
-            Application::quit();
+            leave.go();
             return;
         };
+        let last = self.leaving.borrow().upgrade();
+        let is_same = last.is_some_and(|last| last.words.title == leave.words.title);
         for window in self.windows.get_untracked().values() {
             for (_, tab) in window.window_tabs.get_untracked() {
                 let alert = &tab.alert_data;
                 let asks = alert.active.get_untracked()
                     && alert.enter_answers.get_untracked();
-                if asks && tab.window_tab_id == front.window_tab_id {
+                if asks && is_same && tab.window_tab_id == front.window_tab_id {
                     self.bring_forward(window.window_id);
                     return;
                 }
@@ -116,9 +166,7 @@ impl AppData {
             }
         }
 
-        // What a Save All of an earlier question still saves does not quit any more.
-        self.quits.set(self.quits.get() + 1);
-        let run = self.quits.get();
+        *self.leaving.borrow_mut() = Rc::downgrade(&leave);
 
         let names = names(&unsaved);
         let (what, save) = match &names[..] {
@@ -127,8 +175,8 @@ impl AppData {
         };
         let kept = unsaved.iter().all(|one| one.is_kept(self, &unsaved));
         let line = match kept {
-            true => "What you don't save is kept for the next start.",
-            false => "What you don't save will be lost.",
+            true => leave.words.kept,
+            false => leave.words.lost,
         };
         let message = match names.len() {
             1 => line.to_string(),
@@ -138,9 +186,10 @@ impl AppData {
         let active = front.alert_data.active;
         let save_all = {
             let app = self.clone();
+            let leave = leave.clone();
             move || {
                 active.set(false);
-                app.save_and_quit(run);
+                app.save_and_leave(&leave);
             }
         };
         let buttons = vec![
@@ -149,10 +198,10 @@ impl AppData {
                 action: Rc::new(save_all),
             },
             AlertButton {
-                text: "Quit Without Saving".to_string(),
+                text: leave.words.without_saving.to_string(),
                 action: Rc::new(move || {
                     active.set(false);
-                    Application::quit();
+                    leave.go();
                 }),
             },
         ];
@@ -214,36 +263,37 @@ impl AppData {
         all
     }
 
-    /// Saves one document after the other, and quits when none is left. A save that fails or is
+    /// Saves one document after the other, and leaves when none is left. A save that fails or is
     /// given up ends it, and has said why.
-    fn save_and_quit(&self, run: u64) {
-        if self.quits.get() != run {
+    fn save_and_leave(&self, leave: &Rc<Leave>) {
+        if !self.leaving.borrow().ptr_eq(&Rc::downgrade(leave)) {
             return;
         }
         let Some(next) = self.unsaved().into_iter().next() else {
-            Application::quit();
+            leave.go();
             return;
         };
         next.come_to_front(self);
         let app = self.clone();
+        let leave = leave.clone();
         if next.path.is_some() {
-            next.editor.save(true, move || app.save_and_quit(run));
+            next.editor.save(true, move || app.save_and_leave(&leave));
             return;
         }
         FileDialog::new().title(format!("Save {}", next.name)).save(
             move |file: Option<FileInfo>| {
                 let path = file.and_then(|file| file.paths().last().cloned());
-                app.save_untitled_and_quit(&next.editor, path, run);
+                app.save_untitled_and_leave(&next.editor, path, &leave);
             },
         );
     }
 
     /// Goes on with the `path` that an untitled document was given, or none.
-    pub fn save_untitled_and_quit(
+    pub fn save_untitled_and_leave(
         &self,
         editor: &EditorData,
         path: Option<PathBuf>,
-        run: u64,
+        leave: &Rc<Leave>,
     ) {
         let doc = editor.doc();
         let Some(path) = path else {
@@ -252,16 +302,18 @@ impl AppData {
                 _ => String::new(),
             });
             let message = format!("Lapce stays open, {name} is not saved");
-            editor.common.show_error("Quit", message);
+            editor.common.show_error(leave.words.title, message);
+            leave.go.take();
             return;
         };
         let app = self.clone();
+        let leave = leave.clone();
         let tab = self.unsaved().into_iter().find_map(|unsaved| {
             (unsaved.editor.doc().buffer_id == doc.buffer_id).then_some(unsaved.tab)
         });
         if let Some(tab) = tab {
             tab.main_split
-                .save_as(doc, path, move || app.save_and_quit(run));
+                .save_as(doc, path, move || app.save_and_leave(&leave));
         }
     }
 

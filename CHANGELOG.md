@@ -127,6 +127,10 @@
 - Fix a plugin that exits taking Lapce with it on Windows, unsaved text and all. One that exits or panics now ends alone, on every system, and the language servers it has started run on
 - Fix an update of a plugin that fails and leaves the plugin stopped, with its folder empty or half written: the old version runs on until the new one is whole. A plugin that is off stays off when it is updated
 - Fix a plugin whose uninstall failed during its update staying at "Installing": it says that the update has ended too
+- "Restart to update" asks about unsaved text, as quitting does. It ended Lapce without a word, and the text of a window that no session keeps was lost
+- An update that fails says why, and leaves the Lapce that runs as it is. On macOS it deleted Lapce.app before it copied the new one. The new version is tried before it is put in place
+- After an update Lapce comes back with its `--profile-dir`, `--offline`, `--disable-plugins` and `--plugin-path`
+- The packages for Fedora offer no update, which the system's package manager brings
 - Show a message, with the reason, when a plugin stops, does not start or cannot be downloaded. Its button in the list no longer says "Installing" after a failed download, or after an install and an uninstall
 - Show a message, with the program and the reason, when a language server that a plugin starts can't be started. The plugin is told as well: it waited for good, and so did one that was turned off, reloaded or updated while its server started
 - Show a message when a file can't be saved

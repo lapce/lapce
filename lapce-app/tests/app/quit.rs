@@ -106,7 +106,7 @@ fn in_editors<T: Send + 'static>(
 }
 
 /// Opens a window on `folder` of the workspace, with `name` in a tab and "OURS " typed in it.
-fn second_window(lapce: &mut Lapce, folder: &str, name: &'static str) {
+pub fn second_window(lapce: &mut Lapce, folder: &str, name: &'static str) {
     let folder = lapce.fixture.workspace().join(folder);
     let path = folder.join(name);
     let before = lapce.with_app(|app| app.windows.with_untracked(|w| w.len()));
@@ -375,12 +375,13 @@ pub fn quit_shows_the_window_tab_whose_save_asks() {
 }
 
 /// Gives the untitled file `path`, as the system's dialog does.
-fn name_the_untitled(lapce: &Lapce, path: Option<&'static str>) {
+pub fn name_the_untitled(lapce: &Lapce, path: Option<&'static str>) {
     let path = path.map(|name| lapce.fixture.workspace().join(name));
     in_editors(lapce, move |app, editor| {
         let content = editor.doc().content.get_untracked();
         if matches!(content, DocContent::Scratch { .. }) {
-            app.save_untitled_and_quit(editor, path.clone(), app.quits.get());
+            let leave = app.leaving.borrow().upgrade().expect("one leaves");
+            app.save_untitled_and_leave(editor, path.clone(), &leave);
         }
     });
 }
@@ -418,6 +419,7 @@ pub fn quit_stays_open_when_an_untitled_file_gets_no_name() {
     open_an_untitled_file(&mut lapce);
     lapce.focus_editor();
     lapce.type_text("NEW");
+    quit(&mut lapce);
     name_the_untitled(&lapce, None);
     lapce.settle();
     assert!(!ended(&lapce));

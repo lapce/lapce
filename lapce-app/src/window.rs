@@ -50,6 +50,8 @@ pub struct WindowCommonData {
     pub window_maximized: RwSignal<bool>,
     pub window_tab_header_height: RwSignal<f64>,
     pub latest_release: ReadSignal<Arc<Option<ReleaseInfo>>>,
+    /// Whether Lapce updates, in whichever window that was asked for.
+    pub is_updating: ReadSignal<bool>,
     pub ime_allowed: RwSignal<bool>,
     pub cursor_blink_timer: RwSignal<Option<Timer>>,
     // the value to be update by cursor blinking
@@ -102,6 +104,7 @@ impl WindowData {
         info: WindowInfo,
         window_scale: RwSignal<f64>,
         latest_release: ReadSignal<Arc<Option<ReleaseInfo>>>,
+        is_updating: ReadSignal<bool>,
         extra_plugin_paths: Arc<Vec<PathBuf>>,
         app_command: Listener<AppCommand>,
     ) -> Self {
@@ -137,6 +140,7 @@ impl WindowData {
             window_maximized,
             window_tab_header_height,
             latest_release,
+            is_updating,
             ime_allowed,
             cursor_blink_timer,
             hide_cursor,
@@ -352,6 +356,10 @@ impl WindowData {
             }
             WindowCommand::Quit => {
                 self.app_command.send(AppCommand::Quit);
+                return;
+            }
+            WindowCommand::RestartToUpdate => {
+                self.app_command.send(AppCommand::RestartToUpdate);
                 return;
             }
         }

@@ -8,7 +8,9 @@ use floem::{
     ParentView, View,
     accesskit::Role,
     event::{EventPropagation, Phase, listener},
-    reactive::{ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
+    reactive::{
+        Effect, ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith,
+    },
     style::{CursorStyle, Style, TextOverflow},
     text::{OverflowWrap, WordBreak},
     ui_events::keyboard::{Key, NamedKey},
@@ -80,6 +82,12 @@ pub fn alert_box(
     let buttons = alert_data.buttons;
     let enter_answers = alert_data.enter_answers;
     let button_id = AtomicU64::new(0);
+    // An answer can hold what has to end with the question.
+    Effect::new(move |_| {
+        if !active.get() {
+            buttons.set(Vec::new());
+        }
+    });
 
     Stack::new()
         .children({

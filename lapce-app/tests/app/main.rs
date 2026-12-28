@@ -25,6 +25,7 @@ mod language_server;
 mod line_errors;
 mod no_folder;
 mod quit;
+mod restarting;
 mod review;
 mod review_files;
 mod review_keys;
@@ -36,6 +37,7 @@ mod terminal;
 mod tests;
 mod typed_shortcut;
 mod unsaved_diff;
+mod updating;
 mod wrapped;
 
 use std::{
