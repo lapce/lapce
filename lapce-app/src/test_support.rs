@@ -46,6 +46,17 @@ pub fn bracket_searches() -> usize {
     BRACKET_SEARCHES.load(Ordering::Relaxed)
 }
 
+static LINES_LAID_OUT: AtomicUsize = AtomicUsize::new(0);
+
+pub(crate) fn count_a_line_laid_out() {
+    LINES_LAID_OUT.fetch_add(1, Ordering::Relaxed);
+}
+
+/// How many lines of its editors Lapce has laid out, since it started.
+pub fn lines_laid_out() -> usize {
+    LINES_LAID_OUT.load(Ordering::Relaxed)
+}
+
 static PAINTED_BRACKETS: Mutex<Option<(usize, usize)>> = Mutex::new(None);
 
 pub(crate) fn note_painted_brackets(brackets: Option<(usize, usize)>) {

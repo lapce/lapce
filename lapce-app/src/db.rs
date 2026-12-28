@@ -184,9 +184,7 @@ impl LapceDb {
         workspace: Arc<LapceWorkspace>,
         volts: Vec<VoltID>,
     ) -> Result<()> {
-        let folder = self
-            .workspace_folder
-            .join(workspace_folder_name(&workspace));
+        let folder = self.session_folder(&workspace);
         if let Err(err) = std::fs::create_dir_all(&folder) {
             tracing::error!("{:?}", err);
         }
@@ -196,11 +194,31 @@ impl LapceDb {
         Ok(())
     }
 
+    /// Where what is kept of `workspace` is, which is one place for "folder/" and "folder".
+    fn session_folder(&self, workspace: &LapceWorkspace) -> PathBuf {
+        let path = workspace.path.as_ref();
+        let plain = LapceWorkspace {
+            path: path.map(|path| path.components().collect()),
+            ..workspace.clone()
+        };
+        let [folder, before] = [&plain, workspace]
+            .map(|of| self.workspace_folder.join(workspace_folder_name(of)));
+        // An older Lapce kept it by the path as it was given.
+        if folder != before
+            && !folder.exists()
+            && before.exists()
+            && let Err(err) = std::fs::rename(&before, &folder)
+        {
+            tracing::error!("{:?}", err);
+        }
+        folder
+    }
+
     pub fn get_workspace_disabled_volts(
         &self,
         workspace: &LapceWorkspace,
     ) -> Result<Vec<VoltID>> {
-        let folder = self.workspace_folder.join(workspace_folder_name(workspace));
+        let folder = self.session_folder(workspace);
         let volts = std::fs::read_to_string(folder.join(DISABLED_VOLTS))?;
         let volts: Vec<VoltID> = serde_json::from_str(&volts)?;
         Ok(volts)
@@ -267,9 +285,7 @@ impl LapceDb {
         workspace: &LapceWorkspace,
     ) -> Result<WorkspaceInfo> {
         let info = std::fs::read_to_string(
-            self.workspace_folder
-                .join(workspace_folder_name(workspace))
-                .join(WORKSPACE_INFO),
+            self.session_folder(workspace).join(WORKSPACE_INFO),
         )?;
         let info: WorkspaceInfo = serde_json::from_str(&info)?;
         Ok(info)
@@ -280,7 +296,7 @@ impl LapceDb {
         workspace: &LapceWorkspace,
         info: &WorkspaceInfo,
     ) -> Result<()> {
-        let folder = self.workspace_folder.join(workspace_folder_name(workspace));
+        let folder = self.session_folder(workspace);
         if let Err(err) = std::fs::create_dir_all(&folder) {
             tracing::error!("{:?}", err);
         }
@@ -471,10 +487,7 @@ impl LapceDb {
     }
 
     fn insert_doc(&self, info: &DocInfo) -> Result<()> {
-        let folder = self
-            .workspace_folder
-            .join(workspace_folder_name(&info.workspace))
-            .join(WORKSPACE_FILES);
+        let folder = self.session_folder(&info.workspace).join(WORKSPACE_FILES);
         if let Err(err) = std::fs::create_dir_all(&folder) {
             tracing::error!("{:?}", err);
         }
@@ -488,10 +501,7 @@ impl LapceDb {
         workspace: &LapceWorkspace,
         path: &Path,
     ) -> Result<DocInfo> {
-        let folder = self
-            .workspace_folder
-            .join(workspace_folder_name(workspace))
-            .join(WORKSPACE_FILES);
+        let folder = self.session_folder(workspace).join(WORKSPACE_FILES);
         let info = std::fs::read_to_string(folder.join(doc_path_name(path)))?;
         let info: DocInfo = serde_json::from_str(&info)?;
         Ok(info)

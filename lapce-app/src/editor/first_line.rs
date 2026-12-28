@@ -91,6 +91,11 @@ impl FirstLine {
         self.place.set(Some(y0));
     }
 
+    /// Where an editor goes that has had no view yet, which has no scroll of its own.
+    pub fn goes_to(&self) -> Option<f64> {
+        self.place.get().filter(|_| self.scrolled_to.get() == 0.0)
+    }
+
     /// The caret is put at a place that is to be shown, which an editor without a view does when it
     /// gets one.
     pub fn caret_is_to_be_shown(&self, is_to_be: bool) {

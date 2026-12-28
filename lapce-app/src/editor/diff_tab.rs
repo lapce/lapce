@@ -15,7 +15,7 @@ use super::{
     diff::{DiffEditorData, Front, diff_show_more_section_view},
     diff_rows::Side,
     unified::DiffView,
-    view::editor_container_view,
+    view::{editor_container_view, find_view},
 };
 use crate::{
     app::{clickable_icon_base, tooltip_label},
@@ -59,17 +59,10 @@ impl DiffTab {
         name: &'static str,
         has_focus: impl Fn() -> bool + Copy + 'static,
     ) -> AnyView {
-        let is_active = self.is_active();
         editor_container_view(
             self.tab.clone(),
             self.tab.common.workspace.clone(),
-            move |tracked| {
-                is_active(tracked)
-                    && match tracked {
-                        true => has_focus(),
-                        false => Effect::untrack(has_focus),
-                    }
-            },
+            takes_keys(self.is_active(), has_focus),
             RwSignal::new(editor.clone()),
         )
         .debug_name(name)
@@ -93,6 +86,50 @@ impl DiffTab {
             .style(|s| s.height_full().flex_grow(1.0f32).flex_basis(0.0))
     }
 
+    /// The bars to find and replace in the editors beside each other, over their bars of hidden
+    /// lines.
+    fn find_bars(&self, front: Front) -> impl View + use<> {
+        let config = self.tab.common.config;
+        let focus_right = self.diff.focus_right;
+        let of = |editor: &EditorData, side: Option<Side>| {
+            let has_focus = move || {
+                side.is_none_or(|side| focus_right.get() == (side == Side::Right))
+            };
+            let bar = find_view(
+                self.tab.clone(),
+                RwSignal::new(editor.clone()),
+                takes_keys(self.is_active(), has_focus),
+            );
+            Stack::new()
+                .children(bar)
+                .style(|s| s.flex_grow(1.0f32).flex_basis(0.0))
+                .into_any()
+        };
+        let of_side = |side: Side| match side {
+            Side::Left => of(&self.diff.left, Some(side)),
+            Side::Right => of(&self.diff.right, Some(side)),
+        };
+        let bars = match front {
+            Front::Sides => Side::BOTH.map(of_side).into(),
+            Front::One(side) => vec![of_side(side)],
+            Front::Both => {
+                let editor = Effect::untrack(|| self.diff.editor_in_front().clone());
+                vec![of(&editor, None)]
+            }
+        };
+        Stack::new().children(bars).style(move |s| {
+            let editor = &config.get().editor;
+            let crumbs = match editor.show_bread_crumbs {
+                true => editor.line_height(),
+                false => 0,
+            };
+            s.absolute()
+                .size_full()
+                .padding_top(crumbs as f32)
+                .pointer_events_none()
+        })
+    }
+
     fn body(&self, front: Front) -> AnyView {
         let config = self.tab.common.config;
         let body = match front {
@@ -103,14 +140,18 @@ impl DiffTab {
                 }),
                 self.side(Side::Right),
                 diff_show_more_section_view(&self.diff),
+                self.find_bars(front),
             )),
-            Front::One(side) => Stack::new().children(self.side(side)),
+            Front::One(side) => {
+                Stack::new().children((self.side(side), self.find_bars(front)))
+            }
             Front::Both => {
                 let editor = Effect::untrack(|| self.diff.editor_in_front().clone());
                 Stack::new().children((
                     self.editor(&editor, "Unified Editor", || true)
                         .style(|s| s.size_full()),
                     diff_show_more_section_view(&self.diff),
+                    self.find_bars(front),
                 ))
             }
         };
@@ -220,5 +261,19 @@ impl IntoView for ViewSwitch {
                     .flex_shrink(0.0)
             })
             .debug_name("Diff View Switch")
+    }
+}
+
+/// Whether the keys go to an editor of a difference that `is_active`, which `has_focus` in it.
+fn takes_keys(
+    is_active: impl Fn(bool) -> bool + Copy + 'static,
+    has_focus: impl Fn() -> bool + Copy + 'static,
+) -> impl Fn(bool) -> bool + Copy + 'static {
+    move |tracked| {
+        is_active(tracked)
+            && match tracked {
+                true => has_focus(),
+                false => Effect::untrack(has_focus),
+            }
     }
 }

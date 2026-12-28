@@ -348,6 +348,10 @@ impl WindowData {
                 self.app_command
                     .send(AppCommand::CloseWindow(self.window_id));
             }
+            WindowCommand::Quit => {
+                self.app_command.send(AppCommand::Quit);
+                return;
+            }
         }
         self.app_command.send(AppCommand::SaveApp);
     }

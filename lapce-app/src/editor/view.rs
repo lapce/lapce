@@ -6,7 +6,7 @@ use std::{
 };
 
 use floem::{
-    ParentView, Renderer, View, ViewId,
+    IntoView, ParentView, Renderer, View, ViewId,
     context::{PaintCx, StyleCx},
     event::listener,
     kurbo::Stroke,
@@ -19,9 +19,12 @@ use floem::{
         Effect, Memo, ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate,
         SignalWith,
     },
-    style::{CursorColor, CursorStyle, PropExtractorExt, Style, TextColor},
+    style::{
+        CursorColor, CursorStyle, FlexWrap, PropExtractorExt, Style, TextColor,
+    },
     taffy,
     ui_events::keyboard::Modifiers,
+    unit::LengthAuto,
     views::{
         Clip, Decorators, Empty, Label, Stack, Svg,
         editor::{
@@ -88,7 +91,26 @@ pub struct StickyHeaderInfo {
 pub(super) const MIN_WRAPPED_WIDTH: f32 = 100.0;
 
 /// How far right of the view's edge the text begins: a caret at its start needs that much.
-const TEXT_FROM: f64 = 1.0;
+pub(super) const TEXT_FROM: f64 = 1.0;
+
+/// How wide the vertical scroll bar is, which is drawn over the text. A local text has none.
+const BAR_WIDTH: f64 = 10.0;
+
+/// How much of the view's right edge is not for text.
+fn right_of_text(editor: &EditorData) -> f64 {
+    let is_local = editor.doc().content.with_untracked(|c| c.is_local());
+    if is_local {
+        TEXT_FROM
+    } else {
+        TEXT_FROM + BAR_WIDTH
+    }
+}
+
+/// The least width of text that is wrapped at the view's: in a narrower one it scrolls sideways,
+/// and the caret at a row's end is before the scroll bar then too.
+fn least_wrapped_width(editor: &EditorData) -> f64 {
+    MIN_WRAPPED_WIDTH as f64 + right_of_text(editor) - TEXT_FROM
+}
 
 fn editor_wrap(config: &LapceConfig) -> WrapMethod {
     match config.editor.wrap_style {
@@ -412,7 +434,7 @@ impl EditorView {
     /// The part of the content that the view shows, up to its right edge.
     fn painted(&self) -> Rect {
         let viewport = self.viewport.get_untracked();
-        let x1 = viewport.x1 + TEXT_FROM;
+        let x1 = viewport.x1 + right_of_text(&self.editor);
         Rect { x1, ..viewport }
     }
 
@@ -905,8 +927,6 @@ impl EditorView {
         is_local: bool,
         config: Arc<LapceConfig>,
     ) {
-        const BAR_WIDTH: f64 = 10.0;
-
         if is_local {
             return;
         }
@@ -1218,7 +1238,7 @@ fn editor_content_size(e_data: &EditorData, viewport_size: Size) -> (f64, f64) {
 
     let width = if wrapped {
         // The text is as wide as its place, which the view's parent gives.
-        MIN_WRAPPED_WIDTH as f64
+        least_wrapped_width(e_data)
     } else if is_local {
         editor.max_line_width() + 10.0
     } else {
@@ -1456,11 +1476,10 @@ pub fn editor_container_view(
     is_active: impl Fn(bool) -> bool + 'static + Copy,
     editor: RwSignal<EditorData>,
 ) -> impl View {
-    let (editor_id, find_focus, sticky_header_height, editor_view, config, doc, ed) =
-        editor.with_untracked(|editor| {
+    let (editor_id, sticky_header_height, editor_view, config, doc, ed) = editor
+        .with_untracked(|editor| {
             (
                 editor.id(),
-                editor.find_focus,
                 editor.sticky_header_height,
                 editor.kind,
                 editor.common.config,
@@ -1469,16 +1488,20 @@ pub fn editor_container_view(
             )
         });
 
+    // A diff has them over its rows of hidden lines.
+    let find_bar = if editor
+        .with_untracked(|e| e.diff_editor_id.with_untracked(|id| id.is_some()))
+    {
+        Empty::new().style(|s| s.hide()).into_any()
+    } else {
+        find_view(window_tab_data.clone(), editor, is_active).into_any()
+    };
     let main_split = window_tab_data.main_split.clone();
     let view_switch = editor
         .with_untracked(|editor| main_split.diff_that_ends_with(editor))
         .map(|diff| ViewSwitch::new(window_tab_data.clone(), diff));
     let editors = main_split.editors;
     let scratch_docs = main_split.scratch_docs;
-    let find_editor = main_split.find_editor;
-    let replace_editor = main_split.replace_editor;
-    let replace_active = main_split.common.find.replace_active;
-    let replace_focus = main_split.common.find.replace_focus;
     let debug_breakline = window_tab_data.terminal.breakline;
 
     let viewport = ed.viewport;
@@ -1527,16 +1550,7 @@ pub fn editor_container_view(
                                 |s| s.hide(),
                             )
                     }),
-                    find_view(
-                        editor,
-                        find_editor,
-                        find_focus,
-                        replace_editor,
-                        replace_active,
-                        replace_focus,
-                        is_active,
-                    )
-                    .debug_name("find view"),
+                    find_bar,
                 ))
                 .style(|s| s.width_full().flex_basis(0).flex_grow(1.0f32)),
         ))
@@ -2371,7 +2385,7 @@ fn editor_content(
                     if wrapped {
                         s.inset_left(TEXT_FROM)
                             .inset_right(0.0)
-                            .min_width(MIN_WRAPPED_WIDTH)
+                            .min_width(e_data.with_untracked(least_wrapped_width))
                     } else {
                         s.margin_left(TEXT_FROM).min_width_full()
                     }
@@ -2413,10 +2427,10 @@ fn editor_content(
             })
             .unwrap_or(rect);
         // Text is wrapped at its width, and begins a pixel within the view. The caret at the end
-        // of a full row is in the view then.
+        // of a full row is in the view then, and before the scroll bar.
         // One that is not on screen keeps its width, and with it the rows of its text.
         let x1 = match rect.width() > 0.0 {
-            true => editor_viewport.x1 - TEXT_FROM,
+            true => editor_viewport.x1 - e_data.with_untracked(right_of_text),
             false => editor_viewport.x0 + viewport.get_untracked().width(),
         };
         let editor_viewport = Rect {
@@ -2435,7 +2449,7 @@ fn editor_content(
         }
         current_scroll.set(rect);
     })
-    .scroll_to(move || scroll_to.get().map(|s| s.to_point()))
+    .scroll_to(move || scroll_to.get().map(|to| Point::new(to.x + TEXT_FROM, to.y)))
     .scroll_delta(move || scroll_delta.get())
     .ensure_visible(move || {
         let e_data = e_data.get_untracked();
@@ -2466,9 +2480,9 @@ fn editor_content(
         };
         let rect = Rect::from_origin_size(
             (x, (vline * line_height) as f64),
-            (width, line_height as f64),
+            (width + TEXT_FROM, line_height as f64),
         )
-        .inflate(10.0, 0.0);
+        .inflate(BAR_WIDTH, 0.0);
 
         let viewport = at_first_line;
         let smallest_distance = (viewport.y0 - rect.y0)
@@ -2594,6 +2608,7 @@ fn search_editor_view(
         .style(move |s| {
             let config = config.get();
             s.width(200.0)
+                .min_width(0.0)
                 .items_center()
                 .border(1.0)
                 .border_radius(6.0)
@@ -2641,6 +2656,7 @@ fn replace_editor_view(
         .style(move |s| {
             let config = config.get();
             s.width(200.0)
+                .min_width(0.0)
                 .items_center()
                 .border(1.0)
                 .border_radius(6.0)
@@ -2649,16 +2665,19 @@ fn replace_editor_view(
         })
 }
 
-fn find_view(
+/// The bar to find and replace in `editor`, at the top right of the view it is in.
+pub fn find_view(
+    window_tab_data: Rc<WindowTabData>,
     editor: RwSignal<EditorData>,
-    find_editor: EditorData,
-    find_focus: RwSignal<bool>,
-    replace_editor: EditorData,
-    replace_active: RwSignal<bool>,
-    replace_focus: RwSignal<bool>,
     is_active: impl Fn(bool) -> bool + 'static + Copy,
 ) -> impl View {
-    let owner = editor.with_untracked(|editor| editor.id());
+    let main_split = &window_tab_data.main_split;
+    let find_editor = main_split.find_editor.clone();
+    let replace_editor = main_split.replace_editor.clone();
+    let replace_active = main_split.common.find.replace_active;
+    let replace_focus = main_split.common.find.replace_focus;
+    let (owner, find_focus) =
+        editor.with_untracked(|editor| (editor.id(), editor.find_focus));
     let common = find_editor.common.clone();
     let config = common.config;
     let find_visual = common.find.visual;
@@ -2686,7 +2705,7 @@ fn find_view(
     });
 
     Stack::new()
-        .children(
+        .children((
             Stack::new()
                 .children((
                     Stack::new()
@@ -2763,7 +2782,10 @@ fn find_view(
                             )
                             .style(|s| s.padding_horiz(6.0)),
                         ))
-                        .style(|s| s.items_center()),
+                        // Where the pane is narrow, what is after the field goes below it.
+                        .style(|s| {
+                            s.items_center().flex_wrap(FlexWrap::Wrap).row_gap(4.0)
+                        }),
                     Stack::new()
                         .children((
                             Empty::new().style(move |s| {
@@ -2819,7 +2841,9 @@ fn find_view(
                 ))
                 .style(move |s| {
                     let config = config.get();
-                    s.margin_right(50.0)
+                    s.margin_left(LengthAuto::Auto)
+                        .min_width(0.0)
+                        .pointer_events_auto()
                         .background(config.color(LapceColor::PANEL_BACKGROUND))
                         .border_radius(6.0)
                         .border(1.0)
@@ -2851,12 +2875,14 @@ fn find_view(
                         .get_untracked()
                         .request_focus();
                 }),
-        )
+            // Where the pane is narrow, this gives way before the bar does.
+            Empty::new()
+                .style(|s| s.width(50.0).min_width(0.0).flex_shrink(1000.0f32)),
+        ))
         .style(move |s| {
             s.absolute()
                 .margin_top(-1.0)
                 .width_full()
-                .justify_end()
                 .apply_if(!find_visual.get(), |s| s.hide())
         })
 }

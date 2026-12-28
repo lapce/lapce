@@ -308,6 +308,12 @@ mode = "i"
 
 [[keymaps]]
 key = "enter"
+command = "replace_next"
+when = "replace_focus"
+mode = "i"
+
+[[keymaps]]
+key = "enter"
 command = "global_search_refresh"
 when = "global_search_focus"
 mode = "i"

@@ -24,7 +24,7 @@ use floem::{
     IntoView, ParentView, View,
     accesskit::Role,
     event::{EventCallbackConfig, EventPropagation, Phases, listener},
-    menu::Menu,
+    menu::{Accelerator, Menu},
     peniko::{
         Color,
         kurbo::{Point, Rect, Size},
@@ -183,10 +183,14 @@ pub struct AppInfo {
 #[derive(Clone)]
 pub enum AppCommand {
     SaveApp,
-    NewWindow { folder: Option<PathBuf> },
+    NewWindow {
+        folder: Option<PathBuf>,
+    },
     CloseWindow(WindowId),
     WindowGotFocus(WindowId),
     WindowClosed(WindowId),
+    /// Quits Lapce, after a question if there is unsaved text.
+    Quit,
 }
 
 #[derive(Clone)]
@@ -203,6 +207,8 @@ pub struct AppData {
     pub config: RwSignal<Arc<LapceConfig>>,
     /// Paths to extra plugins to load
     pub plugin_paths: Arc<Vec<PathBuf>>,
+    /// How often a quit was asked for.
+    pub quits: Rc<Cell<u64>>,
 }
 
 impl AppData {
@@ -226,7 +232,7 @@ impl AppData {
         None
     }
 
-    fn active_window(&self) -> Option<WindowData> {
+    pub(crate) fn active_window(&self) -> Option<WindowData> {
         let windows = self.windows.get_untracked();
         let active_window = self.active_window.get_untracked();
         windows
@@ -260,6 +266,7 @@ impl AppData {
             tracing_handle,
             config: scope.create_rw_signal(Arc::new(config)),
             plugin_paths,
+            quits: Rc::default(),
         };
         let app = app_data.create_windows(app, db.clone(), paths);
         {
@@ -387,6 +394,7 @@ impl AppData {
             AppCommand::WindowGotFocus(window_id) => {
                 self.active_window.set(window_id);
             }
+            AppCommand::Quit => self.quit(),
         }
     }
 
@@ -1078,24 +1086,27 @@ fn editor_tab_header(
                 hovered.set(false);
             });
 
+            // Without a row, one placed left of the one before it goes to the next row.
+            let in_tab_column = |s: Style, column| {
+                let only = |line| Line {
+                    start: style_helpers::line(line),
+                    end: style_helpers::span(1),
+                };
+                s.grid_column(only(column)).grid_row(only(1))
+            };
+
             Stack::new()
                 .children((
                     tab_icon.style(move |s| {
                         let tab_close_button = config.get().ui.tab_close_button;
                         s.apply_if(tab_close_button == TabCloseButton::Left, |s| {
-                            s.grid_column(Line {
-                                start: style_helpers::line(3),
-                                end: style_helpers::span(1),
-                            })
+                            in_tab_column(s, 3)
                         })
                     }),
                     tab_content.style(move |s| {
                         let tab_close_button = config.get().ui.tab_close_button;
                         s.apply_if(tab_close_button == TabCloseButton::Left, |s| {
-                            s.grid_column(Line {
-                                start: style_helpers::line(2),
-                                end: style_helpers::span(1),
-                            })
+                            in_tab_column(s, 2)
                         })
                         .apply_if(tab_close_button == TabCloseButton::Off, |s| {
                             s.padding_right(4.)
@@ -1104,10 +1115,7 @@ fn editor_tab_header(
                     tab_close_button.style(move |s| {
                         let tab_close_button = config.get().ui.tab_close_button;
                         s.apply_if(tab_close_button == TabCloseButton::Left, |s| {
-                            s.grid_column(Line {
-                                start: style_helpers::line(1),
-                                end: style_helpers::span(1),
-                            })
+                            in_tab_column(s, 1)
                         })
                         .apply_if(tab_close_button == TabCloseButton::Off, |s| {
                             s.hide()
@@ -4276,9 +4284,15 @@ fn window(window_data: WindowData) -> impl View {
             let workbench_command = window_tab.common.workbench_command;
             let lapce_command = window_tab.common.lapce_command;
             let internal_command = window_tab.common.internal_command;
-            window_menu(lapce_command, workbench_command, move |command| {
+            let quit_key = window_tab
+                .common
+                .keypress
+                .with_untracked(|keypress| keypress.menu_key("quit"))
+                .filter(|_| cfg!(target_os = "macos"));
+            let edit = move |command| {
                 internal_command.send(InternalCommand::EditInFocus { command })
-            })
+            };
+            window_menu(lapce_command, workbench_command, edit, quit_key)
         } else {
             Menu::new()
         }
@@ -4777,6 +4791,7 @@ pub fn window_menu(
     lapce_command: Listener<LapceCommand>,
     workbench_command: Listener<LapceWorkbenchCommand>,
     edit: impl Fn(EditCommand) + Clone + 'static,
+    quit_key: Option<Accelerator>,
 ) -> Menu {
     Menu::new()
         .submenu("Lapce", |s| {
@@ -4803,9 +4818,13 @@ pub fn window_menu(
                 })
                 .separator()
                 .item("Quit Lapce", |i| {
-                    i.action(move || {
+                    let item = i.action(move || {
                         workbench_command.send(LapceWorkbenchCommand::Quit);
-                    })
+                    });
+                    match quit_key {
+                        Some(key) => item.accelerator(key),
+                        None => item,
+                    }
                 });
             if cfg!(target_os = "macos") {
                 menu = menu
