@@ -47,14 +47,14 @@ pub struct Reviews {
 #[derive(Default, Clone)]
 struct Wanted {
     base: Option<ReviewBase>,
-    /// The files whose texts it is told of.
-    commented: Vec<PathBuf>,
+    /// The files whose texts it is told of, from the root of the repository.
+    commented: Vec<String>,
     /// How often the app has asked. It is told at first, whatever it was told before.
     times: u64,
 }
 
 /// The files that have comments, each with the id of its text on disk.
-type Texts = Vec<(PathBuf, Option<String>)>;
+type Texts = Vec<(String, Option<String>)>;
 
 #[derive(Default)]
 struct Work {
@@ -76,7 +76,7 @@ impl Reviews {
     }
 
     /// Has the answers tell of the texts of `files` too.
-    pub fn tell_texts_of(&self, files: Vec<PathBuf>) {
+    pub fn tell_texts_of(&self, files: Vec<String>) {
         self.wanted.lock().commented = files;
     }
 
@@ -95,11 +95,14 @@ impl Reviews {
         let Some(base) = wanted.base else {
             return;
         };
-        let piece = piece_of_work(workspace, &base).unwrap_or_else(|err| {
-            tracing::error!("{err:?}");
-            None
-        });
-        let told_work = Some((wanted.times, piece));
+        // What was told holds if the work cannot be read now.
+        let told_work = match piece_of_work(workspace, &base) {
+            Ok(piece) => Some((wanted.times, piece)),
+            Err(err) => {
+                tracing::error!("{err:?}");
+                work.told_work.clone()
+            }
+        };
         if work.told_work != told_work {
             let now = self.wanted.lock();
             if now.times != wanted.times {
@@ -115,7 +118,11 @@ impl Reviews {
             work.told_work = told_work;
         }
         let review = review(workspace, &base, &mut work);
-        let texts = texts_of(wanted.commented, &mut work.texts);
+        let root = match &work.told_work {
+            Some((_, Some(piece))) => piece.root.clone(),
+            _ => workspace.to_path_buf(),
+        };
+        let texts = texts_of(&root, wanted.commented, &mut work.texts);
         let told = Some((wanted.times, review, texts));
         if work.told == told {
             return;
@@ -144,7 +151,8 @@ fn seconds_since_1970() -> i64 {
 
 /// The id of the text of each file, which is read again only once it was written.
 fn texts_of(
-    files: Vec<PathBuf>,
+    root: &Path,
+    files: Vec<String>,
     seen: &mut HashMap<PathBuf, (Stamp, String)>,
 ) -> Texts {
     let before = std::mem::take(seen);
@@ -163,9 +171,12 @@ fn texts_of(
         Some(id)
     };
     let mut id_of = id_of;
-    let with_id = |path: PathBuf| {
+    let with_id = |file: String| {
+        // Slashes stand for this machine's own.
+        let mut path = root.to_path_buf();
+        path.extend(file.split('/'));
         let id = id_of(&path);
-        (path, id)
+        (file, id)
     };
     files.into_iter().map(with_id).collect()
 }
@@ -2452,6 +2463,13 @@ mod tests {
         assert_eq!(look(), ["refs/heads/other"]);
         reviews.want(Some(ReviewBase::Automatic));
         assert_eq!(look(), ["refs/heads/other", "answer, true"]);
+        // Nothing is said of a work that cannot be read, and it is the same afterwards.
+        let head = repo.folder.path().join(".git/HEAD");
+        let text = fs::read(&head).unwrap();
+        fs::write(&head, "nothing git knows\n").unwrap();
+        assert!(look().iter().all(|told| told.starts_with("answer")));
+        fs::write(&head, text).unwrap();
+        assert!(look().iter().all(|told| told.starts_with("answer")));
     }
 
     #[test]
@@ -2459,7 +2477,6 @@ mod tests {
         let repo = Repo::with(&["a.txt", "b.txt"]);
         let core_rpc = CoreRpcHandler::new();
         let reviews = Reviews::default();
-        let path = |name: &str| repo.folder.path().join(name);
         let look = || {
             reviews.look(repo.folder.path(), &core_rpc);
             let of = |rpc| match rpc {
@@ -2474,7 +2491,7 @@ mod tests {
         let id = |name: &str| Some(repo.git(&["hash-object", name]));
         reviews.want(Some(ReviewBase::Automatic));
         assert_eq!(look(), Some(vec![]));
-        let [a, b, gone] = ["a.txt", "b.txt", "gone.txt"].map(path);
+        let [a, b, gone] = ["a.txt", "b.txt", "gone.txt"].map(str::to_string);
         repo.write("a.txt", "one\n");
         assert_eq!(look(), Some(vec![]));
         reviews.tell_texts_of(vec![a.clone(), b.clone(), gone.clone()]);

@@ -117,8 +117,9 @@ pub enum CoreNotification {
     Review {
         base: ReviewBase,
         review: Result<Review, ReviewError>,
-        /// The files that have comments, each with the id of its text on disk if it has one.
-        texts: Vec<(PathBuf, Option<String>)>,
+        /// The files that have comments, as they were asked for, each with the id of its text on
+        /// disk if it has one.
+        texts: Vec<(String, Option<String>)>,
     },
     /// What the comments of the review belong to, told before anything is compared.
     PieceOfWork {

@@ -2,7 +2,6 @@
 
 use std::{
     cell::RefCell,
-    path::PathBuf,
     time::{Duration, Instant},
 };
 
@@ -133,42 +132,42 @@ pub fn a_comment_goes_along_from_the_base_to_the_branch_made_of_it() {
     assert_eq!(told(&lapce), []);
 }
 
-fn text_of(lapce: &Lapce, path: PathBuf) -> Option<String> {
-    read_first_tab(lapce, move |tab| tab.review.text_of(&path))
+fn text_of(lapce: &Lapce, file: &'static str) -> Option<String> {
+    read_first_tab(lapce, move |tab| tab.review.text_of(file))
 }
 
 pub fn the_text_of_a_file_with_a_comment_is_told_of() {
     let mut lapce = start(repository());
     turn_on(&mut lapce);
     wait_for_work(&mut lapce, "refs/heads/main");
-    let [a, b, c] =
-        ["a.txt", "b.txt", "c.txt"].map(|name| lapce.fixture.workspace().join(name));
+    let [a, b, c] = ["a.txt", "b.txt", "folder/c.txt"];
+    let folder = lapce.fixture.workspace().to_path_buf();
+    std::fs::create_dir(folder.join("folder")).unwrap();
     lapce.settle();
-    assert_eq!(text_of(&lapce, a.clone()), None, "nobody asks for it");
+    assert_eq!(text_of(&lapce, a), None, "nobody asks for it");
     write(&lapce, "one", "a.txt");
     // Without a change, so that it is in no list.
     write(&lapce, "two", "b.txt");
-    let wait = |lapce: &mut Lapce, path: &PathBuf, before: Option<String>| {
-        let path = path.clone();
+    let wait = |lapce: &mut Lapce, file: &'static str, before: Option<String>| {
         lapce.wait_until_app("another text", move |lapce| {
-            let now = text_of(lapce, path.clone());
+            let now = text_of(lapce, file);
             now.is_some() && now != before
         });
     };
-    wait(&mut lapce, &a, None);
-    wait(&mut lapce, &b, None);
+    wait(&mut lapce, a, None);
+    wait(&mut lapce, b, None);
     // As many lines are added and removed as before.
-    let before = text_of(&lapce, a.clone());
-    std::fs::write(&a, "alpha\nagain\n").unwrap();
-    wait(&mut lapce, &a, before);
+    let before = text_of(&lapce, a);
+    std::fs::write(folder.join(a), "alpha\nagain\n").unwrap();
+    wait(&mut lapce, a, before);
 
-    std::fs::rename(&b, &c).unwrap();
-    wait(&mut lapce, &c, None);
+    std::fs::rename(folder.join(b), folder.join(c)).unwrap();
+    wait(&mut lapce, c, None);
     let file = read_first_tab(&lapce, |tab| {
         let all = comments(tab).unwrap().all().get_untracked().unwrap();
         tab.review.file_of(&all[1].about[0])
     });
-    assert_eq!(file, Some(c));
+    assert_eq!(file.as_deref(), Some(c));
 
     // The last ones go, and nobody asks any more.
     read_first_tab(&lapce, |tab| {
@@ -180,7 +179,7 @@ pub fn the_text_of_a_file_with_a_comment_is_told_of() {
         });
     });
     lapce.wait_until_app("no text is told of", move |lapce| {
-        text_of(lapce, a.clone()).is_none()
+        text_of(lapce, a).is_none()
     });
 }
 
@@ -315,4 +314,35 @@ pub fn many_comments_are_found_beside_the_drawing_and_none_for_a_text_before() {
         assert_eq!(*place, CommentPlace { lines, sign: None });
     }
     assert!(took < Duration::from_millis(500), "{took:?} to ask alone");
+}
+
+/// The logs of git can be read a moment before they are whole.
+pub fn work_that_is_told_again_with_what_it_came_from_gets_its_comments() {
+    let mut lapce = start(repository());
+    turn_on(&mut lapce);
+    wait_for_work(&mut lapce, "refs/heads/main");
+    write(&lapce, "why?", "a.txt");
+    let tell = |lapce: &Lapce, knows: bool| {
+        lapce.with_app(move |app| {
+            let window = app.windows.get_untracked().values().next().cloned();
+            let (_, tab) = window.unwrap().window_tabs.get_untracked()[0].clone();
+            let of = |name: &str| WorkName::Branch(format!("refs/heads/{name}"));
+            let main = WorkBefore {
+                name: of("main"),
+                until: now() / 1000 + 1,
+                is_of_base: true,
+            };
+            let work = PieceOfWork {
+                name: of("there"),
+                before: if knows { vec![main] } else { Vec::new() },
+                ..tab.review.work().flatten().unwrap()
+            };
+            tab.review.receive_work(&Some(work), now() / 1000);
+        })
+    };
+    tell(&lapce, false);
+    wait_for_work(&mut lapce, "refs/heads/there");
+    assert_eq!(told(&lapce), []);
+    tell(&lapce, true);
+    wait_for(&mut lapce, &[(1, "why?")]);
 }

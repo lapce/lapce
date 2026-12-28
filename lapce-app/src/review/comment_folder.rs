@@ -35,9 +35,13 @@ pub fn text_id(text: &str) -> String {
     hex(text.as_bytes())
 }
 
+/// Short, as Windows takes no path of more than 260 letters, and there are three in one.
 fn hex(bytes: &[u8]) -> String {
     let hash = Sha256::digest(bytes);
-    hash.iter().map(|byte| format!("{byte:02x}")).collect()
+    hash[..10]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 /// What a file has.
@@ -85,14 +89,21 @@ impl CommentFolder {
                 continue;
             }
             let all = self.read(&before.name)?.comments;
-            let goes_along = |comment: &&Comment| {
-                !comment.is_deleted
-                    && comment.written / 1000 <= before.until
+            let was_there = |comment: &&Comment| {
+                comment.written / 1000 <= before.until
                     && !(before.is_of_base && comment.gone_along)
             };
-            let along: Vec<_> = all.iter().filter(goes_along).cloned().collect();
-            if along.is_empty() {
+            let there: Vec<_> = all.iter().filter(was_there).cloned().collect();
+            // It had none then, and what is farther back went on past it.
+            if there.is_empty() && !all.is_empty() {
                 continue;
+            }
+            let along: Vec<_> = there
+                .into_iter()
+                .filter(|comment| !comment.is_deleted)
+                .collect();
+            if along.is_empty() {
+                break;
             }
             self.copy(&before.name, work, &along)?;
             if before.is_of_base {
@@ -110,7 +121,7 @@ impl CommentFolder {
             return Ok(Default::default());
         }
         let read = self.read(work)?;
-        let texts = self.texts(work, &read.comments);
+        let texts = self.texts(work, &read.comments, &Texts::new());
         Ok((read.comments, texts))
     }
 
@@ -138,8 +149,7 @@ impl CommentFolder {
         self.write(work, &all)?;
         let mut used: HashSet<_> = texts_of(&all).map(str::to_string).collect();
         used.extend(read.used_by_older);
-        // A newer Lapce knows of texts that this one does not.
-        if !read.is_known_to_newer {
+        if !read.has_others {
             for entry in fs::read_dir(&folder)?.flatten() {
                 let name = entry.file_name();
                 if !name.to_str().is_some_and(|name| used.contains(name)) {
@@ -150,11 +160,18 @@ impl CommentFolder {
         Ok(all)
     }
 
-    /// The texts of `comments`, but for those that another Lapce has just taken away.
-    pub fn texts(&self, work: &WorkName, comments: &[Comment]) -> Texts {
+    /// The texts of `comments` that are not `known`, but for those that another Lapce has just
+    /// taken away.
+    pub fn texts(
+        &self,
+        work: &WorkName,
+        comments: &[Comment],
+        known: &Texts,
+    ) -> Texts {
         let folder = self.folder_of(work).join(TEXTS);
         let ids: HashSet<_> = texts_of(comments).collect();
         ids.into_iter()
+            .filter(|id| !known.contains_key(*id))
             .filter_map(|id| {
                 let text = fs::read_to_string(folder.join(id)).ok()?;
                 Some((id.to_string(), text.into()))
@@ -245,9 +262,11 @@ impl CommentFolder {
             }
         }
         if let Ok(files) = fs::read_dir(&folder) {
-            read.is_known_to_newer = files.flatten().any(|file| {
-                let version = version_of(&file.file_name());
-                version.is_some_and(|version| version > self.version)
+            read.has_others = files.flatten().any(|file| {
+                let name = file.file_name();
+                version_of(&name).is_some_and(|version| {
+                    version > self.version || name != *file_name(version)
+                })
             });
         }
         Ok(read)
@@ -292,7 +311,9 @@ impl CommentFolder {
 struct Read {
     comments: Vec<Comment>,
     used_by_older: HashSet<String>,
-    is_known_to_newer: bool,
+    /// Whether there is a file of a newer version, or one that was put aside. Their comments can be
+    /// written on texts that no comment here is.
+    has_others: bool,
 }
 
 fn file_name(version: u32) -> String {
@@ -341,7 +362,11 @@ fn write_whole(path: &Path, text: &[u8]) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use std::{process::Command, thread, time::Duration};
+    use std::{
+        process::Command,
+        thread,
+        time::{Duration, Instant},
+    };
 
     use super::*;
     use crate::review::comment::{About, CommentSide, now};
@@ -537,6 +562,16 @@ mod tests {
             .join(&work, &[comment("two", "a")], &texts(&["a"]))
             .unwrap();
         assert_eq!(told(&all), [(2, "two")], "the number is not given again");
+        // A person can mend the file, whose comments were written on this text.
+        let ours = [comment("three", "b")];
+        folder.join(&work, &ours, &texts(&["b"])).unwrap();
+        let mut all = folder.open(&work, &[]).unwrap().0;
+        all.iter_mut().for_each(|comment| {
+            comment.delete();
+            comment.end_way_back();
+        });
+        folder.join(&work, &all, &Texts::new()).unwrap();
+        assert_eq!(kept_texts(&folder, &work), 2);
     }
 
     #[test]
@@ -573,6 +608,37 @@ mod tests {
     }
 
     #[test]
+    fn the_nearest_work_that_has_had_any_ends_the_search() {
+        let disk = tempfile::tempdir().unwrap();
+        let folder = folder_in(disk.path());
+        let [far, near, work, other] = ["far", "near", "work", "other"].map(branch);
+        let ours = [comment("one", "a")];
+        folder.join(&far, &ours, &texts(&["a"])).unwrap();
+        let to_far = before(far.clone(), false);
+        let mut all = folder.open(&near, &[to_far.clone()]).unwrap().0;
+        let steps = [before(near.clone(), false), to_far.clone()];
+        all[0].delete();
+        folder.join(&near, &all, &Texts::new()).unwrap();
+        assert_eq!(folder.open(&work, &steps).unwrap().0, []);
+        all[0].end_way_back();
+        folder.join(&near, &all, &Texts::new()).unwrap();
+        assert_eq!(folder.open(&work, &steps).unwrap().0, []);
+
+        // What was written after it went on says nothing of what it had then.
+        let mut later = comment("later", "a");
+        later.written += 3_600_000;
+        folder.join(&other, &[later], &texts(&["a"])).unwrap();
+        let steps = [before(other.clone(), false), to_far.clone()];
+        assert_eq!(told(&folder.open(&work, &steps).unwrap().0), [(1, "one")]);
+
+        // One whose file cannot be read has had some.
+        let broken = folder.folder_of(&other).join(file_name(VERSION));
+        fs::write(broken, "{").unwrap();
+        let again = branch("again");
+        assert_eq!(folder.open(&again, &steps).unwrap().0, []);
+    }
+
+    #[test]
     fn those_of_the_base_go_along_to_one_branch() {
         let disk = tempfile::tempdir().unwrap();
         let folder = folder_in(disk.path());
@@ -600,7 +666,12 @@ mod tests {
             return;
         };
         let folder = folder_in(Path::new(&disk));
-        for n in 0.. {
+        // Its parent can end before it is killed.
+        let till = Instant::now() + Duration::from_secs(20);
+        for n in 0..500 {
+            if Instant::now() > till {
+                return;
+            }
             let text = format!("{n} {}", "long ".repeat(20_000));
             let ours = [comment(&text, &text)];
             folder

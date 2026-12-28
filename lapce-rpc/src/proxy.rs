@@ -347,9 +347,10 @@ pub enum ProxyNotification {
     Review {
         base: Option<ReviewBase>,
     },
-    /// The files that have comments, whose texts the answers to a review tell of.
+    /// The files that have comments, whose texts the answers to a review tell of. Their paths are
+    /// from the root of the repository, with slashes, as the two machines can have other ones.
     CommentedFiles {
-        paths: Vec<PathBuf>,
+        paths: Vec<String>,
     },
     LspCancel {
         id: i32,
@@ -736,7 +737,7 @@ impl ProxyRpcHandler {
         self.notification(ProxyNotification::Review { base });
     }
 
-    pub fn commented_files(&self, paths: Vec<PathBuf>) {
+    pub fn commented_files(&self, paths: Vec<String>) {
         self.notification(ProxyNotification::CommentedFiles { paths });
     }
 

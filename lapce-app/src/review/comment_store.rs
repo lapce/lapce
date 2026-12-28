@@ -63,6 +63,8 @@ pub struct WorkComments {
     /// None till they are read.
     all: RwSignal<Option<Vec<Comment>>>,
     texts: Rc<RefCell<Texts>>,
+    /// What the work came from, as it was told last.
+    before: Rc<RefCell<Vec<WorkBefore>>>,
     to_disk: Sender<ToDisk>,
 }
 
@@ -89,19 +91,29 @@ impl CommentStore {
         clock: i64,
     ) -> WorkComments {
         let key = (machine, work.repository.clone(), work.name.clone());
-        let mut works = self.works.borrow_mut();
-        let entry = match works.entry(key.clone()) {
-            Entry::Occupied(known) => return known.get().clone(),
-            Entry::Vacant(entry) => entry,
+        let comments = match self.works.borrow_mut().entry(key.clone()) {
+            Entry::Occupied(known) => {
+                let known = known.get().clone();
+                let has_any = known.all.with_untracked(|all| {
+                    all.as_ref().is_some_and(|all| !all.is_empty())
+                });
+                if has_any || *known.before.borrow() == work.before {
+                    return known;
+                }
+                known
+            }
+            Entry::Vacant(entry) => entry
+                .insert(WorkComments {
+                    key: key.clone(),
+                    scope: self.scope,
+                    all: self.scope.create_rw_signal(None),
+                    texts: Rc::default(),
+                    before: Rc::default(),
+                    to_disk: self.to_disk.clone(),
+                })
+                .clone(),
         };
-        let comments = WorkComments {
-            key: key.clone(),
-            scope: self.scope,
-            all: self.scope.create_rw_signal(None),
-            texts: Rc::default(),
-            to_disk: self.to_disk.clone(),
-        };
-        entry.insert(comments.clone());
+        comments.before.replace(work.before.clone());
         let ahead = now() / 1000 - clock;
         let mut before = work.before.clone();
         for step in &mut before {
@@ -271,7 +283,6 @@ fn write_one(
     write: &Write,
 ) -> Result<(Vec<Comment>, Texts)> {
     let all = folder.join(work, &write.comments, &write.texts)?;
-    let mut texts = folder.texts(work, &all);
-    texts.retain(|id, _| !write.texts.contains_key(id));
+    let texts = folder.texts(work, &all, &write.texts);
     Ok((all, texts))
 }

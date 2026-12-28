@@ -64,6 +64,10 @@ struct Entry {
 
 /// The entries of a log, the last one first. A branch can have none.
 fn log_of(repo: &Repository, name: &str) -> Vec<Entry> {
+    // To read a log that is not there makes it, and git then writes one that nobody wants.
+    if !repo.reference_has_log(name).unwrap_or(false) {
+        return Vec::new();
+    }
     let Ok(log) = repo.reflog(name) else {
         return Vec::new();
     };
@@ -226,7 +230,12 @@ fn bases_own(
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, path::PathBuf, process::Command};
+    use std::{
+        collections::BTreeSet,
+        fs,
+        path::{Path, PathBuf},
+        process::Command,
+    };
 
     use lapce_rpc::source_control::{PieceOfWork, ReviewBase, WorkName};
 
@@ -524,6 +533,34 @@ mod tests {
             .map(|before| before.until)
             .collect();
         assert_eq!(until[..2], [repo.now, second]);
+    }
+
+    fn files_in(folder: &Path) -> BTreeSet<PathBuf> {
+        let entries = fs::read_dir(folder).unwrap().flatten();
+        let below = |entry: fs::DirEntry| match entry.path() {
+            path if path.is_dir() => files_in(&path),
+            path => [path].into(),
+        };
+        entries.flat_map(below).collect()
+    }
+
+    /// git goes on with a log that is there, and a branch cannot be named as the folder of one.
+    #[test]
+    fn a_look_makes_no_log() {
+        let mut repo = Repo::new();
+        repo.git("switch -q --orphan feature");
+        let git = repo.root.join(".git");
+        let before = files_in(&git);
+        repo.work();
+        assert_eq!(files_in(&git), before);
+        repo.git("checkout -q -b feature/one");
+        repo.commit();
+
+        repo.git("config core.logAllRefUpdates false");
+        fs::remove_dir_all(git.join("logs")).unwrap();
+        let before = files_in(&git);
+        repo.work();
+        assert_eq!(files_in(&git), before);
     }
 
     #[test]

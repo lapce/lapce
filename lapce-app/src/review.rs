@@ -39,7 +39,7 @@ use crate::{
 pub const UNCOMMITTED: &str = "HEAD";
 
 /// The id of the text on disk of each file that has comments, if it is there.
-type Texts = HashMap<PathBuf, Option<String>>;
+type Texts = HashMap<String, Option<String>>;
 
 pub type ReviewAnswer = Result<Arc<Review>, ReviewError>;
 
@@ -105,21 +105,24 @@ impl ReviewData {
         let work: RwSignal<Option<Option<PieceOfWork>>> = cx.create_rw_signal(None);
         let comments: RwSignal<Option<WorkComments>> = cx.create_rw_signal(None);
         let texts: RwSignal<Texts> = cx.create_rw_signal(HashMap::new());
-        let commented = cx.create_memo(move |_| {
-            let all = comments.get().and_then(|comments| comments.all().get());
-            let (Some(Some(work)), Some(all)) = (work.get(), all) else {
-                return BTreeSet::new();
-            };
-            let mut paths = BTreeSet::new();
-            for about in all.iter().flat_map(|comment| &comment.about) {
-                if about.side == CommentSide::New {
-                    paths.insert(work.root.join(&about.path));
-                    // One that was renamed is told of by the name it has now, too.
-                    paths.extend(file_now(&work.root, about, &texts.get(), review));
+        let commented =
+            cx.create_memo(move |_| {
+                let all = comments.get().and_then(|comments| comments.all().get());
+                let (Some(Some(work)), Some(all)) = (work.get(), all) else {
+                    return BTreeSet::new();
+                };
+                let mut paths = BTreeSet::new();
+                for about in all.iter().flat_map(|comment| &comment.about) {
+                    if about.side == CommentSide::New {
+                        paths.insert(about.path.clone());
+                        // One that was renamed is told of by the name it has now, too.
+                        paths.extend(texts.with(|texts| {
+                            file_now(&work.root, about, texts, review)
+                        }));
+                    }
                 }
-            }
-            paths
-        });
+                paths
+            });
         let proxy = main_split.common.proxy.clone();
         cx.create_effect(move |before: Option<bool>| {
             let paths = commented.get();
@@ -193,7 +196,7 @@ impl ReviewData {
         &self,
         base: &ReviewBase,
         review: &Result<Review, ReviewError>,
-        texts: &[(PathBuf, Option<String>)],
+        texts: &[(String, Option<String>)],
     ) {
         if self.base.with_untracked(|now| now.as_ref() != Some(base)) {
             return;
@@ -244,8 +247,9 @@ impl ReviewData {
         self.comments.get()
     }
 
-    /// The file that the new side of a comment is about, by the name it has now.
-    pub fn file_of(&self, about: &About) -> Option<PathBuf> {
+    /// The file that the new side of a comment is about, by the name it has now. As in a comment it
+    /// is from the root of the repository, with slashes.
+    pub fn file_of(&self, about: &About) -> Option<String> {
         let work = self.work.get()??;
         self.texts
             .with(|texts| file_now(&work.root, about, texts, self.review))
@@ -253,8 +257,8 @@ impl ReviewData {
 
     /// The id of the text that a file with comments has on disk, None if that is not told or it is
     /// not there.
-    pub fn text_of(&self, path: &Path) -> Option<String> {
-        self.texts.with(|texts| texts.get(path).cloned().flatten())
+    pub fn text_of(&self, file: &str) -> Option<String> {
+        self.texts.with(|texts| texts.get(file).cloned().flatten())
     }
 
     pub fn open(&self, file: &ReviewFile) {
@@ -337,22 +341,30 @@ fn file_now(
     about: &About,
     texts: &Texts,
     review: RwSignal<Option<ReviewAnswer>>,
-) -> Option<PathBuf> {
-    let path = root.join(&about.path);
+) -> Option<String> {
     // Till it is told it is taken to be there.
-    if texts.get(&path).is_none_or(Option::is_some) {
-        return Some(path);
+    if texts.get(&about.path).is_none_or(Option::is_some) {
+        return Some(about.path.clone());
     }
-    let in_base = root.join(about.base_path.as_ref()?);
+    let in_base = about.base_path.as_ref()?;
     review.with(|review| {
         let files = &review.as_ref()?.as_ref().ok()?.files;
         files.iter().find_map(|file| match &file.diff {
-            FileDiff::Renamed { old, new, .. } if *old == in_base => {
-                Some(new.clone())
+            FileDiff::Renamed { old, new, .. }
+                if name_in(root, old).as_ref() == Some(in_base) =>
+            {
+                name_in(root, new)
             }
             _ => None,
         })
     })
+}
+
+/// The name of the file at `path` in the repository at `root`, which can be of another system.
+fn name_in(root: &Path, path: &Path) -> Option<String> {
+    let names = path.strip_prefix(root).ok()?.iter();
+    let names: Option<Vec<_>> = names.map(|name| name.to_str()).collect();
+    Some(names?.join("/"))
 }
 
 fn version_of(review: &Review) -> String {
