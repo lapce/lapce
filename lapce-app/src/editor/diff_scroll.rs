@@ -544,7 +544,9 @@ impl DiffScroll {
     /// Both views stand still.
     fn note_first_line(&self) {
         let top = self.view_origin(Side::Right).y;
-        let is_there = |held: Held| (held.at - top).abs() < ROUNDING;
+        // The row of a caret is held for the way there alone.
+        let is_there =
+            |held: Held| held.into_row >= 0.0 && (held.at - top).abs() < ROUNDING;
         if !self.held.get().is_some_and(is_there) {
             let line_height = self.sides[1].line_height();
             let rows = self.held_in.borrow();

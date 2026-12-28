@@ -133,8 +133,12 @@ impl EditorData {
             first.sent_to.set(None);
         }
         let doc = self.doc().buffer_id;
-        let is_there =
-            |held: Held| held.doc == doc && (held.at - view.y0).abs() < ROUNDING;
+        // The row of a caret is held for the way there alone.
+        let is_there = |held: Held| {
+            held.doc == doc
+                && held.into_row >= 0.0
+                && (held.at - view.y0).abs() < ROUNDING
+        };
         if first.is_going.get()
             || view.height() <= 0.0
             || self.diff_rows().is_some()
@@ -148,8 +152,15 @@ impl EditorData {
     /// The start of the first row in view, and how much of the row is above it. None at the top.
     pub fn first_row(&self) -> Option<(usize, f64)> {
         let held = self.first_line.held.get()?;
-        let is_of_this = held.doc == self.doc().buffer_id;
-        (is_of_this && held.at > 0.0).then_some((held.offset, held.into_row))
+        if held.doc != self.doc().buffer_id || held.at <= 0.0 {
+            return None;
+        }
+        if held.into_row >= 0.0 {
+            return Some((held.offset, held.into_row));
+        }
+        let top = self.first_line_top()?;
+        let (offset, into_row) = self.row_at(top);
+        (top > 0.0).then_some((offset, into_row))
     }
 
     /// The row that stays at its height when the lines around it become others: the caret's if it is
@@ -203,13 +214,19 @@ impl EditorData {
         }));
     }
 
-    fn hold(&self, y0: f64) {
+    /// The start of the first row of a view at `y0`, and how much of the row is above it.
+    fn row_at(&self, y0: f64) -> (usize, f64) {
         // Of a row above no more is in view than can be from rounding.
         let row = ((y0 + ROUNDING) / self.line_height()).max(0.0) as usize;
         let into_row = (y0 - row as f64 * self.line_height()).max(0.0);
+        (self.editor.offset_of_vline(VLine(row)), into_row)
+    }
+
+    fn hold(&self, y0: f64) {
+        let (offset, into_row) = self.row_at(y0);
         self.first_line.held.set(Some(Held {
             doc: self.doc().buffer_id,
-            offset: self.editor.offset_of_vline(VLine(row)),
+            offset,
             into_row,
             at: y0,
         }));

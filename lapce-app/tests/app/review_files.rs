@@ -895,3 +895,50 @@ pub fn a_file_without_its_text_comes_to_the_front_and_turns_later() {
     set_loaded(&lapce, true);
     wait_for(&mut lapce, is("a.txt", true, 100, 95));
 }
+
+pub fn the_first_lines_in_view_are_the_same_each_time_review_is_on() {
+    let mut lapce = start(files(&["a.txt"], &["same.txt"]));
+    open(&mut lapce, "a.txt");
+    for is_in_sight in [true, true, false, false] {
+        turn_on(&mut lapce);
+        wait_for_the_answer(&mut lapce);
+        wait_for(&mut lapce, is("a.txt", true, 100, 95));
+        if !is_in_sight {
+            go_to(&mut lapce, "same.txt", None, true);
+        }
+        turn_off(&mut lapce);
+        if !is_in_sight {
+            show_tab(&mut lapce, 0);
+        }
+        wait_for(&mut lapce, is("a.txt", false, 100, 95));
+    }
+}
+
+/// The view goes by its first line once it is there, as after a scroll.
+pub fn what_is_expanded_after_a_turn_is_in_view() {
+    let old: String = (1..=2000).map(|n| format!("{n}\n")).collect();
+    let new = old
+        .replace("\n20\n", "\ntwenty\n")
+        .replace("\n1500\n", "\nfifteen\n");
+    let fixture = Fixture::new()
+        .file("a.txt", &old)
+        .git("main", &[("a.txt", &new)]);
+    let mut lapce = start(fixture);
+    turn_on(&mut lapce);
+    wait_for_the_answer(&mut lapce);
+    go_to(&mut lapce, "a.txt", None, true);
+    wait_for_kind(&mut lapce, "a.txt", true);
+    lapce.press_key("J", &["shift"]);
+    lapce.settle();
+    turn_off(&mut lapce);
+    wait_for_kind(&mut lapce, "a.txt", false);
+    turn_on(&mut lapce);
+    wait_for_kind(&mut lapce, "a.txt", true);
+    // The first row in view stands for the lines from 24 on.
+    let first = read_first_tab(&lapce, shown_of).unwrap().first;
+    assert_eq!(first, None);
+    lapce.click_node("Label value=\"Expand All\"");
+    lapce.settle();
+    let first = read_first_tab(&lapce, shown_of).unwrap().first;
+    assert_eq!(first, Some(24));
+}
