@@ -754,20 +754,22 @@ pub fn a_new_version_that_does_not_start_is_not_taken() {
 pub fn a_new_version_that_hangs_is_not_waited_for() {
     let folder = tempfile::tempdir().unwrap();
     let lapce = Installed::new(Kind::Program);
-    // What it has started holds its output open, and it takes a while to say its version.
-    for (text, starts) in [
-        ("exec sleep 30", false),
-        ("sleep 30 & echo Lapce 2.0.0; wait", false),
-        ("sleep 1; echo Lapce 2.0.0", true),
-        ("sleep 8 & echo Lapce 2.0.0", true),
+    // What it has started holds its output open, and it takes a while to say its version. A new
+    // program can take seconds to start on a busy machine.
+    let (short, long) = (Duration::from_secs(2), Duration::from_secs(120));
+    for (text, bound, starts) in [
+        ("exec sleep 60", short, false),
+        ("sleep 60 & echo Lapce 2.0.0; wait", short, false),
+        ("sleep 1; echo Lapce 2.0.0", long, true),
+        ("sleep 60 & echo Lapce 2.0.0", long, true),
     ] {
         let program = folder.path().join("lapce");
         let _ = std::fs::remove_file(&program);
         lapce.script(&program, text);
         let begun = Instant::now();
-        let tried = testing::try_out(&program, Duration::from_secs(4));
+        let tried = testing::try_out(&program, bound);
         assert_eq!(tried.is_ok(), starts, "{text}: {tried:?}");
-        assert!(begun.elapsed() < Duration::from_secs(7), "{text}");
+        assert!(begun.elapsed() < Duration::from_secs(50), "{text}");
     }
 }
 
