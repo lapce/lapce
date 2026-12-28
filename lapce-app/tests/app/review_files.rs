@@ -942,3 +942,101 @@ pub fn what_is_expanded_after_a_turn_is_in_view() {
     let first = read_first_tab(&lapce, shown_of).unwrap().first;
     assert_eq!(first, Some(24));
 }
+
+/// The split that is active, from the left, and the files of each, with a star for a difference.
+fn splits(lapce: &Lapce) -> (usize, Vec<Vec<String>>) {
+    read_first_tab(lapce, |tab| {
+        let main_split = &tab.main_split;
+        let tabs = main_split.editor_tabs_in_layout_order();
+        let active = main_split.active_editor_tab.get_untracked().unwrap();
+        let active = tabs.iter().position(|(id, _)| *id == active).unwrap();
+        let name = |child: &EditorTabChild| {
+            let diffs = main_split.diff_editors.get_untracked();
+            let (doc, star) = match child {
+                EditorTabChild::DiffEditor(id) => (diffs[id].right.doc(), "*"),
+                EditorTabChild::Editor(id) => {
+                    let editor = main_split.editors.editor_untracked(*id);
+                    (editor.unwrap().doc(), "")
+                }
+                _ => panic!("another tab"),
+            };
+            let path = doc.file_path().unwrap();
+            format!("{}{star}", path.file_name().unwrap().to_str().unwrap())
+        };
+        let files = tabs.iter().map(|(_, tab)| {
+            tab.with_untracked(|tab| {
+                tab.children.iter().map(|(_, _, c)| name(c)).collect()
+            })
+        });
+        (active, files.collect())
+    })
+}
+
+fn show_split(lapce: &mut Lapce, at: usize) {
+    with_first_tab(lapce, move |tab| {
+        let tabs = tab.main_split.editor_tabs_in_layout_order();
+        tab.main_split.active_editor_tab.set(Some(tabs[at].0));
+    });
+    lapce.settle();
+}
+
+pub fn a_file_opens_in_review_in_the_split_it_would_open_in_without() {
+    let editors = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| {
+            let main_split = &tab.main_split;
+            (
+                main_split.editors.with_editors_untracked(|all| all.len()),
+                main_split.diff_editors.with_untracked(|all| all.len()),
+            )
+        })
+    };
+    let mut lapce = start(files(&["a.txt", "b.txt", "c.txt"], &[]));
+    open(&mut lapce, "a.txt");
+    lapce.run_command("Split Vertical");
+    show_split(&mut lapce, 1);
+    go_to(&mut lapce, "b.txt", None, true);
+    wait_for_kind(&mut lapce, "b.txt", false);
+    let has = |active: usize, files: [&[&str]; 2]| {
+        let owned = |files: &&[&str]| files.iter().map(|f| f.to_string()).collect();
+        (
+            active,
+            files.iter().map(owned).collect::<Vec<Vec<String>>>(),
+        )
+    };
+    assert_eq!(splits(&lapce), has(1, [&["a.txt"], &["a.txt", "b.txt"]]));
+    let before = editors(&lapce);
+    assert_eq!(before.1, 0);
+
+    turn_on(&mut lapce);
+    wait_for_the_answer(&mut lapce);
+    wait_for_kind(&mut lapce, "b.txt", true);
+    assert_eq!(splits(&lapce), has(1, [&["a.txt*"], &["a.txt", "b.txt*"]]));
+    // Of two that have it, the active one.
+    go_to(&mut lapce, "a.txt", None, false);
+    wait_for_kind(&mut lapce, "a.txt", true);
+    let all = [&["a.txt*"][..], &["a.txt*", "b.txt*"]];
+    assert_eq!(splits(&lapce), has(1, all));
+
+    show_split(&mut lapce, 0);
+    // One that another split has opens there, and there it is active,
+    go_to(&mut lapce, "b.txt", None, false);
+    wait_for_kind(&mut lapce, "b.txt", true);
+    assert_eq!(splits(&lapce), has(1, all));
+
+    turn_off(&mut lapce);
+    let all = [&["a.txt"][..], &["a.txt", "b.txt"]];
+    assert_eq!(splits(&lapce), has(1, all));
+    assert_eq!(editors(&lapce), before, "none is left over");
+
+    // but not for who asks for it in this one.
+    turn_on(&mut lapce);
+    wait_for_the_answer(&mut lapce);
+    show_split(&mut lapce, 0);
+    go_to(&mut lapce, "b.txt", None, true);
+    wait_for_kind(&mut lapce, "b.txt", true);
+    let (active, files) = splits(&lapce);
+    assert_eq!(
+        (active, files[0].join(" ")),
+        (0, "a.txt* b.txt*".to_string())
+    );
+}
