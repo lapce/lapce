@@ -214,21 +214,29 @@ impl KeyPress {
         })
     }
 
-    /// The press on a US layout of a key whose own character is a sign of an input method's: `、` is
-    /// on the backslash's key under macOS' Pinyin, whatever is held. Then the same key by its
-    /// character without Shift, with every modifier.
+    /// The press on a US layout of a key with a sign of an input method's: `、` is on the
+    /// backslash's key under macOS' Pinyin, whatever is held, and `（` on the 9's with Shift. Then
+    /// the same key by its character without Shift, with every modifier.
     fn us_sign(&self) -> Option<[KeyMapPress; 2]> {
         let KeyInput::Keyboard {
             physical,
+            logical: Key::Character(typed),
             key_without_modifiers: Key::Character(own),
             ..
         } = &self.key
         else {
             return None;
         };
+        // An accented letter is narrow, and is what a binding names.
+        let is_wide = |c: char| c.width() == Some(2);
         let own = own.chars().next()?;
-        // An accented letter is narrow, and is what a binding names. The dot has the width of one.
-        if own.width() != Some(2) && own != '·' {
+        let typed = typed.chars().next()?;
+        // Option types some of these signs on a US layout, and Shift the dot on a Spanish one.
+        let is_sign = is_wide(own)
+            || "·₩¥ˇˋˊ˙".contains(own)
+            || !self.mods.contains(Modifiers::ALT)
+                && (is_wide(typed) || "¥…—".contains(typed));
+        if !is_sign {
             return None;
         }
         let (_, alone, _) = US_KEYS.iter().find(|(code, ..)| code == physical)?;
@@ -1585,6 +1593,45 @@ mod tests {
         for us in ["Meta+Shift+[", "Meta+{"] {
             let us = KeyMapPress::parse(us).unwrap().remove(0);
             assert!(forms.contains(&us), "{us:?}: {forms:?}");
+        }
+    }
+
+    /// The layout under macOS' Pinyin types some signs with Shift alone.
+    #[test]
+    fn a_sign_that_shift_types_on_an_input_methods_layout_is_its_us_sign() {
+        let shift = Modifiers::SHIFT;
+        let cases = [
+            (Code::Digit4, "¥", "4", shift, "$"),
+            (Code::Digit6, "……", "6", shift, "^"),
+            (Code::Digit9, "（", "9", shift, "("),
+            (Code::Minus, "——", "-", shift | Modifiers::CONTROL, "Ctrl+_"),
+            // Zhuyin's tones, and the key of the backquote in Korean.
+            (Code::Digit3, "ˇ", "ˇ", Modifiers::META, "Meta+3"),
+            (Code::Backquote, "₩", "₩", Modifiers::CONTROL, "Ctrl+`"),
+        ];
+        for (code, logical, own, mods, us) in cases {
+            let press = press(code, chr(logical), chr(own), mods);
+            let us = KeyMapPress::parse(us).unwrap().remove(0);
+            let forms = press.forms_by(Os::MacOs, false, false);
+            assert!(forms.contains(&us), "{logical}: {forms:?}");
+            assert_eq!(press.recorded_on(Os::MacOs, false), Some(us));
+        }
+    }
+
+    /// A US layout types `¥` with Option, and a Spanish one `·` with Shift.
+    #[test]
+    fn a_sign_of_a_western_layout_is_itself() {
+        let cases = [
+            (Code::KeyY, "¥", "y", Modifiers::ALT),
+            (Code::Semicolon, "…", ";", Modifiers::ALT),
+            (Code::Digit3, "·", "3", Modifiers::SHIFT),
+        ];
+        for (code, logical, own, mods) in cases {
+            let press = press(code, chr(logical), chr(own), mods);
+            let by_itself = KeyMapPress::parse(logical).unwrap().remove(0);
+            assert_eq!(press.recorded_on(Os::MacOs, false), Some(by_itself));
+            let number = KeyMapPress::parse("#").unwrap().remove(0);
+            assert!(!press.forms_by(Os::MacOs, false, false).contains(&number));
         }
     }
 
