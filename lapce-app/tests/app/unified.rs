@@ -58,11 +58,11 @@ struct Seat {
 
 fn seat_of(tab: &WindowTabData) -> Seat {
     let editor = active(tab);
-    let offset = editor.cursor().with_untracked(|cursor| cursor.offset());
+    let (offset, affinity) = editor
+        .cursor()
+        .with_untracked(|cursor| (cursor.offset(), cursor.affinity()));
     let (line, col) = editor.editor.offset_to_line_col(offset);
-    let row = editor
-        .editor
-        .rvline_of_offset(offset, CursorAffinity::Backward);
+    let row = editor.editor.rvline_of_offset(offset, affinity);
     let row = editor.drawn_row(row).expect("a shown line");
     let view = editor.viewport().get_untracked();
     let y = row as f64 * line_height(&editor) - view.y0;
@@ -1065,11 +1065,32 @@ pub fn the_caret_keeps_its_height_far_into_a_wrapped_line() {
     go_to(&mut lapce, "a.txt", Some(100), true);
     wait_for_kind(&mut lapce, "a.txt", true);
     put_caret(&mut lapce, Side::Right, 100, 320);
-    let wanted = seat(&lapce);
-    for step in 1..=6 {
-        lapce.press_key("s", &[]);
-        lapce.settle();
-        assert_near(&seat(&lapce), &wanted, &format!("step {step}"));
+    // Where a line wraps, a caret is in the row before or in the one after.
+    let affinities = [CursorAffinity::Backward, CursorAffinity::Forward];
+    for at_the_end in [None].into_iter().chain(affinities.map(Some)) {
+        if let Some(affinity) = at_the_end {
+            lapce.press_key("End", &[]);
+            with_first_tab(&mut lapce, move |tab| {
+                active(tab).cursor().update(|cursor| {
+                    cursor.set_offset(cursor.offset(), affinity, false, false)
+                });
+            });
+            lapce.settle();
+        }
+        let wanted = seat(&lapce);
+        for step in 1..=6 {
+            lapce.press_key("s", &[]);
+            lapce.settle();
+            let what = format!("{at_the_end:?}, step {step}");
+            assert_near(&seat(&lapce), &wanted, &what);
+            // It is of the same row then, once that wraps there again.
+            if let Some(affinity) = at_the_end {
+                let now = read_first_tab(&lapce, |tab| {
+                    active(tab).cursor().with_untracked(|c| c.affinity())
+                });
+                assert_eq!(now, affinity, "{what}");
+            }
+        }
     }
 }
 

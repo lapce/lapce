@@ -590,9 +590,9 @@ impl DiffEditorData {
     /// Puts the caret of a view that comes to the front on a line of a side, with the mode that it
     /// has in `from`.
     fn put_caret(&self, from: &EditorData, (side, line, col): (Side, usize, usize)) {
+        let affinity = from.cursor().with_untracked(Cursor::affinity);
         let put = |editor: &EditorData, line: usize| {
             let offset = editor.editor.offset_of_line_col(line, col);
-            let affinity = CursorAffinity::Backward;
             let last = editor.editor.rope_text().offset_line_end(offset, false);
             let is_insert =
                 !from.is_modal() || from.cursor().with_untracked(Cursor::is_insert);
@@ -680,7 +680,7 @@ impl DiffEditorData {
         }
         let offset = self.caret_in_the_file();
         let mut cursor = self.editor_in_front().cursor().get_untracked();
-        cursor.set_offset(offset, CursorAffinity::Backward, false, false);
+        cursor.set_offset(offset, cursor.affinity(), false, false);
         self.right.move_caret_along(cursor);
         self.focus_right.set(true);
     }
