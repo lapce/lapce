@@ -827,6 +827,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("tab_goes_by_the_replace_field_where_it_is_open", crate::find_bar::tab_goes_by_the_replace_field_where_it_is_open),
     Test::headless_only("a_button_of_the_find_bar_is_pressed_by_key", crate::find_bar::a_button_of_the_find_bar_is_pressed_by_key),
     Test::headless_only("tab_goes_from_the_search_field_to_its_results", crate::find_bar::tab_goes_from_the_search_field_to_its_results),
+    Test::headless_only("enter_on_a_result_goes_to_its_line", crate::find_bar::enter_on_a_result_goes_to_its_line),
     Test::headless_only("a_click_on_a_result_is_where_the_arrow_keys_go_on_from", crate::find_bar::a_click_on_a_result_is_where_the_arrow_keys_go_on_from),
     Test::headless_only("the_results_of_a_search_are_gone_through_by_key", crate::find_bar::the_results_of_a_search_are_gone_through_by_key),
     Test::headless_only("a_click_on_a_switch_leaves_the_keys_to_the_field", crate::find_bar::a_click_on_a_switch_leaves_the_keys_to_the_field),
@@ -5752,7 +5753,7 @@ fn node_by_id(outline: &str, id: u64) -> String {
 }
 
 /// The window's pixels. Headless only.
-struct Screenshot {
+pub struct Screenshot {
     width: usize,
     height: usize,
     channels: usize,
@@ -5760,7 +5761,7 @@ struct Screenshot {
 }
 
 impl Screenshot {
-    fn take(lapce: &mut Lapce) -> Screenshot {
+    pub fn take(lapce: &mut Lapce) -> Screenshot {
         let path = lapce.fixture.profile().join("screenshot.png");
         lapce.save_screenshot(&path);
         let decoder = png::Decoder::new(std::fs::File::open(&path).unwrap());
@@ -5776,7 +5777,7 @@ impl Screenshot {
     }
 
     /// The pixel at `x`, `y`, rounded, or `None` outside the window.
-    fn at(&self, x: f64, y: f64) -> Option<[u8; 3]> {
+    pub fn at(&self, x: f64, y: f64) -> Option<[u8; 3]> {
         let (x, y) = (x.round() as usize, y.round() as usize);
         if x >= self.width || y >= self.height {
             return None;

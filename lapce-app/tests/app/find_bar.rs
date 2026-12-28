@@ -7,8 +7,8 @@ use lapce_core::{cursor::CursorAffinity, selection::Selection};
 use crate::{
     driver::{Fixture, Lapce, bounds, has_node, nodes},
     tests::{
-        active_editor_text, open_a_diff_editor, open_confirmed, read_first_tab,
-        turn_wheel, with_first_tab,
+        Screenshot, active_editor_text, open_a_diff_editor, open_confirmed,
+        read_first_tab, turn_wheel, with_first_tab,
     },
 };
 
@@ -454,6 +454,12 @@ pub fn tab_goes_from_the_search_field_to_its_results() {
     goes_there_and_back(&mut lapce, &[&field[..], &SWITCHES, &[RESULTS]].concat());
     let text = text_in(&lapce, |tab| tab.global_search.editor.clone());
     assert_eq!(text, "alpha");
+
+    assert_eq!(tabbed(&mut lapce, &[], 4)[3], RESULTS);
+    lapce.press_key("Tab", &[]);
+    assert_ne!(focused(&mut lapce), RESULTS);
+    let text = text_in(&lapce, |tab| tab.global_search.editor.clone());
+    assert_eq!(text, "alpha", "after a Tab on the results");
 }
 
 pub fn the_results_of_a_search_are_gone_through_by_key() {
@@ -554,9 +560,10 @@ pub fn a_click_on_a_result_is_where_the_arrow_keys_go_on_from() {
             .filter_map(|node| {
                 let name = node.split('"').nth(1)?.to_string();
                 let (left, top, _, height) = bounds(node)?;
+                let middle = top + height / 2.0;
                 let is_in_list =
-                    left >= x && left < x + w && top > y && top + height < y + h;
-                is_in_list.then_some((name, top + height / 2.0))
+                    left >= x && left < x + w && middle > y && middle < y + h;
+                is_in_list.then_some((name, middle))
             })
             .collect()
     };
@@ -574,10 +581,61 @@ pub fn a_click_on_a_result_is_where_the_arrow_keys_go_on_from() {
     let still = after.iter().any(|(n, _)| *n == name);
     assert!(still, "{name} shows still: {after:?}");
 
-    // Its match is the row below it.
-    let below = after.iter().find(|(n, _)| *n == next).unwrap().1
-        + (at - before[before.len() / 2 - 1].1) / 2.0;
-    lapce.click_at(x + 100.0, below);
+    let shot = Screenshot::take(&mut lapce);
+    let colour = |name: &str| {
+        let row = after.iter().find(|(n, _)| n == name).unwrap();
+        shot.at(x + w - 30.0, row.1).unwrap()
+    };
+    assert_ne!(colour(&next), colour(&name), "the selected row's colour");
+
+    // Two rows for each file above the folded one.
+    for _ in 0..31 {
+        lapce.press_key("ArrowUp", &[]);
+    }
     lapce.settle();
-    assert_eq!(selected(&lapce), Some((next, true)));
+    let above = shown(&mut lapce);
+    assert!(above.iter().all(|(n, _)| *n != name), "{name} is far below");
+    let (top, is_match) = selected(&lapce).unwrap();
+    assert!(
+        !is_match && above.iter().any(|(n, _)| *n == top),
+        "{top}: {above:?}"
+    );
+
+    // A file's match is the row below it.
+    let (name, at) = above[above.len() / 2].clone();
+    let row = (above[above.len() / 2 + 1].1 - at) / 2.0;
+    lapce.click_at(x + 100.0, at + row);
+    lapce.settle();
+    assert_eq!(selected(&lapce), Some((name, true)));
+}
+
+pub fn enter_on_a_result_goes_to_its_line() {
+    let mut lapce = with_results();
+    assert_eq!(tabbed(&mut lapce, &[], 4)[3], RESULTS);
+    let is_there = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| {
+            let row = tab.global_search.selected.get_untracked();
+            row.is_some_and(|row| {
+                row.path.ends_with("a.txt") && row.found.is_some_and(|f| f.0 == 3)
+            })
+        })
+    };
+    for _ in 0..5 {
+        if !is_there(&lapce) {
+            lapce.press_key("ArrowDown", &[]);
+        }
+    }
+    assert!(is_there(&lapce));
+    lapce.press_key("Enter", &[]);
+    lapce.wait_until_app("a.txt is open with the caret in it", |lapce| {
+        read_first_tab(lapce, |tab| {
+            let path = tab.main_split.active_path();
+            path.is_some_and(|path| path.ends_with("a.txt"))
+        })
+    });
+    lapce.settle();
+    let caret = read_first_tab(&lapce, |tab| {
+        active_editor(tab).cursor().with_untracked(|c| c.offset())
+    });
+    assert_eq!(caret, "alpha\nbeta\n".len());
 }
