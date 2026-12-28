@@ -20,6 +20,7 @@
 - Quit asks once about the unsaved text of all windows and can save it all. It says whether what is not saved is there at the next start
 - Escape closes a question, as Cancel does
 - A window without a folder keeps its unsaved text, untitled files too, for the next such window: over a restart, and where a folder is opened in it. The text was lost
+- A window that is closed while others are open keeps its unsaved text: it is there when its folder is opened again, or in the next window without a folder. It was lost without a question
 - The mouse wheel glides, and a step of it goes as far as in a browser: 120 pixels on Linux, 100 on Windows, where the system's setting counts, and on macOS about twice as far as before. With Shift it goes sideways
 - A swipe stays in the list or editor it began over, and near an axis on that axis. On Wayland the text goes on after a swipe on a touchpad
 - The wheel over the line numbers and over the hidden lines of a diff scrolls as over the text

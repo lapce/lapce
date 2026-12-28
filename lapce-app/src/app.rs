@@ -381,9 +381,11 @@ impl AppData {
                     .try_update(|windows| windows.remove(&window_id))
                     .unwrap();
                 if let Some(window_data) = window_data {
-                    if is_last {
-                        for (_, tab) in window_data.window_tabs.get_untracked() {
-                            db.put_back_unsaved_tabs(&tab);
+                    for (_, tab) in window_data.window_tabs.get_untracked() {
+                        db.put_back_unsaved_tabs(&tab);
+                        // The last window's are stored above, before Lapce can end.
+                        if !is_last && let Err(err) = db.save_window_tab(tab) {
+                            tracing::error!("{:?}", err);
                         }
                     }
                     window_data.shutdown_proxies();
