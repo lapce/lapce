@@ -10473,7 +10473,7 @@ fn opening_a_file_from_the_explorer_stays_within_its_work_budget() {
     within_budget(
         &mut lapce,
         "opening a file from the explorer",
-        [("effect_runs", 417), ("restyles", 203), ("layouts", 5)],
+        [("effect_runs", 376), ("restyles", 190), ("layouts", 6)],
     );
 }
 

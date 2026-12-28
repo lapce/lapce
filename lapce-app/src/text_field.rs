@@ -26,6 +26,7 @@ pub struct TextField {
     target: FocusTarget,
     common: Rc<CommonData>,
     is_multiline: bool,
+    begins_at_end: bool,
 }
 
 impl TextField {
@@ -57,12 +58,19 @@ impl TextField {
             target,
             common,
             is_multiline: false,
+            begins_at_end: false,
         }
     }
 
     /// Makes it a field of several lines, as high as its text or its style.
     pub fn multiline(mut self) -> Self {
         self.is_multiline = true;
+        self
+    }
+
+    /// Has the caret after the text that is there, and not before it.
+    pub fn caret_at_end(mut self) -> Self {
+        self.begins_at_end = true;
         self
     }
 }
@@ -86,6 +94,9 @@ impl IntoView for TextField {
             let handle = input.handle();
             (input.into_any(), handle, Role::TextInput)
         };
+        if self.begins_at_end {
+            handle.move_to_end();
+        }
         let config = self.common.config;
         let common = self.common.clone();
         let name = self.name;

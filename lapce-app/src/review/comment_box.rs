@@ -94,11 +94,29 @@ impl CommentLayer {
 }
 
 impl IntoView for CommentLayer {
-    type V = Clip;
-    type Intermediate = Clip;
+    type V = Stack;
+    type Intermediate = Stack;
 
-    fn into_intermediate(self) -> Clip {
-        let Self { editor } = self;
+    fn into_intermediate(self) -> Stack {
+        let comments = self.editor.comments;
+        let has_comments = Memo::new(move |_| comments.with(Option::is_some));
+        Stack::new()
+            // A file has none while review is off.
+            .children_from(
+                move || has_comments.get(),
+                move |has_comments| match has_comments {
+                    true => self.boxes().into_any(),
+                    false => Empty::new().into_any(),
+                },
+            )
+            .style(|s| s.absolute().size_full().pointer_events_none())
+            .debug_name("Comments")
+    }
+}
+
+impl CommentLayer {
+    fn boxes(&self) -> impl View + use<> {
+        let editor = self.editor.clone();
         let of = editor.clone();
         let each = move || {
             let Some((rows, side)) = of.tracked_diff_rows() else {
@@ -142,7 +160,6 @@ impl IntoView for CommentLayer {
                     .pointer_events_none()
                     .apply_if(!is_there, |s| s.hide())
             })
-            .debug_name("Comments")
     }
 }
 
@@ -421,6 +438,7 @@ impl CommentBox {
             common.clone(),
         )
         .multiline()
+        .caret_at_end()
         .style(move |s| {
             let config = config.get();
             let dim = config.color(LapceColor::PANEL_FOREGROUND_DIM);

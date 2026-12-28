@@ -1,7 +1,11 @@
 //! A file by itself that shows comments, while review is on. It is a file like any other until it
 //! has one: from then on its rows are those of a difference without a change.
 
-use std::{cell::RefCell, fmt, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    fmt,
+    rc::Rc,
+};
 
 use floem::reactive::{Effect, Scope, SignalGet, SignalUpdate, SignalWith};
 use lapce_core::buffer::{
@@ -18,9 +22,17 @@ use super::{
 use crate::{main_split::dispose_after_update, review::commented::CommentsShown};
 use lapce_rpc::buffer::BufferId;
 
-/// What there is while it shows some.
 #[derive(Clone, Default)]
-pub struct CommentedFile(Rc<RefCell<Option<Shown>>>);
+pub struct CommentedFile(Rc<Commentable>);
+
+#[derive(Default)]
+struct Commentable {
+    follows_review: Cell<bool>,
+    /// What there is while review is on.
+    cx: Cell<Option<Scope>>,
+    /// What there is while it shows some.
+    shown: RefCell<Option<Shown>>,
+}
 
 struct Shown {
     cx: Scope,
@@ -44,19 +56,41 @@ impl EditorData {
             .content
             .with_untracked(|content| content.is_local())
             || self.diff_editor_id.get_untracked().is_some()
-            || self.comments.with_untracked(Option::is_some)
+            || self.commented_file.0.follows_review.replace(true)
         {
             return;
         }
-        let cx = self.scope;
+        let editor = self.clone();
+        self.scope.create_effect(move |was_on: Option<bool>| {
+            let is_on = editor.common.is_reviewing();
+            if is_on != was_on.unwrap_or_default() {
+                Effect::untrack(|| match is_on {
+                    true => editor.take_comments(),
+                    false => editor.leave_comments(),
+                });
+            }
+            is_on
+        });
+    }
+
+    fn leave_comments(&self) {
+        self.leave_rows_of_comments();
+        self.comments.set(None);
+        if let Some(cx) = self.commented_file.0.cx.take() {
+            dispose_after_update(cx);
+        }
+    }
+
+    fn take_comments(&self) {
+        let cx = self.scope.create_child();
+        self.commented_file.0.cx.set(Some(cx));
         let doc = self.doc_signal();
-        let common = self.common.clone();
         let comments = CommentsShown::new(
             cx,
             self.id(),
-            common.commented,
+            self.common.commented,
             [doc, doc],
-            move |side| side == Side::Right && common.is_reviewing(),
+            |side| side == Side::Right,
             move |_, stamp| {
                 let doc = doc.get();
                 stamp == (doc.buffer_id, doc.buffer.with(|buffer| buffer.rev()))
@@ -98,7 +132,7 @@ impl EditorData {
         let rows = rows(cx, changes.read_only(), commented, sides, || true);
         let sides = sides.map(EditorData::clone);
         let scroll = DiffScroll::new(cx, sides, rows, || true);
-        self.commented_file.0.replace(Some(Shown {
+        self.commented_file.0.shown.replace(Some(Shown {
             cx,
             of: self.doc().buffer_id,
             scroll: scroll.clone(),
@@ -132,12 +166,11 @@ impl EditorData {
             return;
         };
         let doc = self.doc().buffer_id;
-        let is_of_this =
-            matches!(&*self.commented_file.0.borrow(), Some(of) if of.of == doc);
+        let is_of_this = matches!(&*self.commented_file.0.shown.borrow(), Some(of) if of.of == doc);
         let row = is_of_this.then(|| self.row_that_stays().unwrap_or_default());
         scroll.stop();
         self.kind.set(EditorViewKind::Normal);
-        if let Some(shown) = self.commented_file.0.take() {
+        if let Some(shown) = self.commented_file.0.shown.take() {
             dispose_after_update(shown.cx);
         }
         match row {
@@ -156,7 +189,7 @@ impl EditorData {
 
     /// The scroll of a file while it shows comments.
     pub(super) fn scroll_of_comments(&self) -> Option<DiffScroll> {
-        let own = self.commented_file.0.borrow();
+        let own = self.commented_file.0.shown.borrow();
         own.as_ref().map(|shown| shown.scroll.clone())
     }
 }

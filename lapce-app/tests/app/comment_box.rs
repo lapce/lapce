@@ -125,7 +125,7 @@ fn a_box_is_written_in(fixture: Fixture) {
         lapce.settle();
         let now = texts(&lapce);
         assert_eq!(now.len(), i + 1, "{view:?}: it is the same one");
-        assert!(now[i].contains('!'), "{view:?}: {now:?}");
+        assert!(now[i].ends_with("x!"), "{view:?}: {now:?}");
         lapce.press_command_key("Enter", &[]);
         lapce.settle();
         assert!(!is_open(&lapce), "{view:?}");
@@ -355,7 +355,7 @@ pub fn a_letter_in_a_box_counts_no_row_anew() {
     });
     lapce.type_keys("ab c");
     lapce.settle();
-    assert_eq!(texts(&lapce), ["why", "ab cwhy"]);
+    assert_eq!(texts(&lapce), ["why", "whyab c"]);
     assert_eq!(lapce.with_app(|_| RAN.take()), [""; 0]);
     press(&mut lapce, "Enter");
     assert_eq!(lapce.with_app(|_| RAN.take()), ["rows"]);
