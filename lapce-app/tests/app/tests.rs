@@ -927,6 +927,7 @@ pub const ALL: &[Test] = &[
         "a_server_that_wants_no_saves_is_told_of_none",
         a_server_that_wants_no_saves_is_told_of_none,
     ),
+    Test::headless_only("ctrl_space_asks_for_completions_at_the_caret", ctrl_space_asks_for_completions_at_the_caret),
     Test::headless_only("a_server_that_is_ready_after_a_letter_is_asked_for_its_completion", a_server_that_is_ready_after_a_letter_is_asked_for_its_completion),
     Test::headless_only("a_server_that_is_ready_after_the_caret_has_left_is_asked_nothing", a_server_that_is_ready_after_the_caret_has_left_is_asked_nothing),
     Test::headless_only("a_list_of_completions_stays_as_another_server_starts", a_list_of_completions_stays_as_another_server_starts),
@@ -9414,6 +9415,45 @@ fn wait_for_completions(lapce: &mut Lapce) {
             completion.with_untracked(|c| !c.filtered_items.is_empty())
         })
     });
+}
+
+fn ctrl_space_asks_for_completions_at_the_caret() {
+    use crate::language_server::Script;
+    let script = Script::new()
+        .completion("zero", "zero_inserted")
+        .completion("alphabet", "alphabet");
+    let fixture = Fixture::new().file("a.txt", "alpha\n");
+    let mut lapce = Lapce::start(fixture.language_server(script));
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.focus_editor();
+    let labels = |lapce: &Lapce| {
+        use floem::reactive::SignalWith;
+        with_active_editor(lapce, |editor| {
+            let completion = editor.common.completion;
+            completion.with_untracked(|c| {
+                let items = c.filtered_items.iter();
+                items.map(|i| i.item.label.clone()).collect::<Vec<_>>()
+            })
+        })
+    };
+    // Where no word is.
+    assert!(labels(&lapce).is_empty());
+    lapce.press_key("Space", &["ctrl"]);
+    wait_for_completions(&mut lapce);
+    assert_eq!(labels(&lapce).len(), 2);
+    lapce.press_key("Escape", &[]);
+    lapce.settle();
+    // At the end of a word.
+    lapce.press_key("ArrowUp", &[]);
+    lapce.press_key("End", &[]);
+    lapce.settle();
+    assert!(labels(&lapce).is_empty());
+    lapce.press_command_key("i", &[]);
+    wait_for_completions(&mut lapce);
+    assert_eq!(labels(&lapce), ["alphabet"]);
+    lapce.press_key("Enter", &[]);
+    lapce.settle();
+    assert_eq!(active_editor_text(&lapce), "alphabet\n");
 }
 
 fn a_server_that_is_ready_after_a_letter_is_asked_for_its_completion() {
