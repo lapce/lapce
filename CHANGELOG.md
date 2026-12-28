@@ -6,6 +6,7 @@
 - A Review panel lists the files that differ from a branch, a tag or the last commit, whether committed or not, and opens each beside its old text. "Review: Next File" and "Review: Previous File" go through them
 - The button "Review Changes" beside Run and Debug, and Ctrl+Alt+R (Cmd+Option+R on macOS), turn review on and off. While it is on, files are read only: a command that would edit says so under the caret, and nothing is formatted on save
 - While review is on, a letter moves as in vim's normal mode, without modal editing too: h j k l, w, b, gg, G, / and the rest, and v to select. With Ctrl, Alt or Cmd every key stays as it is. Shift+J and Shift+K, or ] c and [ c, go to the next and the previous change and on into the next file, and Tab to the other side of a difference
+- While review is on, a file that differs from the base is shown as its difference with it, from wherever it is opened. Open files turn in their tabs, on the same line, and are files again once review is off
 - Add file type detection for jinja2 (syntax highlighting added previously)
 - Add file type detection and syntax highlighting for Verilog, SystemVerilog and VHDL
 - Added document highlight for LSPs which support this feature
@@ -51,7 +52,9 @@
 - Fix the code in a hover box being in two fonts where only parts of it have a colour
 - Fix a letter typed over selections that touch leaving a single caret, and a closing bracket typed over a selection not taking its place
 - Fix a list going back to a row that was cut off when it is scrolled right after a click on that row
+- With a Chinese input method on macOS the shortcuts on sign keys work, as Cmd+\\ and Ctrl+\`. Its layout gives those keys Chinese signs, also with Cmd held
 - With an input method, its list of candidates is right below the line on macOS, and not 600 pixels further down or in the window's corner
+- An input method is off where there is nothing to type into, as in the file explorer or a list of the settings. It stayed on there after an editor or the palette
 - Fix a commit taking files that are unticked in Source Control, where a change of theirs was staged. They stay staged
 - A merge is committed as one, with both its parents. One that has put changes aside, by `--autostash`, is left to git
 - A picked commit keeps its author when it is committed from Lapce
@@ -75,6 +78,8 @@
 - Fix the shell of a closed terminal staying until Lapce quits, where it had written something that was not read yet
 - A paste of an empty text no longer stops a terminal from taking keys
 - The arrow keys, Home and End work in a terminal's program that asks for its own form of them, as `less` does
+- An input method, such as Pinyin, types into a terminal. What it composed was lost, and with it every letter typed while it was on. It shows at the caret, and the candidates beside it
+- An input method's candidates open beside the palette's field while it is empty, not over it, and with vim's keys or in review it stays on there while a line or a symbol is previewed
 - Cmd and a click open a file named in a terminal on macOS, as in the editor. It was Ctrl
 - A selection in a terminal is drawn to the end of its lines, over colours too, and right where it began above the first row
 - Fix a crash on closing all tabs of a group, or when another program deletes an open file, with a tab other than the first active
@@ -94,6 +99,9 @@
 - Fix Discard Changes on a deleted file taking what is now in its place, such as a folder of its name with new files: Lapce says what is in the way
 - A file can be unticked in Source Control by a click again, to leave it out of a commit. The click opened its diff
 - A click on the arrow of a file in the Problems panel folds its problems, as one on its name does. The lines of its related places are counted from 1
+- A click beside a line number sets a breakpoint again and takes it away, also below the hidden lines of a diff, and a click on a code lens there lists its commands. A breakpoint out of view has no mark at the first line
+- `Toggle Breakpoint` in the palette sets a breakpoint at the caret's line, or takes it away. It did nothing
+- A click in the text beside the find bar goes to the text, and one on a tab close to the split icons shows the tab
 - Show a message when git refuses a commit, a checkout or a discard, or leaves the change, with the file's name and git's reason. A refused commit keeps its message in the field, and undo brings back that of one that was made
 - Fix Open Remote File Url, which opened the line above the caret's. It opens all the lines of a selection
 - Fix the palette showing commands where it had files, and opening a file where a command was shown, when a letter was typed right after its ":" was deleted, or showing files in a palette that was opened right after Go to File
@@ -172,6 +180,8 @@
 - Fix Enter in the field of the Search panel putting a line break into it, and a selection of several lines going into it
 - Fix the find bar showing the last search's text while it counts what "Select Next Current" searches for
 - Fix the find bar lying under a diff's row of hidden lines, and going out of a pane that is narrower than it
+- Cmd+F, or Ctrl+F, in a panel goes to the find bar of the editor in front. A click on a button of the find bar takes the keys from the text, where letters typed after it went
+- Cmd+Shift+F, or Ctrl+Shift+F, selects the text of the Search panel's field where the caret is at no word too
 - Fix the wrong letters marked in the palette, the completion list and the results of the global search, beside letters beyond ASCII, in long lines, and in the run configurations
 - Fix the global search never ending for a regular expression with "$" in the middle of a file
 - A regular expression no longer takes the line break for a part of the line, in the find and in the search of the files, unless it names one: "foo$" finds each line that ends so, with Windows line breaks too, and Replace All of "\s" no longer joins lines

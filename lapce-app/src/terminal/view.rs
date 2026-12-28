@@ -1,4 +1,4 @@
-use std::{sync::Arc, time::Duration};
+use std::{cell::Cell, rc::Rc, sync::Arc, time::Duration};
 
 use alacritty_terminal::{
     grid::{Dimensions, Scroll},
@@ -33,9 +33,9 @@ use lapce_rpc::{proxy::ProxyRpcHandler, terminal::TermId};
 use lsp_types::Position;
 use parking_lot::RwLock;
 use regex::Regex;
-use unicode_width::UnicodeWidthChar;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use super::{panel::TerminalPanelData, raw::RawTerminal};
+use super::{data::Composed, panel::TerminalPanelData, raw::RawTerminal};
 use crate::{
     command::InternalCommand,
     config::{LapceConfig, color::LapceColor},
@@ -77,6 +77,8 @@ pub struct TerminalView {
     run_config: ReadSignal<Option<RunDebugProcess>>,
     proxy: ProxyRpcHandler,
     launch_error: RwSignal<Option<String>>,
+    composed: RwSignal<Option<Composed>>,
+    input_method_area: Rc<Cell<Option<Rect>>>,
     internal_command: Listener<InternalCommand>,
     workspace: Arc<LapceWorkspace>,
     hyper_regs: Vec<Regex>,
@@ -93,6 +95,8 @@ pub fn terminal_view(
     run_config: ReadSignal<Option<RunDebugProcess>>,
     terminal_panel_data: TerminalPanelData,
     launch_error: RwSignal<Option<String>>,
+    composed: RwSignal<Option<Composed>>,
+    input_method_area: Rc<Cell<Option<Rect>>>,
     internal_command: Listener<InternalCommand>,
     workspace: Arc<LapceWorkspace>,
 ) -> TerminalView {
@@ -106,6 +110,7 @@ pub fn terminal_view(
 
     Effect::new(move |_| {
         launch_error.track();
+        composed.track();
         id.request_paint();
     });
 
@@ -140,6 +145,9 @@ pub fn terminal_view(
             ime_allowed.set(takes_text);
             Window::current().set_ime_allowed(takes_text);
         }
+        if !(is_focused && takes_text) && composed.with_untracked(Option::is_some) {
+            composed.set(None);
+        }
 
         is_focused
     });
@@ -160,6 +168,8 @@ pub fn terminal_view(
         size: Size::ZERO,
         is_focused: false,
         launch_error,
+        composed,
+        input_method_area,
         internal_command,
         workspace,
         hyper_regs: vec![reg],
@@ -454,6 +464,76 @@ impl TerminalView {
         self.paint_line_content(cx, &line_content, line_height, char_width, config);
     }
 
+    /// Paints what is composed over the cells from `caret` on, a column and a row, and tells the
+    /// input method where that is. What does not fit there begins further to the left.
+    fn paint_composed(
+        &self,
+        cx: &mut PaintCx,
+        caret: Point,
+        columns: usize,
+        line_height: f64,
+        char_size: Size,
+        config: &LapceConfig,
+    ) {
+        let composed = self.composed.get_untracked();
+        let (text, cursor) = composed
+            .map(|composed| (composed.text, composed.cursor))
+            .unwrap_or_default();
+        let width = text.width();
+        let behind = cursor
+            .and_then(|(_, end)| text.get(..end))
+            .map(|before| before.width());
+        // Of what is wider than the terminal, the part that ends with the cursor shows.
+        let hidden = if width > columns {
+            behind.unwrap_or(width).saturating_sub(columns)
+        } else {
+            0
+        };
+        let shown = (width - hidden).min(columns);
+        let start = (caret.x as usize).min(columns - shown);
+
+        let y = caret.y * line_height;
+        let x_of = |column: usize| column as f64 * char_size.width;
+        let area = Rect::new(x_of(start), y, x_of(start + shown), y + line_height);
+        if shown > 0 {
+            let family: Vec<FamilyOwned> =
+                FamilyOwned::parse_list(config.terminal_font_family()).collect();
+            let color = config.color(LapceColor::TERMINAL_FOREGROUND);
+            let attrs = Attrs::new()
+                .family(&family)
+                .font_size(config.terminal_font_size() as f32)
+                .color(color);
+            cx.fill(&area, config.color(LapceColor::TERMINAL_BACKGROUND), 0.0);
+            let char_y = y + (line_height - char_size.height) / 2.0;
+            let mut column = 0;
+            for c in text.chars() {
+                let is_shown = (hidden..hidden + shown).contains(&column);
+                if is_shown && !c.is_whitespace() {
+                    let mut layout = TextLayout::new();
+                    let attrs = AttrsList::new(attrs.clone());
+                    layout.set_text(&c.to_string(), attrs, None);
+                    let x = x_of(start + column - hidden);
+                    layout.draw(cx, Point::new(x, char_y));
+                }
+                column += c.width().unwrap_or(0);
+            }
+            let line = Rect::new(area.x0, area.y1 - 1.0, area.x1, area.y1);
+            cx.fill(&line, color, 0.0);
+            if let Some(behind) = behind {
+                let x = x_of(start + behind.saturating_sub(hidden));
+                let bar = Rect::new(x, area.y0, x + 1.0, area.y1);
+                cx.fill(&bar, config.color(LapceColor::TERMINAL_CURSOR), 0.0);
+            }
+        }
+
+        let area = area + self.id.visual_origin().to_vec2();
+        if self.input_method_area.replace(Some(area)) != Some(area) {
+            self.id
+                .window()
+                .set_ime_cursor_area(area.origin(), area.size());
+        }
+    }
+
     fn paint_line_content(
         &self,
         cx: &mut PaintCx,
@@ -579,6 +659,8 @@ impl View for TerminalView {
                 TerminalViewState::Config => {}
                 TerminalViewState::Focus(is_focused) => {
                     self.is_focused = is_focused;
+                    // Another view has told its own since.
+                    self.input_method_area.set(None);
                 }
                 TerminalViewState::Raw(raw) => {
                     self.raw = raw;
@@ -663,7 +745,15 @@ impl View for TerminalView {
             );
         }
 
+        let caret = content.cursor.point;
         self.paint_content(cx, content, line_height, char_size, &config);
+        if self.is_focused && mode == Mode::Terminal {
+            let columns = term.columns();
+            // In a terminal that is scrolled up, this is where the first letter scrolls it to. The
+            // input method asks for the place before that is painted.
+            let caret = Point::new(caret.column.0 as f64, caret.line.0 as f64);
+            self.paint_composed(cx, caret, columns, line_height, char_size, &config);
+        }
         // if data.find.visual {
         //     if let Some(search_string) = data.find.search_string.as_ref() {
         //         if let Ok(dfas) = RegexSearch::new(&regex::escape(search_string)) {

@@ -190,7 +190,9 @@ impl EditorInfo {
                 if let Some(row) = self.first_row {
                     let editor = editor.clone();
                     let doc = editor.doc();
-                    doc.when_loaded(editor.scope, move || editor.begin_with(row));
+                    doc.when_loaded(editor.scope, move || {
+                        editor.go_to_saved_row(row)
+                    });
                 }
 
                 editor.id()
@@ -491,6 +493,16 @@ impl EditorData {
         editor
     }
 
+    /// Has what is done with the caret go on from another editor of the same text.
+    pub fn take_caret_of(&self, other: &EditorData) {
+        self.move_caret_along(other.cursor().get_untracked());
+        let last_movement = other.editor.last_movement.get_untracked();
+        self.editor.last_movement.set(last_movement);
+        let last_find = other.last_inline_find.get_untracked();
+        self.last_inline_find.set(last_find);
+        self.find_focus.set(other.find_focus.get_untracked());
+    }
+
     pub fn id(&self) -> EditorId {
         self.editor.id()
     }
@@ -515,7 +527,7 @@ impl EditorData {
             was_on_disk,
             offset,
             scroll_offset: (scroll_offset.x, scroll_offset.y),
-            first_row: self.first_row(),
+            first_row: self.row_to_save(),
             confirmed: Some(self.confirmed.get_untracked()),
         }
     }
@@ -1291,6 +1303,7 @@ impl EditorData {
             FocusCommand::Search => {
                 self.search();
             }
+            FocusCommand::ToggleBreakpoint => self.toggle_breakpoint(),
             FocusCommand::FocusFindEditor => {
                 self.common.find.replace_focus.set(false);
             }
@@ -2407,7 +2420,7 @@ impl EditorData {
                     edits,
                 );
                 if let Some(row) = info.first_row {
-                    self.begin_with(row);
+                    self.go_to_saved_row(row);
                 }
             }
         }
@@ -2961,6 +2974,11 @@ impl EditorData {
     }
 
     pub fn save_doc_position(&self) {
+        let scroll_offset = self.viewport().with_untracked(|v| v.origin().to_vec2());
+        self.save_doc_position_at(scroll_offset);
+    }
+
+    pub fn save_doc_position_at(&self, scroll_offset: Vec2) {
         let doc = self.doc();
         let path = match if doc.loaded() {
             doc.content.with_untracked(|c| c.path().cloned())
@@ -2972,7 +2990,6 @@ impl EditorData {
         };
 
         let cursor_offset = self.cursor().with_untracked(|c| c.offset());
-        let scroll_offset = self.viewport().with_untracked(|v| v.origin().to_vec2());
 
         let db = LapceDb::global();
         db.save_doc_position(
@@ -2980,7 +2997,7 @@ impl EditorData {
             path,
             cursor_offset,
             scroll_offset,
-            self.first_row(),
+            self.row_to_save(),
         );
     }
 
@@ -3106,6 +3123,25 @@ impl EditorData {
     pub fn clear_search(&self) {
         self.common.find.visual.set(false);
         self.find_focus.set(false);
+    }
+
+    /// Sets a breakpoint at the caret's line, or takes it away. A text that is not in a file has none.
+    fn toggle_breakpoint(&self) {
+        let doc = self.doc();
+        let Some(path) = doc.content.with_untracked(|c| c.path().cloned()) else {
+            return;
+        };
+        let caret = self.cursor().with_untracked(|cursor| cursor.offset());
+        let (line, offset) = doc.buffer.with_untracked(|buffer| {
+            let line = buffer.line_of_offset(caret);
+            (line, buffer.offset_of_line(line))
+        });
+        let internal_command = self.common.internal_command;
+        internal_command.send(InternalCommand::ToggleBreakpoint {
+            path,
+            line,
+            offset,
+        });
     }
 
     #[instrument]

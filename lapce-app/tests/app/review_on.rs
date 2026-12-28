@@ -51,6 +51,7 @@ const TEXT: &str = "  one\r\n  two words\n\tthree\n  four\n";
 fn repository() -> Fixture {
     Fixture::new()
         .file("a.rs", "alpha\nbeta\n")
+        .file("same.rs", "alpha\nbeta\n")
         .file("gone.txt", "was here\n")
         .git("main", &[("a.rs", "alpha\nchanged\n")])
 }
@@ -279,7 +280,7 @@ fn no_command_edits(open: fn(&mut Lapce)) {
 }
 
 pub fn no_command_edits_a_file_in_review() {
-    no_command_edits(|lapce| open_confirmed(lapce, "a.rs"));
+    no_command_edits(|lapce| open_confirmed(lapce, "same.rs"));
 }
 
 pub fn no_command_edits_a_difference_in_review() {
@@ -448,7 +449,8 @@ pub fn review_is_on_again_after_a_restart_with_the_panel_before() {
     let mut lapce = restart(lapce);
     resized_window_layout(&mut lapce, 1200, 900);
     assert!(is_on(&lapce));
-    lapce.focus_editor();
+    // On the new side of its difference.
+    lapce.click_at(1000.0, 200.0);
     lapce.press_key("x", &[]);
     lapce.settle();
     assert_eq!(note(&lapce), Some(ReadOnly::InReview));
@@ -924,7 +926,12 @@ pub fn the_buttons_that_replace_are_grey_in_review() {
     let stops = tabbed(&mut lapce, &[], 7);
     assert!(stops[5].starts_with("Button \"Next Match"), "{stops:?}");
     assert!(stops[6].starts_with("Button \"Close"), "{stops:?}");
-    lapce.click_node("Button \"Replace All\"");
+    // The file's own bar is the last one, where its difference is shown.
+    let outline = lapce.snapshot();
+    let bars = crate::driver::nodes(&outline)
+        .filter(|n| n.starts_with("Button \"Replace All\""));
+    let (x, y, w, h) = bars.last().and_then(bounds).unwrap();
+    lapce.click_at(x + w / 2.0, y + h / 2.0);
     lapce.settle();
     assert_eq!(active_editor_text(&lapce), "alpha\nchanged\n");
     // By its key and its entry in the palette it says why.
@@ -1041,7 +1048,7 @@ pub fn an_untitled_file_is_saved_while_review_is_on() {
     lapce.wait_until_app("saved", |lapce| {
         on_disk(lapce, "new.txt").as_deref() == Some("mine")
     });
-    lapce.focus_editor();
+    lapce.click_at(1000.0, 200.0);
     lapce.press_key("x", &[]);
     lapce.settle();
     assert_eq!(note(&lapce), Some(ReadOnly::InReview));

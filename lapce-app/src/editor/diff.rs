@@ -8,6 +8,7 @@ use std::{
 use floem::{
     ParentView, View,
     event::listener,
+    kurbo::Vec2,
     reactive::{
         Effect, Memo, ReadSignal, RwSignal, Scope, SignalGet, SignalTrack,
         SignalUpdate, SignalWith,
@@ -19,7 +20,7 @@ use floem::{
             Editor,
             id::EditorId,
             text::{Document, WrapMethod},
-            visual_line::ResolvedWrap,
+            visual_line::{RVLine, ResolvedWrap},
         },
     },
 };
@@ -41,16 +42,17 @@ use super::{
         Moved, diff_lines, hide_far_lines, hide_what_was_hidden, show_line,
     },
     diff_rows::{DiffRows, Place, Side},
-    diff_scroll::DiffScroll,
+    diff_scroll::{DiffScroll, Row, RowOfLine},
+    location::{EditorLocation, EditorPosition},
     view::{MIN_WRAPPED_WIDTH, after_layout},
 };
 use crate::{
     config::{color::LapceColor, icon::LapceIcons},
-    doc::{Doc, DocContent},
+    doc::{Doc, DocContent, offset_within},
     id::{DiffEditorId, EditorTabId},
     keyed_stack::keyed_stack,
     main_split::{Editors, MainSplitData, UnsavedText},
-    review::Step,
+    review::{Step, turn::DiffOrigin},
     wave::wave_box,
     window_tab::CommonData,
 };
@@ -77,6 +79,18 @@ pub struct DiffEditorInfo {
     pub left_unsaved: Option<UnsavedText>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub right_unsaved: Option<UnsavedText>,
+    #[serde(default, skip_serializing_if = "DiffOrigin::is_elsewhere")]
+    pub origin: DiffOrigin,
+    /// How the file was open that it is in the place of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) file: Option<OpenFile>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct OpenFile {
+    confirmed: bool,
+    caret: usize,
+    place: FilePlace,
 }
 
 impl DiffEditorInfo {
@@ -125,6 +139,10 @@ impl DiffEditorInfo {
             data.editors,
             data.common.clone(),
         );
+        diff_editor_data.origin.set(self.origin);
+        if let Some(file) = &self.file {
+            diff_editor_data.go_on_from_a_session(file);
+        }
 
         data.diff_editors.update(|diff_editors| {
             diff_editors.insert(diff_editor_id, diff_editor_data.clone());
@@ -148,8 +166,52 @@ pub struct DiffEditorData {
     /// The texts that `changes` is of, once both have been loaded.
     shown_of: Rc<RefCell<Option<[Text; 2]>>>,
     scroll: DiffScroll,
-    /// Which of its differences it shows first once they are known, if not the first one.
-    starts_at: Rc<Cell<Option<Step>>>,
+    /// What it shows once its differences are known, if not the first one.
+    starts_at: Rc<Cell<Option<Start>>>,
+    pub origin: Rc<Cell<DiffOrigin>>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Start {
+    /// The one that is come to first with a step.
+    Difference(Step),
+    /// The caret of the new side.
+    Caret,
+    /// This place of the new side. The sides scroll as one before it is there, and the old one can
+    /// be short.
+    Place(FilePlace),
+    /// Where it is by then, as it has begun beside an empty text: at this place, or at the caret
+    /// without one.
+    Here(Option<FilePlace>),
+}
+
+/// What an editor shows of a file.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct FilePlace {
+    /// As [`EditorData::row_that_stays`] tells it, or the top without one.
+    row: Option<(usize, f64)>,
+    /// The start of the first row in view.
+    first: Option<usize>,
+}
+
+impl FilePlace {
+    fn of(file: &EditorData) -> FilePlace {
+        FilePlace {
+            row: file.row_that_stays(),
+            first: file.first_row().map(|(offset, _)| offset),
+        }
+    }
+
+    /// Held within the text, which can be another than it was.
+    fn within(self, text: &Rope) -> FilePlace {
+        let within = |offset| offset_within(text, offset);
+        FilePlace {
+            row: self
+                .row
+                .map(|(offset, into_row)| (within(offset), into_row)),
+            first: self.first.map(within),
+        }
+    }
 }
 
 /// A text, and the document and the revision it is of.
@@ -237,6 +299,9 @@ impl DiffEditorData {
             confirmed,
             focus_right: cx.create_rw_signal(right_in_front),
             starts_at: Rc::default(),
+            origin: Rc::new(Cell::new(
+                of.map_or_else(DiffOrigin::default, |of| of.origin.get()),
+            )),
         };
         data.listen_diff_changes();
         data
@@ -259,7 +324,152 @@ impl DiffEditorData {
         if self.is_compared() {
             go_to_first_once_laid_out(self.side_in_front().clone(), step);
         } else {
-            self.starts_at.set(Some(step));
+            self.starts_at.set(Some(Start::Difference(step)));
+        }
+    }
+
+    /// Goes to a place of the new side, now and once the differences are known.
+    pub fn go_to_location(&self, location: EditorLocation) {
+        if !self.is_compared() {
+            self.starts_at.set(Some(Start::Caret));
+        }
+        self.focus_right.set(true);
+        self.right.go_to_location(location, None);
+    }
+
+    /// Shows what `file`, an editor of the new side's text, has shown till now.
+    pub fn go_on_from(&self, file: &EditorData) {
+        self.confirmed.set(file.confirmed.get_untracked());
+        self.right.take_caret_of(file);
+        self.right.take_first_line_of(file);
+        let start = match self.right.first_line.is_to_show_caret() {
+            true if is_at_the_start(file) => None,
+            true => Some(Start::Caret),
+            false => Some(Start::Place(FilePlace::of(file))),
+        };
+        self.starts_at.set(start);
+    }
+
+    fn go_on_from_a_session(&self, file: &OpenFile) {
+        let Some(path) = self.right.doc().file_path() else {
+            return;
+        };
+        self.confirmed.set(file.confirmed);
+        self.starts_at.set(Some(Start::Place(file.place)));
+        let location = EditorLocation {
+            path,
+            position: Some(EditorPosition::Offset(file.caret)),
+            scroll_offset: None,
+            ignore_unconfirmed: false,
+            same_editor_tab: false,
+        };
+        self.right.go_to_location(location, None);
+    }
+
+    /// Has `file`, a new editor of the new side's text, show what is shown here.
+    pub fn go_on_as(&self, file: &EditorData) {
+        file.confirmed.set(self.confirmed.get_untracked());
+        if !self.focus_right.get_untracked() {
+            self.go_to_other_side();
+        }
+        file.take_caret_of(&self.right);
+        let caret = self.caret_in_the_file();
+        // What it was to show is not there before it is compared.
+        let start = self.start().filter(|_| self.is_to_be_compared());
+        match start {
+            Some(Start::Place(place)) => file.begin_with(place.row),
+            Some(Start::Caret) => file.first_line.caret_is_to_be_shown(true),
+            _ if self.right.kind.with_untracked(EditorViewKind::is_normal) => {
+                file.take_first_line_of(&self.right)
+            }
+            _ => file.begin_with(self.file_place(caret).row),
+        }
+    }
+
+    /// What it is to show first once it is compared.
+    fn start(&self) -> Option<Start> {
+        match self.starts_at.get() {
+            // Nobody has seen it, and its rows are not known.
+            Some(Start::Here(place)) if self.scroll.view().is_empty() => {
+                Some(place.map_or(Start::Caret, Start::Place))
+            }
+            Some(Start::Here(_)) => {
+                let caret = self.right.cursor().with_untracked(Cursor::offset);
+                Some(Start::Place(self.file_place(caret)))
+            }
+            start => start,
+        }
+    }
+
+    /// The caret of the new side, or the place there beside the one of the old side.
+    fn caret_in_the_file(&self) -> usize {
+        let own = self.right.cursor().with_untracked(Cursor::offset);
+        if self.focus_right.get_untracked() {
+            return own;
+        }
+        let rows = self.rows.get_untracked();
+        beside_caret(&rows, Side::Left, &self.left, &self.right).unwrap_or(own)
+    }
+
+    /// What is shown of the new side with the caret there. Its rows are to be known.
+    fn file_place(&self, caret: usize) -> FilePlace {
+        let editor = &self.right.editor;
+        if self.right.kind.with_untracked(EditorViewKind::is_normal) {
+            return FilePlace::of(&self.right);
+        }
+        let first = self.scroll.first_row_of_the_file().map(|row| {
+            let offset = match row.within {
+                RowOfLine::Index(index) => {
+                    let rows = editor.text_layout(row.line).line_count();
+                    let row = RVLine::new(row.line, index.min(rows - 1));
+                    editor.offset_of_rvline(row)
+                }
+                RowOfLine::With(col) => editor.offset_of_line_col(row.line, col),
+            };
+            (offset, row.into_row)
+        });
+        let own = self
+            .right
+            .cursor()
+            .with_untracked(|c| (c.offset(), c.affinity()));
+        let affinity = match own {
+            (offset, affinity) if offset == caret => affinity,
+            _ => CursorAffinity::Backward,
+        };
+        let view = self.scroll.view();
+        FilePlace {
+            row: self.right.row_in_view(caret, affinity, view).or(first),
+            first: first.map(|(offset, _)| offset),
+        }
+    }
+
+    /// Shows other texts in its tab.
+    pub fn update_docs(&self, docs: [Rc<Doc>; 2], modal: bool) {
+        self.starts_at.set(None);
+        let sides = [&self.left, &self.right];
+        // The rows are of the texts before, and must not be taken for those of the new ones.
+        for side in sides {
+            side.kind.set(EditorViewKind::Normal);
+        }
+        for (side, doc) in sides.into_iter().zip(docs) {
+            side.cursor().set(Cursor::origin(modal));
+            side.update_doc(doc);
+        }
+    }
+
+    pub fn save_doc_position(&self) {
+        let is_known = !self.right.kind.with_untracked(EditorViewKind::is_normal);
+        if self.origin.get() == DiffOrigin::File && is_known {
+            // The file can open as itself next.
+            let caret = self.right.cursor().with_untracked(Cursor::offset);
+            let row = self.file_place(caret).row;
+            let y = row.map_or(0.0, |(offset, into_row)| {
+                let line = self.right.editor.line_of_offset(offset);
+                line as f64 * self.right.line_height() + into_row
+            });
+            self.right.save_doc_position_at(Vec2::new(0.0, y.max(0.0)));
+        } else {
+            self.right.save_doc_position();
         }
     }
 
@@ -291,21 +501,10 @@ impl DiffEditorData {
         if from.kind.with_untracked(EditorViewKind::is_normal) {
             return;
         }
-        let offset = from.cursor().with_untracked(|cursor| cursor.offset());
-        let (line, col) = from.editor.offset_to_line_col(offset);
         let rows = self.rows.get_untracked();
-        let beside = rows
-            .row_of_line(side, line)
-            .map(|row| rows.at(side.other(), row));
-        let line = match beside {
-            Some(Place::Line { line, .. }) => line,
-            Some(
-                Place::Hatch { line: Some(line) }
-                | Place::Beside { line: Some(line) },
-            ) => line,
-            _ => return,
+        let Some(offset) = beside_caret(&rows, side, from, to) else {
+            return;
         };
-        let offset = to.editor.offset_of_line_col(line, col);
         let last = to.editor.rope_text().offset_line_end(offset, false);
         self.focus_right.set(!is_right);
         to.cursor().update(|cursor| {
@@ -325,6 +524,20 @@ impl DiffEditorData {
             right_content: self.right.doc().content.get_untracked(),
             left_unsaved: self.left.doc().unsaved_text(),
             right_unsaved: self.right.doc().unsaved_text(),
+            origin: self.origin.get(),
+            file: (self.origin.get() == DiffOrigin::File).then(|| self.open_file()),
+        }
+    }
+
+    fn open_file(&self) -> OpenFile {
+        let caret = self.caret_in_the_file();
+        OpenFile {
+            confirmed: self.confirmed.get_untracked(),
+            caret,
+            place: match self.start() {
+                Some(Start::Place(place)) => place,
+                _ => self.file_place(caret),
+            },
         }
     }
 
@@ -362,6 +575,7 @@ impl DiffEditorData {
 
     fn listen_diff_changes(&self) {
         let cx = self.scope;
+        let diff = self.clone();
         let shown = self.changes;
         let rows = self.rows;
         let sides = [self.left.clone(), self.right.clone()];
@@ -430,6 +644,8 @@ impl DiffEditorData {
                 let scroll = scroll.clone();
                 let sides = sides.clone();
                 let texts = texts.clone();
+                let right_text = texts[1].rope.clone();
+                let diff = diff.clone();
                 cx.create_sender(
                     move |new: Option<(Vec<DiffLines>, Option<[Moved; 2]>)>| {
                         let Some((mut changes, lines_moved)) = new else {
@@ -444,7 +660,8 @@ impl DiffEditorData {
                             return;
                         }
 
-                        let opens = both_loaded && lines_moved.is_none();
+                        let is_first = lines_moved.is_none();
+                        let opens = both_loaded && is_first;
                         if let Some(lines_moved) = lines_moved {
                             changes = shown.with_untracked(|old| {
                                 hide_what_was_hidden(old, &lines_moved, &changes)
@@ -454,47 +671,119 @@ impl DiffEditorData {
                         if both_loaded {
                             shown_of.replace(Some(texts));
                         }
+                        // Beside an empty text, till the old one is there, the file is at its
+                        // place too, and a person can go on from there.
+                        let start = match diff.start() {
+                            at @ Some(Start::Caret | Start::Place(_))
+                                if is_first =>
+                            {
+                                at
+                            }
+                            at if opens => at,
+                            _ => None,
+                        };
+                        let start = match start {
+                            Some(Start::Place(place)) => {
+                                Some(Start::Place(place.within(&right_text)))
+                            }
+                            start => start,
+                        };
                         if opens {
+                            starts_at.set(None);
+                        } else if start.is_some() && sides[1].doc().loaded() {
+                            let place = match start {
+                                Some(Start::Place(place)) => Some(place),
+                                _ => None,
+                            };
+                            starts_at.set(Some(Start::Here(place)));
+                        }
+                        if opens && !matches!(start, Some(Start::Place(_))) {
                             scroll.leaves_view.set(true);
                         }
-                        let starts_at = if opens { starts_at.take() } else { None };
-                        let starts_at_last = starts_at == Some(Step::Previous);
-                        let mut opens_at_difference = false;
+                        let opens_at_difference = opens
+                            && matches!(
+                                start,
+                                None | Some(Start::Difference(Step::Next))
+                            )
+                            && sides.iter().all(is_at_the_start);
+                        let [left, right] = &sides;
+                        // Hidden lines that are shown later, for a caret in them, take the view
+                        // from where it opens.
+                        let keeps_caret =
+                            matches!(start, Some(Start::Caret | Start::Place(_)));
+                        let first = match start {
+                            Some(Start::Place(place)) => place.first,
+                            _ => None,
+                        };
+                        let caret = keeps_caret
+                            .then(|| right.cursor().with_untracked(Cursor::offset));
+                        for offset in first.into_iter().chain(caret) {
+                            let line = right.editor.line_of_offset(offset);
+                            changes = show_line(&changes, true, line);
+                        }
                         Effect::batch(|| {
                             shown.set(changes);
                             show_as_diff(&sides, shown, rows);
-                            if opens && !starts_at_last {
+                            if keeps_caret {
                                 let rows = rows.get_untracked();
-                                let sides = sides.iter().zip(Side::BOTH);
-                                if sides
-                                    .clone()
-                                    .all(|(side, _)| is_at_the_start(side))
-                                {
-                                    opens_at_difference = true;
+                                let beside =
+                                    beside_caret(&rows, Side::Right, right, left);
+                                if let Some(offset) = beside {
+                                    let mut cursor = left.cursor().get_untracked();
+                                    let affinity = CursorAffinity::Backward;
+                                    cursor
+                                        .set_offset(offset, affinity, false, false);
+                                    left.move_caret_along(cursor);
                                 }
-                                sides.for_each(|(editor, side)| {
-                                    let shows_caret = !opens_at_difference;
+                            } else if let Some(Start::Difference(step)) = start
+                                && !opens_at_difference
+                            {
+                                let rows = rows.get_untracked();
+                                for (editor, side) in sides.iter().zip(Side::BOTH) {
+                                    put_caret_on_difference(
+                                        editor, &rows, side, step,
+                                    );
+                                }
+                            } else if opens_at_difference || opens && start.is_none()
+                            {
+                                let rows = rows.get_untracked();
+                                let shows_caret = !opens_at_difference;
+                                for (editor, side) in sides.iter().zip(Side::BOTH) {
                                     go_to_first_change(
                                         editor,
                                         &rows,
                                         side,
                                         shows_caret,
-                                    )
-                                });
+                                    );
+                                }
                             }
                         });
                         scroll.changes_have_come();
                         if opens_at_difference {
                             scroll.open_at_difference(Step::Next);
                         }
-                        if starts_at_last {
-                            let side = Side::right(focus_right.get_untracked());
-                            put_caret_on_last_difference(
-                                &sides[side as usize],
-                                &rows.get_untracked(),
-                                side,
-                            );
-                            scroll.open_at_difference(Step::Previous);
+                        match start {
+                            Some(Start::Difference(step))
+                                if !opens_at_difference =>
+                            {
+                                scroll.open_at_difference(step);
+                            }
+                            Some(Start::Caret) => scroll.open_at_caret(Side::Right),
+                            Some(Start::Place(place)) => {
+                                let right = &sides[1].editor;
+                                let row = place.row.map(|(offset, into_row)| {
+                                    let (line, col) =
+                                        right.offset_to_line_col(offset);
+                                    Row {
+                                        side: Side::Right,
+                                        line,
+                                        within: RowOfLine::With(col),
+                                        into_row,
+                                    }
+                                });
+                                scroll.open_at_row(row);
+                            }
+                            _ => {}
                         }
                     },
                 )
@@ -601,8 +890,36 @@ fn go_to_first_once_laid_out(editor: EditorData, step: Step) {
     }
 }
 
-fn put_caret_on_last_difference(editor: &EditorData, rows: &DiffRows, side: Side) {
-    if let Some(difference) = rows.differences(side).last() {
+/// The place on the side `to` beside the caret of `side`, which is that of `from`.
+fn beside_caret(
+    rows: &DiffRows,
+    side: Side,
+    from: &EditorData,
+    to: &EditorData,
+) -> Option<usize> {
+    let offset = from.cursor().with_untracked(Cursor::offset);
+    let (line, col) = from.editor.offset_to_line_col(offset);
+    let line = match rows.at(side.other(), rows.row_of_line(side, line)?) {
+        Place::Line { line, .. } => line,
+        Place::Hatch { line } | Place::Beside { line } => line?,
+        _ => return None,
+    };
+    Some(to.editor.offset_of_line_col(line, col))
+}
+
+/// Puts the caret on the difference that one comes to first with `step`. The view is left to others.
+fn put_caret_on_difference(
+    editor: &EditorData,
+    rows: &DiffRows,
+    side: Side,
+    step: Step,
+) {
+    let mut differences = rows.differences(side);
+    let difference = match step {
+        Step::Next => differences.next(),
+        Step::Previous => differences.last(),
+    };
+    if let Some(difference) = difference {
         let line = difference.lines.0.min(editor.editor.last_line());
         let offset = editor.editor.offset_of_line(line);
         let mut cursor = editor.cursor().get_untracked();
