@@ -721,6 +721,43 @@ pub fn a_caret_in_view_keeps_its_height_where_lines_are_hidden() {
     assert_near(caret_height(&lapce), height);
 }
 
+/// Its lines fit half the window, and wrap in a quarter of it.
+pub fn a_caret_keeps_its_height_when_a_file_opens_in_front_of_its_difference() {
+    let text = |changed: &[usize]| -> String {
+        let line = |n| match changed.contains(&n) {
+            true => format!("{n} others words here\n"),
+            false => format!("{n} some words here\n"),
+        };
+        (1..=300).map(line).collect()
+    };
+    let fixture = Fixture::new()
+        .file("a.txt", &text(&[]))
+        .file("b.txt", &text(&[]))
+        .git(
+            "main",
+            &[("a.txt", &text(&[20, 43, 150])), ("b.txt", &text(&[80]))],
+        );
+    let mut lapce = start(fixture);
+    turn_on(&mut lapce);
+    wait_for_the_answer(&mut lapce);
+    go_to(&mut lapce, "a.txt", None, true);
+    wait_for_kind(&mut lapce, "a.txt", true);
+    lapce.press_key("J", &["shift"]);
+    lapce.settle();
+    assert_eq!(line_in_view(&lapce), Some(43));
+    let height = caret_height(&lapce);
+    with_first_tab(&mut lapce, |tab| {
+        tab.main_split.active_diff().unwrap().confirmed.set(true)
+    });
+    go_to(&mut lapce, "b.txt", None, false);
+    wait_for_kind(&mut lapce, "b.txt", true);
+    turn_off(&mut lapce);
+    show_tab(&mut lapce, 0);
+    wait_for_kind(&mut lapce, "a.txt", false);
+    assert_eq!(line_in_view(&lapce), Some(43));
+    assert_near(caret_height(&lapce), height);
+}
+
 fn assert_near(a: f64, b: f64) {
     assert!((a - b).abs() < 1.5, "{a} and {b}");
 }

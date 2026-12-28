@@ -1388,6 +1388,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_caret_in_the_old_text_goes_to_the_line_beside_it", crate::review_files::a_caret_in_the_old_text_goes_to_the_line_beside_it),
     Test::headless_only("a_jump_back_goes_to_the_line_of_a_file_that_has_turned", crate::review_files::a_jump_back_goes_to_the_line_of_a_file_that_has_turned),
     Test::headless_only("git_is_asked_for_the_files_in_sight_alone", crate::review_files::git_is_asked_for_the_files_in_sight_alone),
+    Test::headless_only("a_caret_keeps_its_height_when_a_file_opens_in_front_of_its_difference", crate::review_files::a_caret_keeps_its_height_when_a_file_opens_in_front_of_its_difference),
     Test::headless_only("a_caret_in_view_keeps_its_height_where_lines_are_hidden", crate::review_files::a_caret_in_view_keeps_its_height_where_lines_are_hidden),
     Test::headless_only("what_is_read_before_the_old_text_is_there_stays", crate::review_files::what_is_read_before_the_old_text_is_there_stays),
     Test::headless_only("the_next_file_in_a_preview_opens_at_its_own_place", crate::review_files::the_next_file_in_a_preview_opens_at_its_own_place),
