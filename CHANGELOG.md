@@ -49,6 +49,7 @@
 - Fix a letter typed over selections that touch leaving a single caret, and a closing bracket typed over a selection not taking its place
 - Fix a list going back to a row that was cut off when it is scrolled right after a click on that row
 - With an input method, its list of candidates is right below the line on macOS, and not 600 pixels further down or in the window's corner
+- An input method is off where there is nothing to type into, as in the file explorer or a list of the settings. It stayed on there after an editor or the palette
 - Fix a commit taking files that are unticked in Source Control, where a change of theirs was staged. They stay staged
 - A merge is committed as one, with both its parents. One that has put changes aside, by `--autostash`, is left to git
 - A picked commit keeps its author when it is committed from Lapce
