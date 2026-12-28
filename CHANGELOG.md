@@ -29,10 +29,14 @@
 
 ### Bug Fixes
 
-- Shift, pressed for the second key of a sequence, no longer ends it: `] }` and `[ (` work
+- Closing a diff asks whether to save unsaved text that no other tab has, of either side, as closing a file does. The text was lost. A diff keeps it over a restart too, and a tab in italics that has such text does not give way to the next file
 - Typing in a commit message of thousands of lines is as quick as in a short one, and undo after a commit no longer brings the message back
 - Cut, Copy, Paste, Undo and Redo of the window's Edit menu act on the field or terminal that has the focus, and no longer on the file behind it
 - Tab goes from the commit message on to the files' ticks, and Space sets one
+- Tab goes from the open list of a setting on to the next setting, and Shift+Tab back to its box
+- Fix the code in a hover box being in two fonts where only parts of it have a colour
+- Fix a letter typed over selections that touch leaving a single caret, and a closing bracket typed over a selection not taking its place
+- Fix a list going back to a row that was cut off when it is scrolled right after a click on that row
 - With an input method, its list of candidates is right below the line on macOS, and not 600 pixels further down or in the window's corner
 - Fix a commit in a sparse checkout deleting the files that are not checked out. They are no longer in the list of changes either
 - Fix a crash with "RefCell already borrowed" on typing at the end of a long file whose lines are wrapped
@@ -139,6 +143,7 @@
 - Fix Lapce's windows having no icon of their own in a Wayland dock. On X11 the window class is `dev.lapce.lapce` now, no longer `lapce`
 - Fix a crash, or the terminals being closed, on moving the terminal panel to another side (<https://github.com/lapce/lapce/issues/3338>)
 - Fix Ctrl+W on Linux and Windows not closing the settings and the other tabs without an editor
+- Shift, pressed for the second key of a sequence, no longer ends it: `] }` and `[ (` work
 - Fix a split terminal starting another shell than the default profile's
 - Closing one debug terminal of a split ends its debug session, as closing its tab does
 

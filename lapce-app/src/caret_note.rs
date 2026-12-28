@@ -31,6 +31,8 @@ pub enum ReadOnly {
     Deleted,
     /// The text is the old side of a difference, which takes no edit with review off either.
     Old,
+    /// The text is that of git's index, of a file that a sparse checkout leaves out.
+    NotOnDisk,
 }
 
 impl ReadOnly {
@@ -39,6 +41,7 @@ impl ReadOnly {
             ReadOnly::InReview => "Read only in review.",
             ReadOnly::Deleted => "Read only: this file is deleted.",
             ReadOnly::Old => "Read only: this is the old text.",
+            ReadOnly::NotOnDisk => "Read only: this file is not on disk.",
         }
     }
 }

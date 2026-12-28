@@ -1087,6 +1087,7 @@ pub fn open_changes(lapce: &mut Lapce, file: &str) {
             old: path.clone(),
             version: "head".to_string(),
             path,
+            is_left_out: false,
         };
         tab.common.internal_command.send(command);
     });
@@ -2596,6 +2597,7 @@ fn heads_alive(lapce: &Lapce) -> Vec<bool> {
 }
 
 /// Closes one of the diffs that are open.
+/// Gives up what is not saved.
 fn close_a_diff(lapce: &mut Lapce) {
     diff_editor(lapce, |diff| {
         let close = InternalCommand::EditorTabChildClose {
@@ -2605,6 +2607,10 @@ fn close_a_diff(lapce: &mut Lapce) {
         diff.left.common.internal_command.send(close);
     });
     lapce.settle();
+    if has_node(&lapce.snapshot(), "AlertDialog") {
+        lapce.click_node("Label value=\"Don't Save\"");
+        lapce.settle();
+    }
 }
 
 /// a.txt's changes, opened and noted.
@@ -2679,6 +2685,7 @@ pub fn a_heads_text_that_comes_after_the_close_finds_nobody() {
             old: path.clone(),
             version: "head".to_string(),
             path,
+            is_left_out: false,
         });
         let diffs = tab.main_split.diff_editors.get_untracked();
         let diff = diffs.values().next().expect("a diff editor");

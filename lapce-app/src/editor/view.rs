@@ -303,18 +303,10 @@ pub fn editor_view(
     let find_focus = e_data.find_focus;
     let ime_allowed = e_data.common.window_common.ime_allowed;
     let editor_viewport = e_data.viewport();
-    let reviewing = e_data.common.reviewing;
-    let is_local = e_data
-        .doc()
-        .content
-        .with_untracked(|content| content.is_local());
     Effect::new(move |_| {
         let active = is_active.get();
         if active && !find_focus.get() {
-            // Where a file is read, a letter is a key and no text.
-            if !cursor.with(|c| c.is_insert())
-                || !is_local && reviewing.with(Option::is_some)
-            {
+            if !cursor.with(|c| c.is_insert()) || !area_of.takes_text() {
                 if ime_allowed.get_untracked() {
                     ime_allowed.set(false);
                     Window::current().set_ime_allowed(false);

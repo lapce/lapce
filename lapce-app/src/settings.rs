@@ -1297,6 +1297,8 @@ fn dropdown_view(
                         window_size,
                         config,
                     );
+                    // Tab goes by it: the list comes right behind its box.
+                    list.id().set_style_parent(input_id);
                     list_id.set(Some(list.id()));
                     list
                 });

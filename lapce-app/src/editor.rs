@@ -56,10 +56,10 @@ use lapce_core::{
 };
 use lapce_rpc::{
     RpcError,
-    buffer::BufferId,
     disk::{DiskStamp, Overwrite},
     plugin::PluginId,
     proxy::ProxyResponse,
+    source_control::INDEX,
 };
 use lsp_types::{
     CodeActionResponse, CompletionItem, CompletionTextEdit, GotoDefinitionResponse,
@@ -151,13 +151,13 @@ impl EditorInfo {
     ) -> EditorId {
         let editors = &data.editors;
         let common = data.common.clone();
+        let unsaved = self.unsaved.clone().map(|text| UnsavedText {
+            text,
+            was_on_disk: self.was_on_disk,
+            text_from: self.text_from.clone(),
+        });
         match &self.content {
             DocContent::File { path, .. } => {
-                let unsaved = self.unsaved.clone().map(|text| UnsavedText {
-                    text,
-                    was_on_disk: self.was_on_disk,
-                    text_from: self.text_from.clone(),
-                });
                 let (doc, _) = data.get_doc(path.clone(), unsaved);
                 let editor = editors.make_from_doc(
                     data.scope,
@@ -188,41 +188,14 @@ impl EditorInfo {
             }
             DocContent::Local => editors.new_local(data.scope, common),
             DocContent::History(_) => editors.new_local(data.scope, common),
-            DocContent::Scratch { name, .. } => {
-                let doc = data
-                    .scratch_docs
-                    .try_update(|scratch_docs| {
-                        if let Some(doc) = scratch_docs.get(name) {
-                            return doc.clone();
-                        }
-                        let content = DocContent::Scratch {
-                            id: BufferId::next(),
-                            name: name.to_string(),
-                        };
-                        let doc = Doc::new_content(
-                            data.scope,
-                            content,
-                            data.editors,
-                            data.common.clone(),
-                        );
-                        let doc = Rc::new(doc);
-                        if let Some(unsaved) = &self.unsaved {
-                            doc.reload(Rope::from(unsaved), false);
-                        }
-                        scratch_docs.insert(name.to_string(), doc.clone());
-                        doc
-                    })
-                    .unwrap();
-
-                editors.new_from_doc(
-                    data.scope,
-                    doc,
-                    Some(editor_tab_id),
-                    None,
-                    None,
-                    common,
-                )
-            }
+            DocContent::Scratch { name, .. } => editors.new_from_doc(
+                data.scope,
+                data.get_scratch_doc(name, unsaved),
+                Some(editor_tab_id),
+                None,
+                None,
+                common,
+            ),
         }
     }
 }
@@ -331,10 +304,12 @@ impl EditorData {
         if self.is_of_a_deleted_file() {
             return Some(ReadOnly::Deleted);
         }
-        if !self.common.is_reviewing_untracked() {
-            return None;
-        }
+        let is_reviewing = self.common.is_reviewing_untracked();
         self.doc().content.with_untracked(|content| match content {
+            DocContent::History(history) if history.version == INDEX => {
+                Some(ReadOnly::NotOnDisk)
+            }
+            _ if !is_reviewing => None,
             DocContent::History(_) => Some(ReadOnly::Old),
             // Nothing can be written in one that is no text.
             DocContent::File {
@@ -345,6 +320,17 @@ impl EditorData {
                 Some(ReadOnly::InReview)
             }
         })
+    }
+
+    /// Whether typed text goes in. Tracks what that goes by.
+    pub fn takes_text(&self) -> bool {
+        self.common.reviewing.track();
+        self.sides.track();
+        let doc = self.doc_signal().get();
+        doc.loaded.track();
+        doc.buffer.track();
+        !doc.content.with(|content| content.read_only())
+            && self.read_only().is_none()
     }
 
     /// Whether this is a side of the difference of a file that is deleted, with no text typed since.
@@ -494,20 +480,17 @@ impl EditorData {
         let offset = self.cursor().get_untracked().offset();
         let scroll_offset = self.viewport().get_untracked().origin();
         let doc = self.doc();
-        let is_pristine = doc.is_pristine();
-        let unsaved = if is_pristine {
-            None
-        } else {
-            Some(doc.buffer.with_untracked(|b| b.to_string()))
+        let (unsaved, was_on_disk, text_from) = match doc.unsaved_text() {
+            Some(unsaved) => {
+                (Some(unsaved.text), unsaved.was_on_disk, unsaved.text_from)
+            }
+            None => (None, doc.was_on_disk.get(), None),
         };
         EditorInfo {
-            content: self.doc().content.get_untracked(),
-            text_from: unsaved
-                .is_some()
-                .then(|| doc.text_from.borrow().clone())
-                .flatten(),
+            content: doc.content.get_untracked(),
+            text_from,
             unsaved,
-            was_on_disk: doc.was_on_disk.get(),
+            was_on_disk,
             offset,
             scroll_offset: (scroll_offset.x, scroll_offset.y),
             confirmed: Some(self.confirmed.get_untracked()),

@@ -9,8 +9,8 @@ use crate::{
         CountingListener, Fixture, Lapce, bounds, count_nodes, find_node, has_node,
         logged, node_id, nodes, subtree,
     },
-    edit_menu, extension_search, first_line, line_errors, review, review_keys,
-    review_on, review_panel, terminal, wrapped,
+    edit_menu, extension_search, first_line, line_errors, review, review_panel,
+    terminal, unsaved_diff, wrapped,
 };
 
 pub const ALL: &[Test] = &[
@@ -1240,6 +1240,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_saved_order_of_the_panels_gets_the_review", review_panel::a_saved_order_of_the_panels_gets_the_review),
     Test::headless_only("the_panel_says_why_there_is_no_list", review_panel::the_panel_says_why_there_is_no_list),
     Test::headless_only("only_the_rows_in_view_are_made", review_panel::only_the_rows_in_view_are_made),
+    Test::headless_only("a_file_that_a_sparse_checkout_leaves_out_shows_its_text", review_panel::a_file_that_a_sparse_checkout_leaves_out_shows_its_text),
     Test::headless_only("a_row_and_the_head_give_way_in_order_in_a_narrow_panel", review_panel::a_row_and_the_head_give_way_in_order_in_a_narrow_panel),
     Test::headless_only("the_hover_on_a_name_tells_its_path_and_the_counts_left_out", review_panel::the_hover_on_a_name_tells_its_path_and_the_counts_left_out),
     Test::headless_only("the_list_stays_where_it_was_scrolled_to", review_panel::the_list_stays_where_it_was_scrolled_to),
@@ -1249,61 +1250,95 @@ pub const ALL: &[Test] = &[
     Test::headless_only("the_list_goes_with_the_base_it_is_of", review_panel::the_list_goes_with_the_base_it_is_of),
     Test::headless_only("the_files_of_a_folder_come_after_those_beside_it", review_panel::the_files_of_a_folder_come_after_those_beside_it),
     Test::headless_only("the_steps_go_through_files_beside_the_workspace", review_panel::the_steps_go_through_files_beside_the_workspace),
-    Test::headless_only("no_command_edits_a_file_in_review", review_on::no_command_edits_a_file_in_review),
-    Test::headless_only("no_command_edits_a_difference_in_review", review_on::no_command_edits_a_difference_in_review),
-    Test::headless_only("no_command_edits_an_unsaved_file_in_review", review_on::no_command_edits_an_unsaved_file_in_review),
-    Test::headless_only("a_key_that_would_edit_brings_a_note_that_turns_review_off", review_on::a_key_that_would_edit_brings_a_note_that_turns_review_off),
-    Test::headless_only("a_click_takes_the_note_away", review_on::a_click_takes_the_note_away),
-    Test::headless_only("the_button_brings_the_panel_before_back_and_a_key_in_an_editor_does_not", review_on::the_button_brings_the_panel_before_back_and_a_key_in_an_editor_does_not),
-    Test::headless_only("there_is_no_review_without_a_repository", review_on::there_is_no_review_without_a_repository),
-    Test::headless_only("review_is_on_again_after_a_restart_with_the_panel_before", review_on::review_is_on_again_after_a_restart_with_the_panel_before),
-    Test::headless_only("each_window_tab_has_its_own_review", review_on::each_window_tab_has_its_own_review),
-    Test::headless_only("the_base_is_asked_for_while_review_is_on", review_on::the_base_is_asked_for_while_review_is_on),
-    Test::headless_only("fields_can_be_typed_in_while_review_is_on", review_on::fields_can_be_typed_in_while_review_is_on),
-    Test::headless_only("what_another_program_writes_comes_in_while_review_is_on", review_on::what_another_program_writes_comes_in_while_review_is_on),
-    Test::headless_only("a_save_in_review_writes_the_text_as_it_is", review_on::a_save_in_review_writes_the_text_as_it_is),
-    Test::headless_only("a_save_in_review_leaves_the_line_endings_unlike", review_on::a_save_in_review_leaves_the_line_endings_unlike),
-    Test::headless_only("an_autosave_in_review_writes_the_text_as_it_is", review_on::an_autosave_in_review_writes_the_text_as_it_is),
-    Test::headless_only("a_format_asked_for_before_review_changes_nothing", review_on::a_format_asked_for_before_review_changes_nothing),
-    Test::headless_only("no_command_of_the_window_changes_a_file_in_review", review_on::no_command_of_the_window_changes_a_file_in_review),
-    Test::headless_only("an_edit_of_a_language_server_opens_no_file_in_review", review_on::an_edit_of_a_language_server_opens_no_file_in_review),
-    Test::headless_only("what_would_change_a_file_is_grey_in_review", review_on::what_would_change_a_file_is_grey_in_review),
-    Test::headless_only("a_deleted_file_says_why_it_takes_no_edit", review_on::a_deleted_file_says_why_it_takes_no_edit),
-    Test::headless_only("the_old_text_says_why_it_takes_no_edit_in_review", review_on::the_old_text_says_why_it_takes_no_edit_in_review),
-    Test::headless_only("a_file_that_is_no_text_brings_no_note", review_on::a_file_that_is_no_text_brings_no_note),
-    Test::headless_only("a_deleted_file_with_unsaved_text_can_be_typed_in", review_on::a_deleted_file_with_unsaved_text_can_be_typed_in),
-    Test::headless_only("a_file_beside_another_one_can_be_begun", review_on::a_file_beside_another_one_can_be_begun),
-    Test::headless_only("the_buttons_that_replace_are_grey_in_review", review_on::the_buttons_that_replace_are_grey_in_review),
-    Test::headless_only("a_new_file_is_grey_in_the_palette_in_review", review_on::a_new_file_is_grey_in_the_palette_in_review),
-    Test::headless_only("vims_keys_bring_the_note_and_stay_in_normal_mode", review_on::vims_keys_bring_the_note_and_stay_in_normal_mode),
-    Test::headless_only("a_letter_does_the_same_with_and_without_modal_editing", review_keys::a_letter_does_the_same_with_and_without_modal_editing),
-    Test::headless_only("v_selects_until_it_is_over", review_keys::v_selects_until_it_is_over),
-    Test::headless_only("a_key_that_types_nothing_does_what_it_does_without_review", review_keys::a_key_that_types_nothing_does_what_it_does_without_review),
-    Test::headless_only("a_letter_goes_on_from_a_selection_of_the_arrows", review_keys::a_letter_goes_on_from_a_selection_of_the_arrows),
-    Test::headless_only("the_other_keys_of_a_person_hold_in_review", review_keys::the_other_keys_of_a_person_hold_in_review),
-    Test::headless_only("shift_j_and_k_go_from_change_to_change_and_into_the_next_file", review_keys::shift_j_and_k_go_from_change_to_change_and_into_the_next_file),
-    Test::headless_only("a_bracket_and_c_go_from_change_to_change_and_into_the_next_file", review_keys::a_bracket_and_c_go_from_change_to_change_and_into_the_next_file),
-    Test::headless_only("a_bracket_typed_with_altgr_goes_to_the_next_change", review_keys::a_bracket_typed_with_altgr_goes_to_the_next_change),
-    Test::headless_only("the_note_has_a_button_into_the_next_file", review_keys::the_note_has_a_button_into_the_next_file),
-    Test::headless_only("the_next_change_from_a_file_is_in_its_difference_or_the_next_one", review_keys::the_next_change_from_a_file_is_in_its_difference_or_the_next_one),
-    Test::headless_only("tab_goes_to_the_other_side", review_keys::tab_goes_to_the_other_side),
-    Test::headless_only("a_letter_out_of_a_file_does_what_it_does_without_review", review_keys::a_letter_out_of_a_file_does_what_it_does_without_review),
-    Test::headless_only("the_keys_of_vims_modes_are_listed_with_modal_editing_alone", review_keys::the_keys_of_vims_modes_are_listed_with_modal_editing_alone),
-    Test::headless_only("modal_editing_can_be_turned_on_and_off_in_review", review_keys::modal_editing_can_be_turned_on_and_off_in_review),
-    Test::headless_only("review_ends_the_insert_mode_of_modal_editing", review_keys::review_ends_the_insert_mode_of_modal_editing),
-    Test::headless_only("no_input_method_composes_in_a_file_that_is_read", review_keys::no_input_method_composes_in_a_file_that_is_read),
-    Test::headless_only("a_commit_is_made_while_review_is_on", review_on::a_commit_is_made_while_review_is_on),
-    Test::headless_only("an_untitled_file_is_saved_while_review_is_on", review_on::an_untitled_file_is_saved_while_review_is_on),
-    Test::headless_only("a_setting_can_be_typed_while_review_is_on", review_on::a_setting_can_be_typed_while_review_is_on),
-    Test::headless_only("turning_review_on_ends_what_would_edit", review_on::turning_review_on_ends_what_would_edit),
-    Test::headless_only("a_line_ending_chosen_from_an_open_list_is_refused_in_review", review_on::a_line_ending_chosen_from_an_open_list_is_refused_in_review),
-    Test::headless_only("no_run_toml_is_filled_in_review", review_on::no_run_toml_is_filled_in_review),
-    Test::headless_only("there_is_no_light_bulb_in_review", review_on::there_is_no_light_bulb_in_review),
-    Test::headless_only("text_that_an_ime_composes_brings_the_note", review_on::text_that_an_ime_composes_brings_the_note),
-    Test::headless_only("the_menu_of_a_changed_file_discards_nothing_in_review", review_on::the_menu_of_a_changed_file_discards_nothing_in_review),
-    Test::headless_only("the_focus_goes_to_the_editors_when_its_panel_closes", review_on::the_focus_goes_to_the_editors_when_its_panel_closes),
-    Test::headless_only("an_emptied_file_can_be_typed_in_beside_its_old_text", review_on::an_emptied_file_can_be_typed_in_beside_its_old_text),
+    Test::headless_only("no_command_edits_a_file_in_review", crate::review_on::no_command_edits_a_file_in_review),
+    Test::headless_only("no_command_edits_a_difference_in_review", crate::review_on::no_command_edits_a_difference_in_review),
+    Test::headless_only("no_command_edits_an_unsaved_file_in_review", crate::review_on::no_command_edits_an_unsaved_file_in_review),
+    Test::headless_only("a_key_that_would_edit_brings_a_note_that_turns_review_off", crate::review_on::a_key_that_would_edit_brings_a_note_that_turns_review_off),
+    Test::headless_only("a_click_takes_the_note_away", crate::review_on::a_click_takes_the_note_away),
+    Test::headless_only("the_button_brings_the_panel_before_back_and_a_key_in_an_editor_does_not", crate::review_on::the_button_brings_the_panel_before_back_and_a_key_in_an_editor_does_not),
+    Test::headless_only("there_is_no_review_without_a_repository", crate::review_on::there_is_no_review_without_a_repository),
+    Test::headless_only("review_is_on_again_after_a_restart_with_the_panel_before", crate::review_on::review_is_on_again_after_a_restart_with_the_panel_before),
+    Test::headless_only("each_window_tab_has_its_own_review", crate::review_on::each_window_tab_has_its_own_review),
+    Test::headless_only("the_base_is_asked_for_while_review_is_on", crate::review_on::the_base_is_asked_for_while_review_is_on),
+    Test::headless_only("fields_can_be_typed_in_while_review_is_on", crate::review_on::fields_can_be_typed_in_while_review_is_on),
+    Test::headless_only("what_another_program_writes_comes_in_while_review_is_on", crate::review_on::what_another_program_writes_comes_in_while_review_is_on),
+    Test::headless_only("a_save_in_review_writes_the_text_as_it_is", crate::review_on::a_save_in_review_writes_the_text_as_it_is),
+    Test::headless_only("a_save_in_review_leaves_the_line_endings_unlike", crate::review_on::a_save_in_review_leaves_the_line_endings_unlike),
+    Test::headless_only("an_autosave_in_review_writes_the_text_as_it_is", crate::review_on::an_autosave_in_review_writes_the_text_as_it_is),
+    Test::headless_only("a_format_asked_for_before_review_changes_nothing", crate::review_on::a_format_asked_for_before_review_changes_nothing),
+    Test::headless_only("no_command_of_the_window_changes_a_file_in_review", crate::review_on::no_command_of_the_window_changes_a_file_in_review),
+    Test::headless_only("an_edit_of_a_language_server_opens_no_file_in_review", crate::review_on::an_edit_of_a_language_server_opens_no_file_in_review),
+    Test::headless_only("what_would_change_a_file_is_grey_in_review", crate::review_on::what_would_change_a_file_is_grey_in_review),
+    Test::headless_only("a_deleted_file_says_why_it_takes_no_edit", crate::review_on::a_deleted_file_says_why_it_takes_no_edit),
+    Test::headless_only("a_file_left_out_of_the_disk_says_why_it_takes_no_edit_in_review", crate::review_on::a_file_left_out_of_the_disk_says_why_it_takes_no_edit_in_review),
+    Test::headless_only("the_old_text_says_why_it_takes_no_edit_in_review", crate::review_on::the_old_text_says_why_it_takes_no_edit_in_review),
+    Test::headless_only("a_file_that_is_no_text_brings_no_note", crate::review_on::a_file_that_is_no_text_brings_no_note),
+    Test::headless_only("a_deleted_file_with_unsaved_text_can_be_typed_in", crate::review_on::a_deleted_file_with_unsaved_text_can_be_typed_in),
+    Test::headless_only("a_file_beside_another_one_can_be_begun", crate::review_on::a_file_beside_another_one_can_be_begun),
+    Test::headless_only("the_buttons_that_replace_are_grey_in_review", crate::review_on::the_buttons_that_replace_are_grey_in_review),
+    Test::headless_only("a_new_file_is_grey_in_the_palette_in_review", crate::review_on::a_new_file_is_grey_in_the_palette_in_review),
+    Test::headless_only("the_matched_letters_of_a_new_file_are_grey_too_in_review", crate::review_on::the_matched_letters_of_a_new_file_are_grey_too_in_review),
+    Test::headless_only("vims_keys_bring_the_note_and_stay_in_normal_mode", crate::review_on::vims_keys_bring_the_note_and_stay_in_normal_mode),
+    Test::headless_only("a_commit_is_made_while_review_is_on", crate::review_on::a_commit_is_made_while_review_is_on),
+    Test::headless_only("an_untitled_file_is_saved_while_review_is_on", crate::review_on::an_untitled_file_is_saved_while_review_is_on),
+    Test::headless_only("a_setting_can_be_typed_while_review_is_on", crate::review_on::a_setting_can_be_typed_while_review_is_on),
+    Test::headless_only("turning_review_on_ends_what_would_edit", crate::review_on::turning_review_on_ends_what_would_edit),
+    Test::headless_only("a_line_ending_chosen_from_an_open_list_is_refused_in_review", crate::review_on::a_line_ending_chosen_from_an_open_list_is_refused_in_review),
+    Test::headless_only("no_run_toml_is_filled_in_review", crate::review_on::no_run_toml_is_filled_in_review),
+    Test::headless_only("there_is_no_light_bulb_in_review", crate::review_on::there_is_no_light_bulb_in_review),
+    Test::headless_only("text_that_an_ime_composes_brings_the_note", crate::review_on::text_that_an_ime_composes_brings_the_note),
+    Test::headless_only("an_input_method_is_off_in_an_editor_in_review_and_on_in_a_field", crate::review_on::an_input_method_is_off_in_an_editor_in_review_and_on_in_a_field),
+    Test::headless_only("an_input_method_is_on_in_a_terminal_in_review", crate::review_on::an_input_method_is_on_in_a_terminal_in_review),
+    Test::headless_only("an_input_method_is_off_in_old_text", crate::review_on::an_input_method_is_off_in_old_text),
+    Test::headless_only("an_input_method_is_off_in_a_deleted_file_until_it_is_back", crate::review_on::an_input_method_is_off_in_a_deleted_file_until_it_is_back),
+    Test::headless_only("the_menu_of_a_changed_file_discards_nothing_in_review", crate::review_on::the_menu_of_a_changed_file_discards_nothing_in_review),
+    Test::headless_only("the_focus_goes_to_the_editors_when_its_panel_closes", crate::review_on::the_focus_goes_to_the_editors_when_its_panel_closes),
+    Test::headless_only("an_emptied_file_can_be_typed_in_beside_its_old_text", crate::review_on::an_emptied_file_can_be_typed_in_beside_its_old_text),
+    Test::headless_only("a_letter_does_the_same_with_and_without_modal_editing", crate::review_keys::a_letter_does_the_same_with_and_without_modal_editing),
+    Test::headless_only("v_selects_until_it_is_over", crate::review_keys::v_selects_until_it_is_over),
+    Test::headless_only("a_key_that_types_nothing_does_what_it_does_without_review", crate::review_keys::a_key_that_types_nothing_does_what_it_does_without_review),
+    Test::headless_only("a_letter_goes_on_from_a_selection_of_the_arrows", crate::review_keys::a_letter_goes_on_from_a_selection_of_the_arrows),
+    Test::headless_only("the_other_keys_of_a_person_hold_in_review", crate::review_keys::the_other_keys_of_a_person_hold_in_review),
+    Test::headless_only("shift_j_and_k_go_from_change_to_change_and_into_the_next_file", crate::review_keys::shift_j_and_k_go_from_change_to_change_and_into_the_next_file),
+    Test::headless_only("a_bracket_and_c_go_from_change_to_change_and_into_the_next_file", crate::review_keys::a_bracket_and_c_go_from_change_to_change_and_into_the_next_file),
+    Test::headless_only("a_bracket_typed_with_altgr_goes_to_the_next_change", crate::review_keys::a_bracket_typed_with_altgr_goes_to_the_next_change),
+    Test::headless_only("the_note_has_a_button_into_the_next_file", crate::review_keys::the_note_has_a_button_into_the_next_file),
+    Test::headless_only("the_next_change_from_a_file_is_in_its_difference_or_the_next_one", crate::review_keys::the_next_change_from_a_file_is_in_its_difference_or_the_next_one),
+    Test::headless_only("tab_goes_to_the_other_side", crate::review_keys::tab_goes_to_the_other_side),
+    Test::headless_only("a_letter_out_of_a_file_does_what_it_does_without_review", crate::review_keys::a_letter_out_of_a_file_does_what_it_does_without_review),
+    Test::headless_only("the_keys_of_vims_modes_are_listed_with_modal_editing_alone", crate::review_keys::the_keys_of_vims_modes_are_listed_with_modal_editing_alone),
+    Test::headless_only("modal_editing_can_be_turned_on_and_off_in_review", crate::review_keys::modal_editing_can_be_turned_on_and_off_in_review),
+    Test::headless_only("the_next_file_can_be_one_that_a_sparse_checkout_leaves_out", crate::review_keys::the_next_file_can_be_one_that_a_sparse_checkout_leaves_out),
+    Test::headless_only("review_ends_the_insert_mode_of_modal_editing", crate::review_keys::review_ends_the_insert_mode_of_modal_editing),
     Test::headless_only("a_closed_diff_lets_go_of_the_heads_text", diff::a_closed_diff_lets_go_of_the_heads_text),
+    Test::headless_only("closing_a_diff_with_unsaved_text_can_save_it", unsaved_diff::closing_a_diff_with_unsaved_text_can_save_it),
+    Test::headless_only("closing_a_diff_with_unsaved_text_can_give_it_up", unsaved_diff::closing_a_diff_with_unsaved_text_can_give_it_up),
+    Test::headless_only("closing_a_diff_with_unsaved_text_can_be_cancelled", unsaved_diff::closing_a_diff_with_unsaved_text_can_be_cancelled),
+    Test::headless_only("a_diff_with_no_unsaved_text_closes_unasked", unsaved_diff::a_diff_with_no_unsaved_text_closes_unasked),
+    Test::headless_only("both_files_of_a_diff_can_be_saved_at_its_close", unsaved_diff::both_files_of_a_diff_can_be_saved_at_its_close),
+    Test::headless_only("the_first_file_of_a_diff_alone_can_be_saved_at_its_close", unsaved_diff::the_first_file_of_a_diff_alone_can_be_saved_at_its_close),
+    Test::headless_only("the_second_file_of_a_diff_alone_can_be_saved_at_its_close", unsaved_diff::the_second_file_of_a_diff_alone_can_be_saved_at_its_close),
+    Test::headless_only("neither_file_of_a_diff_has_to_be_saved_at_its_close", unsaved_diff::neither_file_of_a_diff_has_to_be_saved_at_its_close),
+    Test::headless_only("a_diffs_close_cancelled_at_the_second_file_loses_nothing", unsaved_diff::a_diffs_close_cancelled_at_the_second_file_loses_nothing),
+    Test::headless_only("a_file_compared_with_itself_is_asked_about_once", unsaved_diff::a_file_compared_with_itself_is_asked_about_once),
+    Test::headless_only("a_diff_closed_after_its_files_tab_asks", unsaved_diff::a_diff_closed_after_its_files_tab_asks),
+    Test::headless_only("a_files_tab_closed_after_its_diff_asks", unsaved_diff::a_files_tab_closed_after_its_diff_asks),
+    Test::headless_only("closing_the_other_tabs_asks_about_a_diff", unsaved_diff::closing_the_other_tabs_asks_about_a_diff),
+    Test::headless_only("a_tab_in_italics_with_unsaved_text_does_not_give_way", unsaved_diff::a_tab_in_italics_with_unsaved_text_does_not_give_way),
+    Test::headless_only("a_diffs_unsaved_text_is_there_after_a_restart", unsaved_diff::a_diffs_unsaved_text_is_there_after_a_restart),
+    Test::headless_only("what_is_typed_after_a_restart_is_there_after_the_next", unsaved_diff::what_is_typed_after_a_restart_is_there_after_the_next),
+    Test::headless_only("a_text_saved_after_a_restart_is_not_unsaved_after_the_next", unsaved_diff::a_text_saved_after_a_restart_is_not_unsaved_after_the_next),
+    Test::headless_only("a_diffs_file_that_changed_while_lapce_was_closed_is_marked", unsaved_diff::a_diffs_file_that_changed_while_lapce_was_closed_is_marked),
+    Test::headless_only("a_tab_behind_a_diff_of_its_file_keeps_its_text_over_a_restart", unsaved_diff::a_tab_behind_a_diff_of_its_file_keeps_its_text_over_a_restart),
+    Test::headless_only("a_session_of_an_older_lapce_has_no_text_of_a_diff", unsaved_diff::a_session_of_an_older_lapce_has_no_text_of_a_diff),
+    Test::headless_only("a_file_looked_at_in_the_palette_is_asked_about", unsaved_diff::a_file_looked_at_in_the_palette_is_asked_about),
+    Test::headless_only("a_diffs_file_looked_at_in_the_palette_is_asked_about", unsaved_diff::a_diffs_file_looked_at_in_the_palette_is_asked_about),
+    Test::headless_only("a_diff_of_the_review_with_unsaved_text_asks_and_keeps_it_over_a_restart", unsaved_diff::a_diff_of_the_review_with_unsaved_text_asks_and_keeps_it_over_a_restart),
+    Test::headless_only("a_file_typed_in_after_its_answer_is_asked_about_again", unsaved_diff::a_file_typed_in_after_its_answer_is_asked_about_again),
+    Test::headless_only("a_diff_moved_while_it_is_asked_about_closes_from_its_new_group", unsaved_diff::a_diff_moved_while_it_is_asked_about_closes_from_its_new_group),
+    Test::headless_only("a_files_tab_in_italics_with_unsaved_text_does_not_give_way", unsaved_diff::a_files_tab_in_italics_with_unsaved_text_does_not_give_way),
+    Test::headless_only("an_untitled_files_text_is_there_after_a_restart_in_both_its_tabs", unsaved_diff::an_untitled_files_text_is_there_after_a_restart_in_both_its_tabs),
+    Test::headless_only("a_diff_of_an_older_session_leaves_the_tab_behind_it_its_text", unsaved_diff::a_diff_of_an_older_session_leaves_the_tab_behind_it_its_text),
     Test::headless_only("a_diff_that_wraps_at_a_fixed_width_stands_level", diff::a_diff_that_wraps_at_a_fixed_width_stands_level),
     Test::headless_only("a_diff_that_does_not_wrap_has_the_rows_of_line_separators", diff::a_diff_that_does_not_wrap_has_the_rows_of_line_separators),
     Test::headless_only("a_diff_stays_level_over_lines_that_come_into_view", diff::a_diff_stays_level_over_lines_that_come_into_view),
@@ -2583,7 +2618,7 @@ pub fn open_confirmed(lapce: &mut Lapce, name: &str) {
 }
 
 /// Closes the focused editor tab child, as the user's Cmd/Ctrl+W does.
-fn close_focused_editor(lapce: &mut Lapce) {
+pub fn close_focused_editor(lapce: &mut Lapce) {
     lapce.focus_editor();
     lapce.press_command_key("w", &[]);
     lapce.settle();
@@ -3462,7 +3497,7 @@ fn a_workspace_without_git_shows_no_branch() {
 
 /// A git repository on branch `main` with `kept.txt` and `changed.txt` committed, and, if
 /// `change`, `changed.txt` edited since.
-fn repository(change: bool) -> Fixture {
+pub fn repository(change: bool) -> Fixture {
     let edits: &[(&str, &str)] = if change {
         &[("changed.txt", "after\n")]
     } else {
@@ -4190,14 +4225,34 @@ fn space_opens_a_list_in_the_settings() {
 
 fn an_open_settings_list_closes_when_neither_it_nor_its_box_has_the_focus() {
     let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
-    box_of_the_open_color_themes(&mut lapce);
-    lapce.press_key("Tab", &[]);
+    let on_the_box = box_of_the_open_color_themes(&mut lapce);
+    let list = focused_id(&mut lapce);
+    lapce.press_key("Tab", &["shift"]);
     assert!(lists_color_themes(&mut lapce), "with the focus on the box");
+    let (x, y, w, h) = focused_bounds(&mut lapce);
+    let the_box = floem::kurbo::Rect::new(x, y, x + w, y + h);
+    assert!(
+        the_box.contains(floem::kurbo::Point::from(on_the_box)),
+        "{the_box}"
+    );
+    lapce.press_key("Tab", &[]);
+    lapce.settle();
+    assert_eq!(focused_id(&mut lapce), list, "Tab from the box");
     lapce.press_key("Tab", &[]);
     assert!(
         !lists_color_themes(&mut lapce),
-        "with the focus past the box"
+        "with the focus past the list"
     );
+    let next = focused_id(&mut lapce);
+    assert!(in_settings(&lapce.snapshot(), next), "Tab from the list");
+    let below = focused_bounds(&mut lapce).1 - the_box.y1;
+    assert!((0.0..200.0).contains(&below), "{below} below the box");
+}
+
+fn focused_bounds(lapce: &mut Lapce) -> (f64, f64, f64, f64) {
+    let id = focused_id(lapce);
+    let outline = lapce.snapshot();
+    bounds(&node_by_id(&outline, id)).unwrap()
 }
 
 fn the_focused_node_follows_rename_and_code_action() {
@@ -5740,7 +5795,7 @@ fn node_by_id(outline: &str, id: u64) -> String {
 }
 
 /// The window's pixels. Headless only.
-struct Screenshot {
+pub struct Screenshot {
     width: usize,
     height: usize,
     channels: usize,
@@ -5748,7 +5803,7 @@ struct Screenshot {
 }
 
 impl Screenshot {
-    fn take(lapce: &mut Lapce) -> Screenshot {
+    pub fn take(lapce: &mut Lapce) -> Screenshot {
         let path = lapce.fixture.profile().join("screenshot.png");
         lapce.save_screenshot(&path);
         let decoder = png::Decoder::new(std::fs::File::open(&path).unwrap());
@@ -5764,7 +5819,7 @@ impl Screenshot {
     }
 
     /// The pixel at `x`, `y`, rounded, or `None` outside the window.
-    fn at(&self, x: f64, y: f64) -> Option<[u8; 3]> {
+    pub fn at(&self, x: f64, y: f64) -> Option<[u8; 3]> {
         let (x, y) = (x.round() as usize, y.round() as usize);
         if x >= self.width || y >= self.height {
             return None;
@@ -10809,14 +10864,14 @@ fn gone(name: &str) -> String {
 
 /// An editor's state, as far as a deletion must leave it alone.
 #[derive(Clone, Debug, PartialEq)]
-struct OpenEditor {
-    text: String,
+pub struct OpenEditor {
+    pub text: String,
     caret: usize,
     changed: bool,
 }
 
 /// The editors on `name` that are tabs, in no order.
-fn editors_on(lapce: &Lapce, name: &str) -> Vec<OpenEditor> {
+pub fn editors_on(lapce: &Lapce, name: &str) -> Vec<OpenEditor> {
     let name = name.to_string();
     read_first_tab(lapce, move |tab| {
         use floem::reactive::{SignalGet, SignalWith};
@@ -10894,7 +10949,7 @@ pub fn on_disk(lapce: &Lapce, name: &str) -> Option<String> {
 }
 
 /// Waits until `name` is on disk with `text` and its tab has no mark.
-fn wait_saved(lapce: &mut Lapce, name: &str, text: &str) {
+pub fn wait_saved(lapce: &mut Lapce, name: &str, text: &str) {
     let path = lapce.fixture.workspace().join(name);
     lapce.wait_until(&format!("{name} on disk with {text:?}"), || {
         std::fs::read_to_string(&path).is_ok_and(|found| found == text)
@@ -10903,7 +10958,7 @@ fn wait_saved(lapce: &mut Lapce, name: &str, text: &str) {
     lapce.wait_for(&format!("{name} without its mark"), |o| !has_node(o, &gone));
 }
 
-fn assert_nothing_asked(lapce: &mut Lapce) {
+pub fn assert_nothing_asked(lapce: &mut Lapce) {
     let outline = lapce.snapshot();
     assert!(
         !has_node(&outline, "AlertDialog"),
@@ -11170,7 +11225,7 @@ fn save_and_answer(lapce: &mut Lapce, name: &str, answer: &str) {
     give_answer(lapce, answer);
 }
 
-fn give_answer(lapce: &mut Lapce, answer: &str) {
+pub fn give_answer(lapce: &mut Lapce, answer: &str) {
     lapce.click_node(&format!("Label value=\"{answer}\""));
     lapce.settle();
 }

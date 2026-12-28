@@ -48,7 +48,7 @@ use crate::{
     doc::{Doc, DocContent},
     id::{DiffEditorId, EditorTabId},
     keyed_stack::keyed_stack,
-    main_split::{Editors, MainSplitData},
+    main_split::{Editors, MainSplitData, UnsavedText},
     review::Step,
     wave::wave_box,
     window_tab::CommonData,
@@ -72,6 +72,10 @@ impl DiffInfo {
 pub struct DiffEditorInfo {
     pub left_content: DocContent,
     pub right_content: DocContent,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_unsaved: Option<UnsavedText>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub right_unsaved: Option<UnsavedText>,
 }
 
 impl DiffEditorInfo {
@@ -87,9 +91,10 @@ impl DiffEditorInfo {
         let new_doc = {
             let data = data.clone();
             let common = data.common.clone();
-            move |content: &DocContent| match content {
+            move |content: &DocContent, unsaved: &Option<UnsavedText>| match content
+            {
                 DocContent::File { path, .. } => {
-                    let (doc, _) = data.get_doc(path.clone(), None);
+                    let (doc, _) = data.get_doc(path.clone(), unsaved.clone());
                     doc
                 }
                 DocContent::Local => {
@@ -102,27 +107,13 @@ impl DiffEditorInfo {
                     common.clone(),
                 ),
                 DocContent::Scratch { name, .. } => {
-                    let doc_content = DocContent::Scratch {
-                        id: BufferId::next(),
-                        name: name.to_string(),
-                    };
-                    let doc = Doc::new_content(
-                        cx,
-                        doc_content,
-                        data.editors,
-                        common.clone(),
-                    );
-                    let doc = Rc::new(doc);
-                    data.scratch_docs.update(|scratch_docs| {
-                        scratch_docs.insert(name.to_string(), doc.clone());
-                    });
-                    doc
+                    data.get_scratch_doc(name, unsaved.clone())
                 }
             }
         };
 
-        let left_doc = new_doc(&self.left_content);
-        let right_doc = new_doc(&self.right_content);
+        let left_doc = new_doc(&self.left_content, &self.left_unsaved);
+        let right_doc = new_doc(&self.right_content, &self.right_unsaved);
 
         let diff_editor_data = DiffEditorData::new(
             cx,
@@ -307,6 +298,8 @@ impl DiffEditorData {
         DiffEditorInfo {
             left_content: self.left.doc().content.get_untracked(),
             right_content: self.right.doc().content.get_untracked(),
+            left_unsaved: self.left.doc().unsaved_text(),
+            right_unsaved: self.right.doc().unsaved_text(),
         }
     }
 

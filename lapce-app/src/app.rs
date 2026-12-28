@@ -2921,7 +2921,13 @@ fn palette_item(
                         focus_text(
                             move || text.clone(),
                             move || indices.clone(),
-                            move || config.get().color(LapceColor::EDITOR_FOCUS),
+                            move || {
+                                config.get().color(if is_enabled.get() {
+                                    LapceColor::EDITOR_FOCUS
+                                } else {
+                                    LapceColor::EDITOR_DIM
+                                })
+                            },
                         )
                         .style(move |s| {
                             s.flex_row()

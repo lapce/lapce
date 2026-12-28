@@ -48,7 +48,7 @@ use lapce_rpc::{
     file::{Naming, PathObject},
     plugin::PluginId,
     proxy::{ProxyResponse, ProxyRpcHandler, ProxyStatus},
-    source_control::{FileDiff, HEAD, ReviewBase},
+    source_control::{FileDiff, HEAD, INDEX, ReviewBase},
     terminal::TermId,
 };
 use lsp_types::{
@@ -1845,9 +1845,14 @@ impl WindowTabData {
                     None,
                 );
             }
-            InternalCommand::OpenFileChanges { old, version, path } => {
+            InternalCommand::OpenFileChanges {
+                old,
+                version,
+                path,
+                is_left_out,
+            } => {
                 let old = DocHistory { path: old, version };
-                self.main_split.open_file_changes(old, path);
+                self.main_split.open_file_changes(old, path, is_left_out);
             }
             InternalCommand::SetReviewBase { base } => {
                 self.review.choose(base);
@@ -1997,7 +2002,7 @@ impl WindowTabData {
                 child,
             } => {
                 self.main_split
-                    .editor_tab_child_close(editor_tab_id, child, false);
+                    .editor_tab_child_close(editor_tab_id, child, &[]);
             }
             InternalCommand::EditorTabCloseByKind {
                 editor_tab_id,
@@ -3159,8 +3164,9 @@ impl WindowTabData {
         let Some(old) = self.review.old_of(&file) else {
             return;
         };
-        self.main_split
-            .open_file_changes(old, file.diff.path().clone());
+        let path = file.diff.path().clone();
+        let is_left_out = file.left_out.is_some();
+        self.main_split.open_file_changes(old, path, is_left_out);
         if let Some(diff) = Effect::untrack(|| self.main_split.active_diff()) {
             diff.start_at(step);
         }
@@ -3467,7 +3473,13 @@ impl WindowTabData {
                 path,
                 version: HEAD.to_string(),
             },
-            DocContent::History(history) => history,
+            DocContent::History(mut history) => {
+                // A link leads to a commit.
+                if history.version == INDEX {
+                    history.version = HEAD.to_string();
+                }
+                history
+            }
             DocContent::Local | DocContent::Scratch { .. } => return,
         };
         let (start, end, ends_before) = editor.cursor().with_untracked(|cursor| {

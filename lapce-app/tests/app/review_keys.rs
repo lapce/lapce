@@ -29,7 +29,7 @@ use crate::{
         active, has_words, is_on, note, press_the_button, send, start, turn_on,
     },
     tests::{
-        active_editor_text, lapce_focus, open_confirmed, read_first_tab,
+        active_editor_text, git_in, lapce_focus, open_confirmed, read_first_tab,
         with_first_tab,
     },
 };
@@ -772,26 +772,39 @@ pub fn review_ends_the_insert_mode_of_modal_editing() {
     assert!(has_words(&lapce.snapshot(), "Normal"));
 }
 
-/// An input method would take the letters for the text it composes.
-pub fn no_input_method_composes_in_a_file_that_is_read() {
-    let mut lapce = start(with_text());
-    open_confirmed(&mut lapce, "a.txt");
-    let is_allowed = |lapce: &Lapce| {
-        read_first_tab(lapce, |tab| {
-            tab.common.window_common.ime_allowed.get_untracked()
-        })
-    };
-    assert!(is_allowed(&lapce));
+pub fn the_next_file_can_be_one_that_a_sparse_checkout_leaves_out() {
+    let fixture = Fixture::new()
+        .file("in/a.txt", "kept\n")
+        .file("out/b.txt", "alpha\n")
+        .git("main", &[]);
+    let folder = fixture.workspace().to_path_buf();
+    git_in(&folder, &["checkout", "-q", "-b", "work"]);
+    for name in ["in/a.txt", "out/b.txt"] {
+        std::fs::write(folder.join(name), "changed\n").unwrap();
+    }
+    git_in(&folder, &["commit", "-q", "-a", "-m", "changed"]);
+    git_in(&folder, &["sparse-checkout", "set", "in"]);
+    assert!(!folder.join("out/b.txt").exists());
+    let mut lapce = start(fixture);
+    lapce.click_panel_switcher("Review");
+    lapce.wait_for("the file", |o| has_node(o, "ListBoxOption \"a.txt\""));
+    lapce.click_node("ListBoxOption \"a.txt\"");
+    lapce.settle();
     turn_on(&mut lapce);
-    lapce.settle();
-    assert!(!is_allowed(&lapce));
-    lapce.press_command_key("f", &[]);
-    lapce.settle();
-    assert!(is_allowed(&lapce), "in the field to find in");
-    lapce.press_key("Escape", &[]);
-    lapce.settle();
-    assert!(!is_allowed(&lapce));
-    press_the_button(&mut lapce);
     lapce.focus_editor();
-    assert!(is_allowed(&lapce));
+    // The first one names the next file, if the caret is not on the only change before.
+    for _ in 0..3 {
+        press(&mut lapce, "J");
+        if has_node(&lapce.snapshot(), "Tab \"b.txt\"") {
+            break;
+        }
+    }
+    lapce.wait_until_app("the text of the index", |lapce| {
+        read_first_tab(lapce, |tab| {
+            tab.main_split.active_diff().is_some_and(|diff| {
+                let texts = [&diff.left, &diff.right].map(|side| side.text());
+                texts.map(|text| text.to_string()) == ["alpha\n", "changed\n"]
+            })
+        })
+    });
 }

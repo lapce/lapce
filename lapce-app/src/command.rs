@@ -814,11 +814,13 @@ pub enum InternalCommand {
         command: EditCommand,
     },
     /// Shows the file at `path` beside the one that was at `old` in the commit `version`, which is
-    /// [`HEAD`](lapce_rpc::source_control::HEAD) or an id.
+    /// [`HEAD`](lapce_rpc::source_control::HEAD) or an id. One that is left out of the disk is
+    /// shown as git's index has it.
     OpenFileChanges {
         old: PathBuf,
         version: String,
         path: PathBuf,
+        is_left_out: bool,
     },
     SetReviewBase {
         base: ReviewBase,

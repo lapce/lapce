@@ -23,6 +23,7 @@ mod review_on;
 mod review_panel;
 mod terminal;
 mod tests;
+mod unsaved_diff;
 mod wrapped;
 
 use std::{
@@ -300,6 +301,21 @@ fn collect_output(child: &mut std::process::Child) -> mpsc::Receiver<String> {
 /// The processes descended from `pid`, children first, as `ps` lists them now.
 #[cfg(unix)]
 pub fn descendants(pid: u32) -> Vec<u32> {
+    let pairs = processes();
+    let mut found = Vec::new();
+    let mut parents = vec![pid];
+    while let Some(parent) = parents.pop() {
+        for &(child, _) in pairs.iter().filter(|(_, ppid)| *ppid == parent) {
+            found.push(child);
+            parents.push(child);
+        }
+    }
+    found
+}
+
+/// Every process but the `ps` that lists them, with its parent.
+#[cfg(unix)]
+pub fn processes() -> Vec<(u32, u32)> {
     let ps = Command::new("ps")
         .args(["-A", "-o", "pid=,ppid="])
         .stdout(Stdio::piped())
@@ -307,25 +323,14 @@ pub fn descendants(pid: u32) -> Vec<u32> {
         .expect("ps runs");
     let ps_pid = ps.id();
     let listed = ps.wait_with_output().expect("ps runs");
-    let pairs: Vec<(u32, u32)> = String::from_utf8_lossy(&listed.stdout)
+    String::from_utf8_lossy(&listed.stdout)
         .lines()
         .filter_map(|line| {
             let mut fields = line.split_whitespace();
             Some((fields.next()?.parse().ok()?, fields.next()?.parse().ok()?))
         })
-        .collect();
-    let mut found = Vec::new();
-    let mut parents = vec![pid];
-    while let Some(parent) = parents.pop() {
-        for &(child, _) in pairs
-            .iter()
-            .filter(|(pid, ppid)| *ppid == parent && *pid != ps_pid)
-        {
-            found.push(child);
-            parents.push(child);
-        }
-    }
-    found
+        .filter(|(pid, _)| *pid != ps_pid)
+        .collect()
 }
 
 /// Kills `pid`'s descendants: a terminal's shell starts a session of its own, so it leaves the
