@@ -17,7 +17,7 @@ use lapce_app::{
     },
     window_tab::WindowTabData,
 };
-use lapce_rpc::source_control::WorkName;
+use lapce_rpc::source_control::{PieceOfWork, WorkBefore, WorkName};
 
 use crate::{
     driver::{Fixture, Lapce},
@@ -169,6 +169,76 @@ pub fn the_text_of_a_file_with_a_comment_is_told_of() {
         tab.review.file_of(&all[1].about[0])
     });
     assert_eq!(file, Some(c));
+
+    // The last ones go, and nobody asks any more.
+    read_first_tab(&lapce, |tab| {
+        comments(tab).unwrap().change(|all| {
+            for comment in all {
+                comment.delete();
+                comment.end_way_back();
+            }
+        });
+    });
+    lapce.wait_until_app("no text is told of", move |lapce| {
+        text_of(lapce, a.clone()).is_none()
+    });
+}
+
+/// An answer of the disk is of a state that can be over.
+pub fn what_is_typed_while_the_disk_answers_stays() {
+    let mut lapce = start(repository());
+    turn_on(&mut lapce);
+    wait_for_work(&mut lapce, "refs/heads/main");
+    write(&lapce, "one", "a.txt");
+    wait_for(&mut lapce, &[(1, "one")]);
+    lapce.with_app(|app| {
+        let window = app.windows.get_untracked().values().next().cloned();
+        let (_, tab) = window.unwrap().window_tabs.get_untracked()[0].clone();
+        let comments = comments(&tab).unwrap();
+        comments.change(|all| all[0].set_text("two".into()));
+        // It is written, and its answer waits for this thread.
+        app.comments.flush();
+        comments.change(|all| all[0].set_text("three".into()));
+        CHANGED_TO.set(Vec::new());
+        Scope::new().create_effect(move |_| {
+            let all = comments.all().get().unwrap();
+            CHANGED_TO.with_borrow_mut(|to| to.push(all[0].text.clone()));
+        });
+    });
+    lapce.settle();
+    write(&lapce, "last", "a.txt");
+    wait_for(&mut lapce, &[(1, "three"), (2, "last")]);
+    let mut seen = lapce.with_app(|_| CHANGED_TO.take());
+    seen.dedup();
+    assert_eq!(seen, ["three"]);
+}
+
+/// Its times are told by its own clock.
+pub fn a_machine_whose_clock_is_behind_has_its_comments_go_along() {
+    const BEHIND: i64 = 3600;
+    let mut lapce = start(repository());
+    turn_on(&mut lapce);
+    wait_for_work(&mut lapce, "refs/heads/main");
+    write(&lapce, "why?", "a.txt");
+    let branch = |name: &str| WorkName::Branch(format!("refs/heads/{name}"));
+    let [main, there] = ["main", "there"].map(branch);
+    lapce.with_app(move |app| {
+        let window = app.windows.get_untracked().values().next().cloned();
+        let (_, tab) = window.unwrap().window_tabs.get_untracked()[0].clone();
+        let clock = now() / 1000 + 1 - BEHIND;
+        let work = PieceOfWork {
+            name: there,
+            before: vec![WorkBefore {
+                name: main,
+                until: clock,
+                is_of_base: false,
+            }],
+            ..tab.review.work().flatten().unwrap()
+        };
+        tab.review.receive_work(&Some(work), clock);
+    });
+    wait_for_work(&mut lapce, "refs/heads/there");
+    wait_for(&mut lapce, &[(1, "why?")]);
 }
 
 pub fn windows_on_one_piece_of_work_have_one_state() {
@@ -188,6 +258,7 @@ pub fn windows_on_one_piece_of_work_have_one_state() {
 }
 
 thread_local! {
+    static CHANGED_TO: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     static PLACES: RefCell<Option<CommentPlaces>> = const { RefCell::new(None) };
 }
 
@@ -217,6 +288,9 @@ pub fn many_comments_are_found_beside_the_drawing_and_none_for_a_text_before() {
         .collect();
     let took = lapce.with_app(move |_| {
         let places = CommentPlaces::new(Scope::new());
+        // Its answer is there and waits for this thread as others are asked for.
+        places.look(Rope::from("other\n"), wanted[..1].to_vec());
+        std::thread::sleep(Duration::from_secs(1));
         let begun = Instant::now();
         for text in texts {
             places.look(text, wanted.clone());

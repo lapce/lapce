@@ -245,6 +245,14 @@ mod tests {
     }
 
     #[test]
+    fn lines_that_are_partly_there_stay_though_their_like_was_put_in() {
+        let block = numbered("b", 0..12);
+        let was = format!("{block}{}", numbered("a", 0..30));
+        let now = was.replace("b 5\n", "x 5\n") + &block;
+        assert_at(&was, &now, 4..7, 4..7, CHANGED);
+    }
+
+    #[test]
     fn one_block_above_equal_ones_leaves_a_line_in_the_run_of_them() {
         let block = "{\n  same\n}\n";
         let of = |n: usize| format!("start\n{}end\n", block.repeat(n));

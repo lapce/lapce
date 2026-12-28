@@ -174,3 +174,65 @@ fn new_id() -> String {
     let word = |n: u8| RandomState::new().hash_one((n, now(), std::process::id()));
     format!("{:016x}{:016x}", word(0), word(1))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_change_is_later_than_the_one_before_whatever_the_clock_says() {
+        let mut comment = Comment::new("one".into(), Vec::new(), true);
+        comment.changed += 3_600_000;
+        let before = comment.clone();
+        comment.set_text("two".into());
+        assert_eq!(joined(vec![before], &[comment.clone()]), [comment]);
+    }
+
+    #[test]
+    fn it_does_not_matter_which_of_two_states_takes_in_which() {
+        let one = Comment::new("one".into(), Vec::new(), true);
+        let with = |change: fn(&mut Comment)| {
+            let mut comment = one.clone();
+            change(&mut comment);
+            comment
+        };
+        let states = [
+            one.clone(),
+            with(|comment| comment.number = Some(1)),
+            with(|comment| comment.text = "two".into()),
+            with(|comment| comment.set_text("three".into())),
+            with(Comment::set_copied),
+            with(Comment::delete),
+            with(|comment| comment.gone_along = true),
+            with(|comment| {
+                comment.delete();
+                comment.end_way_back();
+            }),
+        ];
+        let of = |a: &Comment, b: &Comment| joined(vec![a.clone()], &[b.clone()]);
+        for a in &states {
+            for b in &states {
+                assert_eq!(of(a, b), of(b, a));
+                for c in &states {
+                    let [ab, bc] = [of(a, b), of(b, c)];
+                    assert_eq!(of(&ab[0], c), of(a, &bc[0]));
+                }
+            }
+        }
+        let over = &states[7];
+        assert_eq!(of(&states[4], over)[0].copied, None);
+        assert_eq!(of(&states[1], over)[0].number, Some(1));
+    }
+
+    #[test]
+    fn a_copied_one_is_new_again_once_its_text_is_another() {
+        let mut comment = Comment::new("one".into(), Vec::new(), true);
+        assert!(comment.is_new());
+        comment.set_copied();
+        assert!(!comment.is_new());
+        comment.set_text("two".into());
+        assert!(comment.is_new());
+        comment.set_text("one".into());
+        assert!(!comment.is_new());
+    }
+}

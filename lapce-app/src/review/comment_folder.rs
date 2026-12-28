@@ -498,9 +498,17 @@ mod tests {
         let of_old = old.join(&work, &of_old, &texts(&["a"])).unwrap();
         assert_eq!(told(&of_old), [(1, "changed"), (3, "three")]);
         assert_eq!(kept_texts(&old, &work), 2, "the newer one's too");
-        let (all, texts) = new.open(&work, &[]).unwrap();
+        let (mut all, texts) = new.open(&work, &[]).unwrap();
         assert_eq!(told(&all), [(1, "changed"), (2, "two"), (3, "three")]);
         assert_eq!(texts.len(), 2);
+        // The older one does not know that these are gone.
+        for comment in &mut all {
+            comment.delete();
+            comment.end_way_back();
+        }
+        new.join(&work, &all, &Texts::new()).unwrap();
+        let (all, texts) = old.open(&work, &[]).unwrap();
+        assert_eq!((told(&all).len(), texts.len()), (2, 1));
     }
 
     #[test]
@@ -519,7 +527,9 @@ mod tests {
             fs::write(&path, "{ \"of").unwrap();
             // It has had some, and takes none of another work.
             let before = [before(old.clone(), false)];
-            assert_eq!(folder.open(&work, &before).unwrap().0, []);
+            for _ in 0..2 {
+                assert_eq!(folder.open(&work, &before).unwrap().0, []);
+            }
             let aside = format!("{}.unreadable-{n}", path.display());
             assert_eq!(fs::read_to_string(aside).unwrap(), "{ \"of");
         }
@@ -567,15 +577,16 @@ mod tests {
         let disk = tempfile::tempdir().unwrap();
         let folder = folder_in(disk.path());
         let [main, first, second] = ["main", "first", "second"].map(branch);
-        folder
+        let mut here = folder
             .join(&main, &[comment("one", "a")], &texts(&["a"]))
             .unwrap();
         let steps = [before(main.clone(), true)];
         assert_eq!(told(&folder.open(&first, &steps).unwrap().0), [(1, "one")]);
         assert_eq!(folder.open(&second, &steps).unwrap().0, []);
-        folder
-            .join(&main, &[comment("two", "a")], &texts(&["a"]))
-            .unwrap();
+        // Here nobody has told of that yet.
+        here[0].set_text("changed".into());
+        here.push(comment("two", "a"));
+        folder.join(&main, &here, &texts(&["a"])).unwrap();
         assert_eq!(told(&folder.open(&second, &steps).unwrap().0), [(2, "two")]);
         assert_eq!(folder.open(&main, &[]).unwrap().0.len(), 2);
     }

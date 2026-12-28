@@ -86,7 +86,7 @@ fn before(
     let head = log_of(repo, "HEAD");
     let branch = match name {
         WorkName::Commit(commit) => {
-            add_commits(&mut before, &head, true, Oid::from_str(commit)?, i64::MAX);
+            add_commits(&mut before, &head, Oid::from_str(commit)?, i64::MAX);
             return Ok(before);
         }
         WorkName::Branch(branch) => branch,
@@ -121,7 +121,7 @@ fn before(
         until: made.at,
         is_of_base: false,
     });
-    add_commits(&mut before, &head, false, made.new, made.at);
+    add_commits(&mut before, &head, made.new, made.at);
     before.truncate(STEPS_AT_MOST);
     Ok(before)
 }
@@ -131,12 +131,11 @@ fn before(
 fn add_commits(
     before: &mut Vec<WorkBefore>,
     head: &[Entry],
-    is_so_now: bool,
     mut commit: Oid,
     until: i64,
 ) {
     // What HEAD was at is told by the entry that left it.
-    let mut is_without_branch = is_so_now;
+    let mut is_without_branch = true;
     for entry in head {
         if before.len() >= STEPS_AT_MOST {
             return;
@@ -424,7 +423,14 @@ mod tests {
         assert_eq!(repo.work().before[0].until, made);
         repo.commit();
         repo.git("commit -q --amend --allow-empty -m other");
-        assert_eq!(repo.before(), [second, first], "not by its own commits");
+        let steps = [second.clone(), first];
+        assert_eq!(repo.before(), steps, "not by its own commits");
+        // What came to the same commit later is not what the branch was made of.
+        repo.git("checkout -q --detach main");
+        repo.commit();
+        repo.git(&format!("reset -q --hard {second}"));
+        repo.git("switch -q work");
+        assert_eq!(repo.before(), steps);
     }
 
     #[test]

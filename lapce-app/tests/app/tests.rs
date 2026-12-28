@@ -1312,6 +1312,8 @@ pub const ALL: &[Test] = &[
     Test::headless_only("the_text_of_a_file_with_a_comment_is_told_of", crate::review_comments::the_text_of_a_file_with_a_comment_is_told_of),
     Test::headless_only("windows_on_one_piece_of_work_have_one_state", crate::review_comments::windows_on_one_piece_of_work_have_one_state),
     Test::headless_only("many_comments_are_found_beside_the_drawing_and_none_for_a_text_before", crate::review_comments::many_comments_are_found_beside_the_drawing_and_none_for_a_text_before),
+    Test::headless_only("a_machine_whose_clock_is_behind_has_its_comments_go_along", crate::review_comments::a_machine_whose_clock_is_behind_has_its_comments_go_along),
+    Test::headless_only("what_is_typed_while_the_disk_answers_stays", crate::review_comments::what_is_typed_while_the_disk_answers_stays),
     Test::headless_only("no_command_edits_a_file_in_review", crate::review_on::no_command_edits_a_file_in_review),
     Test::headless_only("no_command_edits_a_difference_in_review", crate::review_on::no_command_edits_a_difference_in_review),
     Test::headless_only("no_command_edits_an_unsaved_file_in_review", crate::review_on::no_command_edits_an_unsaved_file_in_review),
