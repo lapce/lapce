@@ -1284,9 +1284,12 @@ pub const ALL: &[Test] = &[
     Test::headless_only("quit_tells_two_files_of_one_name_apart", quit::quit_tells_two_files_of_one_name_apart),
     Test::headless_only("quit_tells_files_of_one_name_in_two_folders_apart", quit::quit_tells_files_of_one_name_in_two_folders_apart),
     Test::headless_only("quit_says_what_is_lost_of_a_folder_open_in_two_windows", quit::quit_says_what_is_lost_of_a_folder_open_in_two_windows),
+    Test::headless_only("quit_says_lost_if_one_of_the_files_is", quit::quit_says_lost_if_one_of_the_files_is),
     Test::headless_only("quit_stays_open_when_a_save_fails", quit::quit_stays_open_when_a_save_fails),
     Test::headless_only("quit_asks_about_a_file_that_changed_on_disk_and_goes_on", quit::quit_asks_about_a_file_that_changed_on_disk_and_goes_on),
+    Test::headless_only("quit_shows_the_window_tab_whose_save_asks", quit::quit_shows_the_window_tab_whose_save_asks),
     Test::headless_only("quit_saves_an_untitled_file_by_its_new_name", quit::quit_saves_an_untitled_file_by_its_new_name),
+    Test::headless_only("quit_names_an_untitled_file_in_two_groups_once", quit::quit_names_an_untitled_file_in_two_groups_once),
     Test::headless_only("quit_stays_open_when_an_untitled_file_gets_no_name", quit::quit_stays_open_when_an_untitled_file_gets_no_name),
     Test::headless_only("a_second_quit_asks_no_second_time", quit::a_second_quit_asks_no_second_time),
     Test::headless_only("the_question_goes_to_the_window_that_quits", quit::the_question_goes_to_the_window_that_quits),
@@ -1301,6 +1304,10 @@ pub const ALL: &[Test] = &[
     Test::headless_only("the_menu_bar_leaves_the_key_to_a_command_under_a_condition", quit::the_menu_bar_leaves_the_key_to_a_command_under_a_condition),
     #[cfg(target_os = "macos")]
     Test::headless_only("the_menu_bar_leaves_the_key_to_a_command_of_two_presses", quit::the_menu_bar_leaves_the_key_to_a_command_of_two_presses),
+    #[cfg(target_os = "macos")]
+    Test::headless_only("the_menu_bar_has_no_key_that_quit_has_under_a_condition", quit::the_menu_bar_has_no_key_that_quit_has_under_a_condition),
+    #[cfg(target_os = "macos")]
+    Test::headless_only("the_menu_bar_has_no_key_that_quit_has_in_one_mode", quit::the_menu_bar_has_no_key_that_quit_has_in_one_mode),
     #[cfg(target_os = "macos")]
     Test::headless_only("the_menu_bar_has_the_key_of_quit", quit::the_menu_bar_has_the_key_of_quit),
     #[cfg(target_os = "macos")]
