@@ -2110,6 +2110,11 @@ fn git_commit(
         Err(e) => return Err(e.into()),
     };
     let merged = merged_commits(repo)?;
+    if !merged.is_empty() && repo.path().join("MERGE_AUTOSTASH").exists() {
+        bail!(
+            "This merge has put changes aside (--autostash). Finish it with git commit in a terminal."
+        );
+    }
     let is_whole =
         !merged.is_empty() || repo.path().join("CHERRY_PICK_HEAD").exists();
     let head = parents.first().map(|head| head.tree()).transpose()?;
@@ -2221,12 +2226,16 @@ fn merged_commits(repo: &Repository) -> Result<Vec<git2::Commit<'_>>> {
 /// By way of git's own lock, as other programs read and write the index.
 fn put_index_back(index: &Path, content: &[u8]) -> io::Result<()> {
     let lock = index.with_added_extension("lock");
-    fs::OpenOptions::new()
+    let mut file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(&lock)?
-        .write_all(content)?;
-    fs::rename(&lock, index)
+        .open(&lock)?;
+    let written = file.write_all(content);
+    drop(file);
+    written
+        .and_then(|_| fs::rename(&lock, index))
+        // With the lock left behind git would refuse everything.
+        .inspect_err(|_| drop(fs::remove_file(&lock)))
 }
 
 /// Removes the files by which git knows of a merge, a picked or a reverted commit, as git does after
@@ -3840,6 +3849,16 @@ mod tests {
     /// Runs the git of this machine, with `index` as its index if one is given.
     #[track_caller]
     fn git(root: &Path, args: &[&str], index: Option<&Path>) -> String {
+        let output = output_of_git(root, args, index);
+        assert!(output.status.success(), "git {args:?}: {output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    fn output_of_git(
+        root: &Path,
+        args: &[&str],
+        index: Option<&Path>,
+    ) -> std::process::Output {
         let mut command = std::process::Command::new("git");
         command
             // `git status` would write what it finds in the index.
@@ -3851,9 +3870,7 @@ mod tests {
         if let Some(index) = index {
             command.env("GIT_INDEX_FILE", index);
         }
-        let output = command.output().unwrap();
-        assert!(output.status.success(), "git {args:?}: {output:?}");
-        String::from_utf8(output.stdout).unwrap()
+        command.output().unwrap()
     }
 
     /// The changes that `git status` lists.
@@ -3868,7 +3885,7 @@ mod tests {
                 let path = root.join(path);
                 match kind {
                     "?? " | "A  " => FileDiff::Added(path),
-                    " D " | "D  " => FileDiff::Deleted(path),
+                    " D " | "D  " | "AD " | "MD " => FileDiff::Deleted(path),
                     " M " | "M  " => FileDiff::Modified(path),
                     _ => panic!("{line}"),
                 }
@@ -4315,6 +4332,39 @@ mod tests {
             assert_eq!(left(root), left(by_git.path()), "{what}");
             assert_eq!(repo.state(), git2::RepositoryState::Clean, "{what}");
         }
+    }
+
+    /// Git's own commit brings the changes back that `--autostash` has put aside.
+    #[test]
+    fn a_merge_that_has_put_changes_aside_is_left_to_git() {
+        let (folder, repo) = changed_by(|root| {
+            git(root, &["checkout", "-q", "-b", "other"], None);
+            write(root, "a.txt", "other");
+            git(root, &["commit", "-q", "-a", "-m", "other"], None);
+            git(root, &["checkout", "-q", "-"], None);
+            write(root, "a.txt", "ours");
+            git(root, &["commit", "-q", "-a", "-m", "ours"], None);
+            write(root, "c.txt", "edited");
+            let merge = ["merge", "--autostash", "other"];
+            assert!(!output_of_git(root, &merge, None).status.success());
+            assert_eq!(fs::read_to_string(root.join("c.txt")).unwrap(), "c.txt");
+            write(root, "a.txt", "both");
+        });
+        let root = folder.path();
+        let index = || fs::read(repo.path().join("index")).unwrap();
+        let head = || repo.head().unwrap().target();
+        let before = (index(), head());
+        let ticked = vec![FileDiff::Modified(root.join("a.txt"))];
+        let commit = git_commit(root, "The ticked", ticked);
+        assert_eq!(
+            commit.unwrap_err().to_string(),
+            "This merge has put changes aside (--autostash). Finish it with git \
+             commit in a terminal."
+        );
+        assert!(before == (index(), head()));
+        assert_eq!(repo.state(), git2::RepositoryState::Merge);
+        git(root, &["commit", "-q", "-a", "-m", "by git"], None);
+        assert_eq!(fs::read_to_string(root.join("c.txt")).unwrap(), "edited");
     }
 
     #[test]
