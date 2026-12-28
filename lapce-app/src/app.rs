@@ -1241,9 +1241,13 @@ fn editor_tab_header(
                             );
                             EventPropagation::Stop
                         } else {
-                            editor_tab.update(|editor_tab| {
-                                editor_tab.active = i.get_untracked();
-                            });
+                            // A tab's menu leaves the one in front.
+                            if pointer_event.button != Some(PointerButton::Secondary)
+                            {
+                                editor_tab.update(|editor_tab| {
+                                    editor_tab.active = i.get_untracked();
+                                });
+                            }
                             EventPropagation::Continue
                         }
                     })
