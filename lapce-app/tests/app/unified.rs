@@ -631,6 +631,34 @@ pub fn a_word_is_found_in_a_removed_line_too() {
     assert_eq!((now.side, now.line), (Side::Left, 150));
 }
 
+pub fn each_column_has_the_find_bar_over_it() {
+    let mut lapce = open_as(files(&["a.txt"], &[]), "a.txt", DiffView::Unified);
+    // 20 and 200 on each side, and the new side's own 20.
+    for (view, count, columns) in [
+        (DiffView::Unified, "of 3", 1),
+        (DiffView::SideBySide, "of 2", 2),
+        (DiffView::FullFile, "of 3", 1),
+    ] {
+        show_as(&mut lapce, view);
+        match view {
+            DiffView::SideBySide => put_caret(&mut lapce, Side::Right, 19, 0),
+            _ => put_caret_on(&mut lapce, Side::Right, 19, 0),
+        }
+        lapce.press_command_key("f", &[]);
+        lapce.settle();
+        with_first_tab(&mut lapce, |tab| tab.common.find.set_find(" 20"));
+        lapce.settle();
+        let outline = lapce.snapshot();
+        let bars: Vec<_> = nodes(&outline)
+            .filter(|node| node.starts_with("Label value=\""))
+            .filter(|node| node.contains(count))
+            .collect();
+        assert_eq!(bars.len(), columns, "{view:?}");
+        lapce.press_key("Escape", &[]);
+        lapce.settle();
+    }
+}
+
 pub fn what_the_full_file_shows_is_hidden_again_after_it() {
     let mut lapce = open_in_review(&["a.txt"]);
     show_as(&mut lapce, DiffView::Unified);
