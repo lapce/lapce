@@ -80,14 +80,19 @@ pub fn a_tab_that_was_not_looked_at_is_where_it_was_after_two_restarts() {
 pub fn what_a_menu_opens_has_the_keys() {
     let mut lapce = Lapce::start(Fixture::new().file("a.txt", "a\n"));
     open_confirmed(&mut lapce, "a.txt");
-    for command in [
-        LapceWorkbenchCommand::NewFile,
+    let opened = [
         LapceWorkbenchCommand::OpenSettings,
         LapceWorkbenchCommand::OpenKeyboardShortcuts,
+        LapceWorkbenchCommand::OpenThemeColorSettings,
         LapceWorkbenchCommand::OpenSettingsFile,
         LapceWorkbenchCommand::OpenKeyboardShortcutsFile,
         LapceWorkbenchCommand::NewFile,
-    ] {
+    ];
+    // The second time its tab is there already.
+    for command in opened
+        .into_iter()
+        .flat_map(|command| [command.clone(), command])
+    {
         lapce.run_command("Toggle Terminal Focus");
         lapce.settle();
         let terminal = Focus::Panel(PanelKind::Terminal);
@@ -181,5 +186,11 @@ pub fn a_folder_with_a_slash_at_its_end_is_the_same_folder() {
     std::fs::rename(session, &before).unwrap();
     assert_eq!(session_with_a_slash(&lapce), Some(1));
     assert!(session.exists());
+
+    // With both there, the plain one is read, and the other stays.
+    std::fs::create_dir(&before).unwrap();
+    std::fs::write(PathBuf::from(&before).join("workspace_info"), "{}").unwrap();
+    assert_eq!(session_with_a_slash(&lapce), Some(1));
+    assert!(session.exists() && PathBuf::from(&before).exists());
     lapce.settle();
 }
