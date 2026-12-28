@@ -98,6 +98,7 @@
 - A file can be unticked in Source Control by a click again, to leave it out of a commit. The click opened its diff
 - A click on the arrow of a file in the Problems panel folds its problems, as one on its name does. The lines of its related places are counted from 1
 - A click beside a line number sets a breakpoint again and takes it away, also below the hidden lines of a diff, and a click on a code lens there lists its commands. A breakpoint out of view has no mark at the first line
+- `Toggle Breakpoint` in the palette sets a breakpoint at the caret's line, or takes it away. It did nothing
 - A click in the text beside the find bar goes to the text, and one on a tab close to the split icons shows the tab
 - Show a message when git refuses a commit, a checkout or a discard, or leaves the change, with the file's name and git's reason. A refused commit keeps its message in the field, and undo brings back that of one that was made
 - Fix Open Remote File Url, which opened the line above the caret's. It opens all the lines of a selection

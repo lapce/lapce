@@ -2308,6 +2308,14 @@ pub const ALL: &[Test] = &[
         breakpoints::a_click_on_a_code_lens_beside_a_line_number_lists_its_commands,
     ),
     Test::headless_only(
+        "toggle_breakpoint_is_a_command_for_the_carets_line",
+        breakpoints::toggle_breakpoint_is_a_command_for_the_carets_line,
+    ),
+    Test::headless_only(
+        "toggle_breakpoint_does_nothing_on_the_old_side_of_a_diff",
+        breakpoints::toggle_breakpoint_does_nothing_on_the_old_side_of_a_diff,
+    ),
+    Test::headless_only(
         "a_click_on_the_light_bulb_beside_a_line_number_lists_its_actions",
         breakpoints::a_click_on_the_light_bulb_beside_a_line_number_lists_its_actions,
     ),
