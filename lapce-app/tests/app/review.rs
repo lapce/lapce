@@ -230,7 +230,7 @@ pub fn a_review_takes_the_answers_to_the_base_it_has() {
     let (base, answer) = (named(&ids[0]), late.clone());
     let kept = read_first_tab(&lapce, move |tab| {
         let before = tab.review.review();
-        tab.review.receive(&base, &answer);
+        tab.review.receive(&base, &answer, &[]);
         before == tab.review.review()
     });
     assert!(kept, "an answer to an earlier base");
@@ -248,7 +248,7 @@ pub fn a_review_takes_the_answers_to_the_base_it_has() {
     let answers = [ReviewBase::Automatic, named("gone")];
     read_first_tab(&lapce, move |tab| {
         for base in answers {
-            tab.review.receive(&base, &late);
+            tab.review.receive(&base, &late, &[]);
         }
     });
     assert_eq!(review(&lapce), last, "an answer after the end");

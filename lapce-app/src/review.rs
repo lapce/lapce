@@ -1,17 +1,31 @@
 //! What the window's workspace is reviewed against, and the files that differ.
 
+pub mod comment;
+pub mod comment_folder;
+pub mod comment_store;
+pub mod place;
+
 use std::{
+    collections::{BTreeSet, HashMap},
     path::{Path, PathBuf},
     sync::Arc,
 };
 
-use floem::reactive::{Memo, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith};
+use floem::reactive::{
+    Effect, Memo, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith,
+};
 use lapce_rpc::{
     proxy::ProxyRpcHandler,
-    source_control::{FileDiff, HEAD, Review, ReviewBase, ReviewError, ReviewFile},
+    source_control::{
+        FileDiff, HEAD, PieceOfWork, Review, ReviewBase, ReviewError, ReviewFile,
+    },
 };
 use serde::{Deserialize, Serialize};
 
+use self::{
+    comment::{About, CommentSide},
+    comment_store::WorkComments,
+};
 use crate::{
     command::InternalCommand,
     doc::{DocContent, DocHistory},
@@ -22,6 +36,9 @@ use crate::{
 
 /// The name that stands for what is not committed.
 pub const UNCOMMITTED: &str = "HEAD";
+
+/// The id of the text on disk of each file that has comments, if it is there.
+type Texts = HashMap<PathBuf, Option<String>>;
 
 pub type ReviewAnswer = Result<Arc<Review>, ReviewError>;
 
@@ -49,6 +66,11 @@ pub struct ReviewData {
     is_answered: RwSignal<bool>,
     /// One that waits for the list.
     step: RwSignal<Option<Step>>,
+    /// None till it is told, and Some(None) where there is no repository.
+    work: RwSignal<Option<Option<PieceOfWork>>>,
+    comments: RwSignal<Option<WorkComments>>,
+    /// The ids of the texts on disk of the files that have comments.
+    texts: RwSignal<Texts>,
     active_file: Memo<Option<PathBuf>>,
     main_split: MainSplitData,
     proxy: ProxyRpcHandler,
@@ -79,9 +101,39 @@ impl ReviewData {
                 }
             })
         };
+        let work: RwSignal<Option<Option<PieceOfWork>>> = cx.create_rw_signal(None);
+        let comments: RwSignal<Option<WorkComments>> = cx.create_rw_signal(None);
+        let texts: RwSignal<Texts> = cx.create_rw_signal(HashMap::new());
+        let commented = cx.create_memo(move |_| {
+            let all = comments.get().and_then(|comments| comments.all().get());
+            let (Some(Some(work)), Some(all)) = (work.get(), all) else {
+                return BTreeSet::new();
+            };
+            let mut paths = BTreeSet::new();
+            for about in all.iter().flat_map(|comment| &comment.about) {
+                if about.side == CommentSide::New {
+                    paths.insert(work.root.join(&about.path));
+                    // One that was renamed is told of by the name it has now, too.
+                    paths.extend(file_now(&work.root, about, &texts.get(), review));
+                }
+            }
+            paths
+        });
+        let proxy = main_split.common.proxy.clone();
+        cx.create_effect(move |before: Option<bool>| {
+            let paths = commented.get();
+            let has_any = !paths.is_empty();
+            if has_any || before == Some(true) {
+                proxy.commented_files(paths.into_iter().collect());
+            }
+            has_any
+        });
         Self {
             choice: cx.create_rw_signal(base),
             base: cx.create_rw_signal(None),
+            work,
+            comments,
+            texts,
             review,
             is_answered: cx.create_rw_signal(false),
             step: cx.create_rw_signal(None),
@@ -136,10 +188,16 @@ impl ReviewData {
     }
 
     /// Takes an answer of the proxy, which can be to a base that was left since.
-    pub fn receive(&self, base: &ReviewBase, review: &Result<Review, ReviewError>) {
+    pub fn receive(
+        &self,
+        base: &ReviewBase,
+        review: &Result<Review, ReviewError>,
+        texts: &[(PathBuf, Option<String>)],
+    ) {
         if self.base.with_untracked(|now| now.as_ref() != Some(base)) {
             return;
         }
+        self.texts.set(texts.iter().cloned().collect());
         let mut review = review.clone();
         if let Ok(review) = &mut review {
             review
@@ -161,6 +219,41 @@ impl ReviewData {
             self.step.set(None);
             self.step(step);
         }
+    }
+
+    /// Takes the piece of work that the proxy tells of, whose clock had `clock` then.
+    pub fn receive_work(&self, work: &Option<PieceOfWork>, clock: i64) {
+        let common = &self.main_split.common;
+        let machine = common.workspace.kind.to_string();
+        let store = &common.window_common.comments;
+        let comments = work.as_ref().map(|work| store.open(machine, work, clock));
+        Effect::batch(|| {
+            self.work.set(Some(work.clone()));
+            self.comments.set(comments);
+        });
+    }
+
+    /// None till it is told, and Some(None) where there is no repository.
+    pub fn work(&self) -> Option<Option<PieceOfWork>> {
+        self.work.get()
+    }
+
+    /// Those of the work that is reviewed.
+    pub fn comments(&self) -> Option<WorkComments> {
+        self.comments.get()
+    }
+
+    /// The file that the new side of a comment is about, by the name it has now.
+    pub fn file_of(&self, about: &About) -> Option<PathBuf> {
+        let work = self.work.get()??;
+        self.texts
+            .with(|texts| file_now(&work.root, about, texts, self.review))
+    }
+
+    /// The id of the text that a file with comments has on disk, None if that is not told or it is
+    /// not there.
+    pub fn text_of(&self, path: &Path) -> Option<String> {
+        self.texts.with(|texts| texts.get(path).cloned().flatten())
     }
 
     pub fn open(&self, file: &ReviewFile) {
@@ -234,6 +327,31 @@ impl ReviewData {
             _ => None,
         })
     }
+}
+
+/// The file at the path of `about`, or if that is gone the one that has the same path in the base.
+/// None if there is neither.
+fn file_now(
+    root: &Path,
+    about: &About,
+    texts: &Texts,
+    review: RwSignal<Option<ReviewAnswer>>,
+) -> Option<PathBuf> {
+    let path = root.join(&about.path);
+    // Till it is told it is taken to be there.
+    if texts.get(&path).is_none_or(Option::is_some) {
+        return Some(path);
+    }
+    let in_base = root.join(about.base_path.as_ref()?);
+    review.with(|review| {
+        let files = &review.as_ref()?.as_ref().ok()?.files;
+        files.iter().find_map(|file| match &file.diff {
+            FileDiff::Renamed { old, new, .. } if *old == in_base => {
+                Some(new.clone())
+            }
+            _ => None,
+        })
+    })
 }
 
 fn version_of(review: &Review) -> String {

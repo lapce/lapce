@@ -108,6 +108,7 @@ use crate::{
     },
     panel::{position::PanelContainerPosition, view::panel_container_view},
     plugin::{PluginData, plugin_info_view},
+    review::comment_store::CommentStore,
     settings::{settings_view, theme_color_settings_view},
     status::status,
     text_input::TextInputBuilder,
@@ -207,6 +208,8 @@ pub struct AppData {
     pub config: RwSignal<Arc<LapceConfig>>,
     /// Paths to extra plugins to load
     pub plugin_paths: Arc<Vec<PathBuf>>,
+    /// The comments in Review.
+    pub comments: CommentStore,
     /// How often a quit was asked for.
     pub quits: Rc<Cell<u64>>,
 }
@@ -267,6 +270,7 @@ impl AppData {
             tracing_handle,
             config: scope.create_rw_signal(Arc::new(config)),
             plugin_paths,
+            comments: CommentStore::new(db.comments_folder()),
             quits: Rc::default(),
         };
         let app = app_data.create_windows(app, db.clone(), paths);
@@ -281,6 +285,7 @@ impl AppData {
             app.on_event(move |event| match event {
                 floem::AppEvent::WillTerminate => {
                     app_data.app_terminated.set(true);
+                    app_data.comments.flush();
                     if let Err(err) = LapceDb::global().insert_app(app_data.clone())
                     {
                         tracing::error!("{:?}", err);
@@ -372,6 +377,7 @@ impl AppData {
                 let db = LapceDb::global();
                 let is_last = self.windows.with_untracked(|w| w.len()) == 1;
                 if is_last {
+                    self.comments.flush();
                     if let Err(err) = db.insert_app(self.clone()) {
                         tracing::error!("{:?}", err);
                     }
@@ -567,6 +573,7 @@ impl AppData {
             self.latest_release.read_only(),
             self.plugin_paths.clone(),
             self.app_command,
+            self.comments.clone(),
         );
 
         {
