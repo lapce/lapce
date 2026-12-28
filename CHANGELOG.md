@@ -47,7 +47,7 @@
 - Typing in a commit message of thousands of lines is as quick as in a short one, and undo after a commit no longer brings the message back
 - New File, Open Settings and Open Keyboard Shortcuts give the keys to what they open. A terminal or a panel that had them kept them
 - Cut, Copy, Paste, Undo and Redo of the window's Edit menu act on the field or terminal that has the focus, and no longer on the file behind it
-- Hide Lapce, Hide Others and Show All in the menu bar on macOS do so, Cmd+H and Cmd+Option+H too. They did nothing
+- Hide Lapce, Hide Others and Show All in the menu bar on macOS do so, Cmd+H and Cmd+Option+H too. They did nothing. An entry is left out while the keymap gives its key to a command
 - Cmd+C, Cmd+V, Cmd+X, Cmd+A and Cmd+Z work in the file dialogs on macOS
 - Tab in the settings scrolls to the setting it goes to. It went out of sight
 - A commit message that is typed is there again after a restart, until its commit is made

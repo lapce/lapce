@@ -485,7 +485,16 @@ fn choose_in_app_menu(lapce: &Lapce, name: &str) {
 }
 
 #[cfg(target_os = "macos")]
-fn close_all(lapce: &Lapce) {
+pub fn change_keymaps(lapce: &Lapce, keymaps: String) {
+    lapce.with_app(move |app| {
+        let file = lapce_app::config::LapceConfig::keymaps_file().unwrap();
+        std::fs::write(file, keymaps).unwrap();
+        app.reload_config();
+    });
+}
+
+#[cfg(target_os = "macos")]
+pub fn close_all(lapce: &Lapce) {
     lapce.with_headless(|lapce| {
         for window in lapce.app.windows() {
             let close = winit::event::WindowEvent::CloseRequested;
@@ -532,15 +541,7 @@ pub fn the_menu_bar_without_a_window_has_the_keys_of_the_keymap() {
     assert!(key(&lapce, "Quit Lapce").contains("KeyQ"));
     let first = key(&lapce, "New Window");
     assert!(first.contains("KeyY") && first.contains("ALT"), "{first}");
-    let changed = new_window("Meta+Alt+u");
-    lapce.with_app(move |app| {
-        std::fs::write(
-            lapce_app::config::LapceConfig::keymaps_file().unwrap(),
-            changed,
-        )
-        .unwrap();
-        app.reload_config();
-    });
+    change_keymaps(&lapce, new_window("Meta+Alt+u"));
     // The driver settles a window, and there is none.
     lapce.with_headless(|lapce| lapce.app.settle().unwrap());
     let then = key(&lapce, "New Window");

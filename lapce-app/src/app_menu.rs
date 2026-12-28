@@ -50,7 +50,7 @@ impl AppData {
         };
         Menu::new()
             .submenu("Lapce", |menu| {
-                let menu = hide_entries(menu).separator();
+                let menu = hide_entries(menu, Some(keys)).separator();
                 entry(menu, "Quit Lapce", "quit", Box::new(quit))
             })
             .submenu("File", |menu| {

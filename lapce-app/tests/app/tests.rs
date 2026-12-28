@@ -1549,6 +1549,10 @@ pub const ALL: &[Test] = &[
     #[cfg(target_os = "macos")]
     Test::headless_only("the_menu_bar_has_the_systems_entries_that_hide_apps", crate::quit::the_menu_bar_has_the_systems_entries_that_hide_apps),
     #[cfg(target_os = "macos")]
+    Test::headless_only("the_menu_bar_leaves_the_keys_of_hiding_to_the_commands_that_have_them", crate::quit::the_menu_bar_leaves_the_keys_of_hiding_to_the_commands_that_have_them),
+    #[cfg(target_os = "macos")]
+    Test::headless_only("the_menu_bar_without_a_window_leaves_the_key_of_hiding_too", crate::quit::the_menu_bar_without_a_window_leaves_the_key_of_hiding_too),
+    #[cfg(target_os = "macos")]
     Test::headless_only("the_menu_bar_has_the_key_of_quit", crate::quit::the_menu_bar_has_the_key_of_quit),
     #[cfg(target_os = "macos")]
     Test::headless_only("the_menu_bar_has_the_key_that_quit_was_given", crate::quit::the_menu_bar_has_the_key_that_quit_was_given),

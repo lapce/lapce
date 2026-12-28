@@ -24,7 +24,7 @@ use floem::{
     IntoView, ParentView, View,
     accesskit::Role,
     event::{EventCallbackConfig, EventPropagation, Phases, listener},
-    menu::{Accelerator, Menu, PredefinedMenuItem, Submenu},
+    menu::{Menu, PredefinedMenuItem, Submenu},
     peniko::{
         Color,
         kurbo::{Point, Rect, Size},
@@ -97,7 +97,7 @@ use crate::{
     id::{EditorTabId, SplitId, WindowTabId},
     keyed_stack::keyed_stack,
     keymap::keymap_view,
-    keypress::keymap::KeyMap,
+    keypress::{KeyPressData, keymap::KeyMap},
     listener::Listener,
     main_split::{
         SplitContent, SplitData, SplitDirection, SplitMoveDirection, TabCloseKind,
@@ -4492,15 +4492,13 @@ fn window(window_data: WindowData) -> impl View {
             let workbench_command = window_tab.common.workbench_command;
             let lapce_command = window_tab.common.lapce_command;
             let internal_command = window_tab.common.internal_command;
-            let quit_key = window_tab
-                .common
-                .keypress
-                .with_untracked(|keypress| keypress.menu_key("quit"))
-                .filter(|_| cfg!(target_os = "macos"));
             let edit = move |command| {
                 internal_command.send(InternalCommand::EditInFocus { command })
             };
-            window_menu(lapce_command, workbench_command, edit, quit_key)
+            window_tab.common.keypress.with_untracked(|keys| {
+                let keys = Some(keys).filter(|_| cfg!(target_os = "macos"));
+                window_menu(lapce_command, workbench_command, edit, keys)
+            })
         } else {
             Menu::new()
         }
@@ -5055,17 +5053,27 @@ pub const EDIT_MENU: [(&str, EditCommand); 5] = [
 ];
 
 /// The entries of macOS that hide and show apps, with the system's own keys and words.
-pub(crate) fn hide_entries(menu: Submenu) -> Submenu {
-    menu.predefined(&PredefinedMenuItem::hide(None))
-        .predefined(&PredefinedMenuItem::hide_others(None))
-        .predefined(&PredefinedMenuItem::show_all(None))
+pub(crate) fn hide_entries(
+    mut menu: Submenu,
+    keys: Option<&KeyPressData>,
+) -> Submenu {
+    // The bar takes their keys before the keymap sees them, and they can't be without.
+    let is_taken = |key| keys.is_some_and(|keys| keys.is_taken(key));
+    if !is_taken("Meta+h") {
+        menu = menu.predefined(&PredefinedMenuItem::hide(None));
+    }
+    if !is_taken("Meta+Alt+h") {
+        menu = menu.predefined(&PredefinedMenuItem::hide_others(None));
+    }
+    menu.predefined(&PredefinedMenuItem::show_all(None))
 }
 
+/// `keys` are for the menu bar of macOS alone, as other systems show no keys.
 pub fn window_menu(
     lapce_command: Listener<LapceCommand>,
     workbench_command: Listener<LapceWorkbenchCommand>,
     edit: impl Fn(EditCommand) + Clone + 'static,
-    quit_key: Option<Accelerator>,
+    keys: Option<&KeyPressData>,
 ) -> Menu {
     Menu::new()
         .submenu("Lapce", |s| {
@@ -5092,13 +5100,13 @@ pub fn window_menu(
                 })
                 .separator();
             if cfg!(target_os = "macos") {
-                menu = hide_entries(menu).separator();
+                menu = hide_entries(menu, keys).separator();
             }
             menu.item("Quit Lapce", |i| {
                 let item = i.action(move || {
                     workbench_command.send(LapceWorkbenchCommand::Quit);
                 });
-                match quit_key {
+                match keys.and_then(|keys| keys.menu_key("quit")) {
                     Some(key) => item.accelerator(key),
                     None => item,
                 }
