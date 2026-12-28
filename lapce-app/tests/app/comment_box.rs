@@ -218,6 +218,13 @@ pub fn a_file_without_changes_takes_comments_in_review() {
     lapce.wait_until_app("the box", |lapce| !rows_of_boxes(lapce).is_empty());
     lapce.settle();
     assert_eq!(caret(&lapce).0, 100);
+    press(&mut lapce, "c");
+    assert!(is_open(&lapce));
+    lapce.type_keys("!");
+    turn_off(&mut lapce);
+    lapce.settle();
+    assert!(!is_open(&lapce));
+    assert_eq!(texts(&lapce)[0].len(), 4);
 }
 
 /// The lines that each is about, from 1.
