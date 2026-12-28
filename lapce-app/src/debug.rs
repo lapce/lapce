@@ -544,9 +544,49 @@ impl DapVariable {
 
 #[cfg(test)]
 mod tests {
-    use lapce_rpc::dap_types::{Scope, Variable};
+    use std::{collections::BTreeMap, path::PathBuf};
 
-    use super::{DapVariable, ScopeOrVar};
+    use floem::reactive::{self, SignalGet, SignalUpdate};
+    use lapce_rpc::{
+        dap_types::{Scope, Variable},
+        proxy::ProxyRpcHandler,
+    };
+
+    use super::{DapVariable, RunDebugData, ScopeOrVar};
+
+    #[test]
+    fn a_debugger_is_told_of_the_active_breakpoints_by_lines_from_one() {
+        let cx = reactive::Scope::new();
+        let debug = RunDebugData::new(cx, cx.create_rw_signal(BTreeMap::new()));
+        let (path, proxy) = (PathBuf::from("a.txt"), ProxyRpcHandler::new());
+        let told = || -> Vec<usize> {
+            let told = &debug.source_breakpoints()[&path];
+            told.iter().map(|breakpoint| breakpoint.line).collect()
+        };
+        let toggle = |line, offset| {
+            debug.toggle_breakpoint(path.clone(), line, offset, &proxy);
+        };
+        let offset_and_active = || {
+            let all = debug.breakpoints.get_untracked();
+            all[&path].get(&2).map(|b| (b.offset, b.active))
+        };
+        toggle(0, 0);
+        toggle(2, 12);
+        assert_eq!(told(), [1, 3]);
+        assert_eq!(offset_and_active(), Some((12, true)));
+
+        debug.breakpoints.update(|all| {
+            let of_file = all.get_mut(&path).unwrap();
+            of_file.get_mut(&2).unwrap().active = false;
+        });
+        assert_eq!(told(), [1]);
+        toggle(2, 12);
+        assert_eq!(offset_and_active(), Some((12, true)));
+        assert_eq!(told(), [1, 3]);
+        toggle(2, 12);
+        assert_eq!(offset_and_active(), None);
+        assert_eq!(told(), [1]);
+    }
 
     #[test]
     fn test_update_count() {

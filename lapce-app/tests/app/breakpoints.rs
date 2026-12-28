@@ -199,18 +199,29 @@ pub fn a_click_on_a_code_lens_beside_a_line_number_lists_its_commands() {
 }
 
 pub fn toggle_breakpoint_is_a_command_for_the_carets_line() {
-    let fixture = Fixture::new().file("a.txt", "a\nb\nc\nd\n");
+    let fixture = Fixture::new().file("a.txt", "a\nb\nin a line\nd\n");
     let mut lapce = Lapce::start(fixture);
     open_confirmed(&mut lapce, "a.txt");
     lapce.settle();
     let (left, top) = texts(&mut lapce)[0];
     let row = |row: usize| top + (row as f64 + 0.5) * LINE;
     click(&mut lapce, left + beside_numbers_of(1), row(0));
-    click(&mut lapce, left + 2.0, row(2));
-    for expected in [vec![0, 2], vec![0]] {
+    click(&mut lapce, left + 40.0, row(2));
+    let offsets = |lapce: &Lapce| -> Vec<usize> {
+        read_first_tab(lapce, |tab| {
+            let editor = tab.main_split.active_editor.get_untracked().unwrap();
+            let caret = editor.cursor().with_untracked(|c| c.offset());
+            assert!(caret > 4, "{caret}: the caret is inside its line");
+            let all = tab.common.breakpoints.get_untracked();
+            let all = all.values().flat_map(|of| of.values());
+            all.map(|breakpoint| breakpoint.offset).collect()
+        })
+    };
+    for (expected, starts) in [(vec![0, 2], vec![0, 4]), (vec![0], vec![0])] {
         lapce.run_command("Toggle Breakpoint");
         lapce.settle();
         assert_eq!(breakpoints(&lapce), expected);
+        assert_eq!(offsets(&lapce), starts);
     }
 }
 
