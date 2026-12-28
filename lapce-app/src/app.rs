@@ -283,6 +283,14 @@ impl AppData {
             leaving: Rc::default(),
             typing: Typing::default(),
         };
+        {
+            let windows = app_data.windows;
+            let typing = app_data.typing.clone();
+            let is_asked = scope.create_memo(move |_| {
+                windows.get().values().any(WindowData::is_asked)
+            });
+            scope.create_effect(move |_| typing.ask(is_asked.get()));
+        }
         let app = app_data.create_windows(app, db.clone(), paths);
         {
             let app_data = app_data.clone();
@@ -828,6 +836,14 @@ impl AppData {
                 move |_, _| {
                     typing.compose(window_id, false);
                     typing.key();
+                    EventPropagation::Continue
+                }
+            })
+            // Input methods go off and on as the focus moves, which ends a composition too.
+            .on_event_with_config(listener::ImeDisabled, capture(), {
+                let typing = composing.clone();
+                move |_, _| {
+                    typing.compose(window_id, false);
                     EventPropagation::Continue
                 }
             })

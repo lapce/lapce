@@ -1,4 +1,4 @@
-//! Whether somebody types in any window, which a question that comes by itself waits for.
+//! Whether somebody types or answers a question, which a question that comes by itself waits for.
 
 use std::{
     cell::{Cell, RefCell},
@@ -9,7 +9,7 @@ use std::{
 
 use floem::{Timer, window::WindowId};
 
-/// Nobody types after this long without a key.
+/// Nobody types after this long without a key, and nobody is about to click on an answer.
 const PAUSE: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Default)]
@@ -21,6 +21,8 @@ struct Inner {
     pause: Cell<Option<Timer>>,
     /// The windows in which an input method composes.
     composing: RefCell<HashSet<WindowId>>,
+    /// Whether a question stands in a window.
+    asked: Cell<bool>,
     waiting: RefCell<Option<Box<dyn FnOnce()>>>,
 }
 
@@ -48,16 +50,24 @@ impl Typing {
         }
     }
 
-    /// Runs `action` once nobody types, in place of one that waits already.
+    /// Whether a question stands in any window.
+    pub fn ask(&self, asked: bool) {
+        if self.0.asked.replace(asked) && !asked {
+            self.key();
+        }
+    }
+
+    /// Runs `action` once nobody types or is asked something, in place of one that waits already.
     pub fn once_over(&self, action: impl FnOnce() + 'static) {
         self.0.waiting.replace(Some(Box::new(action)));
         self.go_on();
     }
 
     fn go_on(&self) {
-        let types =
-            self.0.pause.get().is_some() || !self.0.composing.borrow().is_empty();
-        if !types {
+        let is_busy = self.0.pause.get().is_some()
+            || self.0.asked.get()
+            || !self.0.composing.borrow().is_empty();
+        if !is_busy {
             let action = self.0.waiting.take();
             if let Some(action) = action {
                 action();
