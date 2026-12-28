@@ -12,12 +12,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Result, anyhow};
 use lapce_core::{directory::Directory, meta};
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 
 mod folder;
 mod place;
+#[cfg(target_os = "macos")]
+mod signature;
 mod successor;
 
 use folder::Folder;
@@ -36,16 +38,21 @@ pub struct ReleaseInfo {
 pub struct ReleaseAsset {
     pub name: String,
     pub browser_download_url: String,
+    /// In bytes.
+    pub size: u64,
+    /// The checksum, as in "sha256:4e40..". Files from before 2025 have none.
+    pub digest: Option<String>,
 }
 
-pub fn get_latest_release() -> Result<ReleaseInfo> {
+pub fn get_latest_release() -> Result<ReleaseInfo, Failure> {
     #[cfg(feature = "test-support")]
-    if let Ok(url) = std::env::var(testing::RELEASE_VAR) {
+    if let Some(url) = testing::release_url() {
         return release_at(&url);
     }
     let url = match meta::RELEASE {
         meta::ReleaseType::Debug => {
-            return Err(anyhow!("no release for debug"));
+            let why = "a debug build has no release".to_string();
+            return Err(Failure::NotDownloaded(why));
         }
         meta::ReleaseType::Nightly => {
             "https://api.github.com/repos/lapce/lapce/releases/tags/nightly"
@@ -56,18 +63,28 @@ pub fn get_latest_release() -> Result<ReleaseInfo> {
     release_at(url)
 }
 
-fn release_at(url: &str) -> Result<ReleaseInfo> {
-    let resp = lapce_proxy::get_url(url, Some("Lapce"))?;
-    if !resp.status().is_success() {
-        return Err(anyhow!("get release info failed {}", resp.text()?));
+fn release_at(url: &str) -> Result<ReleaseInfo, Failure> {
+    let answer = lapce_proxy::get_url(url, Some("Lapce"))
+        .map_err(|err| Failure::downloading(url, err))?;
+    if !answer.status().is_success() {
+        return Err(Failure::Refused(answer.status()));
     }
-    let mut release: ReleaseInfo = serde_json::from_str(&resp.text()?)?;
+    let answer = answer
+        .text()
+        .map_err(|err| Failure::downloading(url, err.into()))?;
+    let mut release: ReleaseInfo = serde_json::from_str(&answer).map_err(|err| {
+        tracing::error!("No release at {url}: {err}");
+        Failure::NotDownloaded("GitHub's answer is not a release".to_string())
+    })?;
 
     release.version = match release.tag_name.as_str() {
         "nightly" => format!(
             "{}+Nightly.{}",
             env!("CARGO_PKG_VERSION"),
-            &release.target_commitish[..7]
+            release
+                .target_commitish
+                .get(..7)
+                .unwrap_or(&release.target_commitish)
         ),
         _ => release
             .tag_name
@@ -88,6 +105,14 @@ pub enum Failure {
     Refused(reqwest::StatusCode),
     #[error("The new version can't be downloaded: the release has no {0}.")]
     NotInRelease(String),
+    #[error("This is the latest version already.")]
+    IsLatest,
+    #[error("The download is not complete.")]
+    NotComplete,
+    #[error("GitHub gives no checksum for it.")]
+    NoChecksum,
+    #[error("The download is not the file that Lapce released.")]
+    NotReleased,
     #[error("The new version can't be unpacked: there is no room on the disk.")]
     NoRoom,
     #[error("The new version can't be unpacked: {0}.")]
@@ -107,6 +132,12 @@ pub enum Failure {
 }
 
 impl Failure {
+    /// What nothing came from `url` for.
+    fn downloading(url: &str, err: anyhow::Error) -> Failure {
+        tracing::error!("No download of {url}: {err:#}");
+        Failure::NotDownloaded(err.root_cause().to_string())
+    }
+
     /// What a file of the new version could not be written for.
     fn unpacking(err: impl Into<anyhow::Error>) -> Failure {
         let err = err.into();
@@ -190,18 +221,26 @@ pub struct Ready {
     args: Vec<OsString>,
 }
 
-/// Gets `release` ready beside the Lapce that runs, which nothing is changed of.
-pub fn get_ready(release: &ReleaseInfo) -> Result<Ready, Failure> {
+/// Gets the latest release ready beside the Lapce that runs, which nothing is changed of. `tell`
+/// hears which release that is: a nightly's files are replaced under the same names, so it is asked
+/// for again right before the download.
+pub fn get_ready(tell: impl FnOnce(ReleaseInfo)) -> Result<Ready, Failure> {
     let Some(running) = RUNNING.get() else {
         return Err(Failure::CantReplace(PathBuf::new()));
     };
     let place = running.place()?;
     place.look()?;
+    let release = get_latest_release()?;
+    tell(release.clone());
+    if release.version == meta::VERSION {
+        return Err(Failure::IsLatest);
+    }
     let folder = Folder::new(&place.folder_for_update())?;
-    let downloaded = download(release, &place.asset(), folder.path())?;
+    let downloaded = download(&release, &place.asset(), folder.path())?;
     step(Step::Downloaded)?;
     let new = place.unpack(&downloaded, &folder)?;
     step(Step::Unpacked)?;
+    place.check_signature(&new)?;
     if let Some(program) = place.program_in(&new) {
         try_out(&program, TRIAL)?;
     }
@@ -264,7 +303,7 @@ pub fn clean_up() {
     }
 }
 
-/// Writes the file `name` of `release` into `folder`.
+/// Writes the file `name` of `release` into `folder`, if it is the one that GitHub has.
 fn download(
     release: &ReleaseInfo,
     name: &str,
@@ -272,27 +311,43 @@ fn download(
 ) -> Result<PathBuf, Failure> {
     let asset = release.assets.iter().find(|asset| asset.name == name);
     let asset = asset.ok_or_else(|| Failure::NotInRelease(name.to_string()))?;
-    let not_downloaded = |err: anyhow::Error| {
-        tracing::error!("No download of {}: {err:#}", asset.browser_download_url);
-        Failure::NotDownloaded(err.root_cause().to_string())
-    };
-    let mut response = lapce_proxy::get_url(&asset.browser_download_url, None)
-        .map_err(not_downloaded)?;
+    let digest = asset.digest.as_deref();
+    let expected = digest.and_then(|digest| digest.strip_prefix("sha256:"));
+    let expected = expected.ok_or(Failure::NoChecksum)?;
+    let url = &asset.browser_download_url;
+    let mut response = lapce_proxy::get_url(url, None)
+        .map_err(|err| Failure::downloading(url, err))?;
     if !response.status().is_success() {
         return Err(Failure::Refused(response.status()));
     }
     let path = folder.join(name);
     let mut file = std::fs::File::create(&path).map_err(Failure::unpacking)?;
     let mut part = vec![0; 1 << 16];
+    let mut sum = Sha256::new();
+    let mut size = 0;
     loop {
         let read = response
             .read(&mut part)
-            .map_err(|err| not_downloaded(err.into()))?;
+            .map_err(|err| Failure::downloading(url, err.into()))?;
         if read == 0 {
-            return Ok(path);
+            break;
         }
+        size += read as u64;
+        if size > asset.size {
+            return Err(Failure::NotReleased);
+        }
+        sum.update(&part[..read]);
         file.write_all(&part[..read]).map_err(Failure::unpacking)?;
     }
+    if size < asset.size {
+        return Err(Failure::NotComplete);
+    }
+    let sum = format!("{:x}", sum.finalize());
+    if !sum.eq_ignore_ascii_case(expected) {
+        tracing::error!("{url} has the sha256 {sum}, and not {expected}");
+        return Err(Failure::NotReleased);
+    }
+    Ok(path)
 }
 
 /// Runs `program` for its version, which must come within `bound`.
@@ -396,6 +451,8 @@ pub mod testing {
     };
 
     use super::RUNNING;
+    #[cfg(target_os = "macos")]
+    pub use super::signature::{is_signed_as, requirement_of};
     pub use super::{
         Failure, Running, Step,
         folder::Folder,
@@ -405,6 +462,18 @@ pub mod testing {
 
     /// The address of the release that a test's Lapce takes for the latest, in the environment.
     pub const RELEASE_VAR: &str = "LAPCE_TEST_RELEASE";
+
+    static RELEASE: OnceLock<String> = OnceLock::new();
+
+    /// Takes what is at `url` for the latest release.
+    pub fn release_from(url: String) {
+        RELEASE.set(url).expect("set once");
+    }
+
+    pub(super) fn release_url() -> Option<String> {
+        let url = RELEASE.get().cloned();
+        url.or_else(|| std::env::var(RELEASE_VAR).ok())
+    }
 
     pub(super) static PLACE: OnceLock<Place> = OnceLock::new();
 

@@ -131,6 +131,8 @@
 - An update that fails says why, and leaves the Lapce that runs as it is. On macOS it deleted Lapce.app before it copied the new one. The new version is tried before it is put in place
 - After an update Lapce comes back with its `--profile-dir`, `--offline`, `--disable-plugins` and `--plugin-path`
 - The packages for Fedora offer no update, which the system's package manager brings
+- An update is checked before it is taken: its size and checksum are those that GitHub gives, and on macOS it is signed as the Lapce that it replaces
+- An update to a nightly gets the one that is there now. It could take the files of a later one under the version of the first
 - Show a message, with the reason, when a plugin stops, does not start or cannot be downloaded. Its button in the list no longer says "Installing" after a failed download, or after an install and an uninstall
 - Show a message, with the program and the reason, when a language server that a plugin starts can't be started. The plugin is told as well: it waited for good, and so did one that was turned off, reloaded or updated while its server started
 - Show a message when a file can't be saved

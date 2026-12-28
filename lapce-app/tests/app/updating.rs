@@ -11,10 +11,11 @@ use std::{
 };
 
 use lapce_app::update::{
-    self, ReleaseAsset, ReleaseInfo, Running,
+    self, Running,
     testing::{self, Place, Step},
 };
 use lapce_core::directory::Directory;
+use sha2::{Digest, Sha256};
 
 pub const OLD: &str = "1.0.0";
 /// A nightly has the number of the version that is built next.
@@ -24,12 +25,13 @@ pub const NEW: &str = "2.0.0+Nightly.abcdef0";
 pub struct Server {
     pub url: String,
     asked: Arc<Mutex<Vec<String>>>,
-    /// Whether the answers wait.
+    /// Whether the files wait. The release itself is told at once.
     pub holds: Arc<Mutex<()>>,
 }
 
 impl Server {
-    /// Serves the files of `folder`, half of each and no more if `breaks_off`.
+    /// Serves the files of `folder`, half of each and no more if `breaks_off`, and the release that
+    /// has them as `latest`.
     pub fn start(folder: &Path, breaks_off: bool) -> Server {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -40,10 +42,11 @@ impl Server {
             holds: holds.clone(),
         };
         let folder = folder.to_path_buf();
+        let own = server.url.clone();
         std::thread::spawn(move || {
             for mut stream in listener.incoming().flatten() {
-                let (folder, asked, holds) =
-                    (folder.clone(), asked.clone(), holds.clone());
+                let (folder, asked, holds, own) =
+                    (folder.clone(), asked.clone(), holds.clone(), own.clone());
                 std::thread::spawn(move || {
                     let mut request = Vec::new();
                     let mut byte = [0];
@@ -55,10 +58,16 @@ impl Server {
                     let request = String::from_utf8_lossy(&request).into_owned();
                     let path = request.split(' ').nth(1).unwrap_or("/");
                     let name = path.trim_start_matches('/').to_string();
-                    let file = std::fs::read(folder.join(&name));
+                    let is_file = name != LATEST;
+                    let file = match is_file {
+                        true => std::fs::read(folder.join(&name)).ok(),
+                        false => latest(&folder, &own),
+                    };
                     asked.lock().unwrap().push(name);
-                    drop(holds.lock().unwrap());
-                    let Ok(file) = file else {
+                    if is_file {
+                        drop(holds.lock().unwrap());
+                    }
+                    let Some(file) = file else {
                         let none = "HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
                         let _ = stream.write_all(none.as_bytes());
                         return;
@@ -68,7 +77,8 @@ impl Server {
                         "HTTP/1.1 200 OK\r\ncontent-length: {len}\r\nconnection: close\r\n\r\n"
                     );
                     let _ = stream.write_all(head.as_bytes());
-                    let part = if breaks_off { len / 2 } else { len };
+                    let is_cut = breaks_off && is_file;
+                    let part = if is_cut { len / 2 } else { len };
                     let _ = stream.write_all(&file[..part]);
                 });
             }
@@ -81,16 +91,39 @@ impl Server {
     }
 }
 
-pub fn release(url: &str, asset: &str) -> ReleaseInfo {
-    ReleaseInfo {
-        tag_name: "nightly".to_string(),
-        target_commitish: "abcdef0123".to_string(),
-        assets: vec![ReleaseAsset {
-            name: asset.to_string(),
-            browser_download_url: format!("{url}/{asset}"),
-        }],
-        version: NEW.to_string(),
+/// The path of the release, and the name of a file that is told in its place. An empty one stands
+/// for a release that was taken back.
+pub const LATEST: &str = "latest";
+
+/// The release as GitHub tells it, with the files that `folder` has now.
+fn latest(folder: &Path, url: &str) -> Option<Vec<u8>> {
+    if let Ok(told) = std::fs::read_to_string(folder.join(LATEST)) {
+        let told = told.replace("SERVER", url).into_bytes();
+        return (!told.is_empty()).then_some(told);
     }
+    Some(release(folder, "nightly").replace("SERVER", url).into())
+}
+
+/// The release `tag` with the files that `folder` has now, on the server SERVER.
+pub fn release(folder: &Path, tag: &str) -> String {
+    let asset = |name: &String| {
+        let file = std::fs::read(folder.join(name)).unwrap();
+        serde_json::json!({
+            "name": name,
+            "browser_download_url": format!("SERVER/{name}"),
+            "size": file.len(),
+            "digest": format!("sha256:{:x}", Sha256::digest(&file)),
+        })
+    };
+    let names = names_in(folder);
+    let files = names.iter().filter(|name| *name != LATEST);
+    let assets: Vec<_> = files.map(asset).collect();
+    let release = serde_json::json!({
+        "tag_name": tag,
+        "target_commitish": "abcdef0123",
+        "assets": assets,
+    });
+    release.to_string()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -477,7 +510,7 @@ fn stand_in() -> PathBuf {
 }
 
 /// The Lapce that the environment of this process tells of, as this process runs it.
-fn run_as_told() -> (PathBuf, ReleaseInfo) {
+fn run_as_told() -> PathBuf {
     let var = |name: &str| std::env::var(name).unwrap();
     let folder = PathBuf::from(var("UPDATE_FOLDER"));
     let program = PathBuf::from(var("UPDATE_PROGRAM"));
@@ -490,7 +523,7 @@ fn run_as_told() -> (PathBuf, ReleaseInfo) {
         "Program" => Place::Program(path),
         _ => Place::Portable(path),
     };
-    let release = release(&var("UPDATE_URL"), &place.asset());
+    testing::release_from(format!("{}/{LATEST}", var("UPDATE_URL")));
     let place = var("UPDATE_FINDS_PLACE").is_empty().then_some(place);
     let args: Vec<OsString> =
         vec!["--profile-dir".into(), folder.join("a \"profile\"").into()];
@@ -501,12 +534,12 @@ fn run_as_told() -> (PathBuf, ReleaseInfo) {
         testing::end_at(step, !var("UPDATE_KILLS").is_empty());
     }
     testing::run_as(program, place, args);
-    (folder, release)
+    folder
 }
 
 pub fn an_update_in_a_process_of_its_own() {
-    let (folder, release) = run_as_told();
-    match update::get_ready(&release).and_then(|ready| ready.replace()) {
+    let folder = run_as_told();
+    match update::get_ready(|_| ()).and_then(|ready| ready.replace()) {
         Ok(()) => {
             println!("RESULT updated");
             // The new one waits for the end of this process, and not for this.
@@ -528,7 +561,7 @@ pub fn a_clean_up_in_a_process_of_its_own() {
     std::fs::write(updates.join("Lapce-macos.dmg"), "").unwrap();
     std::fs::create_dir(updates.join("Lapce")).unwrap();
     std::fs::write(updates.join("Lapce/lapce"), "").unwrap();
-    let (folder, _) = run_as_told();
+    let folder = run_as_told();
     let old = folder.join("apps/lapce.exe.bak");
     let is_portable = folder.join("apps/lapce.exe").exists();
     if is_portable {
@@ -687,10 +720,162 @@ pub fn an_update_says_why_there_is_no_download() {
     let url = format!("http://{}", gone.local_addr().unwrap());
     drop(gone);
     not_downloaded(lapce.update_from(&url, How::default()));
-    std::fs::remove_file(lapce.path().join("release").join(asset)).unwrap();
+    let folder = lapce.path().join("release");
+    std::fs::write(folder.join(LATEST), release(&folder, "nightly")).unwrap();
+    std::fs::remove_file(folder.join(&asset)).unwrap();
     let why = not_downloaded(lapce.update(How::default()));
     assert_eq!(why, "GitHub answers 404 Not Found.");
+    std::fs::remove_file(folder.join(LATEST)).unwrap();
+    let why = not_downloaded(lapce.update(How::default()));
+    assert_eq!(why, format!("the release has no {asset}."));
     assert!(lapce.is_alone(), "{:?}", lapce.beside());
+}
+
+const LATEST_ALREADY: &str = "This is the latest version already.";
+const NOT_COMPLETE: &str = "The download is not complete.";
+const NO_CHECKSUM: &str = "GitHub gives no checksum for it.";
+const NOT_RELEASED: &str = "The download is not the file that Lapce released.";
+
+pub fn a_download_that_is_not_the_released_file_is_refused() {
+    for kind in kinds() {
+        let lapce = Installed::new(*kind);
+        let folder = lapce.path().join("release");
+        let path = folder.join(lapce.place().asset());
+        let released = std::fs::read(&path).unwrap();
+        std::fs::write(folder.join(LATEST), release(&folder, "nightly")).unwrap();
+        let mut changed = released.clone();
+        let middle = changed.len() / 2;
+        changed[middle] ^= 1;
+        let half = released[..middle].to_vec();
+        let longer = [&released[..], b"more"].concat();
+        for (what, file, expected) in [
+            ("a byte is another", changed, NOT_RELEASED),
+            ("half of it", half, NOT_COMPLETE),
+            ("nothing of it", Vec::new(), NOT_COMPLETE),
+            ("more than it", longer, NOT_RELEASED),
+            ("as it is", released, "updated"),
+        ] {
+            assert_eq!(version_of(&lapce.program()), OLD);
+            assert!(lapce.is_alone(), "{kind:?} {:?}", lapce.beside());
+            std::fs::write(&path, file).unwrap();
+            let said = lapce.update(How::default());
+            assert_eq!(said, expected, "{kind:?}, {what}");
+        }
+        assert_eq!(version_of(&lapce.program()), NEW);
+    }
+}
+
+pub fn a_release_without_a_checksum_is_not_downloaded() {
+    let lapce = Installed::new(kinds()[0]);
+    let folder = lapce.path().join("release");
+    for digest in [None, Some("md5:0123"), Some("0123")] {
+        let _ = std::fs::remove_file(folder.join(LATEST));
+        let mut told: serde_json::Value =
+            serde_json::from_str(&release(&folder, "nightly")).unwrap();
+        told["assets"][0]["digest"] = digest.into();
+        std::fs::write(folder.join(LATEST), told.to_string()).unwrap();
+        let server = Server::start(&folder, false);
+        let said = lapce.update_from(&server.url, How::default());
+        assert_eq!(said, NO_CHECKSUM, "{digest:?}");
+        assert_eq!(server.asked(), [LATEST], "{digest:?}");
+        assert!(lapce.is_alone(), "{:?}", lapce.beside());
+    }
+}
+
+pub fn the_version_that_runs_is_not_downloaded_again() {
+    let lapce = Installed::new(kinds()[0]);
+    let folder = lapce.path().join("release");
+    let own = format!("v{}", lapce_core::meta::VERSION);
+    std::fs::write(folder.join(LATEST), release(&folder, &own)).unwrap();
+    let server = Server::start(&folder, false);
+    let said = lapce.update_from(&server.url, How::default());
+    assert_eq!(said, LATEST_ALREADY);
+    assert_eq!(server.asked(), [LATEST]);
+    assert!(lapce.is_alone(), "{:?}", lapce.beside());
+}
+
+pub fn a_release_that_was_taken_back_is_said() {
+    let lapce = Installed::new(kinds()[0]);
+    let folder = lapce.path().join("release");
+    for (told, why) in [
+        ("", "GitHub answers 404 Not Found"),
+        ("a page", "GitHub's answer is not a release"),
+    ] {
+        std::fs::write(folder.join(LATEST), told).unwrap();
+        let said = lapce.update(How::default());
+        let expected = format!("The new version can't be downloaded: {why}.");
+        assert_eq!(said, expected);
+    }
+    assert!(lapce.is_alone(), "{:?}", lapce.beside());
+}
+
+#[cfg(target_os = "macos")]
+const OF_THE_SYSTEM: &str = "/System/Applications/Stickies.app";
+
+/// An app of the system's stands in for a Lapce that its team has signed.
+#[cfg(target_os = "macos")]
+pub fn a_signed_app_is_replaced_by_one_of_its_own_alone() {
+    let requirement = testing::requirement_of(Path::new(OF_THE_SYSTEM));
+    let requirement = requirement.unwrap().expect("signed by a team");
+    let is_own = |app: &Path| testing::is_signed_as(app, &requirement).unwrap();
+    assert!(is_own(Path::new(OF_THE_SYSTEM)), "{requirement}");
+    let another = Path::new("/System/Applications/TextEdit.app");
+    assert!(!is_own(another), "another app of the same signer");
+
+    let lapce = Installed::new(Kind::App);
+    let app = lapce.installed();
+    assert_eq!(testing::requirement_of(&app).unwrap(), None);
+    assert!(!is_own(&app), "with no signature");
+    let sign = |app: &Path| {
+        let mut sign = Command::new("codesign");
+        sign.args(["-s", "-", "-f", "-i", "com.apple.Stickies"]);
+        system(sign.arg(app));
+    };
+    sign(&app);
+    assert_eq!(testing::requirement_of(&app).unwrap(), None);
+    assert!(!is_own(&app), "signed by no team, under the same name");
+}
+
+#[cfg(target_os = "macos")]
+pub fn an_app_that_was_changed_after_it_was_signed_is_refused() {
+    let lapce = Installed::new(Kind::App);
+    let app = lapce.installed();
+    let resources = app.join("Contents/Resources");
+    std::fs::create_dir(&resources).unwrap();
+    std::fs::write(resources.join("one"), "one").unwrap();
+    let mut sign = Command::new("codesign");
+    system(sign.args(["-s", "-", "-f", "-i", "of.a.test"]).arg(&app));
+    let is_whole =
+        || testing::is_signed_as(&app, "identifier \"of.a.test\"").unwrap();
+    assert!(is_whole());
+    assert!(!testing::is_signed_as(&app, "identifier \"another\"").unwrap());
+    std::fs::write(resources.join("one"), "two").unwrap();
+    assert!(!is_whole(), "a file is another");
+    std::fs::write(resources.join("one"), "one").unwrap();
+    assert!(is_whole());
+    std::fs::write(resources.join("two"), "").unwrap();
+    assert!(!is_whole(), "a file is there too");
+}
+
+/// It is not run for its version either.
+#[cfg(target_os = "macos")]
+pub fn an_update_that_somebody_else_has_signed_is_not_taken() {
+    let lapce = Installed::new(Kind::App);
+    let app = lapce.installed();
+    std::fs::remove_dir_all(&app).unwrap();
+    // Without the attributes, which keep a copy of the system's from being changed.
+    system(Command::new("cp").args(["-RX", OF_THE_SYSTEM]).arg(&app));
+    let ran = lapce.path().join("ran");
+    lapce.pack_with(|program| {
+        let text = format!("touch '{}'; echo Lapce 2.0.0", {
+            ran.to_str().unwrap().replace('\'', r"'\''")
+        });
+        lapce.script(program, &text);
+    });
+    assert_eq!(lapce.update(How::default()), NOT_RELEASED);
+    assert!(!ran.exists());
+    assert!(lapce.is_alone(), "{:?}", lapce.beside());
+    assert!(app.join("Contents/MacOS/Stickies").exists());
 }
 
 const DOES_NOT_START: &str = "The new version does not start on this computer.";
@@ -963,7 +1148,7 @@ pub fn a_lapce_that_starts_leaves_the_update_of_another_alone() {
             let hold = server.holds.lock().unwrap();
             let update =
                 scope.spawn(|| lapce.update_from(&server.url, How::default()));
-            while server.asked().is_empty() {
+            while server.asked().len() < 2 {
                 std::thread::sleep(Duration::from_millis(20));
             }
             let during = lapce.beside();
@@ -987,7 +1172,8 @@ pub fn two_that_update_at_once_leave_the_new_version() {
             let updates = [(), ()].map(|()| {
                 scope.spawn(|| lapce.update_from(&server.url, How::default()))
             });
-            while server.asked().len() < 2 {
+            // The release and the file, for each.
+            while server.asked().len() < 4 {
                 std::thread::sleep(Duration::from_millis(20));
             }
             drop(hold);

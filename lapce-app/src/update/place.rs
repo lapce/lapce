@@ -143,6 +143,19 @@ impl Place {
         Ok(new)
     }
 
+    /// Whether `new` is signed as the app that it replaces, where that is signed by a team.
+    pub fn check_signature(&self, new: &Path) -> Result<(), Failure> {
+        #[cfg(target_os = "macos")]
+        if let Place::App(app) = self
+            && let Some(requirement) = super::signature::requirement_of(app)?
+            && !super::signature::is_signed_as(new, &requirement)?
+        {
+            return Err(Failure::NotReleased);
+        }
+        let _ = new;
+        Ok(())
+    }
+
     /// The program of `new`, unless that is an installer.
     pub fn program_in(&self, new: &Path) -> Option<PathBuf> {
         match self {

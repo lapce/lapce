@@ -1513,6 +1513,8 @@ pub const ALL: &[Test] = &[
     Test::headless_only("two_windows_that_ask_for_the_update_get_one", crate::restarting::two_windows_that_ask_for_the_update_get_one),
     Test::headless_only("quitting_takes_the_place_of_the_updates_question", crate::restarting::quitting_takes_the_place_of_the_updates_question),
     Test::headless_only("a_failed_update_says_why_and_lapce_goes_on", crate::restarting::a_failed_update_says_why_and_lapce_goes_on),
+    Test::headless_only("an_update_shows_and_takes_the_release_that_is_there_now", crate::restarting::an_update_shows_and_takes_the_release_that_is_there_now),
+    Test::headless_only("an_update_to_the_version_that_runs_says_so", crate::restarting::an_update_to_the_version_that_runs_says_so),
     Test::headless_only("an_update_that_fails_after_the_question_says_why", crate::restarting::an_update_that_fails_after_the_question_says_why),
     Test::inner("an_update_in_a_process_of_its_own", crate::updating::an_update_in_a_process_of_its_own),
     Test::inner("a_clean_up_in_a_process_of_its_own", crate::updating::a_clean_up_in_a_process_of_its_own),
@@ -1521,6 +1523,16 @@ pub const ALL: &[Test] = &[
     Test::headless_only("an_update_starts_the_new_one_in_place_of_the_old", crate::updating::an_update_starts_the_new_one_in_place_of_the_old),
     Test::headless_only("an_update_that_fails_at_any_step_changes_nothing", crate::updating::an_update_that_fails_at_any_step_changes_nothing),
     Test::headless_only("an_update_cut_off_at_any_step_leaves_a_lapce_that_starts", crate::updating::an_update_cut_off_at_any_step_leaves_a_lapce_that_starts),
+    Test::headless_only("a_download_that_is_not_the_released_file_is_refused", crate::updating::a_download_that_is_not_the_released_file_is_refused),
+    Test::headless_only("a_release_without_a_checksum_is_not_downloaded", crate::updating::a_release_without_a_checksum_is_not_downloaded),
+    Test::headless_only("the_version_that_runs_is_not_downloaded_again", crate::updating::the_version_that_runs_is_not_downloaded_again),
+    Test::headless_only("a_release_that_was_taken_back_is_said", crate::updating::a_release_that_was_taken_back_is_said),
+    #[cfg(target_os = "macos")]
+    Test::headless_only("a_signed_app_is_replaced_by_one_of_its_own_alone", crate::updating::a_signed_app_is_replaced_by_one_of_its_own_alone),
+    #[cfg(target_os = "macos")]
+    Test::headless_only("an_app_that_was_changed_after_it_was_signed_is_refused", crate::updating::an_app_that_was_changed_after_it_was_signed_is_refused),
+    #[cfg(target_os = "macos")]
+    Test::headless_only("an_update_that_somebody_else_has_signed_is_not_taken", crate::updating::an_update_that_somebody_else_has_signed_is_not_taken),
     Test::headless_only("an_update_says_why_there_is_no_download", crate::updating::an_update_says_why_there_is_no_download),
     #[cfg(unix)]
     Test::headless_only("a_new_version_that_does_not_start_is_not_taken", crate::updating::a_new_version_that_does_not_start_is_not_taken),

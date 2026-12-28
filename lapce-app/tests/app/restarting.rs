@@ -3,7 +3,10 @@
 use std::sync::Arc;
 
 use floem::reactive::{SignalGet, SignalUpdate};
-use lapce_app::{command::LapceWorkbenchCommand, update::testing};
+use lapce_app::{
+    command::LapceWorkbenchCommand,
+    update::{ReleaseInfo, testing},
+};
 
 use crate::{
     driver::{Fixture, Lapce, has_node},
@@ -16,7 +19,7 @@ use crate::{
         open_an_untitled_file, open_confirmed, replace_with_a_folder, restart,
         two_files, type_unsaved,
     },
-    updating::{Installed, NEW, OLD, Server, kinds, release, version_of},
+    updating::{Installed, LATEST, NEW, OLD, Server, kinds, release, version_of},
 };
 
 /// Lapce with a release to update to, as if it was the stand-in at `installed`.
@@ -38,7 +41,14 @@ impl Updated {
         testing::run_as(installed.program(), place, Vec::new());
         let server = Server::start(&installed.path().join("release"), false);
         let lapce = Lapce::start(fixture.with_network());
-        let release = release(&server.url, &installed.place().asset());
+        testing::release_from(format!("{}/{LATEST}", server.url));
+        // What was heard of an hour ago, and is gone.
+        let release = ReleaseInfo {
+            tag_name: "nightly".to_string(),
+            target_commitish: "0123456789".to_string(),
+            assets: Vec::new(),
+            version: "1.5.0".to_string(),
+        };
         lapce.with_app(move |app| app.latest_release.set(Arc::new(Some(release))));
         Updated {
             lapce,
@@ -218,7 +228,8 @@ pub fn two_windows_that_ask_for_the_update_get_one() {
             })
         })
     });
-    assert_eq!(updated.server.asked().len(), 1);
+    // The release and its file.
+    assert_eq!(updated.server.asked().len(), 2);
     assert_question(&updated.lapce, "c.txt", RESTART_KEPT);
 }
 
@@ -246,7 +257,9 @@ pub fn quitting_takes_the_place_of_the_updates_question() {
 pub fn a_failed_update_says_why_and_lapce_goes_on() {
     let mut updated = Updated::with_unsaved_text();
     let asset = updated.installed.place().asset();
-    let path = updated.installed.path().join("release").join(&asset);
+    let folder = updated.installed.path().join("release");
+    std::fs::write(folder.join(LATEST), release(&folder, "nightly")).unwrap();
+    let path = folder.join(&asset);
     let away = path.with_extension("away");
     std::fs::rename(&path, &away).unwrap();
     updated.ask_and_wait("a message", |lapce| !messages(lapce).is_empty());
@@ -258,6 +271,37 @@ pub fn a_failed_update_says_why_and_lapce_goes_on() {
     updated.assert_it_stays();
     std::fs::rename(&away, &path).unwrap();
     updated.ask_and_wait_for_the_question();
+}
+
+pub fn an_update_shows_and_takes_the_release_that_is_there_now() {
+    let mut updated = Updated::with_unsaved_text();
+    let shown = |updated: &Updated| {
+        updated.lapce.with_app(|app| {
+            let release = app.latest_release.get_untracked();
+            release.as_ref().as_ref().unwrap().version.clone()
+        })
+    };
+    assert_eq!(shown(&updated), "1.5.0");
+    updated.ask_and_wait_for_the_question();
+    let number = env!("CARGO_PKG_VERSION");
+    assert_eq!(shown(&updated), format!("{number}+Nightly.abcdef0"));
+}
+
+pub fn an_update_to_the_version_that_runs_says_so() {
+    let mut updated = Updated::with_unsaved_text();
+    let folder = updated.installed.path().join("release");
+    let own = lapce_core::meta::VERSION;
+    let told = release(&folder, &format!("v{own}"));
+    std::fs::write(folder.join(LATEST), told).unwrap();
+    updated.ask_and_wait("a message", |lapce| !messages(lapce).is_empty());
+    let expected =
+        format!("This is the latest version already.\nLapce {own} stays as it is.");
+    assert_eq!(messages(&updated.lapce), [expected]);
+    updated.assert_it_stays();
+    updated.lapce.with_app(move |app| {
+        let release = app.latest_release.get_untracked();
+        assert_eq!(release.as_ref().as_ref().unwrap().version, own);
+    });
 }
 
 /// Where it fails last, everything was put in place.
