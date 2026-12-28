@@ -42,7 +42,7 @@ use super::{
         Moved, diff_lines, hide_far_lines, hide_what_was_hidden, show_line,
     },
     diff_rows::{DiffRows, Place, Side},
-    diff_scroll::{DiffScroll, Row},
+    diff_scroll::{DiffScroll, Row, RowOfLine},
     location::{EditorLocation, EditorPosition},
     view::{MIN_WRAPPED_WIDTH, after_layout},
 };
@@ -418,10 +418,15 @@ impl DiffEditorData {
             return FilePlace::of(&self.right);
         }
         let first = self.scroll.first_row_of_the_file().map(|row| {
-            let rows = editor.text_layout(row.line).line_count();
-            let line_index = row.index.min(rows - 1);
-            let start = editor.offset_of_rvline(RVLine::new(row.line, line_index));
-            (start, row.into_row)
+            let offset = match row.within {
+                RowOfLine::Index(index) => {
+                    let rows = editor.text_layout(row.line).line_count();
+                    let row = RVLine::new(row.line, index.min(rows - 1));
+                    editor.offset_of_rvline(row)
+                }
+                RowOfLine::With(col) => editor.offset_of_line_col(row.line, col),
+            };
+            (offset, row.into_row)
         });
         let affinity = CursorAffinity::Backward;
         let view = self.scroll.view();
@@ -758,13 +763,12 @@ impl DiffEditorData {
                             Some(Start::Place(place)) => {
                                 let right = &sides[1].editor;
                                 let row = place.row.map(|(offset, into_row)| {
-                                    let affinity = CursorAffinity::Forward;
-                                    let row =
-                                        right.rvline_of_offset(offset, affinity);
+                                    let (line, col) =
+                                        right.offset_to_line_col(offset);
                                     Row {
                                         side: Side::Right,
-                                        line: row.line,
-                                        index: row.line_index,
+                                        line,
+                                        within: RowOfLine::With(col),
                                         into_row,
                                     }
                                 });

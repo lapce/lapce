@@ -194,7 +194,8 @@ impl EditorData {
         let top = self.drawn_row(row)? as f64 * self.line_height();
         let is_in_view = top > view.start - ROUNDING
             && top + self.line_height() < view.end + ROUNDING;
-        is_in_view.then(|| (self.editor.offset_of_rvline(row), view.start - top))
+        // Its row begins at another letter in another width.
+        is_in_view.then(|| (offset, view.start - top))
     }
 
     /// Has the first line be the one of another editor of the same text.

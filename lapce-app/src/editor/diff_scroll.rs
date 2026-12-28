@@ -13,6 +13,7 @@ use floem::{
         Memo, RwSignal, Scope, SignalGet, SignalTrack, SignalUpdate, SignalWith,
     },
 };
+use lapce_core::cursor::CursorAffinity;
 
 use super::{
     EditorData,
@@ -53,7 +54,7 @@ struct Held {
     side: Side,
     line: usize,
     /// The line's row at the view's top, which it can lack for a while.
-    index: usize,
+    within: RowOfLine,
     /// How far into that row the view's top is.
     into_row: f64,
     /// Where the view was sent, or was found.
@@ -77,12 +78,20 @@ enum Going {
     After { leader: Side, to_caret: bool },
 }
 
+/// Which of a line's rows.
+#[derive(Clone, Copy, Debug)]
+pub enum RowOfLine {
+    Index(usize),
+    /// The one with this column, whatever the width is.
+    With(usize),
+}
+
 /// A row that stands in a view, by its line and its place in that.
 #[derive(Clone, Copy, Debug)]
 pub struct Row {
     pub side: Side,
     pub line: usize,
-    pub index: usize,
+    pub within: RowOfLine,
     /// How far the view's top is below the row's. Less than 0 for a row further down.
     pub into_row: f64,
 }
@@ -390,7 +399,7 @@ impl DiffScroll {
             Some(row) => Some(Held {
                 side: row.side,
                 line: row.line,
-                index: row.index,
+                within: row.within,
                 into_row: row.into_row,
                 at: 0.0,
                 is_short: false,
@@ -435,10 +444,10 @@ impl DiffScroll {
     /// The first row of the new side in view, or one further down that it is known by. None at the
     /// top.
     pub fn first_row_of_the_file(&self) -> Option<Row> {
-        let row_of = |line, index, into_row| Row {
+        let row_of = |line, within, into_row| Row {
             side: Side::Right,
             line,
-            index,
+            within,
             into_row,
         };
         let view = self.view();
@@ -447,25 +456,29 @@ impl DiffScroll {
         let held = match self.held.get() {
             Some(held) if held.into_row >= 0.0 => held,
             Some(held) if held.side == Side::Right && view.is_empty() => {
-                return Some(row_of(held.line, held.index, held.into_row));
+                return Some(row_of(held.line, held.within, held.into_row));
             }
             _ => self.first_line(&rows, view.start, line_height)?,
         };
         let first = rows.rows_or_bar(held.side, held.line)?;
-        let first = first.start + held.index.min(first.len() - 1);
+        let index = self.index_of(held.side, held.line, held.within);
+        let first = first.start + index.min(first.len() - 1);
         if first == 0 && held.into_row <= 0.0 {
             return None;
         }
-        (first..rows.height()).find_map(|row| {
+        let shown = (first..rows.height()).find_map(|row| {
             let into_row = if row == first { held.into_row } else { 0.0 };
             match rows.at(Side::Right, row) {
-                Place::Line { line, index } => Some(row_of(line, index, into_row)),
-                Place::Bar { .. } => {
-                    let bar = rows.bars().find(|bar| bar.0 == row)?;
-                    Some(row_of(bar.1[1], 0, 0.0))
+                Place::Line { line, index } => {
+                    Some(row_of(line, RowOfLine::Index(index), into_row))
                 }
                 _ => None,
             }
+        });
+        shown.or_else(|| {
+            let mut bars = rows.bars();
+            let bar = bars.find(|bar| bar.0 >= first)?;
+            Some(row_of(bar.1[1], RowOfLine::Index(0), 0.0))
         })
     }
 
@@ -656,7 +669,7 @@ impl DiffScroll {
         Some(Held {
             side,
             line,
-            index,
+            within: RowOfLine::Index(index),
             into_row,
             at: top,
             is_short: false,
@@ -671,7 +684,7 @@ impl DiffScroll {
         rows: &DiffRows,
         moved: &[Moved; 2],
     ) -> Option<Held> {
-        let Held { side, index, .. } = held;
+        let side = held.side;
         let line = moved_line(&moved[side as usize], held.line);
         let (line, at) = match rows.rows_or_bar(side, line) {
             Some(at) => (line, at),
@@ -680,6 +693,7 @@ impl DiffScroll {
                 (next, rows.rows_or_bar(side, next)?)
             }
         };
+        let index = self.index_of(side, line, held.within);
         let row = at.start + index.min(at.len() - 1);
         let wanted = row as f64 * self.sides[1].line_height() + held.into_row;
         let at = wanted.min(self.end(rows)).max(0.0);
@@ -690,6 +704,20 @@ impl DiffScroll {
             is_short,
             ..held
         })
+    }
+
+    fn index_of(&self, side: Side, line: usize, within: RowOfLine) -> usize {
+        let editor = &self.sides[side as usize].editor;
+        match within {
+            RowOfLine::Index(index) => index,
+            RowOfLine::With(_) if line > editor.last_line() => 0,
+            RowOfLine::With(col) => {
+                editor.text_layout(line);
+                let offset = editor.offset_of_line_col(line, col);
+                let affinity = CursorAffinity::Forward;
+                editor.rvline_of_offset(offset, affinity).line_index
+            }
+        }
     }
 
     /// How far a side that shows `rows` can be scrolled down.
