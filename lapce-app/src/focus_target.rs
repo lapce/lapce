@@ -3,13 +3,16 @@
 use std::{
     collections::{HashMap, HashSet},
     rc::Rc,
+    sync::Arc,
 };
 
 use floem::{
     AnyView, IntoView, View, ViewId,
     accesskit::Role,
-    reactive::{RwSignal, Scope, SignalUpdate, SignalWith},
+    event::{EventPropagation, listener},
+    reactive::{ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
     style::{FocusScope, Style},
+    ui_events::keyboard::{Code, Key, Modifiers, NamedKey},
     views::Decorators,
 };
 use lapce_core::command::EditCommand;
@@ -102,6 +105,24 @@ impl FocusTarget {
             FocusTarget::CommitMessage | FocusTarget::ExtensionSearch
         )
     }
+
+    /// Whether it is a field, an editor or a terminal, which tells itself whether an input method
+    /// may type into it.
+    pub fn has_text(&self) -> bool {
+        match self {
+            FocusTarget::Editor(_)
+            | FocusTarget::Find(_)
+            | FocusTarget::Replace(_)
+            | FocusTarget::CommitMessage
+            | FocusTarget::ExtensionSearch
+            | FocusTarget::Terminal(_) => true,
+            FocusTarget::EditorTabChild(_)
+            | FocusTarget::CodeAction
+            | FocusTarget::About
+            | FocusTarget::Alert
+            | FocusTarget::Panel(_) => false,
+        }
+    }
 }
 
 impl FocusTargets {
@@ -179,6 +200,30 @@ pub fn navigable(s: Style, config: &LapceConfig) -> Style {
     s.keyboard_navigable()
         .outline_color(config.color(LapceColor::EDITOR_FOCUS))
         .focus_visible(|s| s.outline(2.0))
+}
+
+/// Makes `button`, beside a field that Lapce sends keys to, one that Tab reaches and that Enter
+/// and Space press. Lapce hears its other keys.
+pub fn button_beside_field(
+    button: impl IntoView,
+    config: ReadSignal<Arc<LapceConfig>>,
+) -> AnyView {
+    button
+        .into_any()
+        .on_event(listener::KeyDown, |_, event| {
+            let is_own =
+                matches!(event.key, Key::Named(NamedKey::Enter | NamedKey::Tab))
+                    || event.code == Code::Space;
+            // Lapce would type them into the field, and floem does its part after this.
+            match is_own && (event.modifiers - Modifiers::SHIFT).is_empty() {
+                true => EventPropagation::Stop,
+                false => EventPropagation::Continue,
+            }
+        })
+        // A click leaves the keys to the field.
+        .on_event_cont(listener::PointerDown, |cx, _| cx.prevent_default())
+        .style(move |s| navigable(s, &config.get()))
+        .into_any()
 }
 
 /// Styles a popup to keep Tab inside it and to return floem's focus, when it closes holding it,

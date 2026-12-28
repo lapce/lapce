@@ -99,7 +99,10 @@ use crate::{
     plugin::PluginData,
     proxy::{ProxyData, new_proxy},
     rename::RenameData,
-    review::{ReviewData, Reviewing, Step},
+    review::{
+        ReviewData, Reviewing, Step,
+        turn::{Compared, DiffOrigin},
+    },
     source_control::SourceControlData,
     terminal::{
         event::{TermEvent, TermNotification, terminal_update_process},
@@ -318,12 +321,22 @@ impl KeyPressFocus for WindowTabData {
     fn run_command(
         &self,
         command: &LapceCommand,
-        _count: Option<usize>,
-        _mods: Modifiers,
+        count: Option<usize>,
+        mods: Modifiers,
     ) -> CommandExecuted {
         match &command.kind {
             CommandKind::Workbench(cmd) => {
                 self.run_workbench_command(cmd.clone(), None);
+            }
+            CommandKind::Focus(FocusCommand::Search)
+                if self.is_in_a_panel_of_lapces_own() =>
+            {
+                let active_editor = self.main_split.active_editor.get_untracked();
+                let Some(editor) = active_editor else {
+                    return CommandExecuted::No;
+                };
+                self.common.focus.set(Focus::Workbench);
+                return editor.run_command(command, count, mods);
             }
             CommandKind::Focus(cmd) => {
                 if self.common.focus.get_untracked() == Focus::Workbench {
@@ -518,6 +531,9 @@ impl WindowTabData {
         let code_action =
             cx.create_rw_signal(CodeActionData::new(cx, common.clone()));
         let source_control = SourceControlData::new(cx, common.clone());
+        if let Some(info) = workspace_info.as_ref() {
+            source_control.message.set(info.commit_message.clone());
+        }
         let file_explorer =
             FileExplorerData::new(cx, main_split.editors, common.clone());
 
@@ -756,6 +772,8 @@ impl WindowTabData {
                 Effect::untrack(|| review.set_base(base));
             });
         }
+
+        window_tab_data.main_split.turn_what_is_in_sight();
 
         {
             let window_tab_data = window_tab_data.clone();
@@ -1860,7 +1878,9 @@ impl WindowTabData {
                 is_left_out,
             } => {
                 let old = DocHistory { path: old, version };
-                self.main_split.open_file_changes(old, path, is_left_out);
+                let since = Compared { old, is_left_out };
+                self.main_split
+                    .open_changes(&path, since, DiffOrigin::Elsewhere);
             }
             InternalCommand::SetReviewBase { base } => {
                 self.review.choose(base);
@@ -2040,13 +2060,20 @@ impl WindowTabData {
             InternalCommand::ApplyWorkspaceEdit { edit } => {
                 self.main_split.apply_workspace_edit(&edit);
             }
+            InternalCommand::ToggleBreakpoint { path, line, offset } => {
+                let debug = &self.terminal.debug;
+                debug.toggle_breakpoint(path, line, offset, &self.common.proxy);
+            }
             InternalCommand::SaveJumpLocation {
                 path,
                 offset,
                 scroll_offset,
             } => {
-                self.main_split
-                    .save_jump_location(path, offset, scroll_offset);
+                self.main_split.save_jump_location(
+                    path,
+                    offset,
+                    Some(scroll_offset),
+                );
             }
             InternalCommand::NewTerminal { profile } => {
                 self.terminal.new_tab(profile);
@@ -2297,6 +2324,14 @@ impl WindowTabData {
                 for (_, doc) in docs {
                     doc.retrieve_head();
                 }
+                self.main_split.follow_head(|path| {
+                    self.source_control.file_diffs.with_untracked(
+                        |diffs| match diffs.get(path) {
+                            Some((FileDiff::Renamed { old, .. }, _)) => old.clone(),
+                            _ => path.to_path_buf(),
+                        },
+                    )
+                });
             }
             CoreNotification::Review { base, review } => {
                 self.review.receive(base, review);
@@ -2571,6 +2606,14 @@ impl WindowTabData {
             Focus::Panel(PanelKind::Plugin) => send(&self.plugin),
             Focus::Panel(PanelKind::SourceControl) => send(&self.source_control),
             Focus::Panel(PanelKind::FileExplorer) => send(&self.file_explorer),
+            Focus::Panel(PanelKind::Terminal) => {
+                let tab = self.terminal.active_tab(false);
+                if let Some(terminal) =
+                    tab.and_then(|tab| tab.active_terminal(false))
+                {
+                    send(&terminal);
+                }
+            }
             _ => {}
         }
     }
@@ -2824,6 +2867,7 @@ impl WindowTabData {
                 })
                 .collect(),
             review_base: self.review.choice_untracked(),
+            commit_message: self.source_control.message.get_untracked(),
             reviewing: self.common.reviewing.get_untracked(),
         }
     }
@@ -3110,8 +3154,16 @@ impl WindowTabData {
         };
         self.common.reviewing.set(None);
         self.common.caret_note.set(None);
+        if restores_panel {
+            self.restore_panel(panel_before);
+        }
+        let list_is_in_front = self.panel.is_panel_visible(&PanelKind::Review);
+        self.main_split.turn_back(list_is_in_front);
+    }
+
+    fn restore_panel(&self, panel_before: Option<PanelKind>) {
         let review = PanelKind::Review;
-        if !restores_panel || !self.panel.is_panel_visible(&review) {
+        if !self.panel.is_panel_visible(&review) {
             return;
         }
         let had_focus = self.is_panel_focused(review);
@@ -3174,13 +3226,7 @@ impl WindowTabData {
         let Some(file) = itself.or_else(|| self.review.beside_active(step)) else {
             return;
         };
-        let Some(old) = self.review.old_of(&file) else {
-            return;
-        };
-        let path = file.diff.path().clone();
-        let is_left_out = file.left_out.is_some();
-        self.main_split.open_file_changes(old, path, is_left_out);
-        if let Some(diff) = Effect::untrack(|| self.main_split.active_diff()) {
+        if let Some(diff) = self.review.open(&file) {
             diff.start_at(step);
         }
     }
@@ -3265,6 +3311,14 @@ impl WindowTabData {
         }
     }
 
+    /// Whether the keys go to a panel other than the terminal, which has them for its program.
+    fn is_in_a_panel_of_lapces_own(&self) -> bool {
+        match self.common.focus.get_untracked() {
+            Focus::Panel(kind) => kind != PanelKind::Terminal,
+            _ => false,
+        }
+    }
+
     fn is_panel_focused(&self, kind: PanelKind) -> bool {
         // Moving between e.g. Search and Problems doesn't affect focus, so we need to also check
         // visibility.
@@ -3287,15 +3341,16 @@ impl WindowTabData {
             self.terminal.new_tab(self.terminal.default_profile());
         }
         self.panel.show_panel(&kind);
-        if kind == PanelKind::Search
-            && self.common.focus.get_untracked() == Focus::Workbench
-        {
-            let active_editor = self.main_split.active_editor.get_untracked();
-            let word = active_editor.map(|editor| editor.word_at_cursor());
-            if let Some(word) = word {
-                if !word.is_empty() && !word.contains('\n') {
-                    self.global_search.set_pattern(word);
-                }
+        if kind == PanelKind::Search {
+            let is_in_an_editor =
+                self.common.focus.get_untracked() == Focus::Workbench;
+            let word = is_in_an_editor
+                .then(|| self.main_split.active_editor.get_untracked())
+                .flatten()
+                .map(|editor| editor.word_at_cursor());
+            match word.filter(|word| !word.is_empty() && !word.contains('\n')) {
+                Some(word) => self.global_search.set_pattern(word),
+                None => self.global_search.select_pattern(),
             }
         }
         self.common.focus.set(Focus::Panel(kind));

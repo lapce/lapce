@@ -90,7 +90,9 @@ use crate::{
         view::{editor_container_view, find_view},
     },
     editor_tab::{EditorTabChild, EditorTabData},
-    focus_target::{FocusTarget, focus_target_view, popup_focus_scope},
+    focus_target::{
+        FocusTarget, button_beside_field, focus_target_view, popup_focus_scope,
+    },
     focus_text::focus_text,
     id::{EditorTabId, SplitId, WindowTabId},
     keyed_stack::keyed_stack,
@@ -106,7 +108,10 @@ use crate::{
         PaletteStatus,
         item::{PaletteItem, PaletteItemContent},
     },
-    panel::{position::PanelContainerPosition, view::panel_container_view},
+    panel::{
+        kind::PanelKind, position::PanelContainerPosition,
+        view::panel_container_view,
+    },
     plugin::{PluginData, plugin_info_view},
     settings::{settings_view, theme_color_settings_view},
     status::status,
@@ -830,8 +835,27 @@ impl AppData {
                 let edits_itself = holder
                     .as_ref()
                     .is_some_and(|(target, _)| target.edits_itself());
+                // An input that Lapce does not route keys to, such as a name in the explorer.
+                let input = focused.is_some_and(|view| {
+                    tab.as_ref()
+                        .is_some_and(|tab| tab.common.focus_targets.is_input(view))
+                });
+                let has_text = tab
+                    .as_ref()
+                    .and_then(|tab| tab.focus_state_target())
+                    .is_some_and(|target| target.has_text());
+                if (input || !has_text) && ime_allowed.get_untracked() != input {
+                    ime_allowed.set(input);
+                    Window::current().set_ime_allowed(input);
+                }
                 if moved && !edits_itself {
-                    Window::current().set_ime_allowed(ime_allowed.get_untracked());
+                    // An alert has no text, and Lapce's focus stays where it was under it.
+                    let in_an_alert = holder
+                        .as_ref()
+                        .is_some_and(|(target, _)| *target == FocusTarget::Alert);
+                    Window::current().set_ime_allowed(
+                        ime_allowed.get_untracked() && !in_an_alert,
+                    );
                 }
                 let written = focus_written.replace(false);
                 // A Lapce focus write earlier in this update wins over floem's move.
@@ -867,17 +891,19 @@ impl AppData {
                 });
                 // A pocket: a view Lapce does not route keys to that took floem's focus itself, such
                 // as an input or a list shown in an overlay.
-                let input = focused.is_some_and(|view| {
-                    tab.as_ref()
-                        .is_some_and(|tab| tab.common.focus_targets.is_input(view))
-                });
                 let outside_targets =
                     focused != Some(view_id) && tab.is_some() && holder.is_none();
-                // A control beside a field that edits itself, which Tab goes on to from there. A
+                // A control beside a field of a panel, which Tab goes on to from there. A
                 // click gives the focus to a label too, which has no use for keys.
                 let beside_field = tab.as_ref().is_some_and(|tab| {
-                    tab.focus_target()
-                        .is_some_and(|target| target.edits_itself())
+                    let search = FocusTarget::Editor(tab.global_search.editor.id());
+                    let panel = FocusTarget::Panel(PanelKind::Search);
+                    tab.focus_target().is_some_and(|target| {
+                        let is_in_search = || {
+                            holder.as_ref().is_some_and(|(held, _)| *held == panel)
+                        };
+                        target.edits_itself() || target == search && is_in_search()
+                    })
                 }) && holder
                     .as_ref()
                     .is_some_and(|(_, view)| focused != Some(*view))
@@ -1535,6 +1561,7 @@ fn editor_tab_header(
                                     .margin_left(-30.0)
                                     .width(size.get().width as f32 + 30.0)
                                     .height_full()
+                                    .pointer_events_none()
                                     .apply_if(
                                         scroll_offset.x1 >= content_size.width,
                                         |s| s.hide(),
@@ -1633,7 +1660,11 @@ fn editor_tab_content(
             .map(|(_, _, child)| child)
     };
     let key = |child: &EditorTabChild| child.id();
+    let in_front = Memo::new(move |_| {
+        editor_tab.with(|tab| Some(tab.children.get(tab.active)?.2.id()))
+    });
     let view_fn = move |child: EditorTabChild| {
+        let id = child.id();
         let common = common.clone();
         let focus_targets = common.focus_targets;
         let target = child.clone();
@@ -1826,7 +1857,12 @@ fn editor_tab_content(
             ),
             None => child,
         };
-        child.style(|s| s.size_full())
+        // `Tab` hides one a layout later than it shows another, and with half the width each the
+        // lines of both would wrap anew.
+        child.style(move |s| {
+            s.size_full()
+                .apply_if(in_front.get() != Some(id), |s| s.hide())
+        })
     };
     let active = move || editor_tab.with(|t| t.active);
 
@@ -2571,6 +2607,24 @@ pub fn clickable_icon_with_state<S: std::fmt::Display + 'static>(
             }),
         tooltip_,
     )
+}
+
+/// A [`clickable_icon`] beside a field that Lapce sends keys to, which Tab reaches from there.
+pub fn field_icon(
+    icon: impl Fn() -> &'static str + 'static,
+    on_click: impl Fn() + 'static,
+    active_fn: impl Fn() -> bool + 'static,
+    disabled_fn: impl Fn() -> bool + 'static + Copy,
+    name: &'static str,
+    config: ReadSignal<Arc<LapceConfig>>,
+) -> impl View {
+    let button =
+        clickable_icon_base(icon, Some(on_click), active_fn, disabled_fn, config)
+            .semantics(move |node| {
+                node.set_role(Role::Button);
+                node.set_label(name);
+            });
+    tooltip_label(config, button_beside_field(button, config), move || name)
 }
 
 pub fn clickable_icon_base(

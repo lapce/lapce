@@ -24,8 +24,12 @@ fn in_editor<T: Send + 'static>(
 }
 
 fn open(settings: &str) -> Lapce {
+    open_with(TEXT, settings)
+}
+
+fn open_with(text: &str, settings: &str) -> Lapce {
     let mut lapce =
-        Lapce::start(Fixture::new().file("a.txt", TEXT).settings(settings));
+        Lapce::start(Fixture::new().file("a.txt", text).settings(settings));
     open_confirmed(&mut lapce, "a.txt");
     lapce.settle();
     lapce
@@ -33,8 +37,10 @@ fn open(settings: &str) -> Lapce {
 
 /// The place in the window just within the letter that `of` begins with, `after` letters on.
 fn place(lapce: &Lapce, of: &str, after: usize) -> (f64, f64) {
-    let offset = TEXT.find(of).unwrap() + after;
+    let of = of.to_string();
     in_editor(lapce, move |editor| {
+        let text = editor.doc().buffer.with_untracked(|b| b.to_string());
+        let offset = text.find(&of).unwrap() + after;
         let (above, below) = editor
             .editor
             .points_of_offset(offset, CursorAffinity::Forward);
@@ -115,6 +121,66 @@ pub fn a_drag_after_a_double_click_goes_on_by_words() {
         (at("two", 1), "|two three\nfour alpha"),
         (at("eight", 1), "alpha beta gamma\nseven eight|"),
         (from, "alpha|"),
+    ];
+    assert_drags(&mut lapce, 2, from, &steps);
+}
+
+const SIGNS: &str = "(a) let b = c(2);\n/// d += ((e)); f\n";
+const FAR_RIGHT: f64 = 100.0;
+
+pub fn a_drag_by_words_takes_the_signs_up_to_the_pointer() {
+    let mut lapce = open_with(SIGNS, "");
+    let at = |of, after| place(&lapce, of, after);
+    let end = at(";\n", 0);
+    let from = at("let", 1);
+    let steps = [
+        ((end.0 + FAR_RIGHT, end.1), "let b = c(2);|"),
+        (end, "let b = c(2)|"),
+        (at("= c", 1), "let b =|"),
+        (at("(a)", 0), "|(a) let"),
+        (from, "let|"),
+    ];
+    assert_drags(&mut lapce, 2, from, &steps);
+    let at = |of, after| place(&lapce, of, after);
+    let from = at("d +=", 0);
+    let steps = [
+        (at("((e", 1), "d += (|"),
+        (at("((e", 2), "d += ((|"),
+        (at("((e", 3), "d += ((e|"),
+        (at("));", 1), "d += ((e)|"),
+        (at("));", 2), "d += ((e))|"),
+        (at("///", 1), "|// d"),
+        (at("///", 0), "|/// d"),
+    ];
+    assert_drags(&mut lapce, 2, from, &steps);
+}
+
+pub fn a_drag_by_words_in_visual_mode_takes_the_signs_up_to_the_pointer() {
+    let mut lapce = open_with(SIGNS, "[core]\nmodal = true\n");
+    let at = |of, after| place(&lapce, of, after);
+    let end = at(";\n", 0);
+    let from = at("let", 1);
+    let steps = [
+        (end, "let b = c(2);|"),
+        // The line's break has a place of its own there, as in a drag after one click.
+        ((end.0 + FAR_RIGHT, end.1), "let b = c(2);\n|"),
+        (at("= c", 0), "let b =|"),
+        (at("(a)", 0), "|(a) let"),
+        (from, "let|"),
+    ];
+    assert_drags(&mut lapce, 2, from, &steps);
+    lapce.press_key("Escape", &[]);
+    let steps = [((end.0 + FAR_RIGHT, end.1), "et b = c(2);\n|")];
+    assert_drags(&mut lapce, 1, from, &steps);
+    lapce.press_key("Escape", &[]);
+    let at = |of, after| place(&lapce, of, after);
+    let from = at("d +=", 0);
+    let steps = [
+        (at("((e", 0), "d += (|"),
+        (at("((e", 1), "d += ((|"),
+        (at("));", 0), "d += ((e)|"),
+        (at("));", 1), "d += ((e))|"),
+        (at("///", 1), "|// d"),
     ];
     assert_drags(&mut lapce, 2, from, &steps);
 }
