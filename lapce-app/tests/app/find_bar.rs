@@ -8,7 +8,7 @@ use crate::{
     driver::{Fixture, Lapce, bounds, has_node, nodes},
     tests::{
         active_editor_text, open_a_diff_editor, open_confirmed, read_first_tab,
-        resized_window_layout, with_first_tab,
+        with_first_tab,
     },
 };
 
@@ -83,7 +83,7 @@ fn replaced_by_enter(
 
 pub fn a_click_in_the_text_beside_the_find_bar_goes_there() {
     let mut lapce = on_a_txt("ab\ncd\n");
-    resized_window_layout(&mut lapce, 1200, 800);
+    crate::tests::resized_window_layout(&mut lapce, 1200, 800);
     find(&mut lapce, "cd");
     let outline = lapce.snapshot();
     let text = nodes(&outline).find(|n| n.starts_with("MultilineTextInput"));

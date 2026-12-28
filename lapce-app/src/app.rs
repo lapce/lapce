@@ -1380,7 +1380,6 @@ fn editor_tab_header(
                                 s.absolute()
                                     .width(size.get().width as f32 + 30.0)
                                     .height_full()
-                                    .pointer_events_none()
                                     .apply_if(scroll_offset.x0 == 0.0, |s| s.hide())
                             }),
                         Stack::new()
