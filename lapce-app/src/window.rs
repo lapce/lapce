@@ -19,7 +19,7 @@ use crate::{
     id::WindowTabId,
     keypress::EventRef,
     listener::Listener,
-    review::comment_store::CommentStore,
+    review::all_comments::AllComments,
     update::ReleaseInfo,
     window_tab::WindowTabData,
     workspace::LapceWorkspace,
@@ -60,7 +60,7 @@ pub struct WindowCommonData {
     pub last_focused: Rc<Cell<Option<ViewId>>>,
     pub extra_plugin_paths: Arc<Vec<PathBuf>>,
     /// One for all windows.
-    pub comments: CommentStore,
+    pub comments: AllComments,
 }
 
 /// `WindowData` is the application model for a top-level window.
@@ -107,7 +107,7 @@ impl WindowData {
         latest_release: ReadSignal<Arc<Option<ReleaseInfo>>>,
         extra_plugin_paths: Arc<Vec<PathBuf>>,
         app_command: Listener<AppCommand>,
-        comments: CommentStore,
+        comments: AllComments,
     ) -> Self {
         let cx = Scope::new();
         let config =

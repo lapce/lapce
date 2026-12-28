@@ -7,6 +7,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use floem_store::Store;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,8 +37,9 @@ pub struct Copied {
 }
 
 /// Times are in milliseconds since 1970.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Store)]
 pub struct Comment {
+    #[store(key, rename = key)]
     pub id: String,
     /// None till it is on disk, where no other Lapce can take the same.
     pub number: Option<u32>,

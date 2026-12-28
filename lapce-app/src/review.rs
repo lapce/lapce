@@ -1,8 +1,8 @@
 //! What the window's workspace is reviewed against, and the files that differ.
 
+pub mod all_comments;
 pub mod comment;
 pub mod comment_folder;
-pub mod comment_store;
 pub mod place;
 pub mod places;
 
@@ -24,8 +24,8 @@ use lapce_rpc::{
 use serde::{Deserialize, Serialize};
 
 use self::{
+    all_comments::WorkComments,
     comment::{About, CommentSide},
-    comment_store::WorkComments,
     turn::{Compared, DiffOrigin},
 };
 use crate::{
@@ -106,24 +106,25 @@ impl ReviewData {
         let work: RwSignal<Option<Option<PieceOfWork>>> = cx.create_rw_signal(None);
         let comments: RwSignal<Option<WorkComments>> = cx.create_rw_signal(None);
         let texts: RwSignal<Texts> = cx.create_rw_signal(HashMap::new());
-        let commented =
-            cx.create_memo(move |_| {
-                let all = comments.get().and_then(|comments| comments.all().get());
-                let (Some(Some(work)), Some(all)) = (work.get(), all) else {
-                    return BTreeSet::new();
-                };
-                let mut paths = BTreeSet::new();
-                for about in all.iter().flat_map(|comment| &comment.about) {
-                    if about.side == CommentSide::New {
-                        paths.insert(about.path.clone());
-                        // One that was renamed is told of by the name it has now, too.
-                        paths.extend(texts.with(|texts| {
+        let commented = cx.create_memo(move |_| {
+            let (Some(Some(work)), Some(comments)) = (work.get(), comments.get())
+            else {
+                return BTreeSet::new();
+            };
+            let mut paths = BTreeSet::new();
+            for about in &comments.about() {
+                if about.side == CommentSide::New {
+                    paths.insert(about.path.clone());
+                    // One that was renamed is told of by the name it has now, too.
+                    paths.extend(
+                        texts.with(|texts| {
                             file_now(&work.root, about, texts, review)
-                        }));
-                    }
+                        }),
+                    );
                 }
-                paths
-            });
+            }
+            paths
+        });
         let proxy = main_split.common.proxy.clone();
         cx.create_effect(move |before: Option<bool>| {
             let paths = commented.get();

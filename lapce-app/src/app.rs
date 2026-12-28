@@ -113,7 +113,7 @@ use crate::{
         view::panel_container_view,
     },
     plugin::{PluginData, plugin_info_view},
-    review::comment_store::CommentStore,
+    review::all_comments::AllComments,
     settings::{settings_view, theme_color_settings_view},
     status::status,
     text_input::TextInputBuilder,
@@ -214,7 +214,7 @@ pub struct AppData {
     /// Paths to extra plugins to load
     pub plugin_paths: Arc<Vec<PathBuf>>,
     /// The comments in Review.
-    pub comments: CommentStore,
+    pub comments: AllComments,
     /// How often a quit was asked for.
     pub quits: Rc<Cell<u64>>,
 }
@@ -275,7 +275,7 @@ impl AppData {
             tracing_handle,
             config: scope.create_rw_signal(Arc::new(config)),
             plugin_paths,
-            comments: CommentStore::new(db.comments_folder()),
+            comments: AllComments::new(db.comments_folder()),
             quits: Rc::default(),
         };
         let app = app_data.create_windows(app, db.clone(), paths);
