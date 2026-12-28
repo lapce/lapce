@@ -1199,6 +1199,31 @@ pub fn an_input_method_is_off_in_an_editor_in_review_and_on_in_a_field() {
     assert!(takes_an_input_method(&lapce), "with review off again");
 }
 
+pub fn an_input_method_is_on_in_a_terminal_in_review() {
+    let mut lapce = start(repository());
+    open_confirmed(&mut lapce, "a.rs");
+    turn_on(&mut lapce);
+    lapce.click_at(900.0, 750.0);
+    lapce.settle();
+    assert_eq!(lapce_focus(&lapce), Focus::Panel(PanelKind::Terminal));
+    assert!(takes_an_input_method(&lapce), "in the terminal");
+    let set_mode = |lapce: &mut Lapce, mode| {
+        with_first_tab(lapce, move |tab| {
+            let tab = tab.terminal.active_tab(false).unwrap();
+            let terminal = tab.active_terminal(false).unwrap();
+            terminal.mode.set(mode);
+        });
+        lapce.settle();
+    };
+    set_mode(&mut lapce, Mode::Normal);
+    assert!(!takes_an_input_method(&lapce), "in its normal mode");
+    set_mode(&mut lapce, Mode::Terminal);
+    assert!(takes_an_input_method(&lapce), "in its own mode again");
+    lapce.focus_editor();
+    lapce.settle();
+    assert!(!takes_an_input_method(&lapce), "in the editor again");
+}
+
 pub fn an_input_method_is_off_in_old_text() {
     let mut lapce = start(repository());
     open_changes(&mut lapce, "a.rs");
