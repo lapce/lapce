@@ -12,6 +12,7 @@ use floem::{
     views::{Decorators, Label, Stack, Svg},
 };
 use indexmap::IndexMap;
+use lapce_core::buffer::rope_text::RopeText;
 use lapce_core::mode::{Mode, VisualMode};
 use lsp_types::{DiagnosticSeverity, ProgressToken};
 
@@ -414,6 +415,15 @@ pub fn status(
                                 let place = doc
                                     .both()
                                     .and_then(|both| both.table.place(line));
+                                let character = match (doc.both(), place) {
+                                    (Some(both), Some((side, line))) => {
+                                        let buffer = both.doc(side).buffer;
+                                        buffer.with(|buffer| {
+                                            buffer.offset_of_line_col(line, column)
+                                        })
+                                    }
+                                    _ => character,
+                                };
                                 let (line, removed) = match place {
                                     Some((Side::Left, line)) => (line, " (removed)"),
                                     Some((Side::Right, line)) => (line, ""),
@@ -451,7 +461,6 @@ pub fn status(
                             palette_clone.run(PaletteKind::Line);
                         },
                     );
-                    let palette_clone = palette.clone();
                     let line_ending_info = status_text(config, editor, move || {
                         if let Some(editor) = editor.get() {
                             editor.doc_signal().track();
@@ -464,7 +473,9 @@ pub fn status(
                     .on_event_stop(
                         listener::Click,
                         move |_, _| {
-                            palette_clone.run(PaletteKind::LineEnding);
+                            let command =
+                                LapceWorkbenchCommand::ChangeFileLineEnding;
+                            workbench_command.send(command);
                         },
                     );
                     let palette_clone = palette.clone();

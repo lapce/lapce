@@ -3208,14 +3208,10 @@ impl MainSplitData {
                         diff_editors.get(diff_editor_id).cloned()
                     })?;
                 diff_editor.editor_tab_id.set(editor_tab_id);
-                diff_editor
-                    .left
-                    .diff_editor_id
-                    .set(Some((editor_tab_id, *diff_editor_id)));
-                diff_editor
-                    .right
-                    .diff_editor_id
-                    .set(Some((editor_tab_id, *diff_editor_id)));
+                for editor in diff_editor.editors() {
+                    let id = (editor_tab_id, *diff_editor_id);
+                    editor.diff_editor_id.set(Some(id));
+                }
             }
             EditorTabChild::Settings(_) => {}
             EditorTabChild::ThemeColorSettings(_) => {}

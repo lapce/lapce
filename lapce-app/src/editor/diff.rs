@@ -1,6 +1,7 @@
 use std::{
     cell::{Cell, OnceCell, RefCell},
     ops::Range,
+    path::PathBuf,
     rc::Rc,
     sync::atomic,
 };
@@ -336,7 +337,7 @@ impl DiffEditorData {
             None => data.set_front(data.wanted_front()),
         }
         data.listen_diff_changes();
-        data.follow_view();
+        data.keep_hidden_lines_alike();
         data
     }
 
@@ -377,6 +378,10 @@ impl DiffEditorData {
 
     /// Why there is one view of it alone, as far as is known.
     fn known_only_view(&self) -> Option<OnlyView> {
+        let sides = [&self.left, &self.right];
+        if sides.iter().any(|side| side.doc().is_unreadable.get()) {
+            return Some(OnlyView::NoText);
+        }
         if !self.is_compared() {
             return None;
         }
@@ -396,14 +401,11 @@ impl DiffEditorData {
     }
 
     fn wanted_front(&self) -> Front {
-        let sides = [&self.left, &self.right];
-        if sides.iter().any(|side| side.doc().is_unreadable.get()) {
-            return Front::Sides;
-        }
         let is_one_column = self.view() != DiffView::SideBySide;
         match self.known_only_view() {
             Some(OnlyView::New) => Front::One(Side::Right),
             Some(OnlyView::Deleted) => Front::One(Side::Left),
+            Some(OnlyView::NoText) => Front::Sides,
             None if !is_one_column => Front::Sides,
             None if !self.is_compared() => Front::One(Side::Right),
             None => Front::Both,
@@ -460,16 +462,19 @@ impl DiffEditorData {
         Some(unified)
     }
 
-    fn new_unified(&self) -> Unified {
+    fn path(&self) -> PathBuf {
         let right = self.right.doc();
-        let editors = right.editors;
         let path = right.content.with_untracked(|now| now.path_now().cloned());
+        path.unwrap_or_default()
+    }
+
+    fn new_unified(&self) -> Unified {
         let unified = Unified::new(
             self.scope,
             (self.editor_tab_id.get_untracked(), self.id),
             (self.confirmed, self.counts_both),
-            path.unwrap_or_default(),
-            editors,
+            self.path(),
+            self.right.doc().editors,
             self.right.common.clone(),
         );
         unified.follow_sides(self.scope, [self.left.clone(), self.right.clone()]);
@@ -493,16 +498,19 @@ impl DiffEditorData {
         self.set_front(front);
     }
 
-    /// Goes on in the view that is chosen, now and for each new choice.
-    fn follow_view(&self) {
+    /// Goes on in the view that is chosen, now and for each new choice, while its tab is in front.
+    pub fn follow_view(&self, is_in_front: impl Fn() -> bool + 'static) {
         let diff = self.clone();
         let view = self.right.common.diff_view;
-        self.scope.create_effect(move |before: Option<()>| {
+        Effect::new(move |_| {
             view.track();
-            if before.is_some() {
+            if is_in_front() {
                 Effect::untrack(|| diff.change_view());
             }
         });
+    }
+
+    fn keep_hidden_lines_alike(&self) {
         // What is shown of hidden lines is the same in each view that hides any.
         let diff = self.clone();
         self.scope.create_effect(move |_| {
@@ -529,7 +537,7 @@ impl DiffEditorData {
             return;
         }
         let from = self.editor_in_front().clone();
-        let row = self.row_that_stays();
+        let row = self.row_that_stays(shows_all);
         let caret = self.caret_on_a_side();
         self.count_rows_of(front);
         Effect::batch(|| {
@@ -618,8 +626,8 @@ impl DiffEditorData {
     }
 
     /// The row that a change of the view leaves at its height, by a line of a side: the caret's if
-    /// it is in view, and the first one else.
-    fn row_that_stays(&self) -> Option<Row> {
+    /// it is in view, and the first one else. That can be of hidden lines, but not `for_all_lines`.
+    fn row_that_stays(&self, for_all_lines: bool) -> Option<Row> {
         let both = self.unified().and_then(Unified::both);
         let on_a_side = |row: Row| match &both {
             Some(both) => {
@@ -650,7 +658,11 @@ impl DiffEditorData {
             .cursor()
             .with_untracked(|cursor| (cursor.offset(), cursor.affinity()));
         let caret = editor.row_in_view(caret, affinity, scroll.view());
-        on_a_side(caret.map(row_at).or_else(|| scroll.first_row())?)
+        let first = || match for_all_lines {
+            true => scroll.first_line_in_view(),
+            false => scroll.first_row(),
+        };
+        on_a_side(caret.map(row_at).or_else(first)?)
     }
 
     /// A row of a side as it is in the one column.
@@ -826,12 +838,12 @@ impl DiffEditorData {
                 let line = both.line_in_the_file(row.side, row.line);
                 place_of(Row { line, ..row })
             };
-            let first = unified.scroll.first_row().and_then(|row| {
+            let first = unified.scroll.first_line_in_view().and_then(|row| {
                 let (side, line) = both.table.place(row.line)?;
                 Some(of_the_file(Row { side, line, ..row }))
             });
             return FilePlace {
-                row: self.row_that_stays().map(of_the_file),
+                row: self.row_that_stays(true).map(of_the_file),
                 first: first.map(|(offset, _)| offset),
             };
         }
@@ -861,6 +873,9 @@ impl DiffEditorData {
         for (side, doc) in sides.into_iter().zip(docs) {
             side.cursor().set(Cursor::origin(modal));
             side.update_doc(doc);
+        }
+        if let Some(unified) = self.unified.get() {
+            unified.set_path(self.path());
         }
         // Nothing asks for the lines of an editor that is not on screen, which go on hanging on the
         // signals of the documents before. Those can be closed next.
@@ -1281,13 +1296,17 @@ impl DiffEditorData {
             self.put_caret(&from, caret);
             self.set_front(front);
         });
+        let difference = match start {
+            Some(Start::Difference(step)) => Some(step),
+            _ => opens_at_difference.then_some(Step::Next),
+        };
+        if let Some(step) = difference {
+            // The caret of a side can be below more removed lines than are in view.
+            let rows = unified.rows.get_untracked();
+            put_caret_on_difference(&unified.editor, &rows, Side::Right, step);
+            return unified.scroll.open_at_difference(step);
+        }
         match start {
-            _ if opens_at_difference => {
-                unified.scroll.open_at_difference(Step::Next)
-            }
-            Some(Start::Difference(step)) => {
-                go_to_first_once_laid_out(unified.editor.clone(), step);
-            }
             Some(Start::Place(place)) => {
                 let row = place.row.and_then(|(offset, into_row)| {
                     let (line, col) = self.right.editor.offset_to_line_col(offset);
@@ -1300,9 +1319,7 @@ impl DiffEditorData {
                 });
                 unified.scroll.open_at_row(row);
             }
-            Some(Start::Caret | Start::Here(_)) | None => {
-                unified.scroll.open_at_caret(Side::Right)
-            }
+            _ => unified.scroll.open_at_caret(Side::Right),
         }
     }
 
@@ -1454,13 +1471,15 @@ fn go_to_first_change(
     }
 }
 
-/// Why a difference has one column whatever is chosen.
+/// Why a difference has one view whatever is chosen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OnlyView {
     /// The old side has no such file.
     New,
     /// The new side has none.
     Deleted,
+    /// A side cannot be read as text.
+    NoText,
 }
 
 impl OnlyView {
@@ -1468,6 +1487,7 @@ impl OnlyView {
         match self {
             OnlyView::New => "A new file has one column.",
             OnlyView::Deleted => "A deleted file has one column.",
+            OnlyView::NoText => "There is no text to compare.",
         }
     }
 }

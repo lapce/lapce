@@ -395,6 +395,10 @@ impl Unified {
         });
     }
 
+    pub fn set_path(&self, path: PathBuf) {
+        self.editor.doc().content.set(DocContent::Both { path });
+    }
+
     pub fn shows_all(&self) -> bool {
         self.shows_all.get()
     }

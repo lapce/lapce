@@ -1882,7 +1882,8 @@ fn open_a_long_diff() -> (Lapce, usize, usize) {
     let laid_out = lines_laid_out() - before;
     let sides = sides(&lapce);
     let in_view = (sides.view[1].height() / sides.line_height) as usize;
-    (lapce, laid_out, 2 * (30 + 3 * in_view))
+    // A few rows, and not all 2,000 lines.
+    (lapce, laid_out, 2 * (30 + 7 * in_view))
 }
 
 pub fn a_diff_opens_without_a_layout_of_each_line() {

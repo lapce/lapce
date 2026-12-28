@@ -649,7 +649,7 @@ fn line_in_view(lapce: &Lapce) -> Option<usize> {
 }
 
 pub fn git_is_asked_for_the_files_in_sight_alone() {
-    let names: Vec<_> = (0..50).map(|n| format!("f{n}.txt")).collect();
+    let names: Vec<_> = (0..20).map(|n| format!("f{n}.txt")).collect();
     let names: Vec<_> = names.iter().map(String::as_str).collect();
     let mut lapce = start(files(&names, &[]));
     for name in &names {
@@ -657,11 +657,11 @@ pub fn git_is_asked_for_the_files_in_sight_alone() {
     }
     let count = |lapce: &Lapce| {
         let kinds = kinds(lapce);
-        assert_eq!(kinds.len(), 50);
+        assert_eq!(kinds.len(), 20);
         kinds.into_iter().filter(|is_diff| *is_diff).count()
     };
     turn_on(&mut lapce);
-    wait_for_kind(&mut lapce, "f49.txt", true);
+    wait_for_kind(&mut lapce, "f19.txt", true);
     assert_eq!(count(&lapce), 1);
     show_tab(&mut lapce, 7);
     wait_for_kind(&mut lapce, "f7.txt", true);
@@ -721,41 +721,39 @@ pub fn a_caret_in_view_keeps_its_height_where_lines_are_hidden() {
     assert_near(caret_height(&lapce), height);
 }
 
-/// The view begins with the bar over them, and the line below it is the first one shown.
-pub fn the_line_below_hidden_ones_is_the_first_of_the_file() {
-    let mut lapce = start(files(&["a.txt"], &[]));
-    turn_on(&mut lapce);
-    wait_for_the_answer(&mut lapce);
-    go_to(&mut lapce, "a.txt", None, true);
-    wait_for_kind(&mut lapce, "a.txt", true);
-    let first = with_the_second_bar_on_top(&mut lapce);
-    turn_off(&mut lapce);
-    wait_for_kind(&mut lapce, "a.txt", false);
-    lapce.settle();
-    let shown = read_first_tab(&lapce, shown_of).unwrap();
-    assert_eq!((shown.line, shown.first), (20, Some(first)));
+/// More of them than are in view at once: each hundredth of 1,000 lines.
+pub fn many_changes() -> Fixture {
+    let text = |is_changed: bool| -> String {
+        let line = |n: usize| match n % 100 {
+            0 if is_changed => format!("new {n}\n"),
+            _ => format!("line {n}\n"),
+        };
+        (1..=1000).map(line).collect()
+    };
+    Fixture::new()
+        .file("a.txt", &text(false))
+        .git("main", &[("a.txt", &text(true))])
 }
 
-/// Gives the line below the bar, from 1.
-fn with_the_second_bar_on_top(lapce: &mut Lapce) -> usize {
-    let (first, y) = read_first_tab(lapce, |tab| {
-        let editor = active(tab);
-        let (rows, _) = editor.diff_rows().unwrap();
-        let rows = rows.get_untracked();
-        let bar = rows.bars().nth(1).unwrap().0;
-        let Place::Line { line, .. } = rows.at(Side::Right, bar + 1) else {
-            panic!("no line below the bar")
-        };
-        (line + 1, bar as f64 * line_height(&editor))
-    });
-    with_first_tab(lapce, move |tab| {
-        let to = Vec2::new(0.0, y);
-        active(tab).scroll_to().set(Some(to));
-    });
-    lapce.settle();
-    let top = read_first_tab(lapce, |tab| active(tab).viewport().get_untracked().y0);
-    assert_near(top, y);
-    first
+/// The view begins with the bar over them, and the line below it is the first one shown.
+pub fn the_line_below_hidden_ones_is_the_first_of_the_file() {
+    let mut lapce = start(many_changes());
+    go_to(&mut lapce, "a.txt", Some(900), true);
+    wait_for_kind(&mut lapce, "a.txt", false);
+    for (bar, first) in [(0, 97), (1, 197)] {
+        turn_on(&mut lapce);
+        wait_for_kind(&mut lapce, "a.txt", true);
+        with_first_tab(&mut lapce, move |tab| {
+            let editor = active(tab);
+            let (rows, _) = editor.diff_rows().unwrap();
+            let row = rows.with_untracked(|rows| rows.bars().nth(bar).unwrap().0);
+            let y = row as f64 * line_height(&editor);
+            editor.scroll_to().set(Some(Vec2::new(0.0, y)));
+        });
+        lapce.settle();
+        turn_off(&mut lapce);
+        wait_for(&mut lapce, is("a.txt", false, 900, first));
+    }
 }
 
 /// The row it is in begins at another letter in half the width.

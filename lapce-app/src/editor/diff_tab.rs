@@ -177,7 +177,7 @@ impl IntoView for DiffTab {
     }
 }
 
-/// Three buttons, with the view on that a difference has. Off for a file that has one column
+/// Three buttons, with the view on that a difference has. Off for a file that has one view
 /// whatever is chosen.
 pub struct ViewSwitch {
     tab: Rc<WindowTabData>,

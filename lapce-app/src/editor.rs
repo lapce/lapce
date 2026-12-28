@@ -332,7 +332,7 @@ impl EditorData {
     }
 
     /// Why the text takes no edit, where the person is told.
-    fn read_only(&self) -> Option<ReadOnly> {
+    pub fn read_only(&self) -> Option<ReadOnly> {
         if self.is_of_a_deleted_file() {
             return Some(ReadOnly::Deleted);
         }

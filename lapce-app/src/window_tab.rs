@@ -1350,6 +1350,13 @@ impl WindowTabData {
                 self.palette.run(PaletteKind::Language);
             }
             ChangeFileLineEnding => {
+                let editor = self.main_split.active_editor.get_untracked();
+                if let Some(editor) = editor.filter(|on| on.doc().is_of_both())
+                    && let Some(why) = editor.read_only()
+                {
+                    editor.show_note(Why::ReadOnly(why));
+                    return;
+                }
                 self.palette.run(PaletteKind::LineEnding);
             }
             DiffFiles => self.palette.run(PaletteKind::DiffFiles),

@@ -1072,8 +1072,6 @@ impl Doc {
         self.on_update();
     }
 
-    /// Moves the carets, selections and snippet placeholders of every editor on this document
-    /// with its text. The editor that made the change sets its own cursor after this.
     pub fn editors_on_it(&self) -> Vec<EditorData> {
         let is_on_it = |editor: &&EditorData| {
             let doc = editor.try_doc_untracked();
@@ -1084,6 +1082,8 @@ impl Doc {
         })
     }
 
+    /// Moves the carets, selections and snippet placeholders of every editor on this document
+    /// with its text. The editor that made the change sets its own cursor after this.
     fn move_carets(&self, change: &Change) {
         for editor in self.editors_on_it() {
             editor

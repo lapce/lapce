@@ -431,6 +431,29 @@ impl DiffScroll {
         })
     }
 
+    /// The first row in view that is of a line, for a view that hides none.
+    pub fn first_line_in_view(&self) -> Option<Row> {
+        let first = self.first_row()?;
+        let rows = self.held_in.borrow();
+        let at = rows.rows_or_bar(first.side, first.line)?;
+        if !matches!(rows.at(first.side, at.start), Place::Bar { .. }) {
+            return Some(first);
+        }
+        let line_at = |row| {
+            let mut sides = [Side::Right, Side::Left].into_iter();
+            sides.find_map(|side| match rows.at(side, row) {
+                Place::Line { line, index } => Some(Row {
+                    side,
+                    line,
+                    within: RowOfLine::Index(index),
+                    into_row: 0.0,
+                }),
+                _ => None,
+            })
+        };
+        (at.end..rows.height()).find_map(line_at).or(Some(first))
+    }
+
     /// Has the view go to where a row stands as told, or to the top without one.
     pub fn open_at_row(&self, row: Option<Row>) {
         self.leave_carets();
@@ -503,7 +526,8 @@ impl DiffScroll {
         let first = rows.rows_or_bar(held.side, held.line)?;
         let index = self.index_of(held.side, held.line, held.within);
         let first = first.start + index.min(first.len() - 1);
-        if first == 0 && held.into_row <= 0.0 {
+        let is_bar = matches!(rows.at(Side::Right, first), Place::Bar { .. });
+        if first == 0 && held.into_row <= 0.0 && !is_bar {
             return None;
         }
         let shown = (first..rows.height()).find_map(|row| {
