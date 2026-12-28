@@ -1,9 +1,6 @@
 use crate::viewport::OnViewport;
 use floem::style::CustomStylable;
-use std::{
-    cell::Cell, cmp, collections::BTreeMap, ops::DerefMut, path::PathBuf, rc::Rc,
-    sync::Arc,
-};
+use std::{cell::Cell, cmp, ops::DerefMut, path::PathBuf, rc::Rc, sync::Arc};
 
 use floem::{
     IntoView, ParentView, Renderer, View, ViewId,
@@ -20,9 +17,12 @@ use floem::{
         SignalWith,
     },
     style::{
-        CursorColor, CursorStyle, FlexWrap, PropExtractorExt, Style, TextColor,
+        AlignItems, CursorColor, CursorStyle, PropExtractorExt, Style, TextColor,
     },
-    taffy,
+    taffy::{
+        self,
+        style_helpers::{self, auto, length, minmax, zero},
+    },
     ui_events::keyboard::Modifiers,
     unit::LengthAuto,
     views::{
@@ -51,10 +51,7 @@ use lapce_core::{
     cursor::{CursorAffinity, CursorMode},
     selection::SelRegion,
 };
-use lapce_rpc::{
-    dap_types::{DapId, SourceBreakpoint},
-    plugin::PluginId,
-};
+use lapce_rpc::plugin::PluginId;
 use lsp_types::CodeLens;
 
 use super::{
@@ -62,16 +59,15 @@ use super::{
     diff_rows::Side,
     diff_tab::ViewSwitch,
     first_line::keep_first_line,
-    gutter::{NUMBERS_APART, editor_gutter_view},
+    gutter::{NUMBERS_APART, editor_gutter_view, numbers_width},
     reading::block_of,
 };
 use crate::{
-    app::clickable_icon,
-    command::InternalCommand,
+    app::field_icon,
     config::{LapceConfig, color::LapceColor, editor::WrapStyle, icon::LapceIcons},
-    debug::{DapData, LapceBreakpoint},
     doc::DocContent,
     editor::gutter::FoldingDisplayItem,
+    find::Find,
     focus_target::FocusTarget,
     keyed_stack::keyed_stack,
     main_split::dispose_after_update,
@@ -330,8 +326,10 @@ pub fn editor_view(
     let ime_allowed = e_data.common.window_common.ime_allowed;
     let editor_viewport = e_data.viewport();
     Effect::new(move |_| {
-        let active = is_active.get();
-        if active && !find_focus.get() {
+        // The palette's preview is active and in no tab: the keyboard is with the palette's field.
+        let in_a_tab = area_of.editor_tab_id.with(Option::is_some)
+            || area_of.diff_editor_id.with(Option::is_some);
+        if in_a_tab && is_active.get() && !find_focus.get() {
             if !cursor.with(|c| c.is_insert()) || !area_of.takes_text() {
                 if ime_allowed.get_untracked() {
                     ime_allowed.set(false);
@@ -1590,14 +1588,15 @@ pub fn editor_container_view(
 fn editor_gutter_breakpoint_view(
     i: usize,
     doc: DocSignal,
-    daps: RwSignal<im::HashMap<DapId, DapData>>,
-    breakpoints: RwSignal<BTreeMap<PathBuf, BTreeMap<usize, LapceBreakpoint>>>,
     screen_lines: Memo<ScreenLines>,
+    rows: Memo<Vec<Option<f64>>>,
+    more: Memo<f32>,
     common: Rc<CommonData>,
     icon_padding: f32,
 ) -> impl View {
     let hovered = RwSignal::new(false);
     let config = common.config;
+    let internal_command = common.internal_command;
     Stack::new()
         .children(
             Svg::new(move || config.get().ui_svg(LapceIcons::DEBUG_BREAKPOINT))
@@ -1611,72 +1610,21 @@ fn editor_gutter_breakpoint_view(
         )
         .on_event_stop(listener::Click, move |_, _| {
             let screen_lines = screen_lines.get_untracked();
-            let line = screen_lines.lines.get(i).map(|r| r.line).unwrap_or(0);
-            // let line = (viewport.get_untracked().y0
-            //     / config.get_untracked().editor.line_height() as f64)
-            //     .floor() as usize
-            //     + i;
-            let Some((doc, line)) = doc.get_untracked().file_line(line) else {
+            let line = screen_lines.lines.get(i).map(|r| r.line);
+            let of_the_file =
+                line.and_then(|line| doc.get_untracked().file_line(line));
+            let Some((doc, line)) = of_the_file else {
                 return;
             };
             let offset = doc.buffer.with_untracked(|b| b.offset_of_line(line));
             if let Some(path) = doc.content.get_untracked().path() {
-                let path_breakpoints = breakpoints
-                    .try_update(|breakpoints| {
-                        let breakpoints =
-                            breakpoints.entry(path.clone()).or_default();
-                        if let std::collections::btree_map::Entry::Vacant(e) =
-                            breakpoints.entry(line)
-                        {
-                            e.insert(LapceBreakpoint {
-                                id: None,
-                                verified: false,
-                                message: None,
-                                line,
-                                offset,
-                                dap_line: None,
-                                active: true,
-                            });
-                        } else {
-                            let mut toggle_active = false;
-                            if let Some(breakpoint) = breakpoints.get_mut(&line) {
-                                if !breakpoint.active {
-                                    breakpoint.active = true;
-                                    toggle_active = true;
-                                }
-                            }
-                            if !toggle_active {
-                                breakpoints.remove(&line);
-                            }
-                        }
-                        breakpoints.clone()
-                    })
-                    .unwrap();
-                let source_breakpoints: Vec<SourceBreakpoint> = path_breakpoints
-                    .iter()
-                    .filter_map(|(_, b)| {
-                        if b.active {
-                            Some(SourceBreakpoint {
-                                line: b.line + 1,
-                                column: None,
-                                condition: None,
-                                hit_condition: None,
-                                log_message: None,
-                            })
-                        } else {
-                            None
-                        }
-                    })
-                    .collect();
-                let daps: Vec<DapId> =
-                    daps.with_untracked(|daps| daps.keys().cloned().collect());
-                for dap_id in daps {
-                    common.proxy.dap_set_breakpoints(
-                        dap_id,
-                        path.to_path_buf(),
-                        source_breakpoints.clone(),
-                    );
-                }
+                internal_command.send(
+                    crate::command::InternalCommand::ToggleBreakpoint {
+                        path: path.clone(),
+                        line,
+                        offset,
+                    },
+                );
             }
         })
         .on_event_stop(listener::PointerEnter, move |_, _| {
@@ -1687,9 +1635,15 @@ fn editor_gutter_breakpoint_view(
         })
         .style(move |s| {
             let config = config.get();
-            s.width(config.ui.icon_size() as f32 + icon_padding * 2.0)
+            let y = rows.with(|rows| rows.get(i).copied()).flatten();
+            s.absolute()
+                .apply_if(y.is_none(), |s| s.hide())
+                .margin_top(y.unwrap_or_default())
+                .width(
+                    config.ui.icon_size() as f32 + icon_padding * 2.0 + more.get(),
+                )
                 .height(config.editor.line_height() as f32)
-                .justify_center()
+                .padding_left(icon_padding - 1.0)
                 .items_center()
                 .cursor(CursorStyle::Pointer)
         })
@@ -1701,7 +1655,6 @@ fn editor_gutter_breakpoints(
     icon_padding: f32,
 ) -> impl View {
     let breakpoints = window_tab_data.terminal.debug.breakpoints;
-    let daps = window_tab_data.terminal.debug.daps;
     let common = window_tab_data.common.clone();
 
     let (ed, doc, config) = e_data
@@ -1709,12 +1662,42 @@ fn editor_gutter_breakpoints(
     let viewport = ed.viewport;
     let screen_lines = ed.screen_lines;
 
-    let num_display_lines = Memo::new(move |_| {
-        let screen_lines = screen_lines.get();
-        screen_lines.lines.len()
-        // let viewport = viewport.get();
-        // let line_height = config.get().editor.line_height() as f64;
-        // (viewport.height() / line_height).ceil() as usize + 1
+    // Where each line in view is, from the first row in view. A scroll of a plain file leaves it
+    // as it is, and so the rows' styles. None for a removed line, which the file does not have.
+    let rows = Memo::new(move |_| {
+        let doc = doc.get();
+        let both = doc.both();
+        let of = both.as_ref().map(|both| both.doc(Side::Right));
+        let content = of.unwrap_or(&doc).content;
+        if content.with(|content| content.path().is_none()) {
+            return Vec::new();
+        }
+        let is_in_the_file = |line: usize| match &both {
+            Some(both) => both.table.numbers(line)[1].is_some(),
+            None => true,
+        };
+        let line_height = config.get().editor.line_height() as f64;
+        let first = (viewport.get().y0 / line_height).floor() * line_height;
+        screen_lines.with(|lines| {
+            let lines = lines.iter_line_info();
+            lines
+                .map(|line| {
+                    let is_there = is_in_the_file(line.vline_info.rvline.line);
+                    is_there.then(|| (line.vline_y - first).round())
+                })
+                .collect()
+        })
+    });
+
+    // In the text of both sides the old numbers are of the place for a mark, too.
+    let more = Memo::new(move |_| {
+        screen_lines.track();
+        let config = config.get();
+        let both = doc.get().both();
+        both.map_or(0.0, |both| {
+            let icon = config.ui.icon_size() as f32 + icon_padding * 2.0;
+            icon - 8.0 + numbers_width(&both, &config) as f32
+        })
     });
 
     Clip::new()
@@ -1723,7 +1706,7 @@ fn editor_gutter_breakpoints(
                 .children((
                     keyed_stack(
                         move || {
-                            let num = num_display_lines.get();
+                            let num = rows.with(|rows| rows.len());
                             0..num
                         },
                         move |i| *i,
@@ -1731,16 +1714,16 @@ fn editor_gutter_breakpoints(
                             editor_gutter_breakpoint_view(
                                 i,
                                 doc,
-                                daps,
-                                breakpoints,
                                 screen_lines,
+                                rows,
+                                more,
                                 common.clone(),
                                 icon_padding,
                             )
                         },
                     )
                     .style(move |s| {
-                        s.absolute().flex_col().margin_top(
+                        s.absolute().margin_top(
                             -(viewport.get().y0
                                 % config.get().editor.line_height() as f64)
                                 as f32,
@@ -1795,13 +1778,15 @@ fn editor_gutter_breakpoints(
                                         },
                                     ),
                                 )
+                                .accessible_role(floem::accesskit::Role::Image)
+                                .accessible_label("Breakpoint")
                                 .style(move |s| {
                                     let config = config.get();
                                     let line_y = screen_lines
                                         .with(|s| s.info_for_line(line))
-                                        .map(|l| l.y)
-                                        .unwrap_or_default();
+                                        .map(|l| l.y);
                                     s.absolute()
+                                        .apply_if(line_y.is_none(), |s| s.hide())
                                         .width(
                                             config.ui.icon_size() as f32
                                                 + icon_padding * 2.0,
@@ -1810,12 +1795,14 @@ fn editor_gutter_breakpoints(
                                         .justify_center()
                                         .items_center()
                                         .margin_top(
-                                            line_y as f32 - viewport.get().y0 as f32,
+                                            line_y.unwrap_or_default() as f32
+                                                - viewport.get().y0 as f32,
                                         )
                                 })
                         },
                     )
-                    .style(|s| s.absolute().size_full()),
+                    // A click takes a mark away, which the row under it does.
+                    .style(|s| s.absolute().size_full().pointer_events_none()),
                 ))
                 .style(|s| s.size_full()),
         )
@@ -1848,7 +1835,8 @@ fn editor_gutter_code_lens_view(
         )
         .style(move |s| {
             let config = config.get();
-            s.padding(4.0)
+            s.pointer_events_auto()
+                .padding(4.0)
                 .border_radius(6.0)
                 .hover(|s| {
                     s.cursor(CursorStyle::Pointer).background(
@@ -2080,7 +2068,8 @@ fn editor_gutter_code_actions(
                 })
                 .style(move |s| {
                     let config = config.get();
-                    s.padding(4.0)
+                    s.pointer_events_auto()
+                        .padding(4.0)
                         .border_radius(6.0)
                         .hover(|s| {
                             s.cursor(CursorStyle::Pointer).background(
@@ -2196,7 +2185,8 @@ fn editor_gutter(
                         ))
                         .style(|s| s.size_full()),
                 )
-                .style(move |s| s.absolute().size_full()),
+                // It lies over the breakpoints.
+                .style(|s| s.absolute().size_full().pointer_events_none()),
         ))
         .on_event(listener::PointerWheel, move |cx, _| {
             crate::pointer::wheel_to_text(cx, &ed)
@@ -2531,39 +2521,17 @@ fn editor_content(
     .debug_name("Editor Content")
 }
 
-fn search_editor_view(
-    owner: floem::views::editor::id::EditorId,
-    find_editor: EditorData,
-    find_focus: RwSignal<bool>,
-    is_active: impl Fn(bool) -> bool + 'static + Copy,
-    replace_focus: RwSignal<bool>,
-) -> impl View {
-    let config = find_editor.common.config;
-
-    let case_matching = find_editor.common.find.case_matching;
-    let whole_word = find_editor.common.find.whole_words;
-    let is_regex = find_editor.common.find.is_regex;
-    let visual = find_editor.common.find.visual;
-
+/// The switches of a search, which are at the end of its field.
+pub fn search_switches(
+    find: &Find,
+    config: ReadSignal<Arc<LapceConfig>>,
+) -> impl View + use<> {
+    let case_matching = find.case_matching;
+    let whole_word = find.whole_words;
+    let is_regex = find.is_regex;
     Stack::new()
         .children((
-            TextInputBuilder::new()
-                .routed_as(FocusTarget::Find(owner))
-                .tab_by_keymap()
-                .is_focused(move || {
-                    is_active(true)
-                        && visual.get()
-                        && find_focus.get()
-                        && !replace_focus.get()
-                })
-                .build_editor(find_editor)
-                .accessible_label("Find")
-                .on_event_cont(listener::PointerDown, move |_, _| {
-                    find_focus.set(true);
-                    replace_focus.set(false);
-                })
-                .style(|s| s.width_full()),
-            clickable_icon(
+            field_icon(
                 || LapceIcons::SEARCH_CASE_SENSITIVE,
                 move || {
                     let new = match case_matching.get_untracked() {
@@ -2574,95 +2542,56 @@ fn search_editor_view(
                 },
                 move || case_matching.get() == CaseMatching::Exact,
                 || false,
-                || "Case Sensitive",
+                "Case Sensitive",
                 config,
             )
             .style(|s| s.padding_vert(4.0)),
-            clickable_icon(
+            field_icon(
                 || LapceIcons::SEARCH_WHOLE_WORD,
-                move || {
-                    whole_word.update(|whole_word| {
-                        *whole_word = !*whole_word;
-                    });
-                },
+                move || whole_word.update(|whole_word| *whole_word = !*whole_word),
                 move || whole_word.get(),
                 || false,
-                || "Whole Word",
+                "Whole Word",
                 config,
             )
             .style(|s| s.padding_left(6.0)),
-            clickable_icon(
+            field_icon(
                 || LapceIcons::SEARCH_REGEX,
-                move || {
-                    is_regex.update(|is_regex| {
-                        *is_regex = !*is_regex;
-                    });
-                },
+                move || is_regex.update(|is_regex| *is_regex = !*is_regex),
                 move || is_regex.get(),
                 || false,
-                || "Use Regex",
+                "Use Regex",
                 config,
             )
             .style(|s| s.padding_horiz(6.0)),
         ))
-        .style(move |s| {
-            let config = config.get();
-            s.width(200.0)
-                .min_width(0.0)
-                .items_center()
-                .border(1.0)
-                .border_radius(6.0)
-                .border_color(config.color(LapceColor::LAPCE_BORDER))
-                .background(config.color(LapceColor::EDITOR_BACKGROUND))
-        })
+        .style(|s| s.items_center())
 }
 
-fn replace_editor_view(
-    owner: floem::views::editor::id::EditorId,
-    replace_editor: EditorData,
-    replace_active: RwSignal<bool>,
-    replace_focus: RwSignal<bool>,
-    is_active: impl Fn(bool) -> bool + 'static + Copy,
-    find_focus: RwSignal<bool>,
-) -> impl View {
-    let config = replace_editor.common.config;
-    let visual = replace_editor.common.find.visual;
+/// How wide the fields of the find bar are where there is room.
+const FIELD_WIDTH: f32 = 200.0;
 
-    Stack::new()
-        .children((
-            TextInputBuilder::new()
-                .routed_as(FocusTarget::Replace(owner))
-                .tab_by_keymap()
-                .is_focused(move || {
-                    is_active(true)
-                        && visual.get()
-                        && find_focus.get()
-                        && replace_active.get()
-                        && replace_focus.get()
-                })
-                .build_editor(replace_editor)
-                .accessible_label("Replace")
-                .on_event_cont(listener::PointerDown, move |_, _| {
-                    find_focus.set(true);
-                    replace_focus.set(true);
-                })
-                .style(|s| s.width_full()),
-            Empty::new().style(move |s| {
-                let config = config.get();
-                let size = config.ui.icon_size() as f32 + 10.0;
-                s.size(0.0, size).padding_vert(4.0)
-            }),
-        ))
-        .style(move |s| {
-            let config = config.get();
-            s.width(200.0)
-                .min_width(0.0)
-                .items_center()
-                .border(1.0)
-                .border_radius(6.0)
-                .border_color(config.color(LapceColor::LAPCE_BORDER))
-                .background(config.color(LapceColor::EDITOR_BACKGROUND))
-        })
+/// How wide [`search_switches`] are.
+fn switches_width(config: &LapceConfig) -> f32 {
+    3.0 * icon_width(config) + 3.0 * 6.0
+}
+
+/// How wide a button with an icon is, without the space beside it.
+fn icon_width(config: &LapceConfig) -> f32 {
+    config.ui.icon_size() as f32 + 10.0
+}
+
+/// The place in the find bar's grid, over `columns`. More than one view can be in one.
+fn in_cells(s: Style, column: i16, columns: u16, row: i16) -> Style {
+    let from = |at, span| taffy::Line {
+        start: style_helpers::line(at),
+        end: style_helpers::span(span),
+    };
+    s.grid_column(from(column, columns)).grid_row(from(row, 1))
+}
+
+fn in_cell(s: Style, column: i16, row: i16) -> Style {
+    in_cells(s, column, 1, row)
 }
 
 /// The bar to find and replace in `editor`, at the top right of the view it is in.
@@ -2671,7 +2600,7 @@ pub fn find_view(
     editor: RwSignal<EditorData>,
     is_active: impl Fn(bool) -> bool + 'static + Copy,
 ) -> impl View {
-    let main_split = &window_tab_data.main_split;
+    let main_split = window_tab_data.main_split.clone();
     let find_editor = main_split.find_editor.clone();
     let replace_editor = main_split.replace_editor.clone();
     let replace_active = main_split.common.find.replace_active;
@@ -2704,140 +2633,170 @@ pub fn find_view(
         })
     });
 
+    let pane_width = RwSignal::new(f64::INFINITY);
+    // Where the pane is narrow, what is beside the find field goes below it.
+    let is_narrow = Memo::new(move |_| {
+        let icons = 4.0 * icon_width(&config.get()) as f64;
+        pane_width.get() < icons + 6.0 * 6.0 + FIELD_WIDTH as f64 + 76.0 + 2.0
+    });
+    let replace_row = move || if is_narrow.get() { 3 } else { 2 };
+    let of_find_field =
+        move |s: Style| in_cells(s, 2, if is_narrow.get() { 2 } else { 1 }, 1);
+    let field = move |s: Style| {
+        let config = config.get();
+        s.min_width(0.0)
+            .items_center()
+            .border(1.0)
+            .border_radius(6.0)
+            .border_color(config.color(LapceColor::LAPCE_BORDER))
+            .background(config.color(LapceColor::EDITOR_BACKGROUND))
+    };
+    let of_replace = move |s: Style| {
+        s.margin_top(4.0)
+            .apply_if(!replace_active.get(), |s| s.hide())
+    };
+    let is_field_focused = move |replace: bool| {
+        is_active(true)
+            && find_visual.get()
+            && find_focus.get()
+            && replace_focus.get() == replace
+    };
+    let replace_text = move || {
+        let doc = replace_doc.get_untracked();
+        doc.buffer.with_untracked(|buffer| buffer.to_string())
+    };
+
+    let find_field = Stack::new()
+        .children(
+            TextInputBuilder::new()
+                .routed_as(FocusTarget::Find(owner))
+                .tab_by_keymap()
+                .is_focused(move || is_field_focused(false))
+                .build_editor(find_editor)
+                .accessible_label("Find")
+                .on_event_cont(listener::PointerDown, move |_, _| {
+                    find_focus.set(true);
+                    replace_focus.set(false);
+                })
+                .style(|s| s.width_full()),
+        )
+        .style(move |s| {
+            of_find_field(field(s))
+                .min_height(icon_width(&config.get()) + 10.0)
+                .padding_right(switches_width(&config.get()))
+        });
+    let replace_field = Stack::new()
+        .children(
+            TextInputBuilder::new()
+                .routed_as(FocusTarget::Replace(owner))
+                .tab_by_keymap()
+                .is_focused(move || replace_active.get() && is_field_focused(true))
+                .build_editor(replace_editor)
+                .accessible_label("Replace")
+                .on_event_cont(listener::PointerDown, move |_, _| {
+                    find_focus.set(true);
+                    replace_focus.set(true);
+                })
+                .style(|s| s.width_full()),
+        )
+        .style(move |s| of_replace(in_cell(field(s), 2, replace_row())));
+    let toggle_replace = field_icon(
+        move || match replace_active.get() {
+            true => LapceIcons::ITEM_OPENED,
+            false => LapceIcons::ITEM_CLOSED,
+        },
+        move || replace_active.update(|active| *active = !*active),
+        || false,
+        || false,
+        "Toggle Replace",
+        config,
+    )
+    .style(|s| in_cell(s, 1, 1).padding_horiz(6.0));
+    let matches = Stack::new()
+        .children((
+            Label::new(move || {
+                let (current, all) = find_pos.get();
+                if all == 0 {
+                    "No Results".to_string()
+                } else {
+                    format!("{current} of {all}")
+                }
+            })
+            .style(|s| s.margin_left(6.0).min_width(70.0)),
+            field_icon(
+                || LapceIcons::SEARCH_BACKWARD,
+                move || editor.get_untracked().search_backward(Modifiers::empty()),
+                || false,
+                || false,
+                "Previous Match",
+                config,
+            )
+            .style(|s| s.padding_left(6.0)),
+            field_icon(
+                || LapceIcons::SEARCH_FORWARD,
+                move || editor.get_untracked().search_forward(Modifiers::empty()),
+                || false,
+                || false,
+                "Next Match",
+                config,
+            )
+            .style(|s| s.padding_left(6.0)),
+        ))
+        .style(move |s| {
+            let s = match is_narrow.get() {
+                true => in_cells(s, 2, 3, 2).margin_top(4.0),
+                false => in_cell(s, 3, 1),
+            };
+            s.items_center()
+        });
+    let replace_buttons = Stack::new()
+        .children((
+            field_icon(
+                || LapceIcons::SEARCH_REPLACE,
+                move || editor.get_untracked().replace_next(&replace_text()),
+                || false,
+                move || reviewing.with(Option::is_some),
+                "Replace Next",
+                config,
+            )
+            .style(|s| s.padding_left(6.0)),
+            field_icon(
+                || LapceIcons::SEARCH_REPLACE_ALL,
+                move || editor.get_untracked().replace_all(&replace_text()),
+                || false,
+                move || reviewing.with(Option::is_some),
+                "Replace All",
+                config,
+            )
+            .style(|s| s.padding_left(6.0)),
+        ))
+        .style(move |s| of_replace(in_cell(s, 3, replace_row())).items_center());
+    let close = field_icon(
+        || LapceIcons::CLOSE,
+        move || editor.get_untracked().clear_search(),
+        || false,
+        || false,
+        "Close",
+        config,
+    )
+    .style(|s| in_cell(s, 4, 1).padding_horiz(6.0));
+
     Stack::new()
         .children((
+            // Tab goes by this order.
             Stack::new()
                 .children((
-                    Stack::new()
-                        .children((
-                            clickable_icon(
-                                move || {
-                                    if replace_active.get() {
-                                        LapceIcons::ITEM_OPENED
-                                    } else {
-                                        LapceIcons::ITEM_CLOSED
-                                    }
-                                },
-                                move || {
-                                    replace_active
-                                        .update(|active| *active = !*active);
-                                },
-                                move || false,
-                                || false,
-                                || "Toggle Replace",
-                                config,
-                            )
-                            .style(|s| s.padding_horiz(6.0)),
-                            search_editor_view(
-                                owner,
-                                find_editor,
-                                find_focus,
-                                is_active,
-                                replace_focus,
-                            ),
-                            Label::new(move || {
-                                let (current, all) = find_pos.get();
-                                if all == 0 {
-                                    "No Results".to_string()
-                                } else {
-                                    format!("{current} of {all}")
-                                }
-                            })
-                            .style(|s| s.margin_left(6.0).min_width(70.0)),
-                            clickable_icon(
-                                || LapceIcons::SEARCH_BACKWARD,
-                                move || {
-                                    editor
-                                        .get_untracked()
-                                        .search_backward(Modifiers::empty());
-                                },
-                                move || false,
-                                || false,
-                                || "Previous Match",
-                                config,
-                            )
-                            .style(|s| s.padding_left(6.0)),
-                            clickable_icon(
-                                || LapceIcons::SEARCH_FORWARD,
-                                move || {
-                                    editor
-                                        .get_untracked()
-                                        .search_forward(Modifiers::empty());
-                                },
-                                move || false,
-                                || false,
-                                || "Next Match",
-                                config,
-                            )
-                            .style(|s| s.padding_left(6.0)),
-                            clickable_icon(
-                                || LapceIcons::CLOSE,
-                                move || {
-                                    editor.get_untracked().clear_search();
-                                },
-                                move || false,
-                                || false,
-                                || "Close",
-                                config,
-                            )
-                            .style(|s| s.padding_horiz(6.0)),
-                        ))
-                        // Where the pane is narrow, what is after the field goes below it.
-                        .style(|s| {
-                            s.items_center().flex_wrap(FlexWrap::Wrap).row_gap(4.0)
-                        }),
-                    Stack::new()
-                        .children((
-                            Empty::new().style(move |s| {
-                                let config = config.get();
-                                let width =
-                                    config.ui.icon_size() as f32 + 10.0 + 6.0 * 2.0;
-                                s.width(width)
-                            }),
-                            replace_editor_view(
-                                owner,
-                                replace_editor,
-                                replace_active,
-                                replace_focus,
-                                is_active,
-                                find_focus,
-                            ),
-                            clickable_icon(
-                                || LapceIcons::SEARCH_REPLACE,
-                                move || {
-                                    let text = replace_doc
-                                        .get_untracked()
-                                        .buffer
-                                        .with_untracked(|b| b.to_string());
-                                    editor.get_untracked().replace_next(&text);
-                                },
-                                move || false,
-                                move || reviewing.with(Option::is_some),
-                                || "Replace Next",
-                                config,
-                            )
-                            .style(|s| s.padding_left(6.0)),
-                            clickable_icon(
-                                || LapceIcons::SEARCH_REPLACE_ALL,
-                                move || {
-                                    let text = replace_doc
-                                        .get_untracked()
-                                        .buffer
-                                        .with_untracked(|b| b.to_string());
-                                    editor.get_untracked().replace_all(&text);
-                                },
-                                move || false,
-                                move || reviewing.with(Option::is_some),
-                                || "Replace All",
-                                config,
-                            )
-                            .style(|s| s.padding_left(6.0)),
-                        ))
-                        .style(move |s| {
-                            s.items_center()
-                                .margin_top(4.0)
-                                .apply_if(!replace_active.get(), |s| s.hide())
-                        }),
+                    toggle_replace,
+                    find_field,
+                    replace_field,
+                    search_switches(&common.find, config).style(move |s| {
+                        of_find_field(s)
+                            .justify_self(AlignItems::END)
+                            .margin_right(1.0)
+                    }),
+                    matches,
+                    replace_buttons,
+                    close,
                 ))
                 .style(move |s| {
                     let config = config.get();
@@ -2850,20 +2809,24 @@ pub fn find_view(
                         .border_color(config.color(LapceColor::LAPCE_BORDER))
                         .padding_vert(4.0)
                         .cursor(CursorStyle::Default)
-                        .flex_col()
+                        .grid()
+                        .grid_template_columns(vec![
+                            auto(),
+                            minmax(zero(), length(FIELD_WIDTH)),
+                            auto(),
+                            auto(),
+                        ])
+                        .items_center()
                 })
                 .on_event_stop(listener::PointerDown, move |_, _| {
-                    // Shift the editor tab focus to the editor the find search is attached to
-                    // So that if you have two tabs open side-by-side (and thus two find views),
-                    // clicking on one will shift the focus to the editor it's attached to
-                    let editor = editor.get_untracked();
-                    if let Some(editor_tab_id) = editor.editor_tab_id.get_untracked()
-                    {
-                        editor
-                            .common
-                            .internal_command
-                            .send(InternalCommand::FocusEditorTab { editor_tab_id });
-                    }
+                    // Of two views side by side, the one that the bar is on has the keys from
+                    // here on, and the bar's field in it.
+                    let replace = replace_active.get_untracked()
+                        && replace_focus.get_untracked();
+                    main_split.focus_editor(
+                        editor.with_untracked(|e| e.id()),
+                        Some(replace),
+                    );
                     focus.set(Focus::Workbench);
                     // Request focus on the app view, as our current method of dispatching pointer events
                     // is from the app_view to the actual editor. That's also why this stops the pointer
@@ -2879,10 +2842,19 @@ pub fn find_view(
             Empty::new()
                 .style(|s| s.width(50.0).min_width(0.0).flex_shrink(1000.0f32)),
         ))
+        .on_event_cont(listener::LayoutChanged, move |_, event| {
+            let width = event.new_box.width();
+            // Hidden, it has none.
+            if width > 0.0 && width != pane_width.get_untracked() {
+                pane_width.set(width);
+            }
+        })
         .style(move |s| {
+            // The text on both sides of the bar takes its clicks.
             s.absolute()
                 .margin_top(-1.0)
                 .width_full()
+                .pointer_events_none()
                 .apply_if(!find_visual.get(), |s| s.hide())
         })
 }

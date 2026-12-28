@@ -8,6 +8,7 @@
 //! drive the Lapce binary in a real window instead; that needs a display.
 
 mod brackets;
+mod breakpoints;
 mod caret;
 mod commit_box;
 mod diff;
@@ -17,6 +18,7 @@ mod edit_menu;
 mod extension_search;
 mod find_bar;
 mod first_line;
+mod input_method;
 mod kept_places;
 mod language_server;
 mod line_errors;
@@ -28,6 +30,7 @@ mod review_keys;
 mod review_on;
 mod review_panel;
 mod settings_list;
+mod source_control;
 mod terminal;
 mod tests;
 mod typed_shortcut;

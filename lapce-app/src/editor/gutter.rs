@@ -10,7 +10,7 @@ use im::HashMap;
 use lapce_core::{buffer::rope_text::RopeText, mode::Mode};
 use serde::{Deserialize, Serialize};
 
-use super::{EditorData, view::changes_colors_screen};
+use super::{EditorData, unified::Both, view::changes_colors_screen};
 use crate::config::{LapceConfig, color::LapceColor};
 
 pub struct EditorGutterView {
@@ -22,6 +22,26 @@ pub struct EditorGutterView {
 
 /// Between the numbers of the two sides.
 pub const NUMBERS_APART: f64 = 16.0;
+
+/// The style of the numbers.
+fn number_attrs(config: &LapceConfig) -> AttrsList {
+    let family: Vec<FamilyOwned> =
+        FamilyOwned::parse_list(&config.editor.font_family).collect();
+    AttrsList::new(
+        Attrs::new()
+            .family(&family)
+            .color(config.color(LapceColor::EDITOR_DIM))
+            .font_size(config.editor.font_size() as f32),
+    )
+}
+
+/// How wide the numbers of one side are beside the text of both.
+pub fn numbers_width(both: &Both, config: &LapceConfig) -> f64 {
+    let mut widest = TextLayout::new();
+    let lines = both.most_lines().to_string();
+    widest.set_text(&lines, number_attrs(config), None);
+    widest.size().width
+}
 
 pub fn editor_gutter_view(
     editor: EditorData,
@@ -164,11 +184,8 @@ impl View for EditorGutterView {
 
         let both = self.editor.doc().both();
         let old_end = both.as_ref().map(|both| {
-            let mut widest = TextLayout::new();
-            let lines = both.most_lines().to_string();
-            widest.set_text(&lines, attrs_list.clone(), None);
             let end = self.width - self.gutter_padding_right.get_untracked() as f64;
-            end - widest.size().width - NUMBERS_APART
+            end - numbers_width(both, &config) - NUMBERS_APART
         });
         screen_lines.with_untracked(|screen_lines| {
             for (line, y) in screen_lines.iter_lines_y() {

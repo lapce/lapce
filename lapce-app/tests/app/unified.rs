@@ -9,7 +9,6 @@ use floem_rope::Rope;
 use lapce_app::{
     caret_note::ReadOnly,
     command::{LapceWorkbenchCommand, OnText},
-    debug::LapceBreakpoint,
     doc::{Doc, DocContent},
     editor::{
         EditorData,
@@ -57,11 +56,11 @@ use crate::{
 
 /// Where the caret is: the line of a side, from 1, the column, and how far down in the view.
 #[derive(Clone, Debug, PartialEq)]
-struct Seat {
-    side: Side,
-    line: usize,
-    col: usize,
-    y: f64,
+pub struct Seat {
+    pub side: Side,
+    pub line: usize,
+    pub col: usize,
+    pub y: f64,
 }
 
 fn seat_of(tab: &WindowTabData) -> Seat {
@@ -86,7 +85,7 @@ fn seat_in(editor: &EditorData) -> Seat {
     Seat { side, line, col, y }
 }
 
-fn seat(lapce: &Lapce) -> Seat {
+pub fn seat(lapce: &Lapce) -> Seat {
     read_first_tab(lapce, seat_of)
 }
 
@@ -108,7 +107,7 @@ fn view(lapce: &Lapce) -> DiffView {
     read_first_tab(lapce, |tab| tab.common.diff_view.get_untracked())
 }
 
-fn show_as(lapce: &mut Lapce, view: DiffView) {
+pub fn show_as(lapce: &mut Lapce, view: DiffView) {
     let command = match view {
         DiffView::SideBySide => LapceWorkbenchCommand::DiffSideBySide,
         DiffView::Unified => LapceWorkbenchCommand::DiffUnified,
@@ -191,7 +190,7 @@ fn is_open_as(lapce: &mut Lapce, wanted: Front) {
 }
 
 /// The changes since the last commit, with review off.
-fn open_as(fixture: Fixture, name: &str, view: DiffView) -> Lapce {
+pub fn open_as(fixture: Fixture, name: &str, view: DiffView) -> Lapce {
     let mut lapce = start(fixture);
     open_changes(&mut lapce, name);
     lapce.wait_until_app("the change", |lapce| {
@@ -232,7 +231,7 @@ fn assert_is_of_the_sides(lapce: &Lapce) {
 }
 
 /// The caret of the one column to a line of a side, from 1.
-fn put_caret_on(lapce: &mut Lapce, side: Side, line: usize, col: usize) {
+pub fn put_caret_on(lapce: &mut Lapce, side: Side, line: usize, col: usize) {
     with_first_tab(lapce, move |tab| {
         let editor = active(tab);
         let both = editor.doc().both().expect("one column");
@@ -1036,7 +1035,7 @@ pub fn the_one_column_goes_along_to_another_group_of_tabs() {
 }
 
 /// Scrolls to a row of the difference in front, with the caret out of view.
-fn scroll_to_row(lapce: &mut Lapce, row: usize) {
+pub fn scroll_to_row(lapce: &mut Lapce, row: usize) {
     with_first_tab(lapce, move |tab| {
         let editor = active(tab);
         let y = row as f64 * line_height(&editor);
@@ -1482,41 +1481,4 @@ pub fn the_note_says_that_the_file_of_one_column_is_not_on_disk() {
     lapce.type_text("x");
     lapce.settle();
     assert_eq!(note(&lapce), Some(ReadOnly::NotOnDisk));
-}
-
-pub fn a_breakpoint_is_on_the_files_line_in_one_column() {
-    let mut lapce = open_as(files(&["a.txt"], &[]), "a.txt", DiffView::Unified);
-    let path = lapce.fixture.workspace().join("a.txt");
-    with_first_tab(&mut lapce, move |tab| {
-        let breakpoint = LapceBreakpoint {
-            id: None,
-            verified: false,
-            message: None,
-            line: 150,
-            offset: 0,
-            dap_line: None,
-            active: true,
-        };
-        tab.common.breakpoints.update(|all| {
-            all.insert(path, [(150, breakpoint)].into());
-        });
-    });
-    lapce.settle();
-    // A tab's icon has another size.
-    let shown_at = |lapce: &mut Lapce| {
-        let outline = lapce.snapshot();
-        let of_images = nodes(&outline).filter(|node| node.starts_with("Image"));
-        let places = of_images.filter_map(bounds).filter(|at| at.2 == 15.0);
-        places
-            .filter(|at| at.1 > 80.0)
-            .map(|at| at.1 + at.3 / 2.0)
-            .collect::<Vec<_>>()
-    };
-    let origin =
-        read_first_tab(&lapce, |tab| active(tab).window_origin().get_untracked());
-    put_caret_on(&mut lapce, Side::Right, 151, 0);
-    let y = origin.y + seat(&lapce).y + 10.0;
-    let shown = shown_at(&mut lapce);
-    assert_eq!(shown.len(), 1);
-    assert!((shown[0] - y).abs() < 2.0, "{shown:?} and not {y}");
 }
