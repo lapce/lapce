@@ -294,9 +294,14 @@ pub fn an_update_to_the_version_that_runs_says_so() {
     let told = release(&folder, &format!("v{own}"));
     std::fs::write(folder.join(LATEST), told).unwrap();
     updated.ask_and_wait("a message", |lapce| !messages(lapce).is_empty());
-    let expected =
-        format!("This is the latest version already.\nLapce {own} stays as it is.");
+    let expected = format!("Lapce {own} is the latest version already.");
     assert_eq!(messages(&updated.lapce), [expected]);
+    let is_error = updated.lapce.with_app(|app| {
+        let tab = app.active_window_tab().unwrap();
+        let messages = tab.messages.get_untracked();
+        messages[0].message.typ == lsp_types::MessageType::ERROR
+    });
+    assert!(!is_error, "nothing failed");
     updated.assert_it_stays();
     updated.lapce.with_app(move |app| {
         let release = app.latest_release.get_untracked();

@@ -3587,7 +3587,7 @@ impl WindowTabData {
         );
     }
 
-    fn show_message(&self, title: &str, message: &ShowMessageParams) {
+    pub fn show_message(&self, title: &str, message: &ShowMessageParams) {
         self.messages.update(|messages| {
             messages.push(WindowMessage {
                 id: WindowMessageId::next(),

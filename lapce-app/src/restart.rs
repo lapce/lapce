@@ -7,6 +7,7 @@ use floem::{
     reactive::{RwSignal, Scope, SignalGet, SignalUpdate},
 };
 use lapce_core::meta;
+use lsp_types::{MessageType, ShowMessageParams};
 
 use crate::{
     app::AppData,
@@ -72,10 +73,16 @@ impl AppData {
     /// Says why Lapce is not updated.
     fn say_that_it_stays(&self, failure: &Failure) {
         tracing::error!("Lapce is not updated: {failure}");
-        if let Some(tab) = self.active_window_tab() {
-            let message =
-                format!("{failure}\nLapce {} stays as it is.", meta::VERSION);
-            tab.common.show_error(RESTART.title, message);
+        let Some(tab) = self.active_window_tab() else {
+            return;
+        };
+        if let Failure::IsLatest = failure {
+            let typ = MessageType::INFO;
+            let message = failure.to_string();
+            tab.show_message(RESTART.title, &ShowMessageParams { typ, message });
+            return;
         }
+        let message = format!("{failure}\nLapce {} stays as it is.", meta::VERSION);
+        tab.common.show_error(RESTART.title, message);
     }
 }

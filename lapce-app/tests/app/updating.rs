@@ -731,9 +731,8 @@ pub fn an_update_says_why_there_is_no_download() {
     assert!(lapce.is_alone(), "{:?}", lapce.beside());
 }
 
-const LATEST_ALREADY: &str = "This is the latest version already.";
 const NOT_COMPLETE: &str = "The download is not complete.";
-const NO_CHECKSUM: &str = "GitHub gives no checksum for it.";
+const NO_CHECKSUM: &str = "GitHub gives no checksum for the new version.";
 const NOT_RELEASED: &str = "The download is not the file that Lapce released.";
 
 pub fn a_download_that_is_not_the_released_file_is_refused() {
@@ -789,7 +788,8 @@ pub fn the_version_that_runs_is_not_downloaded_again() {
     std::fs::write(folder.join(LATEST), release(&folder, &own)).unwrap();
     let server = Server::start(&folder, false);
     let said = lapce.update_from(&server.url, How::default());
-    assert_eq!(said, LATEST_ALREADY);
+    let own = lapce_core::meta::VERSION;
+    assert_eq!(said, format!("Lapce {own} is the latest version already."));
     assert_eq!(server.asked(), [LATEST]);
     assert!(lapce.is_alone(), "{:?}", lapce.beside());
 }

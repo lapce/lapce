@@ -105,11 +105,11 @@ pub enum Failure {
     Refused(reqwest::StatusCode),
     #[error("The new version can't be downloaded: the release has no {0}.")]
     NotInRelease(String),
-    #[error("This is the latest version already.")]
+    #[error("Lapce {} is the latest version already.", meta::VERSION)]
     IsLatest,
     #[error("The download is not complete.")]
     NotComplete,
-    #[error("GitHub gives no checksum for it.")]
+    #[error("GitHub gives no checksum for the new version.")]
     NoChecksum,
     #[error("The download is not the file that Lapce released.")]
     NotReleased,
