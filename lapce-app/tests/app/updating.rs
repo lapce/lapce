@@ -996,6 +996,26 @@ pub fn a_lapce_that_starts_leaves_the_update_of_another_alone() {
     }
 }
 
+/// Another Lapce that updates at the same time takes it away between two renames.
+pub fn an_old_one_that_is_away_for_a_moment_is_waited_for() {
+    let lapce = Installed::new(Kind::Portable);
+    let program = lapce.program();
+    let folder = testing::Folder::new(program.parent().unwrap()).unwrap();
+    let new = folder.path().join("lapce.exe");
+    lapce.stand_in(&new, NEW);
+    let away = program.with_extension("away");
+    std::fs::rename(&program, &away).unwrap();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(Duration::from_millis(300));
+            std::fs::rename(&away, &program).unwrap();
+        });
+        let put = lapce.place().put(&new, &folder);
+        put.unwrap();
+    });
+    assert_eq!(version_of(&program), NEW);
+}
+
 pub fn two_that_update_at_once_leave_the_new_version() {
     for kind in kinds() {
         let lapce = Installed::new(*kind);

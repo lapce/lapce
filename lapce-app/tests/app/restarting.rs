@@ -413,16 +413,22 @@ pub fn an_update_does_not_wait_for_a_question_that_closed_with_its_window() {
     updated.ask_while_typing();
     quit(&mut updated.lapce);
     updated.wait_for("the question about quitting", is_asked);
-    updated.lapce.with_headless(|lapce| {
-        let window = lapce.app.windows()[1];
+    let asked = updated.lapce.with_app(|app| {
+        let windows = app.windows.get_untracked();
+        let asked = windows.values().find(|window| window.is_asked());
+        asked.unwrap().window_id
+    });
+    let left = updated.lapce.with_headless(move |lapce| {
+        let is_first = lapce.app.windows()[0] == asked;
         let event = WindowEvent::CloseRequested;
-        lapce.app.send_window_event(window, event);
+        lapce.app.send_window_event(asked, event);
+        if is_first { "c.txt" } else { "a.txt" }
     });
     updated
         .lapce
         .wait_until_app("the question goes", |lapce| !is_asked(lapce));
     updated.wait_for("the question", is_asked);
-    assert_question(&updated.lapce, "a.txt", RESTART_KEPT);
+    assert_question(&updated.lapce, left, RESTART_KEPT);
 }
 
 /// The question comes by itself, and Enter can be meant for the text.
