@@ -3144,6 +3144,109 @@ pub fn a_diff_scrolled_sideways_is_split_there() {
     assert_eq!(all, [before; 2]);
 }
 
+/// Two diffs of files that are open, the second in the tab of the first, which is scrolled sideways.
+fn the_next_diff_of_a_tab_starts_at_the_left(is_behind: bool, restarts: bool) {
+    let text = |n: usize| format!("line {n} {}\n", "that is long ".repeat(30));
+    let text: String = (0..100).map(text).collect();
+    let mut fixture = Fixture::new().settings("[editor]\nwrap-style = \"none\"\n");
+    let names = ["a.txt", "b.txt", "c.txt", "d.txt"];
+    for (n, name) in names.iter().enumerate() {
+        let changed = format!("line {}2 ", n + 1);
+        fixture = fixture.file(name, &text.replace(&changed, "changed "));
+    }
+    let mut lapce = Lapce::start(fixture);
+    resized_window_layout(&mut lapce, 900, 700);
+    for name in ["a.txt", "c.txt", "d.txt"] {
+        open_confirmed(&mut lapce, name);
+    }
+    let open = |lapce: &mut Lapce, right: &'static str| {
+        let root = lapce.fixture.workspace();
+        let [left_path, right_path] = ["a.txt", right].map(|name| root.join(name));
+        read_first_tab(lapce, move |tab| {
+            tab.common
+                .internal_command
+                .send(InternalCommand::OpenDiffFiles {
+                    left_path,
+                    right_path,
+                });
+        });
+        lapce.wait_until_app("the changes come", move |lapce| {
+            diff_editor(lapce, move |diff| {
+                let content = diff.right.doc().content.get_untracked();
+                content.path().is_some_and(|path| path.ends_with(right))
+                    && !diff.right.kind.get_untracked().is_normal()
+            })
+        });
+        lapce.settle();
+    };
+    open(&mut lapce, "b.txt");
+    let start = across(&lapce);
+    let Point { x, y } = sides(&lapce).origin[1];
+    turn_wheel(&lapce, x + 100.0, y + 80.0, -1.0, 0.0);
+    lapce.settle();
+    assert!(across(&lapce)[1] > 20.0);
+    if is_behind {
+        lapce.run_command("Previous Editor Tab");
+        lapce.settle();
+    }
+    if restarts {
+        lapce = restart(lapce);
+    }
+    open(&mut lapce, "c.txt");
+    assert_eq!(across(&lapce), start, "{is_behind} {restarts}");
+}
+
+pub fn the_next_diff_of_a_tab_in_front_starts_at_the_left() {
+    the_next_diff_of_a_tab_starts_at_the_left(false, false);
+}
+
+pub fn the_next_diff_of_a_tab_behind_starts_at_the_left() {
+    the_next_diff_of_a_tab_starts_at_the_left(true, false);
+}
+
+pub fn the_next_diff_of_a_tab_in_front_starts_at_the_left_after_a_restart() {
+    the_next_diff_of_a_tab_starts_at_the_left(false, true);
+}
+
+pub fn the_next_diff_of_a_tab_behind_starts_at_the_left_after_a_restart() {
+    the_next_diff_of_a_tab_starts_at_the_left(true, true);
+}
+
+pub fn the_sides_of_a_diff_are_level_at_the_right_in_a_wider_view() {
+    let text = |changed: &str| {
+        let line = |n: usize| match n % 5 {
+            2 => format!("{changed}\n"),
+            _ => format!("line {n}\n"),
+        };
+        (0..100).map(line).collect::<String>()
+    };
+    let settings = "[editor]\nwrap-style = \"none\"\n";
+    let left = text(&"and more words ".repeat(20));
+    let right = text(&"and more words ".repeat(23));
+    let mut lapce = open_two_files_with(settings, &left, &right, 1500, 900);
+    diff_editor(&lapce, |diff| diff.confirmed.set(true));
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.run_command("Previous Editor Tab");
+    lapce.settle();
+    let name = "a.txt - b.txt (Diff)";
+    let to = right_text(&lapce);
+    drag_tab(&mut lapce, name, to, 0.95);
+    assert_eq!(groups(&lapce), 2);
+    let Point { x, y } = sides(&lapce).origin[1];
+    for _ in 0..12 {
+        turn_wheel(&lapce, x + 100.0, y + 80.0, -5.0, 0.0);
+        lapce.settle();
+    }
+    let narrow = across(&lapce);
+    assert!((narrow[0] - narrow[1]).abs() < 1.0, "{narrow:?}");
+    let to = lapce.node_bounds("Tab \"a.txt\"");
+    drag_tab(&mut lapce, name, to, 0.75);
+    assert_eq!(groups(&lapce), 1);
+    let wide = across(&lapce);
+    assert!(wide[0] > 100.0 && wide[0] < narrow[0], "{wide:?}");
+    assert!((wide[0] - wide[1]).abs() < 1.0, "{wide:?}");
+}
+
 pub fn a_diff_goes_a_pixel_sideways() {
     let mut lapce = scrolled_across(0.0);
     let start = across(&lapce);

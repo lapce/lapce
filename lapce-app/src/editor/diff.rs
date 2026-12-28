@@ -459,6 +459,7 @@ impl DiffEditorData {
     /// Shows other texts in its tab.
     pub fn update_docs(&self, docs: [Rc<Doc>; 2], modal: bool) {
         self.starts_at.set(None);
+        self.scroll.texts_are_new();
         let sides = [&self.left, &self.right];
         // The rows are of the texts before, and must not be taken for those of the new ones.
         for side in sides {

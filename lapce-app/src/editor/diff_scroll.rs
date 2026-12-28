@@ -19,7 +19,7 @@ use super::{
     EditorData,
     diff_lines::{Moved, moved_line},
     diff_rows::{DiffRows, Place, Side},
-    view::after_layout,
+    view::{TEXT_FROM, after_layout},
 };
 use crate::review::Step;
 
@@ -245,6 +245,11 @@ impl DiffScroll {
                         && across.is_none_or(|across| (x - across).abs() < ROUNDING)
                 });
                 if !is_there {
+                    if tries == 1 && across.is_some() {
+                        // One of them cannot go as far.
+                        let [a, b] = Side::BOTH.map(|side| self.view_origin(side).x);
+                        self.to_across.set(Some(a.min(b)));
+                    }
                     self.scroll_both(top);
                 }
                 is_there
@@ -426,6 +431,11 @@ impl DiffScroll {
         } else {
             self.go_to_first_line();
         }
+    }
+
+    /// Other texts are about to be shown, from the start of their lines.
+    pub fn texts_are_new(&self) {
+        self.to_across.set(Some(-TEXT_FROM));
     }
 
     /// How far the views are scrolled sideways, or are to be.
