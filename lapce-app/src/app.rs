@@ -24,7 +24,7 @@ use floem::{
     IntoView, ParentView, View,
     accesskit::Role,
     event::{EventCallbackConfig, EventPropagation, ImeEvent, Phases, listener},
-    menu::{Accelerator, Menu},
+    menu::{Menu, PredefinedMenuItem, Submenu},
     peniko::{
         Color,
         kurbo::{Point, Rect, Size},
@@ -85,9 +85,9 @@ use crate::{
     db::LapceDb,
     debug::RunDebugMode,
     editor::{
-        diff::diff_show_more_section_view,
+        diff_tab::DiffTab,
         location::{EditorLocation, EditorPosition},
-        view::{editor_container_view, find_view},
+        view::editor_container_view,
     },
     editor_tab::{EditorTabChild, EditorTabData},
     focus_target::{
@@ -97,7 +97,7 @@ use crate::{
     id::{EditorTabId, SplitId, WindowTabId},
     keyed_stack::keyed_stack,
     keymap::keymap_view,
-    keypress::keymap::KeyMap,
+    keypress::{KeyPressData, keymap::KeyMap},
     listener::Listener,
     main_split::{
         SplitContent, SplitData, SplitDirection, SplitMoveDirection, TabCloseKind,
@@ -293,6 +293,8 @@ impl AppData {
                 app_data.run_app_command(command);
             });
         }
+        #[cfg(target_os = "macos")]
+        app_data.keep_app_menu();
         let app = {
             let app_data = app_data.clone();
             app.on_event(move |event| match event {
@@ -1702,7 +1704,6 @@ fn editor_tab_content(
     let workspace = common.workspace.clone();
     let editors = main_split.editors;
     let diff_editors = main_split.diff_editors;
-    let config = common.config;
     let focus = common.focus;
     let items = move || {
         editor_tab
@@ -1764,117 +1765,9 @@ fn editor_tab_content(
                 let diff_editor_data = diff_editors.with_untracked(|diff_editors| {
                     diff_editors.get(&diff_editor_id).cloned()
                 });
-                if let Some(diff_editor_data) = diff_editor_data {
-                    diff_editor_data.views_are_new();
-                    let focus_right = diff_editor_data.focus_right;
-                    let diff_editor_tab_id = diff_editor_data.editor_tab_id;
-                    let is_active = move |tracked: bool| {
-                        let focus = if tracked {
-                            focus.get()
-                        } else {
-                            focus.get_untracked()
-                        };
-                        if let Focus::Workbench = focus {
-                            let active_editor_tab = if tracked {
-                                active_editor_tab.get()
-                            } else {
-                                active_editor_tab.get_untracked()
-                            };
-                            let diff_editor_tab_id = if tracked {
-                                diff_editor_tab_id.get()
-                            } else {
-                                diff_editor_tab_id.get_untracked()
-                            };
-                            Some(diff_editor_tab_id) == active_editor_tab
-                        } else {
-                            false
-                        }
-                    };
-                    let left_editor = RwSignal::new(diff_editor_data.left.clone());
-                    let right_editor = RwSignal::new(diff_editor_data.right.clone());
-                    let is_side_active = move |right: bool| {
-                        move |track| {
-                            let focus_right = if track {
-                                focus_right.get()
-                            } else {
-                                focus_right.get_untracked()
-                            };
-                            is_active(track) && focus_right == right
-                        }
-                    };
-                    let find_bar = |editor, right| {
-                        Stack::new()
-                            .children(find_view(
-                                window_tab_data.clone(),
-                                editor,
-                                is_side_active(right),
-                            ))
-                            .style(|s| s.flex_grow(1.0f32).flex_basis(0.0))
-                    };
-                    let find_bars = Stack::new()
-                        .children((
-                            find_bar(left_editor, false),
-                            find_bar(right_editor, true),
-                        ))
-                        .style(move |s| {
-                            let editor = &config.get().editor;
-                            let crumbs = if editor.show_bread_crumbs {
-                                editor.line_height()
-                            } else {
-                                0
-                            };
-                            s.absolute()
-                                .size_full()
-                                .padding_top(crumbs as f32)
-                                .pointer_events_none()
-                        });
-                    Stack::new()
-                        .children((
-                            Stack::new()
-                                .children(
-                                    editor_container_view(
-                                        window_tab_data.clone(),
-                                        workspace.clone(),
-                                        is_side_active(false),
-                                        left_editor,
-                                    )
-                                    .debug_name("Left Editor"),
-                                )
-                                .on_event_cont(listener::PointerDown, move |_, _| {
-                                    focus_right.set(false);
-                                })
-                                .style(move |s| {
-                                    s.height_full()
-                                        .flex_grow(1.0f32)
-                                        .flex_basis(0.0)
-                                        .border_right(1.0)
-                                        .border_color(
-                                            config
-                                                .get()
-                                                .color(LapceColor::LAPCE_BORDER),
-                                        )
-                                }),
-                            Stack::new()
-                                .children(
-                                    editor_container_view(
-                                        window_tab_data.clone(),
-                                        workspace.clone(),
-                                        is_side_active(true),
-                                        right_editor,
-                                    )
-                                    .debug_name("Right Editor"),
-                                )
-                                .on_event_cont(listener::PointerDown, move |_, _| {
-                                    focus_right.set(true);
-                                })
-                                .style(|s| {
-                                    s.height_full().flex_grow(1.0f32).flex_basis(0.0)
-                                }),
-                            diff_show_more_section_view(&diff_editor_data),
-                            find_bars,
-                        ))
-                        .style(|s: Style| s.size_full())
-                        .into_any()
+                if let Some(diff) = diff_editor_data {
+                    diff.follow_view(move || in_front.get() == Some(id));
+                    DiffTab::new(window_tab_data.clone(), diff).into_any()
                 } else {
                     Label::new("empty diff editor").into_any()
                 }
@@ -4538,15 +4431,13 @@ fn window(window_data: WindowData) -> impl View {
             let workbench_command = window_tab.common.workbench_command;
             let lapce_command = window_tab.common.lapce_command;
             let internal_command = window_tab.common.internal_command;
-            let quit_key = window_tab
-                .common
-                .keypress
-                .with_untracked(|keypress| keypress.menu_key("quit"))
-                .filter(|_| cfg!(target_os = "macos"));
             let edit = move |command| {
                 internal_command.send(InternalCommand::EditInFocus { command })
             };
-            window_menu(lapce_command, workbench_command, edit, quit_key)
+            window_tab.common.keypress.with_untracked(|keys| {
+                let keys = cfg!(target_os = "macos").then_some(keys);
+                window_menu(lapce_command, workbench_command, edit, keys)
+            })
         } else {
             Menu::new()
         }
@@ -5119,11 +5010,28 @@ pub const EDIT_MENU: [(&str, EditCommand); 5] = [
     ("Redo", EditCommand::Redo),
 ];
 
+/// The entries of macOS that hide and show apps, with the system's own keys and words.
+pub(crate) fn hide_entries(
+    mut menu: Submenu,
+    keys: Option<&KeyPressData>,
+) -> Submenu {
+    // The bar takes their keys before the keymap sees them, and they can't be without.
+    let is_taken = |key| keys.is_some_and(|keys| keys.is_taken(key));
+    if !is_taken("Meta+h") {
+        menu = menu.predefined(&PredefinedMenuItem::hide(None));
+    }
+    if !is_taken("Meta+Alt+h") {
+        menu = menu.predefined(&PredefinedMenuItem::hide_others(None));
+    }
+    menu.predefined(&PredefinedMenuItem::show_all(None))
+}
+
+/// `keys` are for the menu bar of macOS alone, as other systems show no keys.
 pub fn window_menu(
     lapce_command: Listener<LapceCommand>,
     workbench_command: Listener<LapceWorkbenchCommand>,
     edit: impl Fn(EditCommand) + Clone + 'static,
-    quit_key: Option<Accelerator>,
+    keys: Option<&KeyPressData>,
 ) -> Menu {
     Menu::new()
         .submenu("Lapce", |s| {
@@ -5148,24 +5056,19 @@ pub fn window_menu(
                         })
                     })
                 })
-                .separator()
-                .item("Quit Lapce", |i| {
-                    let item = i.action(move || {
-                        workbench_command.send(LapceWorkbenchCommand::Quit);
-                    });
-                    match quit_key {
-                        Some(key) => item.accelerator(key),
-                        None => item,
-                    }
-                });
+                .separator();
             if cfg!(target_os = "macos") {
-                menu = menu
-                    .separator()
-                    .item("Hide Lapce", |i| i)
-                    .item("Hide Others", |i| i)
-                    .item("Show All", |i| i)
+                menu = hide_entries(menu, keys).separator();
             }
-            menu
+            menu.item("Quit Lapce", |i| {
+                let item = i.action(move || {
+                    workbench_command.send(LapceWorkbenchCommand::Quit);
+                });
+                match keys.and_then(|keys| keys.menu_key("quit")) {
+                    Some(key) => item.accelerator(key),
+                    None => item,
+                }
+            })
         })
         .separator()
         .submenu("File", |s| {

@@ -238,7 +238,7 @@ impl EditorTabChild {
                         DocContent::File { path, .. } => {
                             Some((path, confirmed, is_pristine, doc.disk_mark()))
                         }
-                        DocContent::Local => None,
+                        DocContent::Local | DocContent::Both { .. } => None,
                         DocContent::History(_) => None,
                         DocContent::Scratch { name, .. } => {
                             Some((PathBuf::from(name), confirmed, is_pristine, ""))

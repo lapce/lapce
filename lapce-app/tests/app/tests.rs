@@ -1453,6 +1453,54 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_caret_in_the_old_text_goes_to_the_line_beside_it", crate::review_files::a_caret_in_the_old_text_goes_to_the_line_beside_it),
     Test::headless_only("a_jump_back_goes_to_the_line_of_a_file_that_has_turned", crate::review_files::a_jump_back_goes_to_the_line_of_a_file_that_has_turned),
     Test::headless_only("git_is_asked_for_the_files_in_sight_alone", crate::review_files::git_is_asked_for_the_files_in_sight_alone),
+    Test::headless_only("s_goes_round_the_views_with_the_caret_on_its_line", crate::unified::s_goes_round_the_views_with_the_caret_on_its_line),
+    Test::headless_only("a_press_on_the_path_of_a_side_brings_the_keys_there", crate::unified::a_press_on_the_path_of_a_side_brings_the_keys_there),
+    Test::headless_only("a_press_of_the_switch_leaves_the_caret_on_the_old_side", crate::unified::a_press_of_the_switch_leaves_the_caret_on_the_old_side),
+    Test::headless_only("s_brings_the_note_where_there_is_no_difference", crate::unified::s_brings_the_note_where_there_is_no_difference),
+    Test::headless_only("a_new_and_a_deleted_file_have_one_column_whatever_is_chosen", crate::unified::a_new_and_a_deleted_file_have_one_column_whatever_is_chosen),
+    Test::headless_only("a_deleted_file_that_is_back_has_two_sides_again", crate::unified::a_deleted_file_that_is_back_has_two_sides_again),
+    Test::headless_only("the_caret_stays_on_its_line_while_a_side_changes", crate::unified::the_caret_stays_on_its_line_while_a_side_changes),
+    Test::headless_only("edits_at_random_leave_the_column_of_its_sides", crate::unified::edits_at_random_leave_the_column_of_its_sides),
+    Test::headless_only("a_number_of_a_line_is_the_files_and_a_removed_line_says_so", crate::unified::a_number_of_a_line_is_the_files_and_a_removed_line_says_so),
+    Test::headless_only("a_server_is_asked_for_the_files_line_and_not_from_a_removed_one", crate::unified::a_server_is_asked_for_the_files_line_and_not_from_a_removed_one),
+    Test::headless_only("unsaved_text_stays_with_the_tab_in_every_view", crate::unified::unsaved_text_stays_with_the_tab_in_every_view),
+    Test::headless_only("a_key_that_writes_in_one_column_offers_the_file", crate::unified::a_key_that_writes_in_one_column_offers_the_file),
+    Test::headless_only("no_command_edits_in_one_column", crate::unified::no_command_edits_in_one_column),
+    Test::headless_only("a_copy_over_both_sides_has_their_lines_alone", crate::unified::a_copy_over_both_sides_has_their_lines_alone),
+    Test::headless_only("a_word_is_found_in_a_removed_line_too", crate::unified::a_word_is_found_in_a_removed_line_too),
+    Test::headless_only("a_search_and_carets_in_one_column_do_not_go_along_to_another_file", crate::unified::a_search_and_carets_in_one_column_do_not_go_along_to_another_file),
+    Test::headless_only("each_column_has_the_find_bar_over_it", crate::unified::each_column_has_the_find_bar_over_it),
+    Test::headless_only("the_keys_of_a_find_field_go_along_and_leave_the_view_before", crate::unified::the_keys_of_a_find_field_go_along_and_leave_the_view_before),
+    Test::headless_only("a_view_that_comes_back_waits_for_nothing", crate::unified::a_view_that_comes_back_waits_for_nothing),
+    Test::headless_only("what_the_full_file_shows_is_hidden_again_after_it", crate::unified::what_the_full_file_shows_is_hidden_again_after_it),
+    Test::headless_only("a_text_of_any_shape_is_shown_in_one_column", crate::unified::a_text_of_any_shape_is_shown_in_one_column),
+    Test::headless_only("the_view_is_the_window_tabs_and_is_there_after_a_restart", crate::unified::the_view_is_the_window_tabs_and_is_there_after_a_restart),
+    Test::headless_only("a_file_from_the_list_in_one_column_becomes_the_file_with_review_off", crate::unified::a_file_from_the_list_in_one_column_becomes_the_file_with_review_off),
+    Test::headless_only("a_long_file_lays_out_what_is_shown_alone", crate::unified::a_long_file_lays_out_what_is_shown_alone),
+    Test::headless_only("the_switch_shows_the_view_that_is_chosen", crate::unified::the_switch_shows_the_view_that_is_chosen),
+    Test::headless_only("a_split_goes_on_with_the_same_lines_in_one_column", crate::unified::a_split_goes_on_with_the_same_lines_in_one_column),
+    Test::headless_only("a_press_of_the_switch_brings_its_group_in_front", crate::unified::a_press_of_the_switch_brings_its_group_in_front),
+    Test::headless_only("a_renamed_file_and_a_problem_in_it_are_in_one_column", crate::unified::a_renamed_file_and_a_problem_in_it_are_in_one_column),
+    Test::headless_only("the_path_is_that_of_the_file_that_came_last_to_the_tab", crate::unified::the_path_is_that_of_the_file_that_came_last_to_the_tab),
+    Test::headless_only("the_one_column_goes_along_to_another_group_of_tabs", crate::unified::the_one_column_goes_along_to_another_group_of_tabs),
+    Test::headless_only("the_full_file_begins_with_the_line_below_hidden_ones", crate::unified::the_full_file_begins_with_the_line_below_hidden_ones),
+    Test::headless_only("the_caret_keeps_its_height_far_into_a_wrapped_line", crate::unified::the_caret_keeps_its_height_far_into_a_wrapped_line),
+    Test::headless_only("a_change_opens_with_the_caret_on_its_first_row", crate::unified::a_change_opens_with_the_caret_on_its_first_row),
+    Test::headless_only("a_tab_behind_another_takes_the_view_once_it_is_in_front", crate::unified::a_tab_behind_another_takes_the_view_once_it_is_in_front),
+    Test::headless_only("the_place_in_the_status_bar_is_the_files", crate::unified::the_place_in_the_status_bar_is_the_files),
+    Test::headless_only("a_file_without_text_to_compare_keeps_its_view_and_says_why", crate::unified::a_file_without_text_to_compare_keeps_its_view_and_says_why),
+    Test::headless_only("the_line_ending_is_not_changed_in_one_column", crate::unified::the_line_ending_is_not_changed_in_one_column),
+    Test::headless_only("a_hover_is_told_of_the_files_line", crate::unified::a_hover_is_told_of_the_files_line),
+    Test::headless_only("the_line_below_hidden_ones_is_the_first_after_one_column", crate::unified::the_line_below_hidden_ones_is_the_first_after_one_column),
+    Test::headless_only("the_mode_goes_along_to_the_other_view", crate::unified::the_mode_goes_along_to_the_other_view),
+    Test::headless_only("one_column_opens_where_the_file_and_the_session_were", crate::unified::one_column_opens_where_the_file_and_the_session_were),
+    Test::headless_only("a_place_to_the_right_stays_in_every_view", crate::unified::a_place_to_the_right_stays_in_every_view),
+    Test::headless_only("a_caret_whose_line_goes_is_on_the_line_above_it", crate::unified::a_caret_whose_line_goes_is_on_the_line_above_it),
+    Test::headless_only("each_change_in_view_has_its_colour", crate::unified::each_change_in_view_has_its_colour),
+    Test::headless_only("colours_that_come_later_are_in_one_column_too", crate::unified::colours_that_come_later_are_in_one_column_too),
+    Test::headless_only("the_note_tells_why_one_column_takes_no_edit", crate::unified::the_note_tells_why_one_column_takes_no_edit),
+    Test::headless_only("the_note_says_that_the_file_of_one_column_is_not_on_disk", crate::unified::the_note_says_that_the_file_of_one_column_is_not_on_disk),
+    Test::headless_only("a_breakpoint_is_on_the_files_line_in_one_column", crate::breakpoints::a_breakpoint_is_on_the_files_line_in_one_column),
     Test::headless_only("a_caret_keeps_its_height_when_a_file_opens_in_front_of_its_difference", crate::review_files::a_caret_keeps_its_height_when_a_file_opens_in_front_of_its_difference),
     Test::headless_only("a_caret_far_into_a_wrapped_line_keeps_its_height_at_each_turn", crate::review_files::a_caret_far_into_a_wrapped_line_keeps_its_height_at_each_turn),
     Test::headless_only("the_line_below_hidden_ones_is_the_first_of_the_file", crate::review_files::the_line_below_hidden_ones_is_the_first_of_the_file),
@@ -1506,6 +1554,12 @@ pub const ALL: &[Test] = &[
     Test::headless_only("quit_counts_the_text_that_waits", crate::no_folder::quit_counts_the_text_that_waits),
     Test::headless_only("a_folders_window_closed_beside_another_keeps_its_unsaved_text", crate::no_folder::a_folders_window_closed_beside_another_keeps_its_unsaved_text),
     Test::headless_only("a_window_without_a_folder_closed_beside_another_leaves_its_unsaved_text", crate::no_folder::a_window_without_a_folder_closed_beside_another_leaves_its_unsaved_text),
+    #[cfg(target_os = "macos")]
+    Test::headless_only("the_menu_bar_opens_a_window_when_there_is_none", crate::no_folder::the_menu_bar_opens_a_window_when_there_is_none),
+    #[cfg(target_os = "macos")]
+    Test::headless_only("the_menu_bar_quits_when_there_is_no_window", crate::no_folder::the_menu_bar_quits_when_there_is_no_window),
+    #[cfg(target_os = "macos")]
+    Test::headless_only("the_menu_bar_without_a_window_has_the_keys_of_the_keymap", crate::no_folder::the_menu_bar_without_a_window_has_the_keys_of_the_keymap),
     #[cfg(target_os = "macos")]
     Test::headless_only("the_last_window_closed_leaves_its_unsaved_text_to_the_next", crate::no_folder::the_last_window_closed_leaves_its_unsaved_text_to_the_next),
     Test::headless_only("an_update_with_nothing_unsaved_asks_nothing", crate::restarting::an_update_with_nothing_unsaved_asks_nothing),
@@ -1596,6 +1650,12 @@ pub const ALL: &[Test] = &[
     Test::headless_only("the_menu_bar_has_no_key_that_quit_has_under_a_condition", crate::quit::the_menu_bar_has_no_key_that_quit_has_under_a_condition),
     #[cfg(target_os = "macos")]
     Test::headless_only("the_menu_bar_has_no_key_that_quit_has_in_one_mode", crate::quit::the_menu_bar_has_no_key_that_quit_has_in_one_mode),
+    #[cfg(target_os = "macos")]
+    Test::headless_only("the_menu_bar_has_the_systems_entries_that_hide_apps", crate::quit::the_menu_bar_has_the_systems_entries_that_hide_apps),
+    #[cfg(target_os = "macos")]
+    Test::headless_only("the_menu_bar_leaves_the_keys_of_hiding_to_the_commands_that_have_them", crate::quit::the_menu_bar_leaves_the_keys_of_hiding_to_the_commands_that_have_them),
+    #[cfg(target_os = "macos")]
+    Test::headless_only("the_menu_bar_without_a_window_leaves_the_key_of_hiding_too", crate::quit::the_menu_bar_without_a_window_leaves_the_key_of_hiding_too),
     #[cfg(target_os = "macos")]
     Test::headless_only("the_menu_bar_has_the_key_of_quit", crate::quit::the_menu_bar_has_the_key_of_quit),
     #[cfg(target_os = "macos")]
@@ -4622,7 +4682,12 @@ fn an_open_settings_list_closes_when_neither_it_nor_its_box_has_the_focus() {
     );
     let next = focused_id(&mut lapce);
     assert!(in_settings(&lapce.snapshot(), next), "Tab from the list");
-    let below = focused_bounds(&mut lapce).1 - the_box.y1;
+    // Tab scrolls to the next setting, and the box goes with the page.
+    lapce.settle();
+    let outline = lapce.snapshot();
+    let the_box = find_node(&outline, "ComboBox \"Core: Color Theme\"");
+    let (_, y, _, h) = the_box.and_then(bounds).unwrap();
+    let below = focused_bounds(&mut lapce).1 - (y + h);
     assert!((0.0..200.0).contains(&below), "{below} below the box");
 }
 
@@ -11197,7 +11262,8 @@ fn color_theme_dropdown(outline: &str) -> (f64, f64) {
 
 /// Opens the "Core: Color Theme" dropdown and returns its list's left and right edges.
 fn open_color_theme_list(lapce: &mut Lapce) -> (f64, f64) {
-    lapce.scroll_into_view("Label value=\"Lapce Dark\"");
+    // The whole box: Tab to one that is cut off scrolls the page, which closes the list.
+    lapce.scroll_into_view("ComboBox \"Core: Color Theme\"");
     lapce.settle();
     lapce.click_node("Label value=\"Lapce Dark\"");
     lapce.settle();

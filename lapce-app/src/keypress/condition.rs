@@ -64,6 +64,9 @@ pub enum Condition {
     /// Review is on, and the focus is in the text of a file.
     #[strum(serialize = "review_on")]
     ReviewOn,
+    /// The focus is in a difference.
+    #[strum(serialize = "diff_focus")]
+    DiffFocus,
     #[strum(serialize = "file_explorer_focus")]
     FileExplorerFocus,
     #[strum(serialize = "panel_focus")]

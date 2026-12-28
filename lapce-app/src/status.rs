@@ -12,6 +12,7 @@ use floem::{
     views::{Decorators, Label, Stack, Svg},
 };
 use indexmap::IndexMap;
+use lapce_core::buffer::rope_text::RopeText;
 use lapce_core::mode::{Mode, VisualMode};
 use lsp_types::{DiagnosticSeverity, ProgressToken};
 
@@ -19,7 +20,7 @@ use crate::{
     app::clickable_icon_with_state,
     command::LapceWorkbenchCommand,
     config::{LapceConfig, color::LapceColor, icon::LapceIcons},
-    editor::EditorData,
+    editor::{EditorData, diff_rows::Side},
     keyed_stack::keyed_stack,
     listener::Listener,
     palette::kind::PaletteKind,
@@ -410,8 +411,26 @@ pub fn status(
                                 .buffer
                                 .with(|buffer| cursor.get_line_col_char(buffer))
                             {
+                                let doc = editor.doc_signal().get();
+                                let place = doc
+                                    .both()
+                                    .and_then(|both| both.table.place(line));
+                                let character = match (doc.both(), place) {
+                                    (Some(both), Some((side, line))) => {
+                                        let buffer = both.doc(side).buffer;
+                                        buffer.with(|buffer| {
+                                            buffer.offset_of_line_col(line, column)
+                                        })
+                                    }
+                                    _ => character,
+                                };
+                                let (line, removed) = match place {
+                                    Some((Side::Left, line)) => (line, " (removed)"),
+                                    Some((Side::Right, line)) => (line, ""),
+                                    None => (line, ""),
+                                };
                                 status = format!(
-                                    "Ln {}, Col {}, Char {}",
+                                    "Ln {}{removed}, Col {}, Char {}",
                                     line + 1,
                                     column + 1,
                                     character,
@@ -442,10 +461,10 @@ pub fn status(
                             palette_clone.run(PaletteKind::Line);
                         },
                     );
-                    let palette_clone = palette.clone();
                     let line_ending_info = status_text(config, editor, move || {
                         if let Some(editor) = editor.get() {
-                            let doc = editor.doc_signal().get();
+                            editor.doc_signal().track();
+                            let doc = editor.file_doc();
                             doc.buffer.with(|b| b.line_ending()).as_str()
                         } else {
                             ""
@@ -454,13 +473,16 @@ pub fn status(
                     .on_event_stop(
                         listener::Click,
                         move |_, _| {
-                            palette_clone.run(PaletteKind::LineEnding);
+                            let command =
+                                LapceWorkbenchCommand::ChangeFileLineEnding;
+                            workbench_command.send(command);
                         },
                     );
                     let palette_clone = palette.clone();
                     let language_info = status_text(config, editor, move || {
                         if let Some(editor) = editor.get() {
-                            let doc = editor.doc_signal().get();
+                            editor.doc_signal().track();
+                            let doc = editor.file_doc();
                             doc.syntax().with(|s| s.language.name())
                         } else {
                             "unknown"
@@ -542,7 +564,12 @@ fn status_text<S: std::fmt::Display + 'static>(
             .map(|editor| {
                 editor.doc_signal().get().content.with(|c| {
                     use crate::doc::DocContent;
-                    matches!(c, DocContent::File { .. } | DocContent::Scratch { .. })
+                    matches!(
+                        c,
+                        DocContent::File { .. }
+                            | DocContent::Scratch { .. }
+                            | DocContent::Both { .. }
+                    )
                 })
             })
             .unwrap_or(false)

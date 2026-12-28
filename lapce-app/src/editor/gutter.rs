@@ -10,7 +10,7 @@ use im::HashMap;
 use lapce_core::{buffer::rope_text::RopeText, mode::Mode};
 use serde::{Deserialize, Serialize};
 
-use super::{EditorData, view::changes_colors_screen};
+use super::{EditorData, unified::Both, view::changes_colors_screen};
 use crate::config::{LapceConfig, color::LapceColor};
 
 pub struct EditorGutterView {
@@ -18,6 +18,29 @@ pub struct EditorGutterView {
     editor: EditorData,
     width: f64,
     gutter_padding_right: Memo<f32>,
+}
+
+/// Between the numbers of the two sides.
+pub const NUMBERS_APART: f64 = 16.0;
+
+/// The style of the numbers.
+fn number_attrs(config: &LapceConfig) -> AttrsList {
+    let family: Vec<FamilyOwned> =
+        FamilyOwned::parse_list(&config.editor.font_family).collect();
+    AttrsList::new(
+        Attrs::new()
+            .family(&family)
+            .color(config.color(LapceColor::EDITOR_DIM))
+            .font_size(config.editor.font_size() as f32),
+    )
+}
+
+/// How wide the numbers of one side are beside the text of both.
+pub fn numbers_width(both: &Both, config: &LapceConfig) -> f64 {
+    let mut widest = TextLayout::new();
+    let lines = both.most_lines().to_string();
+    widest.set_text(&lines, number_attrs(config), None);
+    widest.size().width
 }
 
 pub fn editor_gutter_view(
@@ -159,6 +182,11 @@ impl View for EditorGutterView {
             && mode != Mode::Insert
             && kind_is_normal;
 
+        let both = self.editor.doc().both();
+        let old_end = both.as_ref().map(|both| {
+            let end = self.width - self.gutter_padding_right.get_untracked() as f64;
+            end - numbers_width(both, &config) - NUMBERS_APART
+        });
         screen_lines.with_untracked(|screen_lines| {
             for (line, y) in screen_lines.iter_lines_y() {
                 // If it ends up outside the bounds of the file, stop trying to display line numbers
@@ -166,40 +194,33 @@ impl View for EditorGutterView {
                     break;
                 }
 
-                let text = if show_relative {
-                    if line == current_line {
-                        line + 1
-                    } else {
-                        line.abs_diff(current_line)
+                let end =
+                    self.width - self.gutter_padding_right.get_untracked() as f64;
+                let mut draw = |number: usize, end: f64| {
+                    let attrs = match line == current_line {
+                        true => &current_line_attrs_list,
+                        false => &attrs_list,
+                    };
+                    let mut text_layout = TextLayout::new();
+                    text_layout.set_text(&number.to_string(), attrs.clone(), None);
+                    let size = text_layout.size();
+                    let y = y + (line_height - size.height) / 2.0 - viewport.y0;
+                    let at = Point::new((end - size.width).max(0.0), y);
+                    text_layout.draw(cx, at);
+                };
+                if let Some(both) = &both {
+                    let numbers = both.table.numbers(line);
+                    let ends = [old_end.unwrap_or(end), end];
+                    for (number, end) in numbers.into_iter().zip(ends) {
+                        if let Some(number) = number {
+                            draw(number + 1, end);
+                        }
                     }
+                } else if show_relative && line != current_line {
+                    draw(line.abs_diff(current_line), end);
                 } else {
-                    line + 1
+                    draw(line + 1, end);
                 }
-                .to_string();
-
-                let mut text_layout = TextLayout::new();
-                if line == current_line {
-                    text_layout.set_text(
-                        &text,
-                        current_line_attrs_list.clone(),
-                        None,
-                    );
-                } else {
-                    text_layout.set_text(&text, attrs_list.clone(), None);
-                }
-                let size = text_layout.size();
-                let height = size.height;
-
-                text_layout.draw(
-                    cx,
-                    Point::new(
-                        (self.width
-                            - size.width
-                            - self.gutter_padding_right.get_untracked() as f64)
-                            .max(0.0),
-                        y + (line_height - height) / 2.0 - viewport.y0,
-                    ),
-                );
             }
         });
 
