@@ -410,8 +410,8 @@ fn related_view(
                         .map(|f| {
                             format!(
                                 "{f} [{}, {}]: ",
-                                related.location.range.start.line,
-                                related.location.range.start.character
+                                related.location.range.start.line + 1,
+                                related.location.range.start.character + 1
                             )
                         })
                         .unwrap_or_default();
