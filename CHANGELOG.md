@@ -135,6 +135,7 @@
 - Tell language servers of a renamed file
 - Fix every language server being sent the changes to files of every language: each hears of its own now
 - Fix a word typed before its language server was ready having no completion: the server is asked once it is there
+- Ctrl+Space, or Cmd+I on macOS and Ctrl+I elsewhere, asks for completions at the caret, also where no word is. The keys were bound and did nothing
 - Fix what waits for a language server going on for ever when the server dies, and the errors that a plugin reported itself staying after it has stopped
 - Fix a file open in two splits losing the caret of one of them on a restart
 - Fix a tab that was not looked at between two restarts opening at the top of its file, with the caret out of sight
