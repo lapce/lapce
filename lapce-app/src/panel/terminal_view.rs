@@ -353,6 +353,8 @@ fn terminal_tab_split(
                         terminal.run_debug.read_only(),
                         terminal_panel_data,
                         terminal.launch_error,
+                        terminal.composed,
+                        terminal.input_method_area.clone(),
                         internal_command,
                         workspace.clone(),
                     );

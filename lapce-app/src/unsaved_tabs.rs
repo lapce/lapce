@@ -259,6 +259,8 @@ mod tests {
                 was_on_disk: true,
                 text_from: None,
             }),
+            origin: Default::default(),
+            file: None,
         });
         assert!(diff.is_unsaved());
         let local = LapceWorkspaceType::Local;

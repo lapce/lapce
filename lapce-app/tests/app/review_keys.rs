@@ -324,7 +324,8 @@ pub fn a_key_that_types_nothing_does_what_it_does_without_review() {
         ("Home", &["shift"]),
         ("PageDown", &[]),
     ];
-    let mut lapce = start(with_text());
+    let fixture = Fixture::new().file("a.txt", TEXT).git("main", &[]);
+    let mut lapce = start(fixture);
     open_confirmed(&mut lapce, "a.txt");
     let outcomes = |lapce: &mut Lapce| {
         let mut all = Vec::new();
@@ -692,18 +693,21 @@ pub fn a_press_while_a_difference_loads_passes_no_change() {
 }
 
 /// The file is there before its old text, and stands beside an empty one till then.
-/// `key` goes into the file, and is pressed `more` times while its old text is not there.
-fn press_before_the_old_text_is_there(key: char, more: usize, line: usize) {
+/// Shift+K goes into the file, and is pressed `more` times while its old text is not there.
+fn press_before_the_old_text_is_there(more: usize) {
     let mut lapce = start(two_changed_files());
     open_confirmed(&mut lapce, "b.txt");
+    open_confirmed(&mut lapce, "c.txt");
     turn_on(&mut lapce);
     lapce.wait_until_app("the files", |lapce| {
-        read_first_tab(lapce, |tab| tab.review.active_in_list().is_some())
+        read_first_tab(lapce, |tab| {
+            tab.review.beside_active(Step::Previous).is_some()
+        })
     });
     let old = |tab: &WindowTabData| tab.main_split.active_diff().unwrap().left.doc();
     // An answer to another version than the one there is now is dropped.
     let version = read_first_tab(&lapce, move |tab| {
-        tab.key_down(&key_event(key));
+        tab.key_down(&key_event('K'));
         let old = old(tab);
         assert!(!old.loaded());
         let content = old.content.get_untracked();
@@ -721,7 +725,7 @@ fn press_before_the_old_text_is_there(key: char, more: usize, line: usize) {
     });
     lapce.settle();
     for _ in 0..more {
-        press(&mut lapce, &key.to_string());
+        press(&mut lapce, "K");
         assert_eq!(told(&lapce), None);
     }
     read_first_tab(&lapce, move |tab| {
@@ -731,20 +735,56 @@ fn press_before_the_old_text_is_there(key: char, more: usize, line: usize) {
         let path = path.unwrap();
         old.show_version(DocHistory { path, version });
     });
-    place(&mut lapce, ("b.txt", true, line));
+    place(&mut lapce, ("b.txt", true, 59));
     assert_eq!(told(&lapce), None);
     lapce.settle();
     assert!(read_first_tab(&lapce, |tab| is_in_view(&active(tab))));
 }
 
+/// The caret goes to the last change at once, and shows no line on its way.
+pub fn a_file_entered_backwards_begins_with_its_hidden_lines() {
+    // More changes than the view has room for, the last one in line 160.
+    let text = |word: &str| -> String {
+        let line = |n: usize| match n % 20 == 0 && n <= 160 {
+            true => format!("{word} {n}\n"),
+            false => format!("a {n}\n"),
+        };
+        (1..=200).map(line).collect()
+    };
+    let fixture = Fixture::new()
+        .file("a.txt", &text("was"))
+        .file("c.txt", "as it was\n")
+        .git("main", &[("a.txt", &text("now"))]);
+    let mut lapce = start(fixture);
+    open_confirmed(&mut lapce, "c.txt");
+    turn_on(&mut lapce);
+    lapce.wait_until_app("the files", |lapce| {
+        read_first_tab(lapce, |tab| {
+            tab.review.beside_active(Step::Previous).is_some()
+        })
+    });
+    press(&mut lapce, "K");
+    place(&mut lapce, ("a.txt", true, 160));
+    lapce.settle();
+    let hidden = read_first_tab(&lapce, |tab| {
+        let diff = tab.main_split.active_diff().unwrap();
+        [&diff.left, &diff.right].map(|editor| {
+            let (rows, side) = editor.diff_rows().unwrap();
+            rows.with_untracked(|rows| [0, 89].map(|line| rows.hides(side, line)))
+        })
+    });
+    assert_eq!(hidden, [[true; 2]; 2]);
+    assert!(read_first_tab(&lapce, |tab| is_in_view(&active(tab))));
+}
+
 pub fn a_press_before_the_old_text_is_there_passes_no_change() {
-    press_before_the_old_text_is_there('J', 2, 2);
+    press_before_the_old_text_is_there(2);
 }
 
 /// The old side has its one line below all of the file's then, and its caret there takes the view
 /// to the end.
 pub fn the_last_change_of_a_file_is_shown_when_its_old_text_comes_late() {
-    press_before_the_old_text_is_there('K', 0, 59);
+    press_before_the_old_text_is_there(0);
 }
 
 /// It has no differences to go to, and none that are still to come.
@@ -832,15 +872,14 @@ pub fn the_note_has_a_button_into_the_next_file() {
     assert!(is_on(&lapce));
 }
 
-/// A file that is open as itself.
 pub fn the_next_change_from_a_file_is_in_its_difference_or_the_next_one() {
     let mut lapce = start(two_changed_files());
     open_confirmed(&mut lapce, "c.txt");
     open_confirmed(&mut lapce, "a.txt");
+    put_caret(&mut lapce, 0);
     turn_on(&mut lapce);
-    lapce.wait_until_app("the files", |lapce| {
-        read_first_tab(lapce, |tab| tab.review.active_in_list().is_some())
-    });
+    // It has turned on its line.
+    place(&mut lapce, ("a.txt", true, 1));
     press(&mut lapce, "J");
     place(&mut lapce, ("a.txt", true, 2));
 

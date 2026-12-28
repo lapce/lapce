@@ -1,4 +1,4 @@
-use std::{collections::HashMap, path::PathBuf, rc::Rc, sync::Arc};
+use std::{cell::Cell, collections::HashMap, path::PathBuf, rc::Rc, sync::Arc};
 
 use alacritty_terminal::{
     Term,
@@ -10,7 +10,7 @@ use alacritty_terminal::{
 use anyhow::anyhow;
 use floem::{
     event::{KeyEvent, PointerWheelEvent},
-    kurbo::Size,
+    kurbo::{Rect, Size},
     reactive::{RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
     ui_events::keyboard::{Key, Modifiers, NamedKey},
     views::editor::text::SystemClipboard,
@@ -40,6 +40,14 @@ use crate::{
     workspace::LapceWorkspace,
 };
 
+/// What an input method has composed and not given yet.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Composed {
+    pub text: String,
+    /// The bytes of `text` that the input method's cursor is at, if it shows one.
+    pub cursor: Option<(usize, usize)>,
+}
+
 #[derive(Clone, Debug)]
 pub struct TerminalData {
     pub scope: Scope,
@@ -51,6 +59,9 @@ pub struct TerminalData {
     pub visual_mode: RwSignal<VisualMode>,
     pub raw: RwSignal<Arc<RwLock<RawTerminal>>>,
     pub run_debug: RwSignal<Option<RunDebugProcess>>,
+    pub composed: RwSignal<Option<Composed>>,
+    /// Where the input method's window goes round, in the window, as the last paint told it.
+    pub input_method_area: Rc<Cell<Option<Rect>>>,
     pub common: Rc<CommonData>,
 }
 
@@ -302,6 +313,24 @@ impl KeyPressFocus for TerminalData {
             term.scroll_display(Scroll::Bottom);
         }
     }
+
+    fn ime_preedit(&self, text: &str, cursor: Option<(usize, usize)>) {
+        let is_taken =
+            !text.is_empty() && self.mode.get_untracked() == Mode::Terminal;
+        if is_taken {
+            let raw = self.raw.get_untracked();
+            raw.write().term.scroll_display(Scroll::Bottom);
+        }
+        self.composed.set(is_taken.then(|| Composed {
+            text: text.to_string(),
+            cursor,
+        }));
+    }
+
+    fn ime_commit(&self, text: &str) {
+        self.composed.set(None);
+        self.receive_char(text);
+    }
 }
 
 impl TerminalData {
@@ -345,6 +374,7 @@ impl TerminalData {
         let mode = cx.create_rw_signal(Mode::Terminal);
         let visual_mode = cx.create_rw_signal(VisualMode::Normal);
         let raw = cx.create_rw_signal(raw);
+        let composed = cx.create_rw_signal(None);
 
         Self {
             scope: cx,
@@ -357,6 +387,8 @@ impl TerminalData {
             visual_mode,
             common,
             launch_error,
+            composed,
+            input_method_area: Rc::default(),
         }
     }
 
@@ -666,7 +698,25 @@ impl TerminalData {
         raw.scroll_delta -= delta;
         let delta = (raw.scroll_delta / step) as i32;
         raw.scroll_delta -= delta as f64 * step;
-        if delta != 0 {
+        if delta == 0 {
+            return;
+        }
+        let mode = *raw.term.mode();
+        // The other screen has no lines above it, so a program on it gets the cursor keys.
+        let is_keys = mode
+            .contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL)
+            && !mode.intersects(TermMode::MOUSE_MODE | TermMode::VI);
+        if is_keys {
+            let plain = if mode.contains(TermMode::APP_CURSOR) {
+                'O'
+            } else {
+                '['
+            };
+            let key = if delta > 0 { 'A' } else { 'B' };
+            let keys =
+                format!("\x1b{plain}{key}").repeat(delta.unsigned_abs() as usize);
+            self.common.proxy.terminal_write(self.term_id, keys);
+        } else {
             let scroll = alacritty_terminal::grid::Scroll::Delta(delta);
             raw.term.scroll_display(scroll);
         }

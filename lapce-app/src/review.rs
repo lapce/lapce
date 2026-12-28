@@ -26,14 +26,16 @@ use serde::{Deserialize, Serialize};
 use self::{
     comment::{About, CommentSide},
     comment_store::WorkComments,
+    turn::{Compared, DiffOrigin},
 };
 use crate::{
-    command::InternalCommand,
     doc::{DocContent, DocHistory},
-    listener::Listener,
+    editor::diff::DiffEditorData,
     main_split::MainSplitData,
     panel::kind::PanelKind,
 };
+
+pub mod turn;
 
 /// The name that stands for what is not committed.
 pub const UNCOMMITTED: &str = "HEAD";
@@ -75,7 +77,6 @@ pub struct ReviewData {
     active_file: Memo<Option<PathBuf>>,
     main_split: MainSplitData,
     proxy: ProxyRpcHandler,
-    internal_command: Listener<InternalCommand>,
 }
 
 impl ReviewData {
@@ -143,7 +144,6 @@ impl ReviewData {
             step: cx.create_rw_signal(None),
             active_file,
             proxy: main_split.common.proxy.clone(),
-            internal_command: main_split.common.internal_command,
             main_split,
         }
     }
@@ -187,6 +187,7 @@ impl ReviewData {
             self.step.set(None);
         }
         self.is_answered.set(false);
+        self.main_split.reviewed.set(None);
         self.base.set(base.clone());
         self.proxy.review(base);
     }
@@ -217,7 +218,9 @@ impl ReviewData {
             }
         }
         self.main_split.follow_index();
-        self.review.set(Some(review.map(Arc::new)));
+        let review = review.map(Arc::new);
+        self.main_split.reviewed.set(review.clone().ok());
+        self.review.set(Some(review));
         self.is_answered.set(true);
         if let Some(step) = self.step.get_untracked() {
             self.step.set(None);
@@ -261,28 +264,14 @@ impl ReviewData {
         self.texts.with(|texts| texts.get(file).cloned().flatten())
     }
 
-    pub fn open(&self, file: &ReviewFile) {
-        if let Some(DocHistory { path: old, version }) = self.old_of(file) {
-            self.internal_command
-                .send(InternalCommand::OpenFileChanges {
-                    old,
-                    version,
-                    path: file.diff.path().clone(),
-                    is_left_out: file.left_out.is_some(),
-                });
-        }
-    }
-
-    /// What the text of `file` is compared with, or None where there is nothing to show.
-    pub fn old_of(&self, file: &ReviewFile) -> Option<DocHistory> {
-        let version = self.review.with_untracked(|review| match review {
-            Some(Ok(review)) => Some(version_of(review)),
+    /// Opens a file of the list. None where there is nothing to show.
+    pub fn open(&self, file: &ReviewFile) -> Option<DiffEditorData> {
+        let since = self.review.with_untracked(|review| match review {
+            Some(Ok(review)) => compared_with(review, file),
             _ => None,
         })?;
-        (!file.is_repository).then(|| DocHistory {
-            path: old_path(&file.diff).clone(),
-            version,
-        })
+        self.main_split
+            .open_changes(file.diff.path(), since, DiffOrigin::List)
     }
 
     /// Opens the file beside the active one in the list, once there is an answer.
@@ -378,6 +367,17 @@ fn place(path: &Path) -> impl Ord + '_ {
 
 fn find(files: &[ReviewFile], path: &Path) -> Result<usize, usize> {
     files.binary_search_by(|file| place(file.diff.path()).cmp(&place(path)))
+}
+
+/// What a file is compared with, or None where there is nothing to show.
+fn compared_with(review: &Review, file: &ReviewFile) -> Option<Compared> {
+    (!file.is_repository).then(|| Compared {
+        old: DocHistory {
+            path: old_path(&file.diff).clone(),
+            version: version_of(review),
+        },
+        is_left_out: file.left_out.is_some(),
+    })
 }
 
 fn old_path(diff: &FileDiff) -> &PathBuf {
