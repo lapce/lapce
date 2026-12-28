@@ -8,6 +8,7 @@
 //! drive the Lapce binary in a real window instead; that needs a display.
 
 mod brackets;
+mod breakpoints;
 mod caret;
 mod commit_box;
 mod diff;

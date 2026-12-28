@@ -8,7 +8,7 @@ use crate::{
     driver::{Fixture, Lapce, bounds, has_node, nodes},
     tests::{
         active_editor_text, open_a_diff_editor, open_confirmed, read_first_tab,
-        with_first_tab,
+        resized_window_layout, with_first_tab,
     },
 };
 
@@ -79,6 +79,19 @@ fn replaced_by_enter(
     let replace = text_in(lapce, |tab| tab.main_split.replace_editor.clone());
     assert_eq!(replace, with);
     all
+}
+
+pub fn a_click_in_the_text_beside_the_find_bar_goes_there() {
+    let mut lapce = on_a_txt("ab\ncd\n");
+    resized_window_layout(&mut lapce, 1200, 800);
+    find(&mut lapce, "cd");
+    let outline = lapce.snapshot();
+    let text = nodes(&outline).find(|n| n.starts_with("MultilineTextInput"));
+    let (left, top, _, _) = text.and_then(bounds).unwrap();
+    lapce.click_at(left + 200.0, top + 10.0);
+    lapce.settle();
+    lapce.type_text("x");
+    assert_eq!(active_editor_text(&lapce), "abx\ncd\n");
 }
 
 pub fn enter_in_the_replace_field_replaces_and_goes_to_the_next() {

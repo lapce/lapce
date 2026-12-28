@@ -1,9 +1,6 @@
 use crate::viewport::OnViewport;
 use floem::style::CustomStylable;
-use std::{
-    cell::Cell, cmp, collections::BTreeMap, ops::DerefMut, path::PathBuf, rc::Rc,
-    sync::Arc,
-};
+use std::{cell::Cell, cmp, ops::DerefMut, path::PathBuf, rc::Rc, sync::Arc};
 
 use floem::{
     IntoView, ParentView, Renderer, View, ViewId,
@@ -1537,13 +1534,14 @@ fn editor_gutter_breakpoint_view(
     i: usize,
     doc: DocSignal,
     daps: RwSignal<im::HashMap<DapId, DapData>>,
-    breakpoints: RwSignal<BTreeMap<PathBuf, BTreeMap<usize, LapceBreakpoint>>>,
     screen_lines: Memo<ScreenLines>,
+    rows: Memo<Vec<f64>>,
     common: Rc<CommonData>,
     icon_padding: f32,
 ) -> impl View {
     let hovered = RwSignal::new(false);
     let config = common.config;
+    let breakpoints = common.breakpoints;
     Stack::new()
         .children(
             Svg::new(move || config.get().ui_svg(LapceIcons::DEBUG_BREAKPOINT))
@@ -1557,11 +1555,9 @@ fn editor_gutter_breakpoint_view(
         )
         .on_event_stop(listener::Click, move |_, _| {
             let screen_lines = screen_lines.get_untracked();
-            let line = screen_lines.lines.get(i).map(|r| r.line).unwrap_or(0);
-            // let line = (viewport.get_untracked().y0
-            //     / config.get_untracked().editor.line_height() as f64)
-            //     .floor() as usize
-            //     + i;
+            let Some(line) = screen_lines.lines.get(i).map(|r| r.line) else {
+                return;
+            };
             let doc = doc.get_untracked();
             let offset = doc.buffer.with_untracked(|b| b.offset_of_line(line));
             if let Some(path) = doc.content.get_untracked().path() {
@@ -1631,7 +1627,10 @@ fn editor_gutter_breakpoint_view(
         })
         .style(move |s| {
             let config = config.get();
-            s.width(config.ui.icon_size() as f32 + icon_padding * 2.0)
+            let y = rows.with(|rows| rows.get(i).copied()).unwrap_or_default();
+            s.absolute()
+                .margin_top(y)
+                .width(config.ui.icon_size() as f32 + icon_padding * 2.0)
                 .height(config.editor.line_height() as f32)
                 .justify_center()
                 .items_center()
@@ -1653,12 +1652,18 @@ fn editor_gutter_breakpoints(
     let viewport = ed.viewport;
     let screen_lines = ed.screen_lines;
 
-    let num_display_lines = Memo::new(move |_| {
-        let screen_lines = screen_lines.get();
-        screen_lines.lines.len()
-        // let viewport = viewport.get();
-        // let line_height = config.get().editor.line_height() as f64;
-        // (viewport.height() / line_height).ceil() as usize + 1
+    // Where each line in view is, from the first row in view. A scroll of a plain file leaves it
+    // as it is, and so the rows' styles.
+    let rows = Memo::new(move |_| {
+        if doc.get().content.with(|content| content.path().is_none()) {
+            return Vec::new();
+        }
+        let line_height = config.get().editor.line_height() as f64;
+        let first = (viewport.get().y0 / line_height).floor() * line_height;
+        screen_lines.with(|lines| {
+            let lines = lines.iter_line_info();
+            lines.map(|line| (line.vline_y - first).round()).collect()
+        })
     });
 
     Clip::new()
@@ -1667,7 +1672,7 @@ fn editor_gutter_breakpoints(
                 .children((
                     keyed_stack(
                         move || {
-                            let num = num_display_lines.get();
+                            let num = rows.with(|rows| rows.len());
                             0..num
                         },
                         move |i| *i,
@@ -1676,15 +1681,15 @@ fn editor_gutter_breakpoints(
                                 i,
                                 doc,
                                 daps,
-                                breakpoints,
                                 screen_lines,
+                                rows,
                                 common.clone(),
                                 icon_padding,
                             )
                         },
                     )
                     .style(move |s| {
-                        s.absolute().flex_col().margin_top(
+                        s.absolute().margin_top(
                             -(viewport.get().y0
                                 % config.get().editor.line_height() as f64)
                                 as f32,
@@ -1730,13 +1735,15 @@ fn editor_gutter_breakpoints(
                                         },
                                     ),
                                 )
+                                .accessible_role(floem::accesskit::Role::Image)
+                                .accessible_label("Breakpoint")
                                 .style(move |s| {
                                     let config = config.get();
                                     let line_y = screen_lines
                                         .with(|s| s.info_for_line(line))
-                                        .map(|l| l.y)
-                                        .unwrap_or_default();
+                                        .map(|l| l.y);
                                     s.absolute()
+                                        .apply_if(line_y.is_none(), |s| s.hide())
                                         .width(
                                             config.ui.icon_size() as f32
                                                 + icon_padding * 2.0,
@@ -1745,12 +1752,14 @@ fn editor_gutter_breakpoints(
                                         .justify_center()
                                         .items_center()
                                         .margin_top(
-                                            line_y as f32 - viewport.get().y0 as f32,
+                                            line_y.unwrap_or_default() as f32
+                                                - viewport.get().y0 as f32,
                                         )
                                 })
                         },
                     )
-                    .style(|s| s.absolute().size_full()),
+                    // A click takes a mark away, which the row under it does.
+                    .style(|s| s.absolute().size_full().pointer_events_none()),
                 ))
                 .style(|s| s.size_full()),
         )
@@ -1783,7 +1792,8 @@ fn editor_gutter_code_lens_view(
         )
         .style(move |s| {
             let config = config.get();
-            s.padding(4.0)
+            s.pointer_events_auto()
+                .padding(4.0)
                 .border_radius(6.0)
                 .hover(|s| {
                     s.cursor(CursorStyle::Pointer).background(
@@ -2015,7 +2025,8 @@ fn editor_gutter_code_actions(
                 })
                 .style(move |s| {
                     let config = config.get();
-                    s.padding(4.0)
+                    s.pointer_events_auto()
+                        .padding(4.0)
                         .border_radius(6.0)
                         .hover(|s| {
                             s.cursor(CursorStyle::Pointer).background(
@@ -2123,7 +2134,8 @@ fn editor_gutter(
                         ))
                         .style(|s| s.size_full()),
                 )
-                .style(move |s| s.absolute().size_full()),
+                // It lies over the breakpoints.
+                .style(|s| s.absolute().size_full().pointer_events_none()),
         ))
         .on_event(listener::PointerWheel, move |cx, _| {
             crate::pointer::wheel_to_text(cx, &ed)
@@ -2803,9 +2815,11 @@ pub fn find_view(
                 .style(|s| s.width(50.0).min_width(0.0).flex_shrink(1000.0f32)),
         ))
         .style(move |s| {
+            // The text on both sides of the bar takes its clicks.
             s.absolute()
                 .margin_top(-1.0)
                 .width_full()
+                .pointer_events_none()
                 .apply_if(!find_visual.get(), |s| s.hide())
         })
 }
