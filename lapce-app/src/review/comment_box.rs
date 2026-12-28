@@ -194,21 +194,32 @@ impl IntoView for CommentButton {
         let editor = self.0;
         let config = editor.common.config;
         let viewport = editor.viewport();
-        let press = move || {
-            if let Some(line) = Self::line(&editor) {
-                editor.comment_on_line(line);
-            }
+        let button = move || {
+            let editor = editor.clone();
+            let press = move || {
+                if let Some(line) = Self::line(&editor) {
+                    editor.comment_on_line(line);
+                }
+            };
+            clickable_icon(
+                || LapceIcons::COMMENT,
+                press,
+                || false,
+                || false,
+                || "Comment",
+                config,
+            )
         };
-        let button = clickable_icon(
-            || LapceIcons::COMMENT,
-            press,
-            || false,
-            || false,
-            || "Comment",
-            config,
-        );
+        let is_there = Memo::new(move |_| top.with(Option::is_some));
         Stack::new()
-            .children((button,))
+            // Every editor has one, and few ever show it.
+            .children_from(
+                move || is_there.get(),
+                move |is_there| match is_there {
+                    true => button().into_any(),
+                    false => Empty::new().into_any(),
+                },
+            )
             .style(move |s| {
                 let Some(top) = top.get() else {
                     return s.hide();
