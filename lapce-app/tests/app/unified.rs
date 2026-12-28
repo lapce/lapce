@@ -746,16 +746,6 @@ pub fn a_search_and_carets_in_one_column_do_not_go_along_to_another_file() {
             });
             open_from_the_list(&mut lapce, name);
             is_shown(&mut lapce, name, front);
-            // One that no text it has shown is as long as.
-            with_first_tab(&mut lapce, |tab| {
-                let diff = active_diff(tab);
-                let one_column = diff.editors().last().unwrap().doc();
-                let affinity = CursorAffinity::Backward;
-                let far = SelRegion::new(1 << 20, 1 << 21, affinity, None);
-                one_column.find_result.occurrences.update(|found| {
-                    found.add_region(far);
-                });
-            });
             open_from_the_list(&mut lapce, "a.txt");
             is_shown(&mut lapce, "a.txt", Front::Both);
             assert_is_of_the_sides(&lapce);
@@ -770,6 +760,19 @@ pub fn a_search_and_carets_in_one_column_do_not_go_along_to_another_file() {
             });
         }
     }
+    // A place that is not of the text goes to its end.
+    with_first_tab(&mut lapce, |tab| {
+        let affinity = CursorAffinity::Backward;
+        let far = SelRegion::new(1 << 20, 1 << 21, affinity, None);
+        let occurrences = active(tab).doc().find_result.occurrences;
+        occurrences.update(|found| found.add_region(far));
+    });
+    write_from_outside(&mut lapce, "a.txt", &text("again", true));
+    lapce.wait_until_app("the edit", |lapce| {
+        read_first_tab(lapce, |tab| active(tab).text().to_string()).contains("again")
+    });
+    lapce.settle();
+    assert_is_of_the_sides(&lapce);
 }
 
 pub fn each_column_has_the_find_bar_over_it() {
