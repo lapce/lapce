@@ -229,9 +229,9 @@ fn bases_own(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::{
-        collections::BTreeSet,
+        collections::{BTreeMap, BTreeSet},
         fs,
         path::{Path, PathBuf},
         process::Command,
@@ -328,10 +328,63 @@ mod tests {
         }
     }
 
-    fn work_in(folder: &PathBuf) -> PieceOfWork {
-        piece_of_work(folder, &ReviewBase::Automatic)
-            .unwrap()
-            .unwrap()
+    /// The folder that all worktrees of `folder`'s repository have in common.
+    fn git_folder(folder: &Path) -> Option<PathBuf> {
+        let git = folder.ancestors().map(|above| above.join(".git"));
+        let git = git.into_iter().find(|git| git.exists())?;
+        if git.is_dir() {
+            return Some(git);
+        }
+        // Of a worktree it is a file that names its own folder in there.
+        let own = fs::read_to_string(git).unwrap();
+        let own = Path::new(own.trim().strip_prefix("gitdir: ").unwrap());
+        own.ancestors().nth(2).map(Path::to_path_buf)
+    }
+
+    /// All that is below `folder`: files with their texts, and folders.
+    pub(crate) fn contents(folder: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
+        let mut all = BTreeMap::new();
+        for entry in fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            let text = match path.is_dir() {
+                true => {
+                    all.extend(contents(&path));
+                    None
+                }
+                false => Some(fs::read(&path).unwrap()),
+            };
+            all.insert(path, text);
+        }
+        all
+    }
+
+    /// Claims that `folder` is as it was, and names what is not.
+    #[track_caller]
+    pub(crate) fn assert_is_as_before(
+        before: &BTreeMap<PathBuf, Option<Vec<u8>>>,
+        folder: &Path,
+    ) {
+        let now = contents(folder);
+        let paths: BTreeSet<_> = before.keys().chain(now.keys()).collect();
+        let is_other = |path: &&&PathBuf| before.get(**path) != now.get(**path);
+        let others: Vec<_> = paths.iter().filter(is_other).collect();
+        assert!(others.is_empty(), "a look has written {others:?}");
+    }
+
+    fn work_in(folder: &Path) -> PieceOfWork {
+        work_against(folder, &ReviewBase::Automatic).unwrap()
+    }
+
+    /// A look, which writes nothing into the repository.
+    #[track_caller]
+    fn work_against(folder: &Path, base: &ReviewBase) -> Option<PieceOfWork> {
+        let git = git_folder(folder);
+        let before = git.as_deref().map(contents);
+        let work = piece_of_work(folder, base).unwrap();
+        if let (Some(git), Some(before)) = (git, before) {
+            assert_is_as_before(&before, &git);
+        }
+        work
     }
 
     fn told(work: &PieceOfWork) -> Vec<String> {
@@ -367,7 +420,7 @@ mod tests {
 
         let folder = tempfile::tempdir().unwrap();
         let folder = folder.path().to_path_buf();
-        let work = piece_of_work(&folder, &ReviewBase::Automatic).unwrap();
+        let work = work_against(&folder, &ReviewBase::Automatic);
         assert_eq!(work, None);
         repo.git_in(&folder, "init -q -b first");
         assert_eq!(name(&work_in(&folder).name), "first", "without a commit");
@@ -502,7 +555,7 @@ mod tests {
         repo.git("switch -q -c one");
         assert_eq!(repo.before(), [head.clone()], "nothing says that it is");
         let base = ReviewBase::Named("trunk".into());
-        let work = piece_of_work(&repo.root, &base).unwrap().unwrap();
+        let work = work_against(&repo.root, &base).unwrap();
         assert_eq!(told(&work), ["trunk*", &head]);
         repo.git("remote add origin nowhere");
         repo.git("update-ref refs/remotes/origin/trunk HEAD");
@@ -510,7 +563,7 @@ mod tests {
         assert_eq!(repo.before(), ["trunk*", &head]);
         for base in ["origin/trunk", "HEAD"] {
             let base = ReviewBase::Named(base.into());
-            let work = piece_of_work(&repo.root, &base).unwrap().unwrap();
+            let work = work_against(&repo.root, &base).unwrap();
             assert_eq!(told(&work), ["trunk*", &head], "{base:?}");
         }
     }
@@ -535,32 +588,28 @@ mod tests {
         assert_eq!(until[..2], [repo.now, second]);
     }
 
-    fn files_in(folder: &Path) -> BTreeSet<PathBuf> {
-        let entries = fs::read_dir(folder).unwrap().flatten();
-        let below = |entry: fs::DirEntry| match entry.path() {
-            path if path.is_dir() => files_in(&path),
-            path => [path].into(),
-        };
-        entries.flat_map(below).collect()
-    }
-
     /// git goes on with a log that is there, and a branch cannot be named as the folder of one.
     #[test]
     fn a_look_makes_no_log() {
         let mut repo = Repo::new();
         repo.git("switch -q --orphan feature");
-        let git = repo.root.join(".git");
-        let before = files_in(&git);
         repo.work();
-        assert_eq!(files_in(&git), before);
         repo.git("checkout -q -b feature/one");
         repo.commit();
-
         repo.git("config core.logAllRefUpdates false");
-        fs::remove_dir_all(git.join("logs")).unwrap();
-        let before = files_in(&git);
+        fs::remove_dir_all(repo.root.join(".git/logs")).unwrap();
         repo.work();
-        assert_eq!(files_in(&git), before);
+        repo.git("checkout -q --detach");
+        repo.work();
+    }
+
+    #[test]
+    fn packed_references_are_as_good_as_others() {
+        let mut repo = Repo::new();
+        let head = repo.head();
+        repo.git("switch -q -c work");
+        repo.git("pack-refs --all");
+        assert_eq!(repo.before(), ["main*", &head]);
     }
 
     #[test]
