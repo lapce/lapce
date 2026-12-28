@@ -57,6 +57,8 @@
 - Fix the two sides of a diff, its line numbers and its colours coming apart where a line wraps, and its last lines being out of reach
 - Fix lines of a diff being hidden again at every edit after they were expanded
 - Fix a scroll bar under text that is wrapped to the editor's width
+- Fix the last letters of a full line lying under the scroll bar in text that is wrapped to the editor's width
+- Fix a double click whose pointer moves a little selecting only a part of the word. A drag from a double click goes on by words, and from a triple click by lines
 - Fix the caret being out of sight at every other letter in a commit message higher than its box
 - Fix the caret being out of sight in a split that is lower than `cursor-surrounding-lines` asks for
 - Fix the scroll bar and the end of a file whose lines are wrapped lagging behind while it is scrolled

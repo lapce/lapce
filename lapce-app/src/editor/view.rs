@@ -88,6 +88,25 @@ pub(super) const MIN_WRAPPED_WIDTH: f32 = 100.0;
 /// How far right of the view's edge the text begins: a caret at its start needs that much.
 const TEXT_FROM: f64 = 1.0;
 
+/// How wide the vertical scroll bar is, which is drawn over the text. A local text has none.
+const BAR_WIDTH: f64 = 10.0;
+
+/// How much of the view's right edge is not for text.
+fn right_of_text(editor: &EditorData) -> f64 {
+    let is_local = editor.doc().content.with_untracked(|c| c.is_local());
+    if is_local {
+        TEXT_FROM
+    } else {
+        TEXT_FROM + BAR_WIDTH
+    }
+}
+
+/// The least width of text that is wrapped at the view's: in a narrower one it scrolls sideways,
+/// and the caret at a row's end is before the scroll bar then too.
+fn least_wrapped_width(editor: &EditorData) -> f64 {
+    MIN_WRAPPED_WIDTH as f64 + right_of_text(editor) - TEXT_FROM
+}
+
 fn editor_wrap(config: &LapceConfig) -> WrapMethod {
     match config.editor.wrap_style {
         WrapStyle::None => WrapMethod::None,
@@ -410,7 +429,7 @@ impl EditorView {
     /// The part of the content that the view shows, up to its right edge.
     fn painted(&self) -> Rect {
         let viewport = self.viewport.get_untracked();
-        let x1 = viewport.x1 + TEXT_FROM;
+        let x1 = viewport.x1 + right_of_text(&self.editor);
         Rect { x1, ..viewport }
     }
 
@@ -873,8 +892,6 @@ impl EditorView {
         is_local: bool,
         config: Arc<LapceConfig>,
     ) {
-        const BAR_WIDTH: f64 = 10.0;
-
         if is_local {
             return;
         }
@@ -1186,7 +1203,7 @@ fn editor_content_size(e_data: &EditorData, viewport_size: Size) -> (f64, f64) {
 
     let width = if wrapped {
         // The text is as wide as its place, which the view's parent gives.
-        MIN_WRAPPED_WIDTH as f64
+        least_wrapped_width(e_data)
     } else if is_local {
         editor.max_line_width() + 10.0
     } else {
@@ -2295,7 +2312,7 @@ fn editor_content(
                     if wrapped {
                         s.inset_left(TEXT_FROM)
                             .inset_right(0.0)
-                            .min_width(MIN_WRAPPED_WIDTH)
+                            .min_width(e_data.with_untracked(least_wrapped_width))
                     } else {
                         s.margin_left(TEXT_FROM).min_width_full()
                     }
@@ -2337,8 +2354,8 @@ fn editor_content(
             })
             .unwrap_or(rect);
         // Text is wrapped at its width, and begins a pixel within the view. The caret at the end
-        // of a full row is in the view then.
-        let x1 = editor_viewport.x1 - TEXT_FROM;
+        // of a full row is in the view then, and before the scroll bar.
+        let x1 = editor_viewport.x1 - e_data.with_untracked(right_of_text);
         let editor_viewport = Rect {
             x1,
             ..editor_viewport
@@ -2386,9 +2403,9 @@ fn editor_content(
         };
         let rect = Rect::from_origin_size(
             (x, (vline * line_height) as f64),
-            (width, line_height as f64),
+            (width + TEXT_FROM, line_height as f64),
         )
-        .inflate(10.0, 0.0);
+        .inflate(BAR_WIDTH, 0.0);
 
         let viewport = at_first_line;
         let smallest_distance = (viewport.y0 - rect.y0)

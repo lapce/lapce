@@ -228,6 +228,14 @@ struct MovedAlong {
     to: RefCell<Option<Cursor>>,
 }
 
+/// What a double or a triple click selected. A drag after it goes on by words or lines.
+#[derive(Clone, Debug)]
+struct Clicked {
+    cursor: Cursor,
+    by_lines: bool,
+    rev: u64,
+}
+
 /// Shares data between cloned instances as long as the signals aren't swapped out.
 #[derive(Clone, Debug)]
 pub struct EditorData {
@@ -246,6 +254,7 @@ pub struct EditorData {
     /// Set to have the view go to the caret, if it is not in view.
     pub show_caret: RwSignal<()>,
     moved_along: Rc<MovedAlong>,
+    clicked: Rc<RefCell<Option<Clicked>>>,
     pub first_line: Rc<FirstLine>,
     pub common: Rc<CommonData>,
     pub sticky_header_info: RwSignal<StickyHeaderInfo>,
@@ -277,6 +286,7 @@ impl EditorData {
             diff_editor_id: cx.create_rw_signal(diff_editor_id),
             confirmed,
             moved_along: Rc::default(),
+            clicked: Rc::default(),
             first_line: Rc::default(),
             snippet: cx.create_rw_signal(None),
             inline_find: cx.create_rw_signal(None),
@@ -3171,8 +3181,10 @@ impl EditorData {
 
     #[instrument]
     fn left_click(&self, pointer_event: &PointerButtonEvent) {
-        match pointer_event.state.count {
+        let count = pointer_event.state.count;
+        match count {
             1 => {
+                self.clicked.take();
                 self.single_click(pointer_event);
             }
             2 => {
@@ -3183,6 +3195,63 @@ impl EditorData {
             }
             _ => {}
         }
+        if count == 2 || count == 3 {
+            self.clicked.replace(Some(Clicked {
+                cursor: self.cursor().get_untracked(),
+                by_lines: count == 3,
+                rev: self.doc().rev(),
+            }));
+        }
+    }
+
+    /// The cursor with what the click selected and the word or line at `offset`, for a drag from
+    /// the second or third press of a click.
+    fn dragged_from_click(&self, offset: usize, new_cursor: bool) -> Option<Cursor> {
+        let clicked = self.clicked.borrow().clone()?;
+        if clicked.rev != self.doc().rev() {
+            return None;
+        }
+        let mut cursor = clicked.cursor;
+        // The end of a selection in visual mode is on its last letter, and not behind it.
+        let (start, end, is_insert) = match &cursor.mode {
+            CursorMode::Insert(selection) => {
+                let region = selection.last_inserted()?;
+                (region.min(), region.max(), true)
+            }
+            CursorMode::Visual { start, end, .. } => {
+                (*start.min(end), *start.max(end), false)
+            }
+            CursorMode::Normal { .. } => return None,
+        };
+        let rope = self.editor.rope_text();
+        let (from, to) = if clicked.by_lines {
+            let line = rope.line_of_offset(offset);
+            (rope.offset_of_line(line), rope.offset_of_line(line + 1))
+        } else if is_insert && offset > start {
+            rope.select_word(rope.prev_grapheme_offset(offset, 1, start))
+        } else {
+            rope.select_word(offset)
+        };
+        let to = match is_insert {
+            true => to,
+            false => rope.prev_grapheme_offset(to, 1, from),
+        };
+        let (from, to) = if from < start {
+            (end, from)
+        } else if to > end {
+            (start, to)
+        } else {
+            return Some(cursor);
+        };
+        match &mut cursor.mode {
+            CursorMode::Insert(selection) => {
+                selection.last_inserted_mut()?.start = from;
+            }
+            CursorMode::Visual { start, .. } => *start = from,
+            CursorMode::Normal { .. } => {}
+        }
+        cursor.set_offset(to, CursorAffinity::Backward, true, new_cursor);
+        Some(cursor)
     }
 
     #[instrument]
@@ -3223,18 +3292,17 @@ impl EditorData {
             point = self.dragged_point(point);
         }
         let (offset, is_inside, _) = self.offset_of_point(mode, point);
-        if self.active().get_untracked()
-            && self.cursor().with_untracked(|c| c.offset()) != offset
-        {
-            self.cursor().update(|cursor| {
-                let affinity = cursor.affinity();
-                cursor.set_offset(
-                    offset,
-                    affinity,
-                    true,
-                    pointer_event.current.modifiers.alt(),
-                )
-            });
+        if self.active().get_untracked() {
+            let new_cursor = pointer_event.current.modifiers.alt();
+            let mut dragged = self.cursor().get_untracked();
+            if let Some(from_click) = self.dragged_from_click(offset, new_cursor) {
+                dragged = from_click;
+            } else if dragged.offset() != offset {
+                dragged.set_offset(offset, dragged.affinity(), true, new_cursor);
+            }
+            if self.cursor().with_untracked(|c| *c != dragged) {
+                self.cursor().set(dragged);
+            }
         }
         if self.common.hover.active.get_untracked() {
             let hover_editor_id = self.common.hover.editor_id.get_untracked();
