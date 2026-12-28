@@ -589,6 +589,9 @@ impl EditorData {
             }
         }
 
+        if *cmd == EditCommand::NormalMode {
+            cursor.motion_mode = None;
+        }
         self.set_cursor_after_edit(cursor);
         self.editor.register.set(register);
 

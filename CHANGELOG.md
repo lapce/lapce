@@ -143,6 +143,7 @@
 - Fix Lapce's windows having no icon of their own in a Wayland dock. On X11 the window class is `dev.lapce.lapce` now, no longer `lapce`
 - Fix a crash, or the terminals being closed, on moving the terminal panel to another side (<https://github.com/lapce/lapce/issues/3338>)
 - Fix Ctrl+W on Linux and Windows not closing the settings and the other tabs without an editor
+- Escape ends a `d`, `y`, `<` or `>` that waits for a motion
 - Shift, pressed for the second key of a sequence, no longer ends it: `] }` and `[ (` work
 - Fix a split terminal starting another shell than the default profile's
 - Closing one debug terminal of a split ends its debug session, as closing its tab does

@@ -447,6 +447,12 @@ pub fn y_copies_to_the_clipboard_without_modal_editing() {
             assert_eq!(now, copied, "{keys}, modal {is_modal}");
         }
     }
+    // Escape ends what waits for a motion, with modal editing too.
+    let line = "fn one(a: (u8, u8)) {\n";
+    press(&mut lapce, "y");
+    lapce.press_key("Escape", &[]);
+    press(&mut lapce, "l");
+    assert_eq!(seen(&lapce).register, line);
     set_modal(&mut lapce, false);
     // What copies nothing leaves both as they are.
     set_clipboard(&lapce);
@@ -455,7 +461,6 @@ pub fn y_copies_to_the_clipboard_without_modal_editing() {
         lapce.press_key("Escape", &[]);
         lapce.settle();
         assert_eq!(clipboard(&lapce).unwrap(), "before", "{keys}");
-        let line = "fn one(a: (u8, u8)) {\n";
         assert_eq!(seen(&lapce).register, line, "{keys}");
     }
 }
