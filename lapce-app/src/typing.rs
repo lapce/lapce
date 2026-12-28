@@ -12,22 +12,30 @@ use floem::{Timer, window::WindowId};
 /// Nobody types after this long without a key, and nobody is about to click on an answer.
 const PAUSE: Duration = Duration::from_secs(1);
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct Typing(Rc<Inner>);
 
-#[derive(Default)]
 struct Inner {
+    /// Whether a question stands in any window.
+    is_asked: Box<dyn Fn() -> bool>,
     /// Runs from the last key to the end of the pause after it.
     pause: Cell<Option<Timer>>,
     /// The windows in which an input method composes.
     composing: RefCell<HashSet<WindowId>>,
-    /// Whether a question stands in a window.
-    asked: Cell<bool>,
     waiting: RefCell<Option<Box<dyn FnOnce()>>>,
 }
 
 impl Typing {
-    /// A key was pressed, or an input method gave a text.
+    pub fn new(is_asked: impl Fn() -> bool + 'static) -> Self {
+        Self(Rc::new(Inner {
+            is_asked: Box::new(is_asked),
+            pause: Cell::default(),
+            composing: RefCell::default(),
+            waiting: RefCell::default(),
+        }))
+    }
+
+    /// A key was pressed, an input method gave a text, or a question has ended.
     pub fn key(&self) {
         let typing = self.clone();
         let pause = Timer::after(PAUSE, move || {
@@ -50,13 +58,6 @@ impl Typing {
         }
     }
 
-    /// Whether a question stands in any window.
-    pub fn ask(&self, asked: bool) {
-        if self.0.asked.replace(asked) && !asked {
-            self.key();
-        }
-    }
-
     /// Runs `action` once nobody types or is asked something, in place of one that waits already.
     pub fn once_over(&self, action: impl FnOnce() + 'static) {
         self.0.waiting.replace(Some(Box::new(action)));
@@ -64,14 +65,19 @@ impl Typing {
     }
 
     fn go_on(&self) {
-        let is_busy = self.0.pause.get().is_some()
-            || self.0.asked.get()
-            || !self.0.composing.borrow().is_empty();
-        if !is_busy {
-            let action = self.0.waiting.take();
-            if let Some(action) = action {
-                action();
-            }
+        let types =
+            self.0.pause.get().is_some() || !self.0.composing.borrow().is_empty();
+        if types || self.0.waiting.borrow().is_none() {
+            return;
+        }
+        if (self.0.is_asked)() {
+            // Its tab can also close, or go behind another one, which nobody tells.
+            self.key();
+            return;
+        }
+        let action = self.0.waiting.take();
+        if let Some(action) = action {
+            action();
         }
     }
 

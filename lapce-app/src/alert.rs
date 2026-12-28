@@ -21,6 +21,7 @@ use crate::{
     config::{LapceConfig, color::LapceColor, icon::LapceIcons},
     focus_target::{FocusTarget, FocusTargets, focus_target_view, navigable},
     keyed_stack::keyed_stack,
+    typing::Typing,
     window_tab::CommonData,
 };
 
@@ -60,6 +61,7 @@ pub struct AlertBoxData {
     /// Runs as Cancel or Escape ends it.
     pub on_cancel: RwSignal<Option<Rc<dyn Fn()>>>,
     pub config: ReadSignal<Arc<LapceConfig>>,
+    typing: Typing,
 }
 
 impl AlertBoxData {
@@ -73,6 +75,7 @@ impl AlertBoxData {
             is_leaving: cx.create_rw_signal(false),
             on_cancel: cx.create_rw_signal(None),
             config: common.config,
+            typing: common.window_common.typing.clone(),
         }
     }
 }
@@ -88,6 +91,7 @@ pub fn alert_box(
     let buttons = alert_data.buttons;
     let enter_answers = alert_data.enter_answers;
     let on_cancel = alert_data.on_cancel;
+    let typing = alert_data.typing;
     let cancel = move || {
         let then = on_cancel.get_untracked();
         active.set(false);
@@ -97,11 +101,16 @@ pub fn alert_box(
     };
     let button_id = AtomicU64::new(0);
     // An answer can hold what has to end with the question.
-    Effect::new(move |_| {
-        if !active.get() {
+    Effect::new(move |was_active| {
+        let is_active = active.get();
+        if !is_active {
             buttons.set(Vec::new());
             on_cancel.set(None);
+            if was_active == Some(true) {
+                typing.key();
+            }
         }
+        is_active
     });
 
     Stack::new()
