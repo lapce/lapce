@@ -70,9 +70,12 @@ fn said(mut pipe: impl Read + Send + 'static) -> impl FnOnce() -> Vec<u8> {
     std::thread::spawn(move || {
         let _ends = sender;
         let mut part = [0; 4096];
-        while let Ok(read) = pipe.read(&mut part)
-            && read > 0
-        {
+        loop {
+            let read = match pipe.read(&mut part) {
+                Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+                Ok(0) | Err(_) => break,
+                Ok(read) => read,
+            };
             let mut text = text.lock().unwrap();
             let room = KEPT - text.len();
             text.extend_from_slice(&part[..read.min(room)]);
