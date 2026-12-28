@@ -152,6 +152,7 @@
 - Fix a diff that stops before its end after its hidden lines are shown, or does not scroll at all
 - Fix an editor near its end scrolling up when its window gets higher
 - Fix the two sides of a diff standing rows apart after a jump to a hidden line above them
+- Fix a diff that is scrolled sideways moving two pixels to the left with each turn of the wheel up or down, and its two sides standing a pixel apart
 - Fix errors that the status line counted but that had no mark and were not in the Problems panel, such as Rust's syntax errors
 - Fix the global search building every file it found, not only those in view (<https://github.com/lapce/lapce/issues/4044>)
 - Fix a crash on a search for whole words, on a search for a regular expression that can match nothing, and on the on-screen find, in a text with letters beyond ASCII

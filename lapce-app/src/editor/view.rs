@@ -86,7 +86,7 @@ pub struct StickyHeaderInfo {
 pub(super) const MIN_WRAPPED_WIDTH: f32 = 100.0;
 
 /// How far right of the view's edge the text begins: a caret at its start needs that much.
-const TEXT_FROM: f64 = 1.0;
+pub(super) const TEXT_FROM: f64 = 1.0;
 
 /// How wide the vertical scroll bar is, which is drawn over the text. A local text has none.
 const BAR_WIDTH: f64 = 10.0;
@@ -2372,7 +2372,7 @@ fn editor_content(
         }
         current_scroll.set(rect);
     })
-    .scroll_to(move || scroll_to.get().map(|s| s.to_point()))
+    .scroll_to(move || scroll_to.get().map(|to| Point::new(to.x + TEXT_FROM, to.y)))
     .scroll_delta(move || scroll_delta.get())
     .ensure_visible(move || {
         let e_data = e_data.get_untracked();

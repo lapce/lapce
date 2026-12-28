@@ -2984,6 +2984,72 @@ pub fn a_diff_that_does_not_wrap_has_the_rows_of_line_separators() {
     assert_eq!([2, 3, 4].map(|line| rows_drawn(&drawn, line)), [2, 2, 3]);
 }
 
+/// How far each side is scrolled sideways, from the start of its text.
+fn across(lapce: &Lapce) -> [f64; 2] {
+    sides(lapce).view.map(|view| view.x0)
+}
+
+/// A diff whose lines do not wrap and are wider than its sides, scrolled to the right by `turns` of
+/// the wheel.
+fn scrolled_across(turns: f32) -> Lapce {
+    let text = |changed: &str| -> String {
+        let line = |n: usize| {
+            let what = if n % 5 == 2 { changed } else { "line" };
+            format!("{what} {n} {}\n", "that is long ".repeat(30))
+        };
+        (0..100).map(line).collect()
+    };
+    let settings = "[editor]\nwrap-style = \"none\"\n";
+    let mut lapce =
+        open_two_files_with(settings, &text("was"), &text("now"), 900, 700);
+    let Point { x, y } = sides(&lapce).origin[1];
+    turn_wheel(&lapce, x + 100.0, y + 80.0, turns, 0.0);
+    lapce.settle();
+    lapce
+}
+
+pub fn a_diff_scrolled_sideways_stays_there_as_it_goes_up_and_down() {
+    let mut lapce = scrolled_across(-1.0);
+    let before = across(&lapce);
+    assert!(before[1] > 20.0, "{before:?}");
+    assert_eq!(before[0], before[1]);
+    let origin = sides(&lapce).origin[1];
+    let (x, y) = (origin.x + before[1] + 100.0, origin.y + 80.0);
+    for (n, down) in [-1.0, -1.0, -1.0, -1.0, 1.0, 1.0, 1.0, 1.0]
+        .into_iter()
+        .enumerate()
+    {
+        let top = sides(&lapce).view[1].y0;
+        turn_wheel(&lapce, x, y, 0.0, down);
+        lapce.settle();
+        assert_ne!(sides(&lapce).view[1].y0, top, "turn {n} scrolls");
+        assert_eq!(across(&lapce), before, "after turn {n}");
+    }
+}
+
+pub fn a_diff_goes_a_pixel_sideways() {
+    let mut lapce = scrolled_across(0.0);
+    let start = across(&lapce);
+    for n in 1..4 {
+        lapce.with_headless(|lapce| {
+            let window = lapce.app.windows()[0];
+            let one_right = winit::dpi::PhysicalPosition::new(-1.0, 0.0);
+            lapce.app.send_window_event(
+                window,
+                winit::event::WindowEvent::MouseWheel {
+                    device_id: None,
+                    delta: winit::event::MouseScrollDelta::PixelDelta(one_right),
+                    phase: winit::event::TouchPhase::Moved,
+                    source: winit::event::ScrollSource::Unknown,
+                },
+            );
+            lapce.app.advance_clock(Duration::from_secs(1));
+        });
+        lapce.settle();
+        assert_eq!(across(&lapce), start.map(|x| x + n as f64), "{n} pixels");
+    }
+}
+
 pub fn a_diff_that_wraps_at_a_fixed_width_stands_level() {
     let settings = "[editor]\nwrap-style = \"wrap-width\"\nwrap-width = 300\n";
     let [left, right] = ["was", "now"].map(long_and_short);

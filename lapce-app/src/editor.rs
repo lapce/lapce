@@ -67,7 +67,7 @@ use lsp_types::{
     MarkedString, MarkupKind, Range, TextEdit,
 };
 use serde::{Deserialize, Serialize};
-use view::StickyHeaderInfo;
+use view::{StickyHeaderInfo, TEXT_FROM};
 
 use self::{
     diff::DiffInfo,
@@ -524,6 +524,7 @@ impl EditorData {
         self.editor.scroll_delta
     }
 
+    /// Where the view is to go, from the start of the text as [`Self::viewport`] is.
     pub fn scroll_to(&self) -> RwSignal<Option<Vec2>> {
         self.editor.scroll_to
     }
@@ -2446,7 +2447,11 @@ impl EditorData {
                 None,
             )
         });
-        if let Some(scroll_offset) = scroll_offset {
+        if let Some(mut scroll_offset) = scroll_offset {
+            // What is saved of a view that was not on screen is 0, a pixel off its left end.
+            if scroll_offset.x == 0.0 {
+                scroll_offset.x = -TEXT_FROM;
+            }
             self.first_line.go_to(scroll_offset.y);
             self.editor.scroll_to.set(Some(scroll_offset));
         }
