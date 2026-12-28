@@ -257,6 +257,7 @@ const BUTTON: &str = "Button \"Comment\"";
 /// The row in the window that the button is in.
 fn button(lapce: &mut Lapce) -> Option<f64> {
     let outline = lapce.snapshot();
+    assert!(count_nodes(&outline, BUTTON) < 2, "{outline}");
     let (_, y, _, height) = find_node(&outline, BUTTON).and_then(bounds)?;
     Some(y + height / 2.0)
 }
@@ -288,6 +289,13 @@ pub fn the_button_at_the_end_of_a_line_opens_its_box() {
         move_pointer(&lapce, 5.0, 5.0);
         lapce.settle();
         assert_eq!(button(&mut lapce), None, "{view:?}: the pointer is away");
+    }
+    // The other side has none beside it.
+    show_as(&mut lapce, DiffView::SideBySide);
+    for side in [Side::Right, Side::Left, Side::Right] {
+        put(&mut lapce, DiffView::SideBySide, side, 60);
+        press(&mut lapce, "ArrowDown");
+        assert!(button(&mut lapce).is_some(), "{side:?}");
     }
     turn_off(&mut lapce);
     let (x, y) = point_of(&lapce, 18);
@@ -516,7 +524,9 @@ pub fn a_press_in_a_box_has_the_keys_there() {
     lapce.wait_until_app("the number", |lapce| kept(lapce)[0].number.is_some());
     lapce.settle();
     let outline = lapce.snapshot();
-    let at = find_node(&outline, of_box).and_then(bounds).expect(&outline);
+    let at = find_node(&outline, of_box)
+        .and_then(bounds)
+        .expect(&outline);
     lapce.click_at(at.0 + 3.0, at.1 + 3.0);
     lapce.settle();
     lapce.type_keys("y");

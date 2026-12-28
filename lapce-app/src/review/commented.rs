@@ -24,7 +24,7 @@ use super::{
 use crate::{
     doc::{Doc, DocContent},
     editor::{
-        DocSignal, EditorData, EditorViewKind,
+        CommentAt, DocSignal, EditorData, EditorViewKind,
         diff::Commented,
         diff_lines::{Moved, moved_line},
         diff_rows::Side,
@@ -43,6 +43,8 @@ pub struct CommentedWork {
     /// The last answer to the choice, which stays while there is no review.
     pub(super) review: RwSignal<Option<ReviewAnswer>>,
     open: RwSignal<Option<OpenComment>>,
+    /// The editor that the button for a new comment is in, and where.
+    button: RwSignal<Option<(EditorId, CommentAt)>>,
 }
 
 /// Why no comment can be written.
@@ -137,6 +139,23 @@ impl CommentedWork {
             texts: cx.create_rw_signal(HashMap::new()),
             review: cx.create_rw_signal(None),
             open: cx.create_rw_signal(None),
+            button: cx.create_rw_signal(None),
+        }
+    }
+
+    /// Where the button for a new comment is in an editor, tracked.
+    pub fn button_in(&self, editor: EditorId) -> Option<CommentAt> {
+        self.button
+            .with(|at| at.filter(|(of, _)| *of == editor).map(|(_, at)| at))
+    }
+
+    /// Takes it from the editor that had it.
+    pub fn put_button(&self, editor: EditorId, at: Option<CommentAt>) {
+        let before = self.button.get_untracked();
+        let is_here = before.is_some_and(|(of, _)| of == editor);
+        let at = at.map(|at| (editor, at));
+        if before != at && (at.is_some() || is_here) {
+            self.button.set(at);
         }
     }
 

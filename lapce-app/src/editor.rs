@@ -304,8 +304,6 @@ pub struct EditorData {
     /// The comments on the lines that it shows, if it can show some.
     pub comments: RwSignal<Option<CommentsShown>>,
     commented_file: CommentedFile,
-    /// Where the button for a new comment is.
-    pub comment_at: RwSignal<Option<CommentAt>>,
 }
 
 impl PartialEq for EditorData {
@@ -352,7 +350,6 @@ impl EditorData {
             sides: cx.create_rw_signal(None),
             comments: cx.create_rw_signal(None),
             commented_file: CommentedFile::default(),
-            comment_at: cx.create_rw_signal(None),
         }
     }
 
@@ -3838,9 +3835,7 @@ impl EditorData {
         let at = at.filter(|_| {
             self.is_read() && self.comments.with_untracked(Option::is_some)
         });
-        if self.comment_at.get_untracked() != at {
-            self.comment_at.set(at);
-        }
+        self.common.commented.put_button(self.id(), at);
     }
 
     /// The line of a point that is beside text or in it.

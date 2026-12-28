@@ -150,7 +150,8 @@ struct CommentButton(EditorData);
 
 impl CommentButton {
     fn line(editor: &EditorData) -> Option<usize> {
-        match editor.comment_at.get_untracked()? {
+        let commented = editor.common.commented;
+        match Effect::untrack(|| commented.button_in(editor.id()))? {
             CommentAt::Line(line) => Some(line),
             CommentAt::Caret => {
                 let offset = editor.cursor().with_untracked(|c| c.offset());
@@ -163,7 +164,7 @@ impl CommentButton {
     fn top(&self) -> Memo<Option<f64>> {
         let editor = self.0.clone();
         Memo::new(move |_| {
-            editor.comment_at.get()?;
+            editor.common.commented.button_in(editor.id())?;
             editor.cursor().track();
             editor.screen_lines().track();
             editor.doc_signal().track();

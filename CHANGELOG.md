@@ -8,6 +8,7 @@
 - While review is on, a letter moves as in vim's normal mode, without modal editing too: h j k l, w, b, gg, G, / and the rest, and v to select. With Ctrl, Alt or Cmd every key stays as it is. Shift+J and Shift+K, or ] c and [ c, go to the next and the previous change and on into the next file, and Tab to the other side of a difference
 - While review is on, a file that differs from the base is shown as its difference with it, from wherever it is opened. Open files turn in their tabs, on the same line, and are files again once review is off
 - A difference is shown side by side, unified in one column, or as the full file with its changes marked, by the switch at the right of its path, "Diff: Side by Side", "Diff: Unified" and "Diff: Full File", or S while review is on. The caret stays on its line. One column is read only and has a button to open the file. A new or a deleted file has one column
+- While review is on, C writes a comment on the line of the caret or on the selected lines, and so do the button at the end of a line, its menu and the command "Comment". It stands under its line, in every view and in the difference that Source Control opens, goes along with the line and shows the old text of one that has changed. Escape ends it, and U brings back one that was deleted. Comments are kept on this computer for each branch
 - Add file type detection for jinja2 (syntax highlighting added previously)
 - Add file type detection and syntax highlighting for Verilog, SystemVerilog and VHDL
 - Added document highlight for LSPs which support this feature
