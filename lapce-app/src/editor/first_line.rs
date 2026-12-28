@@ -154,6 +154,61 @@ impl EditorData {
         self.hold(view.y0);
     }
 
+    /// Where a view is to be that was scrolled up a little, to `view`. The lines it comes to can
+    /// have more rows than was known, which would push the text on.
+    pub fn view_scrolled_up(&self, view: Rect) -> Rect {
+        let first = &self.first_line;
+        let (Some(held), Some(before)) = (first.held.get(), self.first_line_top())
+        else {
+            return view;
+        };
+        let up = before - view.y0;
+        // A place that the view was sent to is that one, whatever is above it.
+        let was_sent = self
+            .scroll_to()
+            .get_untracked()
+            .is_some_and(|to| (to.y - view.y0).abs() < ROUNDING);
+        let is_scroll = !was_sent
+            && (first.scrolled_to.get() - held.at).abs() < ROUNDING
+            && (before - held.at).abs() < ROUNDING;
+        if first.is_going.get()
+            || first.caret_moved.get()
+            || self.diff_rows().is_some()
+            || !is_scroll
+            || up <= 0.0
+            || up > view.height()
+        {
+            return view;
+        }
+        let Some(line) = self.held_line() else {
+            return view;
+        };
+        let line_height = self.line_height();
+        let within = self.held_row_within(line) as f64 * line_height;
+        let mut left = up - within - held.into_row;
+        for line in (0..line).rev() {
+            if left <= 0.0 {
+                break;
+            }
+            let layout = self.editor.text_layout_trigger(line, false);
+            left -= layout.line_count() as f64 * line_height;
+        }
+        let pushed = self.first_line_top().map_or(0.0, |now| now - before);
+        if pushed < ROUNDING {
+            return view;
+        }
+        let view = view + Vec2::new(0.0, pushed);
+        self.hold(view.y0);
+        if let Some(id) = self.editor.editor_view_id.get_untracked() {
+            id.request_mark_view_layout_dirty();
+            id.request_layout();
+        }
+        // The content is not as high yet. A step leaves the rest of the wheel's way as it is.
+        let scroll_delta = self.scroll_delta();
+        after_layout(self, move || scroll_delta.set(Vec2::new(0.0, pushed)));
+        view
+    }
+
     /// The start of the first row in view, and how much of the row is above it. None at the top.
     pub fn first_row(&self) -> Option<(usize, f64)> {
         let held = self.first_line.held.get()?;

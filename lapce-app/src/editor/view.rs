@@ -2359,6 +2359,8 @@ fn editor_content(
             x1,
             ..editor_viewport
         };
+        let editor_viewport =
+            e_data.with_untracked(|e| e.view_scrolled_up(editor_viewport));
         if viewport.get_untracked() != editor_viewport {
             viewport.set(editor_viewport);
         }
