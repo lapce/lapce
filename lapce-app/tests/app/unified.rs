@@ -180,6 +180,29 @@ pub fn s_goes_round_the_views_with_the_caret_on_its_line() {
     turn_off(&mut lapce);
 }
 
+pub fn a_press_on_the_path_of_a_side_brings_the_keys_there() {
+    let mut lapce = open_in_review(&["a.txt"]);
+    for side in [Side::Right, Side::Left, Side::Right] {
+        let outline = lapce.snapshot();
+        let of_path = |node: &&str| node.starts_with("Label value=\"a.txt\"");
+        let of_switch = find_node(&outline, "Button \"Unified\"");
+        let height = of_switch.and_then(bounds).unwrap().1;
+        let paths = nodes(&outline).filter(of_path).filter_map(bounds);
+        let mut paths =
+            Vec::from_iter(paths.filter(|at| (at.1 - height).abs() < 10.0));
+        assert_eq!(paths.len(), 2, "{outline}");
+        paths.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let (x, y, w, h) = paths[side as usize];
+        lapce.click_at(x + w / 2.0, y + h / 2.0);
+        lapce.settle();
+        let before = seat(&lapce);
+        assert_eq!(before.side, side);
+        lapce.press_key("j", &[]);
+        let now = seat(&lapce);
+        assert_eq!((now.side, now.line), (side, before.line + 1));
+    }
+}
+
 pub fn a_press_of_the_switch_leaves_the_caret_on_the_old_side() {
     let mut lapce = open_in_review(&["a.txt"]);
     for (name, wanted) in [
