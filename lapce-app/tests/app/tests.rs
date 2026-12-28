@@ -2103,6 +2103,8 @@ pub const ALL: &[Test] = &[
     Test::headless_only("what_a_menu_opens_has_the_keys", crate::kept_places::what_a_menu_opens_has_the_keys),
     Test::headless_only("a_rename_over_files_leaves_you_where_you_were", crate::kept_places::a_rename_over_files_leaves_you_where_you_were),
     Test::headless_only("the_tab_strip_follows_a_file_that_opens", the_tab_strip_follows_a_file_that_opens),
+    Test::headless_only("the_tab_strip_stays_as_a_file_opens_at_a_place_in_view", the_tab_strip_stays_as_a_file_opens_at_a_place_in_view),
+    Test::headless_only("the_tab_strip_follows_a_file_that_takes_a_previews_place", the_tab_strip_follows_a_file_that_takes_a_previews_place),
     Test::headless_only("the_tab_strip_is_at_the_front_tab_after_a_restart", the_tab_strip_is_at_the_front_tab_after_a_restart),
     Test::headless_only(
         "a_file_moved_by_a_name_with_dots_is_the_same_one",
@@ -14457,7 +14459,11 @@ fn out_of_the_strip(lapce: &mut Lapce, name: &str) -> f64 {
 /// Opens ten files, and looks after each.
 fn open_ten_files(look: impl Fn(&mut Lapce, &str)) -> Lapce {
     let names: Vec<String> = (0..10).map(|n| format!("file{n}.txt")).collect();
-    let files = names.iter().fold(Fixture::new(), |f, n| f.file(n, "a\n"));
+    let files = names
+        .iter()
+        .map(String::as_str)
+        .chain(["new.txt", "other.txt"]);
+    let files = files.fold(Fixture::new(), |f, n| f.file(n, "a\n"));
     let mut lapce = Lapce::start(files);
     for name in &names {
         open_confirmed(&mut lapce, name);
@@ -14479,6 +14485,41 @@ fn the_tab_strip_follows_a_file_that_opens() {
     lapce.type_text("x");
     lapce.settle();
     assert_eq!(out_of_the_strip(&mut lapce, "file9.txt"), away);
+}
+
+/// The left edge of the tab of `name`.
+fn left_of_tab(lapce: &mut Lapce, name: &str) -> f64 {
+    let outline = lapce.snapshot();
+    let tab = find_node(&outline, &format!("Tab \"{name}\""));
+    tab.and_then(bounds).unwrap().0
+}
+
+fn the_tab_strip_stays_as_a_file_opens_at_a_place_in_view() {
+    let mut lapce = open_ten_files(|_, _| ());
+    with_first_tab(&mut lapce, |tab| {
+        use floem::reactive::{SignalGet, SignalUpdate};
+        let id = tab.main_split.active_editor_tab.get_untracked().unwrap();
+        let tabs = tab.main_split.editor_tabs.get_untracked();
+        tabs[&id].update(|tab| tab.active = 4);
+    });
+    lapce.settle();
+    let left = left_of_tab(&mut lapce, "file4.txt");
+    lapce.click_node("Label value=\"new.txt\"");
+    lapce.settle();
+    assert_eq!(out_of_the_strip(&mut lapce, "new.txt"), 0.0);
+    assert_eq!(left_of_tab(&mut lapce, "file4.txt"), left);
+}
+
+fn the_tab_strip_follows_a_file_that_takes_a_previews_place() {
+    let mut lapce = open_ten_files(|_, _| ());
+    lapce.click_node("Label value=\"new.txt\"");
+    lapce.settle();
+    turn_wheel(&lapce, 450.0, 50.0, 0.0, 100.0);
+    lapce.settle();
+    assert!(out_of_the_strip(&mut lapce, "new.txt") > 100.0);
+    lapce.click_node("Label value=\"other.txt\"");
+    lapce.settle();
+    assert_eq!(out_of_the_strip(&mut lapce, "other.txt"), 0.0);
 }
 
 fn the_tab_strip_is_at_the_front_tab_after_a_restart() {

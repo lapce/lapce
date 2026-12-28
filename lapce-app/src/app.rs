@@ -979,15 +979,35 @@ fn editor_tab_header(
 
     let editor_tab_active =
         Memo::new(move |_| editor_tab.with(|editor_tab| editor_tab.active));
-    // The tab in front once it has a place, which a new one has not before its layout. A tab that
-    // changes its width later does not bring back a strip that was scrolled by hand.
-    let shown_tab = Memo::new(move |_| {
+    // Whether the strip was scrolled by hand to where its tab in front is not wholly in view.
+    let is_away = Rc::new(Cell::new(false));
+    let was_away = is_away.clone();
+    // The tab in front with its file, and the rectangle that the strip shows of it. A new tab has
+    // none before its layout, and until then this stays the one before.
+    let shown_tab = Memo::new(move |before: Option<&Option<(_, Rect)>>| {
+        let before = before.cloned().flatten();
         // The group can have lost its tabs by now.
-        editor_tab.with(|editor_tab| {
+        let shown = editor_tab.with(|editor_tab| {
             let (_, rect, child) = editor_tab.children.get(editor_tab.active)?;
-            let has_place = rect.with(|rect| !rect.is_zero_area());
-            has_place.then(|| (editor_tab.active, child.clone(), *rect))
-        })
+            let rect = rect.get();
+            (!rect.is_zero_area()).then(|| (editor_tab.active, child.clone(), rect))
+        });
+        let Some((active, child, rect)) = shown else {
+            return before;
+        };
+        // A file that takes a preview's place keeps its editor and tab.
+        let editor = match &child {
+            EditorTabChild::Editor(id) => editors.editor(*id),
+            _ => None,
+        };
+        let file = editor.map(|editor| editor.doc().buffer_id);
+        let tab = (active, child, file);
+        let is_same = before.as_ref().is_some_and(|(before, _)| *before == tab);
+        if is_same && was_away.get() {
+            return before;
+        }
+        was_away.set(false);
+        Some((tab, rect))
     });
     let items = move || {
         let editor_tab = editor_tab.get();
@@ -1462,12 +1482,14 @@ fn editor_tab_header(
                             .style(|s| s.height_full().items_center())
                     })
                     .on_viewport(move |rect| {
+                        let shown = shown_tab.get_untracked();
+                        is_away.set(shown.is_some_and(|(_, shown)| {
+                            shown.x0 < rect.x0 || shown.x1 > rect.x1
+                        }));
                         scroll_offset.set(rect);
                     })
                     .ensure_visible(move || {
-                        shown_tab
-                            .get()
-                            .map_or(Rect::ZERO, |(_, _, rect)| rect.get_untracked())
+                        shown_tab.get().map_or(Rect::ZERO, |(_, rect)| rect)
                     })
                     .custom_style(|s| s.hide_bars(true))
                     .style(|s| {
