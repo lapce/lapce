@@ -45,7 +45,7 @@ use crate::{
     diagnostics::{DiagnosticData, Diagnostics, EditorDiagnostic},
     doc::{Doc, DocContent, DocHistory},
     editor::{
-        EditorData,
+        CommentAt, EditorData,
         diff::{DiffEditorData, Front},
         diff_rows::Side,
         location::{EditorLocation, EditorPosition},
@@ -596,6 +596,7 @@ impl MainSplitData {
             return Some(keypress.key_down(event, &OpenBoxKeys));
         }
         let handle = if editor.is_read() {
+            editor.put_comment_button(Some(CommentAt::Caret));
             let event = event.into();
             let [reader, other] = [true, false].map(|is_character| Reading {
                 editor: &editor,

@@ -104,7 +104,10 @@ use crate::{
         implementation_view::{init_implementation_root, map_to_location},
         kind::PanelKind,
     },
-    review::{Step, commented::CommentsShown},
+    review::{
+        Step,
+        commented::{CommentsShown, NoComment},
+    },
     snippet::Snippet,
     tracing::*,
     window_tab::{CommonData, Focus, WindowTabData},
@@ -257,6 +260,15 @@ struct PlaceToAsk {
     offset: usize,
 }
 
+/// The line that the button for a new comment is at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CommentAt {
+    /// The one that the pointer was moved over last.
+    Line(usize),
+    /// That of the caret, after a key.
+    Caret,
+}
+
 /// What a double or a triple click selected. A drag after it goes on by words or lines.
 #[derive(Clone, Debug)]
 struct Clicked {
@@ -292,6 +304,8 @@ pub struct EditorData {
     /// The comments on the lines that it shows, if it can show some.
     pub comments: RwSignal<Option<CommentsShown>>,
     commented_file: CommentedFile,
+    /// Where the button for a new comment is.
+    pub comment_at: RwSignal<Option<CommentAt>>,
 }
 
 impl PartialEq for EditorData {
@@ -338,6 +352,7 @@ impl EditorData {
             sides: cx.create_rw_signal(None),
             comments: cx.create_rw_signal(None),
             commented_file: CommentedFile::default(),
+            comment_at: cx.create_rw_signal(None),
         }
     }
 
@@ -3514,6 +3529,10 @@ impl EditorData {
         if self.active().get_untracked() {
             point = self.dragged_point(point);
         }
+        if self.is_read() {
+            let line = self.line_of_point(pointer_event.current.logical_point());
+            self.put_comment_button(line.map(CommentAt::Line));
+        }
         let (offset, is_inside, _) = self.offset_of_point(mode, point);
         if self.active().get_untracked() {
             let new_cursor = pointer_event.current.modifiers.alt();
@@ -3762,6 +3781,57 @@ impl EditorData {
             EditorViewKind::Normal => None,
             EditorViewKind::Diff(diff) => Some((diff.rows, diff.side())),
         })
+    }
+
+    pub fn comment_on_line(&self, line: usize) {
+        self.comment(|comments| comments.comment_on_line(self, line));
+    }
+
+    /// Opens a comment, or says why there is none.
+    pub fn comment(
+        &self,
+        open: impl FnOnce(&CommentsShown) -> Result<(), NoComment>,
+    ) {
+        let answer = match self.comments.get_untracked() {
+            Some(comments) => open(&comments),
+            None if self.common.is_reviewing_untracked() => {
+                Err(NoComment::OtherFile)
+            }
+            None => Err(NoComment::NotInReview),
+        };
+        match answer {
+            Ok(()) => self.common.focus.set(Focus::Workbench),
+            Err(why) => self.show_note(Why::NoComment(why)),
+        }
+    }
+
+    /// Has the button for a new comment be there, while review is on.
+    pub fn put_comment_button(&self, at: Option<CommentAt>) {
+        let at = at.filter(|_| {
+            self.is_read() && self.comments.with_untracked(Option::is_some)
+        });
+        if self.comment_at.get_untracked() != at {
+            self.comment_at.set(at);
+        }
+    }
+
+    /// The line of a point that is beside text or in it.
+    fn line_of_point(&self, point: Point) -> Option<usize> {
+        let row = (point.y / self.line_height()).max(0.0) as usize;
+        match self.diff_rows() {
+            Some((rows, side)) => rows.with_untracked(|rows| match rows.at(side, row) {
+                Place::Line { line, .. } => Some(line),
+                _ => None,
+            }),
+            None => self.screen_lines().with_untracked(|lines| {
+                let mut shown = lines.lines.iter().filter_map(|row| lines.info(*row));
+                let is_it = |info: &LineInfo| {
+                    let below = info.vline_y + self.line_height();
+                    (info.vline_y..below).contains(&point.y)
+                };
+                Some(shown.find(is_it)?.vline_info.rvline.line)
+            }),
+        }
     }
 
     /// As [`Self::diff_rows`], tracked.

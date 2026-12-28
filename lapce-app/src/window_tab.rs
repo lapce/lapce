@@ -103,7 +103,7 @@ use crate::{
     review::{
         ReviewData, Reviewing, Step,
         comment_box::OpenBoxKeys,
-        commented::{CommentedWork, NoComment, OpenComment},
+        commented::{CommentedWork, OpenComment},
         turn::{Compared, DiffOrigin},
     },
     source_control::SourceControlData,
@@ -3232,17 +3232,7 @@ impl WindowTabData {
         let Some(editor) = self.main_split.key_editor() else {
             return;
         };
-        let answer = match editor.comments.get_untracked() {
-            Some(comments) => comments.comment(&editor),
-            None if self.common.is_reviewing_untracked() => {
-                Err(NoComment::OtherFile)
-            }
-            None => Err(NoComment::NotInReview),
-        };
-        match answer {
-            Ok(()) => self.common.focus.set(Focus::Workbench),
-            Err(why) => editor.show_note(Why::NoComment(why)),
-        }
+        editor.comment(|comments| comments.comment(&editor));
     }
 
     fn bring_back_comment(&self) {

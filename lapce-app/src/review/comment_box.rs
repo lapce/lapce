@@ -7,7 +7,9 @@ use floem::{
     accesskit::Role,
     event::{EventPropagation, listener},
     kurbo::Vec2,
-    reactive::{Effect, Memo, SignalGet, SignalUpdate, SignalWith},
+    reactive::{
+        Effect, Memo, SignalGet, SignalTrack, SignalUpdate, SignalWith,
+    },
     style::{CursorStyle, TextOverflow},
     text::{
         Attrs, AttrsList, FamilyOwned, LineHeightValue, OverflowWrap, TextLayout,
@@ -16,6 +18,7 @@ use floem::{
     ui_events::keyboard::{Key, KeyboardEvent, Modifiers, NamedKey},
     views::{
         Clip, Decorators, Empty, Label, PlaceholderTextClass, Scroll, Stack,
+        editor::visual_line::RVLine,
         scroll::PropagatePointerWheel,
     },
 };
@@ -26,7 +29,7 @@ use crate::{
     app::clickable_icon,
     command::{CommandExecuted, LapceCommand, LapceWorkbenchCommand},
     config::{LapceConfig, color::LapceColor, icon::LapceIcons},
-    editor::{EditorData, view::after_layout},
+    editor::{CommentAt, EditorData, view::after_layout},
     focus_target::FocusTarget,
     keyed_stack::keyed_stack,
     keypress::{KeyPressFocus, condition::Condition},
@@ -149,8 +152,9 @@ impl IntoView for CommentLayer {
             })
         };
         let viewport = editor.viewport();
+        let button = CommentButton(editor.clone());
         Clip::new()
-            .children(
+            .children((
                 keyed_stack(
                     each,
                     |(id, _)| id.clone(),
@@ -161,7 +165,8 @@ impl IntoView for CommentLayer {
                     },
                 )
                 .style(|s| s.size_full()),
-            )
+                button,
+            ))
             .style(move |s| {
                 let is_there = viewport.with(|viewport| viewport.width() > 0.0);
                 s.absolute()
@@ -170,6 +175,91 @@ impl IntoView for CommentLayer {
                     .apply_if(!is_there, |s| s.hide())
             })
             .debug_name("Comments")
+    }
+}
+
+/// Begins a comment on the line at whose end it is: that of the pointer, or after a key that of the
+/// caret.
+struct CommentButton(EditorData);
+
+impl CommentButton {
+    fn line(editor: &EditorData) -> Option<usize> {
+        match editor.comment_at.get_untracked()? {
+            CommentAt::Line(line) => Some(line),
+            CommentAt::Caret => {
+                let offset = editor.cursor().with_untracked(|c| c.offset());
+                Some(editor.editor.line_of_offset(offset))
+            }
+        }
+    }
+
+    /// The top of its row in the view.
+    fn top(&self) -> Memo<Option<f64>> {
+        let editor = self.0.clone();
+        Memo::new(move |_| {
+            editor.comment_at.get()?;
+            editor.cursor().track();
+            editor.screen_lines().track();
+            editor.doc_signal().track();
+            let common = &editor.common;
+            if !common.is_reviewing() || common.commented.open().is_some() {
+                return None;
+            }
+            if let Some((rows, _)) = editor.tracked_diff_rows() {
+                rows.track();
+            }
+            let view = editor.viewport().get();
+            let line = Self::line(&editor)?;
+            let row = editor.drawn_row(RVLine::new(line, 0))?;
+            let height = common.config.get().editor.line_height() as f64;
+            let top = row as f64 * height - view.y0;
+            (top > -height && top < view.height()).then_some(top)
+        })
+    }
+}
+
+impl IntoView for CommentButton {
+    type V = AnyView;
+    type Intermediate = AnyView;
+
+    fn into_intermediate(self) -> AnyView {
+        let top = self.top();
+        let editor = self.0;
+        let config = editor.common.config;
+        let viewport = editor.viewport();
+        let press = move || {
+            if let Some(line) = Self::line(&editor) {
+                editor.comment_on_line(line);
+            }
+        };
+        let button = clickable_icon(
+            || LapceIcons::COMMENT,
+            press,
+            || false,
+            || false,
+            || "Comment",
+            config,
+        );
+        Stack::new()
+            .children((button,))
+            .on_event_stop(listener::PointerDown, |_, _| {})
+            .style(move |s| {
+                let Some(top) = top.get() else {
+                    return s.hide();
+                };
+                let config = config.get();
+                let width = config.ui.icon_size() as f64 + 12.0;
+                s.absolute()
+                    .margin_top(top)
+                    .margin_left((viewport.get().width() - width).max(0.0))
+                    .height(config.editor.line_height() as f32)
+                    .items_center()
+                    .border_radius(6.0)
+                    .background(config.color(LapceColor::PANEL_BACKGROUND))
+                    .cursor(CursorStyle::Default)
+                    .pointer_events_auto()
+            })
+            .into_any()
     }
 }
 

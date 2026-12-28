@@ -1542,6 +1542,9 @@ pub fn editor_container_view(
                             editor_content(editor, debug_breakline, is_active),
                             CommentLayer::new(editor.get_untracked()),
                         ))
+                        .on_event_cont(listener::PointerLeave, move |_, _| {
+                            editor.get_untracked().put_comment_button(None);
+                        })
                         .style(|s| s.size_full()),
                     Empty::new().style(move |s| {
                         let config = config.get();

@@ -613,6 +613,30 @@ impl CommentsShown {
     /// there, or a new one while review is on. Says why there is none.
     pub fn comment(&self, editor: &EditorData) -> Result<(), NoComment> {
         let (lines, is_selection) = lines_at_the_caret(editor);
+        self.comment_on(editor, lines, is_selection)
+    }
+
+    /// As [`Self::comment`], for a line of the editor, or for all that are selected if it is one of
+    /// them.
+    pub fn comment_on_line(
+        &self,
+        editor: &EditorData,
+        line: usize,
+    ) -> Result<(), NoComment> {
+        match lines_at_the_caret(editor) {
+            (lines, true) if lines.contains(&line) => {
+                self.comment_on(editor, lines, true)
+            }
+            _ => self.comment_on(editor, line..line + 1, false),
+        }
+    }
+
+    fn comment_on(
+        &self,
+        editor: &EditorData,
+        lines: Range<usize>,
+        is_selection: bool,
+    ) -> Result<(), NoComment> {
         let both = editor.doc().both();
         let mut about = match (&both, editor.diff_rows()) {
             (Some(both), _) => on_sides(&both.table, lines),
