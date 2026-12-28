@@ -923,9 +923,7 @@ impl MainSplitData {
         location: EditorLocation,
         edits: Option<Vec<TextEdit>>,
     ) {
-        if self.common.focus.get_untracked() != Focus::Workbench {
-            self.common.focus.set(Focus::Workbench);
-        }
+        self.take_the_keys();
         let path = location.path.clone();
         let (doc, _) = self.get_doc(path.clone(), None);
 
@@ -2612,7 +2610,8 @@ impl MainSplitData {
             });
     }
 
-    /// Perform a workspace edit, which are from the LSP (such as code actions, or symbol renaming)
+    /// Perform a workspace edit, which are from the LSP (such as code actions, or symbol renaming).
+    /// The tab that is active stays so.
     pub fn apply_workspace_edit(&self, edit: &WorkspaceEdit) {
         if self.common.is_reviewing_untracked() {
             let internal_command = self.common.internal_command;
@@ -2625,33 +2624,54 @@ impl MainSplitData {
             // TODO
         }
 
-        if let Some(edits) = workspace_edits(edit) {
-            for (url, edits) in edits {
-                if let Ok(path) = url.to_file_path() {
-                    let active_path = self
-                        .active_editor
-                        .get_untracked()
-                        .map(|editor| editor.doc())
-                        .map(|doc| doc.content.get_untracked())
-                        .and_then(|content| content.path().cloned());
-                    let position = if active_path.as_ref() == Some(&path) {
-                        None
-                    } else {
-                        edits
-                            .first()
-                            .map(|edit| EditorPosition::Position(edit.range.start))
-                    };
-                    let location = EditorLocation {
-                        path,
-                        position,
-                        scroll_offset: None,
-                        ignore_unconfirmed: true,
-                        same_editor_tab: false,
-                    };
-                    self.jump_to_location(location, Some(edits));
+        let Some(edits) = workspace_edits(edit) else {
+            return;
+        };
+        let active_editor = self.active_editor.get_untracked();
+        let active_path = active_editor.and_then(|editor| {
+            editor.doc().content.with_untracked(|c| c.path().cloned())
+        });
+        let active_child = self.active_child();
+        // The active file's first, while it is active.
+        let edits = edits
+            .into_iter()
+            .filter_map(|(url, edits)| Some((url.to_file_path().ok()?, edits)))
+            .sorted_by_key(|(path, _)| {
+                (active_path.as_ref() != Some(path), path.clone())
+            });
+        for (path, edits) in edits {
+            let position = match edits.first() {
+                Some(edit) if active_path.as_ref() != Some(&path) => {
+                    Some(EditorPosition::Position(edit.range.start))
                 }
+                _ => None,
+            };
+            let location = EditorLocation {
+                path,
+                position,
+                scroll_offset: None,
+                ignore_unconfirmed: true,
+                same_editor_tab: false,
+            };
+            match active_child {
+                Some(_) => self.go_to_location(location, Some(edits)),
+                None => self.jump_to_location(location, Some(edits)),
             }
         }
+        if let Some(child) = active_child {
+            self.focus_child(&child);
+        }
+    }
+
+    fn active_child(&self) -> Option<EditorTabChild> {
+        let active = self.active_editor_tab.get_untracked()?;
+        let tab = self
+            .editor_tabs
+            .with_untracked(|tabs| tabs.get(&active).copied())?;
+        tab.with_untracked(|tab| {
+            let (_, _, child) = tab.children.get(tab.active)?;
+            Some(child.clone())
+        })
     }
 
     /// The document of the active editor, and with the old text of a diff active, that of the file.
@@ -2811,11 +2831,20 @@ impl MainSplitData {
         self.get_editor_tab_child(EditorTabChildSource::Volt(id), false, false);
     }
 
+    /// Has what opens hear the keys, which can be a panel's.
+    fn take_the_keys(&self) {
+        if self.common.focus.get_untracked() != Focus::Workbench {
+            self.common.focus.set(Focus::Workbench);
+        }
+    }
+
     pub fn open_settings(&self) {
+        self.take_the_keys();
         self.get_editor_tab_child(EditorTabChildSource::Settings, false, false);
     }
 
     pub fn open_theme_color_settings(&self) {
+        self.take_the_keys();
         self.get_editor_tab_child(
             EditorTabChildSource::ThemeColorSettings,
             false,
@@ -2824,10 +2853,12 @@ impl MainSplitData {
     }
 
     pub fn open_keymap(&self) {
+        self.take_the_keys();
         self.get_editor_tab_child(EditorTabChildSource::Keymap, false, false);
     }
 
     pub fn new_file(&self) -> EditorTabChild {
+        self.take_the_keys();
         self.get_editor_tab_child(EditorTabChildSource::NewFileEditor, false, false)
     }
 

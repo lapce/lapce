@@ -2017,6 +2017,11 @@ pub const ALL: &[Test] = &[
         "a_closed_file_that_changed_shows_its_new_text_when_opened_again",
         a_closed_file_that_changed_shows_its_new_text_when_opened_again,
     ),
+    Test::headless_only("a_tab_behind_another_is_where_it_was_after_a_restart", crate::kept_places::a_tab_behind_another_is_where_it_was_after_a_restart),
+    Test::headless_only("a_tab_that_was_not_looked_at_is_where_it_was_after_two_restarts", crate::kept_places::a_tab_that_was_not_looked_at_is_where_it_was_after_two_restarts),
+    Test::headless_only("a_folder_with_a_slash_at_its_end_is_the_same_folder", crate::kept_places::a_folder_with_a_slash_at_its_end_is_the_same_folder),
+    Test::headless_only("what_a_menu_opens_has_the_keys", crate::kept_places::what_a_menu_opens_has_the_keys),
+    Test::headless_only("a_rename_over_files_leaves_you_where_you_were", crate::kept_places::a_rename_over_files_leaves_you_where_you_were),
     Test::headless_only(
         "a_file_moved_by_a_name_with_dots_is_the_same_one",
         a_file_moved_by_a_name_with_dots_is_the_same_one,

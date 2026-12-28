@@ -36,6 +36,7 @@
 - Quitting from the Dock on macOS keeps every window and its unsaved text for the next start. All windows but the last were lost
 - Closing a diff asks whether to save unsaved text that no other tab has, of either side, as closing a file does. The text was lost. A diff keeps it over a restart too, and a tab in italics that has such text does not give way to the next file
 - Typing in a commit message of thousands of lines is as quick as in a short one, and undo after a commit no longer brings the message back
+- New File, Open Settings and Open Keyboard Shortcuts give the keys to what they open. A terminal or a panel that had them kept them
 - Cut, Copy, Paste, Undo and Redo of the window's Edit menu act on the field or terminal that has the focus, and no longer on the file behind it
 - Tab goes from the commit message on to the files' ticks, and Space sets one
 - Tab goes from the open list of a setting on to the next setting, and Shift+Tab back to its box
@@ -93,6 +94,7 @@
 - Fix the old side of a diff that looked like an empty file, with every line as new, when git could not read the file's old text: it says so now
 - Copy Remote File Url works on a branch without an upstream, and on the old side of a diff it links to the commit that is shown
 - Fix a rename that missed files that were not open, or froze Lapce, with `show-tab` off
+- Fix a rename or a code action over several files leaving another file in front, and the caret elsewhere: you stay where you were
 - Fix an open file read half written when another program empties it before writing it
 - Fix a save that rust-analyzer was not told of, so that it never ran `cargo check` after one
 - An open file that another program changes is told to language servers as saved, so that the errors of `cargo check` are renewed
@@ -115,6 +117,8 @@
 - Fix every language server being sent the changes to files of every language: each hears of its own now
 - Fix what waits for a language server going on for ever when the server dies, and the errors that a plugin reported itself staying after it has stopped
 - Fix a file open in two splits losing the caret of one of them on a restart
+- Fix a tab that was not looked at between two restarts opening at the top of its file, with the caret out of sight
+- Fix a folder having two sessions, one for its path with "/" at the end and one without
 - Fix a view that jumped to its caret on a save, on an edit in another split and on a change by another program: it goes to the caret only when that has moved in the view itself
 - Fix an editor or a diff that showed other lines after a split, after its tab was moved or came back to the front, at another width, or after lines came in above by another split or another program: the first line in view stays the first
 - Fix a diff's split showing its hidden lines as they were at first, and with the right side in front
