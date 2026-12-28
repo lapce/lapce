@@ -1158,6 +1158,10 @@ pub const ALL: &[Test] = &[
     Test::headless_only("letters_go_in_at_the_end_of_a_text_whose_lines_wrap", first_line::letters_go_in_at_the_end_of_a_text_whose_lines_wrap),
     Test::headless_only("the_first_line_stays_over_letters_typed_in_view_where_lines_wrap", first_line::the_first_line_stays_over_letters_typed_in_view_where_lines_wrap),
     Test::headless_only("the_first_line_stays_when_a_line_right_above_it_is_laid_out", first_line::the_first_line_stays_when_a_line_right_above_it_is_laid_out),
+    Test::headless_only("a_touchpad_goes_up_through_wrapped_lines", first_line::a_touchpad_goes_up_through_wrapped_lines),
+    Test::headless_only("a_long_swipe_goes_up_through_wrapped_lines", first_line::a_long_swipe_goes_up_through_wrapped_lines),
+    Test::headless_only("a_wheel_goes_up_through_wrapped_lines", first_line::a_wheel_goes_up_through_wrapped_lines),
+    Test::headless_only("a_touchpad_goes_up_through_wrapped_code_that_gets_its_colours", first_line::a_touchpad_goes_up_through_wrapped_code_that_gets_its_colours),
     Test::headless_only("the_first_line_stays_over_each_letter_above_it_at_many_places", first_line::the_first_line_stays_over_each_letter_above_it_at_many_places),
     Test::headless_only("the_first_line_stays_when_all_lines_are_laid_out_anew_twice", first_line::the_first_line_stays_when_all_lines_are_laid_out_anew_twice),
     Test::headless_only("the_first_line_stays_over_a_change_above_it", first_line::the_first_line_stays_over_a_change_above_it),
@@ -1459,6 +1463,8 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_preview_that_has_turned_opens_where_it_was_left", crate::review_files::a_preview_that_has_turned_opens_where_it_was_left),
     Test::headless_only("a_file_without_its_text_comes_to_the_front_and_turns_later", crate::review_files::a_file_without_its_text_comes_to_the_front_and_turns_later),
     Test::headless_only("the_first_lines_in_view_are_the_same_each_time_review_is_on", crate::review_files::the_first_lines_in_view_are_the_same_each_time_review_is_on),
+    Test::headless_only("a_turn_shows_no_more_of_the_hidden_lines", crate::review_files::a_turn_shows_no_more_of_the_hidden_lines),
+    Test::headless_only("a_turn_leaves_the_bars_whatever_is_at_the_top", crate::review_files::a_turn_leaves_the_bars_whatever_is_at_the_top),
     Test::headless_only("what_is_expanded_after_a_turn_is_in_view", crate::review_files::what_is_expanded_after_a_turn_is_in_view),
     Test::headless_only("a_file_opens_in_review_in_the_split_it_would_open_in_without", crate::review_files::a_file_opens_in_review_in_the_split_it_would_open_in_without),
     Test::headless_only("a_closed_diff_lets_go_of_the_heads_text", diff::a_closed_diff_lets_go_of_the_heads_text),
@@ -2220,6 +2226,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("the_tab_strip_follows_a_file_that_opens", the_tab_strip_follows_a_file_that_opens),
     Test::headless_only("the_tab_strip_stays_as_the_front_tab_grows_out_of_sight_to_the_right", the_tab_strip_stays_as_the_front_tab_grows_out_of_sight_to_the_right),
     Test::headless_only("the_tab_strip_stays_as_the_front_tab_grows_out_of_sight_to_the_left", the_tab_strip_stays_as_the_front_tab_grows_out_of_sight_to_the_left),
+    Test::headless_only("the_tab_strip_stays_as_a_tab_before_the_front_one_closes", the_tab_strip_stays_as_a_tab_before_the_front_one_closes),
     Test::headless_only("the_tab_strip_stays_as_a_file_opens_at_a_place_in_view", the_tab_strip_stays_as_a_file_opens_at_a_place_in_view),
     Test::headless_only("the_tab_strip_follows_a_file_that_takes_a_previews_place", the_tab_strip_follows_a_file_that_takes_a_previews_place),
     Test::headless_only("the_tab_strip_is_at_the_front_tab_after_a_restart", the_tab_strip_is_at_the_front_tab_after_a_restart),
@@ -14820,6 +14827,19 @@ fn left_of_tab(lapce: &mut Lapce, name: &str) -> f64 {
     let outline = lapce.snapshot();
     let tab = find_node(&outline, &format!("Tab \"{name}\""));
     tab.and_then(bounds).unwrap().0
+}
+
+fn the_tab_strip_stays_as_a_tab_before_the_front_one_closes() {
+    let mut lapce = open_ten_files(|_, _| ());
+    turn_wheel(&lapce, 450.0, 50.0, 0.0, 100.0);
+    lapce.settle();
+    let left = left_of_tab(&mut lapce, "file0.txt");
+    assert!(out_of_the_strip(&mut lapce, "file9.txt") > 200.0);
+    crate::closing_tabs::click_close(&mut lapce, "file0.txt");
+    lapce.settle();
+    assert!(!has_node(&lapce.snapshot(), "Tab \"file0.txt\""));
+    assert_eq!(left_of_tab(&mut lapce, "file1.txt"), left);
+    assert!(out_of_the_strip(&mut lapce, "file9.txt") > 100.0);
 }
 
 fn the_tab_strip_stays_as_a_file_opens_at_a_place_in_view() {
