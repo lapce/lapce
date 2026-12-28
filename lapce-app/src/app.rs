@@ -1005,6 +1005,36 @@ fn editor_tab_header(
 
     let editor_tab_active =
         Memo::new(move |_| editor_tab.with(|editor_tab| editor_tab.active));
+    // Whether the strip was scrolled by hand to where its tab in front is not wholly in view.
+    let is_away = Rc::new(Cell::new(false));
+    let was_away = is_away.clone();
+    // The tab in front with its file, and the rectangle that the strip shows of it. A new tab has
+    // none before its layout, and until then this stays the one before.
+    let shown_tab = Memo::new(move |before: Option<&Option<(_, Rect)>>| {
+        let before = before.cloned().flatten();
+        // The group can have lost its tabs by now.
+        let shown = editor_tab.with(|editor_tab| {
+            let (_, rect, child) = editor_tab.children.get(editor_tab.active)?;
+            let rect = rect.get();
+            (!rect.is_zero_area()).then(|| (child.clone(), rect))
+        });
+        let Some((child, rect)) = shown else {
+            return before;
+        };
+        // A file that takes a preview's place keeps its editor and tab.
+        let editor = match &child {
+            EditorTabChild::Editor(id) => editors.editor(*id),
+            _ => None,
+        };
+        let file = editor.map(|editor| editor.doc().buffer_id);
+        let tab = (child, file);
+        let is_same = before.as_ref().is_some_and(|(before, _)| *before == tab);
+        if is_same && was_away.get() {
+            return before;
+        }
+        was_away.set(false);
+        Some((tab, rect))
+    });
     let items = move || {
         let editor_tab = editor_tab.get();
         for (i, (index, _, _)) in editor_tab.children.iter().enumerate() {
@@ -1478,16 +1508,14 @@ fn editor_tab_header(
                             .style(|s| s.height_full().items_center())
                     })
                     .on_viewport(move |rect| {
+                        let shown = shown_tab.get_untracked();
+                        is_away.set(shown.is_some_and(|(_, shown)| {
+                            shown.x0 < rect.x0 || shown.x1 > rect.x1
+                        }));
                         scroll_offset.set(rect);
                     })
                     .ensure_visible(move || {
-                        let active = editor_tab_active.get();
-                        // The group can have lost its tabs by now.
-                        editor_tab
-                            .with_untracked(|editor_tab| {
-                                Some(editor_tab.children.get(active)?.1)
-                            })
-                            .map_or(Rect::ZERO, |rect| rect.get_untracked())
+                        shown_tab.get().map_or(Rect::ZERO, |(_, rect)| rect)
                     })
                     .custom_style(|s| s.hide_bars(true))
                     .style(|s| {
