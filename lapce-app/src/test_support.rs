@@ -150,6 +150,7 @@ impl HeadlessLapce {
             window.shutdown_proxies();
             window.scope.dispose();
         }
+        self.app_data.comments.flush();
         LapceDb::global().wait_until_written();
     }
 }

@@ -1,0 +1,102 @@
+//! Where the comments of a file are in the text it has now, worked out beside the drawing thread.
+
+use std::{
+    collections::HashMap,
+    ops::Range,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+};
+
+use floem::reactive::{RwSignal, Scope, SignalUpdate};
+use floem_rope::Rope;
+use rayon::iter::{IntoParallelIterator, ParallelIterator};
+
+use super::place::CommentPlace;
+use crate::editor::diff_lines::diff_lines;
+
+/// The lines of a comment that are looked for.
+#[derive(Clone, Debug)]
+pub struct Wanted {
+    pub comment: String,
+    /// Which one of those that the comment is about.
+    pub about: usize,
+    pub lines: Range<usize>,
+    /// The id of the text it was written on, and the text.
+    pub text_id: String,
+    pub text: Arc<str>,
+}
+
+/// The places by the comment's id and which one of its [`about`](Wanted::about) it is.
+pub type Found = HashMap<(String, usize), CommentPlace>;
+
+#[derive(Clone)]
+pub struct CommentPlaces {
+    scope: Scope,
+    /// None till the first answer.
+    found: RwSignal<Option<Found>>,
+    /// The number of the last look. A comparison for an earlier one ends.
+    latest: Arc<AtomicU64>,
+}
+
+impl CommentPlaces {
+    pub fn new(cx: Scope) -> Self {
+        Self {
+            scope: cx,
+            found: cx.create_rw_signal(None),
+            latest: Arc::default(),
+        }
+    }
+
+    /// Those of the last look that is over.
+    pub fn found(&self) -> RwSignal<Option<Found>> {
+        self.found
+    }
+
+    /// Looks for `wanted` in the text `now`, and for nothing that was asked for before.
+    pub fn look(&self, now: Rope, wanted: Vec<Wanted>) {
+        let look = self.latest.fetch_add(1, Ordering::AcqRel) + 1;
+        let (latest, signal) = (self.latest.clone(), self.found);
+        let is_latest = {
+            let latest = latest.clone();
+            move || latest.load(Ordering::Acquire) == look
+        };
+        let send = self.scope.create_sender(move |found: Option<Found>| {
+            if found.is_some() && is_latest() {
+                signal.set(found);
+            }
+        });
+        rayon::spawn(move || send(find_all(&now, wanted, look, &latest)));
+    }
+}
+
+/// None if `look` is no longer the latest.
+fn find_all(
+    now: &Rope,
+    wanted: Vec<Wanted>,
+    look: u64,
+    latest: &Arc<AtomicU64>,
+) -> Option<Found> {
+    // One comparison for all that were written on the same text.
+    let mut by_text: HashMap<String, (Arc<str>, Vec<Wanted>)> = HashMap::new();
+    for wanted in wanted {
+        let of_text = by_text
+            .entry(wanted.text_id.clone())
+            .or_insert_with(|| (wanted.text.clone(), Vec::new()));
+        of_text.1.push(wanted);
+    }
+    let of_text = |(text, wanted): (Arc<str>, Vec<Wanted>)| {
+        let was = Rope::from(&*text);
+        let changes = diff_lines([&was, now], look, latest)?;
+        let find = |wanted: Wanted| {
+            let place = CommentPlace::find([&was, now], &changes, wanted.lines);
+            ((wanted.comment, wanted.about), place)
+        };
+        Some(wanted.into_iter().map(find).collect::<Vec<_>>())
+    };
+    let texts: Vec<_> = by_text.into_values().collect();
+    let found: Option<Vec<_>> = texts.into_par_iter().map(of_text).collect();
+    let found = found?.into_iter().flatten().collect();
+    (latest.load(Ordering::Acquire) == look).then_some(found)
+}

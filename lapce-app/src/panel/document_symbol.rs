@@ -212,7 +212,7 @@ pub fn symbol_panel(
                 let window_tab_data = window_tab_data.clone();
                 move || {
                     let editor = window_tab_data.main_split.get_active_editor();
-                    VirtualList::new(editor.map(|x| x.doc().document_symbol_data))
+                    VirtualList::new(editor.map(|x| x.file_doc().document_symbol_data))
                 }
             },
             move |(_, _, _, item)| item.get_untracked().id,

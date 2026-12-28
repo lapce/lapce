@@ -7,6 +7,7 @@
 - The button "Review Changes" beside Run and Debug, and Ctrl+Alt+R (Cmd+Option+R on macOS), turn review on and off. While it is on, files are read only: a command that would edit says so under the caret, and nothing is formatted on save
 - While review is on, a letter moves as in vim's normal mode, without modal editing too: h j k l, w, b, gg, G, / and the rest, and v to select. With Ctrl, Alt or Cmd every key stays as it is. Shift+J and Shift+K, or ] c and [ c, go to the next and the previous change and on into the next file, and Tab to the other side of a difference
 - While review is on, a file that differs from the base is shown as its difference with it, from wherever it is opened. Open files turn in their tabs, on the same line, and are files again once review is off
+- A difference is shown side by side, unified in one column, or as the full file with its changes marked, by the switch at the right of its path, "Diff: Side by Side", "Diff: Unified" and "Diff: Full File", or S while review is on. The caret stays on its line. One column is read only and has a button to open the file. A new or a deleted file has one column
 - Add file type detection for jinja2 (syntax highlighting added previously)
 - Add file type detection and syntax highlighting for Verilog, SystemVerilog and VHDL
 - Added document highlight for LSPs which support this feature
@@ -19,6 +20,7 @@
 - A scroll bar's handle lights up in the theme's text colour under the pointer and while dragged
 - Lapce runs on floem 0.3
 - Cmd+Q quits Lapce on macOS, from wherever the focus is while a window is open
+- The menu bar on macOS has New Window, Open Folder and Quit while no window is open
 - Quit asks once about the unsaved text of all windows and can save it all. It says whether what is not saved is there at the next start
 - Escape closes a question, as Cancel does
 - A window without a folder keeps its unsaved text, untitled files too, for the next such window: over a restart, and where a folder is opened in it. The text was lost
@@ -46,6 +48,9 @@
 - Typing in a commit message of thousands of lines is as quick as in a short one, and undo after a commit no longer brings the message back
 - New File, Open Settings and Open Keyboard Shortcuts give the keys to what they open. A terminal or a panel that had them kept them
 - Cut, Copy, Paste, Undo and Redo of the window's Edit menu act on the field or terminal that has the focus, and no longer on the file behind it
+- Hide Lapce, Hide Others and Show All in the menu bar on macOS do so, Cmd+H and Cmd+Option+H too. They did nothing. An entry is left out while the keymap gives its key to a command
+- Cmd+C, Cmd+V, Cmd+X, Cmd+A and Cmd+Z work in the file dialogs on macOS
+- Tab in the settings scrolls to the setting it goes to. It went out of sight
 - A commit message that is typed is there again after a restart, until its commit is made
 - Tab goes from the commit message to Commit, which Enter and Space press, and on to the files' ticks, where Space sets one
 - Tab goes from the open list of a setting on to the next setting, and Shift+Tab back to its box

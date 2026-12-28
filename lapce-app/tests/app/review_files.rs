@@ -33,7 +33,7 @@ use crate::{
 };
 
 /// 200 lines, with other ones at 20 and 150 if it `is_changed`.
-fn text(name: &str, is_changed: bool) -> String {
+pub fn text(name: &str, is_changed: bool) -> String {
     let line = |n: usize| match n {
         20 | 150 if is_changed => format!("{name} new {n}\n"),
         _ => format!("{name} {n}\n"),
@@ -41,7 +41,7 @@ fn text(name: &str, is_changed: bool) -> String {
     (1..=200).map(line).collect()
 }
 
-fn files(changed: &[&str], alike: &[&str]) -> Fixture {
+pub fn files(changed: &[&str], alike: &[&str]) -> Fixture {
     let mut fixture = Fixture::new();
     for name in changed.iter().chain(alike) {
         fixture = fixture.file(name, &text(name, false));
@@ -76,7 +76,7 @@ fn is(name: &str, is_diff: bool, line: usize, first: usize) -> Shown {
     }
 }
 
-fn line_height(editor: &EditorData) -> f64 {
+pub fn line_height(editor: &EditorData) -> f64 {
     let config = editor.common.config.get_untracked();
     config.editor.line_height() as f64
 }
@@ -118,7 +118,7 @@ fn wait_for(lapce: &mut Lapce, wanted: Shown) {
 }
 
 /// Until `name` is there, alone or as its difference.
-fn wait_for_kind(lapce: &mut Lapce, name: &str, is_diff: bool) {
+pub fn wait_for_kind(lapce: &mut Lapce, name: &str, is_diff: bool) {
     lapce.wait_until_app(&format!("{name}, diff {is_diff}"), |lapce| {
         read_first_tab(lapce, shown_of)
             .is_some_and(|shown| shown.name == name && shown.is_diff == is_diff)
@@ -126,11 +126,11 @@ fn wait_for_kind(lapce: &mut Lapce, name: &str, is_diff: bool) {
     lapce.settle();
 }
 
-fn path_of(lapce: &Lapce, name: &str) -> PathBuf {
+pub fn path_of(lapce: &Lapce, name: &str) -> PathBuf {
     lapce.fixture.workspace().join(name)
 }
 
-fn send(
+pub fn send(
     lapce: &mut Lapce,
     command: impl FnOnce() -> InternalCommand + Send + 'static,
 ) {
@@ -140,7 +140,7 @@ fn send(
     lapce.settle();
 }
 
-fn go_to(lapce: &mut Lapce, name: &str, line: Option<usize>, in_own_tab: bool) {
+pub fn go_to(lapce: &mut Lapce, name: &str, line: Option<usize>, in_own_tab: bool) {
     let location = EditorLocation {
         path: path_of(lapce, name),
         position: line.map(|line| EditorPosition::Line(line - 1)),
@@ -165,7 +165,7 @@ fn open(lapce: &mut Lapce, name: &str) {
     wait_for(lapce, is(name, false, 100, 95));
 }
 
-fn show_tab(lapce: &mut Lapce, at: usize) {
+pub fn show_tab(lapce: &mut Lapce, at: usize) {
     with_first_tab(lapce, move |tab| {
         let id = tab.main_split.active_editor_tab.get_untracked().unwrap();
         let tabs = tab.main_split.editor_tabs.get_untracked();
@@ -175,7 +175,7 @@ fn show_tab(lapce: &mut Lapce, at: usize) {
 }
 
 /// Whether each tab is a diff.
-fn kinds(lapce: &Lapce) -> Vec<bool> {
+pub fn kinds(lapce: &Lapce) -> Vec<bool> {
     read_first_tab(lapce, |tab| {
         let id = tab.main_split.active_editor_tab.get_untracked().unwrap();
         let tabs = tab.main_split.editor_tabs.get_untracked();
@@ -188,7 +188,7 @@ fn kinds(lapce: &Lapce) -> Vec<bool> {
     })
 }
 
-fn open_changes(lapce: &mut Lapce, name: &str) {
+pub fn open_changes(lapce: &mut Lapce, name: &str) {
     let path = path_of(lapce, name);
     send(lapce, || InternalCommand::OpenFileChanges {
         old: path.clone(),
@@ -199,7 +199,7 @@ fn open_changes(lapce: &mut Lapce, name: &str) {
 }
 
 /// With the list there.
-fn wait_for_the_answer(lapce: &mut Lapce) {
+pub fn wait_for_the_answer(lapce: &mut Lapce) {
     lapce.wait_until_app("the files", |lapce| {
         read_first_tab(lapce, |tab| matches!(tab.review.review(), Some(Ok(_))))
     });
@@ -263,7 +263,7 @@ pub fn files_turn_in_their_tabs_and_back_on_their_lines() {
 }
 
 /// By the key, which leaves the panel in front.
-fn turn_off(lapce: &mut Lapce) {
+pub fn turn_off(lapce: &mut Lapce) {
     crate::review_on::press_the_key(lapce);
     assert!(!is_on(lapce));
 }
@@ -721,41 +721,39 @@ pub fn a_caret_in_view_keeps_its_height_where_lines_are_hidden() {
     assert_near(caret_height(&lapce), height);
 }
 
-/// The view begins with the bar over them, and the line below it is the first one shown.
-pub fn the_line_below_hidden_ones_is_the_first_of_the_file() {
-    let mut lapce = start(files(&["a.txt"], &[]));
-    turn_on(&mut lapce);
-    wait_for_the_answer(&mut lapce);
-    go_to(&mut lapce, "a.txt", None, true);
-    wait_for_kind(&mut lapce, "a.txt", true);
-    let first = with_the_second_bar_on_top(&mut lapce);
-    turn_off(&mut lapce);
-    wait_for_kind(&mut lapce, "a.txt", false);
-    lapce.settle();
-    let shown = read_first_tab(&lapce, shown_of).unwrap();
-    assert_eq!((shown.line, shown.first), (20, Some(first)));
+/// More of them than are in view at once: each hundredth of 1,000 lines.
+pub fn many_changes() -> Fixture {
+    let text = |is_changed: bool| -> String {
+        let line = |n: usize| match n % 100 {
+            0 if is_changed => format!("new {n}\n"),
+            _ => format!("line {n}\n"),
+        };
+        (1..=1000).map(line).collect()
+    };
+    Fixture::new()
+        .file("a.txt", &text(false))
+        .git("main", &[("a.txt", &text(true))])
 }
 
-/// Gives the line below the bar, from 1.
-fn with_the_second_bar_on_top(lapce: &mut Lapce) -> usize {
-    let (first, y) = read_first_tab(lapce, |tab| {
-        let editor = active(tab);
-        let (rows, _) = editor.diff_rows().unwrap();
-        let rows = rows.get_untracked();
-        let bar = rows.bars().nth(1).unwrap().0;
-        let Place::Line { line, .. } = rows.at(Side::Right, bar + 1) else {
-            panic!("no line below the bar")
-        };
-        (line + 1, bar as f64 * line_height(&editor))
-    });
-    with_first_tab(lapce, move |tab| {
-        let to = Vec2::new(0.0, y);
-        active(tab).scroll_to().set(Some(to));
-    });
-    lapce.settle();
-    let top = read_first_tab(lapce, |tab| active(tab).viewport().get_untracked().y0);
-    assert_near(top, y);
-    first
+/// The view begins with the bar over them, and the line below it is the first one shown.
+pub fn the_line_below_hidden_ones_is_the_first_of_the_file() {
+    let mut lapce = start(many_changes());
+    go_to(&mut lapce, "a.txt", Some(900), true);
+    wait_for_kind(&mut lapce, "a.txt", false);
+    for (bar, first) in [(0, 97), (1, 197)] {
+        turn_on(&mut lapce);
+        wait_for_kind(&mut lapce, "a.txt", true);
+        with_first_tab(&mut lapce, move |tab| {
+            let editor = active(tab);
+            let (rows, _) = editor.diff_rows().unwrap();
+            let row = rows.with_untracked(|rows| rows.bars().nth(bar).unwrap().0);
+            let y = row as f64 * line_height(&editor);
+            editor.scroll_to().set(Some(Vec2::new(0.0, y)));
+        });
+        lapce.settle();
+        turn_off(&mut lapce);
+        wait_for(&mut lapce, is("a.txt", false, 900, first));
+    }
 }
 
 /// The row it is in begins at another letter in half the width.

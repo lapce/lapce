@@ -59,7 +59,7 @@ fn press(lapce: &mut Lapce, keys: &str) {
     lapce.settle();
 }
 
-fn set_modal(lapce: &mut Lapce, is_modal: bool) {
+pub fn set_modal(lapce: &mut Lapce, is_modal: bool) {
     let command = match is_modal {
         true => LapceWorkbenchCommand::EnableModal,
         false => LapceWorkbenchCommand::DisableModal,
@@ -167,9 +167,9 @@ const SEQUENCES: &[&str] = &[
     "10l", "f(", "F(", "f(;", "2f(", "%", "])", "[(", "]}", "[{", "*", "*n", "*N",
     "v", "vl", "vj", "vjj", "ve", "v$", "vh", "vk", "vG", "vlv", "vf(", "V", "Vj",
     "VV", "vV", "vly", "vky", "Vjy", "yy", "yw", "yj", "y$", "ygg", "yh", "zz",
-    "zt", "zb", "x", "X", "dd", "dw", "d", "vd", "Vd", "vc", "s", "S", "cc", "cw",
-    "ce", "C", "o", "O", "a", "A", "i", "I", "p", "P", "u", ">", "<", "v>", "v<",
-    "q", "Q", "é", "vq", "ma", " ", "  ", "vlx",
+    "zt", "zb", "x", "X", "dd", "dw", "d", "vd", "Vd", "vc", "S", "cc", "cw", "ce",
+    "C", "o", "O", "a", "A", "i", "I", "p", "P", "u", ">", "<", "v>", "v<", "q",
+    "Q", "é", "vq", "ma", " ", "  ", "vlx",
 ];
 
 /// The keys go to the window tab with nothing drawn between them: there are many.
@@ -601,7 +601,7 @@ fn told(lapce: &Lapce) -> Option<(Step, Option<String>)> {
                 };
                 Some((step, file.map(name)))
             }
-            Why::ReadOnly(_) => None,
+            _ => None,
         }
     })
 }
