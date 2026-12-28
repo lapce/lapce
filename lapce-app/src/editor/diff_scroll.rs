@@ -8,7 +8,7 @@ use std::{
 };
 
 use floem::{
-    kurbo::{Point, Vec2},
+    kurbo::Point,
     reactive::{
         Memo, RwSignal, Scope, SignalGet, SignalTrack, SignalUpdate, SignalWith,
     },
