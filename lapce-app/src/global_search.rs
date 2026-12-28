@@ -272,6 +272,7 @@ impl GlobalSearchData {
 
     /// Does what a click on the row does: goes to a match, and shows or hides a file's.
     pub fn press(&self, row: &ResultRow) {
+        self.selected.set(Some(row.clone()));
         let Some((line, _)) = row.found else {
             let file = self
                 .search_result

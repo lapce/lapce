@@ -8,7 +8,7 @@ use crate::{
     driver::{Fixture, Lapce, bounds, has_node, nodes},
     tests::{
         active_editor_text, open_a_diff_editor, open_confirmed, read_first_tab,
-        with_first_tab,
+        turn_wheel, with_first_tab,
     },
 };
 
@@ -519,4 +519,65 @@ pub fn the_results_of_a_search_are_gone_through_by_key() {
     assert!(focused(&mut lapce).starts_with("MultilineTextInput"));
     let text = text_in(&lapce, |tab| tab.global_search.editor.clone());
     assert_eq!(text, "alpha");
+}
+
+pub fn a_click_on_a_result_is_where_the_arrow_keys_go_on_from() {
+    let fixture = (0..40).fold(Fixture::new(), |all, n| {
+        all.file(&format!("f{n:02}.txt"), "alpha\n")
+    });
+    let mut lapce = Lapce::start(fixture);
+    lapce.settle();
+    lapce.run_command("Toggle Search Focus");
+    lapce.type_text("alpha");
+    lapce.wait_until_app("the results", |lapce| {
+        read_first_tab(lapce, |tab| {
+            tab.global_search.search_result.with_untracked(|r| r.len()) == 40
+        })
+    });
+    lapce.settle();
+    let (x, y, w, h) = lapce.node_bounds(RESULTS);
+    turn_wheel(&lapce, x + w / 2.0, y + h / 2.0, 0.0, -1000.0);
+    lapce.settle();
+    let selected = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| {
+            let search = &tab.global_search;
+            let row = search.selected.get_untracked()?;
+            let name = row.path.file_name()?.to_str()?.to_string();
+            Some((name, row.found.is_some()))
+        })
+    };
+    // The files that show, with their places from the top.
+    let shown = |lapce: &mut Lapce| -> Vec<(String, f64)> {
+        let outline = lapce.snapshot();
+        nodes(&outline)
+            .filter(|node| node.starts_with("Label value=\"f"))
+            .filter_map(|node| {
+                let name = node.split('"').nth(1)?.to_string();
+                let (left, top, _, height) = bounds(node)?;
+                let is_in_list =
+                    left >= x && left < x + w && top > y && top + height < y + h;
+                is_in_list.then_some((name, top + height / 2.0))
+            })
+            .collect()
+    };
+    let before = shown(&mut lapce);
+    let (name, at) = before[before.len() / 2].clone();
+    let (next, _) = before[before.len() / 2 + 1].clone();
+    lapce.click_at(x + 100.0, at);
+    assert_eq!(focused(&mut lapce), RESULTS);
+    assert_eq!(selected(&lapce), Some((name.clone(), false)));
+    // It is folded now, so the next file is right below.
+    lapce.press_key("ArrowDown", &[]);
+    lapce.settle();
+    assert_eq!(selected(&lapce), Some((next.clone(), false)));
+    let after = shown(&mut lapce);
+    let still = after.iter().any(|(n, _)| *n == name);
+    assert!(still, "{name} shows still: {after:?}");
+
+    // Its match is the row below it.
+    let below = after.iter().find(|(n, _)| *n == next).unwrap().1
+        + (at - before[before.len() / 2 - 1].1) / 2.0;
+    lapce.click_at(x + 100.0, below);
+    lapce.settle();
+    assert_eq!(selected(&lapce), Some((next, true)));
 }
