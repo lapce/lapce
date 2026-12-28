@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use floem::{
     kurbo::Vec2,
     reactive::{SignalGet, SignalUpdate, SignalWith},
-    views::editor::visual_line::VLine,
+    views::editor::{core::cursor::CursorAffinity, visual_line::VLine},
 };
 use lapce_app::{
     command::{InternalCommand, LapceWorkbenchCommand},
@@ -542,8 +542,8 @@ fn from_the_list(leaves_list: bool, restarts: bool) {
     wait_for_kind(&mut lapce, "b.txt", !leaves_list);
 }
 
-/// The rows of a file in half the width are others.
-pub fn a_wrapped_file_turns_on_its_first_line() {
+/// The rows of a file in half the width are others, and other lines are in view above the caret's.
+pub fn a_wrapped_file_turns_with_the_caret_at_its_height() {
     let long =
         |text: String| text.replace('\n', &format!("{}\n", " words".repeat(60)));
     let [before, after] = [false, true].map(|is| long(text("a.txt", is)));
@@ -556,12 +556,28 @@ pub fn a_wrapped_file_turns_on_its_first_line() {
     wait_for_kind(&mut lapce, "a.txt", false);
     let before = read_first_tab(&lapce, shown_of).unwrap();
     assert_eq!(before.line, 100);
-    let first = before.first.unwrap();
-    assert!((60..=100).contains(&first), "{first}");
+    let height = caret_height(&lapce);
+    assert!(height > 100.0, "{height}");
     turn_on(&mut lapce);
-    wait_for(&mut lapce, is("a.txt", true, 100, first));
+    wait_for_kind(&mut lapce, "a.txt", true);
+    assert_eq!(line_in_view(&lapce), Some(100));
+    assert_near(caret_height(&lapce), height);
     turn_off(&mut lapce);
-    wait_for(&mut lapce, is("a.txt", false, 100, first));
+    wait_for(&mut lapce, before);
+
+    // Without the caret in view the first line stays.
+    with_first_tab(&mut lapce, |tab| {
+        let editor = active(tab);
+        let row = editor.editor.vline_of_line(29).get();
+        let y = row as f64 * line_height(&editor);
+        editor.scroll_to().set(Some(Vec2::new(0.0, y)));
+    });
+    lapce.settle();
+    wait_for(&mut lapce, is("a.txt", false, 100, 30));
+    turn_on(&mut lapce);
+    wait_for(&mut lapce, is("a.txt", true, 100, 30));
+    turn_off(&mut lapce);
+    wait_for(&mut lapce, is("a.txt", false, 100, 30));
 }
 
 /// A line is added above, so that the two sides count differently.
@@ -652,4 +668,230 @@ pub fn git_is_asked_for_the_files_in_sight_alone() {
     assert_eq!(count(&lapce), 2);
     turn_off(&mut lapce);
     assert_eq!(count(&lapce), 0);
+}
+
+/// How far down in the view the caret's row is.
+fn caret_height(lapce: &Lapce) -> f64 {
+    read_first_tab(lapce, |tab| {
+        let editor = active(tab);
+        let caret = editor.cursor().with_untracked(|c| c.offset());
+        let affinity = CursorAffinity::Backward;
+        let row = editor.editor.rvline_of_offset(caret, affinity);
+        let row = editor.drawn_row(row).unwrap();
+        row as f64 * line_height(&editor) - editor.viewport().get_untracked().y0
+    })
+}
+
+pub fn a_caret_in_view_keeps_its_height_where_lines_are_hidden() {
+    let old: String = (1..=2000).map(|n| format!("{n}\n")).collect();
+    let new = old
+        .replace("\n20\n", "\ntwenty\n")
+        .replace("\n1500\n", "\nfifteen\n");
+    let fixture = Fixture::new()
+        .file("a.txt", &old)
+        .file("same.txt", &text("same.txt", false))
+        .git("main", &[("a.txt", &new)]);
+    let mut lapce = start(fixture);
+    turn_on(&mut lapce);
+    wait_for_the_answer(&mut lapce);
+    go_to(&mut lapce, "a.txt", None, true);
+    wait_for_kind(&mut lapce, "a.txt", true);
+    lapce.press_key("J", &["shift"]);
+    lapce.settle();
+    assert_eq!(line_in_view(&lapce), Some(1500));
+    let height = caret_height(&lapce);
+    assert!(height > 100.0, "{height}");
+
+    turn_off(&mut lapce);
+    wait_for_kind(&mut lapce, "a.txt", false);
+    assert_eq!(line_in_view(&lapce), Some(1500));
+    assert_near(caret_height(&lapce), height);
+    turn_on(&mut lapce);
+    wait_for_kind(&mut lapce, "a.txt", true);
+    assert_eq!(line_in_view(&lapce), Some(1500));
+    assert_near(caret_height(&lapce), height);
+
+    // In a tab that is not in sight as review ends.
+    go_to(&mut lapce, "same.txt", None, true);
+    wait_for_kind(&mut lapce, "same.txt", false);
+    turn_off(&mut lapce);
+    show_tab(&mut lapce, 0);
+    wait_for_kind(&mut lapce, "a.txt", false);
+    assert_eq!(line_in_view(&lapce), Some(1500));
+    assert_near(caret_height(&lapce), height);
+}
+
+fn assert_near(a: f64, b: f64) {
+    assert!((a - b).abs() < 1.5, "{a} and {b}");
+}
+
+/// Has a file that is open as itself, in a tab that is not in sight, turn into its difference
+/// without the old text, which `show_old` has come.
+fn turn_without_the_old_text(lapce: &mut Lapce, name: &str) -> DocHistory {
+    let path = path_of(lapce, name);
+    let held = read_first_tab(lapce, move |tab| {
+        let location = EditorLocation {
+            path,
+            position: None,
+            scroll_offset: None,
+            ignore_unconfirmed: false,
+            same_editor_tab: false,
+        };
+        assert!(tab.main_split.go_to_location_in_review(&location));
+        let old = tab.main_split.active_diff().unwrap().left.doc();
+        assert!(!old.loaded());
+        let DocContent::History(held) = old.content.get_untracked() else {
+            panic!("no old text")
+        };
+        // An answer to another version than the one there is now is dropped.
+        let another = DocHistory {
+            path: held.path.clone(),
+            version: "another".to_string(),
+        };
+        old.content.set(DocContent::History(another));
+        held
+    });
+    lapce.settle();
+    held
+}
+
+fn show_old(lapce: &mut Lapce, held: DocHistory) {
+    read_first_tab(lapce, move |tab| {
+        let old = tab.main_split.active_diff().unwrap().left.doc();
+        old.show_version(held);
+    });
+    wait_till_compared(lapce);
+}
+
+fn wait_till_compared(lapce: &mut Lapce) {
+    lapce.wait_until_app("the differences", |lapce| {
+        read_first_tab(lapce, |tab| {
+            let diff = tab.main_split.active_diff();
+            diff.is_some_and(|diff| !diff.is_to_be_compared())
+        })
+    });
+    lapce.settle();
+}
+
+pub fn what_is_read_before_the_old_text_is_there_stays() {
+    let mut lapce = start(files(&["a.txt"], &["same.txt"]));
+    for how in ["not at all", "page_down", "wheel"] {
+        go_to(&mut lapce, "a.txt", Some(100), true);
+        with_first_tab(&mut lapce, |tab| {
+            let editor = active(tab);
+            let y = 94.0 * line_height(&editor);
+            editor.scroll_to().set(Some(Vec2::new(0.0, y)));
+        });
+        lapce.settle();
+        wait_for(&mut lapce, is("a.txt", false, 100, 95));
+        go_to(&mut lapce, "same.txt", None, true);
+        turn_on(&mut lapce);
+        wait_for_the_answer(&mut lapce);
+        let held = turn_without_the_old_text(&mut lapce, "a.txt");
+        wait_for(&mut lapce, is("a.txt", true, 100, 95));
+        match how {
+            "page_down" => {
+                for _ in 0..2 {
+                    lapce.press_key("PageDown", &[]);
+                }
+            }
+            "wheel" => with_first_tab(&mut lapce, |tab| {
+                let editor = active(tab);
+                let y = 134.0 * line_height(&editor);
+                editor.scroll_to().set(Some(Vec2::new(0.0, y)));
+            }),
+            _ => {}
+        }
+        lapce.settle();
+        let before = read_first_tab(&lapce, shown_of).unwrap();
+        assert_eq!(before.first != Some(95), how != "not at all");
+        show_old(&mut lapce, held);
+        let after = read_first_tab(&lapce, shown_of).unwrap();
+        assert_eq!(after, before, "{how}");
+        turn_off(&mut lapce);
+    }
+}
+
+pub fn the_next_file_in_a_preview_opens_at_its_own_place() {
+    let mut lapce = start(files(&["a.txt", "b.txt"], &["same.txt"]));
+    go_to(&mut lapce, "a.txt", Some(100), false);
+    go_to(&mut lapce, "same.txt", None, true);
+    turn_on(&mut lapce);
+    wait_for_the_answer(&mut lapce);
+    turn_without_the_old_text(&mut lapce, "a.txt");
+    go_to(&mut lapce, "b.txt", None, false);
+    wait_for_kind(&mut lapce, "b.txt", true);
+    wait_till_compared(&mut lapce);
+    assert_eq!(kinds(&lapce), [true, false]);
+    assert_eq!(line_in_view(&lapce), Some(20));
+    let top =
+        read_first_tab(&lapce, |tab| active(tab).viewport().get_untracked().y0);
+    assert_eq!(top, 0.0);
+}
+
+pub fn the_files_open_in_review_are_as_they_were_after_a_restart() {
+    let names = ["a.txt", "b.txt"];
+    let mut lapce = start(files(&["a.txt", "b.txt", "c.txt"], &[]));
+    for name in names {
+        open(&mut lapce, name);
+    }
+    turn_on(&mut lapce);
+    wait_for_the_answer(&mut lapce);
+    for (at, name) in names.into_iter().enumerate() {
+        show_tab(&mut lapce, at);
+        wait_for(&mut lapce, is(name, true, 100, 95));
+    }
+    let mut lapce = restart(lapce);
+    wait_for_the_answer(&mut lapce);
+    for (at, name) in names.into_iter().enumerate() {
+        show_tab(&mut lapce, at);
+        wait_till_compared(&mut lapce);
+        wait_for(&mut lapce, is(name, true, 100, 95));
+    }
+    go_to(&mut lapce, "c.txt", None, false);
+    assert_eq!(kinds(&lapce), [true, true, true]);
+    turn_off(&mut lapce);
+    show_tab(&mut lapce, 0);
+    wait_for(&mut lapce, is("a.txt", false, 100, 95));
+}
+
+pub fn a_preview_that_has_turned_opens_where_it_was_left() {
+    let mut lapce = start(files(&["a.txt", "b.txt"], &[]));
+    go_to(&mut lapce, "a.txt", Some(100), false);
+    wait_for_kind(&mut lapce, "a.txt", false);
+    turn_on(&mut lapce);
+    wait_for_kind(&mut lapce, "a.txt", true);
+    for _ in 0..2 {
+        lapce.press_key("ArrowUp", &[]);
+    }
+    lapce.settle();
+    assert_eq!(line_in_view(&lapce), Some(98));
+    go_to(&mut lapce, "b.txt", None, false);
+    wait_for_kind(&mut lapce, "b.txt", true);
+    turn_off(&mut lapce);
+    go_to(&mut lapce, "a.txt", None, false);
+    wait_for_kind(&mut lapce, "a.txt", false);
+    assert_eq!(line_in_view(&lapce), Some(98));
+}
+
+pub fn a_file_without_its_text_comes_to_the_front_and_turns_later() {
+    let mut lapce = start(files(&["a.txt", "b.txt"], &["same.txt"]));
+    open(&mut lapce, "a.txt");
+    go_to(&mut lapce, "same.txt", None, true);
+    turn_on(&mut lapce);
+    wait_for_the_answer(&mut lapce);
+    let set_loaded = |lapce: &Lapce, is_loaded: bool| {
+        let path = path_of(lapce, "a.txt");
+        read_first_tab(lapce, move |tab| {
+            let docs = tab.main_split.docs.get_untracked();
+            docs[&path].loaded.set(is_loaded);
+        });
+    };
+    set_loaded(&lapce, false);
+    open_changes(&mut lapce, "a.txt");
+    let name = read_first_tab(&lapce, |tab| tab.main_split.active_path());
+    assert_eq!(name, Some(path_of(&lapce, "a.txt")));
+    assert_eq!(kinds(&lapce), [false, false]);
+    set_loaded(&lapce, true);
+    wait_for(&mut lapce, is("a.txt", true, 100, 95));
 }

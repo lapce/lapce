@@ -45,7 +45,7 @@ use crate::{
     diagnostics::{DiagnosticData, Diagnostics, EditorDiagnostic},
     doc::{Doc, DocContent, DocHistory},
     editor::{
-        EditorData, EditorViewKind,
+        EditorData,
         diff::DiffEditorData,
         location::{EditorLocation, EditorPosition},
         reading::Reading,
@@ -1481,7 +1481,13 @@ impl MainSplitData {
                                 editor.save_doc_position();
                             }
                         }
-                        EditorTabChild::DiffEditor(_) => {}
+                        EditorTabChild::DiffEditor(id) => {
+                            if let Some(diff) = diff_editors.get(id)
+                                && diff.origin.get() == DiffOrigin::File
+                            {
+                                diff.save_doc_position();
+                            }
+                        }
                         EditorTabChild::Settings(_) => {}
                         EditorTabChild::ThemeColorSettings(_) => {}
                         EditorTabChild::Keymap(_) => {}
@@ -1518,18 +1524,10 @@ impl MainSplitData {
                     if !is_same_diff_editor(diff_editor_id, left, right)
                         && let Some(diff_editor) = diff_editors.get(diff_editor_id)
                     {
-                        // The current diff is based on the old documents. Reset both
-                        // views before swapping documents so screen-line computation
-                        // cannot apply stale diff ranges to the new buffers.
-                        diff_editor.left.kind.set(EditorViewKind::Normal);
-                        diff_editor.right.kind.set(EditorViewKind::Normal);
-                        let modal = config.core.modal;
-                        diff_editor.left.cursor().set(Cursor::origin(modal));
-                        diff_editor.right.cursor().set(Cursor::origin(modal));
                         let before = [&diff_editor.left, &diff_editor.right]
                             .map(|side| side.doc());
-                        diff_editor.left.update_doc(left.clone());
-                        diff_editor.right.update_doc(right.clone());
+                        let docs = [left.clone(), right.clone()];
+                        diff_editor.update_docs(docs, config.core.modal);
                         before.iter().for_each(|doc| self.let_go_of_head(doc));
                     }
                     true

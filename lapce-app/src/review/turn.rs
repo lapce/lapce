@@ -127,14 +127,14 @@ impl MainSplitData {
             let diff = match child {
                 EditorTabChild::DiffEditor(id) => self
                     .diff_editors
-                    .with_untracked(|diffs| diffs.get(&id).cloned())?,
-                _ => self.turn_into_difference(tab, at, compared)?,
+                    .with_untracked(|diffs| diffs.get(&id).cloned()),
+                _ => self.turn_into_difference(tab, at, compared),
             };
             Effect::batch(|| {
                 self.active_editor_tab.set(Some(id));
                 tab.update(|tab| tab.active = at);
             });
-            return Some(diff);
+            return diff;
         }
         self.open_file_changes(path, compared, origin, flags)
     }

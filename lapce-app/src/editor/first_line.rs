@@ -1,7 +1,7 @@
 //! How an editor that is no diff keeps the first line in view when the rows above it change, and
 //! when its view is made anew. A diff does so for its two sides at once: see [`super::diff_scroll`].
 
-use std::cell::Cell;
+use std::{cell::Cell, ops::Range};
 
 use floem::{
     kurbo::{Rect, Vec2},
@@ -50,6 +50,8 @@ pub struct FirstLine {
     held: Cell<Option<Held>>,
     /// Where the view was sent before it was there. The rows are not known then.
     place: Cell<Option<f64>>,
+    /// The height of the view when it was last on screen.
+    seen_height: Cell<f64>,
     /// Where the scroll view has the view. The editor's `viewport` is of the scroll view before,
     /// till a new one has told.
     scrolled_to: Cell<f64>,
@@ -117,6 +119,9 @@ impl EditorData {
         let view = self.viewport().get_untracked();
         let first = &self.first_line;
         first.scrolled_to.set(view.y0);
+        if view.height() > 0.0 {
+            first.seen_height.set(view.height());
+        }
         if !first.is_new.get() {
             first.place.set(None);
         }
@@ -147,6 +152,35 @@ impl EditorData {
         (is_of_this && held.at > 0.0).then_some((held.offset, held.into_row))
     }
 
+    /// The row that stays at its height when the lines around it become others: the caret's if it is
+    /// in view, and the first one else. By where it starts, and how far the view's top is below the
+    /// row's. None at the top.
+    pub fn row_that_stays(&self) -> Option<(usize, f64)> {
+        let (offset, affinity) =
+            self.cursor().with_untracked(|c| (c.offset(), c.affinity()));
+        let top = self.first_line_top();
+        let caret = top.and_then(|top| {
+            let view = top..top + self.first_line.seen_height.get();
+            self.row_in_view(offset, affinity, view)
+        });
+        caret.or_else(|| self.first_row())
+    }
+
+    /// The row that a place is in, as [`Self::row_that_stays`] tells one, if `view` shows it.
+    pub fn row_in_view(
+        &self,
+        offset: usize,
+        affinity: CursorAffinity,
+        view: Range<f64>,
+    ) -> Option<(usize, f64)> {
+        self.editor.text_layout(self.editor.line_of_offset(offset));
+        let row = self.editor.rvline_of_offset(offset, affinity);
+        let top = self.drawn_row(row)? as f64 * self.line_height();
+        let is_in_view = top > view.start - ROUNDING
+            && top + self.line_height() < view.end + ROUNDING;
+        is_in_view.then(|| (self.editor.offset_of_rvline(row), view.start - top))
+    }
+
     /// Has the first line be the one of another editor of the same text.
     pub fn take_first_line_of(&self, other: &EditorData) {
         if let Some(y0) = other.first_line.place.take() {
@@ -157,7 +191,8 @@ impl EditorData {
             .caret_is_to_be_shown(other.first_line.caret_moved.get());
     }
 
-    /// Has the view, which is not there yet, begin with a row, or at the top without one.
+    /// Has the view, which is not there yet, begin with a row as [`Self::row_that_stays`] tells it,
+    /// or at the top without one.
     pub fn begin_with(&self, row: Option<(usize, f64)>) {
         let (offset, into_row) = row.unwrap_or_default();
         self.first_line.held.set(Some(Held {
@@ -200,7 +235,7 @@ impl EditorData {
             .editor
             .vline_of_offset(offset, CursorAffinity::Forward)
             .get();
-        Some(row as f64 * self.line_height() + held.into_row)
+        Some((row as f64 * self.line_height() + held.into_row).max(0.0))
     }
 
     /// The view as it is once it is back at its first line. An edit drops the rows that were known
