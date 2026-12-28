@@ -1359,6 +1359,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("the_other_keys_of_a_person_hold_in_review", crate::review_keys::the_other_keys_of_a_person_hold_in_review),
     Test::headless_only("shift_j_and_k_go_from_change_to_change_and_into_the_next_file", crate::review_keys::shift_j_and_k_go_from_change_to_change_and_into_the_next_file),
     Test::headless_only("a_press_while_a_difference_loads_passes_no_change", crate::review_keys::a_press_while_a_difference_loads_passes_no_change),
+    Test::headless_only("the_last_change_of_a_file_is_shown_when_its_old_text_comes_late", crate::review_keys::the_last_change_of_a_file_is_shown_when_its_old_text_comes_late),
     Test::headless_only("a_press_before_the_old_text_is_there_passes_no_change", crate::review_keys::a_press_before_the_old_text_is_there_passes_no_change),
     Test::headless_only("the_next_change_goes_on_from_a_file_that_cannot_be_compared", crate::review_keys::the_next_change_goes_on_from_a_file_that_cannot_be_compared),
     Test::headless_only("a_bracket_and_c_go_from_change_to_change_and_into_the_next_file", crate::review_keys::a_bracket_and_c_go_from_change_to_change_and_into_the_next_file),

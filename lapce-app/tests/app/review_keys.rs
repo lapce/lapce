@@ -693,7 +693,8 @@ pub fn a_press_while_a_difference_loads_passes_no_change() {
 }
 
 /// The file is there before its old text, and stands beside an empty one till then.
-pub fn a_press_before_the_old_text_is_there_passes_no_change() {
+/// Shift+K goes into the file, and is pressed `more` times while its old text is not there.
+fn press_before_the_old_text_is_there(more: usize) {
     let mut lapce = start(two_changed_files());
     open_confirmed(&mut lapce, "b.txt");
     open_confirmed(&mut lapce, "c.txt");
@@ -723,7 +724,7 @@ pub fn a_press_before_the_old_text_is_there_passes_no_change() {
         read_first_tab(lapce, |tab| active(tab).diff_rows().is_some())
     });
     lapce.settle();
-    for _ in 0..2 {
+    for _ in 0..more {
         press(&mut lapce, "K");
         assert_eq!(told(&lapce), None);
     }
@@ -736,6 +737,18 @@ pub fn a_press_before_the_old_text_is_there_passes_no_change() {
     });
     place(&mut lapce, ("b.txt", true, 59));
     assert_eq!(told(&lapce), None);
+    lapce.settle();
+    assert!(read_first_tab(&lapce, |tab| is_in_view(&active(tab))));
+}
+
+pub fn a_press_before_the_old_text_is_there_passes_no_change() {
+    press_before_the_old_text_is_there(2);
+}
+
+/// The old side has its one line below all of the file's then, and its caret there takes the view
+/// to the end.
+pub fn the_last_change_of_a_file_is_shown_when_its_old_text_comes_late() {
+    press_before_the_old_text_is_there(0);
 }
 
 /// It has no differences to go to, and none that are still to come.
