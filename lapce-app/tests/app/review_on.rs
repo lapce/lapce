@@ -35,6 +35,7 @@ use strum::IntoEnumIterator;
 use crate::{
     diff::open_changes,
     driver::{Fixture, Lapce, bounds, count_nodes, find_node, has_node},
+    find_bar::tabbed,
     tests::{
         Screenshot, active_editor_text, commit_and, commit_message, commits, git_in,
         lapce_focus, move_pointer, on_disk, open_confirmed, pass_autosaves,
@@ -920,6 +921,11 @@ pub fn the_buttons_that_replace_are_grey_in_review() {
     assert_eq!(greys(&mut lapce), [false; 2]);
     press_the_button(&mut lapce);
     assert_eq!(greys(&mut lapce), [true; 2]);
+    lapce.press_command_key("f", &[]);
+    lapce.settle();
+    let stops = tabbed(&mut lapce, &[], 7);
+    assert!(stops[5].starts_with("Button \"Next Match"), "{stops:?}");
+    assert!(stops[6].starts_with("Button \"Close"), "{stops:?}");
     lapce.click_node("Button \"Replace All\"");
     lapce.settle();
     assert_eq!(active_editor_text(&lapce), "alpha\nchanged\n");

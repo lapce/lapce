@@ -30,12 +30,13 @@ const WORKSPACE_FILES: &str = "workspace_files";
 const PANEL_ORDERS: &str = "panel_orders";
 const DIFF_VIEW: &str = "diff_view";
 const UNSAVED_TABS: &str = "unsaved_tabs";
+const COMMENTS: &str = "comments";
 const DISABLED_VOLTS: &str = "disabled_volts";
 const RECENT_WORKSPACES: &str = "recent_workspaces";
 
 pub enum SaveEvent {
     App(AppInfo),
-    Workspace(LapceWorkspace, WorkspaceInfo),
+    Workspace(LapceWorkspace, Box<WorkspaceInfo>),
     RecentWorkspace(LapceWorkspace),
     Doc(DocInfo),
     DisabledVolts(Vec<VoltID>),
@@ -172,6 +173,10 @@ impl LapceDb {
         Ok(db)
     }
 
+    pub fn comments_folder(&self) -> PathBuf {
+        self.folder.join(COMMENTS)
+    }
+
     pub fn get_disabled_volts(&self) -> Result<Vec<VoltID>> {
         let volts = std::fs::read_to_string(self.folder.join(DISABLED_VOLTS))?;
         let volts: Vec<VoltID> = serde_json::from_str(&volts)?;
@@ -298,7 +303,7 @@ impl LapceDb {
         let workspace_info = data.workspace_info();
 
         self.save_tx
-            .send(SaveEvent::Workspace(workspace, workspace_info))?;
+            .send(SaveEvent::Workspace(workspace, Box::new(workspace_info)))?;
         // self.insert_unsaved_buffer(main_split)?;
 
         Ok(())

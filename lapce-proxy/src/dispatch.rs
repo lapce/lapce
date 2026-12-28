@@ -393,11 +393,11 @@ impl ProxyHandler for Dispatcher {
             }
             Review { base } => {
                 self.reviews.want(base);
-                if let Some(workspace) = self.workspace.clone() {
-                    let core_rpc = self.core_rpc.clone();
-                    let reviews = self.reviews.clone();
-                    thread::spawn(move || reviews.look(&workspace, &core_rpc));
-                }
+                self.look_at_the_review();
+            }
+            CommentedFiles { paths } => {
+                self.reviews.tell_texts_of(paths);
+                self.look_at_the_review();
             }
             GitInit {} => {
                 if let Some(workspace) = self.workspace.as_ref() {
@@ -1409,6 +1409,14 @@ impl Dispatcher {
             report_git_changes(&workspace, &core_rpc, &last_diff);
             reviews.look(&workspace, &core_rpc);
         });
+    }
+
+    fn look_at_the_review(&self) {
+        if let Some(workspace) = self.workspace.clone() {
+            let core_rpc = self.core_rpc.clone();
+            let reviews = self.reviews.clone();
+            thread::spawn(move || reviews.look(&workspace, &core_rpc));
+        }
     }
 
     /// Tells the app what has become of an open file, once a report of it, or of a folder it is in,
@@ -2520,7 +2528,8 @@ fn git_diff_new(workspace_path: &Path) -> Option<DiffInfo> {
     // Those that no commit has, so nothing is renamed from them.
     let mut never_committed = HashSet::new();
 
-    let head = repo.head().and_then(|head| head.peel_to_tree()).ok();
+    let commit = repo.head().and_then(|head| head.peel_to_commit()).ok();
+    let head = commit.as_ref().and_then(|commit| commit.tree().ok());
     // The new and the deleted ones in it, by git's names.
     let (mut added, mut deleted) = (Vec::new(), Vec::new());
     if let Ok(staged_diff) =
@@ -2627,6 +2636,7 @@ fn git_diff_new(workspace_path: &Path) -> Option<DiffInfo> {
     file_diffs.sort_by_key(|diff| diff.path().clone());
     Some(DiffInfo {
         head: name,
+        commit: commit.map(|commit| commit.id().to_string()),
         branches,
         tags,
         diffs: file_diffs,
@@ -5023,7 +5033,7 @@ mod tests {
                 };
                 match *rpc {
                     CoreNotification::DiffInfo { diff } => listed = diff.diffs,
-                    CoreNotification::Review { base, review } => {
+                    CoreNotification::Review { base, review, .. } => {
                         assert_eq!(base, ReviewBase::Automatic);
                         let files = review.map(|review| review.files);
                         reviewed = files.map(|files| {
