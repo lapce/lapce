@@ -12,7 +12,7 @@ use lsp_types::{MessageType, ShowMessageParams};
 use crate::{
     app::AppData,
     quit::{Leave, Words},
-    update::{self, Failure, Ready, ReleaseInfo},
+    update::{self, Failure, Ready},
 };
 
 const RESTART: Words = Words {
@@ -37,11 +37,8 @@ impl AppData {
     /// Gets the new version ready while Lapce goes on, asks about unsaved text as quitting does, and
     /// starts the new version in place of this one.
     pub fn restart_to_update(&self) {
-        let release = self.latest_release.get_untracked();
-        let is_new = |release: &ReleaseInfo| release.version != meta::VERSION;
-        if !release.as_ref().as_ref().is_some_and(is_new)
-            || self.is_updating.get_untracked()
-        {
+        // Where a package manager updates Lapce.
+        if !cfg!(feature = "updater") || self.is_updating.get_untracked() {
             return;
         }
         self.is_updating.set(true);
@@ -54,8 +51,9 @@ impl AppData {
         let latest = self.latest_release;
         let tell = Scope::new()
             .create_sender(move |release| latest.set(Arc::new(Some(release))));
+        let known = Option::clone(&self.latest_release.get_untracked());
         let get_ready = std::thread::Builder::new().name("Update".to_owned());
-        let started = get_ready.spawn(move || send(update::get_ready(tell)));
+        let started = get_ready.spawn(move || send(update::get_ready(known, tell)));
         if let Err(err) = started {
             tracing::error!("No thread for the update: {err}");
         }

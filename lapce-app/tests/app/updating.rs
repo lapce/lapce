@@ -64,6 +64,14 @@ impl Server {
                         false => latest(&folder, &own),
                     };
                     asked.lock().unwrap().push(name);
+                    let refusal = std::fs::read_to_string(folder.join(REFUSAL));
+                    if let (Ok(refusal), false) = (refusal, is_file) {
+                        let head = format!(
+                            "HTTP/1.1 {refusal}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+                        );
+                        let _ = stream.write_all(head.as_bytes());
+                        return;
+                    }
                     if is_file {
                         drop(holds.lock().unwrap());
                     }
@@ -90,6 +98,9 @@ impl Server {
         self.asked.lock().unwrap().clone()
     }
 }
+
+/// The name of a file with the status and the headers that the release is refused with.
+pub const REFUSAL: &str = "refusal";
 
 /// The path of the release, and the name of a file that is told in its place. An empty one stands
 /// for a release that was taken back.
@@ -539,7 +550,7 @@ fn run_as_told() -> PathBuf {
 
 pub fn an_update_in_a_process_of_its_own() {
     let folder = run_as_told();
-    match update::get_ready(|_| ()).and_then(|ready| ready.replace()) {
+    match update::get_ready(None, |_| ()).and_then(|ready| ready.replace()) {
         Ok(()) => {
             println!("RESULT updated");
             // The new one waits for the end of this process, and not for this.

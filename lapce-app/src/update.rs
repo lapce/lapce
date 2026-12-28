@@ -12,7 +12,9 @@ use std::{
     time::Duration,
 };
 
+use chrono::{DateTime, Local};
 use lapce_core::{directory::Directory, meta};
+use reqwest::{StatusCode, header::HeaderMap};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
@@ -67,6 +69,9 @@ pub fn get_latest_release() -> Result<ReleaseInfo, Failure> {
 fn release_at(url: &str) -> Result<ReleaseInfo, Failure> {
     let answer = lapce_proxy::get_url(url, Some("Lapce"))
         .map_err(|err| Failure::downloading(url, err))?;
+    if let StatusCode::FORBIDDEN | StatusCode::TOO_MANY_REQUESTS = answer.status() {
+        return Err(Failure::TooManyQuestions(free_again(answer.headers())));
+    }
     if !answer.status().is_success() {
         return Err(Failure::Refused(answer.status()));
     }
@@ -97,13 +102,22 @@ fn release_at(url: &str) -> Result<ReleaseInfo, Failure> {
     Ok(release)
 }
 
+/// When GitHub answers this network again. Without a login it takes 60 questions an hour.
+fn free_again(headers: &HeaderMap) -> Option<DateTime<Local>> {
+    let time = headers.get("x-ratelimit-reset")?.to_str().ok()?;
+    let time = DateTime::from_timestamp(time.parse().ok()?, 0)?;
+    Some(time.with_timezone(&Local))
+}
+
 /// Why an update ended, as Lapce says it.
 #[derive(Debug, thiserror::Error)]
 pub enum Failure {
     #[error("The new version can't be downloaded: {0}.")]
     NotDownloaded(String),
     #[error("The new version can't be downloaded: GitHub answers {0}.")]
-    Refused(reqwest::StatusCode),
+    Refused(StatusCode),
+    #[error("GitHub takes no more questions from this network {}.", until(.0))]
+    TooManyQuestions(Option<DateTime<Local>>),
     #[error("The new version can't be downloaded: the release has no {0}.")]
     NotInRelease(String),
     #[error("Lapce {} is the latest version already.", meta::VERSION)]
@@ -130,6 +144,13 @@ pub enum Failure {
     NotPut(std::io::Error),
     #[error("The new version can't be started: {0}.")]
     NoSuccessor(std::io::Error),
+}
+
+fn until(time: &Option<DateTime<Local>>) -> String {
+    match time {
+        Some(time) => format!("until {}. Try again then", time.format("%H:%M")),
+        None => "for now. Try again later".to_string(),
+    }
 }
 
 impl Failure {
@@ -224,20 +245,37 @@ pub struct Ready {
 
 /// Gets the latest release ready beside the Lapce that runs, which nothing is changed of. `tell`
 /// hears which release that is: a nightly's files are replaced under the same names, so it is asked
-/// for again right before the download.
-pub fn get_ready(tell: impl FnOnce(ReleaseInfo)) -> Result<Ready, Failure> {
+/// for again right before the download. `known` is what was last heard of it, for a GitHub that
+/// takes no more questions.
+pub fn get_ready(
+    known: Option<ReleaseInfo>,
+    tell: impl FnOnce(ReleaseInfo),
+) -> Result<Ready, Failure> {
     let Some(running) = RUNNING.get() else {
         return Err(Failure::CantReplace(PathBuf::new()));
     };
     let place = running.place()?;
     place.look()?;
-    let release = get_latest_release()?;
+    let (release, refusal) = match (get_latest_release(), known) {
+        (Err(refusal @ Failure::TooManyQuestions(_)), Some(known)) => {
+            (known, Some(refusal))
+        }
+        (release, _) => (release?, None),
+    };
     tell(release.clone());
     if release.version == meta::VERSION {
         return Err(Failure::IsLatest);
     }
     let folder = Folder::new(&place.folder_for_update())?;
-    let downloaded = download(&release, &place.asset(), folder.path())?;
+    let downloaded = download(&release, &place.asset(), folder.path());
+    let downloaded = downloaded.map_err(|failure| match (failure, refusal) {
+        // The files were replaced since the release was heard of.
+        (
+            Failure::NotReleased | Failure::NotComplete | Failure::Refused(_),
+            Some(refusal),
+        ) => refusal,
+        (failure, _) => failure,
+    })?;
     step(Step::Downloaded)?;
     let new = place.unpack(&downloaded, &folder)?;
     step(Step::Unpacked)?;
