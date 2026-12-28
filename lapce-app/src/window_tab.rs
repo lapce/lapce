@@ -2346,8 +2346,15 @@ impl WindowTabData {
                     )
                 });
             }
-            CoreNotification::Review { base, review } => {
-                self.review.receive(base, review);
+            CoreNotification::PieceOfWork { work, now } => {
+                self.review.receive_work(work, *now);
+            }
+            CoreNotification::Review {
+                base,
+                review,
+                texts,
+            } => {
+                self.review.receive(base, review, texts);
             }
             CoreNotification::CompletionResponse {
                 request_id,
