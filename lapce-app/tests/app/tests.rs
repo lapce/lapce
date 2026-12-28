@@ -2103,6 +2103,8 @@ pub const ALL: &[Test] = &[
     Test::headless_only("what_a_menu_opens_has_the_keys", crate::kept_places::what_a_menu_opens_has_the_keys),
     Test::headless_only("a_rename_over_files_leaves_you_where_you_were", crate::kept_places::a_rename_over_files_leaves_you_where_you_were),
     Test::headless_only("the_tab_strip_follows_a_file_that_opens", the_tab_strip_follows_a_file_that_opens),
+    Test::headless_only("the_tab_strip_stays_as_the_front_tab_grows_out_of_sight_to_the_right", the_tab_strip_stays_as_the_front_tab_grows_out_of_sight_to_the_right),
+    Test::headless_only("the_tab_strip_stays_as_the_front_tab_grows_out_of_sight_to_the_left", the_tab_strip_stays_as_the_front_tab_grows_out_of_sight_to_the_left),
     Test::headless_only("the_tab_strip_stays_as_a_file_opens_at_a_place_in_view", the_tab_strip_stays_as_a_file_opens_at_a_place_in_view),
     Test::headless_only("the_tab_strip_follows_a_file_that_takes_a_previews_place", the_tab_strip_follows_a_file_that_takes_a_previews_place),
     Test::headless_only("the_tab_strip_is_at_the_front_tab_after_a_restart", the_tab_strip_is_at_the_front_tab_after_a_restart),
@@ -14477,7 +14479,7 @@ fn the_tab_strip_follows_a_file_that_opens() {
     let mut lapce = open_ten_files(|lapce, name| {
         assert_eq!(out_of_the_strip(lapce, name), 0.0, "{name}");
     });
-    // A strip that is scrolled by hand stays, also as a tab's width changes.
+    // A strip that is scrolled by hand stays.
     turn_wheel(&lapce, 450.0, 50.0, 0.0, 100.0);
     lapce.settle();
     let away = out_of_the_strip(&mut lapce, "file9.txt");
@@ -14485,6 +14487,41 @@ fn the_tab_strip_follows_a_file_that_opens() {
     lapce.type_text("x");
     lapce.settle();
     assert_eq!(out_of_the_strip(&mut lapce, "file9.txt"), away);
+}
+
+/// Opens the file at `front` from the tree, scrolls the strip until its tab is out of sight, and
+/// gives the file a longer name.
+fn the_front_tab_grows_out_of_sight(front: usize, turn: f32) {
+    let mut lapce = open_ten_files(|_, _| ());
+    let name = format!("file{front}.txt");
+    // The row is wider than its panel.
+    let row = find_node(&lapce.snapshot(), &format!("TreeItem \"{name}\""))
+        .and_then(bounds);
+    let (left, top, ..) = row.unwrap();
+    lapce.click_at(left + 80.0, top + 10.0);
+    lapce.settle();
+    assert_eq!(out_of_the_strip(&mut lapce, &name), 0.0);
+    turn_wheel(&lapce, 450.0, 50.0, 0.0, turn);
+    lapce.settle();
+    let away = out_of_the_strip(&mut lapce, &name);
+    assert!(away > 100.0, "{away}");
+    let left = left_of_tab(&mut lapce, &name);
+    let longer = format!("a_name_longer_than_file{front}.txt");
+    type_new_name(&mut lapce, &longer);
+    let tab = format!("Tab \"{longer}\" selected");
+    lapce.wait_for("the new name", |o| has_node(o, &tab));
+    lapce.settle();
+    // The strip is on whole pixels, and a tab's edge need not be.
+    let moved = left_of_tab(&mut lapce, &longer) - left;
+    assert!(moved.abs() < 1.0, "moved by {moved}");
+}
+
+fn the_tab_strip_stays_as_the_front_tab_grows_out_of_sight_to_the_right() {
+    the_front_tab_grows_out_of_sight(9, 100.0);
+}
+
+fn the_tab_strip_stays_as_the_front_tab_grows_out_of_sight_to_the_left() {
+    the_front_tab_grows_out_of_sight(0, -100.0);
 }
 
 /// The left edge of the tab of `name`.
