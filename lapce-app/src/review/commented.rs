@@ -170,6 +170,20 @@ impl CommentedWork {
             .with(|open| open.as_ref().is_some_and(|open| open.editor == editor))
     }
 
+    /// Has the one that is open in the difference `view` go on in `editor` of the difference `to`.
+    fn move_open(&self, view: EditorId, to: EditorId, editor: EditorId) {
+        let is_it = self.open.with_untracked(|open| {
+            open.as_ref().is_some_and(|open| open.view == view)
+        });
+        if is_it {
+            self.open.update(|open| {
+                if let Some(open) = open {
+                    (open.view, open.editor) = (to, editor);
+                }
+            });
+        }
+    }
+
     /// Closes the open one, which keeps its text.
     pub fn close(&self) {
         if let Some(open) = self.open.get_untracked() {
@@ -585,6 +599,25 @@ impl CommentsShown {
         self.found.set(of.found.get_untracked());
     }
 
+    /// Has the one that is open in `of` be open in `editor` of this one.
+    pub fn take_open_of(&self, of: &CommentsShown, editor: EditorId) {
+        self.work.move_open(of.id, self.id, editor);
+    }
+
+    pub fn has_open(&self, open: &OpenComment) -> bool {
+        open.view == self.id
+    }
+
+    /// Whether the open one, tracked, is one of these and has its box in none of their texts.
+    pub fn is_open_nowhere(&self) -> bool {
+        let is_shown = |open: &OpenComment| {
+            self.shown
+                .with(|shown| shown.iter().any(|of| of.id == open.id()))
+        };
+        let open = self.work.open().filter(|open| open.view == self.id);
+        open.is_some_and(|open| !is_shown(&open))
+    }
+
     /// Opens one that is shown.
     pub fn open(&self, id: &str, editor: EditorId) {
         self.work.open_kept(id, self.id, editor);
@@ -672,9 +705,17 @@ impl CommentsShown {
                     }
                     EditorViewKind::Normal => Table::default(),
                 });
-                let on = lines.filter_map(|line| table.line_of(Side::Left, line));
-                on.flat_map(|line| on_sides(&table, line..line + 1))
-                    .collect()
+                // A deleted file has the old side alone.
+                let has_new = self
+                    .here
+                    .with_untracked(|here| here[Side::Right as usize].is_some());
+                match has_new {
+                    true => lines
+                        .filter_map(|line| table.line_of(Side::Left, line))
+                        .flat_map(|line| on_sides(&table, line..line + 1))
+                        .collect(),
+                    false => vec![(Side::Left, lines)],
+                }
             }
         };
         merge(&mut about);

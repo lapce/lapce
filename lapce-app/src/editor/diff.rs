@@ -60,7 +60,7 @@ use crate::{
     review::{
         Step,
         comment_box::{box_rows, text_rows},
-        commented::{CommentsShown, ShownComment},
+        commented::{CommentsShown, OpenComment, ShownComment},
         turn::DiffOrigin,
     },
     wave::wave_box,
@@ -388,6 +388,7 @@ impl DiffEditorData {
         let shown_of = Rc::new(RefCell::new(shown_of));
         let right_in_front = of.is_none_or(|of| of.focus_right.get_untracked());
         let counts_both = cx.create_rw_signal(false);
+        let only_view = cx.create_rw_signal(None);
         let docs = [&sides[0], &sides[1]].map(|side| side.doc_signal());
         for side in &sides {
             side.sides.set(Some(docs));
@@ -400,10 +401,11 @@ impl DiffEditorData {
                 right.id(),
                 right.common.commented,
                 docs,
-                move |side| {
-                    let is_absent = docs[side as usize].get().is_absent.get();
-                    !is_absent
-                        && (side == Side::Left || !right.is_of_a_deleted_file())
+                move |side| match only_view.get() {
+                    None => true,
+                    Some(OnlyView::New) => side == Side::Right,
+                    Some(OnlyView::Deleted) => side == Side::Left,
+                    Some(OnlyView::NoText) => false,
                 },
                 move |side, stamp| {
                     changes.track();
@@ -458,7 +460,7 @@ impl DiffEditorData {
             scroll,
             front: cx.create_rw_signal(Front::Sides),
             counts_both,
-            only_view: cx.create_rw_signal(None),
+            only_view,
             unified: Rc::default(),
             left,
             right,
@@ -694,6 +696,7 @@ impl DiffEditorData {
         if is_there {
             return;
         }
+        self.right.common.commented.close();
         let from = self.editor_in_front().clone();
         let row = self.row_that_stays(shows_all);
         let across = self.across();
@@ -927,6 +930,41 @@ impl DiffEditorData {
             false => Some(Start::Place(FilePlace::of(file))),
         };
         self.starts_at.set(start);
+    }
+
+    /// Goes on with the comments of `file`, and with the open one if that is there.
+    pub fn take_comment_of(&self, file: &EditorData) {
+        let Some(comments) = file.comments.get_untracked() else {
+            return;
+        };
+        self.comments.take_places_of(&comments);
+        self.comments.take_open_of(&comments, self.id_in_front());
+    }
+
+    /// Has an open comment of this difference go on in the editor in front. False for another's.
+    pub fn go_on_with(&self, open: &OpenComment) -> bool {
+        let is_of_this = self.comments.has_open(open);
+        if is_of_this {
+            self.comments
+                .take_open_of(&self.comments, self.id_in_front());
+        }
+        is_of_this
+    }
+
+    fn id_in_front(&self) -> EditorId {
+        Effect::untrack(|| self.editor_in_front().id())
+    }
+
+    /// Whether an editor of it is shown, untracked.
+    pub fn shows(&self, editor: EditorId) -> bool {
+        Effect::untrack(|| match self.front() {
+            Front::Sides => {
+                [&self.left, &self.right].iter().any(|of| of.id() == editor)
+            }
+            Front::One(Side::Left) => self.left.id() == editor,
+            Front::One(Side::Right) => self.right.id() == editor,
+            Front::Both => self.unified().is_some_and(|of| of.editor.id() == editor),
+        })
     }
 
     fn go_on_from_a_session(&self, file: &OpenFile) {

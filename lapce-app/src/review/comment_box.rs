@@ -24,7 +24,7 @@ use crate::{
     app::clickable_icon,
     command::{CommandExecuted, LapceCommand, LapceWorkbenchCommand},
     config::{LapceConfig, color::LapceColor, icon::LapceIcons},
-    editor::{CommentAt, EditorData, view::after_layout},
+    editor::{CommentAt, EditorData, EditorViewKind, view::after_layout},
     focus_target::FocusTarget,
     keyed_stack::keyed_stack,
     keypress::{KeyPressFocus, condition::Condition},
@@ -39,6 +39,8 @@ const LEFT_OF_TEXT: f64 = 34.0;
 const RIGHT_OF_TEXT: f64 = 66.0;
 /// The part of that which the scroll bar of a long text has.
 const BAR: f64 = 10.0;
+/// The line around a box.
+const BORDER: f64 = 1.0;
 /// What a field leaves for the caret at the end of a full row.
 const CARET_ROOM: f64 = 2.0;
 
@@ -61,7 +63,8 @@ pub fn text_rows(text: &str, width: f64, config: &LapceConfig) -> usize {
 }
 
 fn text_width(width: f64) -> f64 {
-    (width - RIGHT_OF_BOX - LEFT_OF_TEXT - RIGHT_OF_TEXT).max(40.0)
+    let around = RIGHT_OF_BOX + 2.0 * BORDER + LEFT_OF_TEXT + RIGHT_OF_TEXT;
+    (width - around).max(40.0)
 }
 
 fn rows_of(line: &str, width: f64, config: &LapceConfig) -> usize {
@@ -139,7 +142,8 @@ impl CommentLayer {
         };
         let viewport = editor.viewport();
         let button = CommentButton(editor.clone());
-        Clip::new()
+        let header = header(&editor);
+        let boxes = Stack::new()
             .children((
                 keyed_stack(
                     each,
@@ -154,13 +158,33 @@ impl CommentLayer {
                 button,
             ))
             .style(move |s| {
-                let is_there = viewport.with(|viewport| viewport.width() > 0.0);
                 s.absolute()
-                    .size_full()
+                    .inset_top(-header.get())
+                    .width_full()
+                    .height(viewport.get().height())
                     .pointer_events_none()
-                    .apply_if(!is_there, |s| s.hide())
-            })
+            });
+        Clip::new().children(boxes).style(move |s| {
+            let is_there = viewport.with(|viewport| viewport.width() > 0.0);
+            s.absolute()
+                .inset_top(header.get())
+                .inset_bottom(0.0)
+                .width_full()
+                .pointer_events_none()
+                .apply_if(!is_there, |s| s.hide())
+        })
     }
+}
+
+/// How high the lines are that stick at the top, over which no box goes.
+fn header(editor: &EditorData) -> Memo<f64> {
+    let (height, kind) = (editor.sticky_header_height, editor.kind);
+    let config = editor.common.config;
+    Memo::new(move |_| {
+        let is_drawn = config.with(|config| config.editor.sticky_header)
+            && kind.with(EditorViewKind::is_normal);
+        if is_drawn { height.get() } else { 0.0 }
+    })
 }
 
 /// Begins a comment on the line at whose end it is: that of the pointer, or after a key that of the
@@ -309,6 +333,7 @@ impl CommentBox {
             place.get().map(|(_, height)| height).filter(|_| is_open)
         });
         let editor = self.editor.clone();
+        let header = header(&editor);
         Effect::new(move |_| {
             if height.get().is_none() {
                 return;
@@ -321,10 +346,11 @@ impl CommentBox {
                 };
                 // The line that it stands under is in view too, if there is room.
                 let line = of.line_height();
-                let above = if height + line <= view.height() {
-                    line
+                let header = header.get_untracked();
+                let above = if header + line + height <= view.height() {
+                    header + line
                 } else {
-                    0.0
+                    header
                 };
                 let y = view
                     .y0
@@ -685,8 +711,8 @@ impl IntoView for CommentBox {
                     .margin_top(top - viewport.y0)
                     .width((viewport.width() - RIGHT_OF_BOX).max(0.0))
                     .height(height)
-                    .padding_vert(line / 2.0 - 1.0)
-                    .border(1.0)
+                    .padding_vert(line / 2.0 - BORDER)
+                    .border(BORDER)
                     .border_radius(6.0)
                     .border_color(config.color(border))
                     .background(config.color(LapceColor::PANEL_BACKGROUND))

@@ -103,7 +103,7 @@ use crate::{
     review::{
         ReviewData, Reviewing, Step,
         comment_box::OpenBoxKeys,
-        commented::{CommentedWork, OpenComment},
+        commented::CommentedWork,
         turn::{Compared, DiffOrigin},
     },
     source_control::SourceControlData,
@@ -3266,8 +3266,9 @@ impl WindowTabData {
         }
     }
 
-    /// The open comment closes as another editor comes to the front, and with another file the
-    /// deleted ones of the one before cannot be brought back any more.
+    /// The open comment closes as another editor comes to the front, unless that has taken the place
+    /// of its own, and as it is shown in no text any more. With another file the deleted ones of the
+    /// one before cannot be brought back.
     fn follow_comments(&self, cx: Scope) {
         let commented = self.common.commented;
         commented.follow_open(cx);
@@ -3283,11 +3284,15 @@ impl WindowTabData {
                 content.with(|content| content.path_now().cloned())
             });
             Effect::untrack(|| {
-                let is_there = |open: OpenComment| {
-                    editor.as_ref().is_some_and(|of| of.id() == open.editor)
-                };
-                if commented.open().is_some_and(|open| !is_there(open)) {
-                    commented.close();
+                if let Some(open) = commented.open()
+                    && editor.as_ref().is_none_or(|of| of.id() != open.editor)
+                {
+                    let diff = main_split.active_diff();
+                    let diff = diff.filter(|diff| !diff.shows(open.editor));
+                    let goes_on = diff.is_some_and(|diff| diff.go_on_with(&open));
+                    if !goes_on {
+                        commented.close();
+                    }
                 }
                 if let Some(Some(before)) = &before
                     && path.as_ref() != Some(before)
@@ -3296,6 +3301,14 @@ impl WindowTabData {
                 }
             });
             path
+        });
+        let main_split = self.main_split.clone();
+        cx.create_effect(move |_| {
+            let comments = main_split.active_editor.get();
+            let comments = comments.and_then(|editor| editor.comments.get());
+            if comments.is_some_and(|comments| comments.is_open_nowhere()) {
+                commented.close();
+            }
         });
         let reviewing = self.common.reviewing;
         cx.create_effect(move |_| {

@@ -9,12 +9,16 @@ use floem::{
     views::editor::visual_line::RVLine,
 };
 use lapce_app::{
+    app::{AppCommand, AppData},
     caret_note::{CaretNote, ReadOnly, Why},
+    command::WindowCommand,
     editor::{diff_rows::Side, location::EditorLocation, unified::DiffView},
     review::{
+        all_comments::WorkComments,
         comment::{About, Comment, CommentSide},
         commented::NoComment,
     },
+    window::WindowData,
 };
 use lapce_rpc::source_control::ReviewFile;
 
@@ -27,8 +31,8 @@ use crate::{
     },
     review_on::{active, has_words, note, start, turn_on},
     tests::{
-        git_in, move_pointer, read_first_tab, resized_window_layout, restart,
-        with_first_tab, write_from_outside,
+        Screenshot, git_in, move_pointer, read_first_tab, resized_window_layout,
+        restart, with_first_tab, write_from_outside,
     },
     unified::{active_diff, put_caret, put_caret_on, seat, show_as},
 };
@@ -941,4 +945,268 @@ pub fn c_on_the_same_selection_opens_the_same_comment() {
     press(&mut lapce, "Escape");
     assert_eq!(texts(&lapce)[0].len(), 4);
     assert_eq!(texts(&lapce)[1], "three");
+}
+
+/// Opens a file of Review's list.
+fn open_from_list(lapce: &mut Lapce, name: &'static str) {
+    lapce.wait_until_app("the list has it", move |lapce| {
+        read_first_tab(lapce, move |tab| {
+            let review = tab.review.review().and_then(Result::ok);
+            review.is_some_and(|review| {
+                let is_it = |file: &ReviewFile| file.diff.path().ends_with(name);
+                review.files.iter().any(is_it)
+            })
+        })
+    });
+    with_first_tab(lapce, move |tab| {
+        let review = tab.review.review().unwrap().unwrap();
+        let is_it = |file: &&ReviewFile| file.diff.path().ends_with(name);
+        tab.review.open(review.files.iter().find(is_it).unwrap());
+    });
+    wait_for_kind(lapce, name, true);
+}
+
+/// The empty line at its end is alike with the only one of the new text, which is not shown.
+pub fn each_line_of_a_deleted_file_takes_a_comment() {
+    let mut lapce = start(files(&["a.txt", "gone.txt"], &[]));
+    std::fs::remove_file(lapce.fixture.workspace().join("gone.txt")).unwrap();
+    turn_on(&mut lapce);
+    wait_for_the_answer(&mut lapce);
+    wait_for_the_work(&mut lapce);
+    open_from_list(&mut lapce, "gone.txt");
+    lapce.settle();
+    let last = read_first_tab(&lapce, |tab| active(tab).editor.last_line() + 1);
+    for (i, line) in [last, 18].into_iter().enumerate() {
+        put_caret(&mut lapce, Side::Left, line, 0);
+        press(&mut lapce, "c");
+        assert!(is_open(&lapce), "line {line}");
+        assert_eq!(count_of_boxes(&lapce), i + 1, "line {line}");
+        lapce.type_keys("why");
+        press(&mut lapce, "Escape");
+        assert!(!is_open(&lapce), "line {line}");
+        assert_eq!(lines(&lapce)[i], [(line, line)]);
+        assert_eq!(kept(&lapce)[i].about[0].side, CommentSide::Old);
+        press(&mut lapce, "k");
+        assert_eq!(seat(&lapce).line, line - 1);
+    }
+}
+
+/// The file is moved while the box is open in the tab of its old name.
+pub fn a_box_that_is_shown_nowhere_is_closed() {
+    let mut lapce = in_review(files(&["a.txt"], &[]));
+    put(&mut lapce, DiffView::SideBySide, Side::Right, 18);
+    press(&mut lapce, "c");
+    lapce.type_keys("why");
+    press(&mut lapce, "Escape");
+    press(&mut lapce, "c");
+    assert!(is_open(&lapce));
+    let folder = lapce.fixture.workspace().to_path_buf();
+    git_in(&folder, &["mv", "a.txt", "c.txt"]);
+    lapce.wait_until_app("the box is gone", |lapce| count_of_boxes(lapce) == 0);
+    lapce.settle();
+    assert!(!is_open(&lapce));
+    assert_eq!(texts(&lapce), ["why"]);
+    let line = seat(&lapce).line;
+    press(&mut lapce, "j");
+    assert_eq!(seat(&lapce).line, line + 1);
+}
+
+/// A box has the rows that its text is laid out in.
+pub fn a_box_is_as_high_as_its_text() {
+    const WORDS: [&str; 9] = [
+        "i", "ti,", "function", "Will", "wrap", "a", "ffi", "WWW", "comment",
+    ];
+    let mut lapce = in_review(files(&["a.txt"], &[]));
+    resized_window_layout(&mut lapce, 1000, 900);
+    put(&mut lapce, DiffView::SideBySide, Side::Right, 18);
+    press(&mut lapce, "c");
+    lapce.type_keys("why");
+    press(&mut lapce, "Escape");
+    let id = kept(&lapce)[0].id.clone();
+    let height = read_first_tab(&lapce, |tab| line_height(&active(tab)));
+    let mut n = 7_u32;
+    let mut several = 0;
+    for _ in 0..100 {
+        let mut next = |of: u32| {
+            n = n.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (n >> 16) % of
+        };
+        let words = 1 + next(14);
+        let words = (0..words).map(|_| WORDS[next(WORDS.len() as u32) as usize]);
+        let text = words.collect::<Vec<_>>().join(" ");
+        let (of, now) = (id.clone(), text.clone());
+        read_first_tab(&lapce, move |tab| {
+            let comments = tab.review.comments().unwrap();
+            comments.change(&of, |comment| comment.set_text(now));
+        });
+        lapce.settle();
+        let outline = lapce.snapshot();
+        let label = format!("Label value=\"{text}\"");
+        let (_, _, _, laid_out) = find_node(&outline, &label)
+            .and_then(bounds)
+            .expect(&outline);
+        let laid_out = (laid_out / height).round() as usize;
+        let (_, rows) = rows_of_boxes(&lapce)[0];
+        assert_eq!(rows, 1 + laid_out, "{text:?}");
+        several += (laid_out > 1) as usize;
+    }
+    assert!((20..80).contains(&several), "{several} of 100 are wrapped");
+}
+
+/// The lines that stick at the top of a file are over its boxes.
+pub fn a_box_goes_under_the_lines_that_stick_at_the_top() {
+    let mut lapce = start(files(&["a.txt"], &["same.txt"]));
+    turn_on(&mut lapce);
+    wait_for_the_answer(&mut lapce);
+    wait_for_the_work(&mut lapce);
+    go_to(&mut lapce, "same.txt", Some(60), true);
+    lapce.settle();
+    press(&mut lapce, "c");
+    lapce.type_keys("why");
+    press(&mut lapce, "Escape");
+    let height = read_first_tab(&lapce, |tab| line_height(&active(tab)));
+    with_first_tab(&mut lapce, move |tab| {
+        let y = 59.5 * height;
+        active(tab).scroll_to().set(Some(Vec2::new(0.0, y)));
+    });
+    lapce.settle();
+    let origin =
+        read_first_tab(&lapce, |tab| active(tab).window_origin().get_untracked());
+    // The box begins half a row down, and has two.
+    let line_of_box = |lapce: &mut Lapce, header: f64| {
+        with_first_tab(lapce, move |tab| {
+            active(tab).sticky_header_height.set(header * height);
+        });
+        lapce.settle();
+        let shown = Screenshot::take(lapce);
+        [1.0, 2.0].map(|row| shown.at(origin.x + 0.3, origin.y + row * height))
+    };
+    let [first, second] = line_of_box(&mut lapce, 0.0);
+    assert_eq!(first, second);
+    let [under, beside] = line_of_box(&mut lapce, 1.5);
+    assert_eq!(beside, second);
+    assert_ne!(under, first);
+}
+
+/// Lapce or its window ends while the box is open.
+pub fn an_emptied_comment_is_gone_after_its_window_ends() {
+    let mut lapce = in_review(files(&["a.txt"], &[]));
+    for is_kept in [true, false] {
+        go_to(&mut lapce, "a.txt", None, true);
+        wait_for_kind(&mut lapce, "a.txt", true);
+        put(&mut lapce, DiffView::SideBySide, Side::Right, 18);
+        press(&mut lapce, "c");
+        lapce.type_keys("why");
+        if is_kept {
+            press(&mut lapce, "Escape");
+            press(&mut lapce, "c");
+        }
+        for _ in 0..3 {
+            press(&mut lapce, "Backspace");
+        }
+        assert!(is_open(&lapce));
+        assert_eq!(texts(&lapce), [""]);
+        lapce = restart(lapce);
+        wait_for_the_work(&mut lapce);
+        assert_eq!(texts(&lapce), [""; 0], "{is_kept}");
+        resized_window_layout(&mut lapce, 1200, 900);
+    }
+}
+
+/// Its tab turns into the difference, and the box goes on there.
+pub fn an_agent_changes_a_file_without_changes_under_an_open_box() {
+    let mut lapce = start(files(&["a.txt"], &["one.txt", "two.txt"]));
+    turn_on(&mut lapce);
+    wait_for_the_answer(&mut lapce);
+    wait_for_the_work(&mut lapce);
+    let views = [
+        (DiffView::SideBySide, "one.txt"),
+        (DiffView::Unified, "two.txt"),
+    ];
+    for (i, (view, name)) in views.into_iter().enumerate() {
+        show_as(&mut lapce, view);
+        go_to(&mut lapce, name, Some(100), true);
+        wait_for_kind(&mut lapce, name, false);
+        press(&mut lapce, "c");
+        lapce.type_keys("why");
+        lapce.settle();
+        let now = format!("first\nsecond\n{}", text_of_a(&lapce));
+        write_from_outside(&mut lapce, name, &now);
+        wait_for_kind(&mut lapce, name, true);
+        lapce.wait_until_app("the box", |lapce| count_of_boxes(lapce) == 1);
+        lapce.settle();
+        assert!(is_open(&lapce), "{view:?}");
+        lapce.type_keys("cj!");
+        lapce.settle();
+        assert_eq!(texts(&lapce)[i], "whycj!", "{view:?}");
+        press(&mut lapce, "Escape");
+        assert!(!is_open(&lapce), "{view:?}");
+        let line = seat(&lapce).line;
+        assert_eq!(line, 102, "{view:?}");
+        press(&mut lapce, "j");
+        assert_eq!(seat(&lapce).line, line + 1, "{view:?}");
+    }
+}
+
+thread_local! {
+    static COMMENTS: RefCell<Option<WorkComments>> = const { RefCell::new(None) };
+}
+
+/// A comment that is emptied in its box is gone once `close` has run in its window.
+fn an_emptied_one_is_gone_after(
+    lapce: &mut Lapce,
+    close: impl Fn(&AppData, &WindowData) + Send + 'static,
+) {
+    put(lapce, DiffView::SideBySide, Side::Right, 18);
+    press(lapce, "c");
+    lapce.type_keys("w");
+    press(lapce, "Backspace");
+    assert_eq!(texts(lapce), [""]);
+    lapce.with_app(move |app| {
+        let windows = app.windows.get_untracked();
+        let window = windows.values().next().unwrap();
+        let tabs = window.window_tabs.get_untracked();
+        COMMENTS.set(tabs[0].1.review.comments());
+        close(app, window);
+    });
+    lapce.wait_until_app("the comment is gone", |lapce| {
+        lapce.with_app(|_| {
+            let all = COMMENTS.with_borrow(|of| of.as_ref().unwrap().all());
+            let all = all.get_untracked().unwrap();
+            all.iter().all(|of| of.is_deleted)
+        })
+    });
+}
+
+pub fn an_emptied_comment_is_gone_with_its_window() {
+    let mut lapce = in_review(files(&["a.txt"], &[]));
+    let close = |app: &AppData, window: &WindowData| {
+        app.run_app_command(AppCommand::NewWindow { folder: None });
+        app.run_app_command(AppCommand::CloseWindow(window.window_id));
+    };
+    an_emptied_one_is_gone_after(&mut lapce, close);
+}
+
+pub fn an_emptied_comment_is_gone_with_its_window_tab() {
+    let mut lapce = in_review(files(&["a.txt"], &[]));
+    let new = || WindowCommand::NewWorkspaceTab {
+        workspace: Default::default(),
+        end: true,
+    };
+    let close = move |_: &AppData, window: &WindowData| {
+        window.run_window_command(new());
+        window
+            .run_window_command(WindowCommand::CloseWorkspaceTab { index: Some(0) });
+    };
+    an_emptied_one_is_gone_after(&mut lapce, close);
+}
+
+pub fn an_emptied_comment_is_gone_with_another_folder_in_its_window() {
+    let mut lapce = in_review(files(&["a.txt"], &[]));
+    let close = |_: &AppData, window: &WindowData| {
+        window.run_window_command(WindowCommand::SetWorkspace {
+            workspace: Default::default(),
+        });
+    };
+    an_emptied_one_is_gone_after(&mut lapce, close);
 }

@@ -292,6 +292,9 @@ impl AppData {
             app.on_event(move |event| match event {
                 floem::AppEvent::WillTerminate => {
                     app_data.app_terminated.set(true);
+                    for window in app_data.windows.get_untracked().values() {
+                        window.close_comments();
+                    }
                     app_data.comments.flush();
                     if let Err(err) = LapceDb::global().insert_app(app_data.clone())
                     {
@@ -383,6 +386,9 @@ impl AppData {
                 }
                 let db = LapceDb::global();
                 let is_last = self.windows.with_untracked(|w| w.len()) == 1;
+                if let Some(window) = self.windows.get_untracked().get(&window_id) {
+                    window.close_comments();
+                }
                 if is_last {
                     self.comments.flush();
                     if let Err(err) = db.insert_app(self.clone()) {
