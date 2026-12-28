@@ -513,6 +513,8 @@ pub fn a_press_in_a_box_has_the_keys_there() {
     lapce.settle();
     // Beside its field.
     let of_box = "Group \"Comment 1 on line 18\"";
+    lapce.wait_until_app("the number", |lapce| kept(lapce)[0].number.is_some());
+    lapce.settle();
     let outline = lapce.snapshot();
     let at = find_node(&outline, of_box).and_then(bounds).expect(&outline);
     lapce.click_at(at.0 + 3.0, at.1 + 3.0);
