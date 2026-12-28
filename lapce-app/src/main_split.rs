@@ -983,7 +983,30 @@ impl MainSplitData {
     /// Reads those texts of diffs anew that are the ones in git's index.
     pub fn follow_index(&self) {
         for (_, diff) in self.diff_editors.get_untracked() {
-            diff.right.doc().follow_index();
+            diff.right.doc().read_anew(INDEX);
+        }
+    }
+
+    /// Has the diffs since the last commit go on with the one that is the last now. `old_path`
+    /// gives the path that a file had at it, by its path now.
+    pub fn follow_head(&self, old_path: impl Fn(&Path) -> PathBuf) {
+        for (_, diff) in self.diff_editors.get_untracked() {
+            let old = diff.left.doc();
+            let Some(DocContent::History(history)) = old.content.try_get_untracked()
+            else {
+                continue;
+            };
+            let new = diff.right.doc().content.get_untracked();
+            let Some(path) = new.path_now().filter(|_| history.version == HEAD)
+            else {
+                continue;
+            };
+            let path = old_path(path);
+            if path == history.path {
+                old.read_anew(HEAD);
+            } else {
+                old.show_version(DocHistory { path, ..history });
+            }
         }
     }
 

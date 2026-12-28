@@ -19,6 +19,7 @@ mod language_server;
 mod line_errors;
 mod review;
 mod review_panel;
+mod source_control;
 mod terminal;
 mod tests;
 mod unsaved_diff;

@@ -2409,7 +2409,8 @@ fn git_diff_new(workspace_path: &Path) -> Option<DiffInfo> {
         }
     }
 
-    let head = repo.head().and_then(|head| head.peel_to_tree()).ok();
+    let commit = repo.head().and_then(|head| head.peel_to_commit()).ok();
+    let head = commit.as_ref().and_then(|commit| commit.tree().ok());
     // The new and the deleted ones in it, by git's names.
     let (mut added, mut deleted) = (Vec::new(), Vec::new());
     if let Ok(staged_diff) =
@@ -2503,6 +2504,7 @@ fn git_diff_new(workspace_path: &Path) -> Option<DiffInfo> {
     file_diffs.sort_by_key(|diff| diff.path().clone());
     Some(DiffInfo {
         head: name,
+        commit: commit.map(|commit| commit.id().to_string()),
         branches,
         tags,
         diffs: file_diffs,

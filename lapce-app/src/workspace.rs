@@ -159,6 +159,9 @@ pub struct WorkspaceInfo {
     pub breakpoints: HashMap<PathBuf, Vec<LapceBreakpoint>>,
     #[serde(default = "automatic")]
     pub review_base: ReviewBase,
+    /// The text of the field for a commit's message.
+    #[serde(default)]
+    pub commit_message: String,
 }
 
 fn automatic() -> ReviewBase {

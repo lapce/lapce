@@ -50,9 +50,18 @@ pub fn source_control_panel(
                         .on_event_stop(listener::Click, move |_, _| {
                             source_control.commit();
                         })
+                        // A click leaves the keys to the message.
+                        .on_event_cont(listener::PointerDown, |cx, _| {
+                            cx.prevent_default()
+                        })
+                        .semantics(|node| {
+                            node.set_role(Role::Button);
+                            node.set_label("Commit");
+                        })
                         .style(move |s| {
                             let config = config.get();
-                            s.margin_top(10.0)
+                            navigable(s, &config)
+                                .margin_top(10.0)
                                 .line_height(1.6)
                                 .width_full()
                                 .justify_center()

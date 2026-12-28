@@ -500,6 +500,9 @@ impl WindowTabData {
         let code_action =
             cx.create_rw_signal(CodeActionData::new(cx, common.clone()));
         let source_control = SourceControlData::new(cx, common.clone());
+        if let Some(info) = workspace_info.as_ref() {
+            source_control.message.set(info.commit_message.clone());
+        }
         let file_explorer =
             FileExplorerData::new(cx, main_split.editors, common.clone());
 
@@ -2229,6 +2232,14 @@ impl WindowTabData {
                 for (_, doc) in docs {
                     doc.retrieve_head();
                 }
+                self.main_split.follow_head(|path| {
+                    self.source_control.file_diffs.with_untracked(
+                        |diffs| match diffs.get(path) {
+                            Some((FileDiff::Renamed { old, .. }, _)) => old.clone(),
+                            _ => path.to_path_buf(),
+                        },
+                    )
+                });
             }
             CoreNotification::Review { base, review } => {
                 self.review.receive(base, review);
@@ -2742,6 +2753,7 @@ impl WindowTabData {
                 })
                 .collect(),
             review_base: self.review.choice_untracked(),
+            commit_message: self.source_control.message.get_untracked(),
         }
     }
 
