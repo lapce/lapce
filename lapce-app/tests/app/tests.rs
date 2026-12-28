@@ -1235,6 +1235,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("an_edit_above_the_end_of_wrapped_text_leaves_the_view", first_line::an_edit_above_the_end_of_wrapped_text_leaves_the_view),
     Test::headless_only("a_view_deep_in_wrapped_text_is_split_at_its_first_line", first_line::a_view_deep_in_wrapped_text_is_split_at_its_first_line),
     Test::headless_only("a_file_that_is_open_and_is_opened_again_keeps_its_place", first_line::a_file_that_is_open_and_is_opened_again_keeps_its_place),
+    Test::headless_only("a_wrapped_file_keeps_its_rows_behind_another_tab", first_line::a_wrapped_file_keeps_its_rows_behind_another_tab),
     Test::headless_only("an_edit_in_one_pane_leaves_the_other_where_it_is", caret::an_edit_in_one_pane_leaves_the_other_where_it_is),
     Test::headless_only("an_edit_in_a_pane_goes_to_its_caret_after_one_in_the_other", caret::an_edit_in_a_pane_goes_to_its_caret_after_one_in_the_other),
     Test::headless_only("another_programs_text_leaves_the_views_where_they_are", caret::another_programs_text_leaves_the_views_where_they_are),
@@ -1375,6 +1376,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("shift_j_and_k_go_from_change_to_change_and_into_the_next_file", crate::review_keys::shift_j_and_k_go_from_change_to_change_and_into_the_next_file),
     Test::headless_only("a_press_while_a_difference_loads_passes_no_change", crate::review_keys::a_press_while_a_difference_loads_passes_no_change),
     Test::headless_only("the_last_change_of_a_file_is_shown_when_its_old_text_comes_late", crate::review_keys::the_last_change_of_a_file_is_shown_when_its_old_text_comes_late),
+    Test::headless_only("a_file_entered_backwards_begins_with_its_hidden_lines", crate::review_keys::a_file_entered_backwards_begins_with_its_hidden_lines),
     Test::headless_only("a_press_before_the_old_text_is_there_passes_no_change", crate::review_keys::a_press_before_the_old_text_is_there_passes_no_change),
     Test::headless_only("the_next_change_goes_on_from_a_file_that_cannot_be_compared", crate::review_keys::the_next_change_goes_on_from_a_file_that_cannot_be_compared),
     Test::headless_only("a_bracket_and_c_go_from_change_to_change_and_into_the_next_file", crate::review_keys::a_bracket_and_c_go_from_change_to_change_and_into_the_next_file),
@@ -1387,6 +1389,34 @@ pub const ALL: &[Test] = &[
     Test::headless_only("modal_editing_can_be_turned_on_and_off_in_review", crate::review_keys::modal_editing_can_be_turned_on_and_off_in_review),
     Test::headless_only("the_next_file_can_be_one_that_a_sparse_checkout_leaves_out", crate::review_keys::the_next_file_can_be_one_that_a_sparse_checkout_leaves_out),
     Test::headless_only("review_ends_the_insert_mode_of_modal_editing", crate::review_keys::review_ends_the_insert_mode_of_modal_editing),
+    Test::headless_only("files_turn_in_their_tabs_and_back_on_their_lines", crate::review_files::files_turn_in_their_tabs_and_back_on_their_lines),
+    Test::headless_only("a_file_opens_in_its_difference_at_the_line_asked_for", crate::review_files::a_file_opens_in_its_difference_at_the_line_asked_for),
+    Test::headless_only("a_line_asked_for_is_in_view_once_the_old_text_is_there", crate::review_files::a_line_asked_for_is_in_view_once_the_old_text_is_there),
+    Test::headless_only("a_file_does_not_turn_by_an_answer_of_the_review_before", crate::review_files::a_file_does_not_turn_by_an_answer_of_the_review_before),
+    Test::headless_only("a_file_turns_once_it_differs_and_stays_a_difference", crate::review_files::a_file_turns_once_it_differs_and_stays_a_difference),
+    Test::headless_only("a_file_is_shown_as_itself_until_there_is_a_base", crate::review_files::a_file_is_shown_as_itself_until_there_is_a_base),
+    Test::headless_only("a_difference_goes_along_to_another_base", crate::review_files::a_difference_goes_along_to_another_base),
+    Test::headless_only("a_file_closed_as_its_difference_opens_where_it_was", crate::review_files::a_file_closed_as_its_difference_opens_where_it_was),
+    Test::headless_only("a_click_in_source_control_opens_the_difference_with_the_base", crate::review_files::a_click_in_source_control_opens_the_difference_with_the_base),
+    Test::headless_only("a_difference_from_the_list_stays_while_the_list_is_there", crate::review_files::a_difference_from_the_list_stays_while_the_list_is_there),
+    Test::headless_only("a_difference_from_the_list_goes_with_the_list", crate::review_files::a_difference_from_the_list_goes_with_the_list),
+    Test::headless_only("a_difference_from_the_list_is_known_after_a_restart", crate::review_files::a_difference_from_the_list_is_known_after_a_restart),
+    Test::headless_only("a_wrapped_file_turns_with_the_caret_at_its_height", crate::review_files::a_wrapped_file_turns_with_the_caret_at_its_height),
+    Test::headless_only("a_caret_in_the_old_text_goes_to_the_line_beside_it", crate::review_files::a_caret_in_the_old_text_goes_to_the_line_beside_it),
+    Test::headless_only("a_jump_back_goes_to_the_line_of_a_file_that_has_turned", crate::review_files::a_jump_back_goes_to_the_line_of_a_file_that_has_turned),
+    Test::headless_only("git_is_asked_for_the_files_in_sight_alone", crate::review_files::git_is_asked_for_the_files_in_sight_alone),
+    Test::headless_only("a_caret_keeps_its_height_when_a_file_opens_in_front_of_its_difference", crate::review_files::a_caret_keeps_its_height_when_a_file_opens_in_front_of_its_difference),
+    Test::headless_only("a_caret_far_into_a_wrapped_line_keeps_its_height_at_each_turn", crate::review_files::a_caret_far_into_a_wrapped_line_keeps_its_height_at_each_turn),
+    Test::headless_only("the_line_below_hidden_ones_is_the_first_of_the_file", crate::review_files::the_line_below_hidden_ones_is_the_first_of_the_file),
+    Test::headless_only("a_caret_in_view_keeps_its_height_where_lines_are_hidden", crate::review_files::a_caret_in_view_keeps_its_height_where_lines_are_hidden),
+    Test::headless_only("what_is_read_before_the_old_text_is_there_stays", crate::review_files::what_is_read_before_the_old_text_is_there_stays),
+    Test::headless_only("the_next_file_in_a_preview_opens_at_its_own_place", crate::review_files::the_next_file_in_a_preview_opens_at_its_own_place),
+    Test::headless_only("the_files_open_in_review_are_as_they_were_after_a_restart", crate::review_files::the_files_open_in_review_are_as_they_were_after_a_restart),
+    Test::headless_only("a_preview_that_has_turned_opens_where_it_was_left", crate::review_files::a_preview_that_has_turned_opens_where_it_was_left),
+    Test::headless_only("a_file_without_its_text_comes_to_the_front_and_turns_later", crate::review_files::a_file_without_its_text_comes_to_the_front_and_turns_later),
+    Test::headless_only("the_first_lines_in_view_are_the_same_each_time_review_is_on", crate::review_files::the_first_lines_in_view_are_the_same_each_time_review_is_on),
+    Test::headless_only("what_is_expanded_after_a_turn_is_in_view", crate::review_files::what_is_expanded_after_a_turn_is_in_view),
+    Test::headless_only("a_file_opens_in_review_in_the_split_it_would_open_in_without", crate::review_files::a_file_opens_in_review_in_the_split_it_would_open_in_without),
     Test::headless_only("a_closed_diff_lets_go_of_the_heads_text", diff::a_closed_diff_lets_go_of_the_heads_text),
     Test::headless_only("closing_a_diff_with_unsaved_text_can_save_it", unsaved_diff::closing_a_diff_with_unsaved_text_can_save_it),
     Test::headless_only("closing_a_diff_with_unsaved_text_can_give_it_up", unsaved_diff::closing_a_diff_with_unsaved_text_can_give_it_up),
@@ -14122,8 +14152,21 @@ fn type_and_save(lapce: &mut Lapce, name: &str, text: &str) {
 /// Writes `name` as another program does, and waits until its editor shows it.
 pub fn write_from_outside(lapce: &mut Lapce, name: &str, text: &str) {
     std::fs::write(lapce.fixture.workspace().join(name), text).unwrap();
-    lapce.wait_until_app(&format!("{name} shows {text:?}"), |lapce| {
-        editors_on(lapce, name).iter().all(|e| e.text == text)
+    let (name, text) = (name.to_string(), text.to_string());
+    lapce.wait_until_app(&format!("{name} shows {text:?}"), move |lapce| {
+        let (name, text) = (name.clone(), text.clone());
+        read_first_tab(lapce, move |tab| {
+            use floem::reactive::SignalWith;
+            tab.main_split.editors.with_editors_untracked(|editors| {
+                editors.values().all(|editor| {
+                    let doc = editor.doc();
+                    let is_it = doc.content.with_untracked(|content| {
+                        content.path().is_some_and(|path| path.ends_with(&name))
+                    });
+                    !is_it || doc.buffer.with_untracked(|b| b.to_string()) == text
+                })
+            })
+        })
     });
 }
 

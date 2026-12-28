@@ -105,7 +105,9 @@ impl IntoView for ReviewPanel {
                     .selected(move || {
                         active.with(|active| active.as_ref() == Some(&path))
                     })
-                    .on_open(move || review.open(&opened))
+                    .on_open(move || {
+                        review.open(&opened);
+                    })
                     .into_view()
                     .style(move |s| s.height(line_height.get() as f32))
             }

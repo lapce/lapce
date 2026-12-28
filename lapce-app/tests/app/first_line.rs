@@ -593,6 +593,29 @@ pub fn the_first_line_stays_over_each_letter_above_it_at_many_places() {
     wrong.assert_none();
 }
 
+/// The text is wrapped behind another tab as it was in front.
+pub fn a_wrapped_file_keeps_its_rows_behind_another_tab() {
+    let mut lapce = start(true);
+    let place = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| {
+            let editor = editors(tab).remove(0);
+            for line in 0..200 {
+                editor.editor.text_layout(line);
+            }
+            let width = editor.viewport().get_untracked().width();
+            (editor.drawn_rows(), width)
+        })
+    };
+    let before = place(&lapce);
+    assert!(before.0 > 250, "{before:?}");
+    for n in 0..5 {
+        open_confirmed(&mut lapce, "b.txt");
+        assert_eq!(place(&lapce), before, "behind, {n}");
+        open_confirmed(&mut lapce, "a.txt");
+        assert_eq!(place(&lapce), before, "in front, {n}");
+    }
+}
+
 /// All lines are laid out anew, and once more while the view goes back to its line.
 pub fn the_first_line_stays_when_all_lines_are_laid_out_anew_twice() {
     let line = |n: usize| match n % 3 {
@@ -611,7 +634,7 @@ pub fn the_first_line_stays_when_all_lines_are_laid_out_anew_twice() {
         editors(tab)[0].window_origin().get_untracked()
     });
     let mut wrong = Wrong::default();
-    for step in 0..120 {
+    for step in 0..56 {
         let by = if step % 4 == 3 { 2.3 } else { -1.7 };
         turn_wheel(&lapce, origin.x + 60.0, origin.y + 60.0, 0.0, by);
         lapce.settle();

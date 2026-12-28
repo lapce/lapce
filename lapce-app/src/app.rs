@@ -1616,7 +1616,11 @@ fn editor_tab_content(
             .map(|(_, _, child)| child)
     };
     let key = |child: &EditorTabChild| child.id();
+    let in_front = Memo::new(move |_| {
+        editor_tab.with(|tab| Some(tab.children.get(tab.active)?.2.id()))
+    });
     let view_fn = move |child: EditorTabChild| {
+        let id = child.id();
         let common = common.clone();
         let focus_targets = common.focus_targets;
         let target = child.clone();
@@ -1809,7 +1813,12 @@ fn editor_tab_content(
             ),
             None => child,
         };
-        child.style(|s| s.size_full())
+        // `Tab` hides one a layout later than it shows another, and with half the width each the
+        // lines of both would wrap anew.
+        child.style(move |s| {
+            s.size_full()
+                .apply_if(in_front.get() != Some(id), |s| s.hide())
+        })
     };
     let active = move || editor_tab.with(|t| t.active);
 
