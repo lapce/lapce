@@ -48,6 +48,7 @@
 - Fix the code in a hover box being in two fonts where only parts of it have a colour
 - Fix a letter typed over selections that touch leaving a single caret, and a closing bracket typed over a selection not taking its place
 - Fix a list going back to a row that was cut off when it is scrolled right after a click on that row
+- With a Chinese input method on macOS the shortcuts on sign keys work, as Cmd+\\ and Ctrl+\`. Its layout gives those keys Chinese signs, also with Cmd held
 - With an input method, its list of candidates is right below the line on macOS, and not 600 pixels further down or in the window's corner
 - Fix a commit taking files that are unticked in Source Control, where a change of theirs was staged. They stay staged
 - A merge is committed as one, with both its parents. One that has put changes aside, by `--autostash`, is left to git
