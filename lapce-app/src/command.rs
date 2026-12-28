@@ -30,6 +30,7 @@ use crate::{
     editor_tab::EditorTabChild,
     id::EditorTabId,
     main_split::{SplitDirection, SplitMoveDirection, TabCloseKind},
+    review::Step,
     workspace::LapceWorkspace,
 };
 
@@ -75,6 +76,144 @@ impl CommandKind {
         }
     }
 }
+
+/// What a command does to the text or the files a person works on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OnText {
+    Edits,
+    /// It edits nothing, but there is no use for it where nothing can be typed.
+    LeadsToTyping,
+    Keeps,
+}
+
+impl CommandKind {
+    pub fn on_text(&self) -> OnText {
+        match self {
+            CommandKind::Workbench(command) => command.on_text(),
+            CommandKind::Edit(command) => edit_on_text(command),
+            CommandKind::Focus(command) => focus_on_text(command),
+            CommandKind::MotionMode(command) => match command {
+                MotionModeCommand::MotionModeDelete
+                | MotionModeCommand::MotionModeIndent
+                | MotionModeCommand::MotionModeOutdent => OnText::Edits,
+                MotionModeCommand::MotionModeYank => OnText::Keeps,
+            },
+            CommandKind::Move(_)
+            | CommandKind::Scroll(_)
+            | CommandKind::MultiSelection(_) => OnText::Keeps,
+        }
+    }
+}
+
+fn edit_on_text(command: &EditCommand) -> OnText {
+    use EditCommand::*;
+    match command {
+        MoveLineUp
+        | MoveLineDown
+        | InsertNewLine
+        | InsertTab
+        | NewLineAbove
+        | NewLineBelow
+        | DeleteBackward
+        | DeleteForward
+        | DeleteSelection
+        | DeleteLine
+        | DeleteForwardAndInsert
+        | DeleteWordAndInsert
+        | DeleteLineAndInsert
+        | DeleteWordForward
+        | DeleteWordBackward
+        | DeleteToBeginningOfLine
+        | DeleteToEndOfLine
+        | DeleteToEndOfLineAndInsert
+        | JoinLines
+        | IndentLine
+        | OutdentLine
+        | ToggleLineComment
+        | Undo
+        | Redo
+        | ClipboardCut
+        | ClipboardPaste
+        | Paste
+        | PasteBefore
+        | DuplicateLineUp
+        | DuplicateLineDown
+        | NormalizeLineEndings => OnText::Edits,
+        InsertMode | InsertFirstNonBlank | Append | AppendEndOfLine => {
+            OnText::LeadsToTyping
+        }
+        ClipboardCopy
+        | Yank
+        | NormalMode
+        | ToggleVisualMode
+        | ToggleLinewiseVisualMode
+        | ToggleBlockwiseVisualMode => OnText::Keeps,
+    }
+}
+
+fn focus_on_text(command: &FocusCommand) -> OnText {
+    use FocusCommand::*;
+    match command {
+        FormatDocument | Rename | ConfirmRename | InlineCompletionSelect => {
+            OnText::Edits
+        }
+        GetCompletion | InlineCompletionInvoke => OnText::LeadsToTyping,
+        SplitVertical
+        | SplitHorizontal
+        | SplitExchange
+        | SplitClose
+        | SplitRight
+        | SplitLeft
+        | SplitUp
+        | SplitDown
+        | SearchWholeWordForward
+        | SearchForward
+        | SearchBackward
+        | ToggleCaseSensitive
+        | GlobalSearchRefresh
+        | ClearSearch
+        | SearchInView
+        | ListSelect
+        | ListNext
+        | ListNextPage
+        | ListPrevious
+        | ListPreviousPage
+        | ListExpand
+        | JumpToNextSnippetPlaceholder
+        | JumpToPrevSnippetPlaceholder
+        | ShowCodeActions
+        | GetSignature
+        | ToggleBreakpoint
+        | ModalClose
+        | GotoDefinition
+        | GotoTypeDefinition
+        | ShowHover
+        | NextDiff
+        | PreviousDiff
+        | ToggleCodeLens
+        | ToggleHistory
+        | Search
+        | FocusReplaceEditor
+        | FocusFindEditor
+        | InlineFindRight
+        | InlineFindLeft
+        | OnScreenFind
+        | CreateMark
+        | GoToMark
+        | RepeatLastInlineFind
+        | Save
+        | SaveWithoutFormatting
+        | SaveAndExit
+        | ForceExit
+        | SelectNextSyntaxItem
+        | SelectPreviousSyntaxItem
+        | OpenSourceFile
+        | InlineCompletionNext
+        | InlineCompletionPrevious
+        | InlineCompletionCancel => OnText::Keeps,
+    }
+}
+
 impl From<Command> for CommandKind {
     fn from(cmd: Command) -> Self {
         use Command::*;
@@ -505,6 +644,10 @@ pub enum LapceWorkbenchCommand {
     #[strum(serialize = "toggle_search_visual")]
     ToggleSearchVisual,
 
+    #[strum(serialize = "replace_next")]
+    #[strum(message = "Replace Next")]
+    ReplaceNext,
+
     #[strum(serialize = "focus_editor")]
     FocusEditor,
 
@@ -529,6 +672,10 @@ pub enum LapceWorkbenchCommand {
     #[strum(serialize = "source_control_discard_target_file_changes")]
     SourceControlDiscardTargetFileChanges,
 
+    #[strum(message = "Review Changes")]
+    #[strum(serialize = "toggle_review")]
+    ToggleReview,
+
     #[strum(message = "Review: Choose Base")]
     #[strum(serialize = "review_choose_base")]
     ReviewChooseBase,
@@ -540,6 +687,10 @@ pub enum LapceWorkbenchCommand {
     #[strum(message = "Review: Previous File")]
     #[strum(serialize = "review_previous_file")]
     ReviewPreviousFile,
+
+    #[strum(message = "Go to Other Side of Difference")]
+    #[strum(serialize = "other_side_of_diff")]
+    OtherSideOfDiff,
 
     #[strum(serialize = "export_current_theme_settings")]
     #[strum(message = "Export current settings to a theme file")]
@@ -631,6 +782,137 @@ pub enum LapceWorkbenchCommand {
     JumpHighlightPrev,
 }
 
+impl LapceWorkbenchCommand {
+    pub fn on_text(&self) -> OnText {
+        use LapceWorkbenchCommand::*;
+        match self {
+            NewFile
+            | FileExplorerRename
+            | FileExplorerTrash
+            | ChangeFileLineEnding
+            | ReplaceNext
+            | PaletteSCMReferences
+            | CheckoutReference
+            | SourceControlDiscardActiveFileChanges
+            | SourceControlDiscardTargetFileChanges
+            | AddRunDebugConfig => OnText::Edits,
+            EnableModal
+            | DisableModal
+            | OpenFolder
+            | CloseFolder
+            | OpenFile
+            | ShowCallHierarchy
+            | FindReferences
+            | GoToImplementation
+            | RevealInPanel
+            | SourceControlOpenActiveFileRemoteUrl
+            | RevealInFileExplorer
+            | RunInTerminal
+            | RevealActiveFileInFileExplorer
+            | OpenUIInspector
+            | ShowEnvironment
+            | ChangeColorTheme
+            | ChangeIconTheme
+            | OpenSettings
+            | OpenSettingsFile
+            | OpenSettingsDirectory
+            | OpenThemeColorSettings
+            | OpenKeyboardShortcuts
+            | OpenKeyboardShortcutsFile
+            | OpenLogFile
+            | OpenLogsDirectory
+            | OpenProxyDirectory
+            | OpenThemesDirectory
+            | OpenPluginsDirectory
+            | OpenGrammarsDirectory
+            | OpenQueriesDirectory
+            | ZoomIn
+            | ZoomOut
+            | ZoomReset
+            | CloseWindowTab
+            | NewWindowTab
+            | NewTerminalTab
+            | CloseTerminalTab
+            | NextTerminalTab
+            | PreviousTerminalTab
+            | NextWindowTab
+            | PreviousWindowTab
+            | ReloadWindow
+            | NewWindow
+            | CloseWindow
+            | ConnectSshHost
+            | DisconnectRemote
+            | PaletteLine
+            | Palette
+            | PaletteSymbol
+            | PaletteWorkspaceSymbol
+            | PaletteCommand
+            | PaletteWorkspace
+            | PaletteRunAndDebug
+            | PaletteHelp
+            | PaletteHelpAndFile
+            | RunAndDebugRestart
+            | RunAndDebugStop
+            | ToggleMaximizedPanel
+            | HidePanel
+            | ShowPanel
+            | TogglePanelFocus
+            | TogglePanelVisual
+            | TogglePanelLeftVisual
+            | TogglePanelRightVisual
+            | TogglePanelBottomVisual
+            | ToggleTerminalFocus
+            | ToggleSourceControlFocus
+            | ToggleReviewFocus
+            | TogglePluginFocus
+            | ToggleFileExplorerFocus
+            | ToggleProblemFocus
+            | ToggleSearchFocus
+            | ToggleTerminalVisual
+            | ToggleSourceControlVisual
+            | ToggleReviewVisual
+            | TogglePluginVisual
+            | ToggleFileExplorerVisual
+            | ToggleProblemVisual
+            | ToggleDebugVisual
+            | ToggleSearchVisual
+            | FocusEditor
+            | FocusTerminal
+            | SourceControlInit
+            | SourceControlCommit
+            | SourceControlCopyActiveFileRemoteUrl
+            | ToggleReview
+            | ReviewChooseBase
+            | ReviewNextFile
+            | ReviewPreviousFile
+            | OtherSideOfDiff
+            | ExportCurrentThemeSettings
+            | ChangeFileLanguage
+            | NextEditorTab
+            | PreviousEditorTab
+            | ToggleInlayHints
+            | RestartToUpdate
+            | ShowAbout
+            | SaveAll
+            | JumpLocationBackward
+            | JumpLocationForward
+            | JumpLocationBackwardLocal
+            | JumpLocationForwardLocal
+            | NextError
+            | PreviousError
+            | DiffFiles
+            | Quit
+            | GoToLocation
+            | JumpHighlightNext
+            | JumpHighlightPrev => OnText::Keeps,
+            #[cfg(windows)]
+            ConnectWslHost => OnText::Keeps,
+            #[cfg(target_os = "macos")]
+            InstallToPATH | UninstallFromPATH => OnText::Keeps,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum InternalCommand {
     ReloadConfig,
@@ -659,6 +941,10 @@ pub enum InternalCommand {
     },
     SetReviewBase {
         base: ReviewBase,
+    },
+    /// Goes on in review from the last change of a file, or with [`Step::Previous`] the first.
+    LeaveLastChange {
+        step: Step,
     },
     ReloadFileExplorer,
     /// Test whether a file/directory can be created at that path
@@ -739,6 +1025,8 @@ pub enum InternalCommand {
         plugin_id: PluginId,
         action: CodeActionOrCommand,
     },
+    /// Tells the person why nothing is edited.
+    RefuseEdit,
     ApplyWorkspaceEdit {
         edit: WorkspaceEdit,
     },
@@ -862,4 +1150,6 @@ pub enum WindowCommand {
     PreviousWorkspaceTab,
     NewWindow,
     CloseWindow,
+    /// Quits Lapce, all its windows.
+    Quit,
 }

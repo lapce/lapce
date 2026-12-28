@@ -7,10 +7,11 @@ use std::{
 use floem::{
     ParentView, View,
     accesskit::Role,
-    event::listener,
-    reactive::{ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate},
+    event::{EventPropagation, Phase, listener},
+    reactive::{ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
     style::{CursorStyle, Style, TextOverflow},
     text::{OverflowWrap, WordBreak},
+    ui_events::keyboard::{Key, NamedKey},
     views::{Decorators, Label, Stack, Svg},
 };
 
@@ -50,6 +51,8 @@ pub struct AlertBoxData {
     pub title: RwSignal<String>,
     pub msg: RwSignal<String>,
     pub buttons: RwSignal<Vec<AlertButton>>,
+    /// Whether Enter gives the first answer.
+    pub enter_answers: RwSignal<bool>,
     pub config: ReadSignal<Arc<LapceConfig>>,
 }
 
@@ -60,6 +63,7 @@ impl AlertBoxData {
             title: cx.create_rw_signal("".to_string()),
             msg: cx.create_rw_signal("".to_string()),
             buttons: cx.create_rw_signal(Vec::new()),
+            enter_answers: cx.create_rw_signal(false),
             config: common.config,
         }
     }
@@ -74,6 +78,7 @@ pub fn alert_box(
     let title = alert_data.title;
     let msg = alert_data.msg;
     let buttons = alert_data.buttons;
+    let enter_answers = alert_data.enter_answers;
     let button_id = AtomicU64::new(0);
 
     Stack::new()
@@ -203,6 +208,26 @@ pub fn alert_box(
                 Role::AlertDialog,
                 move || title.get(),
             )
+            .on_event(listener::KeyDown, move |cx, event| {
+                match event.key {
+                    Key::Named(NamedKey::Escape) => {
+                        active.set(false);
+                        EventPropagation::Stop
+                    }
+                    // On an answer that has the focus it is that one's.
+                    Key::Named(NamedKey::Enter)
+                        if cx.phase == Phase::Target
+                            && enter_answers.get_untracked() =>
+                    {
+                        let first = buttons.with_untracked(|b| b.first().cloned());
+                        if let Some(first) = first {
+                            (first.action)();
+                        }
+                        EventPropagation::Stop
+                    }
+                    _ => EventPropagation::Continue,
+                }
+            })
         })
         .on_event_stop(listener::PointerDown, move |_, _| {})
         .style(move |s| {

@@ -1,4 +1,5 @@
 use std::{
+    cell::Cell,
     collections::{BTreeMap, HashSet},
     env,
     path::{Path, PathBuf},
@@ -12,7 +13,7 @@ use std::{
 
 use alacritty_terminal::vte::ansi::Handler;
 use floem::{
-    Application, Timer, ViewId,
+    Timer, ViewId,
     event::ImeEvent,
     file::FileDialog,
     kurbo::Size,
@@ -59,10 +60,11 @@ use tracing::{Level, debug, error, event};
 use crate::{
     about::AboutData,
     alert::{AlertBoxData, AlertButton},
+    caret_note::{CaretNote, ReadOnly, Why},
     code_action::{CodeActionData, CodeActionStatus},
     command::{
         CommandExecuted, CommandKind, InternalCommand, LapceCommand,
-        LapceWorkbenchCommand, WindowCommand,
+        LapceWorkbenchCommand, OnText, WindowCommand,
     },
     completion::{CompletionData, CompletionStatus},
     config::LapceConfig,
@@ -71,8 +73,9 @@ use crate::{
     diagnostics::EditorDiagnostic,
     doc::{DocContent, DocHistory, LeftOut, SaveBy},
     editor::{
-        InlineFindDirection,
+        EditorData, InlineFindDirection,
         location::{EditorLocation, EditorPosition},
+        reading::mode_to_read,
     },
     editor_tab::EditorTabChild,
     file_explorer::data::FileExplorerData,
@@ -96,7 +99,7 @@ use crate::{
     plugin::PluginData,
     proxy::{ProxyData, new_proxy},
     rename::RenameData,
-    review::{ReviewData, Step},
+    review::{ReviewData, Reviewing, Step},
     source_control::SourceControlData,
     terminal::{
         event::{TermEvent, TermNotification, terminal_update_process},
@@ -167,9 +170,25 @@ pub struct CommonData {
     pub keyboard_focus: RwSignal<Option<FocusedField>>,
     pub focus_targets: FocusTargets,
     pub window_common: Rc<WindowCommonData>,
+    /// There while review is on.
+    pub reviewing: RwSignal<Option<Reviewing>>,
+    pub caret_note: RwSignal<Option<CaretNote>>,
+    /// The note's place in the window.
+    pub caret_note_rect: RwSignal<Rect>,
+    /// The key pressed last found the note that there is no change further on.
+    no_change_told: Rc<Cell<Option<Step>>>,
 }
 
 impl CommonData {
+    /// Whether review is on: no command changes a file then.
+    pub fn is_reviewing(&self) -> bool {
+        self.reviewing.with(Option::is_some)
+    }
+
+    pub fn is_reviewing_untracked(&self) -> bool {
+        self.reviewing.with_untracked(Option::is_some)
+    }
+
     pub fn show_error(&self, title: &str, message: String) {
         self.internal_command.send(InternalCommand::ShowError {
             title: title.to_string(),
@@ -478,6 +497,12 @@ impl WindowTabData {
             keyboard_focus: cx.create_rw_signal(None),
             focus_targets: FocusTargets::new(cx),
             window_common: window_common.clone(),
+            reviewing: cx.create_rw_signal(
+                workspace_info.as_ref().and_then(|info| info.reviewing),
+            ),
+            caret_note: cx.create_rw_signal(None),
+            caret_note_rect: cx.create_rw_signal(Rect::ZERO),
+            no_change_told: Rc::default(),
         });
 
         let main_split = MainSplitData::new(cx, common.clone());
@@ -710,13 +735,32 @@ impl WindowTabData {
         }
 
         {
+            let editors = window_tab_data.main_split.editors;
+            let common = window_tab_data.common.clone();
+            cx.create_effect(move |before: Option<(bool, bool)>| {
+                let is_modal = common.config.with(|config| config.core.modal);
+                let now = (is_modal, common.is_reviewing());
+                let has_review = |(_, is_reviewing): (bool, bool)| is_reviewing;
+                if before.is_some_and(|before| {
+                    before != now && (has_review(before) || has_review(now))
+                }) {
+                    let editors = editors.0.get_untracked();
+                    editors.values().for_each(EditorData::take_the_mode_left);
+                }
+                now
+            });
+        }
+
+        {
             let panel = window_tab_data.panel.clone();
             let review = window_tab_data.review.clone();
+            let common = window_tab_data.common.clone();
             let shown = cx.create_memo(move |_| {
                 panel.is_panel_shown(&PanelKind::Review, true)
             });
             cx.create_effect(move |_| {
-                let base = shown.get().then(|| review.choice());
+                let is_asked = shown.get() || common.is_reviewing();
+                let base = is_asked.then(|| review.choice());
                 Effect::untrack(|| review.set_base(base));
             });
         }
@@ -849,6 +893,10 @@ impl WindowTabData {
         data: Option<Value>,
     ) {
         use LapceWorkbenchCommand::*;
+        if cmd.on_text() == OnText::Edits && self.common.is_reviewing_untracked() {
+            self.refuse_edit();
+            return;
+        }
         match cmd {
             // ==== Modal ====
             EnableModal => {
@@ -1426,6 +1474,16 @@ impl WindowTabData {
             ToggleProblemFocus => {
                 self.toggle_panel_focus(PanelKind::Problem);
             }
+            ReplaceNext => {
+                let main_split = &self.main_split;
+                let editor = main_split.active_editor.get_untracked();
+                if let Some(editor) = editor
+                    && self.common.find.visual.get_untracked()
+                {
+                    let text = main_split.replace_editor.text().to_string();
+                    editor.replace_next(&text);
+                }
+            }
             ToggleSearchFocus => {
                 self.toggle_panel_focus(PanelKind::Search);
             }
@@ -1498,11 +1556,18 @@ impl WindowTabData {
             }
 
             // ==== Review ====
+            ToggleReview => self.toggle_review(),
             ReviewChooseBase => {
                 self.palette.run(PaletteKind::ReviewBase);
             }
             ReviewNextFile => self.review_step(Step::Next),
             ReviewPreviousFile => self.review_step(Step::Previous),
+            OtherSideOfDiff => {
+                if let Some(diff) = Effect::untrack(|| self.main_split.active_diff())
+                {
+                    diff.go_to_other_side();
+                }
+            }
 
             // ==== UI ====
             ShowAbout => {
@@ -1589,7 +1654,10 @@ impl WindowTabData {
                 self.main_split.previous_error();
             }
             Quit => {
-                Application::quit();
+                self.common
+                    .window_common
+                    .window_command
+                    .send(WindowCommand::Quit);
             }
             RevealInPanel => {
                 if let Some(editor_data) =
@@ -1806,6 +1874,9 @@ impl WindowTabData {
                 self.review.choose(base);
                 self.panel.show_panel(&PanelKind::Review);
             }
+            InternalCommand::LeaveLastChange { step } => {
+                self.leave_last_change(step);
+            }
             InternalCommand::ReloadFileExplorer => {
                 self.file_explorer.reload();
             }
@@ -1973,6 +2044,7 @@ impl WindowTabData {
             InternalCommand::RunCodeAction { plugin_id, action } => {
                 self.main_split.run_code_action(plugin_id, action);
             }
+            InternalCommand::RefuseEdit => self.refuse_edit(),
             InternalCommand::ApplyWorkspaceEdit { edit } => {
                 self.main_split.apply_workspace_edit(&edit);
             }
@@ -2007,9 +2079,10 @@ impl WindowTabData {
                 placeholder,
                 position,
                 start,
-            } => {
+            } if !self.common.is_reviewing_untracked() => {
                 self.rename.start(path, placeholder, start, position);
             }
+            InternalCommand::StartRename { .. } => {}
             InternalCommand::Search { pattern } => {
                 self.main_split.set_find_pattern(pattern);
             }
@@ -2309,6 +2382,9 @@ impl WindowTabData {
                 let docs = self.main_split.docs.get_untracked();
                 for doc in docs.values() {
                     doc.renew_what_servers_gave();
+                }
+                if let Some(editor) = self.main_split.active_editor.get_untracked() {
+                    editor.ask_again_for_completions();
                 }
             }
             CoreNotification::TerminalProcessStopped { term_id, exit_code } => {
@@ -2704,8 +2780,19 @@ impl WindowTabData {
         if self.alert_data.active.get_untracked() {
             return false;
         }
-        let focus = self.common.focus.get_untracked();
         let keypress = self.common.keypress.get_untracked();
+        // Shift is held for the key that comes.
+        if KeyPressData::keypress(event).is_none_or(|key| !key.is_modifier()) {
+            let note = self.common.caret_note.get_untracked();
+            let told = &self.common.no_change_told;
+            match note.map(|note| note.why) {
+                Some(Why::NoChange { step, .. }) => told.set(Some(step)),
+                _ if !keypress.is_in_a_sequence() => told.set(None),
+                _ => {}
+            }
+            self.leave_caret_note();
+        }
+        let focus = self.common.focus.get_untracked();
         let handle = match focus {
             Focus::Workbench => self.main_split.key_down(event, &keypress),
             Focus::Panel(PanelKind::Terminal) => {
@@ -2754,6 +2841,7 @@ impl WindowTabData {
                 .collect(),
             review_base: self.review.choice_untracked(),
             commit_message: self.source_control.message.get_untracked(),
+            reviewing: self.common.reviewing.get_untracked(),
         }
     }
 
@@ -2960,12 +3048,15 @@ impl WindowTabData {
 
     /// Get the mode for the current editor or terminal
     pub fn mode(&self) -> Mode {
-        if self.common.config.get().core.modal {
+        let is_reviewing = self.common.is_reviewing();
+        if self.common.config.get().core.modal || is_reviewing {
             let mode = if self.common.focus.get() == Focus::Workbench {
-                self.main_split
-                    .active_editor
-                    .get()
-                    .map(|editor| editor.cursor().with(|c| c.get_mode()))
+                self.main_split.active_editor.get().map(|editor| {
+                    editor.cursor().with(|c| match is_reviewing {
+                        true => mode_to_read(c),
+                        false => c.get_mode(),
+                    })
+                })
             } else {
                 None
             };
@@ -2973,6 +3064,141 @@ impl WindowTabData {
             mode.unwrap_or(Mode::Normal)
         } else {
             Mode::Insert
+        }
+    }
+
+    /// By the command or its key. Out of an editor it leaves the panels as they are.
+    fn toggle_review(&self) {
+        if self.common.is_reviewing_untracked() {
+            let is_in_an_editor = self.common.focus.get_untracked()
+                == Focus::Workbench
+                && self.main_split.active_editor.get_untracked().is_some();
+            self.turn_review_off(!is_in_an_editor);
+        } else {
+            self.turn_review_on();
+        }
+    }
+
+    /// By the button.
+    pub fn press_review(&self) {
+        if self.common.is_reviewing_untracked() {
+            self.turn_review_off(true);
+        } else {
+            self.turn_review_on();
+        }
+    }
+
+    /// Whether there is a repository to review.
+    pub fn can_review(&self) -> bool {
+        self.source_control.branch.with(|branch| !branch.is_empty())
+    }
+
+    /// Shows the Review panel, and leaves the focus where it is.
+    fn turn_review_on(&self) {
+        if !Effect::untrack(|| self.can_review()) {
+            let message = ShowMessageParams {
+                typ: lsp_types::MessageType::INFO,
+                message: "There is no Git repository to review.".to_string(),
+            };
+            self.show_message("Review Changes", &message);
+            return;
+        }
+        let review = PanelKind::Review;
+        let position = self.panel.panel_position(&review);
+        let panel_before = position
+            .and_then(|(_, at)| self.panel.active_panel_at_position(&at, false))
+            .and_then(|(kind, is_shown)| is_shown.then_some(kind));
+        self.file_explorer.cancel_naming();
+        self.rename.active.set(false);
+        if let Some(editor) = self.main_split.active_editor.get_untracked() {
+            editor.cancel_completion();
+            editor.cancel_inline_completion();
+        }
+        self.common.reviewing.set(Some(Reviewing { panel_before }));
+        self.panel.show_panel(&review);
+    }
+
+    /// `restores_panel`: the panel that Review took the place of is back, if Review is still in
+    /// front.
+    pub fn turn_review_off(&self, restores_panel: bool) {
+        let Some(Reviewing { panel_before }) = self.common.reviewing.get_untracked()
+        else {
+            return;
+        };
+        self.common.reviewing.set(None);
+        self.common.caret_note.set(None);
+        let review = PanelKind::Review;
+        if !restores_panel || !self.panel.is_panel_visible(&review) {
+            return;
+        }
+        let had_focus = self.is_panel_focused(review);
+        match panel_before {
+            Some(kind) => self.panel.show_panel(&kind),
+            None => self.panel.hide_panel(&review),
+        }
+        if had_focus && !self.panel.is_panel_visible(&review) {
+            self.common.focus.set(Focus::Workbench);
+        }
+    }
+
+    /// Says that nothing is edited: under the caret, or in a message if no editor has the focus.
+    fn refuse_edit(&self) {
+        let editor = self.main_split.active_editor.get_untracked();
+        let editor =
+            editor.filter(|_| self.common.focus.get_untracked() == Focus::Workbench);
+        if let Some(editor) = editor {
+            editor.show_note(Why::ReadOnly(ReadOnly::InReview));
+            return;
+        }
+        let message = ShowMessageParams {
+            typ: lsp_types::MessageType::INFO,
+            message: ReadOnly::InReview.words().to_string(),
+        };
+        self.show_message("Review Changes", &message);
+    }
+
+    /// A key or a press of the pointer takes the note under the caret away.
+    pub fn leave_caret_note(&self) {
+        if self.common.caret_note.with_untracked(Option::is_some) {
+            self.common.caret_note.set(None);
+        }
+    }
+
+    /// From the last change of a file, or the first: tells so, and the next time goes on.
+    fn leave_last_change(&self, step: Step) {
+        let diff = Effect::untrack(|| self.main_split.active_diff());
+        if diff.as_ref().is_some_and(|diff| diff.is_to_be_compared()) {
+            return;
+        }
+        if diff.is_some() && self.common.no_change_told.take() != Some(step) {
+            if let Some(editor) = self.main_split.key_editor() {
+                let file = self.review.beside_active(step);
+                editor.show_note(Why::NoChange {
+                    step,
+                    file: file.map(|file| file.diff.path().clone()),
+                });
+            }
+            return;
+        }
+        self.go_to_change_beside(step);
+    }
+
+    /// Goes to the next change in another file. One that is in the list and open as itself shows
+    /// its own changes first.
+    pub fn go_to_change_beside(&self, step: Step) {
+        let is_diff = Effect::untrack(|| self.main_split.active_diff()).is_some();
+        let itself = (!is_diff).then(|| self.review.active_in_list()).flatten();
+        let Some(file) = itself.or_else(|| self.review.beside_active(step)) else {
+            return;
+        };
+        let Some(old) = self.review.old_of(&file) else {
+            return;
+        };
+        let path = file.diff.path().clone();
+        let is_left_out = file.left_out.is_some();
+        self.main_split.open_file_changes(old, path, is_left_out);
+        if let Some(diff) = Effect::untrack(|| self.main_split.active_diff()) {
+            diff.start_at(step);
         }
     }
 
@@ -3084,7 +3310,7 @@ impl WindowTabData {
             let active_editor = self.main_split.active_editor.get_untracked();
             let word = active_editor.map(|editor| editor.word_at_cursor());
             if let Some(word) = word {
-                if !word.is_empty() {
+                if !word.is_empty() && !word.contains('\n') {
                     self.global_search.set_pattern(word);
                 }
             }
@@ -3214,6 +3440,7 @@ impl WindowTabData {
         self.alert_data.title.set(title);
         self.alert_data.msg.set(msg);
         self.alert_data.buttons.set(buttons);
+        self.alert_data.enter_answers.set(false);
         self.alert_data.active.set(true);
     }
 

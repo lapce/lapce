@@ -7,7 +7,7 @@ use floem::{
 };
 use floem_rope::Rope;
 use indexmap::IndexMap;
-use lapce_core::{mode::Mode, selection::Selection};
+use lapce_core::{command::EditCommand, mode::Mode, selection::Selection};
 use lapce_rpc::proxy::{ProxyResponse, SearchMatch};
 
 use crate::{
@@ -51,7 +51,10 @@ impl KeyPressFocus for GlobalSearchData {
     }
 
     fn check_condition(&self, condition: Condition) -> bool {
-        matches!(condition, Condition::PanelFocus)
+        matches!(
+            condition,
+            Condition::PanelFocus | Condition::SearchPanelFocus
+        )
     }
 
     fn run_command(
@@ -64,6 +67,10 @@ impl KeyPressFocus for GlobalSearchData {
             CommandKind::Workbench(_) => {}
             CommandKind::Scroll(_) => {}
             CommandKind::Focus(_) => {}
+            // The field has one line.
+            CommandKind::Edit(EditCommand::InsertNewLine) => {
+                return CommandExecuted::Yes;
+            }
             CommandKind::Edit(_)
             | CommandKind::Move(_)
             | CommandKind::MultiSelection(_) => {

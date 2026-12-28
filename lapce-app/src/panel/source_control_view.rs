@@ -135,6 +135,7 @@ fn file_diffs_view(source_control: SourceControlData) -> impl View {
     let panel_rect = RwSignal::new(Rect::ZERO);
     let panel_width = Memo::new(move |_| panel_rect.get().width());
     let lapce_command = source_control.common.lapce_command;
+    let reviewing = source_control.common.reviewing;
     let internal_command = source_control.common.internal_command;
 
     let view_fn = move |(path, (diff, _)): (PathBuf, (FileDiff, bool))| {
@@ -279,6 +280,8 @@ fn file_diffs_view(source_control: SourceControlData) -> impl View {
                             .padding_right(20.0)
                             .items_center()
                             .justify_end()
+                            // It lies on the whole row, over the tick.
+                            .pointer_events_none()
                     }),
             ))
             .on_event_stop(listener::Click, move |_, _| {
@@ -309,8 +312,11 @@ fn file_diffs_view(source_control: SourceControlData) -> impl View {
                 {
                     let pointer_event = event;
                     if pointer_event.button == Some(PointerButton::Secondary) {
-                        let menu = Menu::new()
-                            .item("Discard Changes", |i| i.action(discard));
+                        let menu = Menu::new().item("Discard Changes", |i| {
+                            let is_reviewing =
+                                reviewing.with_untracked(Option::is_some);
+                            i.enabled(!is_reviewing).action(discard)
+                        });
                         Window::current().show_context_menu(menu, None);
                     }
                 }

@@ -887,9 +887,13 @@ impl Doc {
         }
     }
 
-    /// Every edit goes through here. A read-only file takes none.
+    /// Every edit goes through here. A read-only file takes none, and while review is on only the
+    /// fields do. It says nothing: what comes can be an answer that nobody waits for any more.
     fn edit_buffer<T>(&self, edit: impl FnOnce(&mut Buffer) -> T) -> Option<T> {
-        if self.content.with_untracked(|c| c.read_only()) {
+        let is_reviewing = self.common.is_reviewing_untracked();
+        let is_read_only =
+            |c: &DocContent| c.read_only() || is_reviewing && !c.is_local();
+        if self.content.with_untracked(is_read_only) {
             return None;
         }
         self.loaded_buffer(edit)
@@ -1206,7 +1210,7 @@ impl Doc {
                         return;
                     }
 
-                    if format {
+                    if format && !doc.common.is_reviewing_untracked() {
                         let formatted = doc.clone();
                         let format = move |by, over, after| {
                             let proxy = formatted.common.proxy.clone();
@@ -2827,13 +2831,16 @@ impl Styling for DocStyling {
         default: Attrs,
         attrs_list: &mut AttrsList,
     ) {
+        #[cfg(feature = "test-support")]
+        crate::test_support::count_a_line_laid_out();
         let config = self.doc.common.config.get_untracked();
 
         self.apply_colorization(edid, style, line, &default, attrs_list);
 
         let phantom_text = self.doc.phantom_text(edid, style, line);
         // A style that changes how wide a letter is, such as bold, has to be in the key of a line
-        // in diff_counts.rs too: a diff keeps the number of a line's rows over a change of styles.
+        // in diff_counts.rs too, and in the widest letter there: a diff keeps the number of a
+        // line's rows over a change of styles.
         for line_style in self.doc.line_style(line).iter() {
             if let Some(fg_color) = line_style.style.fg_color.as_ref() {
                 if let Some(fg_color) = config.style_color(fg_color) {
@@ -2965,7 +2972,7 @@ impl Styling for DocStyling {
         };
 
         // If the find is active, then we don't want to paint the caret
-        !e_data.find_focus.get_untracked()
+        !e_data.find_focus.get_untracked() && !e_data.has_a_block_caret()
     }
 }
 

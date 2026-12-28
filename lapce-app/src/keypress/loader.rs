@@ -1,7 +1,7 @@
 use anyhow::{Result, anyhow};
 use indexmap::IndexMap;
 use lapce_core::mode::Modes;
-use tracing::{debug, warn};
+use tracing::warn;
 
 use super::keymap::{KeyMap, KeyMapPress};
 
@@ -30,6 +30,9 @@ pub type KeyMaps = IndexMap<Vec<KeyMapPress>, Vec<(usize, KeyMap)>>;
 pub struct KeyMapLoader {
     keymaps: KeyMaps,
     command_keymaps: IndexMap<String, Vec<KeyMap>>,
+    /// Without modal editing, the bindings of the modal modes alone. They are for reading a file in
+    /// review, and nothing that lists a command's keys has them.
+    keymaps_to_read: IndexMap<String, Vec<KeyMap>>,
     loaded: usize,
     warnings: Vec<String>,
 }
@@ -39,6 +42,7 @@ impl KeyMapLoader {
         Self {
             keymaps: Default::default(),
             command_keymaps: Default::default(),
+            keymaps_to_read: Default::default(),
             loaded: 0,
             warnings: Vec::new(),
         }
@@ -58,12 +62,8 @@ impl KeyMapLoader {
             .ok_or_else(|| anyhow!("no keymaps"))?;
 
         for toml_keymap in toml_keymaps {
-            let keymap = match Self::get_keymap(toml_keymap, modal) {
-                Ok(Some(keymap)) => keymap,
-                Ok(None) => {
-                    // Keymap ignored
-                    continue;
-                }
+            let keymap = match Self::get_keymap(toml_keymap) {
+                Ok(keymap) => keymap,
                 Err(err) => {
                     self.warn(format!("{source}: {err}"));
                     continue;
@@ -75,8 +75,12 @@ impl KeyMapLoader {
                 None => (keymap.command.clone(), true),
             };
 
+            let command_keymaps = match !modal && is_only_modal(keymap.modes) {
+                true => &mut self.keymaps_to_read,
+                false => &mut self.command_keymaps,
+            };
             let current_keymaps =
-                self.command_keymaps.entry(command.clone()).or_default();
+                command_keymaps.entry(command.clone()).or_default();
             if bind {
                 current_keymaps.push(keymap.clone());
                 let order = self.loaded;
@@ -140,32 +144,17 @@ impl KeyMapLoader {
         (map, command_map)
     }
 
-    /// The binding in `toml_keymap`, or `None` for a modal binding loaded without modal editing.
-    fn get_keymap(
-        toml_keymap: &toml_edit::Table,
-        modal: bool,
-    ) -> Result<Option<KeyMap>> {
+    fn get_keymap(toml_keymap: &toml_edit::Table) -> Result<KeyMap> {
         let key = toml_keymap
             .get("key")
             .and_then(|v| v.as_str())
             .ok_or_else(|| anyhow!("no key in keymap"))?;
 
-        let modes = get_modes(toml_keymap);
-        // If not using modal editing, remove keymaps that only make sense in modal.
-        if !modal
-            && !modes.is_empty()
-            && !modes.contains(Modes::INSERT)
-            && !modes.contains(Modes::TERMINAL)
-        {
-            debug!("Keymap ignored: {}", key);
-            return Ok(None);
-        }
-
         let presses = KeyMapPress::parse(key)
             .map_err(|err| anyhow!("key \"{key}\" is dropped: {err}"))?;
-        Ok(Some(KeyMap {
+        Ok(KeyMap {
             key: presses,
-            modes,
+            modes: get_modes(toml_keymap),
             when: toml_keymap
                 .get("when")
                 .and_then(|w| w.as_str())
@@ -175,8 +164,13 @@ impl KeyMapLoader {
                 .and_then(|c| c.as_str())
                 .map(|w| w.trim().to_string())
                 .unwrap_or_default(),
-        }))
+        })
     }
+}
+
+/// Whether a binding of `modes` makes sense with modal editing alone.
+pub fn is_only_modal(modes: Modes) -> bool {
+    !modes.is_empty() && !modes.intersects(Modes::INSERT | Modes::TERMINAL)
 }
 
 /// The key a shipped default is written with now, when `key` is how it was written before.
@@ -227,9 +221,7 @@ mod tests {
             let doc: toml_edit::Document = file.parse().unwrap();
             let tables = doc["keymaps"].as_array_of_tables().unwrap();
             for table in tables {
-                let keymap = KeyMapLoader::get_keymap(table, true)
-                    .unwrap()
-                    .expect("modal loading keeps every binding");
+                let keymap = KeyMapLoader::get_keymap(table).unwrap();
                 let _ = writeln!(
                     out,
                     "{name}\t{}\t{}\t{:?}\t{}",
@@ -385,7 +377,7 @@ command = "line_end"
         for file in DEFAULTS {
             let doc: toml_edit::Document = file.parse().unwrap();
             for table in doc["keymaps"].as_array_of_tables().unwrap() {
-                let keymap = KeyMapLoader::get_keymap(table, true).unwrap().unwrap();
+                let keymap = KeyMapLoader::get_keymap(table).unwrap();
                 let Some((old, _)) = OLD_SPELLINGS
                     .iter()
                     .find(|(_, new)| KeyMapPress::parse(new).unwrap() == keymap.key)
@@ -445,7 +437,7 @@ command = "line_end"
                     .as_array_of_tables()
                     .unwrap()
                     .iter()
-                    .map(|t| KeyMapLoader::get_keymap(t, true).unwrap().unwrap().key)
+                    .map(|t| KeyMapLoader::get_keymap(t).unwrap().key)
                     .collect::<Vec<_>>()
             })
             .collect();

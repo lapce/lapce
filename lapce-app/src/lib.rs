@@ -1,6 +1,7 @@
 pub mod about;
 pub mod alert;
 pub mod app;
+pub mod caret_note;
 pub mod code_action;
 pub mod code_lens;
 pub mod command;
@@ -35,6 +36,7 @@ pub mod panel;
 pub mod plugin;
 pub mod pointer;
 pub mod proxy;
+mod quit;
 pub mod rename;
 pub mod review;
 pub mod settings;

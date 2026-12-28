@@ -61,6 +61,9 @@ pub enum Condition {
     SourceControlFocus,
     #[strum(serialize = "review_focus")]
     ReviewFocus,
+    /// Review is on, and the focus is in the text of a file.
+    #[strum(serialize = "review_on")]
+    ReviewOn,
     #[strum(serialize = "file_explorer_focus")]
     FileExplorerFocus,
     #[strum(serialize = "panel_focus")]
@@ -75,6 +78,9 @@ pub enum Condition {
     SearchFocus,
     #[strum(serialize = "replace_focus")]
     ReplaceFocus,
+    /// The field of the Search or of the Plugins panel.
+    #[strum(serialize = "search_panel_focus")]
+    SearchPanelFocus,
 }
 
 #[cfg(test)]

@@ -3,7 +3,10 @@ use std::{collections::HashMap, fmt::Display, path::PathBuf};
 use lapce_rpc::source_control::ReviewBase;
 use serde::{Deserialize, Serialize};
 
-use crate::{debug::LapceBreakpoint, main_split::SplitInfo, panel::data::PanelInfo};
+use crate::{
+    debug::LapceBreakpoint, main_split::SplitInfo, panel::data::PanelInfo,
+    review::Reviewing,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Hash)]
 pub struct SshHost {
@@ -162,6 +165,8 @@ pub struct WorkspaceInfo {
     /// The text of the field for a commit's message.
     #[serde(default)]
     pub commit_message: String,
+    #[serde(default)]
+    pub reviewing: Option<Reviewing>,
 }
 
 fn automatic() -> ReviewBase {
