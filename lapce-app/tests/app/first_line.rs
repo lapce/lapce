@@ -1,28 +1,38 @@
 //! The first line in view stays the first, over an edit above it, another width, and a view that is
 //! made anew.
 
+use std::time::Duration;
+
 use floem::{
     kurbo::Vec2,
     reactive::{SignalGet, SignalUpdate, SignalWith},
+    views::editor::view::LineInfo,
 };
 use lapce_app::{
+    command::{CommandKind, LapceCommand},
     editor::{
         EditorData,
         location::{EditorLocation, EditorPosition},
         view::after_layout,
     },
+    keypress::KeyPressFocus,
     window_tab::{Focus, WindowTabData},
 };
 use lapce_core::{
-    buffer::rope_text::RopeText, cursor::CursorAffinity, editor::EditType,
-    selection::Selection,
+    buffer::rope_text::RopeText, command::MoveCommand, cursor::CursorAffinity,
+    editor::EditType, selection::Selection,
+};
+
+use winit::{
+    dpi::PhysicalPosition,
+    event::{MouseScrollDelta, ScrollSource, TouchPhase, WindowEvent},
 };
 
 use crate::{
     driver::{Fixture, Lapce, bounds, find_node},
     tests::{
-        drag, open_confirmed, read_first_tab, resized_window_layout, save,
-        turn_wheel, with_first_tab, write_from_outside,
+        drag, move_pointer, open_confirmed, read_first_tab, resized_window_layout,
+        save, turn_wheel, with_first_tab, write_from_outside,
     },
 };
 
@@ -737,6 +747,137 @@ pub fn the_first_line_stays_when_a_line_right_above_it_is_laid_out() {
     wrong.assert_none();
 }
 
+/// How far the rows in view that were there before have gone down since.
+fn moved(before: &[(usize, usize, f64)], now: &[(usize, usize, f64)]) -> Vec<f64> {
+    let is_same =
+        |a: &(usize, usize, f64), b: &(usize, usize, f64)| (a.0, a.1) == (b.0, b.1);
+    let mut moves: Vec<_> = before
+        .iter()
+        .filter_map(|a| Some(now.iter().find(|b| is_same(a, b))?.2 - a.2))
+        .map(|by| by.round())
+        .collect();
+    moves.dedup();
+    moves
+}
+
+#[derive(Clone, Copy)]
+enum Turn {
+    /// One of a mouse's wheel.
+    Notch,
+    /// So many pixels on a touchpad.
+    Swipe(f64),
+}
+
+/// Turns the wheel up from the end of a file of long lines, one time after the other, and claims
+/// that what is in view goes down by what the wheel says. `answers` is what comes after each.
+fn wheel_up_from_the_end(name: &str, turn: Turn, answers: fn(&EditorData)) {
+    let settings = "[editor]\nwrap-style = \"editor-width\"\n";
+    let fixture = Fixture::new().file(name, &long_code()).settings(settings);
+    let mut lapce = Lapce::start(fixture);
+    resized_window_layout(&mut lapce, 1000, 800);
+    open_confirmed(&mut lapce, name);
+    lapce.settle();
+    let editor =
+        |tab: &WindowTabData| tab.main_split.active_editor.get_untracked().unwrap();
+    read_first_tab(&lapce, move |tab| {
+        let command = LapceCommand {
+            kind: CommandKind::Move(MoveCommand::DocumentEnd),
+            data: None,
+        };
+        editor(tab).run_command(&command, None, Default::default());
+    });
+    lapce.settle();
+    let rows = |lapce: &Lapce| {
+        read_first_tab(lapce, move |tab| {
+            let editor = editor(tab);
+            let view = editor.viewport().get_untracked();
+            let lines = editor.screen_lines().get_untracked();
+            let row = |info: LineInfo| {
+                let row = info.vline_info.rvline;
+                (row.line, row.line_index, info.vline_y - view.y0)
+            };
+            lines.iter_line_info().map(row).collect::<Vec<_>>()
+        })
+    };
+    let origin = read_first_tab(&lapce, move |tab| {
+        editor(tab).window_origin().get_untracked()
+    });
+    let (delta, source, expected) = match turn {
+        Turn::Notch => (
+            MouseScrollDelta::LineDelta(0.0, 1.0),
+            ScrollSource::Wheel,
+            None,
+        ),
+        Turn::Swipe(by) => {
+            let up = MouseScrollDelta::PixelDelta(PhysicalPosition::new(0.0, by));
+            (up, ScrollSource::Unknown, Some(by))
+        }
+    };
+    let mut wrong = Vec::new();
+    let mut way = expected;
+    for turn in 0..60 {
+        let before = rows(&lapce);
+        move_pointer(&lapce, origin.x + 100.0, origin.y + 100.0);
+        lapce.with_headless(move |lapce| {
+            let window = lapce.app.windows()[0];
+            lapce.app.send_window_event(
+                window,
+                WindowEvent::MouseWheel {
+                    device_id: None,
+                    delta,
+                    phase: TouchPhase::Moved,
+                    source,
+                },
+            );
+            for _ in 0..60 {
+                lapce.app.advance_clock(Duration::from_millis(16));
+            }
+        });
+        lapce.settle();
+        for when in ["turned", "answered"] {
+            let by = moved(&before, &rows(&lapce));
+            // The first notch goes through lines that are laid out.
+            let way = *way.get_or_insert_with(|| by[0]);
+            if by != [way] {
+                wrong.push(format!("{when} {turn}: {by:?} for {way}"));
+            }
+            read_first_tab(&lapce, move |tab| answers(&editor(tab)));
+            lapce.settle();
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+    assert!(way.is_some_and(|way| way > 10.0), "{way:?}");
+}
+
+fn long_code() -> String {
+    let line = |n: usize| match n % 12 {
+        0 => format!("fn number_{n}() {{\n"),
+        11 => "}\n".to_string(),
+        _ => format!("    let v{n} = {};\n", "some_name + ".repeat(30) + "1"),
+    };
+    (0..240).map(line).collect()
+}
+
+pub fn a_touchpad_goes_up_through_wrapped_lines() {
+    wheel_up_from_the_end("a.txt", Turn::Swipe(20.0), |_| ());
+}
+
+/// Each step comes to several lines that were not laid out.
+pub fn a_long_swipe_goes_up_through_wrapped_lines() {
+    wheel_up_from_the_end("a.txt", Turn::Swipe(150.0), |_| ());
+}
+
+pub fn a_wheel_goes_up_through_wrapped_lines() {
+    wheel_up_from_the_end("a.txt", Turn::Notch, |_| ());
+}
+
+/// All lines are laid out anew after each turn, as with what a language server answers.
+pub fn a_touchpad_goes_up_through_wrapped_code_that_gets_its_colours() {
+    wheel_up_from_the_end("a.rs", Turn::Swipe(20.0), |editor| {
+        editor.doc().init_diagnostics()
+    });
+}
+
 /// A click on another file has the editor show that one, from its start, and hold its lines.
 pub fn another_file_in_an_editor_holds_its_own_first_line() {
     let text = |name: &str| text().replace("line", name);
@@ -897,6 +1038,19 @@ pub fn a_file_closed_behind_another_tab_opens_at_its_start() {
     let before = across(&lapce);
     open_again(&mut lapce, true);
     assert_eq!(across(&lapce), before);
+}
+
+pub fn an_editor_scrolled_sideways_is_split_there() {
+    let mut lapce = start(false);
+    resized_window_layout(&mut lapce, 1200, 800);
+    put_caret_into_line(&mut lapce, 0);
+    turn_wheel(&lapce, 600.0, 180.0, -1.0, 0.0);
+    lapce.settle();
+    let before = across(&lapce);
+    assert!(before[0] > 20.0, "{before:?}");
+    lapce.run_command("Split Vertical");
+    lapce.settle();
+    assert_eq!(across(&lapce), [before[0]; 2]);
 }
 
 pub fn a_file_closed_while_scrolled_sideways_opens_there() {

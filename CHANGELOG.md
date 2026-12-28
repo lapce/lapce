@@ -19,6 +19,7 @@
 - A scroll bar's handle lights up in the theme's text colour under the pointer and while dragged
 - Lapce runs on floem 0.3
 - Cmd+Q quits Lapce on macOS, from wherever the focus is while a window is open
+- The menu bar on macOS has New Window, Open Folder and Quit while no window is open
 - Quit asks once about the unsaved text of all windows and can save it all. It says whether what is not saved is there at the next start
 - Escape closes a question, as Cancel does
 - A window without a folder keeps its unsaved text, untitled files too, for the next such window: over a restart, and where a folder is opened in it. The text was lost
@@ -40,10 +41,15 @@
 ### Bug Fixes
 
 - Quitting from the Dock on macOS keeps every window and its unsaved text for the next start. All windows but the last were lost
+- Fix a second icon of Lapce in the Dock on macOS, now and then, beside the one it was started from
 - Closing a diff asks whether to save unsaved text that no other tab has, of either side, as closing a file does. The text was lost. A diff keeps it over a restart too, and a tab in italics that has such text does not give way to the next file
+- A diff is where it was after a restart: its caret, the side that has it, its first line and how far it is scrolled sideways. A split of a diff that is scrolled sideways shows both sides there
 - Typing in a commit message of thousands of lines is as quick as in a short one, and undo after a commit no longer brings the message back
 - New File, Open Settings and Open Keyboard Shortcuts give the keys to what they open. A terminal or a panel that had them kept them
 - Cut, Copy, Paste, Undo and Redo of the window's Edit menu act on the field or terminal that has the focus, and no longer on the file behind it
+- Hide Lapce, Hide Others and Show All in the menu bar on macOS do so, Cmd+H and Cmd+Option+H too. They did nothing. An entry is left out while the keymap gives its key to a command
+- Cmd+C, Cmd+V, Cmd+X, Cmd+A and Cmd+Z work in the file dialogs on macOS
+- Tab in the settings scrolls to the setting it goes to. It went out of sight
 - A commit message that is typed is there again after a restart, until its commit is made
 - Tab goes from the commit message to Commit, which Enter and Space press, and on to the files' ticks, where Space sets one
 - Tab goes from the open list of a setting on to the next setting, and Shift+Tab back to its box
@@ -73,6 +79,7 @@
 - Fix the caret being out of sight at every other letter in a commit message higher than its box
 - Fix the caret being out of sight in a split that is lower than `cursor-surrounding-lines` asks for
 - Fix the scroll bar and the end of a file whose lines are wrapped lagging behind while it is scrolled
+- Fix the text going up by a whole line at a step of the wheel or the touchpad where lines above are wrapped and were not shown yet
 - Fix a diff that stood far down being blank, or going to other lines, after a change of the font size or the line height
 - Fix carets, errors, breakpoints and the view losing their lines when a formatter, a paste or its undo replaces the whole text of a file
 - Fix a crash on Windows when a workspace is closed while a plugin still waits for its language server to start
@@ -88,6 +95,9 @@
 - Fix a crash on moving a diff's tab to another split or splitting a diff in two directions, and a closed diff keeping the old text of its file in memory
 - Fix a crash, or another tab being moved, when a tab closed while dragged is dropped. Clicks into the editor went nowhere after that
 - Fix a workspace tab staying in its place at every other try to drag it beside another
+- Closing a tab that is not in front leaves the one that is, with its focus, caret and place. The closed one's neighbour came to the front. "Close Other Tabs" brings the tab that stays to the front
+- A right click on a tab opens its menu and leaves the tab in front where it is. The menu is for the tab that was clicked
+- "Close Tabs to the Right" leaves the tabs to the left. It closed all of them but the first
 - Fix a hairline between boxes that touch
 - Fix Source Control not following a change of `.git/info/exclude` when a folder inside the repository is open
 - Fix incorrect syntax property lookup for Fish, Fluent, Forth, Fortran and F#
@@ -135,9 +145,11 @@
 - Tell language servers of a renamed file
 - Fix every language server being sent the changes to files of every language: each hears of its own now
 - Fix a word typed before its language server was ready having no completion: the server is asked once it is there
+- Ctrl+Space, or Cmd+I on macOS and Ctrl+I elsewhere, asks for completions at the caret, also where no word is. The keys were bound and did nothing
 - Fix what waits for a language server going on for ever when the server dies, and the errors that a plugin reported itself staying after it has stopped
 - Fix a file open in two splits losing the caret of one of them on a restart
 - Fix a tab that was not looked at between two restarts opening at the top of its file, with the caret out of sight
+- The strip of tabs is scrolled to the tab of a file that opens, and to the tab in front after a restart. With more tabs than fit it stayed where it was
 - Fix the file in front opening at its caret after a restart, and not at the lines that were in view. A file whose lines wrap did so behind another too, and when it was closed and opened again
 - Fix a folder having two sessions, one for its path with "/" at the end and one without
 - Fix a view that jumped to its caret on a save, on an edit in another split and on a change by another program: it goes to the caret only when that has moved in the view itself
@@ -147,6 +159,7 @@
 - Fix a freeze after typing into a file before its text was there, as with a large file or a remote workspace
 - Fix wrapped text in view moving by some lines, now and then, on a change of the text above it
 - Fix a jump in a file with long wrapped lines leaving the caret out of view, as to a line, a find result or a definition
+- Fix the light bulb standing at another row than the caret's, or out of view, below lines that are wrapped
 - Fix Vim's line commands, such as `dd`, taking lines out of a read-only file's view
 - Fix the caret staying at its old place when Vim's `<` and `>` move its line, which could crash Lapce at the next letter
 - Fix a breakpoint going to the new line when one is put in right above its own

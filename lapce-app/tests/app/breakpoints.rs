@@ -6,6 +6,7 @@ use floem::{
 };
 
 use lapce_app::code_action::CodeActionStatus;
+use lapce_core::{buffer::rope_text::RopeText, cursor::CursorAffinity};
 use lapce_rpc::plugin::PluginId;
 
 use crate::{
@@ -257,4 +258,49 @@ pub fn a_click_on_the_light_bulb_beside_a_line_number_lists_its_actions() {
     // The caret is in the second line.
     click(&mut lapce, left - 13.0, top + 1.5 * LINE);
     assert_eq!((listed(&lapce), breakpoints(&lapce)), (Some(1), Vec::new()));
+}
+
+pub fn the_light_bulb_stays_at_its_row_as_lines_above_are_wrapped() {
+    let long = "some words ".repeat(40);
+    let text: String = (0..300).map(|line| format!("{line} {long}\n")).collect();
+    let set = "[editor]\nwrap-style = \"editor-width\"\n";
+    let mut lapce = Lapce::start(Fixture::new().settings(set).file("a.txt", &text));
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.settle();
+    let (left, top) = texts(&mut lapce)[0];
+    read_first_tab(&lapce, |tab| {
+        let editor = tab.main_split.active_editor.get_untracked().unwrap();
+        let doc = editor.doc();
+        let offset = doc.buffer.with_untracked(|b| b.offset_of_line(200));
+        editor.cursor().update(|c| {
+            c.set_offset(offset, CursorAffinity::Backward, false, false)
+        });
+        let command = lsp_types::Command::default();
+        let action = lsp_types::CodeActionOrCommand::Command(command);
+        let actions = (PluginId(0), vec![action].into());
+        doc.code_actions()
+            .update(|all| drop(all.insert(offset, actions)));
+    });
+    lapce.settle();
+    // More rows above are known as their lines are laid out, and the view stays at its text.
+    for from in [200, 150] {
+        read_first_tab(&lapce, move |tab| {
+            let editor = tab.main_split.active_editor.get_untracked().unwrap();
+            for line in from..200 {
+                assert!(editor.editor.text_layout(line).line_count() > 1);
+            }
+        });
+        lapce.settle();
+        let row = read_first_tab(&lapce, |tab| {
+            let editor = tab.main_split.active_editor.get_untracked().unwrap();
+            let lines = editor.screen_lines().get_untracked();
+            let row = lines.info_for_line(200).expect("the caret is in view");
+            row.vline_y - editor.viewport().get_untracked().y0
+        });
+        click(&mut lapce, left - 13.0, top + row + 0.5 * LINE);
+        assert_eq!(listed(&lapce), Some(1), "laid out from {from}");
+        lapce.press_key("Escape", &[]);
+        lapce.settle();
+        assert_eq!(listed(&lapce), None);
+    }
 }

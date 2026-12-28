@@ -1975,7 +1975,10 @@ fn editor_gutter_code_actions(
     let viewport = ed.viewport;
     let cursor = ed.cursor;
 
-    let code_action_vline = Memo::new(move |_| {
+    let screen_lines = ed.screen_lines;
+
+    // The top of the caret's row, if it has actions and is in view.
+    let row_with_actions = Memo::new(move |_| {
         let doc = doc.get();
         let (offset, affinity) =
             cursor.with(|cursor| (cursor.offset(), cursor.affinity()));
@@ -1983,12 +1986,14 @@ fn editor_gutter_code_actions(
             && doc
                 .code_actions()
                 .with(|c| c.get(&offset).map(|c| !c.1.is_empty()).unwrap_or(false));
-        if has_code_actions {
-            let vline = ed.vline_of_offset(offset, affinity);
-            Some(vline)
-        } else {
-            None
+        if !has_code_actions {
+            return None;
         }
+        // The rows change as lines are laid out, and the caret's is known again after that.
+        screen_lines.with(|lines| {
+            let row = ed.rvline_of_offset(offset, affinity);
+            lines.info(row).map(|info| info.vline_y)
+        })
     });
 
     Stack::new()
@@ -2029,14 +2034,10 @@ fn editor_gutter_code_actions(
             let config = config.get();
             let viewport = viewport.get();
             let gutter_width = gutter_width.get();
-            let code_action_vline = code_action_vline.get();
+            let row = row_with_actions.get();
             let size = config.ui.icon_size() as f32;
             let line_height = config.editor.line_height();
-            let margin_top = if let Some(vline) = code_action_vline {
-                (vline.get() * line_height) as f32 - viewport.y0 as f32
-            } else {
-                0.0
-            };
+            let margin_top = row.map_or(0.0, |top| (top - viewport.y0) as f32);
             let width = size + icon_padding * 2.0;
             s.absolute()
                 .items_center()
@@ -2045,7 +2046,7 @@ fn editor_gutter_code_actions(
                 .margin_top(margin_top)
                 .width(width)
                 .height(line_height as f32)
-                .apply_if(code_action_vline.is_none(), |s| s.hide())
+                .apply_if(row.is_none(), |s| s.hide())
         })
         .debug_name("Code Action LightBulb")
 }
@@ -2359,6 +2360,8 @@ fn editor_content(
             x1,
             ..editor_viewport
         };
+        let editor_viewport =
+            e_data.with_untracked(|e| e.view_scrolled_up(editor_viewport));
         if viewport.get_untracked() != editor_viewport {
             viewport.set(editor_viewport);
         }
