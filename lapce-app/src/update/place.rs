@@ -4,7 +4,7 @@ use std::{
     io::{Error, ErrorKind, Result as IoResult},
     path::{Path, PathBuf},
     process::Command,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use lapce_core::directory::Directory;
@@ -174,10 +174,7 @@ impl Place {
         match self {
             Place::App(app) => {
                 match swap(&new.join("Contents"), &app.join("Contents")) {
-                    Err(err) if is_no_swap(&err) => {
-                        let old = free_name(app);
-                        self.rename_both(&old, new, folder)
-                    }
+                    Err(err) if is_no_swap(&err) => self.rename_both(new, folder),
                     // It gives the app a new date, by which macOS reads its version again.
                     swapped => swapped
                         .map(|()| Put::Swapped)
@@ -193,9 +190,7 @@ impl Place {
                 std::fs::rename(new, program).map_err(|err| self.not_put(err))?;
                 Ok(Put::Renamed(old))
             }
-            Place::Portable(program) => {
-                self.rename_both(&free_name(program), new, folder)
-            }
+            Place::Portable(_) => self.rename_both(new, folder),
             Place::Installed(program) => {
                 no_other_runs(program)?;
                 Ok(Put::Swapped)
@@ -203,29 +198,38 @@ impl Place {
         }
     }
 
-    /// Renames the old one to `old` and `new` to the old one's name.
-    fn rename_both(
-        &self,
-        old: &Path,
-        new: &Path,
-        folder: &Folder,
-    ) -> Result<Put, Failure> {
+    /// Renames the old one to a free name and `new` to the old one's.
+    fn rename_both(&self, new: &Path, folder: &Folder) -> Result<Put, Failure> {
         let path = self.path();
-        folder
-            .note_old(old, path)
-            .map_err(|err| self.not_put(err))?;
-        step(Step::Noted)?;
-        std::fs::rename(path, old).map_err(|err| self.not_put(err))?;
+        let started = Instant::now();
+        let old = loop {
+            let old = free_name(path);
+            folder
+                .note_old(&old, path)
+                .map_err(|err| self.not_put(err))?;
+            step(Step::Noted)?;
+            match std::fs::rename(path, &old) {
+                Ok(()) => break old,
+                // Another Lapce that updates has it away between its two renames.
+                Err(err)
+                    if err.kind() == ErrorKind::NotFound
+                        && started.elapsed() < Duration::from_secs(2) =>
+                {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Err(err) => return Err(self.not_put(err)),
+            }
+        };
         let renamed = step(Step::Between).and_then(|()| {
             std::fs::rename(new, path).map_err(|err| self.not_put(err))
         });
         if let Err(err) = renamed {
-            if let Err(back) = std::fs::rename(old, path) {
+            if let Err(back) = std::fs::rename(&old, path) {
                 tracing::error!("Lapce stays at {}: {back}", old.display());
             }
             return Err(err);
         }
-        Ok(Put::Renamed(old.to_path_buf()))
+        Ok(Put::Renamed(old))
     }
 
     /// Puts the old one back after [`put`](Self::put).
