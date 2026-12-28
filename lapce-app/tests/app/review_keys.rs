@@ -374,7 +374,8 @@ pub fn a_key_that_types_nothing_does_what_it_does_without_review() {
         ("Insert", &["shift"]),
         ("ArrowUp", &["alt"]),
     ] {
-        if key == "Insert" && cfg!(target_os = "macos") {
+        // macOS pastes and cuts with Cmd alone.
+        if held == ["shift"] && cfg!(target_os = "macos") {
             continue;
         }
         put_caret(&mut lapce, 3);
@@ -413,6 +414,50 @@ pub fn a_letter_goes_on_from_a_selection_of_the_arrows() {
     lapce.settle();
     let lines: String = TEXT.split_inclusive('\n').take(2).collect();
     assert_eq!(seen(&lapce).register, lines);
+}
+
+/// Who has no modal editing knows no registers.
+pub fn y_copies_to_the_clipboard_without_modal_editing() {
+    let mut lapce = start(with_text());
+    open_confirmed(&mut lapce, "a.txt");
+    turn_on(&mut lapce);
+    let set_clipboard = |lapce: &Lapce| {
+        read_first_tab(lapce, |_| {
+            floem::Clipboard::set_contents("before".to_string()).unwrap();
+        })
+    };
+    let clipboard =
+        |lapce: &Lapce| read_first_tab(lapce, |_| floem::Clipboard::get_contents());
+    for is_modal in [false, true] {
+        if is_modal {
+            set_modal(&mut lapce, true);
+        }
+        for (keys, text) in [
+            ("vly", "on"),
+            ("yw", "one"),
+            ("yy", "fn one(a: (u8, u8)) {\n"),
+            ("Vy", "fn one(a: (u8, u8)) {\n"),
+        ] {
+            put_caret(&mut lapce, 3);
+            set_clipboard(&lapce);
+            press(&mut lapce, keys);
+            assert_eq!(seen(&lapce).register, text, "{keys}, modal {is_modal}");
+            let copied = if is_modal { "before" } else { text };
+            let now = clipboard(&lapce).unwrap();
+            assert_eq!(now, copied, "{keys}, modal {is_modal}");
+        }
+    }
+    set_modal(&mut lapce, false);
+    // What copies nothing leaves both as they are.
+    set_clipboard(&lapce);
+    for keys in ["y", "l"] {
+        press(&mut lapce, keys);
+        lapce.press_key("Escape", &[]);
+        lapce.settle();
+        assert_eq!(clipboard(&lapce).unwrap(), "before", "{keys}");
+        let line = "fn one(a: (u8, u8)) {\n";
+        assert_eq!(seen(&lapce).register, line, "{keys}");
+    }
 }
 
 pub fn the_other_keys_of_a_person_hold_in_review() {

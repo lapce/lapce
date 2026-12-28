@@ -4,11 +4,13 @@
 use floem::{
     reactive::{SignalGet, SignalUpdate, SignalWith},
     ui_events::keyboard::Modifiers,
+    views::editor::text::SystemClipboard,
 };
 use lapce_core::{
     buffer::rope_text::RopeText,
     cursor::{Cursor, CursorAffinity, CursorMode},
     mode::{Mode, VisualMode},
+    register::{Clipboard, RegisterData},
     selection::{SelRegion, Selection},
 };
 
@@ -183,6 +185,26 @@ impl Reading<'_> {
     fn finds_vims_keys(&self) -> bool {
         self.is_character || self.editor.is_modal()
     }
+
+    /// What `run` yanks goes to the clipboard too without modal editing, with which alone a person
+    /// knows of the register.
+    fn copying_what_is_yanked<T>(&self, run: impl FnOnce() -> T) -> T {
+        if self.editor.is_modal() {
+            return run();
+        }
+        let register = self.editor.common.register;
+        let before = register.with_untracked(|register| register.unnamed.clone());
+        register.update(|register| register.unnamed = RegisterData::default());
+        let ran = run();
+        let yanked =
+            register.with_untracked(|register| register.unnamed.content.clone());
+        if yanked.is_empty() {
+            register.update(|register| register.unnamed = before);
+        } else {
+            SystemClipboard::new().put_string(yanked);
+        }
+        ran
+    }
 }
 
 impl KeyPressFocus for Reading<'_> {
@@ -220,7 +242,7 @@ impl KeyPressFocus for Reading<'_> {
                 editor.set_insert_mode();
             }
         }
-        editor.run_command(command, count, mods)
+        self.copying_what_is_yanked(|| editor.run_command(command, count, mods))
     }
 
     fn expect_char(&self) -> bool {
