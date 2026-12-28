@@ -39,8 +39,7 @@ use super::{
     EditorData, EditorViewKind,
     diff_counts::Counts,
     diff_lines::{
-        Moved, diff_lines, hide_far_lines, hide_what_was_hidden, is_hidden,
-        show_line,
+        Moved, diff_lines, hide_far_lines, hide_what_was_hidden, show_line,
     },
     diff_rows::{DiffRows, Place, Side},
     diff_scroll::{DiffScroll, Row, RowOfLine},
@@ -725,7 +724,9 @@ impl DiffEditorData {
                         {
                             let line = right.editor.line_of_offset(offset);
                             let mut lines = line..=line + below;
-                            if lines.all(|line| is_hidden(&changes, true, line)) {
+                            if lines.all(|line| {
+                                super::diff_lines::is_hidden(&changes, true, line)
+                            }) {
                                 changes = show_line(&changes, true, line);
                             }
                         }
