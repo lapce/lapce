@@ -2196,6 +2196,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("the_tab_strip_follows_a_file_that_opens", the_tab_strip_follows_a_file_that_opens),
     Test::headless_only("the_tab_strip_stays_as_the_front_tab_grows_out_of_sight_to_the_right", the_tab_strip_stays_as_the_front_tab_grows_out_of_sight_to_the_right),
     Test::headless_only("the_tab_strip_stays_as_the_front_tab_grows_out_of_sight_to_the_left", the_tab_strip_stays_as_the_front_tab_grows_out_of_sight_to_the_left),
+    Test::headless_only("the_tab_strip_stays_as_a_tab_before_the_front_one_closes", the_tab_strip_stays_as_a_tab_before_the_front_one_closes),
     Test::headless_only("the_tab_strip_stays_as_a_file_opens_at_a_place_in_view", the_tab_strip_stays_as_a_file_opens_at_a_place_in_view),
     Test::headless_only("the_tab_strip_follows_a_file_that_takes_a_previews_place", the_tab_strip_follows_a_file_that_takes_a_previews_place),
     Test::headless_only("the_tab_strip_is_at_the_front_tab_after_a_restart", the_tab_strip_is_at_the_front_tab_after_a_restart),
@@ -14790,6 +14791,19 @@ fn left_of_tab(lapce: &mut Lapce, name: &str) -> f64 {
     let outline = lapce.snapshot();
     let tab = find_node(&outline, &format!("Tab \"{name}\""));
     tab.and_then(bounds).unwrap().0
+}
+
+fn the_tab_strip_stays_as_a_tab_before_the_front_one_closes() {
+    let mut lapce = open_ten_files(|_, _| ());
+    turn_wheel(&lapce, 450.0, 50.0, 0.0, 100.0);
+    lapce.settle();
+    let left = left_of_tab(&mut lapce, "file0.txt");
+    assert!(out_of_the_strip(&mut lapce, "file9.txt") > 200.0);
+    crate::closing_tabs::click_close(&mut lapce, "file0.txt");
+    lapce.settle();
+    assert!(!has_node(&lapce.snapshot(), "Tab \"file0.txt\""));
+    assert_eq!(left_of_tab(&mut lapce, "file1.txt"), left);
+    assert!(out_of_the_strip(&mut lapce, "file9.txt") > 100.0);
 }
 
 fn the_tab_strip_stays_as_a_file_opens_at_a_place_in_view() {
