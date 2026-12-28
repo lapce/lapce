@@ -746,12 +746,12 @@ impl View for TerminalView {
         }
 
         let caret = content.cursor.point;
-        let row = caret.line.0 as f64 + content.display_offset as f64;
         self.paint_content(cx, content, line_height, char_size, &config);
         if self.is_focused && mode == Mode::Terminal {
-            let (columns, rows) = (term.columns(), term.screen_lines());
-            let row = row.min(rows.saturating_sub(1) as f64);
-            let caret = Point::new(caret.column.0 as f64, row);
+            let columns = term.columns();
+            // In a terminal that is scrolled up, this is where the first letter scrolls it to. The
+            // input method asks for the place before that is painted.
+            let caret = Point::new(caret.column.0 as f64, caret.line.0 as f64);
             self.paint_composed(cx, caret, columns, line_height, char_size, &config);
         }
         // if data.find.visual {

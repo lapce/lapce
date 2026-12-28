@@ -1068,7 +1068,8 @@ pub fn what_is_composed_fits_a_terminals_row() {
 
 pub fn a_terminal_scrolled_up_shows_its_caret_for_what_is_composed() {
     let lines: String = (0..200).map(|n| format!("line {n}\r\n")).collect();
-    let mut shown = Shown::new(two_files(), &lines);
+    // The caret is above the last row.
+    let mut shown = Shown::new(two_files(), &format!("{lines}\x1b[4A"));
     let id = shown.id;
     let (x, y) = shown.place(3.0, 1.0);
     turn_wheel(&shown.lapce, x, y, 0.0, 5.0);
@@ -1083,9 +1084,12 @@ pub fn a_terminal_scrolled_up_shows_its_caret_for_what_is_composed() {
     };
     let (offset, rows) = look(&shown);
     assert!(offset > 0, "it is scrolled");
+    // The input method asks for the place with the first letter, before a paint.
+    let row = rows - 5.0;
+    assert_eq!(composing(&shown.lapce, id), (None, Some([0.0, 0.0, row])));
     compose(&mut shown.lapce, "ni");
     assert_eq!(look(&shown).0, 0);
-    let area = Some([0.0, 2.0, rows - 1.0]);
+    let area = Some([0.0, 2.0, row]);
     assert_eq!(composing(&shown.lapce, id), (some("ni"), area));
 }
 
