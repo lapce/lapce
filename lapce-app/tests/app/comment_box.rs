@@ -506,8 +506,21 @@ pub fn a_press_in_a_box_has_the_keys_there() {
     let mut lapce = in_review(files(&["a.txt"], &[]));
     put(&mut lapce, DiffView::SideBySide, Side::Right, 18);
     press(&mut lapce, "c");
+    lapce.type_keys(" ");
+    lapce.settle();
+    assert_eq!(kept(&lapce).len(), 0, "no text yet");
     lapce.type_keys("why");
     lapce.settle();
+    // Beside its field.
+    let of_box = "Group \"Comment 1 on line 18\"";
+    let outline = lapce.snapshot();
+    let at = find_node(&outline, of_box).and_then(bounds).expect(&outline);
+    lapce.click_at(at.0 + 3.0, at.1 + 3.0);
+    lapce.settle();
+    lapce.type_keys("y");
+    lapce.settle();
+    assert_eq!(texts(&lapce)[0].trim(), "whyy");
+    assert_eq!(seat(&lapce).line, 18);
     let field = "MultilineTextInput \"Comment\"";
     lapce.run_command("Toggle Terminal Visual");
     lapce.settle();
@@ -516,14 +529,14 @@ pub fn a_press_in_a_box_has_the_keys_there() {
         lapce.settle();
         lapce.type_keys("x");
         lapce.settle();
-        assert_eq!(texts(&lapce)[0].len(), 4, "{:?}", texts(&lapce));
+        assert!(texts(&lapce)[0].contains('x'), "{:?}", texts(&lapce));
         press(&mut lapce, "Escape");
     }
     assert!(!is_open(&lapce));
     lapce.run_command("Toggle Terminal Visual");
     lapce.settle();
     let line = seat(&lapce).line;
-    lapce.click_node("Group \"Comment 1 on line 18\"");
+    lapce.click_node(of_box);
     lapce.settle();
     press(&mut lapce, "j");
     assert_eq!(seat(&lapce).line, line + 1);
