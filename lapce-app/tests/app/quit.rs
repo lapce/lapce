@@ -585,6 +585,30 @@ fn quit_key(keymaps: &str) -> Option<String> {
     })
 }
 
+/// An entry of Lapce's own would do nothing.
+#[cfg(target_os = "macos")]
+pub fn the_menu_bar_has_the_systems_entries_that_hide_apps() {
+    use floem::menu::items::PredefinedKind::{Hide, HideOthers, ShowAll};
+    let mut lapce = Lapce::start(two_files());
+    lapce.settle();
+    let kinds = lapce.with_headless(|lapce| {
+        let window = lapce.app.windows()[0];
+        let menu = lapce.app.window_menu(window).expect("a menu");
+        let items = menu.items().into_iter().flat_map(|item| match item {
+            MenuItemKind::Submenu(menu) => menu.items(),
+            _ => Vec::new(),
+        });
+        let kinds = items.filter_map(|item| match item {
+            MenuItemKind::Predefined(item) => Some(item.kind()),
+            _ => None,
+        });
+        kinds
+            .filter(|kind| [Hide, HideOthers, ShowAll].contains(kind))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(kinds, [Hide, HideOthers, ShowAll]);
+}
+
 #[cfg(target_os = "macos")]
 pub fn the_menu_bar_has_the_key_of_quit() {
     let key = quit_key("").expect("a key");

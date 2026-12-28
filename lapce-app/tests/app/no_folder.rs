@@ -1,5 +1,7 @@
 //! A window without a folder keeps its unsaved text for the next such window.
 
+#[cfg(target_os = "macos")]
+use floem::menu::items::{MenuId, MenuItemKind};
 use floem::reactive::{SignalGet, SignalUpdate, SignalWith};
 use lapce_app::{
     app::AppCommand,
@@ -452,6 +454,97 @@ pub fn the_last_window_closed_leaves_its_unsaved_text_to_the_next() {
         app.run_app_command(AppCommand::NewWindow { folder: None });
     });
     lapce.wait_until_app("a.txt is read", |lapce| unsaved(lapce) == [texts(&BOTH)]);
+}
+
+/// The entries of the app's own menu in the menu bar: name, key, and what chooses it.
+#[cfg(target_os = "macos")]
+fn app_menu(lapce: &Lapce) -> Vec<(String, Option<String>, MenuId)> {
+    lapce.with_headless(|lapce| {
+        let menu = lapce.app.app_menu().expect("the app's menu");
+        let items = menu.items().into_iter().flat_map(|item| match item {
+            MenuItemKind::Submenu(menu) => menu.items(),
+            other => panic!("{other:?}"),
+        });
+        let entry = |item| match item {
+            MenuItemKind::MenuItem(item) => {
+                let key = item.accelerator().map(|key| format!("{key:?}"));
+                Some((item.text(), key, item.id().clone()))
+            }
+            _ => None,
+        };
+        items.filter_map(entry).collect()
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn choose_in_app_menu(lapce: &Lapce, name: &str) {
+    let entries = app_menu(lapce);
+    let entry = entries.into_iter().find(|entry| entry.0 == name);
+    let (_, _, id) = entry.unwrap_or_else(|| panic!("no {name}"));
+    lapce.with_headless(move |lapce| lapce.app.choose_menu_item(&id));
+}
+
+#[cfg(target_os = "macos")]
+fn close_all(lapce: &Lapce) {
+    lapce.with_headless(|lapce| {
+        for window in lapce.app.windows() {
+            let close = winit::event::WindowEvent::CloseRequested;
+            lapce.app.send_window_event(window, close);
+        }
+        lapce.app.settle().unwrap();
+        assert!(lapce.app.windows().is_empty());
+    });
+}
+
+#[cfg(target_os = "macos")]
+pub fn the_menu_bar_opens_a_window_when_there_is_none() {
+    let mut lapce = Lapce::start(two_files());
+    lapce.settle();
+    close_all(&lapce);
+    let names: Vec<_> = app_menu(&lapce).into_iter().map(|entry| entry.0).collect();
+    assert_eq!(names, ["Quit Lapce", "New Window", "Open Folder"]);
+    choose_in_app_menu(&lapce, "New Window");
+    lapce.wait_until_app("the window", |lapce| in_tabs(lapce, |_| ()).len() == 1);
+}
+
+#[cfg(target_os = "macos")]
+pub fn the_menu_bar_quits_when_there_is_no_window() {
+    let mut lapce = Lapce::start(two_files());
+    lapce.settle();
+    close_all(&lapce);
+    choose_in_app_menu(&lapce, "Quit Lapce");
+    wait_ended(&mut lapce);
+}
+
+#[cfg(target_os = "macos")]
+pub fn the_menu_bar_without_a_window_has_the_keys_of_the_keymap() {
+    let new_window = |key: &str| {
+        format!("[[keymaps]]\ncommand = \"new_window\"\nkey = \"{key}\"\n")
+    };
+    let mut lapce = Lapce::start(two_files().keymaps(&new_window("Meta+Alt+y")));
+    lapce.settle();
+    close_all(&lapce);
+    let key = |lapce: &Lapce, name: &str| {
+        let entries = app_menu(lapce);
+        let entry = entries.into_iter().find(|entry| entry.0 == name);
+        entry.unwrap().1.unwrap_or_default()
+    };
+    assert!(key(&lapce, "Quit Lapce").contains("KeyQ"));
+    let first = key(&lapce, "New Window");
+    assert!(first.contains("KeyY") && first.contains("ALT"), "{first}");
+    let changed = new_window("Meta+Alt+u");
+    lapce.with_app(move |app| {
+        std::fs::write(
+            lapce_app::config::LapceConfig::keymaps_file().unwrap(),
+            changed,
+        )
+        .unwrap();
+        app.reload_config();
+    });
+    // The driver settles a window, and there is none.
+    lapce.with_headless(|lapce| lapce.app.settle().unwrap());
+    let then = key(&lapce, "New Window");
+    assert!(then.contains("KeyU"), "{then}");
 }
 
 pub fn the_explorer_of_a_window_without_a_folder_has_no_row() {

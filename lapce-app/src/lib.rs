@@ -1,6 +1,8 @@
 pub mod about;
 pub mod alert;
 pub mod app;
+#[cfg(target_os = "macos")]
+mod app_menu;
 pub mod caret_note;
 pub mod code_action;
 pub mod code_lens;

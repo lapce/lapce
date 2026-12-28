@@ -24,7 +24,7 @@ use floem::{
     IntoView, ParentView, View,
     accesskit::Role,
     event::{EventCallbackConfig, EventPropagation, Phases, listener},
-    menu::{Accelerator, Menu},
+    menu::{Accelerator, Menu, PredefinedMenuItem, Submenu},
     peniko::{
         Color,
         kurbo::{Point, Rect, Size},
@@ -281,6 +281,8 @@ impl AppData {
                 app_data.run_app_command(command);
             });
         }
+        #[cfg(target_os = "macos")]
+        app_data.keep_app_menu();
         let app = {
             let app_data = app_data.clone();
             app.on_event(move |event| match event {
@@ -5052,6 +5054,13 @@ pub const EDIT_MENU: [(&str, EditCommand); 5] = [
     ("Redo", EditCommand::Redo),
 ];
 
+/// The entries of macOS that hide and show apps, with the system's own keys and words.
+pub(crate) fn hide_entries(menu: Submenu) -> Submenu {
+    menu.predefined(&PredefinedMenuItem::hide(None))
+        .predefined(&PredefinedMenuItem::hide_others(None))
+        .predefined(&PredefinedMenuItem::show_all(None))
+}
+
 pub fn window_menu(
     lapce_command: Listener<LapceCommand>,
     workbench_command: Listener<LapceWorkbenchCommand>,
@@ -5081,24 +5090,19 @@ pub fn window_menu(
                         })
                     })
                 })
-                .separator()
-                .item("Quit Lapce", |i| {
-                    let item = i.action(move || {
-                        workbench_command.send(LapceWorkbenchCommand::Quit);
-                    });
-                    match quit_key {
-                        Some(key) => item.accelerator(key),
-                        None => item,
-                    }
-                });
+                .separator();
             if cfg!(target_os = "macos") {
-                menu = menu
-                    .separator()
-                    .item("Hide Lapce", |i| i)
-                    .item("Hide Others", |i| i)
-                    .item("Show All", |i| i)
+                menu = hide_entries(menu).separator();
             }
-            menu
+            menu.item("Quit Lapce", |i| {
+                let item = i.action(move || {
+                    workbench_command.send(LapceWorkbenchCommand::Quit);
+                });
+                match quit_key {
+                    Some(key) => item.accelerator(key),
+                    None => item,
+                }
+            })
         })
         .separator()
         .submenu("File", |s| {
