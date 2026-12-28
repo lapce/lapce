@@ -6606,7 +6606,10 @@ fn a_line_previewed_in_the_palette_leaves_its_input_method_on() {
         })
     };
     assert!(!is_on(&lapce), "in vim's normal mode");
-    lapce.press_command_key("p", &[]);
+    // Ctrl+P is a motion in vim's normal mode off macOS.
+    with_first_tab(&mut lapce, |tab| {
+        tab.palette.run(lapce_app::palette::kind::PaletteKind::File)
+    });
     lapce.settle();
     assert!(is_on(&lapce), "in the palette");
     lapce.type_text("/");
