@@ -4496,7 +4496,7 @@ fn window(window_data: WindowData) -> impl View {
                 internal_command.send(InternalCommand::EditInFocus { command })
             };
             window_tab.common.keypress.with_untracked(|keys| {
-                let keys = Some(keys).filter(|_| cfg!(target_os = "macos"));
+                let keys = cfg!(target_os = "macos").then_some(keys);
                 window_menu(lapce_command, workbench_command, edit, keys)
             })
         } else {
