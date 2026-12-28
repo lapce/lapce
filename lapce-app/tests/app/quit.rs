@@ -22,15 +22,15 @@ use crate::{
     },
 };
 
-const KEPT: &str = "What you don't save is kept for the next start.";
-const LOST: &str = "What you don't save will be lost.";
+pub const KEPT: &str = "What you don't save is kept for the next start.";
+pub const LOST: &str = "What you don't save will be lost.";
 
-fn ended(lapce: &Lapce) -> bool {
+pub fn ended(lapce: &Lapce) -> bool {
     lapce.with_headless(|lapce| lapce.app.exited())
 }
 
 /// Quits as the command and the menu do, from the window in front.
-fn quit(lapce: &mut Lapce) {
+pub fn quit(lapce: &mut Lapce) {
     lapce.with_app(|app| {
         let tab = app.active_window_tab().expect("a window tab");
         tab.common
@@ -43,7 +43,7 @@ fn quit(lapce: &mut Lapce) {
 }
 
 #[track_caller]
-fn wait_ended(lapce: &mut Lapce) {
+pub fn wait_ended(lapce: &mut Lapce) {
     lapce.wait_until_app("Lapce ends", ended);
 }
 
@@ -62,13 +62,13 @@ fn questions(lapce: &Lapce) -> Vec<(String, String)> {
 }
 
 #[track_caller]
-fn assert_question(lapce: &Lapce, what: &str, message: &str) {
+pub fn assert_question(lapce: &Lapce, what: &str, message: &str) {
     let title = format!("Do you want to save the changes you made to {what}?");
     assert_eq!(questions(lapce), [(title, message.to_string())]);
 }
 
 /// Gives `answer` where the question is, in whichever window.
-fn answer(lapce: &Lapce, answer: &'static str) {
+pub fn answer(lapce: &Lapce, answer: &'static str) {
     lapce.with_app(move |app| {
         let windows = app.windows.get_untracked();
         let mut tabs = windows.values().flat_map(|w| w.window_tabs.get_untracked());
