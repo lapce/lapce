@@ -75,6 +75,7 @@ pub struct UIConfig {
     Eq,
     PartialOrd,
     Ord,
+    strum_macros::Display,
     strum_macros::VariantNames,
 )]
 pub enum TabCloseButton {
@@ -95,6 +96,7 @@ pub enum TabCloseButton {
     Eq,
     PartialOrd,
     Ord,
+    strum_macros::Display,
     strum_macros::VariantNames,
 )]
 pub enum TabSeparatorHeight {

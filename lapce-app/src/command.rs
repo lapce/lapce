@@ -644,6 +644,10 @@ pub enum LapceWorkbenchCommand {
     #[strum(serialize = "toggle_search_visual")]
     ToggleSearchVisual,
 
+    #[strum(serialize = "replace_next")]
+    #[strum(message = "Replace Next")]
+    ReplaceNext,
+
     #[strum(serialize = "focus_editor")]
     FocusEditor,
 
@@ -1033,4 +1037,6 @@ pub enum WindowCommand {
     PreviousWorkspaceTab,
     NewWindow,
     CloseWindow,
+    /// Quits Lapce, all its windows.
+    Quit,
 }

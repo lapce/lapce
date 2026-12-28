@@ -812,6 +812,82 @@ pub fn letters_go_in_at_the_end_of_a_text_whose_lines_wrap() {
     assert_eq!(typed, format!("{text}{}", "a".repeat(15)));
 }
 
+/// How far each editor of a.txt is scrolled sideways, from the start of its text.
+fn across(lapce: &Lapce) -> Vec<f64> {
+    read_first_tab(lapce, |tab| {
+        let x = |editor: &EditorData| editor.viewport().get_untracked().x0;
+        editors(tab).iter().map(x).collect()
+    })
+}
+
+/// Puts the caret 20 letters into a line, so that a view need not begin at the text's start to show
+/// it.
+fn put_caret_into_line(lapce: &mut Lapce, line: usize) {
+    read_first_tab(lapce, move |tab| {
+        let editor = &editors(tab)[0];
+        let offset = editor.editor.offset_of_line_col(line, 20);
+        editor.cursor().update(|cursor| {
+            cursor.set_offset(offset, CursorAffinity::Forward, false, false)
+        });
+    });
+    lapce.settle();
+}
+
+pub fn a_view_scrolled_sideways_stays_there_over_an_edit_above_it() {
+    let mut lapce = start(false);
+    resized_window_layout(&mut lapce, 900, 800);
+    put_caret_into_line(&mut lapce, 40);
+    turn_wheel(&lapce, 600.0, 180.0, -1.0, 0.0);
+    lapce.settle();
+    let before = across(&lapce);
+    assert!(before[0] > 20.0, "{before:?}");
+    let first = top(&lapce);
+    read_first_tab(&lapce, |tab| {
+        let caret = Selection::region(0, 0, CursorAffinity::Backward);
+        let doc = editors(tab)[0].doc();
+        doc.do_raw_edit(&[(caret, "one more\n")], EditType::InsertChars);
+    });
+    lapce.settle();
+    assert_eq!(top(&lapce), first);
+    assert_eq!(across(&lapce), before);
+}
+
+/// Closes a.txt, whose tab is behind another then if `behind`, and opens it again.
+fn open_again(lapce: &mut Lapce, behind: bool) {
+    if behind {
+        lapce.click_node("Label value=\"b.txt\"");
+        lapce.settle();
+    }
+    let (x, y, w, h) = lapce.node_bounds("Tab \"a.txt\"");
+    lapce.click_at_with("middle", x + w / 2.0, y + h / 2.0);
+    lapce.settle();
+    assert!(across(lapce).is_empty(), "a.txt is closed");
+    lapce.click_node("Label value=\"a.txt\"");
+    lapce.settle();
+}
+
+/// A tab that is behind has no place in view, and none is known at its close.
+pub fn a_file_closed_behind_another_tab_opens_at_its_start() {
+    let mut lapce = start(false);
+    resized_window_layout(&mut lapce, 900, 800);
+    put_caret_into_line(&mut lapce, 0);
+    let before = across(&lapce);
+    open_again(&mut lapce, true);
+    assert_eq!(across(&lapce), before);
+}
+
+pub fn a_file_closed_while_scrolled_sideways_opens_there() {
+    let mut lapce = start(false);
+    resized_window_layout(&mut lapce, 900, 800);
+    put_caret_into_line(&mut lapce, 0);
+    turn_wheel(&lapce, 600.0, 180.0, -1.0, 0.0);
+    lapce.settle();
+    let before = across(&lapce);
+    assert!(before[0] > 20.0, "{before:?}");
+    open_again(&mut lapce, false);
+    assert_eq!(across(&lapce), before);
+}
+
 /// The lines a new view shows can be laid out for the first time while the window is laid out, and
 /// their rows then change what is in view.
 pub fn a_view_at_the_end_of_wrapped_text_is_split() {
