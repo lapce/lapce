@@ -8,7 +8,7 @@ use std::{
 };
 
 use floem::{
-    kurbo::{Point, Vec2},
+    kurbo::Point,
     reactive::{
         Memo, RwSignal, Scope, SignalGet, SignalTrack, SignalUpdate, SignalWith,
     },
@@ -19,7 +19,7 @@ use super::{
     EditorData,
     diff_lines::{Moved, moved_line},
     diff_rows::{DiffRows, Place, Side},
-    view::after_layout,
+    view::{TEXT_FROM, after_layout},
 };
 use crate::review::Step;
 
@@ -113,6 +113,8 @@ pub struct DiffScroll {
     held_in: Rc<RefCell<Rc<DiffRows>>>,
     /// The height of the lower view when it was last on screen.
     seen_height: Rc<Cell<f64>>,
+    /// How far they were scrolled sideways then.
+    seen_across: Rc<Cell<f64>>,
     /// Set while the views are new or not on screen: they go to `held` once they are there.
     is_to_go: Rc<Cell<bool>>,
     /// The side whose caret was put somewhere in that time: they go there instead.
@@ -124,6 +126,8 @@ pub struct DiffScroll {
     /// Set for a diff that opens at the difference that one comes to first with the step, and has no
     /// views yet.
     is_to_open: Rc<Cell<Option<Step>>>,
+    /// How far they are to be scrolled sideways once they are at `held`, if not as they are.
+    to_across: Rc<Cell<Option<f64>>>,
     /// Set for a change of the rows after which the view does not keep its first line.
     pub leaves_view: Rc<Cell<bool>>,
 }
@@ -145,12 +149,14 @@ impl DiffScroll {
             held: Rc::default(),
             held_in: Rc::default(),
             seen_height: Rc::default(),
+            seen_across: Rc::default(),
             is_to_go: Rc::default(),
             caret_waits: Rc::default(),
             changes_came: cx.create_rw_signal(()),
             moved: Rc::default(),
             leaves_view: Rc::default(),
             is_to_open: Rc::default(),
+            to_across: Rc::default(),
         };
         scroll.scroll_as_one(cx);
         scroll.watch_carets(cx, rows_are_current.clone());
@@ -166,6 +172,7 @@ impl DiffScroll {
         self.caret_waits.set(None);
         self.is_to_go.set(false);
         self.is_to_open.set(None);
+        self.to_across.set(None);
     }
 
     fn view_origin(&self, side: Side) -> Point {
@@ -190,7 +197,7 @@ impl DiffScroll {
 
     fn scroll_both(&self, top: f64) {
         for side in Side::BOTH {
-            let Vec2 { x, .. } = self.view_origin(side).to_vec2();
+            let x = self.to_across.get().unwrap_or(self.view_origin(side).x);
             self.scroll(side, Point::new(x, top));
         }
     }
@@ -216,6 +223,7 @@ impl DiffScroll {
                 return scroll.look(tries);
             }
             if tries == 0 || scroll.is_there(tries) {
+                scroll.to_across.set(None);
                 scroll.going.set(None);
             } else {
                 scroll.look(tries - 1);
@@ -230,10 +238,18 @@ impl DiffScroll {
         match self.going.get_untracked() {
             None => true,
             Some(Going::To(top) | Going::ToDifference(top, _)) => {
-                let is_there = Side::BOTH
-                    .iter()
-                    .all(|side| (self.view_origin(*side).y - top).abs() < ROUNDING);
+                let across = self.to_across.get();
+                let is_there = Side::BOTH.iter().all(|side| {
+                    let Point { x, y } = self.view_origin(*side);
+                    (y - top).abs() < ROUNDING
+                        && across.is_none_or(|across| (x - across).abs() < ROUNDING)
+                });
                 if !is_there {
+                    if tries == 1 && across.is_some() {
+                        // One of them cannot go as far.
+                        let [a, b] = Side::BOTH.map(|side| self.view_origin(side).x);
+                        self.to_across.set(Some(a.min(b)));
+                    }
                     self.scroll_both(top);
                 }
                 is_there
@@ -280,6 +296,7 @@ impl DiffScroll {
                 return now;
             }
             scroll.seen_height.set(scroll.view_height());
+            scroll.seen_across.set(now[1].x);
             if let Some(step) = scroll.is_to_open.take() {
                 scroll.open_at_difference(step);
                 return now;
@@ -392,8 +409,9 @@ impl DiffScroll {
     }
 
     /// Has the view go to where a row stands as told, or to the top without one.
-    pub fn open_at_row(&self, row: Option<Row>) {
+    pub fn open_at_row(&self, row: Option<Row>, across: f64) {
         self.leave_carets();
+        self.to_across.set(Some(across));
         let rows = self.rows.get_untracked();
         let held = match row {
             Some(row) => Some(Held {
@@ -413,6 +431,16 @@ impl DiffScroll {
         } else {
             self.go_to_first_line();
         }
+    }
+
+    /// Other texts are about to be shown, from the start of their lines.
+    pub fn texts_are_new(&self) {
+        self.to_across.set(Some(-TEXT_FROM));
+    }
+
+    /// How far the views are scrolled sideways, or are to be.
+    pub fn across(&self) -> f64 {
+        self.to_across.get().unwrap_or(self.seen_across.get())
     }
 
     pub fn open_at_caret(&self, side: Side) {
@@ -556,12 +584,17 @@ impl DiffScroll {
 
     /// The views of the sides are made anew, and are to show what they showed.
     pub fn views_are_new(&self) {
-        self.is_to_go.set(self.held.get().is_some());
+        let is_to_go = self.held.get().is_some();
+        self.is_to_go.set(is_to_go);
+        if is_to_go {
+            self.to_across.set(Some(self.across()));
+        }
     }
 
     /// The place of `other`, for views beside its own.
     pub fn copy_place(&self, other: &DiffScroll) {
         self.held.set(other.held.get());
+        self.seen_across.set(other.across());
         self.held_in.replace(other.held_in.borrow().clone());
         self.views_are_new();
     }

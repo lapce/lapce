@@ -3025,6 +3025,228 @@ pub fn a_diff_scrolled_sideways_stays_there_as_it_goes_up_and_down() {
     }
 }
 
+/// Goes to a place in the middle of a diff on one of its sides, and starts Lapce again.
+fn restarts_at_a_place(right: bool, confirmed: bool, behind: bool) {
+    let mut lapce = scrolled_across(0.0);
+    diff_editor(&lapce, move |diff| diff.confirmed.set(confirmed));
+    let Point { x, y } = sides(&lapce).origin[usize::from(right)];
+    turn_wheel(&lapce, x + 100.0, y + 80.0, 0.0, -10.0);
+    lapce.settle();
+    lapce.click_at(x + 60.0, y + 110.0);
+    lapce.settle();
+    turn_wheel(&lapce, x + 100.0, y + 80.0, -1.0, 0.0);
+    lapce.settle();
+    let kept = |lapce: &Lapce| {
+        let shown = diffs_show(lapce)[0].clone();
+        let is_confirmed = diff_editor(lapce, |diff| diff.confirmed.get_untracked());
+        // The caret of the side behind goes beside this one as one steps there.
+        let caret = shown.carets[usize::from(shown.right_in_front)];
+        (
+            (shown.right_in_front, is_confirmed),
+            shown.tops,
+            caret,
+            across(lapce),
+        )
+    };
+    let before = kept(&lapce);
+    assert_eq!(before.0, (right, confirmed));
+    assert!(before.2 > 2000 && before.3[1] > 20.0, "{before:?}");
+    assert!(sides(&lapce).view[1].y0 > 100.0);
+    let mut lapce = match behind {
+        true => {
+            open_confirmed(&mut lapce, "a.txt");
+            let mut lapce = restart(restart(lapce));
+            lapce.run_command("Previous Editor Tab");
+            lapce
+        }
+        false => restart(lapce),
+    };
+    lapce.wait_until_app("the changes come", |lapce| {
+        diff_editor(lapce, |diff| !diff.right.kind.get_untracked().is_normal())
+    });
+    lapce.settle();
+    assert_eq!(kept(&lapce), before);
+}
+
+pub fn a_diff_behind_is_where_it_was_after_two_restarts() {
+    restarts_at_a_place(true, true, true);
+}
+
+pub fn a_diff_is_where_it_was_after_a_restart() {
+    restarts_at_a_place(true, true, false);
+}
+
+pub fn a_diff_is_where_it_was_on_its_old_side_after_a_restart() {
+    restarts_at_a_place(false, false, false);
+}
+
+pub fn a_diff_stored_before_it_is_compared_opens_at_its_first_difference() {
+    let text = |changed: &str| {
+        let line = |n: usize| match n {
+            60 => format!("{changed}\n"),
+            _ => format!("line {n}\n"),
+        };
+        (0..100).map(line).collect::<String>()
+    };
+    let fixture = Fixture::new()
+        .file("a.txt", &text("was"))
+        .file("b.txt", &text("now"));
+    let mut lapce = Lapce::start(fixture);
+    resized_window_layout(&mut lapce, 900, 700);
+    let root = lapce.fixture.workspace();
+    let [left_path, right_path] = ["a.txt", "b.txt"].map(|name| root.join(name));
+    read_first_tab(&lapce, move |tab| {
+        let command = InternalCommand::OpenDiffFiles {
+            left_path,
+            right_path,
+        };
+        tab.common.internal_command.send(command);
+        // What a session that is stored now has of it, which opens as a second one.
+        let main_split = tab.main_split.clone();
+        let diffs = main_split.diff_editors.get_untracked();
+        let diff = diffs.values().next().unwrap();
+        assert!(diff.is_to_be_compared());
+        let tab_id = diff.editor_tab_id.get_untracked();
+        diff.diff_editor_info().to_data(main_split, tab_id);
+    });
+    let carets = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| {
+            let diffs = tab.main_split.diff_editors.get_untracked();
+            let caret = |diff: &DiffEditorData| {
+                let editor = &diff.right.editor;
+                editor.offset_to_line_col(editor.cursor.get_untracked().offset())
+            };
+            diffs.values().map(caret).collect::<Vec<_>>()
+        })
+    };
+    lapce.wait_until_app("both open at line 60", |lapce| {
+        carets(lapce) == [(60, 0); 2]
+    });
+}
+
+pub fn a_diff_scrolled_sideways_is_split_there() {
+    let mut lapce = scrolled_across(-1.0);
+    let before = across(&lapce);
+    assert!(before[1] > 20.0, "{before:?}");
+    diff_editor(&lapce, |diff| diff.confirmed.set(true));
+    run(
+        &mut lapce,
+        CommandKind::Focus(FocusCommand::SplitHorizontal),
+    );
+    let all = read_first_tab(&lapce, |tab| {
+        let diffs = tab.main_split.diff_editors.get_untracked();
+        let across = |side: &EditorData| side.viewport().get_untracked().x0;
+        diffs
+            .values()
+            .map(|diff| [across(&diff.left), across(&diff.right)])
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(all, [before; 2]);
+}
+
+/// Two diffs of files that are open, the second in the tab of the first, which is scrolled sideways.
+fn the_next_diff_of_a_tab_starts_at_the_left(is_behind: bool, restarts: bool) {
+    let text = |n: usize| format!("line {n} {}\n", "that is long ".repeat(30));
+    let text: String = (0..100).map(text).collect();
+    let mut fixture = Fixture::new().settings("[editor]\nwrap-style = \"none\"\n");
+    let names = ["a.txt", "b.txt", "c.txt", "d.txt"];
+    for (n, name) in names.iter().enumerate() {
+        let changed = format!("line {}2 ", n + 1);
+        fixture = fixture.file(name, &text.replace(&changed, "changed "));
+    }
+    let mut lapce = Lapce::start(fixture);
+    resized_window_layout(&mut lapce, 900, 700);
+    for name in ["a.txt", "c.txt", "d.txt"] {
+        open_confirmed(&mut lapce, name);
+    }
+    let open = |lapce: &mut Lapce, right: &'static str| {
+        let root = lapce.fixture.workspace();
+        let [left_path, right_path] = ["a.txt", right].map(|name| root.join(name));
+        read_first_tab(lapce, move |tab| {
+            tab.common
+                .internal_command
+                .send(InternalCommand::OpenDiffFiles {
+                    left_path,
+                    right_path,
+                });
+        });
+        lapce.wait_until_app("the changes come", move |lapce| {
+            diff_editor(lapce, move |diff| {
+                let content = diff.right.doc().content.get_untracked();
+                content.path().is_some_and(|path| path.ends_with(right))
+                    && !diff.right.kind.get_untracked().is_normal()
+            })
+        });
+        lapce.settle();
+    };
+    open(&mut lapce, "b.txt");
+    let start = across(&lapce);
+    let Point { x, y } = sides(&lapce).origin[1];
+    turn_wheel(&lapce, x + 100.0, y + 80.0, -1.0, 0.0);
+    lapce.settle();
+    assert!(across(&lapce)[1] > 20.0);
+    if is_behind {
+        lapce.run_command("Previous Editor Tab");
+        lapce.settle();
+    }
+    if restarts {
+        lapce = restart(lapce);
+    }
+    open(&mut lapce, "c.txt");
+    assert_eq!(across(&lapce), start, "{is_behind} {restarts}");
+}
+
+pub fn the_next_diff_of_a_tab_in_front_starts_at_the_left() {
+    the_next_diff_of_a_tab_starts_at_the_left(false, false);
+}
+
+pub fn the_next_diff_of_a_tab_behind_starts_at_the_left() {
+    the_next_diff_of_a_tab_starts_at_the_left(true, false);
+}
+
+pub fn the_next_diff_of_a_tab_in_front_starts_at_the_left_after_a_restart() {
+    the_next_diff_of_a_tab_starts_at_the_left(false, true);
+}
+
+pub fn the_next_diff_of_a_tab_behind_starts_at_the_left_after_a_restart() {
+    the_next_diff_of_a_tab_starts_at_the_left(true, true);
+}
+
+pub fn the_sides_of_a_diff_are_level_at_the_right_in_a_wider_view() {
+    let text = |changed: &str| {
+        let line = |n: usize| match n % 5 {
+            2 => format!("{changed}\n"),
+            _ => format!("line {n}\n"),
+        };
+        (0..100).map(line).collect::<String>()
+    };
+    let settings = "[editor]\nwrap-style = \"none\"\n";
+    let left = text(&"and more words ".repeat(20));
+    let right = text(&"and more words ".repeat(23));
+    let mut lapce = open_two_files_with(settings, &left, &right, 1500, 900);
+    diff_editor(&lapce, |diff| diff.confirmed.set(true));
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.run_command("Previous Editor Tab");
+    lapce.settle();
+    let name = "a.txt - b.txt (Diff)";
+    let to = right_text(&lapce);
+    drag_tab(&mut lapce, name, to, 0.95);
+    assert_eq!(groups(&lapce), 2);
+    let Point { x, y } = sides(&lapce).origin[1];
+    for _ in 0..12 {
+        turn_wheel(&lapce, x + 100.0, y + 80.0, -5.0, 0.0);
+        lapce.settle();
+    }
+    let narrow = across(&lapce);
+    assert!((narrow[0] - narrow[1]).abs() < 1.0, "{narrow:?}");
+    let to = lapce.node_bounds("Tab \"a.txt\"");
+    drag_tab(&mut lapce, name, to, 0.75);
+    assert_eq!(groups(&lapce), 1);
+    let wide = across(&lapce);
+    assert!(wide[0] > 100.0 && wide[0] < narrow[0], "{wide:?}");
+    assert!((wide[0] - wide[1]).abs() < 1.0, "{wide:?}");
+}
+
 pub fn a_diff_goes_a_pixel_sideways() {
     let mut lapce = scrolled_across(0.0);
     let start = across(&lapce);
