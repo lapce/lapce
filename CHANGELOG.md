@@ -26,6 +26,7 @@
 - A swipe stays in the list or editor it began over, and near an axis on that axis. On Wayland the text goes on after a swipe on a touchpad
 - The wheel over the line numbers and over the hidden lines of a diff scrolls as over the text
 - A selection by the mouse in a terminal shows while it is dragged and scrolls the terminal at its edges. Three clicks select a line, and a key ends the selection
+- The wheel scrolls a program that fills the terminal, as `less` and `man`. It did nothing there
 - The caret goes over the hidden lines of a diff in one step, and a jump or a find into them shows them. A diff opens with the caret on its first difference, and has a row for the empty line after a file's last line break
 - Typing in a large diff and changing its width are several times quicker
 - A large diff opens faster

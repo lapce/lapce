@@ -822,6 +822,56 @@ pub fn the_cursor_keys_go_by_what_the_terminals_program_asks_for() {
     }
 }
 
+/// The wheel over a program that fills the screen, as `less`, is the up and down keys.
+pub fn the_wheel_is_the_cursor_keys_of_a_program_on_the_other_screen() {
+    if cfg!(windows) {
+        // Its console reads the keys, and says them in its own way.
+        return;
+    }
+    let mut lapce = Lapce::start(two_files());
+    lapce.settle();
+    let id = terminals(&lapce).0[0][0];
+    answers(&mut lapce, id, "ready");
+    // It leaves the keys to the terminal, which writes back what is typed.
+    lapce.type_keys("cat >/dev/null");
+    lapce.press_key("Enter", &[]);
+    lapce.type_keys("typed");
+    lapce.wait_until_app("what is typed comes back", move |lapce| {
+        text(lapce, id).trim_end().ends_with("typed")
+    });
+    let target = lapce_app::focus_target::FocusTarget::Terminal(id);
+    let at = read_first_tab(&lapce, move |tab| {
+        let view = tab.common.focus_targets.view(&target).expect("its view");
+        view.visual_rect().center()
+    });
+    // What a turn sends stands before a letter that is typed after it.
+    for (number, (asks, turn, sent)) in [
+        ("", 2.0, ""),
+        ("\x1b[?1049h", 2.0, "^[[A^[[A"),
+        ("", -1.0, "^[[B"),
+        ("\x1b[?1h", 1.0, "^[OA"),
+        ("\x1b[?1007l", 1.0, ""),
+        ("\x1b[?1007h\x1b[?1000h", 1.0, ""),
+        ("\x1b[?1000l\x1b[?1049l", 1.0, ""),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        read_terminal(&lapce, id, move |terminal| {
+            let raw = terminal.raw.get_untracked();
+            raw.write().update_content(asks.into());
+        });
+        lapce.type_keys("<");
+        crate::tests::turn_wheel(&lapce, at.x, at.y, 0.0, turn);
+        lapce.type_keys(&number.to_string());
+        let all = format!("<{sent}{number}");
+        let what = format!("{all} after {asks:?}");
+        lapce.wait_until_app(&what, move |lapce| {
+            text(lapce, id).trim_end().ends_with(&all)
+        });
+    }
+}
+
 pub fn a_right_click_on_what_is_selected_in_a_terminal_copies_it() {
     let mut shown = Shown::new(two_files(), FIRST_LINES);
     let copied = |shown: &Shown| {

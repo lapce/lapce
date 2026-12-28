@@ -666,7 +666,25 @@ impl TerminalData {
         raw.scroll_delta -= delta;
         let delta = (raw.scroll_delta / step) as i32;
         raw.scroll_delta -= delta as f64 * step;
-        if delta != 0 {
+        if delta == 0 {
+            return;
+        }
+        let mode = *raw.term.mode();
+        // The other screen has no lines above it, so a program on it gets the cursor keys.
+        let is_keys = mode
+            .contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL)
+            && !mode.intersects(TermMode::MOUSE_MODE | TermMode::VI);
+        if is_keys {
+            let plain = if mode.contains(TermMode::APP_CURSOR) {
+                'O'
+            } else {
+                '['
+            };
+            let key = if delta > 0 { 'A' } else { 'B' };
+            let keys =
+                format!("\x1b{plain}{key}").repeat(delta.unsigned_abs() as usize);
+            self.common.proxy.terminal_write(self.term_id, keys);
+        } else {
             let scroll = alacritty_terminal::grid::Scroll::Delta(delta);
             raw.term.scroll_display(scroll);
         }
