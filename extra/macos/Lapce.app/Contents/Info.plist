@@ -35,8 +35,128 @@
       <array>
         <string>public.text</string>
         <string>public.source-code</string>
-        <!-- macOS knows no kind for .rs, .toml or .go, and takes .ts for a video -->
+        <!-- For the Dock, which takes any file then. The Finder does not offer Lapce by it -->
         <string>public.data</string>
+      </array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key>
+      <string>Source code</string>
+      <key>CFBundleTypeRole</key>
+      <string>Editor</string>
+      <key>LSHandlerRank</key>
+      <string>Alternate</string>
+      <!-- macOS knows no kind for most of these, and takes .ts for a video -->
+      <key>CFBundleTypeExtensions</key>
+      <array>
+        <string>bb</string>
+        <string>cjs</string>
+        <string>clj</string>
+        <string>clj_kondo</string>
+        <string>cljc</string>
+        <string>cljd</string>
+        <string>cljs</string>
+        <string>cmake</string>
+        <string>comp</string>
+        <string>containerfile</string>
+        <string>cs</string>
+        <string>cshader</string>
+        <string>csproj</string>
+        <string>csx</string>
+        <string>cts</string>
+        <string>d</string>
+        <string>dart</string>
+        <string>di</string>
+        <string>dlang</string>
+        <string>dockerfile</string>
+        <string>edn</string>
+        <string>eex</string>
+        <string>elm</string>
+        <string>erl</string>
+        <string>ex</string>
+        <string>exs</string>
+        <string>fish</string>
+        <string>frag</string>
+        <string>fsh</string>
+        <string>fshader</string>
+        <string>geom</string>
+        <string>glsl</string>
+        <string>go</string>
+        <string>gs</string>
+        <string>gsh</string>
+        <string>gshader</string>
+        <string>ha</string>
+        <string>har</string>
+        <string>hbs</string>
+        <string>hcl</string>
+        <string>heex</string>
+        <string>hrl</string>
+        <string>hs</string>
+        <string>hx</string>
+        <string>j2</string>
+        <string>jinja</string>
+        <string>jinja2</string>
+        <string>jl</string>
+        <string>jsx</string>
+        <string>julia</string>
+        <string>just</string>
+        <string>kt</string>
+        <string>kts</string>
+        <string>lua</string>
+        <string>mesh</string>
+        <string>ml</string>
+        <string>mli</string>
+        <string>mts</string>
+        <string>nix</string>
+        <string>prisma</string>
+        <string>ps1</string>
+        <string>ps1xml</string>
+        <string>psd1</string>
+        <string>psm1</string>
+        <string>pyi</string>
+        <string>pyw</string>
+        <string>ql</string>
+        <string>rahit</string>
+        <string>rcall</string>
+        <string>rchit</string>
+        <string>rgen</string>
+        <string>rint</string>
+        <string>rmiss</string>
+        <string>rs</string>
+        <string>scm</string>
+        <string>scss</string>
+        <string>sface</string>
+        <string>sql</string>
+        <string>ss</string>
+        <string>sv</string>
+        <string>svelte</string>
+        <string>svh</string>
+        <string>task</string>
+        <string>tcl</string>
+        <string>tesc</string>
+        <string>tese</string>
+        <string>tex</string>
+        <string>tf</string>
+        <string>toml</string>
+        <string>ts</string>
+        <string>tsx</string>
+        <string>v</string>
+        <string>vert</string>
+        <string>vh</string>
+        <string>vhd</string>
+        <string>vhdl</string>
+        <string>vs</string>
+        <string>vsh</string>
+        <string>vshader</string>
+        <string>vue</string>
+        <string>wgsl</string>
+        <string>wit</string>
+        <string>zig</string>
+      </array>
+      <!-- Without it, Lapce comes before an app of rank Default that has it, as Zed for .ex -->
+      <key>CFBundleTypeOSTypes</key>
+      <array>
+        <string>****</string>
       </array>
     </dict>
     <dict>
