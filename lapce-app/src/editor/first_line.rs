@@ -197,16 +197,10 @@ impl EditorData {
         if pushed < ROUNDING {
             return view;
         }
-        let view = view + Vec2::new(0.0, pushed);
-        self.hold(view.y0);
-        if let Some(id) = self.editor.editor_view_id.get_untracked() {
-            id.request_mark_view_layout_dirty();
-            id.request_layout();
-        }
-        // The content is not as high yet. A step leaves the rest of the wheel's way as it is.
-        let scroll_delta = self.scroll_delta();
-        after_layout(self, move || scroll_delta.set(Vec2::new(0.0, pushed)));
-        view
+        let pushed = Vec2::new(0.0, pushed);
+        // A step leaves the rest of the wheel's way as it is.
+        self.scroll_delta().set(pushed);
+        view + pushed
     }
 
     /// The start of the first row in view, and how much of the row is above it. None at the top.

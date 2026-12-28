@@ -760,9 +760,17 @@ fn moved(before: &[(usize, usize, f64)], now: &[(usize, usize, f64)]) -> Vec<f64
     moves
 }
 
+#[derive(Clone, Copy)]
+enum Turn {
+    /// One of a mouse's wheel.
+    Notch,
+    /// So many pixels on a touchpad.
+    Swipe(f64),
+}
+
 /// Turns the wheel up from the end of a file of long lines, one time after the other, and claims
 /// that what is in view goes down by what the wheel says. `answers` is what comes after each.
-fn wheel_up_from_the_end(name: &str, notches: bool, answers: fn(&EditorData)) {
+fn wheel_up_from_the_end(name: &str, turn: Turn, answers: fn(&EditorData)) {
     let settings = "[editor]\nwrap-style = \"editor-width\"\n";
     let fixture = Fixture::new().file(name, &long_code()).settings(settings);
     let mut lapce = Lapce::start(fixture);
@@ -794,15 +802,15 @@ fn wheel_up_from_the_end(name: &str, notches: bool, answers: fn(&EditorData)) {
     let origin = read_first_tab(&lapce, move |tab| {
         editor(tab).window_origin().get_untracked()
     });
-    let (delta, source, expected) = match notches {
-        true => (
+    let (delta, source, expected) = match turn {
+        Turn::Notch => (
             MouseScrollDelta::LineDelta(0.0, 1.0),
             ScrollSource::Wheel,
             None,
         ),
-        false => {
-            let up = MouseScrollDelta::PixelDelta(PhysicalPosition::new(0.0, 20.0));
-            (up, ScrollSource::Unknown, Some(20.0))
+        Turn::Swipe(by) => {
+            let up = MouseScrollDelta::PixelDelta(PhysicalPosition::new(0.0, by));
+            (up, ScrollSource::Unknown, Some(by))
         }
     };
     let mut wrong = Vec::new();
@@ -829,7 +837,7 @@ fn wheel_up_from_the_end(name: &str, notches: bool, answers: fn(&EditorData)) {
         for when in ["turned", "answered"] {
             let by = moved(&before, &rows(&lapce));
             // The first notch goes through lines that are laid out.
-            let way = *way.get_or_insert(by[0]);
+            let way = *way.get_or_insert_with(|| by[0]);
             if by != [way] {
                 wrong.push(format!("{when} {turn}: {by:?} for {way}"));
             }
@@ -851,16 +859,23 @@ fn long_code() -> String {
 }
 
 pub fn a_touchpad_goes_up_through_wrapped_lines() {
-    wheel_up_from_the_end("a.txt", false, |_| ());
+    wheel_up_from_the_end("a.txt", Turn::Swipe(20.0), |_| ());
+}
+
+/// Each step comes to several lines that were not laid out.
+pub fn a_long_swipe_goes_up_through_wrapped_lines() {
+    wheel_up_from_the_end("a.txt", Turn::Swipe(150.0), |_| ());
 }
 
 pub fn a_wheel_goes_up_through_wrapped_lines() {
-    wheel_up_from_the_end("a.txt", true, |_| ());
+    wheel_up_from_the_end("a.txt", Turn::Notch, |_| ());
 }
 
 /// All lines are laid out anew after each turn, as with what a language server answers.
 pub fn a_touchpad_goes_up_through_wrapped_code_that_gets_its_colours() {
-    wheel_up_from_the_end("a.rs", false, |editor| editor.doc().init_diagnostics());
+    wheel_up_from_the_end("a.rs", Turn::Swipe(20.0), |editor| {
+        editor.doc().init_diagnostics()
+    });
 }
 
 /// A click on another file has the editor show that one, from its start, and hold its lines.

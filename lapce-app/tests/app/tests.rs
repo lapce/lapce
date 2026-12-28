@@ -1158,6 +1158,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("the_first_line_stays_over_letters_typed_in_view_where_lines_wrap", first_line::the_first_line_stays_over_letters_typed_in_view_where_lines_wrap),
     Test::headless_only("the_first_line_stays_when_a_line_right_above_it_is_laid_out", first_line::the_first_line_stays_when_a_line_right_above_it_is_laid_out),
     Test::headless_only("a_touchpad_goes_up_through_wrapped_lines", first_line::a_touchpad_goes_up_through_wrapped_lines),
+    Test::headless_only("a_long_swipe_goes_up_through_wrapped_lines", first_line::a_long_swipe_goes_up_through_wrapped_lines),
     Test::headless_only("a_wheel_goes_up_through_wrapped_lines", first_line::a_wheel_goes_up_through_wrapped_lines),
     Test::headless_only("a_touchpad_goes_up_through_wrapped_code_that_gets_its_colours", first_line::a_touchpad_goes_up_through_wrapped_code_that_gets_its_colours),
     Test::headless_only("the_first_line_stays_over_each_letter_above_it_at_many_places", first_line::the_first_line_stays_over_each_letter_above_it_at_many_places),
