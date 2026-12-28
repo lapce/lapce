@@ -242,7 +242,9 @@ pub fn a_letter_runs_what_shows_its_comment() {
             Box::new(move || drop(two.text().get())),
             Box::new(move || drop(whole.get())),
             Box::new(move || drop(list.keys())),
-            Box::new(move || drop(count())),
+            Box::new(move || {
+                count();
+            }),
         ];
         for (name, show) in NAMES.into_iter().zip(shows) {
             Scope::new().create_effect(move |_| {
@@ -253,7 +255,7 @@ pub fn a_letter_runs_what_shows_its_comment() {
         CHANGED_TO.set(Vec::new());
         ids
     });
-    let mut ran = |lapce: &mut Lapce, change: fn(&WorkComments, &str)| {
+    let ran = |lapce: &mut Lapce, change: fn(&WorkComments, &str)| {
         let id = ids[0].clone();
         read_first_tab(lapce, move |tab| change(&comments(tab).unwrap(), &id));
         let at_once = lapce.with_app(|_| CHANGED_TO.take());

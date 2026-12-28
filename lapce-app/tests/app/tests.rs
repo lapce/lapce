@@ -1459,6 +1459,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_jump_back_goes_to_the_line_of_a_file_that_has_turned", crate::review_files::a_jump_back_goes_to_the_line_of_a_file_that_has_turned),
     Test::headless_only("git_is_asked_for_the_files_in_sight_alone", crate::review_files::git_is_asked_for_the_files_in_sight_alone),
     Test::headless_only("s_goes_round_the_views_with_the_caret_on_its_line", crate::unified::s_goes_round_the_views_with_the_caret_on_its_line),
+    Test::headless_only("a_press_on_the_path_of_a_side_brings_the_keys_there", crate::unified::a_press_on_the_path_of_a_side_brings_the_keys_there),
     Test::headless_only("a_press_of_the_switch_leaves_the_caret_on_the_old_side", crate::unified::a_press_of_the_switch_leaves_the_caret_on_the_old_side),
     Test::headless_only("s_brings_the_note_where_there_is_no_difference", crate::unified::s_brings_the_note_where_there_is_no_difference),
     Test::headless_only("a_new_and_a_deleted_file_have_one_column_whatever_is_chosen", crate::unified::a_new_and_a_deleted_file_have_one_column_whatever_is_chosen),

@@ -86,7 +86,8 @@ impl AllComments {
     pub fn new(folder: PathBuf) -> Self {
         let (to_disk, jobs) = unbounded();
         let thread = thread::Builder::new().name("Comments".to_string());
-        if let Err(err) = thread.spawn(move || run(&folder, &jobs)) {
+        if let Err(err) = thread.spawn(move || run(&folder, &jobs, TRY_AGAIN_AFTER))
+        {
             tracing::error!("{err:?}");
         }
         Self {
@@ -267,17 +268,22 @@ impl WorkComments {
     }
 }
 
-#[derive(Default)]
 struct Waiting {
     /// What to ask for, and when.
     asks: VecDeque<(Instant, Ask)>,
     /// What could not be written, and when to try again.
     writes: HashMap<Key, Box<Write>>,
     try_again: Option<Instant>,
+    try_again_after: Duration,
 }
 
-fn run(folder: &Path, jobs: &Receiver<ToDisk>) {
-    let mut waiting = Waiting::default();
+fn run(folder: &Path, jobs: &Receiver<ToDisk>, try_again_after: Duration) {
+    let mut waiting = Waiting {
+        asks: VecDeque::new(),
+        writes: HashMap::new(),
+        try_again: None,
+        try_again_after,
+    };
     loop {
         let job = match waiting.till() {
             Some(till) => jobs.recv_deadline(till),
@@ -344,7 +350,7 @@ impl Waiting {
                 Err(err) => {
                     tracing::error!("Comments cannot be written: {err:?}");
                     self.writes.insert(key, write);
-                    self.try_again = Some(Instant::now() + TRY_AGAIN_AFTER);
+                    self.try_again = Some(Instant::now() + self.try_again_after);
                 }
             }
         }
@@ -364,4 +370,52 @@ fn write_one(
     let all = folder.join(work, &write.comments, &write.texts)?;
     let texts = folder.texts(work, &all, &write.texts);
     Ok((all, texts))
+}
+
+#[cfg(test)]
+mod tests {
+    use crossbeam_channel::bounded;
+
+    use super::*;
+    use crate::review::comment::CommentSide;
+
+    #[test]
+    fn what_could_not_be_written_is_tried_again() {
+        let within = tempfile::tempdir().unwrap();
+        let folder = within.path().join("comments");
+        std::fs::write(&folder, "in its place").unwrap();
+        let (to_disk, jobs) = unbounded();
+        let its_folder = folder.clone();
+        let disk = thread::spawn(move || {
+            run(&its_folder, &jobs, Duration::from_millis(50))
+        });
+
+        let about = About {
+            side: CommentSide::New,
+            lines: 0..1,
+            path: "a.txt".into(),
+            base_path: None,
+            text: text_id("on"),
+        };
+        let work = WorkName::Branch("refs/heads/main".into());
+        let key = ("Local".to_string(), PathBuf::from("/r/.git"), work);
+        let (answer, answers) = unbounded();
+        let write = Write {
+            comments: vec![Comment::new("why?".into(), vec![about], true)],
+            texts: Texts::from_iter([(text_id("on"), "on".into())]),
+            answer: Box::new(move |on_disk| answer.send(on_disk).unwrap()),
+        };
+        to_disk.send(ToDisk::Write(key, Box::new(write))).unwrap();
+        let (is_done, done) = bounded(1);
+        to_disk.send(ToDisk::Flush(is_done)).unwrap();
+        done.recv().unwrap();
+        assert!(answers.is_empty(), "it cannot be written yet");
+
+        std::fs::remove_file(&folder).unwrap();
+        let (on_disk, _) = answers.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert_eq!(on_disk[0].text, "why?");
+        assert_eq!(on_disk[0].number, Some(1));
+        drop(to_disk);
+        disk.join().unwrap();
+    }
 }
