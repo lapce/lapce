@@ -2,7 +2,7 @@
 
 use floem::{
     kurbo::Vec2,
-    reactive::{SignalGet, SignalUpdate, SignalWith},
+    reactive::{Effect, SignalGet, SignalUpdate, SignalWith},
     views::editor::view::DiffSectionKind,
 };
 use floem_rope::Rope;
@@ -28,7 +28,7 @@ use lapce_core::{
     cursor::{Cursor, CursorAffinity, CursorMode},
     editor::EditType,
     language::LapceLanguage,
-    selection::Selection,
+    selection::{SelRegion, Selection},
     syntax::{Syntax, SyntaxLayers, highlight::HighlightConfiguration},
 };
 
@@ -269,6 +269,15 @@ pub fn s_brings_the_note_where_there_is_no_difference() {
     assert_eq!(view(&lapce), DiffView::SideBySide);
 }
 
+fn open_from_the_list(lapce: &mut Lapce, name: &'static str) {
+    with_first_tab(lapce, move |tab| {
+        let review = tab.review.review().unwrap().unwrap();
+        let is_it = |file: &&ReviewFile| file.diff.path().ends_with(name);
+        let file = review.files.iter().find(is_it).unwrap();
+        tab.review.open(file);
+    });
+}
+
 pub fn a_new_and_a_deleted_file_have_one_column_whatever_is_chosen() {
     let fixture = files(&["a.txt"], &["gone.txt"]);
     let folder = fixture.workspace().to_path_buf();
@@ -281,12 +290,7 @@ pub fn a_new_and_a_deleted_file_have_one_column_whatever_is_chosen() {
         ("new.txt", Side::Right, "A new file has one column."),
         ("gone.txt", Side::Left, "A deleted file has one column."),
     ] {
-        with_first_tab(&mut lapce, move |tab| {
-            let review = tab.review.review().unwrap().unwrap();
-            let is_it = |file: &&ReviewFile| file.diff.path().ends_with(name);
-            let file = review.files.iter().find(is_it).unwrap();
-            tab.review.open(file);
-        });
+        open_from_the_list(&mut lapce, name);
         is_open_as(&mut lapce, Front::One(side));
         lapce.focus_editor();
         lapce.press_key("s", &[]);
@@ -658,6 +662,114 @@ pub fn a_word_is_found_in_a_removed_line_too() {
     lapce.settle();
     let now = seat(&lapce);
     assert_eq!((now.side, now.line), (Side::Left, 150));
+}
+
+/// The files take the same tab, and with it the text of both sides is another one or none.
+pub fn a_search_and_carets_in_one_column_do_not_go_along_to_another_file() {
+    let fixture = files(&["a.txt", "b.txt"], &["gone.txt"]);
+    let folder = fixture.workspace().to_path_buf();
+    std::fs::write(folder.join("new.txt"), "one\n").unwrap();
+    std::fs::remove_file(folder.join("gone.txt")).unwrap();
+    let mut lapce = start(fixture);
+    turn_on(&mut lapce);
+    wait_for_the_answer(&mut lapce);
+    open_from_the_list(&mut lapce, "a.txt");
+    is_open_as(&mut lapce, Front::Sides);
+    show_as(&mut lapce, DiffView::Unified);
+    is_open_as(&mut lapce, Front::Both);
+    let is_shown = |lapce: &mut Lapce, name: &'static str, front| {
+        lapce.wait_until_app(name, move |lapce| {
+            read_first_tab(lapce, move |tab| {
+                let diff = active_diff(tab);
+                let path = diff.right.doc().content.get_untracked();
+                let path = path.path_now().cloned().unwrap();
+                path.ends_with(name) && Effect::untrack(|| diff.front()) == front
+            })
+        });
+        lapce.settle();
+    };
+    let found = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| {
+            let doc = active(tab).doc();
+            let text = doc.buffer.with_untracked(|b| b.text().clone());
+            let found = doc.find_result.occurrences.get_untracked();
+            let of = |of: &SelRegion| text.slice_to_cow(of.min()..of.max());
+            found
+                .regions()
+                .iter()
+                .map(|region| of(region).to_string())
+                .collect::<Vec<_>>()
+        })
+    };
+    for (name, front) in [
+        ("b.txt", Front::Both),
+        ("new.txt", Front::One(Side::Right)),
+        ("gone.txt", Front::One(Side::Left)),
+    ] {
+        for what in ["found", "carets", "selected", "letters on screen"] {
+            put_caret_on(&mut lapce, Side::Right, 19, 0);
+            if what == "found" {
+                lapce.press_command_key("f", &[]);
+                lapce.settle();
+                lapce.type_text("txt 150");
+                lapce.press_key("Enter", &[]);
+                lapce.settle();
+                lapce.press_key("Escape", &[]);
+                lapce.wait_until_app("the match", |lapce| {
+                    found(lapce) == ["txt 150"]
+                });
+            }
+            with_first_tab(&mut lapce, move |tab| {
+                let editor = active(tab);
+                let end = editor.text().len();
+                let mut selection = Selection::new();
+                for (start, to) in match what {
+                    "carets" => vec![(end - 90, end - 90), (end - 3, end - 3)],
+                    "selected" => vec![(end - 90, end - 3)],
+                    _ => vec![],
+                } {
+                    let affinity = CursorAffinity::Backward;
+                    selection.add_region(SelRegion::new(start, to, affinity, None));
+                }
+                if !selection.is_empty() {
+                    let mode = CursorMode::Insert(selection);
+                    editor.cursor().set(Cursor::new(mode, None, None));
+                }
+                if what == "letters on screen" {
+                    editor.on_screen_find.update(|find| {
+                        let affinity = CursorAffinity::Backward;
+                        find.active = true;
+                        find.regions =
+                            vec![SelRegion::new(end - 9, end - 3, affinity, None)];
+                    });
+                }
+            });
+            open_from_the_list(&mut lapce, name);
+            is_shown(&mut lapce, name, front);
+            // One that no text it has shown is as long as.
+            with_first_tab(&mut lapce, |tab| {
+                let diff = active_diff(tab);
+                let one_column = diff.editors().last().unwrap().doc();
+                let affinity = CursorAffinity::Backward;
+                let far = SelRegion::new(1 << 20, 1 << 21, affinity, None);
+                one_column.find_result.occurrences.update(|found| {
+                    found.add_region(far);
+                });
+            });
+            open_from_the_list(&mut lapce, "a.txt");
+            is_shown(&mut lapce, "a.txt", Front::Both);
+            assert_is_of_the_sides(&lapce);
+            let is_active = read_first_tab(&lapce, |tab| {
+                active(tab)
+                    .on_screen_find
+                    .with_untracked(|find| find.active)
+            });
+            assert!(!is_active, "{name}: {what}");
+            lapce.wait_until_app("the match is of the text", |lapce| {
+                found(lapce).iter().all(|text| text == "txt 150")
+            });
+        }
+    }
 }
 
 pub fn each_column_has_the_find_bar_over_it() {

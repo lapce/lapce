@@ -1449,6 +1449,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("no_command_edits_in_one_column", crate::unified::no_command_edits_in_one_column),
     Test::headless_only("a_copy_over_both_sides_has_their_lines_alone", crate::unified::a_copy_over_both_sides_has_their_lines_alone),
     Test::headless_only("a_word_is_found_in_a_removed_line_too", crate::unified::a_word_is_found_in_a_removed_line_too),
+    Test::headless_only("a_search_and_carets_in_one_column_do_not_go_along_to_another_file", crate::unified::a_search_and_carets_in_one_column_do_not_go_along_to_another_file),
     Test::headless_only("each_column_has_the_find_bar_over_it", crate::unified::each_column_has_the_find_bar_over_it),
     Test::headless_only("what_the_full_file_shows_is_hidden_again_after_it", crate::unified::what_the_full_file_shows_is_hidden_again_after_it),
     Test::headless_only("a_text_of_any_shape_is_shown_in_one_column", crate::unified::a_text_of_any_shape_is_shown_in_one_column),

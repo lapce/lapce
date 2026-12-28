@@ -563,10 +563,10 @@ impl DiffEditorData {
                     unified.show_lines(changes, shows_all);
                 });
                 let row = row.and_then(|row| self.row_of_both(row));
-                unified.scroll.open_at_row(row);
+                open_at_row(&unified.scroll, row);
             } else {
                 self.put_caret(&from, caret);
-                self.scroll.open_at_row(row);
+                open_at_row(&self.scroll, row);
             }
             self.set_front(front);
         });
@@ -1325,7 +1325,7 @@ impl DiffEditorData {
                         into_row,
                     })
                 });
-                unified.scroll.open_at_row(row);
+                open_at_row(&unified.scroll, row);
             }
             _ => unified.scroll.open_at_caret(Side::Right),
         }
@@ -1477,6 +1477,11 @@ fn go_to_first_change(
             editor.move_caret_along(cursor);
         }
     }
+}
+
+/// Has a view that comes to the front begin so that `row` is where it was in the one before.
+fn open_at_row(scroll: &DiffScroll, row: Option<Row>) {
+    scroll.open_at_row(row);
 }
 
 /// Why a difference has one view whatever is chosen.

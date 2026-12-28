@@ -1423,7 +1423,7 @@ impl EditorData {
         }
     }
 
-    fn quit_on_screen_find(&self) {
+    pub fn quit_on_screen_find(&self) {
         if self.on_screen_find.with_untracked(|s| s.active) {
             self.on_screen_find.update(|f| {
                 f.active = false;
