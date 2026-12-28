@@ -25,6 +25,7 @@ pub struct Script {
     completion: Vec<(String, String)>,
     marks: Option<String>,
     hover: Option<String>,
+    definition: Option<(String, u32)>,
     exit_on: Option<String>,
     save: Option<Value>,
     registers_saves: bool,
@@ -92,6 +93,12 @@ impl Script {
     /// Answers a hover with `text`, wherever it is.
     pub fn hover(mut self, text: &str) -> Script {
         self.hover = Some(text.to_string());
+        self
+    }
+
+    /// Has all that is asked about defined at the start of a line of `file`, from 0.
+    pub fn definition(mut self, file: &str, line: u32) -> Script {
+        self.definition = Some((file.to_string(), line));
         self
     }
 
@@ -175,6 +182,14 @@ impl Fixture {
                 "completion": completion,
                 "inline_completion": script.inline_completion,
                 "hover": script.hover.map(|text| json!({ "contents": text })),
+                "definition": script.definition.map(|(file, line)| {
+                    let place = json!({ "line": line, "character": 0 });
+                    let file = self.workspace().join(file);
+                    json!({
+                        "uri": url::Url::from_file_path(file).unwrap(),
+                        "range": { "start": place, "end": place },
+                    })
+                }),
                 "exit_on": script.exit_on,
                 "save": script.save,
                 "registers_saves": script.registers_saves,
@@ -353,6 +368,8 @@ pub fn serve(script: &Path) -> ! {
                         "completionProvider": {},
                         "documentFormattingProvider": true,
                         "hoverProvider": true,
+                        "definitionProvider": true,
+                        "referencesProvider": true,
                         "workspaceSymbolProvider": true,
                     },
                 });
@@ -437,6 +454,9 @@ pub fn serve(script: &Path) -> ! {
             }
             "textDocument/hover" => {
                 send(json!({ "id": message["id"], "result": script["hover"] }))
+            }
+            "textDocument/definition" => {
+                send(json!({ "id": message["id"], "result": script["definition"] }))
             }
             // Each time a letter more at the start, as a formatter that changes the text does.
             "textDocument/formatting" => {

@@ -24,6 +24,7 @@ mod review_on;
 mod review_panel;
 mod terminal;
 mod tests;
+mod unified;
 mod unsaved_diff;
 mod wrapped;
 

@@ -776,3 +776,8 @@ when = "review_on"
 key = "tab"
 command = "other_side_of_diff"
 when = "review_on"
+
+[[keymaps]]
+key = "s"
+command = "next_diff_view"
+when = "review_on && diff_focus"

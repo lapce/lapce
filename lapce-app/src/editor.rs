@@ -50,7 +50,7 @@ use lapce_core::{
     cursor::{ColPosition, Cursor, CursorAffinity, CursorMode},
     editor::EditType,
     mode::{Mode, MotionMode},
-    movement::Movement,
+    movement::{LinePosition, Movement},
     rope_text_pos::RopeTextPosition,
     selection::{InsertDrift, SelRegion, Selection},
 };
@@ -116,10 +116,12 @@ pub mod diff_counts;
 pub mod diff_lines;
 pub mod diff_rows;
 pub mod diff_scroll;
+pub mod diff_tab;
 pub mod first_line;
 pub mod gutter;
 pub mod location;
 pub mod reading;
+pub mod unified;
 pub mod view;
 
 #[derive(Clone, Debug)]
@@ -186,7 +188,9 @@ impl EditorInfo {
 
                 editor.id()
             }
-            DocContent::Local => editors.new_local(data.scope, common),
+            DocContent::Local | DocContent::Both { .. } => {
+                editors.new_local(data.scope, common)
+            }
             DocContent::History(_) => editors.new_local(data.scope, common),
             DocContent::Scratch { name, .. } => editors.new_from_doc(
                 data.scope,
@@ -228,6 +232,13 @@ struct MovedAlong {
     moves: Cell<u64>,
     /// Where the last move put the caret.
     to: RefCell<Option<Cursor>>,
+}
+
+/// A place in the text of a file.
+struct PlaceToAsk {
+    doc: Rc<Doc>,
+    path: PathBuf,
+    offset: usize,
 }
 
 /// Shares data between cloned instances as long as the signals aren't swapped out.
@@ -309,6 +320,17 @@ impl EditorData {
             DocContent::History(history) if history.version == INDEX => {
                 Some(ReadOnly::NotOnDisk)
             }
+            DocContent::Both { .. } if is_reviewing => Some(ReadOnly::InReview),
+            DocContent::Both { .. } => {
+                let is_file = self.doc().both().is_some_and(|both| {
+                    let new = both.doc(Side::Right).content;
+                    new.with_untracked(DocContent::is_file)
+                });
+                Some(match is_file {
+                    true => ReadOnly::OneColumn,
+                    false => ReadOnly::NotOnDisk,
+                })
+            }
             _ if !is_reviewing => None,
             DocContent::History(_) => Some(ReadOnly::Old),
             // Nothing can be written in one that is no text.
@@ -334,7 +356,7 @@ impl EditorData {
     }
 
     /// Whether this is a side of the difference of a file that is deleted, with no text typed since.
-    fn is_of_a_deleted_file(&self) -> bool {
+    pub fn is_of_a_deleted_file(&self) -> bool {
         let Some(sides) = self.sides.get_untracked() else {
             return false;
         };
@@ -828,7 +850,7 @@ impl EditorData {
 
     fn run_move_command(
         &self,
-        movement: &lapce_core::movement::Movement,
+        movement: &Movement,
         count: Option<usize>,
         mods: Modifiers,
     ) -> CommandExecuted {
@@ -836,12 +858,7 @@ impl EditorData {
         if movement.is_jump()
             && movement != &self.editor.last_movement.get_untracked()
         {
-            let path = self
-                .doc()
-                .content
-                .with_untracked(|content| content.path().cloned());
-            if let Some(path) = path {
-                let offset = self.cursor().with_untracked(|c| c.offset());
+            if let Some((path, offset)) = self.place_in_file() {
                 let scroll_offset =
                     self.viewport().get_untracked().origin().to_vec2();
                 self.common.internal_command.send(
@@ -855,6 +872,16 @@ impl EditorData {
         }
         self.editor.last_movement.set(movement.clone());
 
+        // A number that is given is one of the file.
+        let of_both;
+        let movement = match (movement, self.doc().both()) {
+            (Movement::Line(LinePosition::Line(line)), Some(both)) => {
+                let line = both.line_of_the_file(line.saturating_sub(1));
+                of_both = Movement::Line(LinePosition::Line(line + 1));
+                &of_both
+            }
+            _ => movement,
+        };
         let mut cursor = self.cursor().get_untracked();
         let move_by = |cursor: &mut Cursor, count: usize| {
             self.common.register.update(|register| {
@@ -1304,6 +1331,10 @@ impl EditorData {
                 let start_offset = self.doc().buffer.with_untracked(|b| {
                     b.prev_code_boundary(self.cursor().get_untracked().offset())
                 });
+                if self.doc().is_of_both() && self.file_place(start_offset).is_none()
+                {
+                    self.show_note(Why::RemovedLine);
+                }
                 self.update_hover(start_offset);
             }
             _ => {}
@@ -1429,18 +1460,78 @@ impl EditorData {
             .collect()
     }
 
-    fn go_to_definition(&self) {
+    /// The text of the file, which for both sides of a difference is that of the new one.
+    pub fn file_doc(&self) -> Rc<Doc> {
         let doc = self.doc();
-        let path = match if doc.loaded() {
-            doc.content.with_untracked(|c| c.path().cloned())
-        } else {
-            None
-        } {
-            Some(path) => path,
-            None => return,
-        };
+        match doc.both() {
+            Some(both) => both.doc(Side::Right).clone(),
+            None => doc,
+        }
+    }
 
-        let offset = self.cursor().with_untracked(|c| c.offset());
+    /// Where a place is in [`Self::file_doc`]. For one in a removed line it is in the line before.
+    pub fn offset_in_file(&self, offset: usize) -> usize {
+        let Some(both) = self.doc().both() else {
+            return offset;
+        };
+        let (line, col) = self.editor.offset_to_line_col(offset);
+        let col = both.table.numbers(line)[1].map_or(0, |_| col);
+        let line = both.table.line_on(Side::Right, line);
+        self.file_doc()
+            .buffer
+            .with_untracked(|text| text.offset_of_line_col(line, col))
+    }
+
+    /// The path of the file, and where the caret is in it.
+    pub fn place_in_file(&self) -> Option<(PathBuf, usize)> {
+        let doc = self.file_doc();
+        let path = doc.file_path().filter(|_| doc.loaded())?;
+        let caret = self.cursor().with_untracked(Cursor::offset);
+        Some((path, self.offset_in_file(caret)))
+    }
+
+    /// Where a place is in a file. None in a text that is none, as the old one of a difference.
+    fn file_place(&self, offset: usize) -> Option<PlaceToAsk> {
+        let doc = self.doc();
+        let (line, col) = doc
+            .buffer
+            .with_untracked(|text| text.offset_to_line_col(offset));
+        let (doc, offset) = match doc.is_of_both() {
+            true => {
+                let (doc, line) = doc.file_line(line)?;
+                let offset = doc
+                    .buffer
+                    .with_untracked(|text| text.offset_of_line_col(line, col));
+                (doc, offset)
+            }
+            false => (doc, offset),
+        };
+        let path = doc.file_path().filter(|_| doc.loaded())?;
+        Some(PlaceToAsk { doc, path, offset })
+    }
+
+    /// Asks for what a server knows of the caret's place. In the text of both sides of a difference
+    /// it waits for that to be of what the file has now.
+    fn ask_at_caret(&self, ask: impl FnOnce(&EditorData, PlaceToAsk) + 'static) {
+        let editor = self.clone();
+        self.doc().when_both_are_current(self.scope, move || {
+            let offset = editor.cursor().with_untracked(Cursor::offset);
+            match editor.file_place(offset) {
+                Some(place) => ask(&editor, place),
+                None if editor.doc().is_of_both() => {
+                    editor.show_note(Why::RemovedLine);
+                }
+                None => {}
+            }
+        });
+    }
+
+    fn go_to_definition(&self) {
+        self.ask_at_caret(|editor, place| editor.go_to_definition_at(place));
+    }
+
+    fn go_to_definition_at(&self, PlaceToAsk { doc, path, offset }: PlaceToAsk) {
+        let caret = self.cursor().with_untracked(Cursor::offset);
         let (start_position, position) = doc.buffer.with_untracked(|buffer| {
             let start_offset = buffer.prev_code_boundary(offset);
             let start_position = buffer.offset_to_position(start_offset);
@@ -1457,7 +1548,7 @@ impl EditorData {
         let cursor = self.cursor().read_only();
         let send = self.scope.create_sender(move |d| {
             let current_offset = cursor.with_untracked(|c| c.offset());
-            if current_offset != offset {
+            if current_offset != caret {
                 return;
             }
 
@@ -1569,17 +1660,16 @@ impl EditorData {
     }
 
     pub fn call_hierarchy(&self, window_tab_data: WindowTabData) {
-        let doc = self.doc();
-        let path = match if doc.loaded() {
-            doc.content.with_untracked(|c| c.path().cloned())
-        } else {
-            None
-        } {
-            Some(path) => path,
-            None => return,
-        };
+        self.ask_at_caret(move |editor, at| {
+            editor.call_hierarchy_at(at, window_tab_data);
+        });
+    }
 
-        let offset = self.cursor().with_untracked(|c| c.offset());
+    fn call_hierarchy_at(
+        &self,
+        PlaceToAsk { doc, path, offset }: PlaceToAsk,
+        window_tab_data: WindowTabData,
+    ) {
         let (_start_position, position) = doc.buffer.with_untracked(|buffer| {
             let start_offset = buffer.prev_code_boundary(offset);
             let start_position = buffer.offset_to_position(start_offset);
@@ -1625,17 +1715,16 @@ impl EditorData {
     }
 
     pub fn find_reference(&self, window_tab_data: WindowTabData) {
-        let doc = self.doc();
-        let path = match if doc.loaded() {
-            doc.content.with_untracked(|c| c.path().cloned())
-        } else {
-            None
-        } {
-            Some(path) => path,
-            None => return,
-        };
+        self.ask_at_caret(move |editor, at| {
+            editor.find_reference_at(at, window_tab_data);
+        });
+    }
 
-        let offset = self.cursor().with_untracked(|c| c.offset());
+    fn find_reference_at(
+        &self,
+        PlaceToAsk { doc, path, offset }: PlaceToAsk,
+        window_tab_data: WindowTabData,
+    ) {
         let (_start_position, position) = doc.buffer.with_untracked(|buffer| {
             let start_offset = buffer.prev_code_boundary(offset);
             let start_position = buffer.offset_to_position(start_offset);
@@ -1681,17 +1770,16 @@ impl EditorData {
     }
 
     pub fn go_to_implementation(&self, window_tab_data: WindowTabData) {
-        let doc = self.doc();
-        let path = match if doc.loaded() {
-            doc.content.with_untracked(|c| c.path().cloned())
-        } else {
-            None
-        } {
-            Some(path) => path,
-            None => return,
-        };
+        self.ask_at_caret(move |editor, at| {
+            editor.go_to_implementation_at(at, window_tab_data);
+        });
+    }
 
-        let offset = self.cursor().with_untracked(|c| c.offset());
+    fn go_to_implementation_at(
+        &self,
+        PlaceToAsk { doc, path, offset }: PlaceToAsk,
+        window_tab_data: WindowTabData,
+    ) {
         let (_start_position, position) = doc.buffer.with_untracked(|buffer| {
             let start_offset = buffer.prev_code_boundary(offset);
             let start_position = buffer.offset_to_position(start_offset);
@@ -2353,7 +2441,10 @@ impl EditorData {
         edits: Option<Vec<TextEdit>>,
     ) {
         if let Some(position) = location.position {
-            self.go_to_position(position, location.scroll_offset, edits);
+            let editor = self.clone();
+            self.doc().when_both_are_current(self.scope, move || {
+                editor.go_to_position(position, location.scroll_offset, edits);
+            });
         } else if let Some(edits) = edits.as_ref() {
             self.do_text_edit(edits);
         } else {
@@ -2391,9 +2482,20 @@ impl EditorData {
         edits: Option<Vec<TextEdit>>,
     ) {
         let offset = self
-            .doc()
+            .file_doc()
             .buffer
             .with_untracked(|buffer| position.to_offset(buffer));
+        let offset = match self.doc().both() {
+            Some(both) => {
+                let (line, col) = self
+                    .file_doc()
+                    .buffer
+                    .with_untracked(|text| text.offset_to_line_col(offset));
+                let line = both.line_of_the_file(line);
+                self.editor.offset_of_line_col(line, col)
+            }
+            None => offset,
+        };
         let config = self.common.config.get_untracked();
         // A place in wrapped text is of when the rows above it were known. They are not in a new
         // view, where it is another line's.
@@ -2550,6 +2652,16 @@ impl EditorData {
         after: AfterSave,
     ) {
         let doc = self.doc();
+        if let Some(both) = doc.both() {
+            let diff = self.diff_editor_id.get_untracked();
+            let on_the_file = both.doc(Side::Right).editors_on_it();
+            let is_its_side =
+                |editor: &EditorData| editor.diff_editor_id.get_untracked() == diff;
+            if let Some(editor) = on_the_file.into_iter().find(is_its_side) {
+                editor.save_by(by, allow_formatting, over, after);
+            }
+            return;
+        }
         let is_pristine = doc.is_pristine();
         let content = doc.content.get_untracked();
 
@@ -3321,13 +3433,15 @@ impl EditorData {
             self.end_visual_mode();
         }
 
-        let (path, is_file) = doc.content.with_untracked(|content| match content {
+        let content = self.file_doc().content;
+        let (path, is_file) = content.with_untracked(|content| match content {
             DocContent::File { path, .. } => {
                 (Some(path.to_path_buf()), path.is_file())
             }
             DocContent::Local
             | DocContent::History(_)
-            | DocContent::Scratch { .. } => (None, false),
+            | DocContent::Scratch { .. }
+            | DocContent::Both { .. } => (None, false),
         });
         let mut menu = Menu::new();
         let mut cmds = if is_file {
@@ -3432,21 +3546,18 @@ impl EditorData {
 
     #[instrument]
     fn update_hover(&self, offset: usize) {
-        let doc = self.doc();
-        let path = doc
-            .content
-            .with_untracked(|content| content.path().cloned());
-        let position = doc
-            .buffer
-            .with_untracked(|buffer| buffer.offset_to_position(offset));
-        let path = match path {
-            Some(path) => path,
-            None => return,
+        let Some(place) = self.file_place(offset) else {
+            return;
         };
+        let position = place
+            .doc
+            .buffer
+            .with_untracked(|buffer| buffer.offset_to_position(place.offset));
+        let path = place.path;
         let config = self.common.config;
         let hover_data = self.common.hover.clone();
         let editor_id = self.id();
-        let buffer_id = doc.buffer_id;
+        let buffer_id = self.doc().buffer_id;
         let send = self.scope.create_sender(move |resp| {
             if let Ok(ProxyResponse::HoverResponse { hover, .. }) = resp {
                 let content = parse_hover_resp(hover, &config.get_untracked());
@@ -3838,6 +3949,7 @@ impl KeyPressFocus for EditorData {
             }
             Condition::InSnippet => self.snippet.with_untracked(|s| s.is_some()),
             Condition::ReviewOn => self.is_read(),
+            Condition::DiffFocus => self.diff_editor_id.get_untracked().is_some(),
             Condition::EditorFocus => self
                 .doc()
                 .content
@@ -3909,12 +4021,11 @@ impl KeyPressFocus for EditorData {
         }
 
         let executed = match &command.kind {
-            CommandKind::Workbench(LapceWorkbenchCommand::OtherSideOfDiff)
-                if self.diff_editor_id.get_untracked().is_some() =>
-            {
-                self.common
-                    .workbench_command
-                    .send(LapceWorkbenchCommand::OtherSideOfDiff);
+            CommandKind::Workbench(
+                command @ (LapceWorkbenchCommand::OtherSideOfDiff
+                | LapceWorkbenchCommand::NextDiffView),
+            ) if self.diff_editor_id.get_untracked().is_some() => {
+                self.common.workbench_command.send(command.clone());
                 CommandExecuted::Yes
             }
             crate::command::CommandKind::Workbench(_) => CommandExecuted::No,
@@ -4307,8 +4418,32 @@ pub(crate) fn compute_screen_lines(
                 }
             }
 
-            let diff_sections = rows
-                .sections(side, shown)
+            let both = doc.both();
+            let of_both = both.iter().flat_map(|both| {
+                let on = |line: usize| match rows.at(side, line) {
+                    Place::Line { line, .. } => Some(line),
+                    Place::Bar { line, below } => line.or(below),
+                    _ => None,
+                };
+                let first = on(shown.start).unwrap_or(0);
+                let last = on(shown.end).unwrap_or(last_line);
+                both.table.changed(first..last + 1).filter_map(|run| {
+                    let last = run.lines().end - 1;
+                    let top = rows.row_of_line(side, run.top)?;
+                    let end = rows.rows_or_bar(side, last)?.end;
+                    Some(DiffSection {
+                        y_idx: top,
+                        height: end - top,
+                        kind: match run.kind {
+                            unified::Kind::Removed => DiffSectionKind::Removed,
+                            _ => DiffSectionKind::Added,
+                        },
+                    })
+                })
+            });
+            let of_a_side = rows
+                .sections(side, shown.clone())
+                .filter(|_| both.is_none())
                 .map(|section| DiffSection {
                     y_idx: section.top,
                     height: section.height,
@@ -4321,8 +4456,8 @@ pub(crate) fn compute_screen_lines(
                             DiffSectionKind::Added
                         }
                     },
-                })
-                .collect();
+                });
+            let diff_sections = of_both.chain(of_a_side).collect();
             ScreenLines {
                 lines: Rc::new(rvlines),
                 info: Rc::new(info),

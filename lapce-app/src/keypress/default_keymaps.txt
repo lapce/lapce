@@ -147,6 +147,7 @@ common	Shift+k	previous_diff	Some("review_on")	0
 common	] c	next_diff	Some("review_on")	0
 common	[ c	previous_diff	Some("review_on")	0
 common	Tab	other_side_of_diff	Some("review_on")	0
+common	s	next_diff_view	Some("review_on && diff_focus")	0
 macos	Meta+Shift+w	window_close	None	0
 macos	Meta+p	palette	None	0
 macos	Meta+Shift+p	palette.command	None	0

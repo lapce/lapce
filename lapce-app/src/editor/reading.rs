@@ -100,7 +100,7 @@ fn to_insert(cursor: &Cursor, text: &impl RopeText) -> CursorMode {
 }
 
 impl EditorData {
-    fn is_modal(&self) -> bool {
+    pub fn is_modal(&self) -> bool {
         self.common
             .config
             .with_untracked(|config| config.core.modal)
@@ -235,7 +235,9 @@ impl KeyPressFocus for Reading<'_> {
         mods: Modifiers,
     ) -> CommandExecuted {
         let editor = self.editor;
-        if command.kind.on_text() == OnText::Keeps {
+        // One of the window has nothing to do with the caret, which stays as it is.
+        let is_of_the_window = matches!(command.kind, CommandKind::Workbench(_));
+        if command.kind.on_text() == OnText::Keeps && !is_of_the_window {
             let (is_visual, has_a_motion) = editor
                 .cursor()
                 .with_untracked(|c| (c.is_visual(), c.motion_mode.is_some()));

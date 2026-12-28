@@ -1,0 +1,865 @@
+//! The two texts of a difference in one column, and the switch between its views.
+
+use floem::{
+    kurbo::Vec2,
+    reactive::{SignalGet, SignalUpdate, SignalWith},
+};
+use floem_rope::Rope;
+use lapce_app::{
+    caret_note::ReadOnly,
+    command::{LapceWorkbenchCommand, OnText},
+    doc::Doc,
+    editor::{
+        EditorData,
+        diff::{DiffEditorData, Front},
+        diff_rows::Side,
+        unified::DiffView,
+    },
+    review::Step,
+    window_tab::WindowTabData,
+};
+use lapce_core::{
+    buffer::rope_text::RopeText, cursor::CursorAffinity, editor::EditType,
+    selection::Selection,
+};
+
+use lapce_rpc::source_control::ReviewFile;
+
+use crate::{
+    diff::open_changes,
+    driver::{Fixture, Lapce, bounds, count_nodes, find_node, has_node, nodes},
+    language_server::Script,
+    review_files::{
+        files, go_to, kinds, line_height, text, turn_off, wait_for_kind,
+        wait_for_the_answer,
+    },
+    review_on::{
+        active, commands, cursors, has_words, note, press_the_button, run_on, send,
+        start, turn_on,
+    },
+    tests::{
+        active_editor_text, close_focused_editor, give_answer, on_disk,
+        read_first_tab, restart, save, with_first_tab, write_from_outside,
+    },
+};
+
+/// Where the caret is: the line of a side, from 1, the column, and how far down in the view.
+#[derive(Clone, Debug, PartialEq)]
+struct Seat {
+    side: Side,
+    line: usize,
+    col: usize,
+    y: f64,
+}
+
+fn seat_of(tab: &WindowTabData) -> Seat {
+    let editor = active(tab);
+    let offset = editor.cursor().with_untracked(|cursor| cursor.offset());
+    let (line, col) = editor.editor.offset_to_line_col(offset);
+    let row = editor
+        .editor
+        .rvline_of_offset(offset, CursorAffinity::Backward);
+    let row = editor.drawn_row(row).expect("a shown line");
+    let view = editor.viewport().get_untracked();
+    let y = row as f64 * line_height(&editor) - view.y0;
+    assert!(y > -1.0 && y < view.height(), "{y} is out of {view:?}");
+    let (side, line) = match editor.doc().both() {
+        Some(both) => both.table.place(line).unwrap(),
+        None => (editor.diff_rows().unwrap().1, line),
+    };
+    let line = line + 1;
+    Seat { side, line, col, y }
+}
+
+fn seat(lapce: &Lapce) -> Seat {
+    read_first_tab(lapce, seat_of)
+}
+
+fn assert_near(seat: &Seat, wanted: &Seat, of: &str) {
+    let is_near = (seat.y - wanted.y).abs() < 1.5;
+    let y = if is_near { wanted.y } else { seat.y };
+    assert_eq!(Seat { y, ..seat.clone() }, *wanted, "{of}");
+}
+
+fn active_diff(tab: &WindowTabData) -> DiffEditorData {
+    tab.main_split.active_diff().expect("a difference")
+}
+
+fn front(lapce: &Lapce) -> Front {
+    read_first_tab(lapce, |tab| active_diff(tab).front())
+}
+
+fn view(lapce: &Lapce) -> DiffView {
+    read_first_tab(lapce, |tab| tab.common.diff_view.get_untracked())
+}
+
+fn show_as(lapce: &mut Lapce, view: DiffView) {
+    let command = match view {
+        DiffView::SideBySide => LapceWorkbenchCommand::DiffSideBySide,
+        DiffView::Unified => LapceWorkbenchCommand::DiffUnified,
+        DiffView::FullFile => LapceWorkbenchCommand::DiffFullFile,
+    };
+    send(lapce, command);
+    lapce.settle();
+}
+
+/// Puts the caret of the editor in front on a line, from 1, of its own text.
+fn put_caret(lapce: &mut Lapce, side: Side, line: usize, col: usize) {
+    with_first_tab(lapce, move |tab| {
+        let diff = active_diff(tab);
+        diff.focus_right.set(side == Side::Right);
+        let editor = match side {
+            Side::Left => &diff.left,
+            Side::Right => &diff.right,
+        };
+        put_caret_of(editor, line, col);
+    });
+    lapce.settle();
+}
+
+fn put_caret_of(editor: &EditorData, line: usize, col: usize) {
+    let offset = editor.editor.offset_of_line_col(line - 1, col);
+    let mut cursor = editor.cursor().get_untracked();
+    cursor.set_offset(offset, CursorAffinity::Backward, false, false);
+    editor.cursor().set(cursor);
+}
+
+fn open_in_review(names: &[&str]) -> Lapce {
+    let mut lapce = start(files(names, &[]));
+    turn_on(&mut lapce);
+    wait_for_the_answer(&mut lapce);
+    go_to(&mut lapce, names[0], None, true);
+    wait_for_kind(&mut lapce, names[0], true);
+    lapce
+}
+
+pub fn s_goes_round_the_views_with_the_caret_on_its_line() {
+    let mut lapce = open_in_review(&["a.txt"]);
+    let views = [DiffView::Unified, DiffView::FullFile, DiffView::SideBySide];
+    // An added one, a removed one, one that is alike, and one that was hidden.
+    for (side, line, col) in [
+        (Side::Right, 20, 3),
+        (Side::Left, 150, 2),
+        (Side::Right, 18, 0),
+        (Side::Left, 22, 4),
+        (Side::Right, 90, 1),
+    ] {
+        put_caret(&mut lapce, side, line, col);
+        let before = seat(&lapce);
+        assert_eq!((before.side, before.line, before.col), (side, line, col));
+        for next in views {
+            lapce.press_key("s", &[]);
+            assert_eq!(view(&lapce), next);
+            let is_one = next != DiffView::SideBySide;
+            assert_eq!(front(&lapce) == Front::Both, is_one);
+            let now = seat(&lapce);
+            // A line of both sides is the new one's in one column, and from then on.
+            let is_alike = line != 20 && line != 150;
+            let side = if is_alike { Side::Right } else { side };
+            let wanted = Seat {
+                side,
+                ..before.clone()
+            };
+            assert_near(&now, &wanted, &format!("{side:?} {line} {next:?}"));
+        }
+    }
+    turn_off(&mut lapce);
+}
+
+fn is_open_as(lapce: &mut Lapce, wanted: Front) {
+    lapce.wait_until_app(&format!("{wanted:?}"), |lapce| {
+        read_first_tab(lapce, |tab| {
+            tab.main_split.active_diff().map(|diff| diff.front())
+        }) == Some(wanted)
+    });
+    lapce.settle();
+}
+
+/// The changes since the last commit, with review off.
+fn open_as(fixture: Fixture, name: &str, view: DiffView) -> Lapce {
+    let mut lapce = start(fixture);
+    open_changes(&mut lapce, name);
+    lapce.wait_until_app("the change", |lapce| {
+        read_first_tab(lapce, |tab| {
+            let diff = tab.main_split.active_diff();
+            diff.is_some_and(|diff| !diff.right.kind.get_untracked().is_normal())
+        })
+    });
+    lapce.settle();
+    show_as(&mut lapce, view);
+    is_open_as(&mut lapce, Front::Both);
+    lapce
+}
+
+fn text_of(doc: &Doc) -> Rope {
+    doc.buffer.with_untracked(|buffer| buffer.text().clone())
+}
+
+/// Claims that the one column has the texts that its sides have now, and the caret in it.
+#[track_caller]
+fn assert_is_of_the_sides(lapce: &Lapce) {
+    let (is_current, shown, wanted, caret) = read_first_tab(lapce, |tab| {
+        let diff = active_diff(tab);
+        let editor = active(tab);
+        let both = editor.doc().both().expect("one column");
+        let sides = [&diff.left, &diff.right].map(|side| text_of(&side.doc()));
+        let caret = editor.cursor().with_untracked(|cursor| cursor.offset());
+        (
+            both.is_current(),
+            text_of(&editor.doc()).to_string(),
+            both.table.text(sides.each_ref()).to_string(),
+            caret,
+        )
+    });
+    assert!(is_current, "it has another revision");
+    assert_eq!(shown, wanted);
+    assert!(caret <= shown.len());
+}
+
+/// The caret of the one column to a line of a side, from 1.
+fn put_caret_on(lapce: &mut Lapce, side: Side, line: usize, col: usize) {
+    with_first_tab(lapce, move |tab| {
+        let editor = active(tab);
+        let both = editor.doc().both().expect("one column");
+        let line = both.table.line_of(side, line - 1).expect("the line");
+        put_caret_of(&editor, line + 1, col);
+    });
+    lapce.settle();
+}
+
+fn edit_the_file(lapce: &Lapce, at: std::ops::Range<usize>, put_in: String) {
+    read_first_tab(lapce, move |tab| {
+        let doc = active_diff(tab).right.doc();
+        let region = Selection::region(at.start, at.end, CursorAffinity::Backward);
+        doc.do_raw_edit(&[(region, put_in.as_str())], EditType::InsertChars);
+    })
+}
+
+fn status(lapce: &mut Lapce) -> String {
+    let outline = lapce.snapshot();
+    let at = outline.find("\"Ln ").expect("the caret's place");
+    outline[at + 1..].split('"').next().unwrap().to_string()
+}
+
+pub fn s_brings_the_note_where_there_is_no_difference() {
+    let mut lapce = start(files(&["a.txt"], &["same.txt"]));
+    turn_on(&mut lapce);
+    wait_for_the_answer(&mut lapce);
+    go_to(&mut lapce, "same.txt", None, true);
+    wait_for_kind(&mut lapce, "same.txt", false);
+    lapce.press_key("s", &[]);
+    lapce.settle();
+    assert_eq!(note(&lapce), Some(ReadOnly::InReview));
+    assert_eq!(view(&lapce), DiffView::SideBySide);
+}
+
+pub fn a_new_and_a_deleted_file_have_one_column_whatever_is_chosen() {
+    let fixture = files(&["a.txt"], &["gone.txt"]);
+    let folder = fixture.workspace().to_path_buf();
+    std::fs::write(folder.join("new.txt"), text("new", false)).unwrap();
+    std::fs::remove_file(folder.join("gone.txt")).unwrap();
+    let mut lapce = start(fixture);
+    turn_on(&mut lapce);
+    wait_for_the_answer(&mut lapce);
+    for (name, side, words) in [
+        ("new.txt", Side::Right, "A new file has one column."),
+        ("gone.txt", Side::Left, "A deleted file has one column."),
+    ] {
+        with_first_tab(&mut lapce, move |tab| {
+            let review = tab.review.review().unwrap().unwrap();
+            let is_it = |file: &&ReviewFile| file.diff.path().ends_with(name);
+            let file = review.files.iter().find(is_it).unwrap();
+            tab.review.open(file);
+        });
+        is_open_as(&mut lapce, Front::One(side));
+        lapce.focus_editor();
+        lapce.press_key("s", &[]);
+        lapce.settle();
+        let outline = lapce.snapshot();
+        assert!(has_words(&outline, words), "{outline}");
+        assert_eq!(view(&lapce), DiffView::SideBySide);
+        assert_eq!(front(&lapce), Front::One(side));
+        show_as(&mut lapce, DiffView::FullFile);
+        assert_eq!(view(&lapce), DiffView::SideBySide, "by its command");
+    }
+}
+
+pub fn a_deleted_file_that_is_back_has_two_sides_again() {
+    let fixture = files(&["a.txt"], &["gone.txt"]);
+    let gone = fixture.workspace().join("gone.txt");
+    std::fs::remove_file(&gone).unwrap();
+    let mut lapce = start(fixture);
+    open_changes(&mut lapce, "gone.txt");
+    is_open_as(&mut lapce, Front::One(Side::Left));
+    std::fs::write(&gone, text("gone.txt", true)).unwrap();
+    is_open_as(&mut lapce, Front::Sides);
+    let is_right =
+        read_first_tab(&lapce, |tab| active_diff(tab).focus_right.get_untracked());
+    assert!(is_right, "the caret is in the file");
+}
+
+pub fn the_caret_stays_on_its_line_while_a_side_changes() {
+    let mut lapce = open_in_review(&["a.txt"]);
+    show_as(&mut lapce, DiffView::Unified);
+    // Some of what is hidden is shown.
+    put_caret_on(&mut lapce, Side::Right, 100, 0);
+    put_caret_on(&mut lapce, Side::Right, 151, 2);
+    let before = seat(&lapce);
+    let shows = |lapce: &Lapce, line: usize| {
+        read_first_tab(lapce, move |tab| {
+            let editor = active(tab);
+            let both = editor.doc().both().unwrap();
+            let line = both.table.line_of(Side::Right, line - 1).unwrap();
+            let (rows, side) = editor.diff_rows().unwrap();
+            !rows.with_untracked(|rows| rows.hides(side, line))
+        })
+    };
+    assert!(shows(&lapce, 100) && !shows(&lapce, 80));
+
+    let more = format!("one\ntwo\n{}", text("a.txt", true));
+    write_from_outside(&mut lapce, "a.txt", &more);
+    lapce.wait_until_app("the lines", |lapce| {
+        active_editor_text(lapce).starts_with("one\ntwo\n")
+    });
+    lapce.settle();
+    let line = before.line + 2;
+    assert_near(
+        &seat(&lapce),
+        &Seat {
+            line,
+            ..before.clone()
+        },
+        "from outside",
+    );
+    assert!(shows(&lapce, 102) && !shows(&lapce, 82));
+    assert_is_of_the_sides(&lapce);
+
+    // Its own line is gone: the nearest before it.
+    let without = more.replace("a.txt 151\n", "");
+    write_from_outside(&mut lapce, "a.txt", &without);
+    lapce.wait_until_app("the line is gone", |lapce| {
+        read_first_tab(lapce, |tab| {
+            active_diff(tab)
+                .right
+                .doc()
+                .buffer
+                .with_untracked(|b| b.num_lines())
+        }) == 202
+    });
+    lapce.settle();
+    let now = seat(&lapce);
+    assert_eq!((now.side, now.line), (Side::Left, 151));
+    turn_off(&mut lapce);
+}
+
+/// Before the answer to an edit is there the column shows what it showed.
+pub fn edits_at_random_leave_the_column_of_its_sides() {
+    let mut lapce = open_in_review(&["a.txt"]);
+    show_as(&mut lapce, DiffView::Unified);
+    let mut random = 0x2545_f491_4f6c_dd1d_u64;
+    let mut below = |end: usize| {
+        random ^= random << 13;
+        random ^= random >> 7;
+        random ^= random << 17;
+        (random % end as u64) as usize
+    };
+    for n in 0..40 {
+        if n == 20 {
+            show_as(&mut lapce, DiffView::FullFile);
+        }
+        let len = read_first_tab(&lapce, |tab| {
+            text_of(&active_diff(tab).right.doc()).len()
+        });
+        let line = below(150) + 1;
+        let start = below(len + 1);
+        let end = (start + below(2) * below(400)).min(len);
+        let put_in = ["", "x", "one\ntwo\n", "\n"][below(4)].repeat(below(3));
+        edit_the_file(&lapce, start..end, put_in);
+        // Asked for between the edit and its comparison.
+        go_to(&mut lapce, "a.txt", Some(line), true);
+        lapce.settle();
+        assert_is_of_the_sides(&lapce);
+        let lines = read_first_tab(&lapce, |tab| {
+            active_diff(tab)
+                .right
+                .doc()
+                .buffer
+                .with_untracked(|b| b.num_lines())
+        });
+        let now = seat(&lapce);
+        assert_eq!((now.side, now.line), (Side::Right, line.min(lines)), "{n}");
+    }
+}
+
+pub fn a_number_of_a_line_is_the_files_and_a_removed_line_says_so() {
+    let mut lapce = open_in_review(&["a.txt"]);
+    for wanted in [DiffView::Unified, DiffView::FullFile] {
+        show_as(&mut lapce, wanted);
+        // Below a removed line, in hidden lines, and in one that was added.
+        for line in [24, 90, 150] {
+            go_to(&mut lapce, "a.txt", Some(line), true);
+            let now = seat(&lapce);
+            assert_eq!((now.side, now.line), (Side::Right, line), "{wanted:?}");
+            assert!(status(&mut lapce).starts_with(&format!("Ln {line}, ")));
+            lapce.press_key("1", &[]);
+            lapce.type_keys("");
+        }
+        lapce.press_key("Escape", &[]);
+        lapce.type_keys("120");
+        lapce.press_key("G", &["shift"]);
+        lapce.settle();
+        let now = seat(&lapce);
+        assert_eq!((now.side, now.line), (Side::Right, 120), "120G");
+
+        put_caret_on(&mut lapce, Side::Left, 150, 3);
+        assert_eq!(status(&mut lapce).split(", Char").next(), {
+            Some("Ln 150 (removed), Col 4")
+        });
+    }
+    turn_off(&mut lapce);
+}
+
+fn with_a_server() -> Lapce {
+    let fixture = files(&["a.txt"], &["b.txt"]);
+    let script = Script::new()
+        .hover("told of a line")
+        .definition("b.txt", 41);
+    let mut lapce =
+        open_as(fixture.language_server(script), "a.txt", DiffView::Unified);
+    let fixture = lapce.fixture.clone();
+    lapce.wait_until("the server has the file", || {
+        let all = fixture.server_received();
+        all.iter().any(|m| m["method"] == "textDocument/didOpen")
+    });
+    turn_on(&mut lapce);
+    wait_for_the_answer(&mut lapce);
+    lapce
+}
+
+/// What the server was asked for, with the line, from 1.
+fn asked(lapce: &Lapce, method: &str) -> Vec<u64> {
+    let all = lapce.fixture.server_received();
+    all.iter()
+        .filter(|message| message["method"] == method)
+        .map(|message| message["params"]["position"]["line"].as_u64().unwrap() + 1)
+        .collect()
+}
+
+pub fn a_server_is_asked_for_the_files_line_and_not_from_a_removed_one() {
+    let mut lapce = with_a_server();
+    let definition = "textDocument/definition";
+    for (side, line) in [(Side::Right, 20), (Side::Right, 23)] {
+        put_caret_on(&mut lapce, side, line, 1);
+        let count = asked(&lapce, definition).len();
+        lapce.type_keys("gd");
+        wait_for_kind(&mut lapce, "b.txt", false);
+        assert_eq!(asked(&lapce, definition)[count..], [line as u64]);
+        send(&mut lapce, LapceWorkbenchCommand::JumpLocationBackward);
+        wait_for_kind(&mut lapce, "a.txt", true);
+        assert_eq!(front(&lapce), Front::Both);
+        let now = seat(&lapce);
+        assert_eq!((now.side, now.line), (side, line), "and back");
+    }
+
+    put_caret_on(&mut lapce, Side::Left, 20, 1);
+    let count = asked(&lapce, definition).len();
+    let nothing = "Nothing can be found from a removed line.";
+    lapce.type_keys("gd");
+    lapce.settle();
+    let outline = lapce.snapshot();
+    assert!(has_words(&outline, nothing), "{outline}");
+    for command in [
+        LapceWorkbenchCommand::FindReferences,
+        LapceWorkbenchCommand::GoToImplementation,
+        LapceWorkbenchCommand::ShowCallHierarchy,
+    ] {
+        lapce.press_key("ArrowRight", &[]);
+        lapce.settle();
+        assert!(!has_words(&lapce.snapshot(), nothing));
+        send(&mut lapce, command.clone());
+        lapce.settle();
+        assert!(has_words(&lapce.snapshot(), nothing), "{command:?}");
+    }
+    assert_eq!(asked(&lapce, definition).len(), count);
+    assert!(asked(&lapce, "textDocument/references").is_empty());
+
+    put_caret_on(&mut lapce, Side::Right, 23, 1);
+    send(&mut lapce, LapceWorkbenchCommand::FindReferences);
+    lapce.wait_until_app("the question", |lapce| {
+        asked(lapce, "textDocument/references") == [23]
+    });
+}
+
+pub fn unsaved_text_stays_with_the_tab_in_every_view() {
+    let mut lapce = open_as(files(&["a.txt"], &[]), "a.txt", DiffView::Unified);
+    show_as(&mut lapce, DiffView::SideBySide);
+    edit_the_file(&lapce, 0..0, "typed ".to_string());
+    lapce.settle();
+    let typed = format!("typed {}", text("a.txt", true));
+    let on_the_right = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| {
+            text_of(&active_diff(tab).right.doc()).to_string()
+        })
+    };
+    for view in [DiffView::Unified, DiffView::FullFile] {
+        show_as(&mut lapce, view);
+        assert!(active_editor_text(&lapce).contains("typed a.txt 1\n"));
+        assert_eq!(on_the_right(&lapce), typed);
+        close_focused_editor(&mut lapce);
+        let outline = lapce.snapshot();
+        assert!(has_node(&outline, "AlertDialog"), "{outline}");
+        give_answer(&mut lapce, "Cancel");
+    }
+
+    let mut lapce = restart(lapce);
+    is_open_as(&mut lapce, Front::Both);
+    assert_eq!(view(&lapce), DiffView::FullFile);
+    assert_eq!(on_the_right(&lapce), typed);
+    assert_is_of_the_sides(&lapce);
+    assert_eq!(on_disk(&lapce, "a.txt"), Some(text("a.txt", true)));
+    save(&mut lapce);
+    lapce.wait_until_app("the save", |lapce| {
+        on_disk(lapce, "a.txt").is_some_and(|text| text.starts_with("typed "))
+    });
+    assert_eq!(on_disk(&lapce, "a.txt"), Some(typed));
+}
+
+pub fn a_key_that_writes_in_one_column_offers_the_file() {
+    let fixture = files(&["a.txt", "b.txt"], &[]);
+    let mut lapce = open_as(fixture, "a.txt", DiffView::Unified);
+    for (name, side, line, wanted) in [
+        ("a.txt", Side::Right, 151, 151),
+        ("b.txt", Side::Left, 150, 149),
+    ] {
+        open_changes(&mut lapce, name);
+        wait_for_kind(&mut lapce, name, true);
+        is_open_as(&mut lapce, Front::Both);
+        lapce.focus_editor();
+        put_caret_on(&mut lapce, side, line, 2);
+        let before = active_editor_text(&lapce);
+        lapce.type_text("x");
+        lapce.settle();
+        assert_eq!(note(&lapce), Some(ReadOnly::OneColumn));
+        assert_eq!(active_editor_text(&lapce), before);
+        let height = seat(&lapce).y;
+        lapce.click_node("Button \"Open File\"");
+        wait_for_kind(&mut lapce, name, false);
+        let (now, y) = read_first_tab(&lapce, |tab| {
+            let editor = active(tab);
+            let offset = editor.cursor().with_untracked(|cursor| cursor.offset());
+            let line = editor.editor.line_of_offset(offset);
+            let view = editor.viewport().get_untracked();
+            (line + 1, line as f64 * line_height(&editor) - view.y0)
+        });
+        assert_eq!(now, wanted, "{side:?}");
+        if side == Side::Right {
+            assert!((y - height).abs() < 1.5, "{y} and not {height}");
+        }
+        lapce.type_text("x");
+        lapce.settle();
+        assert_ne!(active_editor_text(&lapce), text(name, true));
+    }
+}
+
+pub fn no_command_edits_in_one_column() {
+    let mut lapce = open_as(files(&["a.txt"], &[]), "a.txt", DiffView::FullFile);
+    for is_on in [false, true] {
+        if is_on {
+            turn_on(&mut lapce);
+            wait_for_the_answer(&mut lapce);
+            is_open_as(&mut lapce, Front::Both);
+        }
+        let outcomes = read_first_tab(&lapce, |tab| {
+            let editor = active(tab);
+            let diff = active_diff(tab);
+            let texts = || {
+                [&diff.left, &diff.right, &editor]
+                    .map(|editor| text_of(&editor.doc()).to_string())
+            };
+            let before = texts();
+            let mut outcomes = Vec::new();
+            for kind in commands() {
+                for cursor in cursors() {
+                    editor.find_focus.set(false);
+                    editor.cursor().set(cursor);
+                    tab.common.caret_note.set(None);
+                    run_on(&editor, &kind);
+                    let has_note = tab.common.caret_note.get_untracked().is_some();
+                    outcomes.push((kind.clone(), texts() == before, has_note));
+                }
+            }
+            outcomes
+        });
+        for (kind, is_as_before, has_note) in outcomes {
+            assert!(is_as_before, "{kind:?} edits, review {is_on}");
+            let wants_note = kind.on_text() != OnText::Keeps;
+            assert_eq!(has_note, wants_note, "{kind:?}, review {is_on}");
+        }
+    }
+}
+
+pub fn a_copy_over_both_sides_has_their_lines_alone() {
+    let mut lapce = open_in_review(&["a.txt"]);
+    show_as(&mut lapce, DiffView::Unified);
+    put_caret_on(&mut lapce, Side::Right, 19, 0);
+    for _ in 0..3 {
+        lapce.press_key("ArrowDown", &["shift"]);
+    }
+    lapce.press_command_key("c", &[]);
+    lapce.settle();
+    let copied =
+        read_first_tab(&lapce, |_| floem::Clipboard::get_contents().unwrap());
+    assert_eq!(copied, "a.txt 19\na.txt 20\na.txt new 20\n");
+
+    // Tab has no other side to go to.
+    let before = seat(&lapce);
+    lapce.press_key("Tab", &[]);
+    lapce.settle();
+    assert_eq!(seat(&lapce), before);
+}
+
+pub fn a_word_is_found_in_a_removed_line_too() {
+    let mut lapce = open_in_review(&["a.txt"]);
+    show_as(&mut lapce, DiffView::Unified);
+    put_caret_on(&mut lapce, Side::Right, 19, 0);
+    lapce.press_command_key("f", &[]);
+    lapce.settle();
+    lapce.type_text("txt 150");
+    lapce.press_key("Enter", &[]);
+    lapce.settle();
+    let now = seat(&lapce);
+    assert_eq!((now.side, now.line), (Side::Left, 150));
+}
+
+pub fn what_the_full_file_shows_is_hidden_again_after_it() {
+    let mut lapce = open_in_review(&["a.txt"]);
+    show_as(&mut lapce, DiffView::Unified);
+    put_caret_on(&mut lapce, Side::Right, 100, 0);
+    put_caret_on(&mut lapce, Side::Right, 20, 0);
+    let height =
+        |lapce: &Lapce| read_first_tab(lapce, |tab| active(tab).drawn_rows());
+    let before = height(&lapce);
+    show_as(&mut lapce, DiffView::FullFile);
+    assert_eq!(height(&lapce), 203);
+    show_as(&mut lapce, DiffView::Unified);
+    assert_eq!(height(&lapce), before);
+
+    // A caret that goes to a hidden line shows it in each view.
+    show_as(&mut lapce, DiffView::FullFile);
+    put_caret_on(&mut lapce, Side::Right, 60, 0);
+    show_as(&mut lapce, DiffView::Unified);
+    assert_eq!(seat(&lapce).line, 60);
+    assert_eq!(height(&lapce), before + 8);
+}
+
+pub fn a_text_of_any_shape_is_shown_in_one_column() {
+    let committed = [
+        ("no_end.txt", "one\ntwo"),
+        ("ends.txt", "one\r\ntwo\r\nthree\r\n"),
+        ("emptied.txt", "one\n"),
+        ("filled.txt", ""),
+        ("words.txt", "é\n\t漢字\n"),
+    ];
+    let mut fixture = Fixture::new();
+    for (name, text) in committed {
+        fixture = fixture.file(name, text);
+    }
+    let fixture = fixture.git(
+        "main",
+        &[
+            ("no_end.txt", "one\ntwo\nthree"),
+            ("ends.txt", "one\r\n2\r\nthree\r\n"),
+            ("emptied.txt", ""),
+            ("filled.txt", "one\n"),
+            ("words.txt", "e\n\t漢字\nlast"),
+        ],
+    );
+    let mut lapce = open_as(fixture, "no_end.txt", DiffView::Unified);
+    let column = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| {
+            text_of(&active(tab).doc()).to_string().replace('\r', "")
+        })
+    };
+    for (name, wanted) in [
+        ("no_end.txt", "one\ntwo\nthree"),
+        ("ends.txt", "one\ntwo\n2\nthree\n"),
+        ("emptied.txt", "one\n"),
+        ("filled.txt", "one\n"),
+        ("words.txt", "é\ne\n\t漢字\nlast\n"),
+    ] {
+        open_changes(&mut lapce, name);
+        lapce.wait_until_app(name, |lapce| {
+            read_first_tab(lapce, move |tab| {
+                let path = tab.main_split.active_path();
+                path.is_some_and(|path| path.ends_with(name))
+                    && active(tab)
+                        .doc()
+                        .both()
+                        .is_some_and(|both| both.is_current())
+            })
+        });
+        lapce.settle();
+        assert_eq!(column(&lapce), wanted, "{name}");
+        assert_is_of_the_sides(&lapce);
+        for key in ["End", "ArrowDown", "PageDown", "ArrowUp"] {
+            lapce.press_key(key, &[]);
+        }
+        lapce.settle();
+    }
+}
+
+pub fn the_view_is_the_window_tabs_and_is_there_after_a_restart() {
+    let mut lapce = open_in_review(&["a.txt"]);
+    show_as(&mut lapce, DiffView::Unified);
+    let folder = lapce.fixture.workspace().join("other");
+    std::fs::create_dir(&folder).unwrap();
+    lapce.with_app(move |app| {
+        use lapce_app::{command::WindowCommand, workspace::LapceWorkspace};
+        let windows = app.windows.get_untracked();
+        let window = windows.values().next().unwrap();
+        let workspace = LapceWorkspace {
+            path: Some(folder),
+            ..Default::default()
+        };
+        let command = WindowCommand::NewWorkspaceTab {
+            workspace,
+            end: true,
+        };
+        window.common.window_command.send(command);
+    });
+    lapce.settle();
+    let views = |lapce: &Lapce| {
+        lapce.with_app(|app| {
+            let windows = app.windows.get_untracked();
+            let tabs = windows.values().next().unwrap().window_tabs.get_untracked();
+            tabs.iter()
+                .map(|(_, tab)| tab.common.diff_view.get_untracked())
+                .collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(views(&lapce), [DiffView::Unified; 2], "the last one chosen");
+    show_as(&mut lapce, DiffView::FullFile);
+    let now = [DiffView::FullFile, DiffView::Unified];
+    assert_eq!(views(&lapce), now, "its own choice");
+    let mut lapce = restart(lapce);
+    lapce.settle();
+    assert_eq!(views(&lapce)[0], DiffView::FullFile);
+}
+
+pub fn a_file_from_the_list_in_one_column_becomes_the_file_with_review_off() {
+    let mut lapce = start(files(&["a.txt", "b.txt"], &[]));
+    turn_on(&mut lapce);
+    wait_for_the_answer(&mut lapce);
+    for name in ["a.txt", "b.txt"] {
+        with_first_tab(&mut lapce, |tab| tab.review.step(Step::Next));
+        wait_for_kind(&mut lapce, name, true);
+    }
+    lapce.focus_editor();
+    show_as(&mut lapce, DiffView::Unified);
+    turn_off(&mut lapce);
+    assert!(kinds(&lapce).iter().all(|is_diff| !is_diff));
+    press_the_button(&mut lapce);
+}
+
+/// The layouts are counted, as the time is another one on each machine.
+pub fn a_long_file_lays_out_what_is_shown_alone() {
+    let line = |n: usize, is_new: bool| match n % 10_000 {
+        500 if is_new => format!("new {n}\n"),
+        _ => format!("line {n}\n"),
+    };
+    let [old, new] =
+        [false, true].map(|is| (0..50_000).map(|n| line(n, is)).collect::<String>());
+    let fixture = Fixture::new()
+        .settings("[editor]\nwrap-style = \"editor-width\"\n")
+        .file("a.txt", &old)
+        .git("main", &[("a.txt", &new)]);
+    let mut lapce = open_as(fixture, "a.txt", DiffView::Unified);
+    let laid_out = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| {
+            let diff = active_diff(tab);
+            let count = |editor: &EditorData| {
+                let doc = editor.doc();
+                let rev = doc.cache_rev.get_untracked();
+                let config = editor.editor.config_id();
+                let lines = editor.editor.lines();
+                (0..=editor.editor.last_line())
+                    .filter(|line| {
+                        lines.try_get_text_layout(rev, config, *line).is_some()
+                    })
+                    .count()
+            };
+            [count(&active(tab)), count(&diff.left), count(&diff.right)]
+        })
+    };
+    let bound = |lapce: &Lapce, when: &str| {
+        let laid_out = laid_out(lapce);
+        assert!(laid_out.iter().all(|n| *n < 400), "{when}: {laid_out:?}");
+    };
+    bound(&lapce, "opened");
+    edit_the_file(&lapce, 0..0, "one more\n".to_string());
+    lapce.wait_until_app("the comparison", |lapce| {
+        read_first_tab(lapce, |tab| {
+            let both = active(tab).doc().both();
+            both.is_some_and(|both| both.is_current())
+        })
+    });
+    lapce.settle();
+    assert_is_of_the_sides(&lapce);
+    bound(&lapce, "after an edit");
+    show_as(&mut lapce, DiffView::SideBySide);
+    show_as(&mut lapce, DiffView::Unified);
+    bound(&lapce, "after the views");
+    with_first_tab(&mut lapce, |tab| {
+        active(tab).scroll_to().set(Some(Vec2::new(0.0, 400.0)));
+    });
+    lapce.settle();
+    bound(&lapce, "scrolled");
+}
+
+pub fn the_switch_shows_the_view_that_is_chosen() {
+    let mut lapce = open_as(files(&["a.txt"], &[]), "a.txt", DiffView::Unified);
+    for (name, wanted) in [
+        ("Side by Side", DiffView::SideBySide),
+        ("Full File", DiffView::FullFile),
+        ("Unified", DiffView::Unified),
+    ] {
+        lapce.click_node(&format!("Button \"{name}\""));
+        lapce.settle();
+        assert_eq!(view(&lapce), wanted);
+        let is_one = wanted != DiffView::SideBySide;
+        assert_eq!(front(&lapce) == Front::Both, is_one, "{name}");
+        // One switch, in a line that is as high with it as without.
+        let outline = lapce.snapshot();
+        assert_eq!(count_nodes(&outline, "Button \"Full File\""), 1);
+        // The path is there in each, to the left of it.
+        let button = find_node(&outline, "Button \"Side by Side\"").and_then(bounds);
+        let (x, y, ..) = button.unwrap();
+        let is_beside = |node: &&str| {
+            node.starts_with("Label value=\"a.txt\"")
+                && bounds(node).is_some_and(|at| at.0 < x && (at.1 - y).abs() < 10.0)
+        };
+        let paths = nodes(&outline).filter(is_beside).count();
+        assert_eq!(paths, if is_one { 1 } else { 2 }, "{name}: {outline}");
+    }
+}
+
+pub fn a_split_goes_on_with_the_same_lines_in_one_column() {
+    let mut lapce = open_in_review(&["a.txt"]);
+    show_as(&mut lapce, DiffView::FullFile);
+    put_caret_on(&mut lapce, Side::Right, 120, 1);
+    let before = seat(&lapce);
+    lapce.run_command("Split Vertical");
+    lapce.settle();
+    assert_eq!(front(&lapce), Front::Both);
+    assert_is_of_the_sides(&lapce);
+    let now = seat(&lapce);
+    assert_eq!((now.side, now.line, now.col), (before.side, before.line, 1));
+    let fronts = read_first_tab(&lapce, |tab| {
+        let diffs = tab.main_split.diff_editors.get_untracked();
+        diffs.values().map(|diff| diff.front()).collect::<Vec<_>>()
+    });
+    assert_eq!(fronts, [Front::Both; 2]);
+    lapce.press_key("s", &[]);
+    lapce.settle();
+    assert_eq!(front(&lapce), Front::Sides);
+}

@@ -4,8 +4,8 @@ use lapce_rpc::source_control::ReviewBase;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    debug::LapceBreakpoint, main_split::SplitInfo, panel::data::PanelInfo,
-    review::Reviewing,
+    debug::LapceBreakpoint, editor::unified::DiffView, main_split::SplitInfo,
+    panel::data::PanelInfo, review::Reviewing,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Hash)]
@@ -164,6 +164,8 @@ pub struct WorkspaceInfo {
     pub review_base: ReviewBase,
     #[serde(default)]
     pub reviewing: Option<Reviewing>,
+    #[serde(default)]
+    pub diff_view: Option<DiffView>,
 }
 
 fn automatic() -> ReviewBase {

@@ -16,7 +16,6 @@ use floem::{
 
 use super::{
     EditorData,
-    diff_lines::{Moved, moved_line},
     diff_rows::{DiffRows, Place, Side},
     view::after_layout,
 };
@@ -75,6 +74,9 @@ enum Going {
     After { leader: Side, to_caret: bool },
 }
 
+/// Where the lines of a side went, for a change of its text.
+pub type Moves = Option<Rc<dyn Fn(usize) -> usize>>;
+
 /// A row that stands in a view, by its line and its place in that.
 #[derive(Clone, Copy, Debug)]
 pub struct Row {
@@ -88,6 +90,8 @@ pub struct Row {
 #[derive(Clone)]
 pub struct DiffScroll {
     sides: [EditorData; 2],
+    /// The side that is shown without the other.
+    alone: Rc<Cell<Option<Side>>>,
     rows: Memo<Rc<DiffRows>>,
     going: RwSignal<Option<Going>>,
     /// Counts what is set in `going`, so that nobody looks after what has been given up.
@@ -109,7 +113,7 @@ pub struct DiffScroll {
     /// Set when changes have come, after which the rows can be as before.
     changes_came: RwSignal<()>,
     /// Where the lines went, for a change of the rows to those of another text.
-    pub moved: Rc<RefCell<[Moved; 2]>>,
+    pub moved: Rc<RefCell<[Moves; 2]>>,
     /// Set for a diff that opens at its first difference and has no views yet.
     is_to_open: Rc<Cell<bool>>,
     /// Set for a change of the rows after which the view does not keep its first line.
@@ -125,6 +129,7 @@ impl DiffScroll {
     ) -> Self {
         let scroll = Self {
             sides,
+            alone: Rc::default(),
             rows,
             going: cx.create_rw_signal(None),
             turn: Rc::default(),
@@ -146,6 +151,16 @@ impl DiffScroll {
         scroll
     }
 
+    /// Has one side be shown without the other, or both with `None`.
+    pub fn show_alone(&self, side: Option<Side>) {
+        self.alone.set(side);
+    }
+
+    /// The editor that is shown for a side, which is the other one if that is alone.
+    fn shown(&self, side: Side) -> &EditorData {
+        &self.sides[self.alone.get().unwrap_or(side) as usize]
+    }
+
     /// Gives up where the sides go and what they hold.
     pub fn stop(&self) {
         self.turn.set(self.turn.get() + 1);
@@ -157,7 +172,7 @@ impl DiffScroll {
     }
 
     fn view_origin(&self, side: Side) -> Point {
-        self.sides[side as usize]
+        self.shown(side)
             .viewport()
             .with_untracked(|viewport| viewport.origin())
     }
@@ -167,13 +182,12 @@ impl DiffScroll {
         let height = |side: &EditorData| {
             side.viewport().with_untracked(|viewport| viewport.height())
         };
-        height(&self.sides[0]).min(height(&self.sides[1]))
+        height(self.shown(Side::Left)).min(height(self.shown(Side::Right)))
     }
 
     fn scroll(&self, side: Side, to: Point) {
         self.quiet.set(0);
-        let side = &self.sides[side as usize];
-        side.scroll_to().set(Some(to.to_vec2()));
+        self.shown(side).scroll_to().set(Some(to.to_vec2()));
     }
 
     fn scroll_both(&self, top: f64) {
@@ -209,7 +223,7 @@ impl DiffScroll {
                 scroll.look(tries - 1);
             }
         };
-        if !after_layout(&self.sides[1], look) {
+        if !after_layout(self.shown(Side::Right), look) {
             self.going.set(None);
         }
     }
@@ -231,7 +245,7 @@ impl DiffScroll {
                 if to_caret && tries == TRIES =>
             {
                 self.quiet.set(0);
-                self.sides[leader as usize].show_caret.set(());
+                self.shown(leader).show_caret.set(());
                 false
             }
             Some(Going::After { leader, .. }) => {
@@ -256,6 +270,10 @@ impl DiffScroll {
                 .sides
                 .each_ref()
                 .map(|side| side.viewport().get().origin());
+            let now = match scroll.alone.get() {
+                Some(side) => [now[side as usize]; 2],
+                None => now,
+            };
             let before = before.unwrap_or_default();
             // What the old side says then has no line that stands level with one of the file.
             if scroll.sides[0].doc().is_unreadable.get() {
@@ -359,7 +377,7 @@ impl DiffScroll {
         let Some(row) = rows.changes().next() else {
             return;
         };
-        let line_height = self.sides[1].line_height();
+        let line_height = self.line_height();
         let fits = (row + ABOVE) as f64 * line_height <= height;
         let first = if fits { 0 } else { row.saturating_sub(ABOVE) };
         self.leave_carets();
@@ -368,6 +386,29 @@ impl DiffScroll {
         self.held.set(self.first_line(&rows, top, line_height));
         self.scroll_both(top);
         self.go(Going::ToDifference(top));
+    }
+
+    fn line_height(&self) -> f64 {
+        self.sides[1].line_height()
+    }
+
+    /// The first row in view.
+    pub fn first_row(&self) -> Option<Row> {
+        let view = self.view();
+        let held = match self.held.get() {
+            // Another one can be held, further down.
+            Some(held) if held.into_row >= 0.0 || view.is_empty() => held,
+            _ => {
+                let rows = self.held_in.borrow();
+                self.first_line(&rows, view.start, self.line_height())?
+            }
+        };
+        Some(Row {
+            side: held.side,
+            line: held.line,
+            index: held.index,
+            into_row: held.into_row,
+        })
     }
 
     /// Has the view go to where a row stands as told, or to the top without one.
@@ -383,7 +424,7 @@ impl DiffScroll {
                 at: 0.0,
                 is_short: false,
             }),
-            None => self.first_line(&rows, 0.0, self.sides[1].line_height()),
+            None => self.first_line(&rows, 0.0, self.line_height()),
         };
         self.held.set(held);
         self.held_in.replace(rows);
@@ -444,6 +485,12 @@ impl DiffScroll {
         if first == 0 && held.into_row <= 0.0 {
             return None;
         }
+        let row_of = |line, index, into_row| Row {
+            side: Side::Right,
+            line,
+            index,
+            into_row,
+        };
         (first..rows.height()).find_map(|row| {
             let into_row = if row == first { held.into_row } else { 0.0 };
             match rows.at(Side::Right, row) {
@@ -469,7 +516,7 @@ impl DiffScroll {
     /// The rows are those of the text the carets are in.
     fn carets_have_their_rows(&self) {
         let caret_moved = self.caret_moved.clone();
-        if !after_layout(&self.sides[1], move || caret_moved.set(None)) {
+        if !after_layout(self.shown(Side::Right), move || caret_moved.set(None)) {
             self.caret_moved.set(None);
         }
     }
@@ -548,7 +595,7 @@ impl DiffScroll {
         let is_there =
             |held: Held| held.into_row >= 0.0 && (held.at - top).abs() < ROUNDING;
         if !self.held.get().is_some_and(is_there) {
-            let line_height = self.sides[1].line_height();
+            let line_height = self.line_height();
             let rows = self.held_in.borrow();
             self.held.set(self.first_line(&rows, top, line_height));
         }
@@ -570,18 +617,19 @@ impl DiffScroll {
         &self,
         (before, height_before): (&DiffRows, f64),
         now: &DiffRows,
-        moved: &[Moved; 2],
+        moved: &[Moves; 2],
         leaves_view: bool,
     ) {
         // Line numbers of more digits can leave the text less width as soon as it is there.
         if let Some(Going::ToDifference(_)) = self.going.get_untracked() {
             return self.open_at_first_difference();
         }
-        let scale = self.sides[1].line_height() / height_before;
+        let scale = self.line_height() / height_before;
         let scaled = |held: Held| Held {
             into_row: held.into_row * scale,
             ..held
         };
+
         if leaves_view {
             self.held.set(None);
         } else if self.is_to_go.get() || self.view_height() <= 0.0 {
@@ -657,10 +705,11 @@ impl DiffScroll {
         &self,
         held: Held,
         rows: &DiffRows,
-        moved: &[Moved; 2],
+        moved: &[Moves; 2],
     ) -> Option<Held> {
         let Held { side, index, .. } = held;
-        let line = moved_line(&moved[side as usize], held.line);
+        let moves = &moved[side as usize];
+        let line = moves.as_ref().map_or(held.line, |to| to(held.line));
         let (line, at) = match rows.rows_or_bar(side, line) {
             Some(at) => (line, at),
             None => {
@@ -669,7 +718,7 @@ impl DiffScroll {
             }
         };
         let row = at.start + index.min(at.len() - 1);
-        let wanted = row as f64 * self.sides[1].line_height() + held.into_row;
+        let wanted = row as f64 * self.line_height() + held.into_row;
         let at = wanted.min(self.end(rows)).max(0.0);
         let is_short = wanted - at >= ROUNDING;
         Some(Held {
@@ -682,7 +731,7 @@ impl DiffScroll {
 
     /// How far a side that shows `rows` can be scrolled down.
     fn end(&self, rows: &DiffRows) -> f64 {
-        let side = &self.sides[1];
+        let side = self.shown(Side::Right);
         let style = side.editor.es;
         let last =
             match style.with_untracked(|style| style.scroll_beyond_last_line()) {

@@ -47,6 +47,10 @@ impl LapceIcons {
     pub const IMAGE_LOADING: &'static str = "image_loading";
     pub const IMAGE_ERROR: &'static str = "image_error";
 
+    pub const DIFF_SIDE_BY_SIDE: &'static str = "diff.side_by_side";
+    pub const DIFF_UNIFIED: &'static str = "diff.unified";
+    pub const DIFF_FULL_FILE: &'static str = "diff.full_file";
+
     pub const REVIEW: &'static str = "review.icon";
     pub const SCM: &'static str = "scm.icon";
     pub const SCM_DIFF_MODIFIED: &'static str = "scm.diff.modified";

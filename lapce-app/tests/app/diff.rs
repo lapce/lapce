@@ -23,7 +23,7 @@ use lapce_app::{
     doc::{Doc, DocContent, DocHistory},
     editor::{
         EditorData, EditorViewKind,
-        diff::DiffEditorData,
+        diff::{DiffEditorData, Front},
         diff_rows::{DiffRows, Place, Side},
     },
     editor_tab::EditorTabChild,
@@ -1503,12 +1503,17 @@ fn assert_scrolled_as_told(lapce: &mut Lapce, when: &str) {
         .filter(|text| text.0 + text.2 > sides.origin[0].x)
         .map(|text| text.1)
         .collect();
-    assert_eq!(tops.len(), 2, "{when}: two texts");
+    // A new or a deleted file has one column.
+    let shown = match diff_editor(lapce, |diff| diff.front()) {
+        Front::One(side) => vec![side as usize],
+        _ => vec![0, 1],
+    };
+    assert_eq!(tops.len(), shown.len(), "{when}: its texts");
     assert!(
-        (tops[0] - tops[1]).abs() < 0.1,
+        tops.iter().all(|top| (top - tops[0]).abs() < 0.1),
         "{when}: the sides are scrolled as one, {tops:?}"
     );
-    for (i, top) in tops.iter().enumerate() {
+    for (i, top) in shown.into_iter().zip(&tops) {
         let scrolled = sides.origin[i].y - top;
         assert!(
             (scrolled - sides.view[i].y0).abs() < 1.5,

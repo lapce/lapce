@@ -17,6 +17,7 @@ use lapce_core::{command::FocusCommand, cursor::CursorAffinity};
 use crate::{
     command::LapceWorkbenchCommand,
     config::{LapceConfig, color::LapceColor},
+    editor::diff::OnlyView,
     keypress::KeyPressData,
     review::Step,
     window_tab::{CommonData, WindowTabData},
@@ -31,6 +32,8 @@ pub enum ReadOnly {
     Deleted,
     /// The text is the old side of a difference, which takes no edit with review off either.
     Old,
+    /// The text is that of both sides of a difference.
+    OneColumn,
     /// The text is that of git's index, of a file that a sparse checkout leaves out.
     NotOnDisk,
 }
@@ -41,6 +44,7 @@ impl ReadOnly {
             ReadOnly::InReview => "Read only in review.",
             ReadOnly::Deleted => "Read only: this file is deleted.",
             ReadOnly::Old => "Read only: this is the old text.",
+            ReadOnly::OneColumn => "Read only in this view.",
             ReadOnly::NotOnDisk => "Read only: this file is not on disk.",
         }
     }
@@ -54,6 +58,10 @@ pub enum Why {
         step: Step,
         file: Option<PathBuf>,
     },
+    /// A difference has one view alone.
+    OnlyView(OnlyView),
+    /// The line is one of the old text, which no server knows.
+    RemovedLine,
 }
 
 impl Why {
@@ -67,6 +75,8 @@ impl Why {
                 step: Step::Previous,
                 ..
             } => "First change in this file.",
+            Why::OnlyView(why) => why.words(),
+            Why::RemovedLine => "Nothing can be found from a removed line.",
         }
     }
 }
@@ -237,6 +247,21 @@ impl IntoView for CaretNoteView {
             })
             .on_press(move || tab.turn_review_off(false))
         };
+        let open_file = {
+            let tab = tab.clone();
+            NoteButton::new(&tab.clone().common, move || {
+                let is_in_one_column =
+                    note.get()?.why == Why::ReadOnly(ReadOnly::OneColumn);
+                is_in_one_column.then(|| NoteAction {
+                    name: "Open File".to_string(),
+                    command: LapceWorkbenchCommand::GoToLocation.into(),
+                })
+            })
+            .on_press(move || {
+                tab.leave_caret_note();
+                tab.main_split.open_active_as_file();
+            })
+        };
         let go_on = NoteButton::new(&tab.clone().common, move || {
             let Why::NoChange { step, file } = note.get()?.why else {
                 return None;
@@ -258,7 +283,7 @@ impl IntoView for CaretNoteView {
             }
         });
         Stack::new()
-            .children((words, turn_off, go_on))
+            .children((words, turn_off, open_file, go_on))
             .on_event_stop(listener::LayoutChanged, move |_, event| {
                 size.set(event.new_box.size());
             })

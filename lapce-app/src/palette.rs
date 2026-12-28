@@ -707,7 +707,7 @@ impl PaletteData {
     fn get_lines(&self) {
         let editor = self.main_split.active_editor.get_untracked();
         let doc = match editor {
-            Some(editor) => editor.doc(),
+            Some(editor) => editor.file_doc(),
             None => {
                 return;
             }
@@ -853,7 +853,7 @@ impl PaletteData {
     fn get_document_symbols(&self) {
         let editor = self.main_split.active_editor.get_untracked();
         let doc = match editor {
-            Some(editor) => editor.doc(),
+            Some(editor) => editor.file_doc(),
             None => {
                 self.items.update(|items| items.clear());
                 return;
@@ -1206,7 +1206,7 @@ impl PaletteData {
             })
             .collect();
         if let Some(editor) = self.main_split.active_editor.get_untracked() {
-            let doc = editor.doc();
+            let doc = editor.file_doc();
             let language =
                 doc.syntax().with_untracked(|syntax| syntax.language.name());
             self.preselect_matching(&items, language);
@@ -1225,7 +1225,7 @@ impl PaletteData {
             })
             .collect();
         if let Some(editor) = self.main_split.active_editor.get_untracked() {
-            let doc = editor.doc();
+            let doc = editor.file_doc();
             let line_ending = doc.line_ending();
             self.preselect_matching(&items, line_ending.as_str());
         }
@@ -1430,7 +1430,7 @@ impl PaletteData {
                 PaletteItemContent::Line { line, .. } => {
                     let editor = self.main_split.active_editor.get_untracked();
                     let doc = match editor {
-                        Some(editor) => editor.doc(),
+                        Some(editor) => editor.file_doc(),
                         None => {
                             return;
                         }
@@ -1497,7 +1497,7 @@ impl PaletteData {
                 PaletteItemContent::DocumentSymbol { range, .. } => {
                     let editor = self.main_split.active_editor.get_untracked();
                     let doc = match editor {
-                        Some(editor) => editor.doc(),
+                        Some(editor) => editor.file_doc(),
                         None => {
                             return;
                         }
@@ -1555,7 +1555,7 @@ impl PaletteData {
                 PaletteItemContent::Language { name } => {
                     let editor = self.main_split.active_editor.get_untracked();
                     let doc = match editor {
-                        Some(editor) => editor.doc(),
+                        Some(editor) => editor.file_doc(),
                         None => {
                             return;
                         }
@@ -1581,7 +1581,7 @@ impl PaletteData {
                     else {
                         return;
                     };
-                    let doc = editor.doc();
+                    let doc = editor.file_doc();
 
                     doc.buffer.update(|buffer| {
                         buffer.set_line_ending(*kind);
@@ -1641,7 +1641,7 @@ impl PaletteData {
                     self.has_preview.set(true);
                     let editor = self.main_split.active_editor.get_untracked();
                     let doc = match editor {
-                        Some(editor) => editor.doc(),
+                        Some(editor) => editor.file_doc(),
                         None => {
                             return;
                         }
@@ -1684,7 +1684,7 @@ impl PaletteData {
                     self.has_preview.set(true);
                     let editor = self.main_split.active_editor.get_untracked();
                     let doc = match editor {
-                        Some(editor) => editor.doc(),
+                        Some(editor) => editor.file_doc(),
                         None => {
                             return;
                         }

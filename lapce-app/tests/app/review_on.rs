@@ -95,7 +95,7 @@ pub fn note(lapce: &Lapce) -> Option<ReadOnly> {
     read_first_tab(lapce, |tab| {
         match tab.common.caret_note.get_untracked()?.why {
             Why::ReadOnly(why) => Some(why),
-            Why::NoChange { .. } => None,
+            _ => None,
         }
     })
 }
@@ -122,7 +122,7 @@ fn state(editor: &EditorData) -> State {
 
 /// Every command an editor takes, but for those that take the editor itself away, save or go by
 /// what is found meanwhile.
-fn commands() -> Vec<CommandKind> {
+pub fn commands() -> Vec<CommandKind> {
     let is_left_out = |command: &FocusCommand| {
         matches!(
             command,
@@ -154,7 +154,7 @@ fn commands() -> Vec<CommandKind> {
 }
 
 /// A caret in the second line, a selection over two lines, and the same caret in normal mode.
-fn cursors() -> [Cursor; 3] {
+pub fn cursors() -> [Cursor; 3] {
     let at = TEXT.find("words").unwrap();
     let caret = Selection::caret(at, CursorAffinity::Backward);
     let region = Selection::region(at, at + 9, CursorAffinity::Backward);
@@ -170,7 +170,7 @@ fn cursors() -> [Cursor; 3] {
     .map(|mode| Cursor::new(mode, None, None))
 }
 
-fn run_on(editor: &EditorData, kind: &CommandKind) {
+pub fn run_on(editor: &EditorData, kind: &CommandKind) {
     let command = LapceCommand {
         kind: kind.clone(),
         data: None,

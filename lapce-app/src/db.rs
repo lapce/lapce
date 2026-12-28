@@ -14,6 +14,7 @@ use sha2::{Digest, Sha256};
 use crate::{
     app::{AppData, AppInfo},
     doc::DocInfo,
+    editor::unified::DiffView,
     panel::{data::PanelOrder, kind::PanelKind},
     window::{WindowData, WindowInfo},
     window_tab::WindowTabData,
@@ -25,6 +26,7 @@ const WINDOW: &str = "window";
 const WORKSPACE_INFO: &str = "workspace_info";
 const WORKSPACE_FILES: &str = "workspace_files";
 const PANEL_ORDERS: &str = "panel_orders";
+const DIFF_VIEW: &str = "diff_view";
 const DISABLED_VOLTS: &str = "disabled_volts";
 const RECENT_WORKSPACES: &str = "recent_workspaces";
 
@@ -36,6 +38,7 @@ pub enum SaveEvent {
     DisabledVolts(Vec<VoltID>),
     WorkspaceDisabledVolts(Arc<LapceWorkspace>, Vec<VoltID>),
     PanelOrder(PanelOrder),
+    DiffView(DiffView),
     /// Answered once every event sent before it is written.
     #[cfg(feature = "test-support")]
     Written(Sender<()>),
@@ -127,6 +130,11 @@ impl LapceDb {
                         #[cfg(feature = "test-support")]
                         SaveEvent::Written(reply) => {
                             let _ = reply.send(());
+                        }
+                        SaveEvent::DiffView(view) => {
+                            if let Err(err) = local_db.insert_diff_view(view) {
+                                tracing::error!("{:?}", err);
+                            }
                         }
                         SaveEvent::PanelOrder(order) => {
                             if let Err(err) = local_db.insert_panel_orders(&order) {
@@ -411,6 +419,25 @@ impl LapceDb {
         }
 
         Ok(panel_orders)
+    }
+
+    /// The view that was last chosen for differences in any window.
+    pub fn get_diff_view(&self) -> DiffView {
+        let view = std::fs::read_to_string(self.folder.join(DIFF_VIEW)).ok();
+        view.and_then(|view| serde_json::from_str(&view).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save_diff_view(&self, view: DiffView) {
+        if let Err(err) = self.save_tx.send(SaveEvent::DiffView(view)) {
+            tracing::error!("{:?}", err);
+        }
+    }
+
+    fn insert_diff_view(&self, view: DiffView) -> Result<()> {
+        let view = serde_json::to_string(&view)?;
+        std::fs::write(self.folder.join(DIFF_VIEW), view)?;
+        Ok(())
     }
 
     pub fn save_panel_orders(&self, order: PanelOrder) {

@@ -55,7 +55,11 @@ use lapce_rpc::{
 use lsp_types::CodeLens;
 
 use super::{
-    DocSignal, EditorData, first_line::keep_first_line, gutter::editor_gutter_view,
+    DocSignal, EditorData,
+    diff_rows::Side,
+    diff_tab::ViewSwitch,
+    first_line::keep_first_line,
+    gutter::{NUMBERS_APART, editor_gutter_view},
     reading::block_of,
 };
 use crate::{
@@ -1466,6 +1470,9 @@ pub fn editor_container_view(
         });
 
     let main_split = window_tab_data.main_split.clone();
+    let view_switch = editor
+        .with_untracked(|editor| main_split.diff_that_ends_with(editor))
+        .map(|diff| ViewSwitch::new(window_tab_data.clone(), diff));
     let editors = main_split.editors;
     let scratch_docs = main_split.scratch_docs;
     let find_editor = main_split.find_editor;
@@ -1479,7 +1486,20 @@ pub fn editor_container_view(
 
     Stack::new()
         .children((
-            editor_breadcrumbs(workspace, editor.get_untracked(), config),
+            Stack::horizontal()
+                .children((editor_breadcrumbs(
+                    workspace,
+                    editor.get_untracked(),
+                    config,
+                )
+                .style(|s| s.flex_grow(1.0).flex_basis(0.0).min_width(0.0)),))
+                .children(Vec::from_iter(view_switch))
+                .style(move |s| {
+                    let is_shown = config.get().editor.show_bread_crumbs;
+                    s.width_full()
+                        .items_center()
+                        .apply_if(!is_shown, |s| s.hide())
+                }),
             Stack::new()
                 .children((
                     editor_gutter(window_tab_data.clone(), editor),
@@ -1582,7 +1602,9 @@ fn editor_gutter_breakpoint_view(
             //     / config.get_untracked().editor.line_height() as f64)
             //     .floor() as usize
             //     + i;
-            let doc = doc.get_untracked();
+            let Some((doc, line)) = doc.get_untracked().file_line(line) else {
+                return;
+            };
             let offset = doc.buffer.with_untracked(|b| b.offset_of_line(line));
             if let Some(path) = doc.content.get_untracked().path() {
                 let path_breakpoints = breakpoints
@@ -1715,7 +1737,10 @@ fn editor_gutter_breakpoints(
                         move || {
                             let e_data = e_data.get();
                             let doc = e_data.doc_signal().get();
-                            let content = doc.content.get();
+                            doc.buffer.track();
+                            let both = doc.both();
+                            let of = both.as_ref().map(|both| both.doc(Side::Right));
+                            let content = of.unwrap_or(&doc).content.get();
                             let breakpoints = if let Some(path) = content.path() {
                                 breakpoints
                                     .with(|b| b.get(path).cloned())
@@ -1723,7 +1748,13 @@ fn editor_gutter_breakpoints(
                             } else {
                                 Default::default()
                             };
-                            breakpoints.into_iter()
+                            let drawn_at = move |line| match &both {
+                                Some(both) => both.table.line_of(Side::Right, line),
+                                None => Some(line),
+                            };
+                            breakpoints.into_iter().filter_map(move |(line, b)| {
+                                Some((drawn_at(line)?, b))
+                            })
                         },
                         move |(line, b)| (*line, b.active),
                         move |(line, breakpoint)| {
@@ -2105,7 +2136,15 @@ fn editor_gutter(
                         .style(move |s| s.width(icon_total_width() * 2.0 - 8.0)),
                     Label::new(move || {
                         let doc = doc.get();
-                        doc.buffer.with(|b| b.last_line() + 1).to_string()
+                        let lines = doc.buffer.with(|b| b.last_line() + 1);
+                        match doc.both() {
+                            Some(both) => both.most_lines().to_string().repeat(2),
+                            None => lines.to_string(),
+                        }
+                    }),
+                    Empty::new().style(move |s| {
+                        let is_of_both = doc.get().is_of_both();
+                        s.width(if is_of_both { NUMBERS_APART } else { 0.0 })
                     }),
                     Empty::new().style(move |s| s.width(gutter_padding_right.get())),
                 ))
@@ -2161,10 +2200,10 @@ fn editor_breadcrumbs(
     let doc_path = Memo::new(move |_| {
         let doc = doc.get();
         let content = doc.content.get();
-        if let DocContent::History(history) = &content {
-            Some(history.path.clone())
-        } else {
-            content.path().cloned()
+        match &content {
+            DocContent::History(history) => Some(history.path.clone()),
+            DocContent::Both { path } => Some(path.clone()),
+            _ => content.path().cloned(),
         }
     });
     Stack::new()
@@ -2263,7 +2302,7 @@ fn editor_breadcrumbs(
             }),
         )
         .style(move |s| {
-            let config = config.get_untracked();
+            let config = config.get();
             let line_height = config.editor.line_height();
             s.items_center()
                 .width_full()

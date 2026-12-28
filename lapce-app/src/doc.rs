@@ -82,7 +82,10 @@ use crate::{
     completion::{CompletionData, CompletionStatus},
     config::{LapceConfig, color::LapceColor},
     diagnostics::{DiagnosticData, Diagnostics, EditorDiagnostic},
-    editor::{EditorData, compute_screen_lines, gutter::FoldingRanges},
+    editor::{
+        EditorData, compute_screen_lines, diff_rows::Side, gutter::FoldingRanges,
+        unified::Both,
+    },
     find::{Find, FindProgress, FindResult},
     focus_target::FocusedField,
     history::DocumentHistory,
@@ -150,6 +153,8 @@ pub enum DocContent {
     History(DocHistory),
     /// A new file which doesn't exist in the file system
     Scratch { id: BufferId, name: String },
+    /// Both sides of a difference as one text. `path` is that of the new side.
+    Both { path: PathBuf },
 }
 
 impl DocContent {
@@ -167,6 +172,7 @@ impl DocContent {
             DocContent::Local => false,
             DocContent::History(_) => true,
             DocContent::Scratch { .. } => false,
+            DocContent::Both { .. } => true,
         }
     }
 
@@ -175,7 +181,7 @@ impl DocContent {
             DocContent::File { path, .. } => Some(path),
             DocContent::Local => None,
             DocContent::History(_) => None,
-            DocContent::Scratch { .. } => None,
+            DocContent::Scratch { .. } | DocContent::Both { .. } => None,
         }
     }
 
@@ -310,6 +316,8 @@ pub struct Doc {
     pub was_on_disk: Rc<Cell<bool>>,
     /// Whether the text of the commit cannot be read, so that the document says why instead.
     pub is_unreadable: Rc<Cell<bool>>,
+    /// Whether the commit has no such file.
+    pub is_absent: Rc<Cell<bool>>,
     /// Whether the file has changed on disk to what this text does not come from. No save writes
     /// over that unasked.
     pub changed_on_disk: RwSignal<bool>,
@@ -351,6 +359,9 @@ pub struct Doc {
     histories: RwSignal<im::HashMap<String, DocumentHistory>>,
     pub head_changes: RwSignal<im::Vector<DiffLines>>,
 
+    /// What a text of both sides of a difference is made of.
+    both: Rc<RefCell<Option<Rc<Both>>>>,
+
     line_styles: Rc<RefCell<LineStyles>>,
     pub parser: Rc<RefCell<BracketParser>>,
 
@@ -364,7 +375,7 @@ pub struct Doc {
     /// The diagnostics for the document
     pub diagnostics: DiagnosticData,
 
-    editors: Editors,
+    pub editors: Editors,
     pub common: Rc<CommonData>,
 
     pub document_symbol_data: RwSignal<Option<SymbolData>>,
@@ -388,6 +399,7 @@ impl Doc {
             buffer_id: BufferId::next(),
             buffer: cx.create_rw_signal(Buffer::new("")),
             syntax: cx.create_rw_signal(syntax),
+            both: Rc::default(),
             line_styles: Rc::new(RefCell::new(HashMap::new())),
             parser: Rc::new(RefCell::new(BracketParser::new(
                 String::new(),
@@ -410,6 +422,7 @@ impl Doc {
             deleted: cx.create_rw_signal(false),
             was_on_disk: Default::default(),
             is_unreadable: Default::default(),
+            is_absent: Default::default(),
             changed_on_disk: cx.create_rw_signal(false),
             text_from: Default::default(),
             kept: Default::default(),
@@ -449,6 +462,7 @@ impl Doc {
             buffer_id: BufferId::next(),
             buffer: cx.create_rw_signal(Buffer::new("")),
             syntax: cx.create_rw_signal(Syntax::plaintext()),
+            both: Rc::default(),
             line_styles: Rc::new(RefCell::new(HashMap::new())),
             parser: Rc::new(RefCell::new(BracketParser::new(
                 String::new(),
@@ -474,6 +488,7 @@ impl Doc {
             deleted: cx.create_rw_signal(false),
             was_on_disk: Default::default(),
             is_unreadable: Default::default(),
+            is_absent: Default::default(),
             changed_on_disk: cx.create_rw_signal(false),
             text_from: Default::default(),
             kept: Default::default(),
@@ -554,6 +569,7 @@ impl Doc {
                         Err(err) => OldText::Unreadable(err.message),
                     };
                     let was_unreadable = doc.is_unreadable.replace(false);
+                    doc.is_absent.set(matches!(content, OldText::Absent));
                     let text = match content {
                         OldText::Text(text) => text,
                         OldText::Absent => String::new(),
@@ -609,6 +625,7 @@ impl Doc {
             buffer_id: BufferId::next(),
             buffer: cx.create_rw_signal(Buffer::new("")),
             syntax: cx.create_rw_signal(syntax),
+            both: Rc::default(),
             line_styles: Rc::new(RefCell::new(HashMap::new())),
             parser: Rc::new(RefCell::new(BracketParser::new(
                 String::new(),
@@ -632,6 +649,7 @@ impl Doc {
             deleted: cx.create_rw_signal(false),
             was_on_disk: Default::default(),
             is_unreadable: Default::default(),
+            is_absent: Default::default(),
             changed_on_disk: cx.create_rw_signal(false),
             text_from: Default::default(),
             kept: Default::default(),
@@ -1053,20 +1071,18 @@ impl Doc {
 
     /// Moves the carets, selections and snippet placeholders of every editor on this document
     /// with its text. The editor that made the change sets its own cursor after this.
+    pub fn editors_on_it(&self) -> Vec<EditorData> {
+        let is_on_it = |editor: &&EditorData| {
+            let doc = editor.try_doc_untracked();
+            doc.is_some_and(|doc| doc.buffer_id == self.buffer_id)
+        };
+        self.editors.with_editors_untracked(|editors| {
+            editors.values().filter(is_on_it).cloned().collect()
+        })
+    }
+
     fn move_carets(&self, change: &Change) {
-        let editors: Vec<EditorData> =
-            self.editors.with_editors_untracked(|editors| {
-                editors
-                    .values()
-                    .filter(|editor| {
-                        editor
-                            .try_doc_untracked()
-                            .is_some_and(|doc| doc.buffer_id == self.buffer_id)
-                    })
-                    .cloned()
-                    .collect()
-            });
-        for editor in editors {
+        for editor in self.editors_on_it() {
             editor
                 .first_line
                 .move_along(|offset| change.new_offset(offset, true));
@@ -1353,6 +1369,13 @@ impl Doc {
     /// This caches the result if possible.
     pub fn line_style(&self, line: usize) -> Arc<Vec<LineStyle>> {
         if self.line_styles.borrow().get(&line).is_none() {
+            if self.is_of_both() {
+                let styles = self.origin_of(line);
+                let styles = styles.map(|(doc, line)| doc.line_style(line));
+                let styles = styles.unwrap_or_default();
+                self.line_styles.borrow_mut().insert(line, styles.clone());
+                return styles;
+            }
             let styles = self.styles();
 
             let line_styles = styles
@@ -1367,6 +1390,111 @@ impl Doc {
                 .insert(line, Arc::new(line_styles));
         }
         self.line_styles.borrow().get(&line).cloned().unwrap()
+    }
+
+    /// Runs `f`, for a text of both sides of a difference once that is of what they have now.
+    pub fn when_both_are_current(
+        self: Rc<Self>,
+        cx: Scope,
+        f: impl FnOnce() + 'static,
+    ) {
+        if self.both().is_none_or(|both| both.is_current()) {
+            return f();
+        }
+        let f = Cell::new(Some(f));
+        cx.create_effect(move |_| {
+            self.buffer.with(|_| {});
+            if self.both().is_none_or(|both| both.is_current())
+                && let Some(f) = f.take()
+            {
+                Effect::untrack(f);
+            }
+        });
+    }
+
+    pub fn is_of_both(&self) -> bool {
+        self.both.borrow().is_some()
+    }
+
+    /// The two texts that this one is made of, if it is of both sides of a difference.
+    pub fn both(&self) -> Option<Rc<Both>> {
+        self.both.borrow().clone()
+    }
+
+    /// The text of a side that a line of the text of both is drawn as, and its line there. None
+    /// while that side has gone on to another text.
+    fn origin_of(&self, line: usize) -> Option<(Rc<Doc>, usize)> {
+        let both = self.both()?;
+        let (side, line) = both.table.place(line).filter(|_| both.is_current())?;
+        Some((both.doc(side).clone(), line))
+    }
+
+    /// The file's text that has a line of this one, and the line there. None for a removed one.
+    pub fn file_line(self: Rc<Self>, line: usize) -> Option<(Rc<Doc>, usize)> {
+        if !self.is_of_both() {
+            return Some((self, line));
+        }
+        self.origin_of(line)
+            .filter(|(doc, _)| doc.file_path().is_some())
+    }
+
+    /// Goes on with the text that `both` is of. `line_now` tells where a line of the text before is
+    /// in that.
+    pub fn show_both(&self, both: Rc<Both>, line_now: &dyn Fn(usize) -> usize) {
+        let text = |buffer: &Buffer| buffer.text().clone();
+        let before = self.buffer.with_untracked(text);
+        Effect::batch(|| {
+            let after = both.text();
+            self.both.replace(Some(both.clone()));
+            let indent = both
+                .doc(Side::Right)
+                .buffer
+                .with_untracked(Buffer::indent_style);
+            self.loaded_buffer(|buffer| {
+                buffer.reload(after, true);
+                buffer.detect_indent(|| indent);
+            });
+            let after = self.buffer.with_untracked(text);
+            let new_offset = |offset: usize| {
+                let line = before.line_of_offset(offset);
+                let col = offset - before.offset_of_line(line);
+                let line = line_now(line).min(after.last_line());
+                let end = after.line_end_offset(line, true);
+                let offset = (after.offset_of_line(line) + col).min(end);
+                offset_within(&after, offset)
+            };
+            for editor in self.editors_on_it() {
+                let mut cursor = editor.cursor().get_untracked();
+                move_cursor(&mut cursor, new_offset);
+                editor.move_caret_along(cursor);
+            }
+            self.find_result
+                .occurrences
+                .update(|found| move_selection(found, new_offset));
+            self.find_result.reset();
+            self.clear_style_cache();
+        });
+    }
+
+    /// Lets go of both sides, whose documents can be closed then.
+    pub fn show_neither(&self) {
+        Effect::batch(|| {
+            self.both.replace(None);
+            self.loaded_buffer(|buffer| buffer.reload(Rope::from(""), true));
+            for editor in self.editors_on_it() {
+                let modal = editor.is_modal();
+                editor.move_caret_along(Cursor::origin(modal));
+            }
+            self.find_result.reset();
+            self.clear_style_cache();
+        });
+    }
+
+    /// Draws the lines of both sides again, as they are drawn there now.
+    pub fn renew_both(&self) {
+        if self.both().is_some_and(|both| both.is_current()) {
+            self.clear_style_cache();
+        }
     }
 
     /// Asks the servers that run now for all that a server gives when asked. What none of them
@@ -2435,10 +2563,22 @@ impl Document for Doc {
 impl DocumentPhantom for Doc {
     fn phantom_text(
         &self,
-        _: EditorId,
-        _: &EditorStyle,
+        edid: EditorId,
+        style: &EditorStyle,
         line: usize,
     ) -> PhantomTextLine {
+        if self.is_of_both() {
+            let origin = self.origin_of(line);
+            let origin =
+                origin.map(|(doc, line)| doc.phantom_text(edid, style, line));
+            let mut text = origin.map(|line| line.text).unwrap_or_default();
+            // What is about to be typed there is not for here.
+            text.retain(|text| {
+                use PhantomTextKind::{Diagnostic, InlayHint};
+                matches!(text.kind, Diagnostic | InlayHint)
+            });
+            return PhantomTextLine { text };
+        }
         let config = &self.common.config.get_untracked();
 
         let (start_offset, end_offset) = self.buffer.with_untracked(|buffer| {
@@ -2741,8 +2881,12 @@ impl DocStyling {
     ) {
         let config = self.config.get_untracked();
         let phantom_text = self.doc.phantom_text(edid, style, line);
-        if let Some(bracket_styles) = self.doc.parser.borrow().bracket_pos.get(&line)
-        {
+        let origin = self.doc.origin_of(line);
+        let (doc, line) = match &origin {
+            Some((doc, line)) => (doc, *line),
+            None => (&self.doc, line),
+        };
+        if let Some(bracket_styles) = doc.parser.borrow().bracket_pos.get(&line) {
             for bracket_style in bracket_styles.iter() {
                 if let Some(fg_color) = bracket_style.style.fg_color.as_ref() {
                     if let Some(fg_color) = config.style_color(fg_color) {
@@ -2881,6 +3025,11 @@ impl Styling for DocStyling {
             });
         layout_line.extra_style.extend(phantom_styles);
 
+        let origin = doc.origin_of(line);
+        let (doc, line) = match &origin {
+            Some((doc, line)) => (doc, *line),
+            None => (doc, line),
+        };
         let on_line: Vec<_> = doc.buffer.with_untracked(|buffer| {
             let offsets = offsets_of_line(buffer, line);
             let of_line = |diagnostic: &EditorDiagnostic| {
@@ -3066,24 +3215,27 @@ fn extra_styles_for_range(
     styles.into_iter()
 }
 
-fn move_cursor(cursor: &mut Cursor, new_offset: impl Fn(usize) -> usize) {
-    let move_selection = |selection: &mut Selection| {
-        let Some(last) = selection.last_inserted().cloned() else {
-            return;
-        };
-        let others = selection.regions().iter().filter(|region| **region != last);
-        let mut moved = Selection::new();
-        // The region added last is the main one.
-        for region in others.chain([&last]) {
-            moved.add_region(SelRegion::new(
-                new_offset(region.start),
-                new_offset(region.end),
-                region.affinity,
-                region.horiz.clone(),
-            ));
-        }
-        *selection = moved;
+fn move_selection(selection: &mut Selection, new_offset: impl Fn(usize) -> usize) {
+    let Some(last) = selection.last_inserted().cloned() else {
+        return;
     };
+    let others = selection.regions().iter().filter(|region| **region != last);
+    let mut moved = Selection::new();
+    // The region added last is the main one.
+    for region in others.chain([&last]) {
+        moved.add_region(SelRegion::new(
+            new_offset(region.start),
+            new_offset(region.end),
+            region.affinity,
+            region.horiz.clone(),
+        ));
+    }
+    *selection = moved;
+}
+
+fn move_cursor(cursor: &mut Cursor, new_offset: impl Fn(usize) -> usize) {
+    let move_selection =
+        |selection: &mut Selection| move_selection(selection, &new_offset);
     match &mut cursor.mode {
         CursorMode::Normal { offset, .. } => *offset = new_offset(*offset),
         CursorMode::Visual { start, end, .. } => {
