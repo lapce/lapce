@@ -1131,6 +1131,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_drag_of_another_selection_leaves_the_first", crate::drag_selection::a_drag_of_another_selection_leaves_the_first),
     Test::headless_only("a_drag_in_visual_mode_goes_on_by_words_and_lines", crate::drag_selection::a_drag_in_visual_mode_goes_on_by_words_and_lines),
     Test::headless_only("wrapped_text_does_not_scroll_sideways", wrapped::wrapped_text_does_not_scroll_sideways),
+    Test::headless_only("the_caret_at_a_rows_end_is_beside_the_scroll_bar", wrapped::the_caret_at_a_rows_end_is_beside_the_scroll_bar),
     Test::headless_only("wrapped_text_ends_before_the_scroll_bar", wrapped::wrapped_text_ends_before_the_scroll_bar),
     Test::headless_only("wrapped_text_is_as_high_as_the_rows_that_are_known", wrapped::wrapped_text_is_as_high_as_the_rows_that_are_known),
     Test::headless_only("a_caret_line_below_the_view_counts_with_all_its_rows", wrapped::a_caret_line_below_the_view_counts_with_all_its_rows),

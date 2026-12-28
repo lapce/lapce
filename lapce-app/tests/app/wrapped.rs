@@ -91,6 +91,44 @@ pub fn wrapped_text_ends_before_the_scroll_bar() {
     }
 }
 
+/// In the narrow windows the view is narrower than any text is wrapped at, and scrolls sideways.
+pub fn the_caret_at_a_rows_end_is_beside_the_scroll_bar() {
+    let text = format!("{}\n{}\n", "i".repeat(30), "some words ".repeat(3));
+    let mut lapce = Lapce::start(
+        Fixture::new()
+            .file("a.txt", &text)
+            .settings("[editor]\nwrap-width = 120\n"),
+    );
+    open_confirmed(&mut lapce, "a.txt");
+    let file = lapce.fixture.profile().join("config/settings.toml");
+    let base = std::fs::read_to_string(&file).unwrap();
+    let mut wrong = Vec::new();
+    for style in ["editor-width", "wrap-width", "none"] {
+        let set = format!("[editor]\nwrap-style = \"{style}\"\n");
+        std::fs::write(&file, base.replacen("[editor]\n", &set, 1)).unwrap();
+        read_first_tab(&lapce, |tab| tab.reload_config());
+        for width in [340, 700] {
+            resized_window_layout(&mut lapce, width, 700);
+            lapce.settle();
+            for offset in 0..text.len() {
+                in_editor(&lapce, move |editor| {
+                    editor.cursor().update(|cursor| {
+                        let affinity = CursorAffinity::Backward;
+                        cursor.set_offset(offset, affinity, false, false)
+                    });
+                });
+                lapce.settle();
+                let (x, _) = in_editor(&lapce, caret_out_of_view);
+                // A scroll goes by whole pixels.
+                if x > 0.5 {
+                    wrong.push((style, width, offset, x));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} out of view: {wrong:?}", wrong.len());
+}
+
 /// How high the content is, and how high it is with the rows that are known.
 fn heights(lapce: &Lapce) -> (f64, f64) {
     in_editor(lapce, |editor| {

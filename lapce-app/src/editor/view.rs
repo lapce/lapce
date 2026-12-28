@@ -98,6 +98,12 @@ fn right_of_text(editor: &EditorData) -> f64 {
     }
 }
 
+/// The least width of text that is wrapped at the view's: in a narrower one it scrolls sideways,
+/// and the caret at a row's end is before the scroll bar then too.
+fn least_wrapped_width(editor: &EditorData) -> f64 {
+    MIN_WRAPPED_WIDTH as f64 + right_of_text(editor) - TEXT_FROM
+}
+
 fn editor_wrap(config: &LapceConfig) -> WrapMethod {
     match config.editor.wrap_style {
         WrapStyle::None => WrapMethod::None,
@@ -1194,7 +1200,7 @@ fn editor_content_size(e_data: &EditorData, viewport_size: Size) -> (f64, f64) {
 
     let width = if wrapped {
         // The text is as wide as its place, which the view's parent gives.
-        MIN_WRAPPED_WIDTH as f64
+        least_wrapped_width(e_data)
     } else if is_local {
         editor.max_line_width() + 10.0
     } else {
@@ -2307,7 +2313,7 @@ fn editor_content(
                     if wrapped {
                         s.inset_left(TEXT_FROM)
                             .inset_right(0.0)
-                            .min_width(MIN_WRAPPED_WIDTH)
+                            .min_width(e_data.with_untracked(least_wrapped_width))
                     } else {
                         s.margin_left(TEXT_FROM).min_width_full()
                     }
