@@ -2717,15 +2717,44 @@ impl EditorData {
         }
     }
 
+    /// Replaces the match that the caret or the selection's start is at, or else the next one, and
+    /// goes to the one after it.
     pub fn replace_next(&self, text: &str) {
-        let offset = self.cursor().with_untracked(|c| c.offset());
-        let buffer = self.doc().buffer.with_untracked(|buffer| buffer.clone());
-        let next = self.common.find.next(buffer.text(), offset, false, true);
-
-        if let Some((start, end)) = next {
-            let selection = Selection::region(start, end, CursorAffinity::Backward);
-            self.do_edit(&selection, &[(selection.clone(), text)]);
-        }
+        let find = &self.common.find;
+        let Some(search) = find.search_string.get_untracked() else {
+            return;
+        };
+        let offset = self.cursor().with_untracked(|cursor| match &cursor.mode {
+            CursorMode::Insert(selection) => selection.min_offset(),
+            _ => cursor.offset(),
+        });
+        let found = Find::find(
+            &self.doc().buffer.with_untracked(|b| b.text().clone()),
+            &search,
+            find.case_matching.get_untracked(),
+            find.whole_words.get_untracked(),
+        );
+        let found = found.regions();
+        let at = found
+            .iter()
+            .position(|region| region.start >= offset || region.end > offset)
+            .unwrap_or(0);
+        let Some(region) = found.get(at) else {
+            return;
+        };
+        let (start, end) = (region.start, region.end);
+        let selection = Selection::region(start, end, CursorAffinity::Backward);
+        self.do_edit(&selection, &[(selection.clone(), text)]);
+        let next = match found.get(at + 1) {
+            Some(next) => next.start - end + start + text.len(),
+            None if at > 0 => found[0].start,
+            None => return,
+        };
+        self.run_move_command(
+            &lapce_core::movement::Movement::Offset(next),
+            None,
+            Modifiers::empty(),
+        );
     }
 
     pub fn replace_all(&self, text: &str) {

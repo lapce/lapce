@@ -1423,6 +1423,16 @@ impl WindowTabData {
             ToggleProblemFocus => {
                 self.toggle_panel_focus(PanelKind::Problem);
             }
+            ReplaceNext => {
+                let main_split = &self.main_split;
+                let editor = main_split.active_editor.get_untracked();
+                if let Some(editor) = editor
+                    && self.common.find.visual.get_untracked()
+                {
+                    let text = main_split.replace_editor.text().to_string();
+                    editor.replace_next(&text);
+                }
+            }
             ToggleSearchFocus => {
                 self.toggle_panel_focus(PanelKind::Search);
             }
@@ -3072,7 +3082,7 @@ impl WindowTabData {
             let active_editor = self.main_split.active_editor.get_untracked();
             let word = active_editor.map(|editor| editor.word_at_cursor());
             if let Some(word) = word {
-                if !word.is_empty() {
+                if !word.is_empty() && !word.contains('\n') {
                     self.global_search.set_pattern(word);
                 }
             }

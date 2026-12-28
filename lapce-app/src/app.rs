@@ -86,7 +86,7 @@ use crate::{
     editor::{
         diff::diff_show_more_section_view,
         location::{EditorLocation, EditorPosition},
-        view::editor_container_view,
+        view::{editor_container_view, find_view},
     },
     editor_tab::{EditorTabChild, EditorTabData},
     focus_target::{FocusTarget, focus_target_view, popup_focus_scope},
@@ -1662,6 +1662,42 @@ fn editor_tab_content(
                     };
                     let left_editor = RwSignal::new(diff_editor_data.left.clone());
                     let right_editor = RwSignal::new(diff_editor_data.right.clone());
+                    let is_side_active = move |right: bool| {
+                        move |track| {
+                            let focus_right = if track {
+                                focus_right.get()
+                            } else {
+                                focus_right.get_untracked()
+                            };
+                            is_active(track) && focus_right == right
+                        }
+                    };
+                    let find_bar = |editor, right| {
+                        Stack::new()
+                            .children(find_view(
+                                window_tab_data.clone(),
+                                editor,
+                                is_side_active(right),
+                            ))
+                            .style(|s| s.flex_grow(1.0f32).flex_basis(0.0))
+                    };
+                    let find_bars = Stack::new()
+                        .children((
+                            find_bar(left_editor, false),
+                            find_bar(right_editor, true),
+                        ))
+                        .style(move |s| {
+                            let editor = &config.get().editor;
+                            let crumbs = if editor.show_bread_crumbs {
+                                editor.line_height()
+                            } else {
+                                0
+                            };
+                            s.absolute()
+                                .size_full()
+                                .padding_top(crumbs as f32)
+                                .pointer_events_none()
+                        });
                     Stack::new()
                         .children((
                             Stack::new()
@@ -1669,14 +1705,7 @@ fn editor_tab_content(
                                     editor_container_view(
                                         window_tab_data.clone(),
                                         workspace.clone(),
-                                        move |track| {
-                                            is_active(track)
-                                                && if track {
-                                                    !focus_right.get()
-                                                } else {
-                                                    !focus_right.get_untracked()
-                                                }
-                                        },
+                                        is_side_active(false),
                                         left_editor,
                                     )
                                     .debug_name("Left Editor"),
@@ -1700,14 +1729,7 @@ fn editor_tab_content(
                                     editor_container_view(
                                         window_tab_data.clone(),
                                         workspace.clone(),
-                                        move |track| {
-                                            is_active(track)
-                                                && if track {
-                                                    focus_right.get()
-                                                } else {
-                                                    focus_right.get_untracked()
-                                                }
-                                        },
+                                        is_side_active(true),
                                         right_editor,
                                     )
                                     .debug_name("Right Editor"),
@@ -1719,6 +1741,7 @@ fn editor_tab_content(
                                     s.height_full().flex_grow(1.0f32).flex_basis(0.0)
                                 }),
                             diff_show_more_section_view(&diff_editor_data),
+                            find_bars,
                         ))
                         .style(|s: Style| s.size_full())
                         .into_any()

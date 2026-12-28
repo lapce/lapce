@@ -55,6 +55,7 @@ common	Tab	focus_replace_editor	Some("search_focus")	0
 common	Tab	focus_find_editor	Some("replace_focus")	0
 common	Shift+Enter	search_backward	Some("search_focus")	2
 common	Enter	search_forward	Some("search_focus")	2
+common	Enter	replace_next	Some("replace_focus")	2
 common	Enter	global_search_refresh	Some("global_search_focus")	2
 common	Enter	confirm_rename	Some("rename_focus")	2
 common	Tab	insert_tab	Some("!in_snippet && !completion_focus && !inline_completion_visible && !search_focus && !replace_focus")	2
