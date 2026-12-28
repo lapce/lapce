@@ -3440,6 +3440,7 @@ impl WindowTabData {
         self.alert_data.buttons.set(buttons);
         self.alert_data.enter_answers.set(false);
         self.alert_data.is_leaving.set(false);
+        self.alert_data.on_cancel.set(None);
         self.alert_data.active.set(true);
     }
 
@@ -3588,7 +3589,7 @@ impl WindowTabData {
         );
     }
 
-    fn show_message(&self, title: &str, message: &ShowMessageParams) {
+    pub fn show_message(&self, title: &str, message: &ShowMessageParams) {
         self.messages.update(|messages| {
             messages.push(WindowMessage {
                 id: WindowMessageId::next(),

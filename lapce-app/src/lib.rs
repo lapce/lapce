@@ -52,6 +52,7 @@ pub mod text_field;
 pub mod text_input;
 pub mod title;
 pub mod tracing;
+pub mod typing;
 mod unsaved_tabs;
 pub mod update;
 pub mod viewport;

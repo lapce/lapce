@@ -14,6 +14,7 @@ use floem::{
     window::{Window, WindowId},
 };
 use itertools::Itertools;
+use lsp_types::{MessageType, ShowMessageParams};
 
 use crate::{
     alert::AlertButton, app::AppData, db::LapceDb, doc::DocContent,
@@ -104,6 +105,8 @@ pub struct Words {
     pub lost: &'static str,
     /// Whether Enter saves. Not for a question that comes by itself, while one types.
     pub enter_saves: bool,
+    /// What is said once the question is cancelled, where the key can have been meant for a text.
+    pub cancelled: Option<&'static str>,
 }
 
 const QUIT: Words = Words {
@@ -112,6 +115,7 @@ const QUIT: Words = Words {
     kept: "What you don't save is kept for the next start.",
     lost: "What you don't save will be lost.",
     enter_saves: true,
+    cancelled: None,
 };
 
 /// Why Lapce leaves, and how, once no text is unsaved. Dropped before that if the person stays.
@@ -187,7 +191,12 @@ impl AppData {
         };
 
         let active = front.alert_data.active;
-        let enter_saves = leave.words.enter_saves;
+        let Words {
+            title,
+            enter_saves,
+            cancelled,
+            ..
+        } = leave.words;
         let save_all = {
             let app = self.clone();
             let leave = leave.clone();
@@ -216,6 +225,17 @@ impl AppData {
         );
         front.alert_data.enter_answers.set(enter_saves);
         front.alert_data.is_leaving.set(true);
+        if let Some(cancelled) = cancelled {
+            let tab = Rc::downgrade(&front);
+            let say = move || {
+                let typ = MessageType::INFO;
+                let message = cancelled.to_string();
+                if let Some(tab) = tab.upgrade() {
+                    tab.show_message(title, &ShowMessageParams { typ, message });
+                }
+            };
+            front.alert_data.on_cancel.set(Some(Rc::new(say)));
+        }
         if let Some(window) = self.active_window() {
             self.bring_forward(window.window_id);
         }

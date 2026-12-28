@@ -1,9 +1,10 @@
 //! What Lapce asks and says as it restarts as its new version.
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use floem::reactive::{SignalGet, SignalUpdate};
 use lapce_app::{command::LapceWorkbenchCommand, update::testing};
+use winit::event::{Ime, WindowEvent};
 
 use crate::{
     driver::{Fixture, Lapce, has_node},
@@ -13,8 +14,8 @@ use crate::{
     },
     tests::{
         assert_nothing_asked, editors_on, give_answer, messages, on_disk,
-        open_an_untitled_file, open_confirmed, replace_with_a_folder, restart,
-        two_files, type_unsaved,
+        open_an_untitled_file, open_confirmed, pass_time, replace_with_a_folder,
+        restart, two_files, type_unsaved,
     },
     updating::{Installed, NEW, OLD, Server, kinds, release, version_of},
 };
@@ -25,6 +26,11 @@ struct Updated {
     installed: Installed,
     server: Server,
 }
+
+/// So long after the last key nobody types.
+const PAUSE: Duration = Duration::from_secs(1);
+
+const CANCELLED: &str = "The update was cancelled.";
 
 const WITHOUT: &str = "Restart Without Saving";
 const RESTART_KEPT: &str = "Lapce restarts to finish the update. What you don't save is there again afterwards.";
@@ -66,19 +72,52 @@ impl Updated {
     /// Asks for the update and waits until it is ready.
     fn ask_and_wait(&mut self, what: &str, done: impl Fn(&Lapce) -> bool) {
         self.ask();
-        self.lapce.wait_until_app(what, done);
+        self.wait_for(what, done);
+    }
+
+    #[track_caller]
+    fn wait_for(&mut self, what: &str, done: impl Fn(&Lapce) -> bool) {
+        self.lapce.wait_until_app(what, |lapce| {
+            // The end of the text is typing too, and the clock stands still.
+            lapce.with_headless(|lapce| lapce.app.advance_clock(PAUSE));
+            done(lapce)
+        });
+    }
+
+    /// Asks for the update and waits until it is ready and waits for a pause in the typing.
+    #[track_caller]
+    fn ask_while_typing(&mut self) {
+        self.lapce.press_key("ArrowRight", &[]);
+        self.ask();
+        self.lapce.wait_until_app("a ready update", |lapce| {
+            lapce.with_app(|app| app.typing.is_waited_for())
+        });
+    }
+
+    #[track_caller]
+    fn assert_it_waits(&mut self) {
+        self.lapce.settle();
+        assert_nothing_asked(&mut self.lapce);
+        assert!(!ended(&self.lapce));
+        assert!(self.is_updating());
+        assert_eq!(version_of(&self.installed.program()), OLD);
+    }
+
+    /// A key each 0.3 s for longer than the pause lasts, up to just before its end.
+    #[track_caller]
+    fn type_on(&mut self) {
+        for _ in 0..5 {
+            pass_time(&mut self.lapce, 300);
+            self.assert_it_waits();
+            self.lapce.press_key("ArrowRight", &[]);
+        }
+        pass_time(&mut self.lapce, 900);
+        self.assert_it_waits();
     }
 
     #[track_caller]
     fn ask_and_wait_for_the_question(&mut self) {
-        self.ask_and_wait("the question", |lapce| {
-            lapce.with_app(|app| {
-                let windows = app.windows.get_untracked();
-                let mut tabs =
-                    windows.values().flat_map(|w| w.window_tabs.get_untracked());
-                tabs.any(|(_, tab)| tab.alert_data.active.get_untracked())
-            })
-        });
+        self.ask_and_wait("the question", is_asked);
     }
 
     fn is_updating(&self) -> bool {
@@ -102,10 +141,18 @@ impl Updated {
     }
 }
 
+fn is_asked(lapce: &Lapce) -> bool {
+    lapce.with_app(|app| {
+        let windows = app.windows.get_untracked();
+        let mut tabs = windows.values().flat_map(|w| w.window_tabs.get_untracked());
+        tabs.any(|(_, tab)| tab.alert_data.active.get_untracked())
+    })
+}
+
 pub fn an_update_with_nothing_unsaved_asks_nothing() {
     let mut updated = Updated::start(two_files());
     open_confirmed(&mut updated.lapce, "a.txt");
-    updated.ask();
+    updated.ask_and_wait("Lapce ends", ended);
     updated.assert_it_restarts();
     let lapce = restart(updated.lapce);
     assert_eq!(editors_on(&lapce, "a.txt").len(), 1, "the tab is back");
@@ -122,10 +169,13 @@ pub fn an_update_that_is_cancelled_changes_nothing_and_can_be_asked_for_again() 
     give_answer(&mut updated.lapce, "Cancel");
     assert_nothing_asked(&mut updated.lapce);
     updated.assert_it_stays();
+    assert_eq!(messages(&updated.lapce), [CANCELLED]);
     updated.ask_and_wait_for_the_question();
+    // Escape can have been meant for the text.
     updated.lapce.press_key("Escape", &[]);
+    assert_nothing_asked(&mut updated.lapce);
     updated.assert_it_stays();
-    assert!(messages(&updated.lapce).is_empty());
+    assert_eq!(messages(&updated.lapce), [CANCELLED, CANCELLED]);
     updated.ask_and_wait_for_the_question();
     answer(&updated.lapce, WITHOUT);
     updated.assert_it_restarts();
@@ -220,6 +270,85 @@ pub fn two_windows_that_ask_for_the_update_get_one() {
     });
     assert_eq!(updated.server.asked().len(), 1);
     assert_question(&updated.lapce, "c.txt", RESTART_KEPT);
+}
+
+pub fn the_updates_question_waits_for_a_pause_in_the_typing() {
+    let mut updated = Updated::with_unsaved_text();
+    updated.ask_while_typing();
+    updated.type_on();
+    pass_time(&mut updated.lapce, 100);
+    assert_question(&updated.lapce, "a.txt", RESTART_KEPT);
+    // It comes once.
+    updated.lapce.press_key("Escape", &[]);
+    pass_time(&mut updated.lapce, 5000);
+    assert_nothing_asked(&mut updated.lapce);
+    updated.assert_it_stays();
+}
+
+pub fn a_restart_that_asks_nothing_waits_for_a_pause_in_the_typing() {
+    let mut updated = Updated::start(two_files());
+    open_confirmed(&mut updated.lapce, "a.txt");
+    updated.ask_while_typing();
+    updated.type_on();
+    updated
+        .lapce
+        .with_headless(|lapce| lapce.app.advance_clock(PAUSE / 10));
+    updated.assert_it_restarts();
+}
+
+/// However long one looks for the right word.
+pub fn an_update_waits_for_the_end_of_a_composition() {
+    let mut updated = Updated::with_unsaved_text();
+    let text = Ime::Preedit("ni".to_string(), Some((2, 2)));
+    updated.lapce.send_ime(text.clone());
+    updated.ask_while_typing();
+    pass_time(&mut updated.lapce, 5000);
+    updated.assert_it_waits();
+    updated.lapce.send_ime(Ime::Preedit(String::new(), None));
+    updated.lapce.send_ime(Ime::Commit("你".to_string()));
+    pass_time(&mut updated.lapce, 900);
+    updated.assert_it_waits();
+    pass_time(&mut updated.lapce, 100);
+    assert_question(&updated.lapce, "a.txt", RESTART_KEPT);
+    give_answer(&mut updated.lapce, "Cancel");
+
+    // One that is given up gives no text.
+    updated.lapce.send_ime(text);
+    updated.ask_while_typing();
+    pass_time(&mut updated.lapce, 5000);
+    updated.assert_it_waits();
+    updated.lapce.send_ime(Ime::Preedit(String::new(), None));
+    pass_time(&mut updated.lapce, 1000);
+    assert_question(&updated.lapce, "a.txt", RESTART_KEPT);
+}
+
+/// The system does not say then that the composition is over.
+#[track_caller]
+fn assert_it_ends_a_composition(event: WindowEvent) {
+    let fixture = two_files().file("other/c.txt", "gamma\n");
+    let mut updated = Updated::start(fixture);
+    open_confirmed(&mut updated.lapce, "a.txt");
+    updated.lapce.focus_editor();
+    second_window(&mut updated.lapce, "other", "c.txt");
+    let text = Ime::Preedit("ni".to_string(), Some((2, 2)));
+    updated.lapce.send_ime(text);
+    updated.ask_while_typing();
+    pass_time(&mut updated.lapce, 5000);
+    updated.assert_it_waits();
+    updated.lapce.with_headless(move |lapce| {
+        let window = lapce.app.windows()[0];
+        lapce.app.send_window_event(window, event);
+    });
+    updated.wait_for("the question", is_asked);
+    assert_question(&updated.lapce, "c.txt", RESTART_KEPT);
+}
+
+pub fn a_composition_ends_as_its_window_loses_the_focus() {
+    assert_it_ends_a_composition(WindowEvent::Focused(false));
+}
+
+pub fn a_composition_ends_as_its_window_closes() {
+    assert_it_ends_a_composition(WindowEvent::CloseRequested);
 }
 
 /// The question comes by itself, and Enter can be meant for the text.

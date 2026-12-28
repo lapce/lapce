@@ -18,6 +18,7 @@ const RESTART: Words = Words {
     kept: "Lapce restarts to finish the update. What you don't save is there again afterwards.",
     lost: "Lapce restarts to finish the update. What you don't save will be lost.",
     enter_saves: false,
+    cancelled: Some("The update was cancelled."),
 };
 
 /// Lapce updates as long as this is there.
@@ -56,13 +57,16 @@ impl AppData {
 
     fn restart_as(&self, ready: Ready, updating: Updating) {
         let app = self.clone();
-        self.leave(Leave::new(RESTART, move || {
+        let leave = Leave::new(RESTART, move || {
             let _updating = updating;
             match ready.replace() {
                 Ok(()) => Application::quit(),
                 Err(failure) => app.say_that_it_stays(&failure),
             }
-        }));
+        });
+        // It was asked for a while ago, and would take the keys that are meant for a text.
+        let app = self.clone();
+        self.typing.once_over(move || app.leave(leave));
     }
 
     /// Says why Lapce is not updated.
