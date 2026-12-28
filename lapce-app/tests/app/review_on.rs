@@ -921,6 +921,11 @@ pub fn the_buttons_that_replace_are_grey_in_review() {
     lapce.click_node("Button \"Replace All\"");
     lapce.settle();
     assert_eq!(active_editor_text(&lapce), "alpha\nchanged\n");
+    // By its key and its entry in the palette it says why.
+    send(&mut lapce, LapceWorkbenchCommand::ReplaceNext);
+    lapce.settle();
+    assert_eq!(active_editor_text(&lapce), "alpha\nchanged\n");
+    assert_eq!(note(&lapce), Some(ReadOnly::InReview));
 }
 
 pub fn a_new_file_is_grey_in_the_palette_in_review() {
