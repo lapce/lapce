@@ -1,6 +1,9 @@
 use std::{borrow::Cow, ops::Range, path::PathBuf, str::FromStr};
 
-use floem::reactive::{RwSignal, Scope, SignalGet, SignalUpdate, SignalWith};
+use floem::{
+    reactive::{RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
+    views::editor::id::EditorId,
+};
 use floem_rope::{DeltaElement, Rope, RopeDelta, Transformer};
 use lapce_core::{
     buffer::{Buffer, rope_text::RopeText},
@@ -142,6 +145,8 @@ pub struct InlineCompletionData {
     pub path: PathBuf,
     /// The last request's. An answer to an earlier one comes too late.
     request_id: usize,
+    /// The editor of the last request, with its text's revision and its caret's offset.
+    asked_at: Option<(EditorId, u64, usize)>,
 }
 impl InlineCompletionData {
     pub fn new(cx: Scope) -> Self {
@@ -151,6 +156,7 @@ impl InlineCompletionData {
             items: im::vector![],
             path: PathBuf::new(),
             request_id: 0,
+            asked_at: None,
         }
     }
 
@@ -187,8 +193,10 @@ impl InlineCompletionData {
     }
 
     /// Notes that a server is asked, and returns the number to give to [`Self::receive`].
-    pub fn request(&mut self) -> usize {
+    /// `at` is where, as in [`Self::has_no_answer_at`].
+    pub fn request(&mut self, at: (EditorId, u64, usize)) -> usize {
         self.status = InlineCompletionStatus::Started;
+        self.asked_at = Some(at);
         self.request_id += 1;
         self.request_id
     }
@@ -197,6 +205,12 @@ impl InlineCompletionData {
     pub fn waits_for(&self, request_id: usize) -> bool {
         self.status != InlineCompletionStatus::Inactive
             && self.request_id == request_id
+    }
+
+    /// Whether no server has answered the last request, which was for this editor, revision of its
+    /// text and offset.
+    pub fn has_no_answer_at(&self, at: (EditorId, u64, usize)) -> bool {
+        self.status == InlineCompletionStatus::Started && self.asked_at == Some(at)
     }
 
     /// Takes `items` for the file at `path`, the first as the active one.
@@ -241,7 +255,7 @@ impl InlineCompletionData {
 mod tests {
     use std::ops::Range;
 
-    use floem::reactive::Scope;
+    use floem::{reactive::Scope, views::editor::id::EditorId};
     use floem_rope::{Rope, RopeDelta};
     use lsp_types::InsertTextFormat;
 
@@ -313,12 +327,13 @@ mod tests {
     #[test]
     fn an_answer_is_waited_for_until_the_next_request_or_a_cancel() {
         let mut data = InlineCompletionData::new(Scope::new());
-        let first = data.request();
+        let at = (EditorId::next(), 1, 0);
+        let first = data.request(at);
         assert!(data.waits_for(first));
-        let second = data.request();
+        let second = data.request(at);
         assert!(!data.waits_for(first) && data.waits_for(second));
         data.cancel();
         assert!(!data.waits_for(second));
-        assert!(data.request() != second);
+        assert!(data.request(at) != second);
     }
 }

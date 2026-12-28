@@ -908,6 +908,8 @@ pub const ALL: &[Test] = &[
         "a_server_that_wants_no_saves_is_told_of_none",
         a_server_that_wants_no_saves_is_told_of_none,
     ),
+    Test::headless_only("a_server_that_is_ready_after_a_letter_is_asked_for_its_completion", a_server_that_is_ready_after_a_letter_is_asked_for_its_completion),
+    Test::headless_only("a_server_that_is_ready_after_the_caret_has_left_is_asked_nothing", a_server_that_is_ready_after_the_caret_has_left_is_asked_nothing),
     Test::both(
         "a_scripted_servers_completion_opens_on_typing_and_inserts_the_accepted_item",
         a_scripted_servers_completion_opens_on_typing_and_inserts_the_accepted_item,
@@ -8981,6 +8983,57 @@ fn type_z_for_completion(lapce: &mut Lapce) {
         asked(&fixture) > before
     });
     lapce.settle();
+}
+
+/// Types `z` before the server is ready, does `then`, and has the server start.
+fn type_before_the_server_is_ready(then: impl FnOnce(&mut Lapce)) -> Lapce {
+    use crate::language_server::Script;
+    let script = Script::new()
+        .completion("zero", "zero_inserted")
+        .inline_completion("ebra")
+        .starts_on_signal();
+    let mut lapce = with_inline_completions(script);
+    lapce.wait_until_app("the server is asked to start", |lapce| {
+        lapce.fixture.server_received().len() == 1
+    });
+    lapce.type_keys("z");
+    lapce.settle();
+    then(&mut lapce);
+    lapce.fixture.signal_server();
+    let fixture = lapce.fixture.clone();
+    lapce.wait_until("the server has the file", move || {
+        let received = fixture.server_received();
+        received
+            .iter()
+            .any(|m| m["method"] == "textDocument/didOpen")
+    });
+    lapce
+}
+
+fn a_server_that_is_ready_after_a_letter_is_asked_for_its_completion() {
+    use floem::reactive::SignalWith;
+    let mut lapce = type_before_the_server_is_ready(|_| {});
+    wait_for_inline_completion(&lapce, "ebra", (1, 1));
+    lapce.wait_until_app("the completion is there", |lapce| {
+        with_active_editor(lapce, |editor| {
+            let completion = editor.common.completion;
+            completion.with_untracked(|c| !c.filtered_items.is_empty())
+        })
+    });
+    lapce.press_key("Enter", &[]);
+    lapce.settle();
+    assert_eq!(active_editor_text(&lapce), "alpha\nzero_inserted");
+}
+
+fn a_server_that_is_ready_after_the_caret_has_left_is_asked_nothing() {
+    let mut lapce = type_before_the_server_is_ready(|lapce| {
+        lapce.press_key("ArrowUp", &[]);
+    });
+    lapce.settle();
+    let received = lapce.fixture.server_received();
+    let asked: Vec<_> = received.iter().map(|m| m["method"].to_string()).collect();
+    let completions = asked.iter().filter(|m| m.contains("ompletion"));
+    assert_eq!(completions.count(), 0, "{asked:?}");
 }
 
 fn a_scripted_servers_completion_opens_on_typing_and_inserts_the_accepted_item() {

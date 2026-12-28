@@ -2299,6 +2299,9 @@ impl WindowTabData {
                 for doc in docs.values() {
                     doc.renew_what_servers_gave();
                 }
+                if let Some(editor) = self.main_split.active_editor.get_untracked() {
+                    editor.ask_again_for_completions();
+                }
             }
             CoreNotification::TerminalProcessStopped { term_id, exit_code } => {
                 debug!("TerminalProcessStopped {:?}, {:?}", term_id, exit_code);

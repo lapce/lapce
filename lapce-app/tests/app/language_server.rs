@@ -26,6 +26,7 @@ pub struct Script {
     marks: Option<String>,
     hover: Option<String>,
     exit_on: Option<String>,
+    starts_on_signal: bool,
     save: Option<Value>,
     registers_saves: bool,
 }
@@ -98,6 +99,12 @@ impl Script {
     /// Exits at the first call of [`Fixture::signal_server`].
     pub fn exit_on_signal(self) -> Script {
         self.exit_on("signal")
+    }
+
+    /// Says what it can do at the first call of [`Fixture::signal_server`].
+    pub fn starts_on_signal(mut self) -> Script {
+        self.starts_on_signal = true;
+        self
     }
 
     /// Asks to be told of each save, with the text if `with_text`.
@@ -176,6 +183,7 @@ impl Fixture {
                 "inline_completion": script.inline_completion,
                 "hover": script.hover.map(|text| json!({ "contents": text })),
                 "exit_on": script.exit_on,
+                "starts_on_signal": script.starts_on_signal,
                 "save": script.save,
                 "registers_saves": script.registers_saves,
                 "on_signal": script
@@ -341,6 +349,12 @@ pub fn serve(script: &Path) -> ! {
         }
         match method {
             "initialize" => {
+                let signals = PathBuf::from(script["signals"].as_str().unwrap());
+                while script["starts_on_signal"] == true
+                    && !signals.join("signal-0").exists()
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
                 let sync = match &script["save"] {
                     Value::Null => json!(1),
                     save => json!({ "openClose": true, "change": 1, "save": save }),
