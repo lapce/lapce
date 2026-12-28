@@ -743,18 +743,18 @@ fn press_before_the_old_text_is_there(more: usize) {
 
 /// The caret goes to the last change at once, and shows no line on its way.
 pub fn a_file_entered_backwards_begins_with_its_hidden_lines() {
-    let text = |name: &str| {
-        (1..=200)
-            .map(|n| format!("{name} {n}\n"))
-            .collect::<String>()
+    // More changes than the view has room for, the last one in line 160.
+    let text = |word: &str| -> String {
+        let line = |n: usize| match n % 20 == 0 && n <= 160 {
+            true => format!("{word} {n}\n"),
+            false => format!("a {n}\n"),
+        };
+        (1..=200).map(line).collect()
     };
-    let changed = text("a")
-        .replace("a 20\n", "a twenty\n")
-        .replace("a 150\n", "a fifty\n");
     let fixture = Fixture::new()
-        .file("a.txt", &text("a"))
+        .file("a.txt", &text("was"))
         .file("c.txt", "as it was\n")
-        .git("main", &[("a.txt", changed.as_str())]);
+        .git("main", &[("a.txt", &text("now"))]);
     let mut lapce = start(fixture);
     open_confirmed(&mut lapce, "c.txt");
     turn_on(&mut lapce);
@@ -764,13 +764,13 @@ pub fn a_file_entered_backwards_begins_with_its_hidden_lines() {
         })
     });
     press(&mut lapce, "K");
-    place(&mut lapce, ("a.txt", true, 150));
+    place(&mut lapce, ("a.txt", true, 160));
     lapce.settle();
     let hidden = read_first_tab(&lapce, |tab| {
         let diff = tab.main_split.active_diff().unwrap();
         [&diff.left, &diff.right].map(|editor| {
             let (rows, side) = editor.diff_rows().unwrap();
-            rows.with_untracked(|rows| [0, 80].map(|line| rows.hides(side, line)))
+            rows.with_untracked(|rows| [0, 89].map(|line| rows.hides(side, line)))
         })
     });
     assert_eq!(hidden, [[true; 2]; 2]);
