@@ -30,7 +30,7 @@ use crate::{
         diff_rows::Side,
         unified::Table,
     },
-    text_field::Composed,
+    text_field::{Composed, LastSelection},
 };
 
 /// The piece of work of a window tab and its comments, which editors ask for theirs.
@@ -86,6 +86,8 @@ pub struct OpenComment {
     comments: WorkComments,
     /// What an input method composes in its box.
     pub composed: Composed,
+    /// Of its box, which is made anew as the file turns into its difference.
+    pub selection: LastSelection,
 }
 
 impl OpenComment {
@@ -229,6 +231,7 @@ impl CommentedWork {
             is_new,
             comments,
             composed: Composed::default(),
+            selection: LastSelection::default(),
         }));
     }
 

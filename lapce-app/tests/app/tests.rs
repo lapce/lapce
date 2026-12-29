@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use lapce_core::process::Start as _;
 use lapce_rpc::terminal::TermId;
 use serde_json::json;
 
@@ -1155,6 +1156,12 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_view_scrolled_sideways_stays_there_over_an_edit_above_it", first_line::a_view_scrolled_sideways_stays_there_over_an_edit_above_it),
     Test::headless_only("a_file_closed_behind_another_tab_opens_at_its_start", first_line::a_file_closed_behind_another_tab_opens_at_its_start),
     Test::headless_only("a_file_closed_while_scrolled_sideways_opens_there", first_line::a_file_closed_while_scrolled_sideways_opens_there),
+    Test::headless_only("a_view_far_down_scrolled_sideways_is_split_there", first_line::a_view_far_down_scrolled_sideways_is_split_there),
+    Test::headless_only("a_file_closed_far_down_and_scrolled_sideways_opens_there", first_line::a_file_closed_far_down_and_scrolled_sideways_opens_there),
+    Test::headless_only("a_file_that_comes_back_into_its_tab_is_scrolled_sideways_there", first_line::a_file_that_comes_back_into_its_tab_is_scrolled_sideways_there),
+    Test::headless_only("a_jump_back_into_another_files_tab_is_scrolled_sideways_there", first_line::a_jump_back_into_another_files_tab_is_scrolled_sideways_there),
+    Test::headless_only("a_file_scrolled_sideways_far_down_is_there_after_a_restart", first_line::a_file_scrolled_sideways_far_down_is_there_after_a_restart),
+    Test::headless_only("a_view_that_jumped_sideways_does_not_go_back_at_the_next_edit", first_line::a_view_that_jumped_sideways_does_not_go_back_at_the_next_edit),
     Test::headless_only("an_editor_scrolled_sideways_is_split_there", first_line::an_editor_scrolled_sideways_is_split_there),
     Test::headless_only("the_first_line_stays_in_a_view_made_anew_where_lines_wrap", first_line::the_first_line_stays_in_a_view_made_anew_where_lines_wrap),
     Test::headless_only("the_first_line_stays_over_letters_typed_in_view", first_line::the_first_line_stays_over_letters_typed_in_view),
@@ -1485,6 +1492,15 @@ pub const ALL: &[Test] = &[
     Test::headless_only("modal_editing_can_be_turned_on_and_off_in_review", crate::review_keys::modal_editing_can_be_turned_on_and_off_in_review),
     Test::headless_only("the_next_file_can_be_one_that_a_sparse_checkout_leaves_out", crate::review_keys::the_next_file_can_be_one_that_a_sparse_checkout_leaves_out),
     Test::headless_only("review_ends_the_insert_mode_of_modal_editing", crate::review_keys::review_ends_the_insert_mode_of_modal_editing),
+    Test::headless_only("the_list_of_files_has_its_keys_until_one_goes_into_the_text", crate::review_keys::the_list_of_files_has_its_keys_until_one_goes_into_the_text),
+    Test::headless_only("the_keys_of_changes_work_from_the_panel", crate::review_keys::the_keys_of_changes_work_from_the_panel),
+    Test::headless_only("keys_of_the_panel_type_nothing_with_review_off", crate::review_keys::keys_of_the_panel_type_nothing_with_review_off),
+    Test::headless_only("a_key_of_changes_opens_a_file_of_the_list_while_none_is_in_front", crate::review_keys::a_key_of_changes_opens_a_file_of_the_list_while_none_is_in_front),
+    Test::headless_only("the_command_of_the_panel_gives_the_keys_to_the_list", crate::review_keys::the_command_of_the_panel_gives_the_keys_to_the_list),
+    Test::headless_only("a_double_click_on_a_row_that_opens_nothing_leaves_the_keys_in_the_list", crate::review_keys::a_double_click_on_a_row_that_opens_nothing_leaves_the_keys_in_the_list),
+    Test::headless_only("a_press_on_a_name_gives_the_keys_to_the_list", crate::review_keys::a_press_on_a_name_gives_the_keys_to_the_list),
+    Test::headless_only("shift_c_from_the_panel_stays_there_with_review_off", crate::review_keys::shift_c_from_the_panel_stays_there_with_review_off),
+    Test::headless_only("the_keys_of_the_list_begin_at_its_first_file", crate::review_keys::the_keys_of_the_list_begin_at_its_first_file),
     Test::headless_only("files_turn_in_their_tabs_and_back_on_their_lines", crate::review_files::files_turn_in_their_tabs_and_back_on_their_lines),
     Test::headless_only("a_file_opens_in_its_difference_at_the_line_asked_for", crate::review_files::a_file_opens_in_its_difference_at_the_line_asked_for),
     Test::headless_only("a_line_asked_for_is_in_view_once_the_old_text_is_there", crate::review_files::a_line_asked_for_is_in_view_once_the_old_text_is_there),
@@ -1561,6 +1577,8 @@ pub const ALL: &[Test] = &[
     Test::headless_only("the_lines_that_stick_are_those_of_the_line_over_a_box", crate::comment_box::the_lines_that_stick_are_those_of_the_line_over_a_box),
     Test::headless_only("a_box_opens_below_the_lines_that_stick", crate::comment_box::a_box_opens_below_the_lines_that_stick),
     Test::headless_only("a_comment_on_a_file_that_is_deleted_since_is_on_its_old_text", crate::comment_box::a_comment_on_a_file_that_is_deleted_since_is_on_its_old_text),
+    Test::headless_only("a_box_keeps_its_selection_as_an_agent_changes_its_file", crate::comment_box::a_box_keeps_its_selection_as_an_agent_changes_its_file),
+    Test::headless_only("letters_composed_as_an_agent_changes_the_file_go_with_their_field", crate::comment_box::letters_composed_as_an_agent_changes_the_file_go_with_their_field),
     Test::headless_only("a_box_tells_its_lines_and_what_the_first_one_was", crate::comment_box::a_box_tells_its_lines_and_what_the_first_one_was),
     Test::headless_only("a_box_that_is_written_in_comes_into_view", crate::comment_box::a_box_that_is_written_in_comes_into_view),
     Test::headless_only("u_brings_the_one_back_that_was_deleted_last", crate::comment_box::u_brings_the_one_back_that_was_deleted_last),
@@ -2475,6 +2493,9 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_wrapped_file_in_a_split_is_where_it_was_after_a_restart", crate::kept_places::a_wrapped_file_in_a_split_is_where_it_was_after_a_restart),
     Test::headless_only("a_wrapped_file_behind_another_is_where_it_was_after_two_restarts", crate::kept_places::a_wrapped_file_behind_another_is_where_it_was_after_two_restarts),
     Test::headless_only("a_jump_back_shows_its_caret_after_lines_came_in_above", crate::kept_places::a_jump_back_shows_its_caret_after_lines_came_in_above),
+    Test::headless_only("a_jump_back_and_forward_leads_to_the_same_lines_after_edits", crate::kept_places::a_jump_back_and_forward_leads_to_the_same_lines_after_edits),
+    Test::headless_only("a_jump_back_and_forward_in_a_tab_group_leads_to_the_same_lines_after_edits", crate::kept_places::a_jump_back_and_forward_in_a_tab_group_leads_to_the_same_lines_after_edits),
+    Test::headless_only("the_places_to_go_back_to_return_with_a_text_that_was_taken_away", crate::kept_places::the_places_to_go_back_to_return_with_a_text_that_was_taken_away),
     Test::headless_only("a_file_changed_while_lapce_was_closed_opens_near_where_it_was", crate::kept_places::a_file_changed_while_lapce_was_closed_opens_near_where_it_was),
     Test::headless_only("a_wrapped_file_closed_with_its_caret_above_opens_where_it_was", crate::kept_places::a_wrapped_file_closed_with_its_caret_above_opens_where_it_was),
     Test::headless_only("a_wrapped_file_closed_with_its_caret_below_opens_where_it_was", crate::kept_places::a_wrapped_file_closed_with_its_caret_below_opens_where_it_was),
@@ -4100,7 +4121,7 @@ fn a_git_fixture_shows_its_branch_and_that_it_has_changes() {
 fn a_workspace_without_git_shows_no_branch() {
     let branch = std::process::Command::new("git")
         .args(["rev-parse", "--abbrev-ref", "HEAD"])
-        .output()
+        .start_for_output()
         .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
         .unwrap_or_default();
     assert!(
@@ -4308,7 +4329,7 @@ fn a_lapce_on_another_profile_opens_its_own_window() {
         .env("XDG_CACHE_HOME", home.path())
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .spawn()
+        .start()
         .expect("lapce starts");
     let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while std::time::Instant::now() < until {
@@ -4388,7 +4409,7 @@ fn the_login_shell_runs_without_automation_and_not_with_it() {
         .env("XDG_CACHE_HOME", home.path())
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .spawn()
+        .start()
         .expect("lapce starts");
     let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while !marker.exists() && std::time::Instant::now() < until {
@@ -14151,7 +14172,7 @@ pub fn git_in(folder: &std::path::Path, args: &[&str]) -> String {
         .current_dir(folder)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
-        .output()
+        .start_for_output()
         .unwrap();
     assert!(output.status.success(), "git {args:?} failed: {output:?}");
     String::from_utf8(output.stdout).unwrap()
@@ -16887,7 +16908,7 @@ impl Crashing {
 
     /// Runs Lapce in the foreground to its end.
     fn run(&self, how: &str) -> std::process::Output {
-        self.command(how, &["--wait"]).output().unwrap()
+        self.command(how, &["--wait"]).start_for_output().unwrap()
     }
 
     /// Every file in the logs directory with a crash file's prefix, oldest first.
@@ -16935,7 +16956,7 @@ fn wait_for_file(path: &std::path::Path) -> String {
 
 fn a_panic_of_a_normally_started_lapce_leaves_its_backtrace() {
     let lapce = Crashing::new();
-    let started = lapce.command("str", &[]).output().unwrap();
+    let started = lapce.command("str", &[]).start_for_output().unwrap();
     assert!(started.status.success(), "{started:?}");
     // The notice comes last.
     let notice = wait_for_file(&lapce.notice());
@@ -17019,7 +17040,7 @@ fn a_lapce_started_by_launchd_goes_on_in_its_process() {
     let started = orphan
         .env("SHELL", &shell)
         .env("GONE", &parent_is_gone)
-        .status()
+        .start_for_status()
         .unwrap();
     assert!(started.success(), "{started:?}");
     std::fs::write(&parent_is_gone, "").unwrap();
@@ -17087,7 +17108,7 @@ fn a_later_run_names_the_function_at_an_address_in_a_crash_file() {
     let named = lapce
         .command("no panic", &["--wait"])
         .env(lapce_app::app::crash::testing::NAME_VAR, address)
-        .output()
+        .start_for_output()
         .unwrap();
     let names = String::from_utf8_lossy(&named.stdout);
     // Lapce logs to its standard output too.
@@ -17259,7 +17280,7 @@ fn lapce_starts_with_no_file_for_its_output() {
     let lapce = Crashing::new();
     std::fs::create_dir_all(lapce.profile.path().join("data")).unwrap();
     std::fs::write(lapce.logs(), "a file where the directory goes").unwrap();
-    let started = lapce.command("str", &[]).output().unwrap();
+    let started = lapce.command("str", &[]).start_for_output().unwrap();
     assert!(started.status.success(), "{started:?}");
     let notice = wait_for_file(&lapce.notice());
     assert!(notice.contains("a test's panic"), "{notice}");
@@ -17316,7 +17337,10 @@ fn a_plugin_that_does_not_fit_is_an_error_and_no_panic() {
 #[cfg(feature = "automation")]
 fn under_automation_a_crash_shows_no_notice() {
     let lapce = Crashing::new();
-    let ended = lapce.command("str", &["--automation"]).output().unwrap();
+    let ended = lapce
+        .command("str", &["--automation"])
+        .start_for_output()
+        .unwrap();
     assert_eq!(ended.status.code(), Some(101), "{ended:?}");
     assert!(lapce.report().contains("a test's panic"));
     assert_eq!(lapce.notices(), "");
@@ -17345,7 +17369,7 @@ fn a_crash_notice_goes_to_notify_send() {
             .command("value", &["--wait"])
             .env_remove(lapce_app::app::crash::testing::NOTICE_VAR)
             .env("PATH", path)
-            .output()
+            .start_for_output()
             .unwrap();
         assert_eq!(ended.status.code(), Some(101), "{ended:?}");
         if path == programs {

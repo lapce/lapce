@@ -3,7 +3,7 @@
 ## Unreleased
 
 ### Features/Changes
-- A Review panel lists the files that differ from a branch, a tag or the last commit, whether committed or not, and opens each beside its old text. "Review: Next File" and "Review: Previous File" go through them
+- A Review panel lists the files that differ from a branch, a tag or the last commit, whether committed or not, and opens each beside its old text. "Review: Next File" and "Review: Previous File" go through them, and so do the arrow keys in the panel. Enter or a double click there goes into the text
 - The button "Review Changes" beside Run and Debug, and Ctrl+Alt+R (Cmd+Option+R on macOS), turn review on and off. While it is on, files are read only: a command that would edit says so under the caret, and nothing is formatted on save
 - While review is on, a letter moves as in vim's normal mode, without modal editing too: h j k l, w, b, gg, G, / and the rest, and v to select. With Ctrl, Alt or Cmd every key stays as it is. Shift+J and Shift+K, or ] c and [ c, go to the next and the previous change and on into the next file, and Tab to the other side of a difference
 - Next and Previous Change stop at each function and type of a new file, and of any other run of changed lines, where the syntax of its language is there. The comment and the attributes right above one belong to it
@@ -51,6 +51,7 @@
 
 - Quitting from the Dock on macOS keeps every window and its unsaved text for the next start. All windows but the last were lost
 - Fix a second icon of Lapce in the Dock on macOS, now and then, beside the one it was started from
+- On macOS a window that Lapce takes out of the Dock, as to ask about its unsaved text, comes to the front and has the keys. It stayed behind the app that was in front
 - Closing a diff asks whether to save unsaved text that no other tab has, of either side, as closing a file does. The text was lost. A diff keeps it over a restart too, and a tab in italics that has such text does not give way to the next file
 - A diff is where it was after a restart: its caret, the side that has it, its first line and how far it is scrolled sideways. A split of a diff that is scrolled sideways shows both sides there
 - A click on the first rows of a diff puts the caret there. In a file with functions or classes it went to the line of the one around
@@ -161,12 +162,14 @@
 - Fix a save writing over what another program or window had written to the file: Lapce now marks a file that has changed on disk and asks before it overwrites it
 - Fix every save deleting a file of the same name with `.bak` after it; a save that breaks off half way now says where it keeps the text that was there
 - Fix a renamed open file whose saves were lost or that did not take another program's changes: it is now the same open file under its new name, with its breakpoints, problems and places to go back to
+- Fix Go Back and Go Forward leading to other lines after lines came in or went above them
 - Tell language servers of a renamed file
 - Fix every language server being sent the changes to files of every language: each hears of its own now
 - Fix a word typed before its language server was ready having no completion: the server is asked once it is there
 - Ctrl+Space, or Cmd+I on macOS and Ctrl+I elsewhere, asks for completions at the caret, also where no word is. The keys were bound and did nothing
 - Fix what waits for a language server going on for ever when the server dies, and the errors that a plugin reported itself staying after it has stopped
 - Fix a language server that now and then did not start on macOS, without a word, where a terminal or another server started at the same moment. The file had no completion, errors or hover till that one ended
+- Fix the same wait on macOS for every other program that Lapce runs for its answer: `ssh` and `scp` as a remote folder opens, the shell that gives the environment, and what a plugin runs
 - Fix a plugin that waited for ever for its language server, where that had started before the plugin itself was taken in
 - Fix a file open in two splits losing the caret of one of them on a restart
 - Fix a tab that was not looked at between two restarts opening at the top of its file, with the caret out of sight
@@ -176,6 +179,7 @@
 - Fix a folder having two sessions, one for its path with "/" at the end and one without
 - Fix a view that jumped to its caret on a save, on an edit in another split and on a change by another program: it goes to the caret only when that has moved in the view itself
 - Fix an editor or a diff that showed other lines after a split, after its tab was moved or came back to the front, at another width, or after lines came in above by another split or another program: the first line in view stays the first
+- Fix an editor that is scrolled sideways, and is not at its top, beginning at the left end in a split, in the tab beside it, and when its file is opened again
 - Fix a diff's split showing its hidden lines as they were at first, and with the right side in front
 - Fix a diff left open whose old side could be empty after a restart
 - Fix a freeze after typing into a file before its text was there, as with a large file or a remote workspace

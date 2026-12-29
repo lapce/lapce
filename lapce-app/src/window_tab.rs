@@ -36,6 +36,7 @@ use lapce_core::{
     cursor::CursorAffinity,
     directory::Directory,
     mode::{Mode, Modes},
+    process::Start as _,
     register::{Clipboard, Register},
 };
 use lapce_rpc::{
@@ -72,7 +73,7 @@ use crate::{
     doc::{DocContent, DocHistory, LeftOut, SaveBy},
     editor::{
         EditorData, InlineFindDirection,
-        location::{EditorLocation, EditorPosition},
+        location::{EditorLocation, EditorPosition, JumpLists},
         reading::mode_to_read,
         unified::DiffView,
     },
@@ -181,6 +182,7 @@ pub struct CommonData {
     /// How each difference of the window tab is shown.
     pub diff_view: RwSignal<DiffView>,
     pub caret_note: RwSignal<Option<CaretNote>>,
+    pub jump_lists: JumpLists,
     /// The comments of the work that is reviewed.
     pub commented: CommentedWork,
     /// The note's place in the window.
@@ -193,6 +195,11 @@ impl CommonData {
     /// Whether review is on: no command changes a file then.
     pub fn is_reviewing(&self) -> bool {
         self.reviewing.with(Option::is_some)
+    }
+
+    /// Whether the keys are the Review panel's.
+    pub fn has_review_focus(&self) -> bool {
+        self.focus.get_untracked() == Focus::Panel(PanelKind::Review)
     }
 
     pub fn is_reviewing_untracked(&self) -> bool {
@@ -312,9 +319,7 @@ impl KeyPressFocus for WindowTabData {
                 self.common.focus.get_untracked()
                     == Focus::Panel(PanelKind::SourceControl)
             }
-            Condition::ReviewFocus => {
-                self.common.focus.get_untracked() == Focus::Panel(PanelKind::Review)
-            }
+            Condition::ReviewFocus => self.common.has_review_focus(),
             Condition::FileExplorerFocus => {
                 self.common.focus.get_untracked()
                     == Focus::Panel(PanelKind::FileExplorer)
@@ -342,6 +347,20 @@ impl KeyPressFocus for WindowTabData {
                 };
                 self.common.focus.set(Focus::Workbench);
                 return editor.run_command(command, count, mods);
+            }
+            CommandKind::Focus(
+                cmd @ (FocusCommand::NextDiff | FocusCommand::PreviousDiff),
+            ) if self.common.has_review_focus() => {
+                match self.main_split.key_editor() {
+                    Some(editor) => {
+                        editor.run_command(command, count, mods);
+                    }
+                    None => self.go_to_change_beside(match cmd {
+                        FocusCommand::NextDiff => Step::Next,
+                        _ => Step::Previous,
+                    }),
+                }
+                self.go_into_the_text_to_read();
             }
             CommandKind::Focus(cmd) => {
                 if self.common.focus.get_untracked() == Focus::Workbench {
@@ -518,6 +537,7 @@ impl WindowTabData {
                     .unwrap_or_else(|| LapceDb::global().get_diff_view()),
             ),
             caret_note: cx.create_rw_signal(None),
+            jump_lists: JumpLists::default(),
             commented: CommentedWork::new(cx),
             caret_note_rect: cx.create_rw_signal(Rect::ZERO),
             no_change_told: Rc::default(),
@@ -2203,7 +2223,7 @@ impl WindowTabData {
             InternalCommand::ExecuteProcess { program, arguments } => {
                 let mut cmd = match std::process::Command::new(program)
                     .args(arguments)
-                    .spawn()
+                    .start()
                 {
                     Ok(v) => v,
                     Err(e) => {
@@ -3209,17 +3229,35 @@ impl WindowTabData {
         LapceDb::global().save_diff_view(view);
     }
 
+    /// Has the text in front take the keys, unless they would type into it.
+    fn go_into_the_text_to_read(&self) {
+        let Some(editor) = self.main_split.key_editor() else {
+            return;
+        };
+        let is_local = editor.doc().content.with_untracked(|of| of.is_local());
+        if self.common.is_reviewing_untracked() && !is_local {
+            editor.find_focus.set(false);
+            self.common.focus.set(Focus::Workbench);
+        }
+    }
+
     /// Opens a comment where the caret is.
     pub fn comment(&self) {
         let Some(editor) = self.main_split.key_editor() else {
             return;
         };
+        if self.common.has_review_focus() {
+            if !self.common.is_reviewing_untracked() {
+                return;
+            }
+            self.go_into_the_text_to_read();
+        }
         editor.comment(|comments| comments.comment(&editor));
     }
 
     fn bring_back_comment(&self) {
         // With its last row the list of the comments is gone, which has this key.
-        if self.common.focus.get_untracked() == Focus::Panel(PanelKind::Review) {
+        if self.common.has_review_focus() {
             return self.review.bring_back_last();
         }
         let editor = self.main_split.key_editor();

@@ -12,6 +12,7 @@ use std::{
 
 use anyhow::{Result, anyhow};
 use crossbeam_channel::{Receiver, Sender};
+use lapce_core::process::Start as _;
 use lapce_rpc::{
     RpcError,
     dap_types::{
@@ -181,7 +182,7 @@ impl DapClient {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .spawn()?;
+            .start()?;
         Ok(child)
     }
 

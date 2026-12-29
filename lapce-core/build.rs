@@ -103,6 +103,7 @@ fn get_head() -> Option<String> {
 }
 
 #[cfg(target_os = "linux")]
+#[allow(clippy::disallowed_methods)]
 fn get_head() -> Option<String> {
     let cmd = std::process::Command::new("git")
         .args(["show", "--pretty=format:%h", "--no-patch"])

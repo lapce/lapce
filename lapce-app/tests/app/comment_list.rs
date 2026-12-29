@@ -18,7 +18,9 @@ use lapce_app::{
     window_tab::Focus,
 };
 
-use lapce_core::{cursor::CursorAffinity, selection::Selection};
+use lapce_core::{
+    cursor::CursorAffinity, process::Start as _, selection::Selection,
+};
 
 use crate::{
     comment_box::{
@@ -635,7 +637,7 @@ pub fn the_text_names_files_from_the_root_of_the_repository() {
     let since = String::from_utf8(
         std::process::Command::new("git")
             .args(["-C", root.to_str().unwrap(), "rev-parse", "HEAD"])
-            .output()
+            .start_for_output()
             .unwrap()
             .stdout,
     )

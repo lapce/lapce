@@ -1359,6 +1359,64 @@ pub fn a_comment_on_a_file_that_is_deleted_since_is_on_its_old_text() {
     assert_eq!(rows_of_boxes(&lapce)[0].0, 22);
 }
 
+/// The file turns into its difference then, with another field for the comment.
+pub fn a_box_keeps_its_selection_as_an_agent_changes_its_file() {
+    let mut lapce = start(files(&["a.txt"], &["one.txt", "two.txt"]));
+    turn_on(&mut lapce);
+    wait_for_the_answer(&mut lapce);
+    wait_for_the_work(&mut lapce);
+    for (i, name) in ["one.txt", "two.txt"].into_iter().enumerate() {
+        go_to(&mut lapce, name, Some(100), true);
+        wait_for_kind(&mut lapce, name, false);
+        press(&mut lapce, "c");
+        lapce.type_text("why is it");
+        for _ in 0..3 {
+            press(&mut lapce, "ArrowLeft");
+        }
+        // The caret alone, and then a selection.
+        for _ in 0..2 * i {
+            lapce.press_key("ArrowLeft", &["shift"]);
+        }
+        lapce.settle();
+        let now = format!("first\n{}", text_of_a(&lapce));
+        write_from_outside(&mut lapce, name, &now);
+        wait_for_kind(&mut lapce, name, true);
+        lapce.wait_until_app("the box", |lapce| count_of_boxes(lapce) == 1);
+        lapce.settle();
+        lapce.type_text("X");
+        lapce.settle();
+        let wanted = ["why isX it", "why X it"][i];
+        assert_eq!(texts(&lapce)[i], wanted);
+        press(&mut lapce, "Escape");
+    }
+}
+
+/// The box shows them no more, so they do not come back as it closes.
+pub fn letters_composed_as_an_agent_changes_the_file_go_with_their_field() {
+    let mut lapce = start(files(&["a.txt"], &["one.txt"]));
+    turn_on(&mut lapce);
+    wait_for_the_answer(&mut lapce);
+    wait_for_the_work(&mut lapce);
+    go_to(&mut lapce, "one.txt", Some(100), true);
+    wait_for_kind(&mut lapce, "one.txt", false);
+    press(&mut lapce, "c");
+    lapce.type_text("why");
+    compose(&mut lapce, "ni");
+    let now = format!("first\n{}", text_of_a(&lapce));
+    write_from_outside(&mut lapce, "one.txt", &now);
+    wait_for_kind(&mut lapce, "one.txt", true);
+    lapce.wait_until_app("the box", |lapce| count_of_boxes(lapce) == 1);
+    lapce.settle();
+    press(&mut lapce, "ArrowLeft");
+    with_first_tab(&mut lapce, |tab| tab.common.commented.close());
+    assert_eq!(texts(&lapce), ["why"]);
+    // The new field composes as the one before it.
+    press(&mut lapce, "c");
+    compose(&mut lapce, "ni");
+    with_first_tab(&mut lapce, |tab| tab.common.commented.close());
+    assert_eq!(texts(&lapce), ["whyni"]);
+}
+
 /// Over the text of a comment.
 pub fn a_box_tells_its_lines_and_what_the_first_one_was() {
     let mut lapce = in_review(files(&["a.txt"], &[]));

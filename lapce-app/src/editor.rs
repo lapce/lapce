@@ -512,6 +512,7 @@ impl EditorData {
     /// Swap out the document this editor is for
     pub fn update_doc(&self, doc: Rc<Doc>) {
         let style = doc.styling();
+        self.first_line.doc_is_another();
         self.editor.update_doc(doc, Some(style));
     }
 
@@ -2633,6 +2634,12 @@ impl EditorData {
                 scroll_offset.x = -TEXT_FROM;
             }
             self.first_line.go_to(scroll_offset.y);
+            // One that shows the text goes at once, and would come back here at its next change of
+            // rows.
+            let had_a_place = self.first_line.takes_place();
+            if self.viewport().get_untracked().is_zero_area() || !had_a_place {
+                self.first_line.begin_across(scroll_offset.x);
+            }
             self.editor.scroll_to.set(Some(scroll_offset));
         }
         if let Some(edits) = edits.as_ref() {
@@ -2936,7 +2943,9 @@ impl EditorData {
 
     /// Goes to the next or the previous difference, in review on into the next file.
     fn go_to_change(&self, step: Step) {
-        if !self.go_to_difference(step) && self.common.is_reviewing_untracked() {
+        let goes_on =
+            self.common.is_reviewing_untracked() || self.common.has_review_focus();
+        if !self.go_to_difference(step) && goes_on {
             self.common
                 .internal_command
                 .send(InternalCommand::LeaveLastChange { step });

@@ -7,16 +7,24 @@ use floem::{
     reactive::{SignalGet, SignalUpdate, SignalWith},
 };
 use lapce_app::{
-    command::LapceWorkbenchCommand,
+    command::{CommandKind, LapceCommand, LapceWorkbenchCommand},
     db::LapceDb,
     editor::{
         EditorData,
         location::{EditorLocation, EditorPosition},
     },
+    keypress::KeyPressFocus,
     panel::kind::PanelKind,
     window_tab::{Focus, WindowTabData},
 };
-use lapce_core::{cursor::CursorAffinity, editor::EditType, selection::Selection};
+use lapce_core::{
+    buffer::{Buffer, rope_text::RopeText},
+    command::EditCommand,
+    cursor::CursorAffinity,
+    editor::EditType,
+    mode::Mode,
+    selection::Selection,
+};
 use lsp_types::{Position, Range, TextEdit, Url, WorkspaceEdit};
 
 use crate::{
@@ -366,6 +374,203 @@ pub fn a_jump_back_shows_its_caret_after_lines_came_in_above() {
     });
     assert!((150..170).contains(&line), "it went back to line {line}");
     assert!(view.y0 <= top && top < view.y1, "{top} in {view:?}");
+}
+
+pub fn a_jump_back_and_forward_leads_to_the_same_lines_after_edits() {
+    back_and_forward_over_edits(false);
+}
+
+pub fn a_jump_back_and_forward_in_a_tab_group_leads_to_the_same_lines_after_edits() {
+    back_and_forward_over_edits(true);
+}
+
+fn back_and_forward_over_edits(in_the_group: bool) {
+    let mut lapce = scrolled("none", 82, 13);
+    let caret = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| {
+            let editor = active_editor(tab);
+            let offset = editor.cursor().with_untracked(|cursor| cursor.offset());
+            editor.editor.line_of_offset(offset)
+        })
+    };
+    let first = caret(&lapce);
+    let path = lapce.fixture.workspace().join("a.txt");
+    with_first_tab(&mut lapce, move |tab| {
+        let location = EditorLocation {
+            path,
+            position: Some(EditorPosition::Line(180)),
+            scroll_offset: None,
+            ignore_unconfirmed: false,
+            same_editor_tab: false,
+        };
+        tab.main_split.jump_to_location(location, None);
+    });
+    lapce.settle();
+    assert_eq!([first, caret(&lapce)], [82, 180]);
+    // How far below the top of the view the line was.
+    let below_the_top = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| {
+            let place = tab
+                .main_split
+                .locations
+                .get_untracked()
+                .last()
+                .unwrap()
+                .clone();
+            let Some(EditorPosition::Offset(offset)) = place.position else {
+                panic!("{place:?}");
+            };
+            let editor = active_editor(tab);
+            let config = editor.common.config.get_untracked();
+            let line = editor.editor.line_of_offset(offset);
+            let top = (line * config.editor.line_height()) as f64;
+            top - place.scroll_offset.unwrap().y
+        })
+    };
+    let before = below_the_top(&lapce);
+    let put_in = |lapce: &mut Lapce, lines: usize| {
+        with_first_tab(lapce, move |tab| {
+            let doc = active_editor(tab).doc();
+            let at = Selection::caret(0, CursorAffinity::Backward);
+            doc.do_raw_edit(&[(at, &"new\n".repeat(lines))], EditType::Other);
+        });
+        lapce.settle();
+    };
+    let go = |lapce: &mut Lapce, back: bool| {
+        with_first_tab(lapce, move |tab| match back {
+            true => tab.main_split.jump_location_backward(in_the_group),
+            false => tab.main_split.jump_location_forward(in_the_group),
+        });
+        lapce.settle();
+    };
+    put_in(&mut lapce, 80);
+    assert_eq!(below_the_top(&lapce), before);
+    go(&mut lapce, true);
+    assert_eq!(caret(&lapce), 162);
+    put_in(&mut lapce, 3);
+    go(&mut lapce, false);
+    assert_eq!(caret(&lapce), 263);
+}
+
+/// An undo, a redo or a paste that brings a text back, with the places in it.
+pub fn the_places_to_go_back_to_return_with_a_text_that_was_taken_away() {
+    let mut lapce = scrolled("none", 82, 13);
+    let path = lapce.fixture.workspace().join("a.txt");
+    let stand = [50, 100, 105, 190];
+    with_first_tab(&mut lapce, move |tab| {
+        let doc = active_editor(tab).doc();
+        for line in stand {
+            let at = doc
+                .buffer
+                .with_untracked(|text| text.offset_of_line(line) + 3);
+            let scroll = Some(Vec2::new(0.0, line as f64));
+            tab.main_split.save_jump_location(path.clone(), at, scroll);
+        }
+    });
+    let lines = |lapce: &mut Lapce| {
+        lapce.settle();
+        read_first_tab(lapce, |tab| {
+            let doc = active_editor(tab).doc();
+            let places = tab.main_split.locations.get_untracked();
+            let places = places.iter().skip(places.len() - 4);
+            let place = |place: &EditorLocation| {
+                let Some(EditorPosition::Offset(at)) = place.position else {
+                    panic!("{place:?}");
+                };
+                let line = |text: &Buffer| {
+                    let line = text.line_of_offset(at);
+                    (line, at - text.offset_of_line(line))
+                };
+                let (line, column) = doc.buffer.with_untracked(line);
+                (line, column, place.scroll_offset.unwrap().y)
+            };
+            places.map(place).collect::<Vec<_>>()
+        })
+    };
+    let edit = |lapce: &mut Lapce, from: usize, to: usize, new: &str, kind| {
+        let new = new.to_string();
+        with_first_tab(lapce, move |tab| {
+            let doc = active_editor(tab).doc();
+            let (from, to) = doc.buffer.with_untracked(|text| {
+                (text.offset_of_line(from), text.offset_of_line(to))
+            });
+            let taken = Selection::region(from, to, CursorAffinity::Backward);
+            doc.do_raw_edit(&[(taken, &new)], kind);
+        });
+    };
+    let run = |lapce: &mut Lapce, command: EditCommand| {
+        with_first_tab(lapce, move |tab| {
+            let command = LapceCommand {
+                kind: CommandKind::Edit(command),
+                data: None,
+            };
+            active_editor(tab).run_command(&command, None, Default::default());
+        });
+    };
+    let other = EditType::Other;
+    let before = lines(&mut lapce);
+    let text = read_first_tab(&lapce, |tab| {
+        let doc = active_editor(tab).doc();
+        doc.buffer.with_untracked(|text| {
+            let taken = text.offset_of_line(90)..text.offset_of_line(110);
+            text.slice_to_cow(taken).to_string()
+        })
+    });
+    assert_eq!(before.iter().map(|it| it.0).collect::<Vec<_>>(), stand);
+    assert!(before.iter().all(|it| it.1 == 3), "{before:?}");
+
+    for (name, to, new) in [
+        ("deleted", 110, ""),
+        ("replaced", 110, "one\ntwo\n"),
+        ("all replaced", 200, "one\n"),
+    ] {
+        let from = if to == 200 { 0 } else { 90 };
+        edit(&mut lapce, from, to, new, other);
+        let gone = lines(&mut lapce);
+        assert_ne!(gone, before, "{name}");
+        run(&mut lapce, EditCommand::Undo);
+        assert_eq!(lines(&mut lapce), before, "{name}, undone");
+        run(&mut lapce, EditCommand::Redo);
+        assert_eq!(lines(&mut lapce), gone, "{name}, done again");
+        run(&mut lapce, EditCommand::Undo);
+        assert_eq!(lines(&mut lapce), before, "{name}, undone again");
+    }
+
+    edit(&mut lapce, 101, 104, "", EditType::Delete);
+    edit(&mut lapce, 95, 103, "", EditType::Delete);
+    run(&mut lapce, EditCommand::Undo);
+    assert_eq!(lines(&mut lapce), before, "two deletions undone as one");
+
+    with_first_tab(&mut lapce, |tab| {
+        let doc = active_editor(tab).doc();
+        let end = doc
+            .buffer
+            .with_untracked(|text| text.offset_of_line(100) + 9);
+        for end in (end - 150..=end).rev() {
+            let at = doc
+                .buffer
+                .with_untracked(|text| text.move_left(end, Mode::Insert, 1));
+            let letter = Selection::region(at, end, CursorAffinity::Backward);
+            doc.do_raw_edit(&[(letter, "")], EditType::Delete);
+        }
+    });
+    assert_ne!(lines(&mut lapce), before, "letters deleted");
+    run(&mut lapce, EditCommand::Undo);
+    assert_eq!(
+        lines(&mut lapce),
+        before,
+        "letters deleted in a row, undone"
+    );
+
+    edit(&mut lapce, 90, 110, "", other);
+    edit(&mut lapce, 10, 10, "above\n", other);
+    run(&mut lapce, EditCommand::Undo);
+    run(&mut lapce, EditCommand::Undo);
+    assert_eq!(lines(&mut lapce), before, "undone with a later edit");
+
+    edit(&mut lapce, 90, 110, "", other);
+    edit(&mut lapce, 90, 90, &text, other);
+    assert_eq!(lines(&mut lapce), before, "cut and pasted");
 }
 
 /// The place that was kept is within a letter of one of the new texts, whatever it is.

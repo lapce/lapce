@@ -1,7 +1,13 @@
 //! The locale of the programs in a terminal. One that is started from the Dock has none in its
 //! environment.
 
-use std::{collections::HashMap, ffi::CString, sync::LazyLock};
+use std::{
+    collections::{BTreeMap, HashMap},
+    ffi::CString,
+    sync::LazyLock,
+};
+
+use parking_lot::Mutex;
 
 /// The language and the region of the system, or what stands for them in the environment.
 static SYSTEM: LazyLock<String> =
@@ -51,17 +57,31 @@ fn of(
 
 /// Whether the system has all of the locale `name` that `mask` tells. This changes nothing for
 /// this process, as `setlocale` would.
+///
+/// macOS breaks the heap where two threads are in `newlocale` or `freelocale` at once.
 fn exists(name: &str, mask: libc::c_int) -> bool {
+    static ANSWERS: Mutex<BTreeMap<(String, libc::c_int), bool>> =
+        Mutex::new(BTreeMap::new());
+
+    let mut answers = ANSWERS.lock();
+    let is_there = answers
+        .entry((name.to_string(), mask))
+        .or_insert_with(|| has_locale(name, mask));
+    *is_there
+}
+
+fn has_locale(name: &str, mask: libc::c_int) -> bool {
     let Ok(name) = CString::new(name) else {
         return false;
     };
-    // SAFETY: the name ends with a zero, and a null for the base is allowed.
+    // SAFETY: the name ends with a zero, and a null for the base is allowed. No other thread is in
+    // it, by the lock of `exists`.
     let locale =
         unsafe { libc::newlocale(mask, name.as_ptr(), std::ptr::null_mut()) };
     if locale.is_null() {
         return false;
     }
-    // SAFETY: it is a locale of our own that nothing uses.
+    // SAFETY: it is a locale of our own that nothing uses, and the lock is still held.
     unsafe { libc::freelocale(locale) };
     true
 }
@@ -72,11 +92,13 @@ mod tests {
         fs,
         path::PathBuf,
         process::Command,
+        sync::Barrier,
         thread,
         time::{Duration, Instant},
     };
 
     use alacritty_terminal::event_loop::Msg;
+    use lapce_core::process::Start as _;
     use lapce_rpc::{
         core::CoreRpcHandler,
         terminal::{TermId, TerminalProfile},
@@ -129,6 +151,39 @@ mod tests {
         }
     }
 
+    /// A crash ends the process, so it is another one. Each window starts its terminals by itself.
+    #[test]
+    fn terminals_that_start_at_once_can_all_ask_for_a_locale() {
+        let test = std::env::current_exe().unwrap();
+        for round in 0..40 {
+            let output = Command::new(&test)
+                .args(["--ignored", "--exact"])
+                .arg("terminal::locale::tests::many_ask_at_once")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "round {round}: {output:?}");
+        }
+    }
+
+    #[test]
+    #[ignore = "run by the other test"]
+    fn many_ask_at_once() {
+        const AT_ONCE: usize = 16;
+        let languages = ["en-GB", "en-US", "de-DE", "fr-FR", "sv-SE", "zh-CN"];
+        let start = Barrier::new(AT_ONCE);
+        thread::scope(|scope| {
+            for _ in 0..AT_ONCE {
+                scope.spawn(|| {
+                    for system in languages {
+                        start.wait();
+                        let name = format!("{}.UTF-8", system.replace('-', "_"));
+                        assert_eq!(of(system, |_| None), [("LC_ALL", name)]);
+                    }
+                });
+            }
+        });
+    }
+
     const FOLDER: &str = "LAPCE_TEST_LOCALE_FOLDER";
 
     /// What the environment has stands for what the system is set to.
@@ -153,7 +208,7 @@ mod tests {
                 .args(["--ignored", "--exact", name])
                 .envs(own.clone())
                 .env(FOLDER, folder.path())
-                .output()
+                .start_for_output()
                 .unwrap();
             assert!(output.status.success(), "{own:?}: {output:?}");
             let typed = fs::read(folder.path().join("typed")).unwrap();
