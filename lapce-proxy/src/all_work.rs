@@ -2337,7 +2337,7 @@ mod tests {
     fn a_merge_of_the_default_branch_is_no_work_of_a_branch() {
         let mut repo = Repo::new();
         let lines: Vec<_> = (0..30).map(|n| format!("{n}\n")).collect();
-        let mut commit = |repo: &mut Repo, changed: &[(usize, &str)]| {
+        let commit = |repo: &mut Repo, changed: &[(usize, &str)]| {
             let mut lines = lines.clone();
             changed
                 .iter()
