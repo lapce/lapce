@@ -3013,7 +3013,7 @@ impl MainSplitData {
 
             self.common.jump_lists.change(
                 |place| after(&place.path).is_some(),
-                |place| {
+                |_, place| {
                     if let Some(path) = after(&place.path) {
                         place.path = path;
                     }

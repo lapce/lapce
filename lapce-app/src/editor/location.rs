@@ -1,9 +1,15 @@
-use std::{cell::RefCell, path::PathBuf, rc::Rc};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, VecDeque},
+    path::PathBuf,
+    rc::Rc,
+};
 
 use floem::{
     peniko::kurbo::Vec2,
-    reactive::{RwSignal, Scope, SignalUpdate, SignalWith},
+    reactive::{ReactiveId, RwSignal, Scope, SignalUpdate, SignalWith},
 };
+use floem_rope::{Interval, Rope};
 use lapce_core::{buffer::rope_text::RopeText, rope_text_pos::RopeTextPosition};
 use lsp_types::Position;
 
@@ -56,11 +62,12 @@ impl JumpLists {
         list
     }
 
-    /// Has `change` do its part on the places that `is_meant` picks.
+    /// Has `change` do its part on the places that `is_meant` picks. It runs in a batch, as what
+    /// hears of a list may not run while they are gone through.
     pub fn change(
         &self,
         is_meant: impl Fn(&EditorLocation) -> bool,
-        change: impl Fn(&mut EditorLocation),
+        change: impl Fn(JumpId, &mut EditorLocation),
     ) {
         self.0.borrow_mut().retain(|list| {
             let has_any = list.try_with_untracked(|places| {
@@ -68,14 +75,99 @@ impl JumpLists {
             });
             if has_any == Some(true) {
                 list.update(|places| {
-                    for place in places.iter_mut().filter(|place| is_meant(place)) {
-                        change(place);
+                    for (index, place) in places.iter_mut().enumerate() {
+                        if is_meant(place) {
+                            change(JumpId(SignalUpdate::id(list), index), place);
+                        }
                     }
                 });
             }
             has_any.is_some()
         });
     }
+
+    fn stand(&self, is_meant: impl Fn(&EditorLocation) -> bool) -> Stand {
+        let mut stand = Stand::new();
+        for list in self.0.borrow().iter() {
+            let id = SignalUpdate::id(list);
+            list.try_with_untracked(|places| {
+                for (index, place) in places.into_iter().flatten().enumerate() {
+                    if is_meant(place) {
+                        let at = (place.position, place.scroll_offset);
+                        stand.insert(JumpId(id, index), at);
+                    }
+                }
+            });
+        }
+        stand
+    }
+}
+
+/// A place in one of the [`JumpLists`]: its list, and its number there, as a list only grows.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct JumpId(ReactiveId, usize);
+
+type Stand = HashMap<JumpId, (Option<EditorPosition>, Option<Vec2>)>;
+
+/// Where the places in a file stood in the texts that it had. An edit can take the text away that
+/// a place is in, and an undo bring it back.
+#[derive(Default)]
+pub struct JumpsThen {
+    texts: VecDeque<(Rope, Stand)>,
+    /// Where the last edit left off if it was a letter, and whether that was put in.
+    letter: Option<(usize, bool)>,
+}
+
+impl JumpsThen {
+    const MOST: usize = 100;
+
+    /// Keeps where the places of `lists` that `is_meant` picks stand in `text`, which gets `len`
+    /// bytes for `taken` now. Returns whether there is any.
+    pub fn keep(
+        &mut self,
+        text: &Rope,
+        (taken, len): (Interval, usize),
+        lists: &JumpLists,
+        is_meant: impl Fn(&EditorLocation) -> bool,
+    ) -> bool {
+        let is_put_in = taken.is_empty();
+        let is_letter =
+            (is_put_in || len == 0) && (1..=4).contains(&(taken.size() + len));
+        // Letters typed or deleted in a row are undone as one.
+        let goes_on = is_letter
+            && !self.texts.is_empty()
+            && self.letter.is_some_and(|(at, was_put_in)| {
+                was_put_in == is_put_in && (taken.start == at || taken.end == at)
+            });
+        self.letter = is_letter.then_some((taken.start + len, is_put_in));
+        if goes_on {
+            return true;
+        }
+        let stand = lists.stand(is_meant);
+        if stand.is_empty() {
+            return false;
+        }
+        self.texts.retain(|(then, _)| !is_same(then, text));
+        self.texts.push_back((text.clone(), stand));
+        if self.texts.len() > Self::MOST {
+            self.texts.pop_front();
+        }
+        true
+    }
+
+    /// Where the places stood when the file had this text, if it had.
+    pub fn stood(&self, text: &Rope) -> Option<&Stand> {
+        let mut texts = self.texts.iter().rev();
+        texts.find_map(|(then, stand)| is_same(then, text).then_some(stand))
+    }
+}
+
+fn is_same(one: &Rope, other: &Rope) -> bool {
+    fn bytes(text: &Rope) -> impl Iterator<Item = u8> {
+        text.iter_chunks(..).flat_map(str::bytes)
+    }
+
+    one.len() == other.len() && (one.ptr_eq(other) || bytes(one).eq(bytes(other)))
 }
 
 #[cfg(test)]
