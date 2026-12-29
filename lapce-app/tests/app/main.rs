@@ -28,6 +28,7 @@ mod input_method;
 mod kept_places;
 mod language_server;
 mod line_errors;
+mod marks;
 mod no_folder;
 mod quit;
 mod restarting;

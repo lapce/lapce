@@ -32,7 +32,7 @@ use crate::{
     file::{FileNodeItem, PathObject},
     file_line::FileLine,
     plugin::{PluginId, VoltInfo, VoltMetadata},
-    source_control::{FileDiff, OldText, Reference, ReviewBase},
+    source_control::{FileDiff, OldText, Reference, ReviewBase, ReviewText},
     style::SemanticStyles,
     terminal::{TermId, TerminalProfile},
 };
@@ -80,6 +80,13 @@ pub enum ProxyRequest {
     BufferHead {
         path: PathBuf,
         version: String,
+    },
+    /// Both texts of a file in a review, as they are at once with their ids.
+    ReviewTexts {
+        /// The file in the base, with the version that `BufferHead` takes.
+        old: Option<(PathBuf, String)>,
+        /// The file now, and whether that is in git's index alone.
+        new: Option<(PathBuf, bool)>,
     },
     GlobalSearch {
         pattern: String,
@@ -442,6 +449,10 @@ pub enum ProxyResponse {
     BufferHeadResponse {
         version: String,
         content: OldText,
+    },
+    ReviewTextsResponse {
+        /// None for a side that has no such file.
+        texts: [Option<ReviewText>; 2],
     },
     ReadDirResponse {
         dir: FileNodeItem,
@@ -866,6 +877,15 @@ impl ProxyRpcHandler {
         f: impl ProxyCallback + 'static,
     ) {
         self.request_async(ProxyRequest::BufferHead { path, version }, f);
+    }
+
+    pub fn review_texts(
+        &self,
+        old: Option<(PathBuf, String)>,
+        new: Option<(PathBuf, bool)>,
+        f: impl ProxyCallback + 'static,
+    ) {
+        self.request_async(ProxyRequest::ReviewTexts { old, new }, f);
     }
 
     pub fn create_file(&self, path: PathBuf, f: impl ProxyCallback + 'static) {
