@@ -598,6 +598,10 @@ pub enum LapceWorkbenchCommand {
     #[strum(serialize = "toggle_source_control_focus")]
     ToggleSourceControlFocus,
 
+    #[strum(message = "Toggle Branches and Pull Requests Focus")]
+    #[strum(serialize = "toggle_branches_focus")]
+    ToggleBranchesFocus,
+
     #[strum(message = "Toggle Review Focus")]
     #[strum(serialize = "toggle_review_focus")]
     ToggleReviewFocus,
@@ -624,6 +628,10 @@ pub enum LapceWorkbenchCommand {
 
     #[strum(serialize = "toggle_source_control_visual")]
     ToggleSourceControlVisual,
+
+    #[strum(message = "Toggle Branches and Pull Requests")]
+    #[strum(serialize = "toggle_branches_visual")]
+    ToggleBranchesVisual,
 
     #[strum(message = "Toggle Review")]
     #[strum(serialize = "toggle_review_visual")]
@@ -915,6 +923,7 @@ impl LapceWorkbenchCommand {
             | TogglePanelBottomVisual
             | ToggleTerminalFocus
             | ToggleSourceControlFocus
+            | ToggleBranchesFocus
             | ToggleReviewFocus
             | TogglePluginFocus
             | ToggleFileExplorerFocus
@@ -922,6 +931,7 @@ impl LapceWorkbenchCommand {
             | ToggleSearchFocus
             | ToggleTerminalVisual
             | ToggleSourceControlVisual
+            | ToggleBranchesVisual
             | ToggleReviewVisual
             | TogglePluginVisual
             | ToggleFileExplorerVisual
@@ -1219,6 +1229,11 @@ pub enum WindowCommand {
     NewWorkspaceTab {
         workspace: LapceWorkspace,
         end: bool,
+    },
+    /// Goes to the tab that has it, in whichever window, or opens one with review on.
+    GoToWorkspace {
+        workspace: LapceWorkspace,
+        in_new_window: bool,
     },
     NextWorkspaceTab,
     PreviousWorkspaceTab,

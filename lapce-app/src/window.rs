@@ -20,6 +20,7 @@ use crate::{
     id::WindowTabId,
     keypress::EventRef,
     listener::Listener,
+    pointer::DoneClick,
     review::{all_comments::AllComments, all_marks::AllMarks},
     typing::Typing,
     update::ReleaseInfo,
@@ -47,6 +48,8 @@ pub struct WindowCommonData {
     pub window_scale: RwSignal<f64>,
     /// The window's size, in the window's own units, before the UI scale applies.
     pub size: RwSignal<Size>,
+    /// Whether it is the window that the system sends keys to, as far as it told.
+    pub is_in_front: RwSignal<bool>,
     /// The window's size in layout units: `size` divided by the UI scale.
     pub layout_size: Memo<Size>,
     pub num_window_tabs: Memo<usize>,
@@ -63,6 +66,8 @@ pub struct WindowCommonData {
     pub app_view_id: RwSignal<ViewId>,
     /// The view that had floem's focus as the last update finished.
     pub last_focused: Rc<Cell<Option<ViewId>>>,
+    /// One for all windows.
+    pub done_click: DoneClick,
     pub extra_plugin_paths: Arc<Vec<PathBuf>>,
     /// One for all windows.
     pub comments: AllComments,
@@ -121,6 +126,7 @@ impl WindowData {
         latest_release: ReadSignal<Arc<Option<ReleaseInfo>>>,
         is_updating: ReadSignal<bool>,
         typing: Typing,
+        done_click: DoneClick,
         extra_plugin_paths: Arc<Vec<PathBuf>>,
         app_command: Listener<AppCommand>,
         comments: AllComments,
@@ -153,6 +159,7 @@ impl WindowData {
             window_command,
             window_scale,
             size,
+            is_in_front: cx.create_rw_signal(true),
             layout_size,
             num_window_tabs,
             window_maximized,
@@ -165,6 +172,7 @@ impl WindowData {
             hide_cursor,
             app_view_id,
             last_focused: Rc::default(),
+            done_click,
             extra_plugin_paths,
             comments,
             marks,
@@ -226,6 +234,27 @@ impl WindowData {
                 }
             })
         }
+
+        cx.create_effect(move |before: Option<Option<Rc<WindowTabData>>>| {
+            let active = active.get();
+            let now = window_tabs.with(|tabs| {
+                let (_, tab) = tabs.get(active).or_else(|| tabs.last())?;
+                Some(tab.clone())
+            });
+            let before = before.flatten();
+            let id = |tab: &Option<Rc<WindowTabData>>| {
+                tab.as_ref().map(|tab| tab.window_tab_id)
+            };
+            if id(&before) != id(&now) {
+                if let Some(before) = before {
+                    before.is_in_front.set(false);
+                }
+                if let Some(now) = &now {
+                    now.is_in_front.set(true);
+                }
+            }
+            now
+        });
 
         window_data
     }
@@ -318,6 +347,15 @@ impl WindowData {
                     })
                     .unwrap();
                 self.active.set(active);
+            }
+            WindowCommand::GoToWorkspace {
+                workspace,
+                in_new_window,
+            } => {
+                self.app_command.send(AppCommand::GoToWorkspace {
+                    workspace,
+                    from: (!in_new_window).then_some(self.window_id),
+                });
             }
             WindowCommand::CloseWorkspaceTab { index } => {
                 let active = self.active.get_untracked();

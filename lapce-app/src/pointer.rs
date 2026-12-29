@@ -41,42 +41,79 @@ pub fn goes_on_with_clicks(
     view: impl View + 'static,
     active_editor: impl SignalGet<Option<EditorData>> + 'static,
 ) -> impl View {
-    let before_all = EventCallbackConfig {
-        phases: Phases::CAPTURE,
-    };
-    // The clicks still to come of a press that was given to the text.
-    let of_text = Rc::new(Cell::new(0));
-    let is_of_text = {
-        let of_text = of_text.clone();
-        move || match of_text.get() {
-            0 => EventPropagation::Continue,
-            left => {
-                of_text.set(left - 1);
-                EventPropagation::Stop
-            }
-        }
-    };
-    let is_double_of_text = is_of_text.clone();
-    view.on_event_with_config(listener::PointerDown, before_all, move |cx, press| {
-        of_text.set(0);
+    keep_back_clicks(view, move |cx, press| {
         let Some(editor) = active_editor.get_untracked() else {
-            return EventPropagation::Continue;
+            return false;
         };
         let text = editor.editor.editor_view_id.get_untracked();
         let hit = cx.hit_path.as_ref().and_then(|path| path.last());
         let is_on_it = hit.is_some_and(|hit| Some(hit.owning_id()) == text);
-        if is_on_it || !editor.go_on_with_click(press) {
+        !is_on_it && editor.go_on_with_click(press)
+    })
+}
+
+/// Whether a click has done what it is to do, so that the later presses of a double click right
+/// after it are for nothing that it brought under the pointer.
+#[derive(Clone, Default)]
+pub struct DoneClick(Rc<Cell<bool>>);
+
+impl DoneClick {
+    /// Says so of the click that is at work now.
+    pub fn is_done(&self) {
+        self.0.set(true);
+    }
+
+    /// Whether a press, the one of `count` in a row, is of such a click.
+    pub fn has_also(&self, count: u8) -> bool {
+        if count < 2 {
+            self.0.set(false);
+        }
+        self.0.get()
+    }
+}
+
+/// Keeps each press that `takes` takes from what is under it in `view`, and the clicks that come of
+/// it.
+pub fn keep_back_clicks(
+    view: impl View + 'static,
+    takes: impl Fn(&EventCx, &PointerButtonEvent) -> bool + 'static,
+) -> impl View {
+    let before_all = EventCallbackConfig {
+        phases: Phases::CAPTURE,
+    };
+    // The clicks still to come of a press that was taken. A key makes clicks too.
+    let to_come = Rc::new(Cell::new(0));
+    let is_of_it = {
+        let to_come = to_come.clone();
+        move || match to_come.get() {
+            0 => EventPropagation::Continue,
+            left => {
+                to_come.set(left - 1);
+                EventPropagation::Stop
+            }
+        }
+    };
+    let is_double_of_it = is_of_it.clone();
+    let no_more = to_come.clone();
+    view.on_event_with_config(listener::PointerDown, before_all, move |cx, press| {
+        to_come.set(0);
+        if !takes(cx, press) {
             return EventPropagation::Continue;
         }
         // The second press of three is a double click too.
-        of_text.set(if press.state.count == 2 { 2 } else { 1 });
+        to_come.set(if press.state.count == 2 { 2 } else { 1 });
         // A press that is stopped still moves the focus to what is under it.
         cx.prevent_default();
         EventPropagation::Stop
     })
-    .on_event_with_config(listener::Click, before_all, move |_, _| is_of_text())
+    .on_event_with_config(listener::Click, before_all, move |_, _| is_of_it())
     .on_event_with_config(listener::DoubleClick, before_all, move |_, _| {
-        is_double_of_text()
+        is_double_of_it()
+    })
+    // A press that moved away before its release makes no click.
+    .on_event_with_config(listener::KeyDown, before_all, move |_, _| {
+        no_more.set(0);
+        EventPropagation::Continue
     })
 }
 
