@@ -996,7 +996,7 @@ impl Looker {
             return Done::All;
         };
         let done = self.find_next(&files);
-        self.files = Some(files).filter(|_| done != Done::All);
+        self.files = (done != Done::All).then_some(files);
         done
     }
 
