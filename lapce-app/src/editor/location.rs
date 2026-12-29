@@ -162,16 +162,61 @@ impl JumpsThen {
     }
 }
 
+/// Texts of one file share nearly all their chunks, which are not read then.
 fn is_same(one: &Rope, other: &Rope) -> bool {
-    fn bytes(text: &Rope) -> impl Iterator<Item = u8> {
-        text.iter_chunks(..).flat_map(str::bytes)
+    if one.len() != other.len() || one.ptr_eq(other) {
+        return one.len() == other.len();
     }
-
-    one.len() == other.len() && (one.ptr_eq(other) || bytes(one).eq(bytes(other)))
+    let mut chunks =
+        [one, other].map(|text| text.iter_chunks(..).map(str::as_bytes));
+    let mut rest: [&[u8]; 2] = [&[]; 2];
+    let mut left = one.len();
+    while left > 0 {
+        for (rest, chunks) in rest.iter_mut().zip(&mut chunks) {
+            while rest.is_empty() {
+                *rest = chunks.next().unwrap_or_default();
+            }
+        }
+        let len = rest[0].len().min(rest[1].len());
+        let [(a, after_a), (b, after_b)] = rest.map(|rest| rest.split_at(len));
+        if !std::ptr::eq(a, b) && a != b {
+            return false;
+        }
+        rest = [after_a, after_b];
+        left -= len;
+    }
+    true
 }
 
 #[cfg(test)]
 mod tests {
+    /// The chunks of the two do not begin at the same places.
+    #[test]
+    fn texts_are_the_same_by_their_letters() {
+        let text = "a line é and more\n".repeat(400);
+        let one = Rope::from(&text);
+        let edit = |rope: &Rope, at: usize, new: &str| {
+            let delta =
+                floem_rope::Delta::simple_edit(at..at, new.into(), rope.len());
+            delta.apply(rope)
+        };
+        let longer = edit(&edit(&one, 3000, &"x".repeat(700)), 10, "y");
+        let mut back = floem_rope::DeltaBuilder::new(longer.len());
+        back.delete(10..11);
+        back.delete(3001..3701);
+        let back = back.build().apply(&longer);
+        assert!(!one.ptr_eq(&back));
+        assert!(super::is_same(&one, &back));
+        assert!(super::is_same(&Rope::from(""), &Rope::from("")));
+        for at in [0, 3000, text.len() - 1] {
+            let mut other = floem_rope::DeltaBuilder::new(text.len());
+            other.replace(at..at + 1, "z".into());
+            let other = other.build().apply(&back);
+            assert_eq!(other.len(), one.len());
+            assert!(!super::is_same(&one, &other), "{at}");
+        }
+    }
+
     use floem_rope::Rope;
     use lapce_core::buffer::rope_text::RopeTextVal;
 
