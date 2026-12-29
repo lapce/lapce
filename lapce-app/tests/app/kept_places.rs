@@ -601,6 +601,8 @@ fn a_wrapped_file_closed_and_opened(caret: usize, behind: bool) {
     lapce.click_at_with("middle", x + w / 2.0, y + h / 2.0);
     lapce.settle();
     assert_eq!(tops(&lapce).len(), 0, "a.txt is closed");
+    // It opens at the place on disk: https://github.com/lapce/lapce/issues/4283
+    lapce.with_app(|_| lapce_app::test_support::wait_until_stored());
     lapce.click_node("Label value=\"a.txt\"");
     lapce.settle();
     assert_eq!(tops(&lapce), before);

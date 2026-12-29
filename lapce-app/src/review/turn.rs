@@ -263,7 +263,7 @@ impl MainSplitData {
         let view = self.common.diff_view.get_untracked();
         let is_one_column = view != DiffView::SideBySide;
         for diff in diffs.values() {
-            let turns = match diff.origin.get() {
+            let turns = match diff.origin.get_untracked() {
                 DiffOrigin::Elsewhere => false,
                 DiffOrigin::List => !list_is_in_front || is_one_column,
                 DiffOrigin::File => true,

@@ -1116,6 +1116,10 @@ pub const ALL: &[Test] = &[
         "a_window_tab_dropped_on_another_goes_beside_it",
         a_window_tab_dropped_on_another_goes_beside_it,
     ),
+    Test::headless_only("each_tab_has_the_name_of_its_branch", crate::tab_names::each_tab_has_the_name_of_its_branch),
+    Test::headless_only("a_long_name_of_a_branch_stays_in_its_tab", crate::tab_names::a_long_name_of_a_branch_stays_in_its_tab),
+    Test::headless_only("a_branch_in_parts_loses_its_front_in_its_tab", crate::tab_names::a_branch_in_parts_loses_its_front_in_its_tab),
+    Test::headless_only("a_tab_of_another_machine_has_the_name_of_its_folder_till_it_is_reached", crate::tab_names::a_tab_of_another_machine_has_the_name_of_its_folder_till_it_is_reached),
     Test::headless_only(
         "an_editor_tab_closed_while_dragged_onto_a_tab_moves_nothing",
         an_editor_tab_closed_while_dragged_onto_a_tab_moves_nothing,
@@ -1509,6 +1513,47 @@ pub const ALL: &[Test] = &[
     Test::headless_only("modal_editing_can_be_turned_on_and_off_in_review", crate::review_keys::modal_editing_can_be_turned_on_and_off_in_review),
     Test::headless_only("the_next_file_can_be_one_that_a_sparse_checkout_leaves_out", crate::review_keys::the_next_file_can_be_one_that_a_sparse_checkout_leaves_out),
     Test::headless_only("review_ends_the_insert_mode_of_modal_editing", crate::review_keys::review_ends_the_insert_mode_of_modal_editing),
+    Test::headless_only("r_goes_through_a_whole_review_side_by_side", crate::review_marks::r_goes_through_a_whole_review_side_by_side),
+    Test::headless_only("r_goes_through_a_whole_review_in_one_column", crate::review_marks::r_goes_through_a_whole_review_in_one_column),
+    Test::headless_only("r_goes_through_a_whole_review_in_the_full_file", crate::review_marks::r_goes_through_a_whole_review_in_the_full_file),
+    Test::headless_only("r_goes_through_a_long_wrapped_line_side_by_side", crate::review_marks::r_goes_through_a_long_wrapped_line_side_by_side),
+    Test::headless_only("r_goes_through_a_long_wrapped_line_in_one_column", crate::review_marks::r_goes_through_a_long_wrapped_line_in_one_column),
+    Test::headless_only("r_goes_through_a_long_wrapped_line_in_the_full_file", crate::review_marks::r_goes_through_a_long_wrapped_line_in_the_full_file),
+    Test::headless_only("what_an_agent_writes_is_open_again", crate::review_marks::what_an_agent_writes_is_open_again),
+    Test::headless_only("a_key_marks_what_was_in_sight_and_not_what_came_since", crate::review_marks::a_key_marks_what_was_in_sight_and_not_what_came_since),
+    Test::headless_only("r_goes_back_to_a_line_that_is_written_since", crate::review_marks::r_goes_back_to_a_line_that_is_written_since),
+    Test::headless_only("r_goes_back_to_lines_that_were_in_sight_and_are_removed_since", crate::review_marks::r_goes_back_to_lines_that_were_in_sight_and_are_removed_since),
+    Test::headless_only("u_takes_back_what_was_done_last_through_all_files", crate::review_marks::u_takes_back_what_was_done_last_through_all_files),
+    Test::headless_only("a_box_marks_its_change_and_that_of_the_file_all", crate::review_marks::a_box_marks_its_change_and_that_of_the_file_all),
+    Test::headless_only("the_box_of_a_change_stays_in_view_with_it", crate::review_marks::the_box_of_a_change_stays_in_view_with_it),
+    Test::headless_only("a_tick_stays_with_review_off_and_source_control_has_none", crate::review_marks::a_tick_stays_with_review_off_and_source_control_has_none),
+    Test::headless_only("a_difference_of_source_control_has_no_marks_of_the_same_base", crate::review_marks::a_difference_of_source_control_has_no_marks_of_the_same_base),
+    Test::headless_only("a_file_opens_at_its_first_open_change", crate::review_marks::a_file_opens_at_its_first_open_change),
+    Test::headless_only("a_file_opens_at_its_first_open_change_after_one_without_marks", crate::review_marks::a_file_opens_at_its_first_open_change_after_one_without_marks),
+    Test::headless_only("r_marks_a_file_without_text_as_a_whole", crate::review_marks::r_marks_a_file_without_text_as_a_whole),
+    Test::headless_only("r_marks_a_file_without_changed_lines_as_a_whole", crate::review_marks::r_marks_a_file_without_changed_lines_as_a_whole),
+    Test::headless_only("what_cannot_be_opened_is_named_at_the_end", crate::review_marks::what_cannot_be_opened_is_named_at_the_end),
+    Test::headless_only("shift_r_marks_the_changes_of_a_function", crate::review_marks::shift_r_marks_the_changes_of_a_function),
+    Test::headless_only("the_menu_of_a_line_marks_too", crate::review_marks::the_menu_of_a_line_marks_too),
+    Test::headless_only("r_waits_for_the_marks_of_a_file_that_has_just_opened", crate::review_marks::r_waits_for_the_marks_of_a_file_that_has_just_opened),
+    Test::headless_only("a_text_with_a_nul_or_with_old_line_ends_is_reviewed_by_its_lines", crate::review_marks::a_text_with_a_nul_or_with_old_line_ends_is_reviewed_by_its_lines),
+    Test::headless_only("r_goes_through_each_file_once_and_tells_what_is_left", crate::review_marks::r_goes_through_each_file_once_and_tells_what_is_left),
+    Test::headless_only("a_picture_that_is_written_since_is_not_told_as_reviewed", crate::review_marks::a_picture_that_is_written_since_is_not_told_as_reviewed),
+    Test::headless_only("u_goes_on_from_a_mark_that_is_there_no_more", crate::review_marks::u_goes_on_from_a_mark_that_is_there_no_more),
+    Test::headless_only("r_from_the_panel_opens_a_file_and_goes_into_it", crate::review_marks::r_from_the_panel_opens_a_file_and_goes_into_it),
+    Test::headless_only("r_does_nothing_from_the_panel_with_review_off", crate::review_marks::r_does_nothing_from_the_panel_with_review_off),
+    Test::headless_only("r_goes_on_from_where_the_caret_is_and_round", crate::review_marks::r_goes_on_from_where_the_caret_is_and_round),
+    Test::headless_only("r_goes_back_to_a_change_before_the_caret", crate::review_marks::r_goes_back_to_a_change_before_the_caret),
+    Test::headless_only("r_does_not_go_on_from_a_file_that_was_left", crate::review_marks::r_does_not_go_on_from_a_file_that_was_left),
+    Test::headless_only("what_a_view_goes_past_was_not_in_sight", crate::review_marks::what_a_view_goes_past_was_not_in_sight),
+    Test::headless_only("what_is_above_the_last_change_was_not_in_sight", crate::review_marks::what_is_above_the_last_change_was_not_in_sight),
+    Test::headless_only("what_is_read_with_review_off_was_not_in_sight", crate::review_marks::what_is_read_with_review_off_was_not_in_sight),
+    Test::headless_only("what_a_tab_shows_behind_another_was_not_in_sight", crate::review_marks::what_a_tab_shows_behind_another_was_not_in_sight),
+    Test::headless_only("nothing_is_marked_by_a_key_with_review_off", crate::review_marks::nothing_is_marked_by_a_key_with_review_off),
+    Test::headless_only("undo_in_a_box_takes_back_no_mark", crate::review_marks::undo_in_a_box_takes_back_no_mark),
+    Test::headless_only("a_line_is_seen_once_all_of_its_row_is_in_view", crate::review_marks::a_line_is_seen_once_all_of_its_row_is_in_view),
+    Test::headless_only("a_box_is_of_the_file_that_its_tab_shows_now", crate::review_marks::a_box_is_of_the_file_that_its_tab_shows_now),
+    Test::headless_only("a_comment_within_a_change_leaves_its_lines_to_be_seen", crate::review_marks::a_comment_within_a_change_leaves_its_lines_to_be_seen),
     Test::headless_only("the_list_of_files_has_its_keys_until_one_goes_into_the_text", crate::review_keys::the_list_of_files_has_its_keys_until_one_goes_into_the_text),
     Test::headless_only("the_keys_of_changes_work_from_the_panel", crate::review_keys::the_keys_of_changes_work_from_the_panel),
     Test::headless_only("keys_of_the_panel_type_nothing_with_review_off", crate::review_keys::keys_of_the_panel_type_nothing_with_review_off),
@@ -1631,7 +1676,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_letter_in_a_box_counts_no_row_anew", crate::comment_box::a_letter_in_a_box_counts_no_row_anew),
     Test::headless_only("each_way_to_close_a_box_keeps_its_text", crate::comment_box::each_way_to_close_a_box_keeps_its_text),
     Test::headless_only("a_box_that_is_open_at_the_end_is_kept", crate::comment_box::a_box_that_is_open_at_the_end_is_kept),
-    Test::headless_only("a_deleted_comment_comes_back_until_another_file_is_shown", crate::comment_box::a_deleted_comment_comes_back_until_another_file_is_shown),
+    Test::headless_only("a_deleted_comment_comes_back_after_another_file_too", crate::comment_box::a_deleted_comment_comes_back_after_another_file_too),
     Test::headless_only("what_a_narrow_box_has_is_all_within_it", crate::comment_box::what_a_narrow_box_has_is_all_within_it),
     Test::headless_only("an_agent_writes_the_file_under_an_open_box", crate::comment_box::an_agent_writes_the_file_under_an_open_box),
     Test::headless_only("a_box_shows_what_another_window_makes_of_its_text", crate::comment_box::a_box_shows_what_another_window_makes_of_its_text),
@@ -9981,6 +10026,15 @@ fn wait_for_completions(lapce: &mut Lapce) {
     });
 }
 
+/// Before that it says that it cannot answer.
+fn wait_till_the_server_has_a_file(lapce: &mut Lapce) {
+    let fixture = lapce.fixture.clone();
+    lapce.wait_until("the server has the file", || {
+        let all = fixture.server_received();
+        all.iter().any(|m| m["method"] == "textDocument/didOpen")
+    });
+}
+
 fn ctrl_space_asks_for_completions_at_the_caret() {
     use crate::language_server::Script;
     let script = Script::new()
@@ -9989,6 +10043,7 @@ fn ctrl_space_asks_for_completions_at_the_caret() {
     let fixture = Fixture::new().file("a.txt", "alpha\n");
     let mut lapce = Lapce::start(fixture.language_server(script));
     open_confirmed(&mut lapce, "a.txt");
+    wait_till_the_server_has_a_file(&mut lapce);
     lapce.focus_editor();
     let labels = |lapce: &Lapce| {
         use floem::reactive::SignalWith;
@@ -10028,6 +10083,7 @@ fn ctrl_space_asks_again_after_an_answer_without_items() {
     let fixture = Fixture::new().file("a.txt", "alpha\n");
     let mut lapce = Lapce::start(fixture.language_server(script));
     open_confirmed(&mut lapce, "a.txt");
+    wait_till_the_server_has_a_file(&mut lapce);
     lapce.focus_editor();
     let fixture = lapce.fixture.clone();
     lapce.press_key("Space", &["ctrl"]);
@@ -14550,8 +14606,8 @@ fn a_window_tab_dropped_on_another_goes_beside_it() {
         })
     };
     assert_eq!(have_a_folder(&lapce), [true, false]);
-    let from = lapce.node_bounds(&format!("Label value={folder:?}"));
-    let to = lapce.node_bounds("Label value=\"New Tab\"");
+    let from = lapce.node_bounds(&format!("Tab {folder:?}"));
+    let to = lapce.node_bounds("Tab \"New Tab\"");
     drag(&mut lapce, from, to, 0.9);
     assert_eq!(have_a_folder(&lapce), [false, true]);
 }

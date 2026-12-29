@@ -732,9 +732,25 @@ pub enum LapceWorkbenchCommand {
     #[strum(serialize = "copy_all_comments")]
     CopyAllComments,
 
-    #[strum(message = "Undo Delete Comment")]
-    #[strum(serialize = "undo_delete_comment")]
-    UndoDeleteComment,
+    #[strum(message = "Mark Change as Reviewed")]
+    #[strum(serialize = "mark_change")]
+    MarkChange,
+
+    #[strum(message = "Mark Function as Reviewed")]
+    #[strum(serialize = "mark_function")]
+    MarkFunction,
+
+    #[strum(message = "Mark File as Reviewed")]
+    #[strum(serialize = "mark_file")]
+    MarkFile,
+
+    #[strum(message = "Go to Next Change Not Reviewed")]
+    #[strum(serialize = "next_open_change")]
+    NextOpenChange,
+
+    #[strum(message = "Undo Last Mark or Deleted Comment")]
+    #[strum(serialize = "undo_review")]
+    UndoReview,
 
     #[strum(serialize = "export_current_theme_settings")]
     #[strum(message = "Export current settings to a theme file")]
@@ -940,7 +956,11 @@ impl LapceWorkbenchCommand {
             | NextComment
             | CopyComments
             | CopyAllComments
-            | UndoDeleteComment
+            | MarkChange
+            | MarkFunction
+            | MarkFile
+            | NextOpenChange
+            | UndoReview
             | ExportCurrentThemeSettings
             | ChangeFileLanguage
             | NextEditorTab
@@ -1000,6 +1020,10 @@ pub enum InternalCommand {
     /// Goes on in review from the last change of a file, or with [`Step::Previous`] the first.
     LeaveLastChange {
         step: Step,
+    },
+    /// Goes on from the file of this name, as nothing of it is left to be reviewed.
+    LeaveReviewedFile {
+        name: String,
     },
     ReloadFileExplorer,
     /// Test whether a file/directory can be created at that path

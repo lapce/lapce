@@ -120,6 +120,7 @@ use crate::{
     review::{all_comments::AllComments, all_marks::AllMarks},
     settings::{settings_view, theme_color_settings_view},
     status::status,
+    tab_name::{self, TabName, TabNameView},
     text_input::TextInputBuilder,
     title::{title, window_controls_view},
     tracing::*,
@@ -1937,6 +1938,7 @@ fn editor_tab_content(
                 });
                 if let Some(diff) = diff_editor_data {
                     diff.follow_view(move || in_front.get() == Some(id));
+                    diff.follow_sight(move || in_front.get() == Some(id));
                     DiffTab::new(window_tab_data.clone(), diff).into_any()
                 } else {
                     Label::new("empty diff editor").into_any()
@@ -4202,17 +4204,6 @@ fn window_tab(window_tab_data: Rc<WindowTabData>) -> impl View {
     view
 }
 
-fn workspace_title(workspace: &LapceWorkspace) -> Option<String> {
-    let p = workspace.path.as_ref()?;
-    let dir = p.file_name().unwrap_or(p.as_os_str()).to_string_lossy();
-    Some(match &workspace.kind {
-        LapceWorkspaceType::Local => format!("{dir}"),
-        LapceWorkspaceType::RemoteSSH(remote) => format!("{dir} [{remote}]"),
-        #[cfg(windows)]
-        LapceWorkspaceType::RemoteWSL(remote) => format!("{dir} [{remote}]"),
-    })
-}
-
 fn workspace_tab_header(window_data: WindowData) -> impl View {
     let tabs = window_data.window_tabs;
     let active = window_data.active;
@@ -4246,10 +4237,19 @@ fn workspace_tab_header(window_data: WindowData) -> impl View {
         }
     });
 
+    let names = Memo::new(move |_| {
+        let tabs: Vec<_> = tabs.get().into_iter().map(|(_, tab)| tab).collect();
+        TabName::all(&tabs)
+    });
     let local_window_data = window_data.clone();
     let dragging: RwSignal<Option<WindowTabId>> = RwSignal::new(None);
     let view_fn = move |(index, tab): (RwSignal<usize>, Rc<WindowTabData>)| {
         let window_tab_id = tab.window_tab_id;
+        let name = Memo::new(move |_| {
+            let of_it = names.with(|names| names.get(&window_tab_id).cloned());
+            of_it.unwrap_or_default()
+        });
+        let path = tab_name::path_of(&tab.workspace);
         let drag_over_left = RwSignal::new(None);
         let window_data = local_window_data.clone();
         Stack::new()
@@ -4260,19 +4260,17 @@ fn workspace_tab_header(window_data: WindowData) -> impl View {
                             .children((
                                 Stack::new()
                                     .children((
-                                        Label::new(
-                                            workspace_title(&tab.workspace)
-                                                .unwrap_or_else(|| {
-                                                    String::from("New Tab")
-                                                }),
+                                        TabNameView::new(
+                                            name,
+                                            &tab.workspace,
+                                            config.read_only(),
                                         )
+                                        .into_view()
                                         .style(|s| {
                                             s.margin_left(10.0)
                                                 .min_width(0.0)
                                                 .flex_basis(0.0)
                                                 .flex_grow(1.0f32)
-                                                .selectable(false)
-                                                .text_ellipsis()
                                         }),
                                         {
                                             let window_data =
@@ -4426,6 +4424,14 @@ fn workspace_tab_header(window_data: WindowData) -> impl View {
                     .on_event_stop(listener::Click, move |_, _| {
                         active.set(index.get_untracked());
                     })
+                    .semantics(move |node| {
+                        node.set_role(Role::Tab);
+                        node.set_label(name.with(TabName::said));
+                        if let Some(path) = &path {
+                            node.set_description(path.clone());
+                        }
+                        node.set_selected(active.get() == index.get());
+                    })
                     .style(move |s| s.size_full()),
                 Empty::new().style(move |s| {
                     let index = index.get();
@@ -4478,6 +4484,7 @@ fn workspace_tab_header(window_data: WindowData) -> impl View {
                 |(_, tab)| tab.window_tab_id,
                 view_fn,
             )
+            .accessible_role(Role::TabList)
             .style(|s| s.height_full()),
             Stack::new()
                 .children(clickable_icon(

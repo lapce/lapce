@@ -50,6 +50,7 @@ mod short_name;
 pub mod snippet;
 pub mod source_control;
 pub mod status;
+pub mod tab_name;
 pub mod terminal;
 #[cfg(feature = "test-support")]
 pub mod test_support;

@@ -60,7 +60,7 @@ use lapce_core::{
         edit::SyntaxEdit,
         parses::{Parsed, Parses},
     },
-    units::{self, Cut},
+    units::{self, Cut, Function},
     word::{CharClassification, WordCursor, get_char_property},
 };
 use lapce_rpc::{
@@ -619,6 +619,20 @@ impl Doc {
                 })
         };
         self.common.proxy.get_buffer_head(path, version, send);
+    }
+
+    /// Whether what it shows is why its file cannot be read as text.
+    pub fn has_no_text(&self) -> bool {
+        let is_no_text = |content: &DocContent| {
+            matches!(
+                content,
+                DocContent::File {
+                    read_only: true,
+                    ..
+                }
+            )
+        };
+        self.is_unreadable.get() || self.content.with_untracked(is_no_text)
     }
 
     pub fn new_history(
@@ -2030,14 +2044,29 @@ impl Doc {
 
     /// Where functions and types cut `runs`, lines of the text at `rev`. None without its tree.
     pub fn cuts(&self, rev: u64, runs: &[Range<usize>]) -> Vec<Cut> {
+        let cuts = self.with_syntax_of(rev, |syntax| {
+            let tree = syntax.layers.as_ref()?.try_tree()?;
+            Some(units::cuts(syntax.language.units(), tree, runs))
+        });
+        cuts.unwrap_or_default()
+    }
+
+    /// The functions that a line of the text at `rev` is in, the innermost last.
+    pub fn functions_around(&self, rev: u64, line: usize) -> Vec<Function> {
+        let functions = self.with_syntax_of(rev, |syntax| {
+            let tree = syntax.layers.as_ref()?.try_tree()?;
+            Some(units::functions_around(syntax.language.units(), tree, line))
+        });
+        functions.unwrap_or_default()
+    }
+
+    fn with_syntax_of<T>(
+        &self,
+        rev: u64,
+        read: impl FnOnce(&Syntax) -> Option<T>,
+    ) -> Option<T> {
         self.syntax.with_untracked(|syntax| {
-            let layers = syntax.layers.as_ref();
-            let tree = layers
-                .filter(|_| has_tree_of(syntax, rev))
-                .and_then(|layers| layers.try_tree());
-            tree.map_or_else(Vec::new, |tree| {
-                units::cuts(syntax.language.units(), tree, runs)
-            })
+            has_tree_of(syntax, rev).then(|| read(syntax)).flatten()
         })
     }
 

@@ -150,7 +150,9 @@ common	s	next_diff_view	Some("review_focus || review_on && diff_focus")	0
 common	c	comment	Some("review_on || review_focus")	0
 common	Shift+c	next_comment	Some("review_on || review_focus")	0
 common	Shift+y	copy_comments	Some("review_on || review_focus")	0
-common	u	undo_delete_comment	Some("review_focus || review_on && comment_deleted")	0
+common	u	undo_review	Some("review_focus || review_on")	0
+common	r	mark_change	Some("review_on || review_focus")	0
+common	Shift+r	mark_function	Some("review_on || review_focus")	0
 macos	Meta+Shift+w	window_close	None	0
 macos	Meta+p	palette	None	0
 macos	Meta+Shift+p	palette.command	None	0
@@ -163,6 +165,7 @@ macos	Meta+=	zoom_in	None	0
 macos	Meta+-	zoom_out	None	0
 macos	Meta+Enter	source_control_commit	Some("source_control_focus")	0
 macos	Meta+z	undo	None	0
+macos	Meta+z	undo_review	Some("review_on")	0
 macos	Meta+Shift+z	redo	None	0
 macos	Meta+y	redo	None	0
 macos	Meta+x	clipboard_cut	None	0
@@ -229,6 +232,7 @@ nonmacos	Ctrl+Enter	source_control_commit	Some("source_control_focus")	0
 nonmacos	Ctrl+Shift+c	clipboard_copy	None	8
 nonmacos	Ctrl+Shift+v	clipboard_paste	None	8
 nonmacos	Ctrl+z	undo	None	2
+nonmacos	Ctrl+z	undo_review	Some("review_on")	0
 nonmacos	Ctrl+Shift+z	redo	None	2
 nonmacos	Ctrl+y	redo	None	2
 nonmacos	Ctrl+x	clipboard_cut	None	2
