@@ -310,6 +310,8 @@ impl AppData {
                 let window = app_data.open_local_paths(paths.collect());
                 if let Some(window) = window {
                     app_data.bring_forward(window);
+                    // macOS brings the app in front, and leaves the window in its other space.
+                    Window::from(window).focus();
                 }
             })
         };
