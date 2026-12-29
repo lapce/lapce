@@ -72,7 +72,7 @@ use crate::{
     doc::{DocContent, DocHistory, LeftOut, SaveBy},
     editor::{
         EditorData, InlineFindDirection,
-        location::{EditorLocation, EditorPosition},
+        location::{EditorLocation, EditorPosition, JumpLists},
         reading::mode_to_read,
         unified::DiffView,
     },
@@ -180,6 +180,7 @@ pub struct CommonData {
     /// How each difference of the window tab is shown.
     pub diff_view: RwSignal<DiffView>,
     pub caret_note: RwSignal<Option<CaretNote>>,
+    pub jump_lists: JumpLists,
     /// The comments of the work that is reviewed.
     pub commented: CommentedWork,
     /// The note's place in the window.
@@ -517,6 +518,7 @@ impl WindowTabData {
                     .unwrap_or_else(|| LapceDb::global().get_diff_view()),
             ),
             caret_note: cx.create_rw_signal(None),
+            jump_lists: JumpLists::default(),
             commented: CommentedWork::new(cx),
             caret_note_rect: cx.create_rw_signal(Rect::ZERO),
             no_change_told: Rc::default(),

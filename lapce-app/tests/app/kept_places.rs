@@ -368,6 +368,82 @@ pub fn a_jump_back_shows_its_caret_after_lines_came_in_above() {
     assert!(view.y0 <= top && top < view.y1, "{top} in {view:?}");
 }
 
+pub fn a_jump_back_and_forward_leads_to_the_same_lines_after_edits() {
+    back_and_forward_over_edits(false);
+}
+
+pub fn a_jump_back_and_forward_in_a_tab_group_leads_to_the_same_lines_after_edits() {
+    back_and_forward_over_edits(true);
+}
+
+fn back_and_forward_over_edits(in_the_group: bool) {
+    let mut lapce = scrolled("none", 82, 13);
+    let caret = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| {
+            let editor = active_editor(tab);
+            let offset = editor.cursor().with_untracked(|cursor| cursor.offset());
+            editor.editor.line_of_offset(offset)
+        })
+    };
+    let first = caret(&lapce);
+    let path = lapce.fixture.workspace().join("a.txt");
+    with_first_tab(&mut lapce, move |tab| {
+        let location = EditorLocation {
+            path,
+            position: Some(EditorPosition::Line(180)),
+            scroll_offset: None,
+            ignore_unconfirmed: false,
+            same_editor_tab: false,
+        };
+        tab.main_split.jump_to_location(location, None);
+    });
+    lapce.settle();
+    assert_eq!([first, caret(&lapce)], [82, 180]);
+    // How far below the top of the view the line was.
+    let below_the_top = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| {
+            let place = tab
+                .main_split
+                .locations
+                .get_untracked()
+                .last()
+                .unwrap()
+                .clone();
+            let Some(EditorPosition::Offset(offset)) = place.position else {
+                panic!("{place:?}");
+            };
+            let editor = active_editor(tab);
+            let config = editor.common.config.get_untracked();
+            let line = editor.editor.line_of_offset(offset);
+            let top = (line * config.editor.line_height()) as f64;
+            top - place.scroll_offset.unwrap().y
+        })
+    };
+    let before = below_the_top(&lapce);
+    let put_in = |lapce: &mut Lapce, lines: usize| {
+        with_first_tab(lapce, move |tab| {
+            let doc = active_editor(tab).doc();
+            let at = Selection::caret(0, CursorAffinity::Backward);
+            doc.do_raw_edit(&[(at, &"new\n".repeat(lines))], EditType::Other);
+        });
+        lapce.settle();
+    };
+    let go = |lapce: &mut Lapce, back: bool| {
+        with_first_tab(lapce, move |tab| match back {
+            true => tab.main_split.jump_location_backward(in_the_group),
+            false => tab.main_split.jump_location_forward(in_the_group),
+        });
+        lapce.settle();
+    };
+    put_in(&mut lapce, 80);
+    assert_eq!(below_the_top(&lapce), before);
+    go(&mut lapce, true);
+    assert_eq!(caret(&lapce), 162);
+    put_in(&mut lapce, 3);
+    go(&mut lapce, false);
+    assert_eq!(caret(&lapce), 263);
+}
+
 /// The place that was kept is within a letter of one of the new texts, whatever it is.
 pub fn a_file_changed_while_lapce_was_closed_opens_near_where_it_was() {
     let mut lapce = scrolled("editor-width", 0, 13);

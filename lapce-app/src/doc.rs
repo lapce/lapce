@@ -1050,6 +1050,7 @@ impl Doc {
                 self.update_find_result(delta);
                 if let DocContent::File { path, .. } = self.content.get_untracked() {
                     self.update_breakpoints(delta, &path, change.old_text);
+                    self.move_jumps(change, &path);
                     self.common.proxy.update(
                         path,
                         delta.clone(),
@@ -1110,6 +1111,35 @@ impl Doc {
                 });
             }
         }
+    }
+
+    /// Has the places in this file that Go Back and Go Forward lead to go along with its text, and
+    /// each stay as far below the top of its view.
+    fn move_jumps(&self, change: &Change, path: &Path) {
+        let after = std::cell::OnceCell::new();
+        let line_height = self
+            .common
+            .config
+            .with_untracked(|config| config.editor.line_height());
+        self.common.jump_lists.change(
+            |place| place.path == path,
+            |place| {
+                let Some(crate::editor::location::EditorPosition::Offset(offset)) =
+                    &mut place.position
+                else {
+                    return;
+                };
+                let old = offset_within(change.before, *offset);
+                *offset = change.new_offset(old, true);
+                if let Some(scroll) = &mut place.scroll_offset {
+                    let after =
+                        after.get_or_init(|| change.delta.apply(change.before));
+                    let line = change.before.line_of_offset(old) as f64;
+                    let line_now = after.line_of_offset(*offset) as f64;
+                    scroll.y += (line_now - line) * line_height as f64;
+                }
+            },
+        );
     }
 
     pub fn file_path(&self) -> Option<PathBuf> {

@@ -502,7 +502,7 @@ impl MainSplitData {
         let docs: RwSignal<im::HashMap<PathBuf, Rc<Doc>>> =
             cx.create_rw_signal(im::HashMap::new());
         let scratch_docs = cx.create_rw_signal(im::HashMap::new());
-        let locations = cx.create_rw_signal(im::Vector::new());
+        let locations = common.jump_lists.list(cx, im::Vector::new());
         let references = cx.create_rw_signal(ReferencesRoot::default());
         let implementations = cx.create_rw_signal(
             crate::panel::implementation_view::ReferencesRoot::default(),
@@ -1155,7 +1155,7 @@ impl MainSplitData {
                 children: vec![],
                 window_origin: Point::ZERO,
                 layout_rect: Rect::ZERO,
-                locations: cx.create_rw_signal(im::Vector::new()),
+                locations: self.common.jump_lists.list(cx, im::Vector::new()),
                 current_location: cx.create_rw_signal(0),
             };
             cx.create_rw_signal(editor_tab)
@@ -2038,7 +2038,10 @@ impl MainSplitData {
                 )],
                 window_origin: Point::ZERO,
                 layout_rect: Rect::ZERO,
-                locations: cx.create_rw_signal(editor_tab.locations.get_untracked()),
+                locations: self
+                    .common
+                    .jump_lists
+                    .list(cx, editor_tab.locations.get_untracked()),
                 current_location: cx
                     .create_rw_signal(editor_tab.current_location.get_untracked()),
             };
@@ -3008,19 +3011,14 @@ impl MainSplitData {
             self.diagnostics
                 .update(|all| all.retain(|path, _| after(path).is_none()));
 
-            let rename = |locations: RwSignal<im::Vector<EditorLocation>>| {
-                locations.update(|locations| {
-                    for location in locations.iter_mut() {
-                        if let Some(path) = after(&location.path) {
-                            location.path = path;
-                        }
+            self.common.jump_lists.change(
+                |place| after(&place.path).is_some(),
+                |place| {
+                    if let Some(path) = after(&place.path) {
+                        place.path = path;
                     }
-                });
-            };
-            rename(self.locations);
-            for editor_tab in self.editor_tabs.get_untracked().values() {
-                rename(editor_tab.with_untracked(|editor_tab| editor_tab.locations));
-            }
+                },
+            );
 
             self.common.breakpoints.update(|all| {
                 let paths: Vec<_> = all.keys().cloned().collect();
@@ -3311,7 +3309,7 @@ impl MainSplitData {
                 )],
                 window_origin: Point::ZERO,
                 layout_rect: Rect::ZERO,
-                locations: cx.create_rw_signal(im::Vector::new()),
+                locations: self.common.jump_lists.list(cx, im::Vector::new()),
                 current_location: cx.create_rw_signal(0),
             };
             self.editor_tabs.update(|editor_tabs| {
@@ -3379,7 +3377,7 @@ impl MainSplitData {
                     )],
                     window_origin: Point::ZERO,
                     layout_rect: Rect::ZERO,
-                    locations: cx.create_rw_signal(im::Vector::new()),
+                    locations: self.common.jump_lists.list(cx, im::Vector::new()),
                     current_location: cx.create_rw_signal(0),
                 }
             };

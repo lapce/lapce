@@ -1,6 +1,9 @@
-use std::path::PathBuf;
+use std::{cell::RefCell, path::PathBuf, rc::Rc};
 
-use floem::peniko::kurbo::Vec2;
+use floem::{
+    peniko::kurbo::Vec2,
+    reactive::{RwSignal, Scope, SignalUpdate, SignalWith},
+};
 use lapce_core::{buffer::rope_text::RopeText, rope_text_pos::RopeTextPosition};
 use lsp_types::Position;
 
@@ -33,6 +36,45 @@ impl EditorPosition {
             // The text can have changed since the offset was saved.
             EditorPosition::Offset(offset) => offset_within(text.text(), *offset),
         }
+    }
+}
+
+/// The places that Go Back and Go Forward lead to: a list for the window tab, and one for each of
+/// its tab groups.
+#[derive(Clone, Default)]
+pub struct JumpLists(Rc<RefCell<Vec<RwSignal<im::Vector<EditorLocation>>>>>);
+
+impl JumpLists {
+    /// Another list, which begins with `places` and ends with `cx`.
+    pub fn list(
+        &self,
+        cx: Scope,
+        places: im::Vector<EditorLocation>,
+    ) -> RwSignal<im::Vector<EditorLocation>> {
+        let list = cx.create_rw_signal(places);
+        self.0.borrow_mut().push(list);
+        list
+    }
+
+    /// Has `change` do its part on the places that `is_meant` picks.
+    pub fn change(
+        &self,
+        is_meant: impl Fn(&EditorLocation) -> bool,
+        change: impl Fn(&mut EditorLocation),
+    ) {
+        self.0.borrow_mut().retain(|list| {
+            let has_any = list.try_with_untracked(|places| {
+                places.map(|places| places.iter().any(&is_meant))
+            });
+            if has_any == Some(true) {
+                list.update(|places| {
+                    for place in places.iter_mut().filter(|place| is_meant(place)) {
+                        change(place);
+                    }
+                });
+            }
+            has_any.is_some()
+        });
     }
 }
 
