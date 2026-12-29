@@ -5,7 +5,9 @@ use floem::{
     accesskit::Role,
     event::{EventPropagation, listener},
     kurbo::Vec2,
-    reactive::{Effect, Memo, SignalGet, SignalTrack, SignalUpdate, SignalWith},
+    reactive::{
+        Effect, Memo, RwSignal, SignalGet, SignalTrack, SignalUpdate, SignalWith,
+    },
     style::{CursorStyle, TextOverflow},
     text::{
         Attrs, AttrsList, FamilyOwned, LineHeightValue, OverflowWrap, TextLayout,
@@ -24,7 +26,7 @@ use crate::{
     app::clickable_icon,
     command::{CommandExecuted, LapceCommand, LapceWorkbenchCommand},
     config::{LapceConfig, color::LapceColor, icon::LapceIcons},
-    editor::{CommentAt, EditorData, EditorViewKind, view::after_layout},
+    editor::{CommentAt, EditorData, view::after_layout},
     focus_target::FocusTarget,
     keyed_stack::keyed_stack,
     keypress::{KeyPressFocus, condition::Condition},
@@ -142,7 +144,10 @@ impl CommentLayer {
         };
         let viewport = editor.viewport();
         let button = CommentButton(editor.clone());
-        let header = header(&editor);
+        let header = {
+            let editor = editor.clone();
+            Memo::new(move |_| editor.header_height())
+        };
         let boxes = Stack::new()
             .children((
                 keyed_stack(
@@ -152,6 +157,7 @@ impl CommentLayer {
                         editor: editor.clone(),
                         comments,
                         id,
+                        typed: RwSignal::new(()),
                     },
                 )
                 .style(|s| s.size_full()),
@@ -176,15 +182,42 @@ impl CommentLayer {
     }
 }
 
-/// How high the lines are that stick at the top, over which no box goes.
-fn header(editor: &EditorData) -> Memo<f64> {
-    let (height, kind) = (editor.sticky_header_height, editor.kind);
-    let config = editor.common.config;
-    Memo::new(move |_| {
-        let is_drawn = config.with(|config| config.editor.sticky_header)
-            && kind.with(EditorViewKind::is_normal);
-        if is_drawn { height.get() } else { 0.0 }
-    })
+/// Scrolls the box at `place` into view once what is laid out now is.
+fn show_box(
+    editor: &EditorData,
+    place: Memo<Option<(f64, f64)>>,
+    header: Memo<f64>,
+) {
+    let of = editor.clone();
+    after_layout(editor, move || {
+        // The first box of a file has its view go to where it was.
+        if of
+            .scroll_of_comments()
+            .is_some_and(|scroll| scroll.is_going())
+        {
+            return show_box(&of, place, header);
+        }
+        let view = of.viewport().get_untracked();
+        let Some((top, height)) = place.get_untracked() else {
+            return;
+        };
+        // The line that it stands under is in view too, if there is room.
+        let line = of.line_height();
+        let header = header.get_untracked();
+        let above = if header + line + height <= view.height() {
+            header + line
+        } else {
+            header
+        };
+        let y = view
+            .y0
+            .max(top + height - view.height())
+            .min(top - above)
+            .max(0.0);
+        if y != view.y0 {
+            of.scroll_to().set(Some(Vec2::new(view.x0, y)));
+        }
+    });
 }
 
 /// Begins a comment on the line at whose end it is: that of the pointer, or after a key that of the
@@ -296,6 +329,8 @@ struct CommentBox {
     editor: EditorData,
     comments: CommentsShown,
     id: String,
+    /// Told of each change that is made in its field.
+    typed: RwSignal<()>,
 }
 
 impl CommentBox {
@@ -322,7 +357,7 @@ impl CommentBox {
         })
     }
 
-    /// Scrolls the box into view as it is opened and as it grows.
+    /// Scrolls the box into view as it is opened, as it grows and as one types in it.
     fn keep_open_in_view(
         &self,
         state: Memo<State>,
@@ -333,34 +368,17 @@ impl CommentBox {
             place.get().map(|(_, height)| height).filter(|_| is_open)
         });
         let editor = self.editor.clone();
-        let header = header(&editor);
+        let header = {
+            let editor = editor.clone();
+            Memo::new(move |_| editor.header_height())
+        };
+        let typed = self.typed;
         Effect::new(move |_| {
+            typed.track();
             if height.get().is_none() {
                 return;
             }
-            let of = editor.clone();
-            after_layout(&editor, move || {
-                let view = of.viewport().get_untracked();
-                let Some((top, height)) = place.get_untracked() else {
-                    return;
-                };
-                // The line that it stands under is in view too, if there is room.
-                let line = of.line_height();
-                let header = header.get_untracked();
-                let above = if header + line + height <= view.height() {
-                    header + line
-                } else {
-                    header
-                };
-                let y = view
-                    .y0
-                    .max(top + height - view.height())
-                    .min(top - above)
-                    .max(0.0);
-                if y != view.y0 {
-                    of.scroll_to().set(Some(Vec2::new(view.x0, y)));
-                }
-            });
+            show_box(&editor, place, header);
         });
     }
 
@@ -455,10 +473,13 @@ impl CommentBox {
             return Empty::new().into_any();
         };
         let target = FocusTarget::Comment(open.editor);
-        let typed = open.clone();
+        let (typed, of) = (self.typed, open.clone());
         let field = TextField::following(
             move || open.text(),
-            move |text| typed.set_text(text),
+            move |text| {
+                of.set_text(text);
+                typed.set(());
+            },
             "Comment",
             target,
             common.clone(),

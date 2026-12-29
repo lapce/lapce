@@ -188,7 +188,7 @@ impl EditorData {
     }
 
     /// The scroll of a file while it shows comments.
-    pub(super) fn scroll_of_comments(&self) -> Option<DiffScroll> {
+    pub fn scroll_of_comments(&self) -> Option<DiffScroll> {
         let own = self.commented_file.0.shown.borrow();
         own.as_ref().map(|shown| shown.scroll.clone())
     }

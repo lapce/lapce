@@ -56,7 +56,7 @@ use lsp_types::CodeLens;
 
 use super::{
     DocSignal, EditorData,
-    diff_rows::Side,
+    diff_rows::{Place, Side},
     diff_tab::ViewSwitch,
     first_line::keep_first_line,
     gutter::{NUMBERS_APART, editor_gutter_view, numbers_width},
@@ -272,7 +272,7 @@ pub fn editor_view(
     Effect::new(move |last_rev| {
         let config = config.get();
         if !config.editor.sticky_header {
-            return (DocContent::Local, 0, 0, Rect::ZERO, 0, None, None);
+            return (DocContent::Local, 0, 0, Rect::ZERO, 0, None, None, None);
         }
 
         let doc = doc.get();
@@ -281,6 +281,8 @@ pub fn editor_view(
             .with(|lines| (lines.lines.len(), lines.lines.first().copied()));
         // A sticky line's height follows the wrap, which building its layout does not track.
         let wrap = editor2.editor.es.with(|es| es.wrap_method());
+        let rows = editor2.tracked_diff_rows();
+        let rows = rows.map(|(rows, _)| Rc::as_ptr(&rows.get()) as usize);
         let rev = (
             doc.content.get(),
             doc.buffer.with(|b| b.rev()),
@@ -289,6 +291,7 @@ pub fn editor_view(
             screen_lines_len,
             screen_lines_first,
             Some(wrap),
+            rows,
         );
         if last_rev.as_ref() == Some(&rev) {
             return rev;
@@ -325,12 +328,17 @@ pub fn editor_view(
     let cursor = e_data.cursor();
     let find_focus = e_data.find_focus;
     let ime_allowed = e_data.common.window_common.ime_allowed;
+    let commented = e_data.common.commented;
     let editor_viewport = e_data.viewport();
     Effect::new(move |_| {
         // The palette's preview is active and in no tab: the keyboard is with the palette's field.
         let in_a_tab = area_of.editor_tab_id.with(Option::is_some)
             || area_of.diff_editor_id.with(Option::is_some);
-        if in_a_tab && is_active.get() && !find_focus.get() {
+        if in_a_tab
+            && is_active.get()
+            && !find_focus.get()
+            && !commented.is_open_in(area_of.id())
+        {
             if !cursor.with(|c| c.is_insert()) || !area_of.takes_text() {
                 if ime_allowed.get_untracked() {
                     ime_allowed.set(false);
@@ -829,27 +837,13 @@ impl EditorView {
         }
 
         let line_height = config.editor.line_height();
-        let Some(start_vline) = screen_lines.lines.first() else {
+        if screen_lines.lines.is_empty() {
             return;
-        };
-        let start_info = screen_lines.vline_info(*start_vline).unwrap();
-        let start_line = start_info.rvline.line;
+        }
 
         let sticky_header_info = self.editor.sticky_header_info.get_untracked();
+        // None are told where the last one is in its own place.
         let total_sticky_lines = sticky_header_info.sticky_lines.len();
-
-        let paint_last_line = total_sticky_lines > 0
-            && (sticky_header_info.last_sticky_should_scroll
-                || sticky_header_info.y_diff != 0.0
-                || start_line + total_sticky_lines - 1
-                    != *sticky_header_info.sticky_lines.last().unwrap());
-
-        let total_sticky_lines = if paint_last_line {
-            total_sticky_lines
-        } else {
-            total_sticky_lines.saturating_sub(1)
-        };
-
         if total_sticky_lines == 0 {
             return;
         }
@@ -1310,8 +1304,11 @@ impl View for EditorView {
         let doc = e_data.doc();
         let is_local = doc.content.with_untracked(|content| content.is_local());
         let find_focus = self.editor.find_focus;
-        let is_active =
-            self.is_active.get_untracked() && !find_focus.get_untracked();
+        let has_box =
+            Effect::untrack(|| e_data.common.commented.is_open_in(e_data.id()));
+        let is_active = self.is_active.get_untracked()
+            && !find_focus.get_untracked()
+            && !has_box;
 
         // We repeatedly get the screen lines because we don't currently carefully manage the
         // paint functions to avoid potentially needing to recompute them, which could *maybe*
@@ -1372,16 +1369,41 @@ fn get_sticky_header_info(
         };
     };
     let start_info = screen_lines.info(*start).unwrap();
-    let start_line = start_info.vline_info.rvline.line;
+    // A file that shows comments has the rows of their boxes between its lines.
+    let rows = editor_data.diff_rows();
+    let first_row = (viewport.y0 / line_height + 0.001).max(0.0) as usize;
+    let place = |n: usize| {
+        let (rows, side) = rows?;
+        Some(rows.with_untracked(|rows| rows.at(side, first_row + n)))
+    };
+    let start_line = match place(0) {
+        Some(Place::Comment { line: Some(line) }) => line,
+        _ => start_info.vline_info.rvline.line,
+    };
+    // The line in the `n`th row of the view, or the one that a box there is under.
+    let line_at =
+        |n: usize| {
+            let passes_box =
+                (0..=n).any(|n| matches!(place(n), Some(Place::Comment { .. })));
+            match place(n) {
+                Some(
+                    Place::Line { line, .. } | Place::Comment { line: Some(line) },
+                ) if passes_box => line,
+                _ => start_line + n,
+            }
+        };
 
-    let y_diff = viewport.y0 - start_info.vline_y;
+    let y_diff = match rows {
+        Some(_) => (viewport.y0 - first_row as f64 * line_height).max(0.0),
+        None => viewport.y0 - start_info.vline_y,
+    };
 
     let mut last_sticky_should_scroll = false;
     let mut sticky_lines = Vec::new();
     if let Some(lines) = doc.sticky_headers(start_line) {
         let total_lines = lines.len();
         if total_lines > 0 {
-            let line = start_line + total_lines;
+            let line = line_at(total_lines);
             if let Some(new_lines) = doc.sticky_headers(line) {
                 if new_lines.len() > total_lines {
                     sticky_lines = new_lines;
@@ -1390,7 +1412,7 @@ fn get_sticky_header_info(
                     last_sticky_should_scroll = new_lines.len() < total_lines;
                     if new_lines.len() < total_lines {
                         if let Some(new_new_lines) =
-                            doc.sticky_headers(start_line + total_lines - 1)
+                            doc.sticky_headers(line_at(total_lines - 1))
                         {
                             if new_new_lines.len() < total_lines {
                                 sticky_lines.pop();
@@ -1414,7 +1436,8 @@ fn get_sticky_header_info(
     let paint_last_line = total_sticky_lines > 0
         && (last_sticky_should_scroll
             || y_diff != 0.0
-            || start_line + total_sticky_lines - 1 != *sticky_lines.last().unwrap());
+            || line_at(total_sticky_lines - 1) != *sticky_lines.last().unwrap()
+            || matches!(place(total_sticky_lines - 1), Some(Place::Comment { .. })));
 
     // Fix up the line count in case we don't need to paint the last one.
     let total_sticky_lines = if paint_last_line {
@@ -1475,17 +1498,14 @@ pub fn editor_container_view(
     is_active: impl Fn(bool) -> bool + 'static + Copy,
     editor: RwSignal<EditorData>,
 ) -> impl View {
-    let (editor_id, sticky_header_height, editor_view, config, doc, ed) = editor
-        .with_untracked(|editor| {
-            (
-                editor.id(),
-                editor.sticky_header_height,
-                editor.kind,
-                editor.common.config,
-                editor.doc_signal(),
-                editor.editor.clone(),
-            )
-        });
+    let (editor_id, config, doc, ed) = editor.with_untracked(|editor| {
+        (
+            editor.id(),
+            editor.common.config,
+            editor.doc_signal(),
+            editor.editor.clone(),
+        )
+    });
 
     // A diff has them over its rows of hidden lines.
     let find_bar = if editor
@@ -1540,23 +1560,6 @@ pub fn editor_container_view(
                             editor.get_untracked().put_comment_button(None);
                         })
                         .style(|s| s.size_full()),
-                    Empty::new().style(move |s| {
-                        let config = config.get();
-                        s.absolute()
-                            .width_full()
-                            .height(sticky_header_height.get() as f32)
-                            // .box_shadow_blur(5.0)
-                            // .border_bottom(1.0)
-                            // .border_color(
-                            //     config.get_color(LapceColor::LAPCE_BORDER),
-                            // )
-                            .apply_if(
-                                !config.editor.sticky_header
-                                    || sticky_header_height.get() == 0.0
-                                    || !editor_view.get().is_normal(),
-                                |s| s.hide(),
-                            )
-                    }),
                     find_bar,
                 ))
                 .style(|s| s.width_full().flex_basis(0).flex_grow(1.0f32)),

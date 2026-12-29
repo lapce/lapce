@@ -229,6 +229,11 @@ impl DiffScroll {
         }
     }
 
+    /// Whether the views are on their way to a place.
+    pub fn is_going(&self) -> bool {
+        self.is_to_go.get() || self.going.get_untracked().is_some()
+    }
+
     fn go(&self, going: Going) {
         self.turn.set(self.turn.get() + 1);
         self.quiet.set(0);

@@ -292,6 +292,8 @@ pub struct EditorData {
     pub editor: Rc<Editor>,
     pub kind: RwSignal<EditorViewKind>,
     pub sticky_header_height: RwSignal<f64>,
+    /// Where in the view the button was pressed, till the pointer moves.
+    pressed_at: Rc<Cell<Option<Point>>>,
     /// Set to have the view go to the caret, if it is not in view.
     pub show_caret: RwSignal<()>,
     moved_along: Rc<MovedAlong>,
@@ -344,6 +346,7 @@ impl EditorData {
             editor: Rc::new(editor),
             kind: cx.create_rw_signal(EditorViewKind::Normal),
             sticky_header_height: cx.create_rw_signal(0.0),
+            pressed_at: Rc::default(),
             show_caret: cx.create_rw_signal(()),
             common,
             sticky_header_info: cx.create_rw_signal(StickyHeaderInfo::default()),
@@ -3341,40 +3344,22 @@ impl EditorData {
             self.common.focus.set(Focus::Workbench);
             self.find_focus.set(false);
         }
-        if self.is_on_no_line(pointer_event.state.logical_point()) {
+        let point = pointer_event.state.logical_point();
+        if pointer_event.button == Some(PointerButton::Primary)
+            && let Some(line) = self.sticky_line_at(point)
+        {
+            self.go_to_sticky_line(line);
+            return;
+        }
+        if self.is_on_no_line(point) {
             return;
         }
         match pointer_event.button {
             Some(PointerButton::Primary) => {
                 self.active().set(true);
+                let view = self.viewport().get_untracked();
+                self.pressed_at.set(Some(point - view.origin().to_vec2()));
                 self.left_click(pointer_event);
-
-                let y = pointer_event.state.logical_point().y
-                    - self.editor.viewport.get_untracked().y0;
-                if self.sticky_header_height.get_untracked() > y {
-                    let index = y as usize
-                        / self.common.config.get_untracked().editor.line_height();
-                    if let (Some(path), Some(line)) = (
-                        self.doc().content.get_untracked().path(),
-                        self.sticky_header_info
-                            .get_untracked()
-                            .sticky_lines
-                            .get(index),
-                    ) {
-                        self.common.internal_command.send(
-                            InternalCommand::JumpToLocation {
-                                location: EditorLocation {
-                                    path: path.clone(),
-                                    position: Some(EditorPosition::Line(*line)),
-                                    scroll_offset: None,
-                                    ignore_unconfirmed: true,
-                                    same_editor_tab: false,
-                                },
-                            },
-                        );
-                        return;
-                    }
-                }
 
                 if (cfg!(target_os = "macos")
                     && pointer_event.state.modifiers.meta())
@@ -3418,6 +3403,47 @@ impl EditorData {
                 self.right_click(pointer_event);
             }
             _ => {}
+        }
+    }
+
+    /// The line that sticks at the top where `point` is.
+    fn sticky_line_at(&self, point: Point) -> Option<usize> {
+        let y = point.y - self.viewport().get_untracked().y0;
+        if y >= Effect::untrack(|| self.header_height()) {
+            return None;
+        }
+        let index = (y / self.line_height()).max(0.0) as usize;
+        self.sticky_header_info
+            .with_untracked(|info| info.sticky_lines.get(index).copied())
+    }
+
+    fn go_to_sticky_line(&self, line: usize) {
+        let content = self.doc().content;
+        let Some(path) = content.with_untracked(|of| of.path().cloned()) else {
+            return;
+        };
+        let internal_command = self.common.internal_command;
+        internal_command.send(InternalCommand::JumpToLocation {
+            location: EditorLocation {
+                path,
+                position: Some(EditorPosition::Line(line)),
+                scroll_offset: None,
+                ignore_unconfirmed: true,
+                same_editor_tab: false,
+            },
+        });
+    }
+
+    /// How high the lines are that stick at the top, tracked. A difference has none.
+    pub fn header_height(&self) -> f64 {
+        let is_drawn = self
+            .common
+            .config
+            .with(|config| config.editor.sticky_header)
+            && self.kind.with(EditorViewKind::is_normal);
+        match is_drawn {
+            true => self.sticky_header_height.get(),
+            false => 0.0,
         }
     }
 
@@ -3569,7 +3595,8 @@ impl EditorData {
     pub fn pointer_move(&self, pointer_event: &PointerUpdate) {
         let mode = self.cursor().with_untracked(|c| c.get_mode());
         let mut point = pointer_event.current.logical_point();
-        if self.active().get_untracked() {
+        let is_dragged = self.active().get_untracked() && self.has_moved_to(point);
+        if is_dragged {
             point = self.dragged_point(point);
         }
         if self.is_read() {
@@ -3577,7 +3604,7 @@ impl EditorData {
             self.put_comment_button(line.map(CommentAt::Line));
         }
         let (offset, is_inside, _) = self.offset_of_point(mode, point);
-        if self.active().get_untracked() {
+        if is_dragged {
             let new_cursor = pointer_event.current.modifiers.alt();
             let mut dragged = self.cursor().get_untracked();
             if let Some(from_click) = self.dragged_from_click(offset, new_cursor) {
@@ -3627,6 +3654,20 @@ impl EditorData {
                 self.set_mouse_hover_timer(None);
             }
         }
+    }
+
+    /// Whether the pointer has moved since the press. The text can have done so under it, as the box
+    /// of a comment closes.
+    fn has_moved_to(&self, point: Point) -> bool {
+        let Some(from) = self.pressed_at.get() else {
+            return true;
+        };
+        let now = point - self.viewport().get_untracked().origin().to_vec2();
+        let has_moved = from.distance(now) >= 1.0;
+        if has_moved {
+            self.pressed_at.set(None);
+        }
+        has_moved
     }
 
     /// Stops the timer that was to show a hover, and has `timer` in its place.
@@ -3793,8 +3834,12 @@ impl EditorData {
         let hover_data = self.common.hover.clone();
         let editor_id = self.id();
         let buffer_id = self.doc().buffer_id;
+        let commented = self.common.commented;
         let send = self.scope.create_sender(move |resp| {
-            if let Ok(ProxyResponse::HoverResponse { hover, .. }) = resp {
+            let has_box = Effect::untrack(|| commented.is_open_in(editor_id));
+            if let Ok(ProxyResponse::HoverResponse { hover, .. }) = resp
+                && !has_box
+            {
                 let content = parse_hover_resp(hover, &config.get_untracked());
                 hover_data.content.set(content);
                 hover_data.offset.set(offset);
@@ -3843,7 +3888,11 @@ impl EditorData {
             None => Err(NoComment::NotInReview),
         };
         match answer {
-            Ok(()) => self.common.focus.set(Focus::Workbench),
+            Ok(()) => {
+                self.common.focus.set(Focus::Workbench);
+                self.common.hover.active.set(false);
+                self.set_mouse_hover_timer(None);
+            }
             Err(why) => self.show_note(Why::NoComment(why)),
         }
     }

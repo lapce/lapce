@@ -12,6 +12,7 @@ use lapce_app::{
     app::{AppCommand, AppData},
     caret_note::{CaretNote, ReadOnly, Why},
     command::WindowCommand,
+    config::color::LapceColor,
     editor::{diff_rows::Side, location::EditorLocation, unified::DiffView},
     review::{
         all_comments::WorkComments,
@@ -19,6 +20,11 @@ use lapce_app::{
         commented::NoComment,
     },
     window::WindowData,
+    window_tab::Focus,
+};
+use lapce_core::{
+    buffer::rope_text::RopeText, cursor::CursorAffinity, editor::EditType,
+    selection::Selection,
 };
 use lapce_rpc::source_control::ReviewFile;
 
@@ -573,17 +579,13 @@ pub fn a_press_in_a_box_has_the_keys_there() {
     lapce.settle();
     assert_eq!(texts(&lapce)[0].trim(), "whyy");
     assert_eq!(seat(&lapce).line, 18);
-    let field = "MultilineTextInput \"Comment\"";
+    // A panel that is only shown takes no keys.
     lapce.run_command("Toggle Terminal Visual");
     lapce.settle();
-    if is_open(&lapce) {
-        lapce.click_node(field);
-        lapce.settle();
-        lapce.type_keys("x");
-        lapce.settle();
-        assert!(texts(&lapce)[0].contains('x'), "{:?}", texts(&lapce));
-        press(&mut lapce, "Escape");
-    }
+    lapce.type_keys("x");
+    lapce.settle();
+    assert_eq!(texts(&lapce)[0].trim(), "whyyx");
+    press(&mut lapce, "Escape");
     assert!(!is_open(&lapce));
     lapce.run_command("Toggle Terminal Visual");
     lapce.settle();
@@ -1053,39 +1055,124 @@ pub fn a_box_is_as_high_as_its_text() {
     assert!((20..80).contains(&several), "{several} of 100 are wrapped");
 }
 
-/// The lines that stick at the top of a file are over its boxes.
-pub fn a_box_goes_under_the_lines_that_stick_at_the_top() {
+/// Has the lines of `heads`, from 0, stick for those that come after them, up to `end`.
+fn stick(lapce: &mut Lapce, heads: &'static [usize], end: usize) {
+    with_first_tab(lapce, move |tab| {
+        let doc = active(tab).doc();
+        let mut all = doc.sticky_headers.borrow_mut();
+        for line in 0..200 {
+            let own = heads.iter().copied().filter(|head| *head <= line);
+            let own = own.filter(|_| line < end);
+            all.insert(line, Some(own.collect()));
+        }
+    });
+}
+
+/// Has the view begin at a row, from 0.
+fn scroll_to_row(lapce: &mut Lapce, row: f64) {
+    with_first_tab(lapce, move |tab| {
+        let editor = active(tab);
+        let y = row * line_height(&editor);
+        editor.scroll_to().set(Some(Vec2::new(0.0, y)));
+    });
+    lapce.settle();
+}
+
+/// A file without changes that has a comment on each of these lines.
+fn with_comments_on(lines: &[usize]) -> Lapce {
     let mut lapce = start(files(&["a.txt"], &["same.txt"]));
     turn_on(&mut lapce);
     wait_for_the_answer(&mut lapce);
     wait_for_the_work(&mut lapce);
-    go_to(&mut lapce, "same.txt", Some(60), true);
-    lapce.settle();
-    press(&mut lapce, "c");
-    lapce.type_keys("why");
-    press(&mut lapce, "Escape");
+    for line in lines {
+        go_to(&mut lapce, "same.txt", Some(*line), true);
+        lapce.settle();
+        press(&mut lapce, "c");
+        lapce.type_keys("why");
+        press(&mut lapce, "Escape");
+    }
+    lapce
+}
+
+/// The lines that stick at the top, from 0, and the rows they are as high as.
+fn stuck(lapce: &Lapce) -> (Vec<usize>, f64) {
+    read_first_tab(lapce, |tab| {
+        let editor = active(tab);
+        let info = editor.sticky_header_info.get_untracked();
+        let height = editor.sticky_header_height.get_untracked();
+        (info.sticky_lines, height / line_height(&editor))
+    })
+}
+
+/// The lines that stick at the top of a file are over its boxes.
+pub fn a_box_goes_under_the_lines_that_stick_at_the_top() {
+    let mut lapce = with_comments_on(&[60]);
     let height = read_first_tab(&lapce, |tab| line_height(&active(tab)));
-    with_first_tab(&mut lapce, move |tab| {
-        let y = 59.5 * height;
-        active(tab).scroll_to().set(Some(Vec2::new(0.0, y)));
-    });
-    lapce.settle();
     let origin =
         read_first_tab(&lapce, |tab| active(tab).window_origin().get_untracked());
     // The box begins half a row down, and has two.
-    let line_of_box = |lapce: &mut Lapce, header: f64| {
-        with_first_tab(lapce, move |tab| {
-            active(tab).sticky_header_height.set(header * height);
-        });
-        lapce.settle();
+    let line_of_box = |lapce: &mut Lapce| {
         let shown = Screenshot::take(lapce);
-        [1.0, 2.0].map(|row| shown.at(origin.x + 0.3, origin.y + row * height))
+        [1.0, 2.1].map(|row| shown.at(origin.x + 0.3, origin.y + row * height))
     };
-    let [first, second] = line_of_box(&mut lapce, 0.0);
+    scroll_to_row(&mut lapce, 59.5);
+    assert_eq!(stuck(&lapce).1, 0.0);
+    let [first, second] = line_of_box(&mut lapce);
     assert_eq!(first, second);
-    let [under, beside] = line_of_box(&mut lapce, 1.5);
+    stick(&mut lapce, &[10, 20], 200);
+    scroll_to_row(&mut lapce, 50.0);
+    scroll_to_row(&mut lapce, 59.5);
+    assert_eq!(stuck(&lapce), (vec![10, 20], 2.0));
+    let [under, beside] = line_of_box(&mut lapce);
     assert_eq!(beside, second);
     assert_ne!(under, first);
+
+    // A press on one goes to its line, though a box's rows are under it.
+    lapce.click_at(origin.x + 60.0, origin.y + 1.2 * height);
+    lapce.settle();
+    assert_eq!(caret(&lapce).0, 21);
+}
+
+/// The rows of a box are of the line that it is under.
+pub fn the_lines_that_stick_are_those_of_the_line_over_a_box() {
+    let mut lapce = with_comments_on(&[41, 60]);
+    let rows = rows_of_boxes(&lapce);
+    assert_eq!(rows, [(41, 2), (62, 2)]);
+    stick(&mut lapce, &[40], 60);
+    for (first, wanted) in [
+        (39.0, (vec![], 0.0)),
+        // The line itself is the first one, and then half of it.
+        (40.0, (vec![], 0.0)),
+        (40.5, (vec![40], 1.0)),
+        // In its box.
+        (41.0, (vec![40], 1.0)),
+        (42.5, (vec![40], 1.0)),
+        (43.0, (vec![40], 1.0)),
+        // The last line, and in the box of that.
+        (61.0, (vec![40], 1.0)),
+        (62.5, (vec![40], 1.0)),
+        // The next line pushes it out.
+        (63.5, (vec![40], 0.5)),
+        (64.0, (vec![], 0.0)),
+    ] {
+        scroll_to_row(&mut lapce, first);
+        assert_eq!(stuck(&lapce), wanted, "from row {first}");
+    }
+}
+
+/// The line that a box is opened under stays clear of them.
+pub fn a_box_opens_below_the_lines_that_stick() {
+    let mut lapce = with_comments_on(&[]);
+    go_to(&mut lapce, "same.txt", Some(100), true);
+    lapce.settle();
+    stick(&mut lapce, &[10, 20], 200);
+    scroll_to_row(&mut lapce, 98.5);
+    assert_eq!(stuck(&lapce).1, 2.0);
+    press(&mut lapce, "c");
+    let (line, y) = caret(&lapce);
+    let height = read_first_tab(&lapce, |tab| line_height(&active(tab)));
+    assert_eq!(line, 100);
+    assert!(y >= 2.0 * height, "{} rows down", y / height);
 }
 
 /// Lapce or its window ends while the box is open.
@@ -1209,4 +1296,367 @@ pub fn an_emptied_comment_is_gone_with_another_folder_in_its_window() {
         });
     };
     an_emptied_one_is_gone_after(&mut lapce, close);
+}
+
+/// It is written while another tab shows the file, which is deleted before it is opened.
+pub fn a_comment_on_a_file_that_is_deleted_since_is_on_its_old_text() {
+    let mut lapce = in_review(files(&["a.txt", "b.txt"], &[]));
+    let folder = lapce.fixture.workspace().to_path_buf();
+    let text = std::fs::read_to_string(folder.join("b.txt")).unwrap();
+    with_first_tab(&mut lapce, move |tab| {
+        let comments = tab.review.comments().unwrap();
+        let about = About {
+            side: CommentSide::New,
+            lines: 21..22,
+            path: "b.txt".to_string(),
+            base_path: Some("b.txt".to_string()),
+            text: comments.keep_text(&text),
+        };
+        comments.add(Comment::new("why".to_string(), vec![about], true));
+    });
+    std::fs::remove_file(folder.join("b.txt")).unwrap();
+    open_from_list(&mut lapce, "b.txt");
+    lapce.wait_until_app("the box", |lapce| count_of_boxes(lapce) == 1);
+    let side = read_first_tab(&lapce, |tab| {
+        let (rows, _) = active(tab).diff_rows().unwrap();
+        rows.with_untracked(|rows| rows.boxes().next().unwrap().side)
+    });
+    assert_eq!(side, Side::Left);
+    assert_eq!(rows_of_boxes(&lapce)[0].0, 22);
+}
+
+/// Over the text of a comment.
+pub fn a_box_tells_its_lines_and_what_the_first_one_was() {
+    let mut lapce = in_review(files(&["a.txt"], &[]));
+    put(&mut lapce, DiffView::SideBySide, Side::Right, 17);
+    for _ in 0..2 {
+        lapce.press_key("ArrowDown", &["shift"]);
+    }
+    lapce.press_key("End", &["shift"]);
+    lapce.settle();
+    press(&mut lapce, "c");
+    lapce.type_keys("several");
+    press(&mut lapce, "Escape");
+    for line in [40, 60] {
+        put(&mut lapce, DiffView::SideBySide, Side::Right, line);
+        press(&mut lapce, "c");
+        lapce.type_keys("one");
+        press(&mut lapce, "Escape");
+    }
+    // Both sides of the changed line 20.
+    show_as(&mut lapce, DiffView::Unified);
+    put_caret_on(&mut lapce, Side::Left, 20, 0);
+    lapce.press_key("ArrowDown", &["shift"]);
+    lapce.press_key("End", &["shift"]);
+    lapce.settle();
+    press(&mut lapce, "c");
+    lapce.type_keys("both");
+    press(&mut lapce, "Escape");
+    show_as(&mut lapce, DiffView::FullFile);
+    let told = |lapce: &mut Lapce, words: &str| has_words(&lapce.snapshot(), words);
+    scroll_to_row(&mut lapce, 10.0);
+    assert!(told(&mut lapce, "Lines 17 to 19"));
+    assert!(told(&mut lapce, "Line 20, removed 20"));
+    assert!(!told(&mut lapce, "Line 40"), "one line needs no words");
+    assert!(!told(&mut lapce, "line was"));
+
+    let now = file(&lapce)
+        .replace("a.txt 17\n", "a.txt seventeen\n")
+        .replace("a.txt 40\n", "a.txt forty\n")
+        .replace("a.txt 60\n", "");
+    write_from_outside(&mut lapce, "a.txt", &now);
+    lapce.wait_until_app("the lines have changed", |lapce| {
+        read_first_tab(lapce, |tab| {
+            let shown = active(tab).comments.get_untracked().unwrap().shown();
+            shown.with_untracked(|shown| {
+                shown.iter().filter(|of| of.old_line().is_some()).count() == 3
+            })
+        })
+    });
+    lapce.settle();
+    scroll_to_row(&mut lapce, 10.0);
+    assert!(told(&mut lapce, "The first line was: a.txt 17"));
+    for (row, line) in [(35.0, "a.txt 40"), (55.0, "a.txt 60")] {
+        scroll_to_row(&mut lapce, row);
+        assert!(told(&mut lapce, &format!("The line was: {line}")), "{line}");
+    }
+}
+
+/// The box of the open comment in the window: its top and its bottom.
+fn open_box(lapce: &mut Lapce) -> (f64, f64) {
+    let outline = lapce.snapshot();
+    let field = "MultilineTextInput \"Comment\"";
+    let (_, y, _, height) =
+        find_node(&outline, field).and_then(bounds).expect(&outline);
+    (y, y + height)
+}
+
+/// As it is opened under the last row in view, as it grows, and as one types after it was moved.
+pub fn a_box_that_is_written_in_comes_into_view() {
+    let mut lapce = in_review(files(&["a.txt"], &[]));
+    show_as(&mut lapce, DiffView::FullFile);
+    let (top, bottom, rows) = read_first_tab(&lapce, |tab| {
+        let editor = active(tab);
+        let top = editor.window_origin().get_untracked().y;
+        let view = editor.viewport().get_untracked();
+        (
+            top,
+            top + view.height(),
+            view.height() / line_height(&editor),
+        )
+    });
+    let assert_in_view = |lapce: &mut Lapce, when: &str| {
+        let (from, to) = open_box(lapce);
+        assert!(from >= top && to <= bottom, "{when}: {from} to {to}");
+    };
+    // One row is of the removed line 20.
+    put_caret_on(&mut lapce, Side::Right, rows as usize - 1, 0);
+    press(&mut lapce, "c");
+    assert_in_view(&mut lapce, "opened");
+    for _ in 0..5 {
+        press(&mut lapce, "Enter");
+        lapce.type_keys("why");
+        lapce.settle();
+        assert_in_view(&mut lapce, "grown");
+    }
+    let above: String = (0..60).map(|n| format!("above {n}\n")).collect();
+    let now = format!("{above}{}", file(&lapce));
+    write_from_outside(&mut lapce, "a.txt", &now);
+    lapce.settle();
+    scroll_to_row(&mut lapce, 0.0);
+    let (from, _) = open_box(&mut lapce);
+    assert!(from > bottom, "{from} is in view");
+    lapce.type_keys("x");
+    lapce.settle();
+    assert_in_view(&mut lapce, "typed in");
+    assert!(texts(&lapce)[0].ends_with("whyx"));
+}
+
+pub fn u_brings_the_one_back_that_was_deleted_last() {
+    let mut lapce = in_review(files(&["a.txt"], &[]));
+    for (line, text) in [(18, "one"), (22, "two"), (26, "three")] {
+        put(&mut lapce, DiffView::SideBySide, Side::Right, line);
+        press(&mut lapce, "c");
+        lapce.type_keys(text);
+        press(&mut lapce, "Escape");
+    }
+    let ids = kept(&lapce).into_iter().map(|of| of.id).collect::<Vec<_>>();
+    for i in [1, 2, 0] {
+        let id = ids[i].clone();
+        read_first_tab(&lapce, move |tab| {
+            tab.review.comments().unwrap().change(&id, Comment::delete);
+        });
+        lapce.settle();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    for wanted in [&["one"][..], &["one", "three"], &["one", "two", "three"]] {
+        press(&mut lapce, "u");
+        assert_eq!(texts(&lapce), wanted);
+    }
+}
+
+thread_local! {
+    static OVER_BOX: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Till the lines are looked for in the new text.
+pub fn a_box_goes_along_with_each_letter_typed_above_it() {
+    let mut lapce = in_review(files(&["a.txt"], &[]));
+    put(&mut lapce, DiffView::SideBySide, Side::Right, 30);
+    press(&mut lapce, "c");
+    lapce.type_keys("why");
+    press(&mut lapce, "Escape");
+    turn_off(&mut lapce);
+    open_changes(&mut lapce, "a.txt");
+    lapce.wait_until_app("the box", |lapce| {
+        read_first_tab(lapce, |tab| tab.main_split.active_diff().is_some())
+            && count_of_boxes(lapce) == 1
+    });
+    lapce.settle();
+    put_caret(&mut lapce, Side::Right, 18, 0);
+    read_first_tab(&lapce, |tab| {
+        let editor = active_diff(tab).right;
+        let shown = editor.comments.get_untracked().unwrap().shown();
+        let (rows, _) = editor.diff_rows().unwrap();
+        Scope::new().create_effect(move |_| {
+            rows.track();
+            let text = Effect::untrack(|| {
+                let line = shown.with(|shown| shown[0].places[0].place.lines.start);
+                let text = editor.editor.rope_text();
+                text.line_content(line).to_string()
+            });
+            OVER_BOX.with_borrow_mut(|over| over.push(text));
+        });
+    });
+    // Faster than the lines are found.
+    for _ in 0..30 {
+        read_first_tab(&lapce, |tab| {
+            let doc = active_diff(tab).right.doc();
+            let start = doc.buffer.with_untracked(|text| text.offset_of_line(17));
+            let region = Selection::region(start, start, CursorAffinity::Backward);
+            let edit = [(region, "new\n")];
+            doc.do_raw_edit(&edit, EditType::InsertChars)
+                .expect("an edit");
+        });
+    }
+    lapce.settle();
+    let over = lapce.with_app(|_| OVER_BOX.take());
+    assert!(over.len() > 1, "{over:?}");
+    for text in over {
+        assert_eq!(text.trim(), "a.txt 30");
+    }
+}
+
+/// What a file with comments shows is there in a split of it, and after a restart.
+pub fn a_file_with_comments_keeps_its_place() {
+    let mut lapce = with_comments_on(&[60, 95]);
+    scroll_to_row(&mut lapce, 103.0);
+    let first = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| {
+            let all = tab.main_split.editors.in_tabs().into_iter();
+            let shown = all.filter(|of| of.diff_rows().is_some());
+            shown.map(|of| of.first_row()).collect::<Vec<_>>()
+        })
+    };
+    let before = first(&lapce);
+    assert_eq!(before.len(), 1);
+    lapce.run_command("Split Vertical");
+    lapce.settle();
+    let both = [before[0], before[0]];
+    assert_eq!(first(&lapce), both);
+    let mut lapce = restart(lapce);
+    let is_shown = move |lapce: &Lapce| first(lapce).len() == 2;
+    lapce.wait_until_app("the boxes", is_shown);
+    lapce.settle();
+    assert_eq!(first(&lapce), both);
+}
+
+pub fn a_shortcut_of_two_keys_works_in_a_box() {
+    let command = if cfg!(target_os = "macos") {
+        "meta"
+    } else {
+        "ctrl"
+    };
+    let keys = format!(
+        "[[keymaps]]\nkey = \"{command}+k q\"\ncommand = \"palette.command\"\n"
+    );
+    let mut lapce = in_review(files(&["a.txt"], &[]).keymaps(&keys));
+    put(&mut lapce, DiffView::SideBySide, Side::Right, 18);
+    press(&mut lapce, "c");
+    lapce.type_keys("why");
+    lapce.press_command_key("k", &[]);
+    press(&mut lapce, "q");
+    assert_eq!(texts(&lapce), ["why"]);
+    let focus = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| tab.common.focus.get_untracked())
+    };
+    assert_eq!(focus(&lapce), Focus::Palette);
+}
+
+/// The rows under a box move up as the press closes it, and those over the pointer with them.
+pub fn a_press_that_closes_a_box_selects_nothing() {
+    let mut lapce = in_review(files(&["a.txt"], &[]));
+    put(&mut lapce, DiffView::SideBySide, Side::Right, 18);
+    press(&mut lapce, "c");
+    lapce.type_keys("why");
+    lapce.settle();
+    show_as(&mut lapce, DiffView::FullFile);
+    put_caret_on(&mut lapce, Side::Right, 18, 0);
+    press(&mut lapce, "c");
+    assert!(is_open(&lapce));
+    let (x, y) = point_of(&lapce, 25);
+    move_pointer(&lapce, x, y);
+    lapce.settle();
+    lapce.pointer_down("primary", x, y);
+    lapce.settle();
+    assert!(!is_open(&lapce));
+    let now = point_of(&lapce, 25).1;
+    assert!(now < y, "the rows go up");
+    move_pointer(&lapce, x, y);
+    lapce.settle();
+    lapce.pointer_up("primary", x, y);
+    lapce.settle();
+    assert_eq!(seat(&lapce).line, 25);
+    press(&mut lapce, "c");
+    lapce.type_keys("one");
+    press(&mut lapce, "Escape");
+    assert_eq!(lines(&lapce)[1], [(25, 25)]);
+
+    // One that moves selects.
+    let (x, y) = point_of(&lapce, 27);
+    lapce.pointer_down("primary", x, y);
+    move_pointer(&lapce, x, y + 40.0);
+    lapce.settle();
+    lapce.pointer_up("primary", x, y + 40.0);
+    lapce.settle();
+    press(&mut lapce, "c");
+    lapce.type_keys("three");
+    press(&mut lapce, "Escape");
+    assert_eq!(lines(&lapce)[2], [(27, 29)]);
+}
+
+/// The caret of the text is not drawn beside the one in the box.
+pub fn one_caret_is_drawn_while_a_box_is_open() {
+    let mut lapce = in_review(files(&["a.txt"], &[]));
+    put(&mut lapce, DiffView::SideBySide, Side::Right, 18);
+    let (origin, y) = read_first_tab(&lapce, |tab| {
+        let editor = active(tab);
+        let origin = editor.window_origin().get_untracked();
+        (origin, line_height(&editor) / 2.0)
+    });
+    // It is blue, as no letter is.
+    let is_drawn = |lapce: &mut Lapce| {
+        // It does not blink now.
+        with_first_tab(lapce, |tab| {
+            let caret = active(tab).editor.cursor_info.clone();
+            caret.blink_timer.set(None);
+            caret.hidden.set(false);
+        });
+        lapce.settle();
+        let y = origin.y + seat(lapce).y + y;
+        let shown = Screenshot::take(lapce);
+        let mut start = (0..40).filter_map(|x| shown.at(origin.x + x as f64, y));
+        start.any(|[red, _, blue]| blue > 200 && blue - red > 100)
+    };
+    assert!(is_drawn(&mut lapce));
+    press(&mut lapce, "c");
+    assert!(!is_drawn(&mut lapce));
+    press(&mut lapce, "Escape");
+    assert!(is_drawn(&mut lapce));
+}
+
+pub fn a_box_closes_what_the_pointer_told() {
+    let mut lapce = in_review(files(&["a.txt"], &[]));
+    put(&mut lapce, DiffView::SideBySide, Side::Right, 18);
+    let is_told = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| tab.common.hover.active.get_untracked())
+    };
+    with_first_tab(&mut lapce, |tab| {
+        let editor = active(tab);
+        let hover = &tab.common.hover;
+        hover.buffer_id.set(Some(editor.doc().buffer_id));
+        hover.editor_id.set(editor.id());
+        tab.common.hover.active.set(true);
+    });
+    assert!(is_told(&lapce));
+    press(&mut lapce, "c");
+    assert!(!is_told(&lapce));
+}
+
+/// A difference draws none of the lines that stick in a file.
+pub fn a_press_on_the_first_row_of_a_difference_stays_there() {
+    let mut lapce = in_review(files(&["a.txt"], &[]));
+    show_as(&mut lapce, DiffView::FullFile);
+    show_as(&mut lapce, DiffView::SideBySide);
+    stick(&mut lapce, &[1, 2], 200);
+    scroll_to_row(&mut lapce, 3.0);
+    let (at, line) = read_first_tab(&lapce, |tab| {
+        let editor = active(tab);
+        assert!(editor.sticky_header_height.get_untracked() > 0.0);
+        let first = editor.screen_lines().get_untracked().lines[0].line;
+        (editor.window_origin().get_untracked(), first + 1)
+    });
+    lapce.click_at(at.x + 60.0, at.y + 8.0);
+    lapce.settle();
+    assert_eq!(seat(&lapce).line, line);
 }
