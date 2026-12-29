@@ -51,6 +51,7 @@
 
 - Quitting from the Dock on macOS keeps every window and its unsaved text for the next start. All windows but the last were lost
 - Fix a second icon of Lapce in the Dock on macOS, now and then, beside the one it was started from
+- On macOS a window that Lapce takes out of the Dock, as to ask about its unsaved text, comes to the front and has the keys. It stayed behind the app that was in front
 - Closing a diff asks whether to save unsaved text that no other tab has, of either side, as closing a file does. The text was lost. A diff keeps it over a restart too, and a tab in italics that has such text does not give way to the next file
 - A diff is where it was after a restart: its caret, the side that has it, its first line and how far it is scrolled sideways. A split of a diff that is scrolled sideways shows both sides there
 - A click on the first rows of a diff puts the caret there. In a file with functions or classes it went to the line of the one around
