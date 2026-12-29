@@ -1884,6 +1884,8 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_full_disk_keeps_lapce_open_at_a_quit", crate::kept_texts::a_full_disk_keeps_lapce_open_at_a_quit),
     Test::headless_only("a_full_disk_does_not_hold_a_quit_with_nothing_unsaved", crate::kept_texts::a_full_disk_does_not_hold_a_quit_with_nothing_unsaved),
     Test::headless_only("no_text_is_lost_over_many_steps", crate::kept_texts::no_text_is_lost_over_many_steps),
+    Test::headless_only("each_of_three_commit_messages_is_there", crate::kept_texts::each_of_three_commit_messages_is_there),
+    Test::headless_only("a_text_that_waits_for_its_file_keeps_a_diff_without_tabs", crate::unsaved_diff::a_text_that_waits_for_its_file_keeps_a_diff_without_tabs),
     Test::headless_only("a_text_whose_file_has_gone_is_saved_there", crate::kept_texts::a_text_whose_file_has_gone_is_saved_there),
     Test::headless_only("quit_stays_open_when_a_save_fails", crate::quit::quit_stays_open_when_a_save_fails),
     Test::headless_only("quit_asks_about_a_file_that_changed_on_disk_and_goes_on", crate::quit::quit_asks_about_a_file_that_changed_on_disk_and_goes_on),

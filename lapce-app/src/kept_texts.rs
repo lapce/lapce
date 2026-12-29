@@ -81,10 +81,17 @@ pub struct KeptTexts {
     tabs: Arc<Mutex<HashMap<WindowTabId, Held>>>,
     /// The locks of tabs that have ended, till all of theirs is on the disk.
     ending: Arc<Mutex<HashMap<String, File>>>,
+    #[cfg(test)]
+    has_no_locks: bool,
 }
 
 const INDEX: &str = "tabs";
 const LOCK: &str = "lock";
+/// In the name of a file that could not be read.
+const UNREADABLE: &str = "unreadable-";
+
+/// How old, in milliseconds, what no list names is when it goes. Another Lapce can be at making it.
+const MAKING: u64 = 60_000;
 
 impl KeptTexts {
     pub fn new(folder: PathBuf, files: StoredFiles) -> Self {
@@ -93,6 +100,8 @@ impl KeptTexts {
             files,
             tabs: Arc::default(),
             ending: Arc::default(),
+            #[cfg(test)]
+            has_no_locks: false,
         }
     }
 
@@ -143,7 +152,49 @@ impl KeptTexts {
                 let _ = fs::remove_file(&lock_file);
             });
         }
+        let this = self.clone();
+        self.files.run(&own, move || this.clean());
         (all, Ok(own))
+    }
+
+    /// The files on the disk, as their name and what they are of it.
+    fn on_disk(&self) -> Vec<(String, String)> {
+        let entries = fs::read_dir(&self.folder).into_iter().flatten().flatten();
+        let parts = entries.filter_map(|entry| {
+            let file = entry.file_name().into_string().ok()?;
+            let (name, of) = file.split_once('.')?;
+            Some((name.to_string(), of.to_string()))
+        });
+        parts.collect()
+    }
+
+    /// Removes what a Lapce that was killed left without a list that names it.
+    fn clean(&self) {
+        let mut all: HashMap<_, Vec<_>> = HashMap::new();
+        for (name, of) in self.on_disk() {
+            all.entry(name).or_default().push(of);
+        }
+        let is_named = |of: &String| of == INDEX || of.contains(UNREADABLE);
+        all.retain(|_, all| !all.iter().any(is_named));
+        let now = SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default();
+        for (name, all) in all {
+            let made = name.split('-').next().and_then(|made| made.parse().ok());
+            let age = made.map(|made| (now.as_millis() as u64).saturating_sub(made));
+            if age.is_none_or(|age| age < MAKING) {
+                continue;
+            }
+            let Ok(Some(lock)) = self.lock(&name) else {
+                continue;
+            };
+            // The one that held it can have written it just before it ended.
+            if !self.file(&name, INDEX).exists() {
+                let files = all.iter().filter(|of| *of != LOCK);
+                for of in files.map(String::as_str).chain([LOCK]) {
+                    let _ = fs::remove_file(self.file(&name, of));
+                }
+            }
+            drop(lock);
+        }
     }
 
     /// The names of those that are on the disk or on their way there, the oldest first.
@@ -170,7 +221,7 @@ impl KeptTexts {
         let ending = self.ending.lock().remove(name);
         let lock = match ending {
             Some(lock) => Some(lock),
-            None => lock(&self.file(name, LOCK))?,
+            None => self.lock(name)?,
         };
         let Some(lock) = lock else {
             return Ok(None);
@@ -180,6 +231,7 @@ impl KeptTexts {
             return Ok(None);
         };
         let mut files = vec![path];
+        let mut unreadable = Vec::new();
         let mut read = |text: &mut String| {
             let file = self.file(name, text);
             match self.files.read_text(&file) {
@@ -191,16 +243,24 @@ impl KeptTexts {
                 // It stays on the disk, for a person to look at.
                 Err(err) => {
                     tracing::error!("{}: {err:?}", file.display());
+                    unreadable.push(file);
                     false
                 }
             }
         };
         for unsaved in &mut kept {
             unsaved.tabs.retain_mut(|tab| {
-                // Each is read, also after one that could not be.
-                let read = tab.texts().into_iter().map(&mut read);
-                read.filter(|is_read| !is_read).count() == 0
+                tab.retain_texts(&mut read);
+                tab.is_unsaved()
             });
+        }
+        // What no list names was given up, or is half written.
+        for (_, of) in self.on_disk().into_iter().filter(|(of, _)| of == name) {
+            let file = self.file(name, &of);
+            let is_known = files.contains(&file) || unreadable.contains(&file);
+            if !is_known && of != LOCK && !of.contains(UNREADABLE) {
+                files.push(file);
+            }
         }
         let name = name.to_string();
         Ok(Some(Free {
@@ -273,6 +333,50 @@ impl KeptTexts {
         Ok(files)
     }
 
+    /// The lock of `name`, or none if another has it.
+    fn lock(&self, name: &str) -> Result<Option<File>> {
+        let mut file = File::options()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(self.file(name, LOCK))?;
+        let locked = file.try_lock();
+        #[cfg(test)]
+        let locked = match self.has_no_locks {
+            true => Err(TryLockError::Error(std::io::ErrorKind::Unsupported.into())),
+            false => locked,
+        };
+        match locked {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => return Ok(None),
+            // There are disks without locks. The one that wrote its name there last has it then, for
+            // as long as it lives.
+            Err(TryLockError::Error(_)) => {
+                let mut owner = String::new();
+                file.read_to_string(&mut owner)?;
+                let has_it = |owner: Owner| match owner == Owner::this() {
+                    true => self.has(name),
+                    false => owner.lives(),
+                };
+                if owner.parse().is_ok_and(has_it) {
+                    return Ok(None);
+                }
+                file.rewind()?;
+                sign(&mut file, false)?;
+                return Ok(Some(file));
+            }
+        }
+        sign(&mut file, true)?;
+        Ok(Some(file))
+    }
+
+    /// Whether `name` is that of a tab of this Lapce, open or about to end.
+    fn has(&self, name: &str) -> bool {
+        self.tabs.lock().values().any(|held| held.name == name)
+            || self.ending.lock().contains_key(name)
+    }
+
     fn make(&self) -> Result<Held> {
         static MADE: AtomicU64 = AtomicU64::new(0);
         fs::create_dir_all(&self.folder)?;
@@ -282,7 +386,7 @@ impl KeptTexts {
             // By their time, as they are read.
             let time = since.as_millis();
             let name = format!("{time:013}-{}-{n}", std::process::id());
-            if let Some(lock) = lock(&self.file(&name, LOCK))? {
+            if let Some(lock) = self.lock(&name)? {
                 return Ok(Held {
                     name,
                     lock,
@@ -330,31 +434,17 @@ fn time_of_now() -> u64 {
     *last
 }
 
-/// The lock at `path`, or none if another has it.
-fn lock(path: &Path) -> Result<Option<File>> {
-    let mut file = File::options()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(path)?;
-    match file.try_lock() {
-        Ok(()) => {}
-        Err(TryLockError::WouldBlock) => return Ok(None),
-        // There are disks without locks. The one that wrote its name there last has it then, for as
-        // long as it lives.
-        Err(TryLockError::Error(_)) => {
-            let mut owner = String::new();
-            file.read_to_string(&mut owner)?;
-            if owner.parse().is_ok_and(|owner: Owner| owner.lives()) {
-                return Ok(None);
-            }
-            file.rewind()?;
-        }
+/// Writes this process into a lock.
+fn sign(file: &mut File, is_locked: bool) -> Result<()> {
+    let signed = file
+        .set_len(0)
+        .and_then(|()| file.write_all(Owner::this().to_string().as_bytes()));
+    match signed {
+        // Who has it is asked of the disk then.
+        Err(err) if is_locked => tracing::warn!("{err:?}"),
+        signed => signed?,
     }
-    file.set_len(0)?;
-    file.write_all(Owner::this().to_string().as_bytes())?;
-    Ok(Some(file))
+    Ok(())
 }
 
 /// A process, as it is written into a lock.
@@ -434,7 +524,10 @@ fn is_running(_process: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::unsaved_tabs::untitled;
+    use crate::{
+        editor_tab::EditorTabChildInfo, main_split::UnsavedText,
+        unsaved_tabs::untitled,
+    };
 
     fn kept_in(folder: &Path) -> KeptTexts {
         KeptTexts::new(folder.join("unsaved"), StoredFiles::new())
@@ -525,6 +618,122 @@ mod tests {
         kept.end(one);
         let (all, _) = kept.open(two, &place, Vec::new());
         assert_eq!(all[0].written, first[1].0);
+    }
+
+    #[test]
+    fn a_difference_keeps_the_side_that_can_be_read() {
+        use crate::{doc::DocContent, editor::diff::DiffEditorInfo};
+        let side = |name: &str| DocContent::File {
+            path: name.into(),
+            read_only: false,
+        };
+        let text = |text: &str| {
+            Some(UnsavedText {
+                text: text.to_string(),
+                was_on_disk: true,
+                text_from: None,
+            })
+        };
+        for (is_left, left) in [(true, "left"), (false, "right")] {
+            let folder = tempfile::tempdir().unwrap();
+            let kept = kept_in(folder.path());
+            let [one, two] = [(); 2].map(|()| WindowTabId::next());
+            let tab = EditorTabChildInfo::DiffEditor(DiffEditorInfo {
+                left_content: side("/left"),
+                right_content: side("/right"),
+                left_unsaved: text("left"),
+                right_unsaved: text("right"),
+                origin: Default::default(),
+                file: None,
+            });
+            let all = Unsaved {
+                tabs: vec![tab],
+                ..Default::default()
+            };
+            kept.keep(one, &place("/a"), &[all]).unwrap();
+            kept.end(one);
+            kept.files.write_all().unwrap();
+            let gone = if is_left { "right" } else { "left" };
+            let is_gone = |path: &PathBuf| {
+                fs::read_to_string(path).is_ok_and(|text| text == gone)
+            };
+            let mut paths = fs::read_dir(&kept.folder).unwrap();
+            let path =
+                paths.find_map(|file| Some(file.ok()?.path()).filter(is_gone));
+            // No text that could be shown.
+            fs::write(path.unwrap(), b"\xff").unwrap();
+            assert_eq!(open(&kept, two, "/a"), [left]);
+            assert_eq!(files(&kept), 4, "a list, a lock, a text and the other");
+        }
+    }
+
+    #[test]
+    fn a_folder_that_is_opened_again_has_its_texts_on_a_disk_without_locks() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut kept = kept_in(folder.path());
+        kept.has_no_locks = true;
+        let [one, two, three] = [(); 3].map(|()| WindowTabId::next());
+        kept.keep(one, &place("/a"), &typed(&["x"])).unwrap();
+        kept.files.write_all().unwrap();
+        assert!(open(&kept, two, "/a").is_empty(), "the first is open");
+        kept.end(one);
+        kept.files.write_all().unwrap();
+        assert_eq!(open(&kept, three, "/a"), ["text of x"]);
+        assert!(open(&kept, WindowTabId::next(), "/a").is_empty());
+    }
+
+    #[test]
+    fn a_lock_is_one_without_the_name_of_who_holds_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("a");
+        fs::write(&path, "").unwrap();
+        // It cannot be written, as where the disk is full.
+        let mut file = File::open(&path).unwrap();
+        sign(&mut file, true).unwrap();
+        assert!(sign(&mut file, false).is_err());
+    }
+
+    #[test]
+    fn what_a_kill_left_goes_with_the_next_that_opens() {
+        let folder = tempfile::tempdir().unwrap();
+        let kept = kept_in(folder.path());
+        let [one, two, three] = [(); 3].map(|()| WindowTabId::next());
+        kept.keep(one, &place("/a"), &typed(&["x"])).unwrap();
+        kept.files.write_all().unwrap();
+        let name = kept.tabs.lock()[&one].name.clone();
+        let put = |file: &str| {
+            let path = kept.folder.join(file);
+            fs::write(&path, "given up").unwrap();
+            path
+        };
+        let long_ago = "0000000000001-1";
+        let of_open = [put(&format!("{name}.ab")), put(&format!("{name}.ab.1.new"))];
+        let of_none = [
+            put(&format!("{long_ago}-0.ab")),
+            put(&format!("{long_ago}-0.lock")),
+            put(&format!("{long_ago}-1.lock")),
+        ];
+        // Another Lapce makes these just now, or a person is to look at them.
+        let now = time_of_now();
+        let others = [
+            put(&format!("{now}-1-0.ab")),
+            put(&format!("{long_ago}-2.ab")),
+            put(&format!("{long_ago}-2.tabs.unreadable-1")),
+        ];
+        let held = put(&format!("{long_ago}-3.ab"));
+        let lock = kept.lock(&format!("{long_ago}-3")).unwrap().unwrap();
+        assert!(open(&kept, two, "/b").is_empty());
+        kept.files.write_all().unwrap();
+        assert!(of_open.iter().all(|path| path.exists()));
+        assert!(of_none.iter().all(|path| !path.exists()));
+        assert!(others.iter().all(|path| path.exists()));
+        assert!(held.exists());
+        drop(lock);
+        kept.end(one);
+        assert_eq!(open(&kept, three, "/a"), ["text of x"]);
+        kept.files.write_all().unwrap();
+        assert!(of_open.iter().all(|path| !path.exists()));
+        assert!(!held.exists());
     }
 
     #[test]
