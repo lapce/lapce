@@ -141,6 +141,7 @@ struct TreeSitterProperties {
     code_glance: (&'static [&'static str], &'static [&'static str]),
     /// the tree-sitter tag names that can be put in sticky headers
     sticky_headers: &'static [&'static str],
+    units: Units,
 }
 
 impl TreeSitterProperties {
@@ -150,8 +151,88 @@ impl TreeSitterProperties {
         query: None,
         code_glance: (DEFAULT_CODE_GLANCE_LIST, DEFAULT_CODE_GLANCE_IGNORE_LIST),
         sticky_headers: &[],
+        units: Units::NONE,
     };
 }
+
+/// The names of the nodes that are functions and types. A node that only declares one, as a
+/// function of a trait without a body, is none.
+#[derive(Eq, PartialEq, Hash, Clone, Copy, Debug, PartialOrd, Ord, Default)]
+pub struct Units {
+    pub functions: &'static [&'static str],
+    pub types: &'static [&'static str],
+    /// Those without a name of their own, which count only where one of `wraps` names them.
+    pub unnamed_functions: &'static [&'static str],
+    pub unnamed_types: &'static [&'static str],
+    /// The nodes that are the function or the type in them, if there is one and no other.
+    pub wraps: &'static [&'static str],
+}
+
+impl Units {
+    pub const NONE: Self = Self {
+        functions: &[],
+        types: &[],
+        unnamed_functions: &[],
+        unnamed_types: &[],
+        wraps: &[],
+    };
+}
+
+const JAVASCRIPT_UNITS: Units = Units {
+    functions: &[
+        "function_declaration",
+        "generator_function_declaration",
+        "method_definition",
+    ],
+    types: &["class_declaration"],
+    unnamed_functions: &[
+        "arrow_function",
+        "function",
+        "function_expression",
+        "generator_function",
+    ],
+    unnamed_types: &["class"],
+    wraps: &[
+        "export_statement",
+        "lexical_declaration",
+        "variable_declaration",
+        "variable_declarator",
+        "field_definition",
+        "expression_statement",
+        "assignment_expression",
+    ],
+};
+
+const TYPESCRIPT_UNITS: Units = Units {
+    functions: &[
+        "function_declaration",
+        "generator_function_declaration",
+        "method_definition",
+    ],
+    types: &[
+        "class_declaration",
+        "abstract_class_declaration",
+        "interface_declaration",
+        "enum_declaration",
+    ],
+    unnamed_functions: &[
+        "arrow_function",
+        "function",
+        "function_expression",
+        "generator_function",
+    ],
+    unnamed_types: &["class"],
+    wraps: &[
+        "export_statement",
+        "ambient_declaration",
+        "lexical_declaration",
+        "variable_declaration",
+        "variable_declarator",
+        "public_field_definition",
+        "expression_statement",
+        "assignment_expression",
+    ],
+};
 
 #[derive(Eq, PartialEq, Hash, Clone, Copy, Debug, PartialOrd, Ord, Default)]
 struct CommentProperties {
@@ -505,7 +586,13 @@ const LANGUAGES: &[SyntaxProperties] = &[
         files: &[],
         extensions: &["bash", "sh"],
         comment: comment_properties!("#"),
-        tree_sitter: TreeSitterProperties::DEFAULT,
+        tree_sitter: TreeSitterProperties {
+            units: Units {
+                functions: &["function_definition"],
+                ..Units::NONE
+            },
+            ..TreeSitterProperties::DEFAULT
+        },
     },
     SyntaxProperties {
         id: LapceLanguage::Bass,
@@ -559,6 +646,12 @@ const LANGUAGES: &[SyntaxProperties] = &[
             query: None,
             code_glance: (DEFAULT_CODE_GLANCE_LIST, DEFAULT_CODE_GLANCE_IGNORE_LIST),
             sticky_headers: &["function_definition", "struct_specifier"],
+            units: Units {
+                functions: &["function_definition"],
+                types: &["struct_specifier", "union_specifier", "enum_specifier"],
+                wraps: &["type_definition"],
+                ..Units::NONE
+            },
         },
     },
     SyntaxProperties {
@@ -589,6 +682,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
             query: None,
             code_glance: (DEFAULT_CODE_GLANCE_LIST, DEFAULT_CODE_GLANCE_IGNORE_LIST),
             sticky_headers: &["function_definition"],
+            units: Units::NONE,
         },
     },
     SyntaxProperties {
@@ -615,6 +709,17 @@ const LANGUAGES: &[SyntaxProperties] = &[
                 "class_specifier",
                 "struct_specifier",
             ],
+            units: Units {
+                functions: &["function_definition"],
+                types: &[
+                    "class_specifier",
+                    "struct_specifier",
+                    "union_specifier",
+                    "enum_specifier",
+                ],
+                wraps: &["type_definition", "template_declaration"],
+                ..Units::NONE
+            },
         },
     },
     SyntaxProperties {
@@ -640,6 +745,26 @@ const LANGUAGES: &[SyntaxProperties] = &[
                 "destructor_declaration",
                 "method_declaration",
             ],
+            units: Units {
+                functions: &[
+                    "method_declaration",
+                    "constructor_declaration",
+                    "destructor_declaration",
+                    "operator_declaration",
+                    "conversion_operator_declaration",
+                    "local_function_statement",
+                ],
+                types: &[
+                    "class_declaration",
+                    "struct_declaration",
+                    "interface_declaration",
+                    "enum_declaration",
+                    "record_declaration",
+                    "record_struct_declaration",
+                ],
+                wraps: &["global_statement"],
+                ..Units::NONE
+            },
         },
     },
     SyntaxProperties {
@@ -699,6 +824,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
                 ],
             ),
             sticky_headers: &["class_definition"],
+            units: Units::NONE,
         },
     },
     SyntaxProperties {
@@ -745,6 +871,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
             query: None,
             code_glance: (DEFAULT_CODE_GLANCE_LIST, DEFAULT_CODE_GLANCE_IGNORE_LIST),
             sticky_headers: &["do_block"],
+            units: Units::NONE,
         },
     },
     SyntaxProperties {
@@ -895,6 +1022,12 @@ const LANGUAGES: &[SyntaxProperties] = &[
                 &["source_file", "comment", "line_comment"],
             ),
             sticky_headers: &[],
+            units: Units {
+                functions: &["function_declaration", "method_declaration"],
+                unnamed_types: &["struct_type", "interface_type"],
+                wraps: &["type_declaration", "type_spec"],
+                ..Units::NONE
+            },
         },
     },
     SyntaxProperties {
@@ -999,7 +1132,24 @@ const LANGUAGES: &[SyntaxProperties] = &[
         files: &[],
         extensions: &["java"],
         comment: comment_properties!("//"),
-        tree_sitter: TreeSitterProperties::DEFAULT,
+        tree_sitter: TreeSitterProperties {
+            units: Units {
+                functions: &[
+                    "method_declaration",
+                    "constructor_declaration",
+                    "compact_constructor_declaration",
+                ],
+                types: &[
+                    "class_declaration",
+                    "interface_declaration",
+                    "enum_declaration",
+                    "record_declaration",
+                    "annotation_type_declaration",
+                ],
+                ..Units::NONE
+            },
+            ..TreeSitterProperties::DEFAULT
+        },
     },
     SyntaxProperties {
         id: LapceLanguage::Javascript,
@@ -1013,6 +1163,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
             query: None,
             code_glance: (&["source_file", "program"], &["source_file"]),
             sticky_headers: &[],
+            units: JAVASCRIPT_UNITS,
         },
     },
     SyntaxProperties {
@@ -1027,6 +1178,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
             query: Some("jinja"),
             code_glance: (&["source_file", "program"], &["source_file"]),
             sticky_headers: &[],
+            units: Units::NONE,
         },
     },
     SyntaxProperties {
@@ -1073,6 +1225,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
             query: Some("jsx"),
             code_glance: (&["source_file", "program"], &["source_file"]),
             sticky_headers: &[],
+            units: JAVASCRIPT_UNITS,
         },
     },
     SyntaxProperties {
@@ -1118,7 +1271,18 @@ const LANGUAGES: &[SyntaxProperties] = &[
             multi_line_prefix: None,
             multi_line_end: Some("*/"),
         },
-        tree_sitter: TreeSitterProperties::DEFAULT,
+        tree_sitter: TreeSitterProperties {
+            units: Units {
+                functions: &["function_declaration", "secondary_constructor"],
+                types: &[
+                    "class_declaration",
+                    "object_declaration",
+                    "companion_object",
+                ],
+                ..Units::NONE
+            },
+            ..TreeSitterProperties::DEFAULT
+        },
     },
     SyntaxProperties {
         id: LapceLanguage::KotlinBuildScript,
@@ -1181,7 +1345,19 @@ const LANGUAGES: &[SyntaxProperties] = &[
         files: &[],
         extensions: &["lua"],
         comment: comment_properties!("--"),
-        tree_sitter: TreeSitterProperties::DEFAULT,
+        tree_sitter: TreeSitterProperties {
+            units: Units {
+                functions: &["function_declaration"],
+                unnamed_functions: &["function_definition"],
+                wraps: &[
+                    "variable_declaration",
+                    "assignment_statement",
+                    "expression_list",
+                ],
+                ..Units::NONE
+            },
+            ..TreeSitterProperties::DEFAULT
+        },
     },
     SyntaxProperties {
         id: LapceLanguage::Make,
@@ -1212,6 +1388,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
             query: Some("markdown.inline"),
             code_glance: (DEFAULT_CODE_GLANCE_LIST, DEFAULT_CODE_GLANCE_IGNORE_LIST),
             sticky_headers: &[],
+            units: Units::NONE,
         },
     },
     SyntaxProperties {
@@ -1349,6 +1526,16 @@ const LANGUAGES: &[SyntaxProperties] = &[
                 ],
             ),
             sticky_headers: &[],
+            units: Units {
+                functions: &["function_definition", "method_declaration"],
+                types: &[
+                    "class_declaration",
+                    "interface_declaration",
+                    "trait_declaration",
+                    "enum_declaration",
+                ],
+                ..Units::NONE
+            },
         },
     },
     SyntaxProperties {
@@ -1412,6 +1599,12 @@ const LANGUAGES: &[SyntaxProperties] = &[
                 &["source_file", "import_statement", "import_from_statement"],
             ),
             sticky_headers: &[],
+            units: Units {
+                functions: &["function_definition"],
+                types: &["class_definition"],
+                wraps: &["decorated_definition"],
+                ..Units::NONE
+            },
         },
     },
     SyntaxProperties {
@@ -1482,6 +1675,11 @@ const LANGUAGES: &[SyntaxProperties] = &[
             query: None,
             code_glance: (DEFAULT_CODE_GLANCE_LIST, DEFAULT_CODE_GLANCE_IGNORE_LIST),
             sticky_headers: &["module", "class", "method", "do_block"],
+            units: Units {
+                functions: &["method", "singleton_method"],
+                types: &["class", "module", "singleton_class"],
+                ..Units::NONE
+            },
         },
     },
     SyntaxProperties {
@@ -1504,6 +1702,17 @@ const LANGUAGES: &[SyntaxProperties] = &[
                 "function_item",
                 "impl_item",
             ],
+            units: Units {
+                functions: &["function_item", "macro_definition"],
+                types: &[
+                    "struct_item",
+                    "enum_item",
+                    "union_item",
+                    "trait_item",
+                    "impl_item",
+                ],
+                ..Units::NONE
+            },
         },
     },
     SyntaxProperties {
@@ -1512,7 +1721,20 @@ const LANGUAGES: &[SyntaxProperties] = &[
         files: &[],
         extensions: &[],
         comment: comment_properties!(),
-        tree_sitter: TreeSitterProperties::DEFAULT,
+        tree_sitter: TreeSitterProperties {
+            units: Units {
+                functions: &["function_definition"],
+                types: &[
+                    "class_definition",
+                    "object_definition",
+                    "trait_definition",
+                    "enum_definition",
+                    "extension_definition",
+                ],
+                ..Units::NONE
+            },
+            ..TreeSitterProperties::DEFAULT
+        },
     },
     SyntaxProperties {
         id: LapceLanguage::Scheme,
@@ -1592,7 +1814,18 @@ const LANGUAGES: &[SyntaxProperties] = &[
         files: &[],
         extensions: &["swift"],
         comment: comment_properties!("//"),
-        tree_sitter: TreeSitterProperties::DEFAULT,
+        tree_sitter: TreeSitterProperties {
+            units: Units {
+                functions: &[
+                    "function_declaration",
+                    "init_declaration",
+                    "deinit_declaration",
+                ],
+                types: &["class_declaration", "protocol_declaration"],
+                ..Units::NONE
+            },
+            ..TreeSitterProperties::DEFAULT
+        },
     },
     SyntaxProperties {
         id: LapceLanguage::Systemverilog,
@@ -1635,6 +1868,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
             query: Some("tsx"),
             code_glance: (&["source_file", "program"], &["source_file"]),
             sticky_headers: &[],
+            units: TYPESCRIPT_UNITS,
         },
     },
     SyntaxProperties {
@@ -1649,6 +1883,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
             query: Some("typescript"),
             code_glance: (&["source_file", "program"], &["source_file"]),
             sticky_headers: &[],
+            units: TYPESCRIPT_UNITS,
         },
     },
     SyntaxProperties {
@@ -1729,7 +1964,16 @@ const LANGUAGES: &[SyntaxProperties] = &[
         files: &[],
         extensions: &["zig"],
         comment: comment_properties!("//"),
-        tree_sitter: TreeSitterProperties::DEFAULT,
+        tree_sitter: TreeSitterProperties {
+            units: Units {
+                functions: &["TestDecl"],
+                unnamed_functions: &["FnProto"],
+                unnamed_types: &["ContainerDecl"],
+                wraps: &["Decl", "VarDecl", "ErrorUnionExpr", "SuffixExpr"],
+                ..Units::NONE
+            },
+            ..TreeSitterProperties::DEFAULT
+        },
     },
 ];
 
@@ -1806,6 +2050,10 @@ impl LapceLanguage {
 
     pub fn sticky_header_tags(&self) -> &[&'static str] {
         self.properties().tree_sitter.sticky_headers
+    }
+
+    pub fn units(&self) -> &Units {
+        &self.properties().tree_sitter.units
     }
 
     pub fn comment_token(&self) -> &'static str {

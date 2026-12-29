@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use super::{
     EditorData, EditorViewKind,
     diff::Commented,
-    diff::{DiffInfo, rows},
+    diff::{ChangeStarts, DiffInfo, rows},
     diff_lines::{Moved, moved_line},
     diff_rows::{DiffRows, Side},
     diff_scroll::{DiffScroll, Moves},
@@ -351,7 +351,7 @@ impl Unified {
     pub fn new(
         cx: Scope,
         diff: (EditorTabId, DiffEditorId),
-        comments: &CommentsShown,
+        (comments, starts): (&CommentsShown, ChangeStarts),
         (confirmed, is_shown): (RwSignal<bool>, RwSignal<bool>),
         path: PathBuf,
         editors: Editors,
@@ -381,6 +381,21 @@ impl Unified {
             is_right: true,
             changes: changes.read_only(),
             rows,
+            starts: Rc::new(move || {
+                let Some(both) = doc.both() else {
+                    return Vec::new();
+                };
+                let starts = Side::BOTH.into_iter().zip(starts());
+                let mut starts: Vec<_> = starts
+                    .flat_map(|(side, lines)| {
+                        let table = &both.table;
+                        let line_of = move |line| table.line_of(side, line);
+                        lines.into_iter().filter_map(line_of)
+                    })
+                    .collect();
+                starts.sort_unstable();
+                starts
+            }),
         }));
         let scroll = DiffScroll::new(
             cx,
