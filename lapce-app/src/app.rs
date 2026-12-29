@@ -319,24 +319,23 @@ impl AppData {
     }
 
     pub fn new_window(&self, folder: Option<PathBuf>) {
-        let config = self
+        let place = self
             .active_window()
             .map(|window| {
-                self.default_window_config()
-                    .size(window.common.size.get_untracked())
-                    .position(window.position.get_untracked() + (50.0, 50.0))
+                let pos = window.position.get_untracked() + (50.0, 50.0);
+                (window.common.size.get_untracked(), pos)
             })
             .or_else(|| {
-                let db = LapceDb::global();
-                db.get_window().ok().map(|info| {
-                    self.default_window_config()
-                        .size(info.size)
-                        .position(info.pos)
-                })
-            })
-            .unwrap_or_else(|| {
-                self.default_window_config().size(Size::new(800.0, 600.0))
+                let info = LapceDb::global().get_window().ok()?;
+                Some((info.size, info.pos))
             });
+        let config = self.default_window_config();
+        // The window is told of its place only once it is moved, so it gets this one to begin with.
+        let (config, size, pos) = match place {
+            Some((size, pos)) => (config.position(pos), size, pos),
+            None => (config, Size::new(800.0, 600.0), Point::ZERO),
+        };
+        let config = config.size(size);
         let config = if cfg!(target_os = "macos")
             || self.config.get_untracked().core.custom_titlebar
         {
@@ -354,8 +353,8 @@ impl AppData {
                 app_data.app_view(
                     window,
                     WindowInfo {
-                        size: Size::ZERO,
-                        pos: Point::ZERO,
+                        size,
+                        pos,
                         maximised: false,
                         tabs: TabsInfo {
                             active_tab: 0,
