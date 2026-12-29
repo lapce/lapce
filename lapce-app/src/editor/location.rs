@@ -217,10 +217,36 @@ mod tests {
         }
     }
 
-    use floem_rope::Rope;
+    #[test]
+    fn only_the_last_texts_are_kept_for_an_undo() {
+        let place = EditorLocation {
+            path: "a.txt".into(),
+            position: Some(EditorPosition::Offset(0)),
+            scroll_offset: None,
+            ignore_unconfirmed: false,
+            same_editor_tab: false,
+        };
+        let cx = Scope::new();
+        let lists = JumpLists::default();
+        lists.list(cx, im::vector![place]);
+        let mut then = JumpsThen::default();
+        let text = |n: usize| Rope::from(format!("text {n}\n"));
+        for n in 0..=JumpsThen::MOST {
+            // More than a letter, so that each edit is undone by itself.
+            let pasted = (Interval::new(0, 0), 10);
+            assert!(then.keep(&text(n), pasted, &lists, |_| true));
+        }
+        assert!(then.stood(&text(0)).is_none());
+        assert!(then.stood(&text(1)).is_some());
+        assert!(then.stood(&text(JumpsThen::MOST)).is_some());
+        cx.dispose();
+    }
+
+    use floem::reactive::Scope;
+    use floem_rope::{Interval, Rope};
     use lapce_core::buffer::rope_text::RopeTextVal;
 
-    use super::EditorPosition;
+    use super::{EditorLocation, EditorPosition, JumpLists, JumpsThen};
 
     #[test]
     fn a_saved_offset_is_held_within_a_text_that_changed_since() {

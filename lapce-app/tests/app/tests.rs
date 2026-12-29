@@ -1162,6 +1162,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_jump_back_into_another_files_tab_is_scrolled_sideways_there", first_line::a_jump_back_into_another_files_tab_is_scrolled_sideways_there),
     Test::headless_only("a_file_scrolled_sideways_far_down_is_there_after_a_restart", first_line::a_file_scrolled_sideways_far_down_is_there_after_a_restart),
     Test::headless_only("a_view_that_jumped_sideways_does_not_go_back_at_the_next_edit", first_line::a_view_that_jumped_sideways_does_not_go_back_at_the_next_edit),
+    Test::headless_only("a_view_that_was_scrolled_and_jumped_does_not_go_back_at_the_next_edit", first_line::a_view_that_was_scrolled_and_jumped_does_not_go_back_at_the_next_edit),
     Test::headless_only("an_editor_scrolled_sideways_is_split_there", first_line::an_editor_scrolled_sideways_is_split_there),
     Test::headless_only("the_first_line_stays_in_a_view_made_anew_where_lines_wrap", first_line::the_first_line_stays_in_a_view_made_anew_where_lines_wrap),
     Test::headless_only("the_first_line_stays_over_letters_typed_in_view", first_line::the_first_line_stays_over_letters_typed_in_view),
