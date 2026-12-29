@@ -43,14 +43,15 @@ impl Unsaved {
     pub fn open_in(mut all: Vec<Self>, split: &mut SplitInfo) -> String {
         all.sort_by_key(|one| Reverse(one.written));
         let mut commit_message = String::new();
-        for mut one in all {
+        for one in all {
+            split.add_unsaved(one.tabs);
             let message = one.commit_message;
             if commit_message.trim().is_empty() {
                 commit_message = message;
             } else if !message.trim().is_empty() && message != commit_message {
-                one.tabs.push(untitled(COMMIT_MESSAGE, message.into()));
+                // Beside its own tabs too: one can be an earlier message.
+                split.add_unsaved(vec![untitled(COMMIT_MESSAGE, message.into())]);
             }
-            split.add_unsaved(one.tabs);
         }
         split.leave_out_untitled_without_text();
         commit_message
@@ -198,6 +199,21 @@ impl EditorTabChildInfo {
                     .collect()
             }
             _ => Vec::new(),
+        }
+    }
+
+    /// Leaves out the texts that `is_to_stay` is not said of.
+    pub fn retain_texts(&mut self, mut is_to_stay: impl FnMut(&mut Rope) -> bool) {
+        match self {
+            EditorTabChildInfo::Editor(info) => {
+                info.unsaved.take_if(|text| !is_to_stay(text));
+            }
+            EditorTabChildInfo::DiffEditor(info) => {
+                for unsaved in [&mut info.left_unsaved, &mut info.right_unsaved] {
+                    unsaved.take_if(|unsaved| !is_to_stay(&mut unsaved.text));
+                }
+            }
+            _ => {}
         }
     }
 
@@ -618,6 +634,20 @@ mod tests {
         let all = ["", "one", "one", "two", " ", "three"].map(of);
         assert_eq!(Unsaved::open_in(all.into(), &mut split), "one");
         let expected = "Commit message=two Commit message (2)=three";
+        assert_eq!(shown(&mut split), [expected]);
+    }
+
+    #[test]
+    fn a_commit_message_beside_one_that_is_a_file_already_gets_another_name() {
+        let of = |message: &str, files: &str| Unsaved {
+            commit_message: message.to_string(),
+            tabs: tabs(files),
+            ..Default::default()
+        };
+        let all = vec![of("three", ""), of("two", "Commit_message=one")];
+        let mut split = split(&[]);
+        assert_eq!(Unsaved::open_in(all, &mut split), "three");
+        let expected = "Commit message=one Commit message (2)=two";
         assert_eq!(shown(&mut split), [expected]);
     }
 }

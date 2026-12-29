@@ -10,7 +10,7 @@ use lapce_app::{
     },
     editor_tab::EditorTabChild,
     id::EditorTabId,
-    main_split::{SplitDirection, SplitMoveDirection, TabCloseKind},
+    main_split::{SplitDirection, SplitMoveDirection, TabCloseKind, UnsavedText},
 };
 use lapce_core::{cursor::CursorAffinity, editor::EditType, selection::Selection};
 use lapce_rpc::buffer::BufferId;
@@ -610,4 +610,28 @@ pub fn a_diff_of_the_review_with_unsaved_text_asks_and_keeps_it_over_a_restart()
     assert_eq!(texts(&lapce), typed);
     close_the_diff(&mut lapce);
     assert_asked(&mut lapce, "a.rs");
+}
+
+/// Without tabs a difference takes the place of one that has nothing to lose.
+pub fn a_text_that_waits_for_its_file_keeps_a_diff_without_tabs() {
+    let settings = "[editor]\nshow-tab = false\n";
+    let mut lapce =
+        Lapce::start(two_files().file("c.txt", "c\n").settings(settings));
+    compare(&mut lapce, "a.txt", "b.txt");
+    // As the last session left it, till the file is read.
+    diffs(&lapce, |diff| {
+        let doc = diff.left.doc();
+        doc.kept.replace(Some(UnsavedText {
+            text: "MINE alpha\n".into(),
+            was_on_disk: true,
+            text_from: None,
+        }));
+    });
+    compare(&mut lapce, "c.txt", "b.txt");
+    let mut texts = diffs(&lapce, |diff| {
+        let text = diff.left.doc().unsaved_text();
+        text.map(|unsaved| unsaved.text.to_string())
+    });
+    texts.sort();
+    assert_eq!(texts, [None, Some("MINE alpha\n".to_string())]);
 }

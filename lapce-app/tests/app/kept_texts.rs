@@ -912,3 +912,24 @@ pub fn a_long_text_is_written_less_often() {
     }
     assert_eq!(begins(&lapce), ["TWO ONE "]);
 }
+
+pub fn each_of_three_commit_messages_is_there() {
+    let mut lapce = Lapce::start(two_files());
+    set_message(&lapce, 0, "first");
+    for (last, all) in [
+        ("second", vec![("Commit message", "first")]),
+        (
+            "third",
+            vec![
+                ("Commit message", "first"),
+                ("Commit message (2)", "second"),
+            ],
+        ),
+    ] {
+        open_again(&mut lapce);
+        set_message(&lapce, 1, last);
+        lapce = restart_unsaved(lapce);
+        assert_eq!(message(&lapce, 0), last);
+        assert_eq!(unsaved(&lapce), [texts(&all)]);
+    }
+}

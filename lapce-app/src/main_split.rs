@@ -1281,11 +1281,11 @@ impl MainSplitData {
                                     || diff_editors
                                         .get(diff_editor_id)
                                         .map(|diff_editor| {
-                                            diff_editor.left.doc().is_pristine()
-                                                && diff_editor
+                                            !diff_editor.left.doc().is_unsaved()
+                                                && !diff_editor
                                                     .right
                                                     .doc()
-                                                    .is_pristine()
+                                                    .is_unsaved()
                                         })
                                         .unwrap_or(false)
                             } else {
@@ -2882,7 +2882,7 @@ impl MainSplitData {
                 let is_in = doc.content.with_untracked(|content| {
                     content.path().is_some_and(|file| file.starts_with(path))
                 });
-                if is_in && doc.is_pristine() {
+                if is_in && !doc.is_unsaved() {
                     tabs.push((id, child));
                 }
             }

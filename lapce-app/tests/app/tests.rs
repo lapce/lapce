@@ -1889,6 +1889,8 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_text_that_was_saved_or_given_up_does_not_come_after_a_kill", crate::kept_texts::a_text_that_was_saved_or_given_up_does_not_come_after_a_kill),
     Test::headless_only("what_is_typed_on_a_full_disk_is_kept_once_there_is_room", crate::kept_texts::what_is_typed_on_a_full_disk_is_kept_once_there_is_room),
     Test::headless_only("a_long_text_is_written_less_often", crate::kept_texts::a_long_text_is_written_less_often),
+    Test::headless_only("each_of_three_commit_messages_is_there", crate::kept_texts::each_of_three_commit_messages_is_there),
+    Test::headless_only("a_text_that_waits_for_its_file_keeps_a_diff_without_tabs", crate::unsaved_diff::a_text_that_waits_for_its_file_keeps_a_diff_without_tabs),
     Test::headless_only("a_text_whose_file_has_gone_is_saved_there", crate::kept_texts::a_text_whose_file_has_gone_is_saved_there),
     Test::headless_only("quit_stays_open_when_a_save_fails", crate::quit::quit_stays_open_when_a_save_fails),
     Test::headless_only("quit_asks_about_a_file_that_changed_on_disk_and_goes_on", crate::quit::quit_asks_about_a_file_that_changed_on_disk_and_goes_on),
