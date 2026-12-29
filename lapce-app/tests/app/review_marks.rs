@@ -15,7 +15,11 @@ use lapce_app::{
         unified::DiffView,
     },
     panel::kind::PanelKind,
-    review::{Step, mark::Reviewed, reviewed::Whole},
+    review::{
+        Step,
+        mark::{Lines, Reviewed},
+        reviewed::Whole,
+    },
     window_tab::{Focus, WindowTabData},
 };
 
@@ -496,6 +500,29 @@ pub fn a_box_marks_its_change_and_that_of_the_file_all() {
         lapce.click_node("CheckBox \"File, reviewed\"");
         is_reviewed(&mut lapce, &[Open, Open]);
     }
+}
+
+pub fn u_puts_marks_back_that_a_box_has_taken_off() {
+    let mut lapce = reading_a(files(&["a.txt"], &[]), DiffView::Unified);
+    lapce.click_node("CheckBox \"File, not reviewed\"");
+    is_reviewed(&mut lapce, &[All, All]);
+    lapce.click_node("CheckBox \"File, reviewed\"");
+    is_reviewed(&mut lapce, &[Open, Open]);
+    press(&mut lapce, "u");
+    is_reviewed(&mut lapce, &[All, All]);
+
+    // A line that is written since gets none.
+    lapce.click_node("CheckBox \"File, reviewed\"");
+    is_reviewed(&mut lapce, &[Open, Open]);
+    let newer = text("a.txt", true).replace("a.txt new 20", "newer");
+    write(&mut lapce, "a.txt", format!("above\n{newer}"));
+    press(&mut lapce, "u");
+    // The removed line has its mark, and what stands in its place none.
+    is_reviewed(&mut lapce, &[Open, Part, All]);
+    press(&mut lapce, "u");
+    is_reviewed(&mut lapce, &[Open; 3]);
+    press(&mut lapce, "u");
+    assert_eq!(note(&lapce).as_deref(), Some("Nothing to undo."));
 }
 
 /// The box of a high change stays in view as its first line goes.
@@ -1072,7 +1099,12 @@ pub fn u_goes_on_from_a_mark_that_is_there_no_more() {
     press(&mut lapce, "r");
     press(&mut lapce, "r");
     is_reviewed(&mut lapce, &[All, All]);
-    lapce.click_node("CheckBox \"Change, line 150, reviewed\"");
+    // As another window does.
+    read_first_tab(&lapce, |tab| {
+        let marks = Effect::untrack(|| active_diff(tab).marks()).unwrap();
+        let lines = [149..150, 149..150].map(Lines::from);
+        marks.act(lines, Whole::TakeOff, |_| {});
+    });
     is_reviewed(&mut lapce, &[All, Open]);
     press(&mut lapce, "u");
     is_reviewed(&mut lapce, &[Open, Open]);

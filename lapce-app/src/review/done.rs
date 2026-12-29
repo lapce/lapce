@@ -4,23 +4,23 @@ use std::sync::Arc;
 
 use floem::reactive::{SignalGet, SignalUpdate};
 
-use super::{all_marks::AllGiven, comment::Comment, commented::CommentedWork};
+use super::{all_marks::WayBack, comment::Comment, commented::CommentedWork};
 
 /// How much is remembered.
 const MOST: usize = 100;
 
 pub enum Done {
-    /// These lines got a mark.
-    Marked(AllGiven),
+    /// Lines got marks or lost them.
+    Marked(WayBack),
     /// This one was deleted. It has its text, and beside it are those that it was written on.
     Deleted(Box<Comment>, Vec<Arc<str>>),
 }
 
 impl CommentedWork {
-    /// Remembers what was marked, if anything was.
-    pub fn has_marked(&self, given: AllGiven) {
-        if given.iter().any(|(_, of)| !of.is_empty()) {
-            self.has_done(Done::Marked(given));
+    /// Remembers what was marked or lost its marks, if anything did.
+    pub fn has_marked(&self, way_back: WayBack) {
+        if !way_back.is_empty() {
+            self.has_done(Done::Marked(way_back));
         }
     }
 

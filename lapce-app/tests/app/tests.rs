@@ -1526,6 +1526,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("r_goes_back_to_lines_that_were_in_sight_and_are_removed_since", crate::review_marks::r_goes_back_to_lines_that_were_in_sight_and_are_removed_since),
     Test::headless_only("u_takes_back_what_was_done_last_through_all_files", crate::review_marks::u_takes_back_what_was_done_last_through_all_files),
     Test::headless_only("a_box_marks_its_change_and_that_of_the_file_all", crate::review_marks::a_box_marks_its_change_and_that_of_the_file_all),
+    Test::headless_only("u_puts_marks_back_that_a_box_has_taken_off", crate::review_marks::u_puts_marks_back_that_a_box_has_taken_off),
     Test::headless_only("the_box_of_a_change_stays_in_view_with_it", crate::review_marks::the_box_of_a_change_stays_in_view_with_it),
     Test::headless_only("a_tick_stays_with_review_off_and_source_control_has_none", crate::review_marks::a_tick_stays_with_review_off_and_source_control_has_none),
     Test::headless_only("a_difference_of_source_control_has_no_marks_of_the_same_base", crate::review_marks::a_difference_of_source_control_has_no_marks_of_the_same_base),

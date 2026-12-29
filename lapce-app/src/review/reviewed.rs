@@ -21,7 +21,7 @@ use lapce_rpc::{
 
 use super::{
     ReviewData,
-    all_marks::{Act, AllGiven, MarkChange, WorkMarks},
+    all_marks::{Act, MarkChange, WayBack, WorkMarks},
     mark::{
         FileMarks, Judged, Lines, MarkedTexts, OLD, Reviewed, Shown, ShownText,
         ShownTexts, ids,
@@ -244,7 +244,7 @@ pub enum Whole {
 /// What came of marking whole files.
 #[derive(Debug, Default)]
 pub struct FilesMarked {
-    pub given: AllGiven,
+    pub way_back: WayBack,
     /// Those that were left as they are, since a file or its old text is another by now than the
     /// list was told, or cannot be read.
     pub others: Vec<String>,
@@ -501,7 +501,7 @@ impl ReviewedFiles {
         texts: [Option<Rope>; 2],
         lines: [Lines; 2],
         what: Whole,
-        done: impl FnOnce(AllGiven) + 'static,
+        done: impl FnOnce(WayBack) + 'static,
     ) {
         let list = self.list.get_untracked();
         let (Some(list), Some(marks)) = (list, self.review.marks_untracked()) else {
@@ -517,9 +517,9 @@ impl ReviewedFiles {
         marks.act(vec![change], done);
     }
 
-    /// Takes back what one act has marked, where that still is. `done` hears whether it was
-    /// anywhere.
-    pub fn take_back(&self, given: AllGiven, done: impl FnOnce(bool) + 'static) {
+    /// Takes back one act: what it has marked where that still is, and the marks that it has taken
+    /// off where their lines still are. `done` hears whether that was anywhere.
+    pub fn take_back(&self, way_back: WayBack, done: impl FnOnce(bool) + 'static) {
         let Some(marks) = self.review.marks_untracked() else {
             return;
         };
@@ -527,7 +527,7 @@ impl ReviewedFiles {
         let names = list.as_ref().map(|list| names_of_marks(list, &marks));
         let names = names.unwrap_or_default();
         let files = list.as_ref().map_or(&[][..], |list| &list.files);
-        let changes = given.into_iter().map(|(name, given)| {
+        let changes = way_back.into_iter().map(|(name, act)| {
             // It can have another name since, which its marks may not go by yet.
             let has_its_marks = |of: &&Listed| names.get(&of.name) == Some(&name);
             let was_it = |of: &&Listed| of.base_name.as_ref() == Some(&name);
@@ -538,7 +538,7 @@ impl ReviewedFiles {
                 .or_else(|| files.iter().find(was_it).filter(|_| !is_listed));
             let now = now.map_or(&name, |of| &of.name).clone();
             let was = names.get(&now).cloned();
-            MarkChange::new(now, was, Act::TakeBack(given))
+            MarkChange::new(now, was, act)
         });
         marks.take_back(changes.collect(), done);
     }
@@ -622,8 +622,8 @@ impl ActOnFiles {
             && let Some(done) = self.done.take()
         {
             let others = self.others.take();
-            self.marks.act(self.changes.take(), move |given| {
-                done(FilesMarked { given, others })
+            self.marks.act(self.changes.take(), move |way_back| {
+                done(FilesMarked { way_back, others })
             });
         }
     }

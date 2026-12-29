@@ -12,7 +12,7 @@ use lapce_core::buffer::diff::DiffLines;
 
 use super::{
     Reviewing,
-    all_marks::AllGiven,
+    all_marks::WayBack,
     commented::CommentedWork,
     mark::{Lines, Reviewed},
     reviewed::{MarkedLines, ReviewedFiles, Whole},
@@ -215,34 +215,33 @@ impl DiffMarks {
     }
 
     /// Marks the changed ones of `lines`, or takes their marks off, in the texts that are shown.
-    /// `done` hears what got a mark.
+    /// `done` hears what takes it back.
     pub fn act(
         &self,
         lines: [Lines; 2],
         what: Whole,
-        done: impl FnOnce(AllGiven) + 'static,
+        done: impl FnOnce(WayBack) + 'static,
     ) {
         let texts = Effect::untrack(|| (self.shown)());
         let texts = texts.map(|text| text.map(|(_, text)| text));
         let recent = self.recent;
         let marked = lines.clone();
         self.files
-            .act_on_lines(&self.name, texts, lines, what, move |given| {
-                if what == Whole::Mark && given.iter().any(|(_, of)| !of.is_empty())
-                {
+            .act_on_lines(&self.name, texts, lines, what, move |way_back| {
+                if what == Whole::Mark && !way_back.is_empty() {
                     // It can be closed by now.
                     recent.try_update(|[old, new]| {
                         (*old, *new) = (old.or(&marked[0]), new.or(&marked[1]));
                     });
                 }
-                done(given);
+                done(way_back);
             });
     }
 
     /// As [`Self::act`], and has it be taken back with the last things that were done.
     pub fn act_as_a_person(&self, lines: [Lines; 2], what: Whole) {
         let work = self.work;
-        self.act(lines, what, move |given| work.has_marked(given));
+        self.act(lines, what, move |way_back| work.has_marked(way_back));
     }
 
     /// What was in sight of the texts that are shown.

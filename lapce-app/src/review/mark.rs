@@ -177,7 +177,7 @@ pub struct Judged {
     pub reviewed: Reviewed,
 }
 
-/// What one act has marked in a file that had no mark before.
+/// What one act has marked in a file that had no mark before, or has taken the marks off.
 #[derive(Clone, Debug, Default)]
 pub struct Given {
     pub(super) lines: [Option<(ShownText, Lines)>; 2],
@@ -196,6 +196,12 @@ impl ShownText {
 impl Given {
     pub fn is_empty(&self) -> bool {
         self.whole.is_none() && self.lines.iter().all(Option::is_none)
+    }
+
+    /// The lines of each side. A file without any is known by its texts alone.
+    pub fn into_lines(self) -> [Lines; 2] {
+        let lines = |of: Option<(ShownText, Lines)>| of.map(|(_, lines)| lines);
+        self.lines.map(|of| lines(of).unwrap_or_default())
     }
 }
 
@@ -407,22 +413,24 @@ impl FileMarks {
         given
     }
 
-    /// Takes their marks from `lines`, in each old text that they hold for. Whether any had one.
+    /// Takes their marks from `lines`, in each old text that they hold for.
     pub fn take_off(
         &mut self,
         now: &ShownTexts,
         lines: &[Lines; 2],
         at: i64,
         texts: &MarkedTexts,
-    ) -> bool {
+    ) -> Given {
         let holds = self.holds(now, texts);
+        let mut taken = Given::default();
         if !holds.has_lines {
-            return self.take_off_whole(&ids(now), at);
+            taken.whole = Some(ids(now)).filter(|ids| self.take_off_whole(ids, at));
+            return taken;
         }
         let marked = &holds.judged.marked;
         let off = [OLD, NEW].map(|side| lines[side].and(&marked[side]));
         if off.iter().all(Lines::is_empty) {
-            return false;
+            return taken;
         }
         let left = |lines: &Lines, held: &Held, off: &Lines| {
             let is_off = held.iter().filter(|(_, now)| off.contains(**now));
@@ -437,7 +445,11 @@ impl FileMarks {
         self.new.take_if(|new| new.lines.is_empty());
         self.changes(at);
         self.see(now, texts);
-        true
+        for (side, lines) in off.into_iter().enumerate() {
+            let text = now[side].clone().filter(|_| !lines.is_empty());
+            taken.lines[side] = text.map(|text| (text, lines));
+        }
+        taken
     }
 
     fn take_off_whole(&mut self, texts: &TextIds, at: i64) -> bool {
@@ -750,7 +762,8 @@ mod tests {
         fn take_off(&mut self, texts: [&str; 2], lines: [Lines; 2]) -> bool {
             let shown = self.shown("", texts.map(Some)).texts;
             let texts = self.kept();
-            self.marks.take_off(&shown, &lines, self.at, &texts)
+            let taken = self.marks.take_off(&shown, &lines, self.at, &texts);
+            !taken.is_empty()
         }
 
         fn judge(&self, texts: [&str; 2]) -> Judged {
@@ -1177,7 +1190,8 @@ mod tests {
             assert_eq!(judge(&file, &other), Reviewed::None);
             assert_eq!(file.marks.seen(&ids(&texts)), Some(Reviewed::All));
             assert_eq!(file.marks.seen(&ids(&other)), None);
-            assert!(file.marks.take_off(&texts, &all(), 9, &MarkedTexts::new()));
+            let taken = file.marks.take_off(&texts, &all(), 9, &MarkedTexts::new());
+            assert!(!taken.is_empty());
             assert!(!file.marks.has_any());
             assert!(!mark(&mut file).is_empty());
             let texts = MarkedTexts::new();

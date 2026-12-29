@@ -362,8 +362,8 @@ impl ReviewData {
     fn mark_and_go_on(&self, here: &Here, lines: [Lines; 2], next: usize) {
         let (review, commented) = (self.clone(), self.commented);
         let (diff, marks) = (here.diff.clone(), here.marks.clone());
-        here.marks.act(lines, Whole::Mark, move |given| {
-            commented.has_marked(given);
+        here.marks.act(lines, Whole::Mark, move |way_back| {
+            commented.has_marked(way_back);
             if review.is_active(&diff, Some(marks.name())) {
                 review.go_on(&diff, &marks, next);
             }
@@ -496,7 +496,7 @@ impl ReviewData {
         let review = self.clone();
         let mut marked = names.to_vec();
         files.act_on_files(names, Whole::Mark, move |came| {
-            review.commented.has_marked(came.given);
+            review.commented.has_marked(came.way_back);
             marked.retain(|name| !came.others.contains(name));
             review.go_to_an_open_file(marked);
         });
@@ -506,13 +506,13 @@ impl ReviewData {
     pub fn undo(&self) {
         while let Some(done) = self.commented.take_last_done() {
             match done {
-                Done::Marked(given) => {
+                Done::Marked(way_back) => {
                     let files = &self.main_split.common.marking.files;
                     let Some(files) = files.get_untracked() else {
                         return;
                     };
                     let review = self.clone();
-                    return files.take_back(given, move |was_there| {
+                    return files.take_back(way_back, move |was_there| {
                         if !was_there {
                             review.undo();
                         }

@@ -853,8 +853,8 @@ impl DiffEditorData {
     pub fn act_on_file(&self, what: Whole, done: impl FnOnce(bool) + 'static) {
         let work = self.right.common.commented;
         if let Some(marks) = self.marks.get_untracked() {
-            return marks.act(all_lines(), what, move |given| {
-                work.has_marked(given);
+            return marks.act(all_lines(), what, move |way_back| {
+                work.has_marked(way_back);
                 done(true);
             });
         }
@@ -863,7 +863,7 @@ impl DiffEditorData {
         let name = Effect::untrack(|| self.name_in_review());
         if let (Some(files), Some(name)) = (files, name) {
             files.act_on_files(&[name], what, move |came| {
-                work.has_marked(came.given);
+                work.has_marked(came.way_back);
                 done(came.others.is_empty());
             });
         }
