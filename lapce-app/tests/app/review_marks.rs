@@ -1248,7 +1248,10 @@ pub fn what_a_view_goes_past_was_not_in_sight() {
     assert_eq!(seat(&lapce).line, 150);
     assert!(was_seen(&lapce, 150));
     assert!(!was_seen(&lapce, 20));
-    // As one comes back from the first change of the file after it.
+}
+
+/// As one comes back from the first change of the file after it.
+pub fn what_is_above_the_last_change_was_not_in_sight() {
     let mut lapce = reading(files(&["a.txt"], &[]));
     show_as(&mut lapce, DiffView::FullFile);
     open_and(&mut lapce, "a.txt", |tab| {
