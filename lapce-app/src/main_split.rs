@@ -2462,9 +2462,9 @@ impl MainSplitData {
             }
             _ => Vec::new(),
         };
-        editors
-            .iter()
-            .fold(false, |any, editor| editor.end_composition() || any)
+        // Each, also after one that had any.
+        let ended = editors.iter().filter(|editor| editor.end_composition());
+        ended.count() > 0
     }
 
     /// Asks first about unsaved text that no other tab has, other than `given_up`.

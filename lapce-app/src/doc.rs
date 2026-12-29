@@ -1224,10 +1224,11 @@ impl Doc {
     /// Asks for a new file for the text, with the names it is likely to have.
     pub fn save_dialog(&self) -> FileDialog {
         let (folder, name) = match self.content.get_untracked() {
-            DocContent::Scratch { name, folder, .. } => match folder {
-                Some(folder) => (Some(folder), Some(numbered_file(&name))),
-                None => (None, None),
-            },
+            DocContent::Scratch {
+                name,
+                folder: Some(folder),
+                ..
+            } => (Some(folder), Some(numbered_file(&name))),
             DocContent::File { path, .. } => {
                 let name = path.file_name().map(|name| name.to_string_lossy());
                 let name = name.map(|name| name.into_owned());

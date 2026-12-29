@@ -213,7 +213,11 @@ pub fn a_tab_that_is_closed_leaves_its_texts_to_the_next_on_its_folder() {
     for is_held in [true, false] {
         LapceDb::global().hold_writes(is_held);
         close_tab(&mut lapce, 1);
-        assert_eq!(unsaved(&lapce), [one.clone()], "not to one that is open");
+        assert_eq!(
+            unsaved(&lapce),
+            std::slice::from_ref(&one),
+            "not to one that is open"
+        );
         open_again(&mut lapce);
         assert_eq!(unsaved(&lapce), [one.clone(), two.clone()]);
         LapceDb::global().hold_writes(false);
@@ -334,7 +338,7 @@ pub fn the_texts_of_an_older_lapce_are_there() {
         let mut lapce = Lapce::start(fixture);
         wait_read(&mut lapce);
         let old = texts(&[("a.txt", "OLD alpha\n")]);
-        assert_eq!(unsaved(&lapce), [old.clone()]);
+        assert_eq!(unsaved(&lapce), std::slice::from_ref(&old));
         assert_eq!(message(&lapce, 0), "why");
         lapce.with_app(|app| {
             for window in app.windows.get_untracked().values() {

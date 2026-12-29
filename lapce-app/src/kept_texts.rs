@@ -197,8 +197,9 @@ impl KeptTexts {
         };
         for unsaved in &mut kept {
             unsaved.tabs.retain_mut(|tab| {
-                let read = tab.texts().into_iter().map(&mut read);
-                read.fold(true, |all, one| all && one)
+                // Each is read, also after one that could not be.
+                let not_read = tab.texts().into_iter().filter(|text| !read(text));
+                not_read.count() == 0
             });
         }
         let name = name.to_string();
@@ -322,12 +323,11 @@ impl KeptTexts {
 
 /// In milliseconds, and another each time.
 fn time_of_now() -> u64 {
-    static LAST: AtomicU64 = AtomicU64::new(0);
+    static LAST: Mutex<u64> = Mutex::new(0);
     let now = SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default();
-    let now = now.as_millis() as u64;
-    let next = |last: u64| Some(now.max(last + 1));
-    let last = LAST.fetch_update(Ordering::Relaxed, Ordering::Relaxed, next);
-    now.max(last.unwrap_or_default() + 1)
+    let mut last = LAST.lock();
+    *last = (now.as_millis() as u64).max(*last + 1);
+    *last
 }
 
 /// The lock at `path`, or none if another has it.
