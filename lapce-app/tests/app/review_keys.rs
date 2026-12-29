@@ -951,9 +951,9 @@ pub fn a_letter_out_of_a_file_does_what_it_does_without_review() {
     open_confirmed(&mut lapce, "a.txt");
     lapce.press_command_key("f", &[]);
     lapce.settle();
-    press(&mut lapce, "jxv]c");
+    press(&mut lapce, "jxv]cruR");
     let search = |lapce: &Lapce| seen(lapce).search;
-    assert_eq!(search(&lapce).as_deref(), Some("jxv]c"));
+    assert_eq!(search(&lapce).as_deref(), Some("jxv]cruR"));
     assert_eq!((note(&lapce), told(&lapce)), (None, None));
     lapce.press_key("Escape", &[]);
     lapce.press_key("Escape", &[]);
@@ -964,10 +964,10 @@ pub fn a_letter_out_of_a_file_does_what_it_does_without_review() {
     if has_node(&lapce.snapshot(), box_of_message) {
         lapce.click_node(box_of_message);
         lapce.settle();
-        press(&mut lapce, "jxJ");
+        press(&mut lapce, "jxJruR");
         let outline = lapce.snapshot();
         let node = find_node(&outline, box_of_message).unwrap();
-        assert!(node.contains("jxJ"), "{node}");
+        assert!(node.contains("jxJruR"), "{node}");
     } else {
         panic!("{}", lapce.snapshot());
     }

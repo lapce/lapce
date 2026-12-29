@@ -70,6 +70,7 @@ use serde::{Deserialize, Serialize};
 use view::{StickyHeaderInfo, TEXT_FROM};
 
 use self::{
+    changes::Change,
     diff::DiffInfo,
     diff_rows::{DiffRows, Difference, Place, SectionKind, Side},
     location::{EditorLocation, EditorPosition},
@@ -107,6 +108,8 @@ use crate::{
     review::{
         Step,
         commented::{CommentsShown, NoComment},
+        diff_marks::{DiffMarks, LineMark},
+        reviewed::Whole,
     },
     snippet::Snippet,
     tracing::*,
@@ -2932,7 +2935,7 @@ impl EditorData {
     }
 
     /// Goes to the next or the previous difference, in review on into the next file.
-    fn go_to_change(&self, step: Step) {
+    pub fn go_to_change(&self, step: Step) {
         let goes_on =
             self.common.is_reviewing_untracked() || self.common.has_review_focus();
         if !self.go_to_difference(step) && goes_on {
@@ -2992,7 +2995,7 @@ impl EditorData {
     }
 
     /// Puts the caret on a difference, and brings it into view, the whole of it if it fits.
-    fn show_difference(&self, difference: &Difference) {
+    pub fn show_difference(&self, difference: &Difference) {
         /// The rows shown above a difference that fits with them.
         const ABOVE: usize = 3;
 
@@ -3631,7 +3634,7 @@ impl EditorData {
     }
 
     /// The top of the row that the caret is drawn in.
-    fn top_of_caret(&self) -> Option<f64> {
+    pub fn top_of_caret(&self) -> Option<f64> {
         let (offset, affinity) = self
             .cursor()
             .with_untracked(|cursor| (cursor.offset(), cursor.affinity()));
@@ -3889,6 +3892,7 @@ impl EditorData {
             let comment = CommandKind::Workbench(LapceWorkbenchCommand::Comment);
             cmds.splice(0..0, [Some(comment), None]);
         }
+        let mut has_marks_to_come = self.is_read();
         if self.diff_editor_id.get_untracked().is_some() && is_file {
             cmds.push(Some(CommandKind::Workbench(
                 LapceWorkbenchCommand::GoToLocation,
@@ -3906,10 +3910,43 @@ impl EditorData {
                     })
                 });
             } else {
+                if std::mem::take(&mut has_marks_to_come) {
+                    menu = self.with_items_for_marks(menu);
+                }
                 menu = menu.separator();
             }
         }
         Window::current().show_context_menu(menu, None);
+    }
+
+    /// Marks the change, the function and the file of a line, or takes their marks off.
+    fn with_items_for_marks(&self, menu: Menu) -> Menu {
+        let marking = self.common.marking.files.get_untracked();
+        let Some(split) = marking.map(|files| files.main_split().clone()) else {
+            return menu;
+        };
+        let turns = split.marks_of_a_menu().unwrap_or_default();
+        let names = ["Change", "Function", "File"].into_iter();
+        let acts = [
+            MainSplitData::turn_change,
+            MainSplitData::turn_function,
+            MainSplitData::turn_file,
+        ];
+        let mut menu = menu;
+        for ((name, act), what) in names.zip(acts).zip(turns) {
+            let Some(what) = what else {
+                continue;
+            };
+            let state = match what {
+                Whole::Mark => "Reviewed",
+                Whole::TakeOff => "Not Reviewed",
+            };
+            let split = split.clone();
+            menu = menu.item(format!("Mark {name} as {state}"), |item| {
+                item.action(move || act(&split, what))
+            });
+        }
+        menu
     }
 
     #[instrument]
@@ -3961,6 +3998,78 @@ impl EditorData {
             EditorViewKind::Normal => None,
             EditorViewKind::Diff(diff) => Some((diff.rows, diff.side())),
         })
+    }
+
+    /// The rows of a change in the difference that this is a side of or the one column.
+    pub fn rows_of_change(&self, change: &Change) -> Option<std::ops::Range<usize>> {
+        let (rows, _) = self.diff_rows()?;
+        let rows = rows.get_untracked();
+        let both = self.doc().both();
+        let of_side = |side: Side| {
+            let lines = &change.lines[side as usize];
+            match &both {
+                Some(both) if !lines.is_empty() => {
+                    let start = both.table.line_of(side, lines.start)?;
+                    let lines = start..start + lines.len();
+                    rows.rows_of_lines(Side::Right, &lines)
+                }
+                Some(_) => None,
+                None => rows.rows_of_lines(side, lines),
+            }
+        };
+        let sides = Side::BOTH.into_iter().filter_map(of_side);
+        sides.reduce(|a, b| a.start.min(b.start)..a.end.max(b.end))
+    }
+
+    /// Puts the caret at the start of a row of a line.
+    pub fn put_caret_on_row(&self, line: usize, row: usize) {
+        let offset = match row {
+            0 => self.editor.offset_of_line(line),
+            row => self.editor.offset_of_rvline(RVLine::new(line, row)),
+        };
+        self.run_move_command(&Movement::Offset(offset), None, Modifiers::empty());
+    }
+
+    /// The marks of the difference that this is a side of or the one column, tracked.
+    pub fn diff_marks(&self) -> Option<DiffMarks> {
+        let marks = self.kind.with(|kind| match kind {
+            EditorViewKind::Normal => None,
+            EditorViewKind::Diff(diff) => Some(diff.marks),
+        });
+        marks?.get()
+    }
+
+    /// The side of a line of the text that is shown, and its line there. None for one of one column
+    /// that has just changed.
+    pub fn line_on_a_side(&self, line: usize) -> Option<(Side, usize)> {
+        match self.doc().both() {
+            Some(both) => both.table.place(line),
+            None => Some((self.diff_rows()?.1, line)),
+        }
+    }
+
+    /// Tells of a row what its changed line is drawn as. None without marks.
+    fn line_marks(&self) -> impl FnMut(usize) -> Option<LineMark> + use<> {
+        let marks = Effect::untrack(|| self.diff_marks());
+        let rows = self.diff_rows();
+        let rows = rows.map(|(rows, side)| (rows.get_untracked(), side));
+        let editor = self.clone();
+        // A wrapped line has several rows.
+        let mut last = None;
+        move |row| {
+            let (rows, side) = rows.as_ref()?;
+            let marks = marks.as_ref()?;
+            let Place::Line { line, .. } = rows.at(*side, row) else {
+                return None;
+            };
+            if let Some((_, mark)) = last.filter(|(of, _)| *of == line) {
+                return mark;
+            }
+            let at = editor.line_on_a_side(line);
+            let mark = at.map(|(side, line)| marks.of_line(side, line));
+            last = Some((line, mark));
+            mark
+        }
     }
 
     pub fn comment_on_line(&self, line: usize) {
@@ -4384,11 +4493,6 @@ impl KeyPressFocus for EditorData {
             }
             Condition::InSnippet => self.snippet.with_untracked(|s| s.is_some()),
             Condition::ReviewOn => self.is_read(),
-            Condition::CommentDeleted => {
-                let comments = self.comments.get_untracked();
-                self.is_read()
-                    && comments.is_some_and(|of| of.last_deleted().is_some())
-            }
             Condition::DiffFocus => self.diff_editor_id.get_untracked().is_some(),
             Condition::EditorFocus => self
                 .doc()
@@ -4472,7 +4576,9 @@ impl KeyPressFocus for EditorData {
                 command @ (LapceWorkbenchCommand::Comment
                 | LapceWorkbenchCommand::NextComment
                 | LapceWorkbenchCommand::CopyComments
-                | LapceWorkbenchCommand::UndoDeleteComment),
+                | LapceWorkbenchCommand::MarkChange
+                | LapceWorkbenchCommand::MarkFunction
+                | LapceWorkbenchCommand::UndoReview),
             ) => {
                 self.common.workbench_command.send(command.clone());
                 CommandExecuted::Yes

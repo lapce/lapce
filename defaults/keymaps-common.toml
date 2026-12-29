@@ -798,5 +798,15 @@ when = "review_on || review_focus"
 
 [[keymaps]]
 key = "u"
-command = "undo_delete_comment"
-when = "review_focus || review_on && comment_deleted"
+command = "undo_review"
+when = "review_focus || review_on"
+
+[[keymaps]]
+key = "r"
+command = "mark_change"
+when = "review_on || review_focus"
+
+[[keymaps]]
+key = "shift+r"
+command = "mark_function"
+when = "review_on || review_focus"

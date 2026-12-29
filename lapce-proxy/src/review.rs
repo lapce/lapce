@@ -342,10 +342,8 @@ pub fn review_texts(
 
 fn text_of_review(bytes: Vec<u8>) -> ReviewText {
     let id = text_id(&bytes);
-    let text = match is_binary(&bytes) {
-        true => None,
-        false => String::from_utf8(bytes).ok(),
-    };
+    // With a NUL in it an editor shows it too.
+    let text = String::from_utf8(bytes).ok();
     ReviewText { id, text }
 }
 
@@ -2752,6 +2750,7 @@ mod tests {
         repo.write("bom", "\u{feff}one\n");
         repo.write("other", b"one \xe9\n");
         repo.write("picture", picture(1));
+        repo.write("nul", "one\n\0\n");
         repo.write("large", large("one\n"));
         repo.write("was", lines("was"));
         repo.write("gone", "gone\n");
@@ -2760,13 +2759,14 @@ mod tests {
         repo.write("bom", "\u{feff}two\n");
         repo.write("other", b"two \xe9\n");
         repo.write("picture", picture(2));
+        repo.write("nul", "two\n\0\n");
         repo.write("large", large("two\n"));
         repo.git(&["mv", "was", "is"]);
         repo.remove("gone");
         repo.write("empty", "");
         let review = repo.against("HEAD");
         let root = repo.folder.path().to_path_buf();
-        assert_eq!(review.files.len(), 8);
+        assert_eq!(review.files.len(), 9);
         for file in &review.files {
             let new = file.diff.path();
             let old = match &file.diff {

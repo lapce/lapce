@@ -351,7 +351,7 @@ impl ListOf {
             next.map(|of| of.id.clone())
         });
         self.current.set(next);
-        self.review.commented.change(&now.id, |of| of.delete());
+        self.review.commented.delete(&now.id);
     }
 
     fn key(&self, key: &Key, modifiers: Modifiers) -> EventPropagation {
@@ -375,7 +375,7 @@ impl ListOf {
             // The key that a Mac calls Delete is Backspace.
             Key::Named(NamedKey::Delete | NamedKey::Backspace) => self.delete(),
             Key::Named(NamedKey::ArrowLeft) => self.review.open_comment_list(false),
-            Key::Character(key) if key == "u" => self.review.bring_back_last(),
+            Key::Character(key) if key == "u" => self.review.undo(),
             _ => return EventPropagation::Continue,
         }
         EventPropagation::Stop

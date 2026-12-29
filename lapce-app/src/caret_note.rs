@@ -3,7 +3,7 @@
 use std::{borrow::Cow, path::PathBuf, rc::Rc};
 
 use floem::{
-    IntoView, ParentView,
+    AnyView, IntoView, ParentView,
     accesskit::Live,
     event::listener,
     peniko::kurbo::{Point, Size, Vec2},
@@ -73,6 +73,36 @@ pub enum Why {
     /// The work has no comment, or none in another place.
     NoComments,
     NotSavedYet,
+    MarksInReview,
+    /// No change is left. Those of `left` cannot be opened, and are not reviewed.
+    AllReviewed {
+        files: usize,
+        left: Vec<String>,
+        has_comments: bool,
+    },
+    /// The caret is in no function.
+    NoFunction {
+        is_on_a_change: bool,
+    },
+    NothingChanged {
+        function: MarkedFunction,
+        is_on_a_change: bool,
+    },
+    NothingToUndo,
+}
+
+/// A function by its name, if it has one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MarkedFunction(pub Option<String>);
+
+/// "logo.png and 2 more", by the names of the files without their folders.
+fn some_of(names: &[String]) -> String {
+    let first = names.first().map_or("", |name| name.as_str());
+    let first = first.rsplit('/').next().unwrap_or(first);
+    match names.len() {
+        0 | 1 => first.to_string(),
+        all => format!("{first} and {} more", all - 1),
+    }
 }
 
 impl Why {
@@ -96,6 +126,28 @@ impl Why {
                 ));
             }
             Why::NoComments => "No comments yet.",
+            Why::MarksInReview => "Changes are marked while Review is on.",
+            Why::AllReviewed { files: 1, left, .. } if left.is_empty() => {
+                "The file is reviewed."
+            }
+            Why::AllReviewed { files, left, .. } if left.is_empty() => {
+                return Cow::Owned(format!("All {files} files are reviewed."));
+            }
+            Why::AllReviewed { left, .. } => {
+                let have = if left.len() == 1 { "has" } else { "have" };
+                let names = some_of(left);
+                return Cow::Owned(format!(
+                    "All reviewed but {names}, which {have} no lines to show."
+                ));
+            }
+            Why::NoFunction { .. } => "No function here.",
+            Why::NothingChanged { function, .. } => match &function.0 {
+                Some(name) => {
+                    return Cow::Owned(format!("Nothing has changed in {name}."));
+                }
+                None => "Nothing has changed in this function.",
+            },
+            Why::NothingToUndo => "Nothing to undo.",
             Why::NotSavedYet => {
                 "Not copied: the comments could not be saved, and have no numbers yet."
             }
@@ -154,6 +206,104 @@ impl CaretNoteView {
             place.x = place.x.min(end - size.width - 1.0).max(origin.x);
             Some((place, viewport.width()))
         }
+    }
+}
+
+/// What can be done where a mark cannot be made, or once all are.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OfMarks {
+    MarkChange,
+    NextChange,
+    MarkLeft,
+    CopyComments,
+}
+
+impl OfMarks {
+    const ALL: [Self; 4] = [
+        Self::MarkChange,
+        Self::NextChange,
+        Self::MarkLeft,
+        Self::CopyComments,
+    ];
+
+    fn is_for(self, why: &Why) -> bool {
+        match why {
+            Why::NoFunction { is_on_a_change }
+            | Why::NothingChanged { is_on_a_change, .. } => match self {
+                OfMarks::MarkChange => *is_on_a_change,
+                OfMarks::NextChange => !is_on_a_change,
+                _ => false,
+            },
+            Why::AllReviewed {
+                left, has_comments, ..
+            } => match self {
+                OfMarks::MarkLeft => !left.is_empty(),
+                OfMarks::CopyComments => *has_comments,
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    fn action(self) -> Action {
+        let (name, key) = match self {
+            OfMarks::MarkChange => (
+                "Mark Change",
+                ActionKey::Of(LapceWorkbenchCommand::MarkChange.into()),
+            ),
+            OfMarks::NextChange => {
+                ("Next Change", ActionKey::Of(FocusCommand::NextDiff.into()))
+            }
+            OfMarks::MarkLeft => ("Mark as Reviewed", ActionKey::None),
+            OfMarks::CopyComments => (
+                "Copy Comments",
+                ActionKey::Of(LapceWorkbenchCommand::CopyComments.into()),
+            ),
+        };
+        Action {
+            name: name.to_string(),
+            key,
+        }
+    }
+
+    fn run(self, tab: &WindowTabData, why: Why) {
+        tab.leave_caret_note();
+        match (self, why) {
+            (OfMarks::MarkChange, _) => tab.review.mark_change(),
+            (OfMarks::NextChange, _) => {
+                if let Some(editor) = tab.main_split.key_editor() {
+                    editor.go_to_change(Step::Next);
+                }
+            }
+            (OfMarks::MarkLeft, Why::AllReviewed { left, .. }) => {
+                tab.review.mark_files(&left);
+            }
+            (OfMarks::MarkLeft, _) => {}
+            (OfMarks::CopyComments, _) => tab.review.copy_comments(false),
+        }
+    }
+}
+
+impl CaretNoteView {
+    fn of_marks(tab: &Rc<WindowTabData>) -> Vec<AnyView> {
+        let note = tab.common.caret_note;
+        let button = |of: OfMarks| {
+            let run_tab = tab.clone();
+            ActionButton::new(&tab.common, move || {
+                let is_for = note.with(|note| {
+                    note.as_ref().is_some_and(|note| of.is_for(&note.why))
+                });
+                is_for.then(|| of.action())
+            })
+            .on_press(move || {
+                if let Some(note) = note.get_untracked() {
+                    of.run(&run_tab, note.why);
+                }
+            })
+            .into_view()
+            .into_any()
+        };
+        OfMarks::ALL.map(button).into()
     }
 }
 
@@ -226,6 +376,7 @@ impl IntoView for CaretNoteView {
                 tab.main_split.open_active_as_file();
             })
         };
+        let of_marks = Self::of_marks(&tab);
         let go_on = ActionButton::new(&tab.clone().common, move || {
             let Why::NoChange { step, file } = note.get()?.why else {
                 return None;
@@ -248,6 +399,7 @@ impl IntoView for CaretNoteView {
         });
         Stack::new()
             .children((words, comment, turn_off, open_file, go_on))
+            .children(of_marks)
             .on_event_stop(listener::LayoutChanged, move |_, event| {
                 size.set(event.new_box.size());
             })
