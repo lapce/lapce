@@ -223,6 +223,7 @@ mod tests {
     };
 
     use super::{Directory, PROFILE_DIR_VAR, profile_dir_from};
+    use crate::process::Start as _;
 
     fn assert_every_directory_is_under(profile: &Path) {
         let config = Directory::config_directory().unwrap();
@@ -261,7 +262,7 @@ mod tests {
             .env_remove(PROFILE_DIR_VAR)
             .env_remove(FLAG_TEST_DIR)
             .env(var, &profile)
-            .output()
+            .start_for_output()
             .unwrap();
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(

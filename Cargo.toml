@@ -18,6 +18,9 @@ winresource = "0.1.34"
 name = "lapce"
 path = "lapce-app/src/bin/lapce.rs"
 
+[lints]
+workspace = true
+
 [workspace]
 members = ["lapce-app", "lapce-proxy", "lapce-rpc", "lapce-core"]
 
@@ -27,6 +30,9 @@ edition      = "2024"
 rust-version = "1.98.0"
 license      = "Apache-2.0"
 authors      = ["Dongdong Zhou <dzhou121@gmail.com>"]
+
+[workspace.lints.clippy]
+disallowed_methods = "deny"
 
 [workspace.dependencies]
 anyhow            = { version = "1.0" }
@@ -75,30 +81,30 @@ lapce-proxy = { path = "./lapce-proxy" }
 [workspace.dependencies.floem]
 # path = "../floem"
 git      = "https://github.com/lapce/floem"
-rev      = "3318f5e6c5406dd60ea2a111de0e62a026e34726"
+rev      = "9e777069cda679f0c7c4a5fbd84e3fd91a0d3c85"
 features = ["editor", "serde", "default-image-formats"]
 
 [workspace.dependencies.floem_mcp]
 # path = "../floem/crates/mcp/"
 git = "https://github.com/lapce/floem"
-rev = "3318f5e6c5406dd60ea2a111de0e62a026e34726"
+rev = "9e777069cda679f0c7c4a5fbd84e3fd91a0d3c85"
 
 [workspace.dependencies.floem-editor-core]
 # path = "../floem/crates/editor_core/"
 git      = "https://github.com/lapce/floem"
-rev      = "3318f5e6c5406dd60ea2a111de0e62a026e34726"
+rev      = "9e777069cda679f0c7c4a5fbd84e3fd91a0d3c85"
 features = ["serde"]
 
 [workspace.dependencies.floem_rope]
 # path = "../floem/crates/rope/"
 git      = "https://github.com/lapce/floem"
-rev      = "3318f5e6c5406dd60ea2a111de0e62a026e34726"
+rev      = "9e777069cda679f0c7c4a5fbd84e3fd91a0d3c85"
 features = ["serde", "find"]
 
 [workspace.dependencies.floem_store]
 # path = "../floem/crates/store/"
 git      = "https://github.com/lapce/floem"
-rev      = "3318f5e6c5406dd60ea2a111de0e62a026e34726"
+rev      = "9e777069cda679f0c7c4a5fbd84e3fd91a0d3c85"
 
 [patch.crates-io]
 # Temporarily patch lsp-types with a version that adds message-type debug

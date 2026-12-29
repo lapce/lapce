@@ -12,7 +12,7 @@ use anyhow::{Result, anyhow};
 use crossbeam_channel::{Receiver, Sender, select};
 use floem_rope::Rope;
 use jsonrpc_lite::{Id, Params};
-use lapce_core::meta;
+use lapce_core::{meta, process::Start as _};
 use lapce_rpc::{
     RpcError,
     plugin::{PluginId, VoltID},
@@ -508,7 +508,7 @@ impl LspClient {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .spawn()?;
+            .start()?;
         Ok(child)
     }
 }

@@ -205,6 +205,8 @@ struct Looker {
     /// Whether all that a branch has done is in the default one by what it changes, by their last
     /// commits.
     is_in_by_content: HashMap<(Oid, Oid), bool>,
+    /// Whether one more was found to be in it since the rows were.
+    is_to_arrange: bool,
     contents: HashMap<Oid, Option<Content>>,
     /// The commits of the default branch with this last one, by what they change.
     changed_by: Option<(Oid, HashMap<Content, Vec<Oid>>)>,
@@ -412,6 +414,35 @@ pub(crate) fn fork_point(
     Ok(own.or(found.first().copied()))
 }
 
+/// The [`fork_point`] of a head by what is read of the commits already, from a branch with this log
+/// and these commits. None where there is more than one to choose from.
+fn known_fork_point(
+    parted: &Parted,
+    head: Oid,
+    log: &HashMap<Oid, FirstAt>,
+    of_tip: &HashSet<Oid>,
+) -> Option<Oid> {
+    let alone = || parted.own.iter().filter(|commit| !of_tip.contains(*commit));
+    let mut was_at = alone().filter(|commit| log.contains_key(*commit));
+    if let Some(commit) = was_at.next() {
+        return was_at.next().is_none().then_some(*commit);
+    }
+    if of_tip.contains(&head) {
+        return Some(head);
+    }
+    let parents = alone().flat_map(|commit| &parted.from.commits[commit]);
+    let common: HashSet<_> =
+        parents.filter(|parent| of_tip.contains(*parent)).collect();
+    let mut common = common.into_iter();
+    common.next().filter(|_| common.next().is_none()).copied()
+}
+
+/// Whether every default branch lacks `commit`, but for the one that is `base`.
+fn is_in_no_default(lacking: &[Lacking], base: &str, commit: &Oid) -> bool {
+    let mut others = lacking.iter().filter(|of| of.name != base);
+    others.all(|of| of.commits.contains_key(commit))
+}
+
 /// When a branch was first at a commit, and whether it only came to it, as by a reset, so that the
 /// commit was made elsewhere. The least of all branches is the one whose commit it is.
 type FirstAt = (i64, bool);
@@ -435,8 +466,13 @@ fn was_at(
             Some(known) => *known = first.min(*known),
             None => {
                 let went_back = later.is_some_and(|after| {
-                    let is_older = repo.graph_descendant_of(entry.new, after);
-                    is_older.unwrap_or(false)
+                    // Nearly all go on by one commit, and this reads nothing that is not known.
+                    let after_it = repo.find_commit(after).ok();
+                    let goes_on = after_it.is_some_and(|after| {
+                        after.parent_ids().any(|parent| parent == entry.new)
+                    });
+                    let is_older = || repo.graph_descendant_of(entry.new, after);
+                    !goes_on && is_older().unwrap_or(false)
                 });
                 if !went_back {
                     found.insert(entry.new, first);
@@ -473,6 +509,7 @@ impl Looker {
             lines_of_default: HashMap::new(),
             begun: HashMap::new(),
             is_in_by_content: HashMap::new(),
+            is_to_arrange: false,
             contents: HashMap::new(),
             changed_by: None,
             counts: HashMap::new(),
@@ -500,6 +537,12 @@ impl Looker {
     fn tell_changes(&mut self, core_rpc: &CoreRpcHandler) {
         if self.refs.is_none() {
             return;
+        }
+        if self.is_to_arrange
+            && let Some(files) = self.files.take()
+        {
+            self.arrange_again(&files.repo);
+            self.files = Some(files);
         }
         if self.told.is_none() {
             core_rpc.notification(self.all());
@@ -549,7 +592,11 @@ impl Looker {
                 _ => row.base.clone(),
             };
             let lines = match looked {
-                Some(looked) => looked.lines,
+                // Its files can have been compared with those of another branch.
+                Some(looked) => {
+                    let with = self.commit_of(row).map(|commit| (row.head, commit));
+                    looked.lines.filter(|_| looked.with == with)
+                }
                 None => {
                     let head = row.head.filter(|_| folder.is_none());
                     head.and_then(|head| *self.counts.get(&(commit, head))?)
@@ -694,7 +741,16 @@ impl Looker {
         })
     }
 
+    fn arrange_again(&mut self, repo: &Repository) {
+        if let Some(refs) = self.refs.clone()
+            && let Err(err) = self.arrange(repo, &refs)
+        {
+            tracing::debug!("{err:?}");
+        }
+    }
+
     fn arrange(&mut self, repo: &Repository, refs: &Refs) -> Result<()> {
+        self.is_to_arrange = false;
         let mut heads: HashSet<Oid> =
             refs.branches.iter().map(|(_, tip)| *tip).collect();
         heads.extend(refs.worktrees.iter().filter_map(|tree| tree.head));
@@ -720,6 +776,7 @@ impl Looker {
             self.extend_line(repo, *tip);
         }
         let tips: HashSet<_> = refs.defaults.iter().map(|(.., tip)| *tip).collect();
+        self.go_on_to(repo, &tips);
         self.lines_of_default.retain(|tip, _| tips.contains(tip));
 
         let mut rows = Vec::new();
@@ -823,7 +880,9 @@ impl Looker {
                 None => ("HEAD".to_string(), row.head),
             };
         }
-        self.stand_on_each_other(repo, refs, &mut rows, &partings, &of_tips)?;
+        self.stand_on_each_other(
+            repo, refs, &mut rows, &partings, &of_tips, &lacking,
+        )?;
         for row in &mut rows {
             let Some(base) = refs.bases.get(&row.id) else {
                 continue;
@@ -851,6 +910,22 @@ impl Looker {
         Ok(())
     }
 
+    /// What a default branch had it has as well with commits more.
+    fn go_on_to(&mut self, repo: &Repository, tips: &HashSet<Oid>) {
+        let is_in = self.is_in_by_content.iter().filter(|(_, is_in)| **is_in);
+        let is_in: Vec<_> = is_in.map(|(commits, _)| *commits).collect();
+        let before: HashSet<_> = is_in.iter().map(|(_, tip)| *tip).collect();
+        for old in before {
+            for new in tips {
+                if repo.graph_descendant_of(*new, old).unwrap_or(false) {
+                    let of_old = is_in.iter().filter(|(_, tip)| *tip == old);
+                    let of_new = of_old.map(|(head, _)| ((*head, *new), true));
+                    self.is_in_by_content.extend(of_new);
+                }
+            }
+        }
+    }
+
     /// Finds the branches that stand on others.
     fn stand_on_each_other(
         &self,
@@ -859,6 +934,7 @@ impl Looker {
         rows: &mut [Row],
         partings: &[Option<Parted>],
         partings_of_tips: &[Option<Parted>],
+        lacking: &[Lacking],
     ) -> Result<()> {
         let parted = partings.iter().flatten();
         let own = parted
@@ -902,26 +978,44 @@ impl Looker {
             }
         }
         let never = (i64::MAX, true);
+        let mut has: HashMap<(Oid, Oid), usize> = HashMap::new();
         let mut stands: Vec<Option<usize>> = Vec::new();
         for (n, row) in rows.iter().enumerate() {
             let tip = refs.branches.get(n).map(|(_, tip)| *tip);
-            // The nearest is the one that itself has the most of them.
+            let Some(parted) = &partings[n] else {
+                stands.push(None);
+                continue;
+            };
+            let is_below = |lower: usize| {
+                let is_above = tip.is_some_and(|tip| {
+                    let of_lower = partings_of_tips[lower].as_ref();
+                    of_lower.is_some_and(|of| of.own.contains(&tip))
+                });
+                lower != n && !is_above
+            };
+            // The nearest is the one that itself has the most of them, so no commit that another
+            // branch was at has to be gone past.
             let mut best = None;
-            for commit in partings[n].iter().flat_map(|parted| parted.own.iter()) {
-                for &lower in at.get(commit).into_iter().flatten() {
-                    let is_above = tip.is_some_and(|tip| {
-                        let of_lower = partings_of_tips[lower].as_ref();
-                        of_lower.is_some_and(|of| of.own.contains(&tip))
-                    });
-                    if lower == n || is_above {
-                        continue;
-                    }
-                    let parted = partings[n].as_ref().expect("it has the commit");
-                    let has = match row.head == Some(*commit) {
-                        true => parted.own.len(),
-                        false => parted.from.of(*commit).len(),
-                    };
-                    let first = logs[lower].get(commit).copied().unwrap_or(never);
+            let mut seen = HashSet::new();
+            let mut left: Vec<_> = row.head.into_iter().collect();
+            while let Some(commit) = left.pop() {
+                let Some(parents) = parted.from.commits.get(&commit) else {
+                    continue;
+                };
+                if !seen.insert(commit) {
+                    continue;
+                }
+                let at = at.get(&commit).into_iter().flatten().copied();
+                let mut lower = at.filter(|lower| is_below(*lower)).peekable();
+                if lower.peek().is_none() {
+                    left.extend(parents);
+                    continue;
+                }
+                let has = *has
+                    .entry((parted.from.tip, commit))
+                    .or_insert_with(|| parted.from.of(commit).len());
+                for lower in lower {
+                    let first = logs[lower].get(&commit).copied().unwrap_or(never);
                     let this = (Reverse(has), first, lower);
                     if best.is_none_or(|best| this < best) {
                         best = Some(this);
@@ -944,12 +1038,23 @@ impl Looker {
                 stands[oldest.unwrap_or(n)] = None;
             }
         }
-        for (row, lower) in rows.iter_mut().zip(stands) {
-            let (Some(lower), Some(head)) = (lower, row.head) else {
+        let mut of_tips = HashMap::new();
+        for ((row, lower), parted) in rows.iter_mut().zip(stands).zip(partings) {
+            let (Some(n), Some(head), Some(parted)) = (lower, row.head, parted)
+            else {
                 continue;
             };
-            let (lower, tip) = &refs.branches[lower];
-            if let Some(commit) = fork_point(repo, head, lower, *tip)? {
+            let (lower, tip) = &refs.branches[n];
+            let of_tip = of_tips
+                .entry((n, parted.from.tip))
+                .or_insert_with(|| parted.from.of(*tip));
+            let known = known_fork_point(parted, head, &logs[n], of_tip)
+                .filter(|commit| is_in_no_default(lacking, lower, commit));
+            let commit = match known {
+                Some(commit) => Some(commit),
+                None => fork_point(repo, head, lower, *tip)?,
+            };
+            if let Some(commit) = commit {
                 row.base = ReviewBase::Named(lower.clone());
                 row.base_short = short_of(lower).to_string();
                 row.commit = Some(commit);
@@ -1058,12 +1163,11 @@ impl Looker {
                 });
             self.is_in_by_content.insert((head, tip), is_in);
             // What stood on it stands on the default branch now.
-            if is_in
-                && let Some(refs) = self.refs.clone()
-                && let Err(err) = self.arrange(&files.repo, &refs)
-            {
-                tracing::debug!("{err:?}");
-            }
+            self.is_to_arrange |= is_in;
+            return Done::Some;
+        }
+        if self.is_to_arrange {
+            self.arrange_again(&files.repo);
             return Done::Some;
         }
         self.forget();
@@ -1179,8 +1283,10 @@ impl Looker {
             self.changed_by = Some((tip, changed_by));
         }
         let mut has_any = false;
+        let mut has_merge = false;
         for commit in own {
             let Some(content) = self.content_of(repo, commit)? else {
+                has_merge |= repo.find_commit(commit)?.parent_count() > 1;
                 continue;
             };
             has_any = true;
@@ -1194,7 +1300,7 @@ impl Looker {
                 return Ok(false);
             }
         }
-        Ok(has_any)
+        Ok(has_any && (!has_merge || changes_nothing(repo, head, tip)?))
     }
 
     /// None for a merge, and for a commit that changes nothing.
@@ -1218,6 +1324,22 @@ impl Looker {
         self.contents.insert(id, content.clone());
         Ok(content)
     }
+}
+
+/// Whether a merge of `head` into `tip` would leave that as it is.
+fn changes_nothing(repo: &Repository, head: Oid, tip: Oid) -> Result<bool> {
+    // libgit2 writes each file that it brings together, which stays in memory here.
+    let repo = Repository::open(repo.path())?;
+    let files = repo.odb()?;
+    files.add_new_mempack_backend(1_000)?;
+    let [tip, head] = [tip, head].map(|id| repo.find_commit(id));
+    let tip = tip?;
+    let merged = repo.merge_commits(&tip, &head?, None)?;
+    if merged.has_conflicts() {
+        return Ok(false);
+    }
+    let diff = repo.diff_tree_to_index(Some(&tip.tree()?), Some(&merged), None)?;
+    Ok(diff.deltas().len() == 0)
 }
 
 fn content_of(diff: &mut git2::Diff) -> Result<Option<Content>> {
@@ -1404,6 +1526,7 @@ mod tests {
         time::{Duration, Instant},
     };
 
+    use lapce_core::process::Start as _;
     use lapce_rpc::{
         core::{CoreNotification, CoreRpc, CoreRpcHandler},
         source_control::{ListedWork, ReviewBase, ReviewError, WorkId, WorkName},
@@ -2052,6 +2175,88 @@ mod tests {
     }
 
     #[test]
+    fn what_came_by_content_stays_merged_as_the_default_branch_goes_on() {
+        let mut repo = Repo::new();
+        for name in ["done", "up"] {
+            repo.git(&format!("checkout -q -b {name}"));
+            repo.add(name, 1);
+        }
+        repo.git("checkout -q main");
+        repo.git("cherry-pick done");
+        let core_rpc = CoreRpcHandler::new();
+        let tells = TellsAllWork::default();
+        tells.want(Some(Vec::new()), &repo.root, &core_rpc);
+        let is_up = |heard: &CoreNotification| {
+            changes(heard, "up")
+                .is_some_and(|up| up.stands_on.short == "main" && up.lines.is_some())
+        };
+        wait_for(&core_rpc, "that done is merged", is_up);
+        thread::sleep(Duration::from_millis(500));
+        while core_rpc.rx().try_recv().is_ok() {}
+
+        repo.add("more", 1);
+        repo.git("checkout -q -b later");
+        repo.add("later", 1);
+        tells.has_news();
+        wait_for(&core_rpc, "the new branch", |heard| {
+            for name in ["done", "up"] {
+                assert_eq!(changes(heard, name), None);
+            }
+            changes(heard, "later").is_some_and(|later| later.lines.is_some())
+        });
+        let heard = core_rpc.rx().recv_timeout(Duration::from_secs(1));
+        if let Ok(CoreRpc::Notification(heard)) = heard {
+            panic!("{heard:?}");
+        }
+    }
+
+    #[test]
+    fn what_only_a_merge_of_a_branch_has_is_not_merged() {
+        let mut repo = Repo::new();
+        let lines: Vec<_> = (0..30).map(|n| format!("{n}\n")).collect();
+        let with = |changed: &[usize]| {
+            let mut lines = lines.clone();
+            changed.iter().for_each(|n| lines[*n] = "other\n".into());
+            lines.concat()
+        };
+        repo.write("shared", &with(&[]));
+        repo.git("add -A");
+        repo.commit();
+        for name in ["plain", "with-a-file", "mended"] {
+            repo.git(&format!("checkout -q -b {name} main"));
+            repo.add(name, 1);
+        }
+        repo.git("checkout -q -b both main");
+        repo.write("shared", &with(&[2]));
+        repo.git("commit -q -a -m both");
+        repo.git("checkout -q main");
+        repo.write("shared", &with(&[15]));
+        repo.git("commit -q -a -m middle");
+        for name in ["plain", "with-a-file", "mended", "both"] {
+            repo.git(&format!("checkout -q {name}"));
+            repo.git("merge -q --no-commit main");
+            match name {
+                "with-a-file" => repo.write("own", "own\n"),
+                "mended" => repo.write("shared", &with(&[15, 16])),
+                _ => {}
+            }
+            repo.git("add -A");
+            repo.git("commit -q -m merge");
+        }
+        repo.git("checkout -q main");
+        for name in ["plain", "with-a-file", "mended", "both"] {
+            repo.git(&format!("cherry-pick {name}~1"));
+        }
+        // Which git has to bring together with what the branches have.
+        repo.write("shared", &with(&[2, 15, 28]));
+        repo.git("commit -q -a -m end");
+        let list = seen(&repo, &repo.root);
+        let merged = list.values().filter(|work| work.is_merged);
+        let merged: Vec<_> = merged.map(|work| &work.short).collect();
+        assert_eq!(merged, ["both", "plain"]);
+    }
+
+    #[test]
     fn a_folder_without_a_repository_is_told_as_that() {
         let repo = Repo::with_stack();
         let core_rpc = CoreRpcHandler::new();
@@ -2189,7 +2394,7 @@ mod tests {
             .args(["fast-import", "--quiet"])
             .current_dir(&repo.root)
             .stdin(fs::File::open(path).unwrap())
-            .status();
+            .start_for_status();
         assert!(status.unwrap().success());
         repo.git("reset -q --hard");
         for n in 0..14 {
@@ -2217,5 +2422,50 @@ mod tests {
         looker.see_all();
         println!("again: {:?}", begun.elapsed());
         assert_eq!(names, 1_000);
+    }
+
+    /// Run as that: the names with 20 branches on one of 2,000 commits that is not the default one.
+    #[test]
+    #[ignore = "it measures"]
+    fn times_of_many_branches_on_a_long_one() {
+        let mut repo = Repo::new();
+        repo.git("checkout -q -b dev");
+        let mut log = String::new();
+        let mut before = repo.head();
+        let tree = repo.git("rev-parse HEAD^{tree}");
+        for n in 0..2_000 {
+            let now = repo.git(&format!("commit-tree {tree} -p {before} -m m"));
+            log += &format!(
+                "{before} {now} F <f@example.invalid> {} +0000\tcommit: m\n",
+                1_700_000_060 + n
+            );
+            if n % 100 == 50 {
+                repo.git(&format!("branch on-{n} {now}"));
+            }
+            before = now;
+        }
+        repo.git(&format!("update-ref refs/heads/dev {before}"));
+        let path = repo.root.join(".git/logs/refs/heads/dev");
+        let first = fs::read_to_string(&path).unwrap();
+        let first = first.lines().next().unwrap();
+        fs::write(&path, format!("{first}\n{log}")).unwrap();
+        repo.git("reset -q --hard");
+        for n in 0..20 {
+            repo.git(&format!("checkout -q on-{}", n * 100 + 50));
+            repo.add(&format!("own-{n}"), 1);
+        }
+        repo.git("checkout -q main");
+        let mut looker = Looker::new(&repo.root);
+        let begun = Instant::now();
+        looker.look_at_branches().unwrap();
+        println!("names on a long branch: {:?}", begun.elapsed());
+        let on = |name| {
+            looker
+                .list()
+                .iter()
+                .filter(|w| w.stands_on.short == name)
+                .count()
+        };
+        assert_eq!((on("dev"), on("main")), (20, 1));
     }
 }
