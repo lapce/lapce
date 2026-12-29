@@ -1168,6 +1168,31 @@ pub fn a_view_that_jumped_sideways_does_not_go_back_at_the_next_edit() {
     assert_eq!((across(&lapce), top(&lapce)), (before, first));
 }
 
+/// Nor is it one of a view that was scrolled since its file was read.
+pub fn a_view_that_was_scrolled_and_jumped_does_not_go_back_at_the_next_edit() {
+    let mut lapce = start(false);
+    resized_window_layout(&mut lapce, 900, 800);
+    put_caret_into_line(&mut lapce, 40);
+    turn_wheel(&lapce, 600.0, 180.0, -2.0, 0.0);
+    lapce.settle();
+    let first = top(&lapce);
+    read_first_tab(&lapce, |tab| {
+        let editor = &editors(tab)[0];
+        editor.go_to_position(
+            EditorPosition::Line(41),
+            Some(Vec2::new(30.0, editor.viewport().get_untracked().y0)),
+            None,
+        );
+    });
+    lapce.settle();
+    turn_wheel(&lapce, 600.0, 180.0, 1.0, 0.0);
+    lapce.settle();
+    let before = across(&lapce);
+    assert_ne!(before[0], 30.0);
+    edit(&mut lapce, 0, "one more\n");
+    assert_eq!((across(&lapce), top(&lapce)), (before, first));
+}
+
 /// The lines a new view shows can be laid out for the first time while the window is laid out, and
 /// their rows then change what is in view.
 pub fn a_view_at_the_end_of_wrapped_text_is_split() {

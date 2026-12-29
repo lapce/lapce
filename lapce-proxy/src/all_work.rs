@@ -288,6 +288,7 @@ struct Looked {
     lines: Option<ChangedLines>,
     /// Which of the looks it was.
     look: u64,
+    has_failed: bool,
     of_head: Seen,
     of_base: Seen,
 }
@@ -1446,8 +1447,11 @@ impl Looker {
     /// own, of which there is news.
     fn look_at_next(&mut self) {
         let of_others = self.rows.iter().enumerate().filter_map(|(n, row)| {
-            let folder = row.worktree.as_ref().filter(|_| !row.is_this_windows)?;
-            Some((self.worktrees.get(folder).map(|looked| looked.look), n))
+            let looked = self.worktrees.get(row.worktree.as_ref()?);
+            // The news of this window's come by themselves, but not that git can read it again.
+            let is_due = !row.is_this_windows
+                || looked.is_some_and(|looked| looked.has_failed);
+            is_due.then(|| (looked.map(|looked| looked.look), n))
         });
         if let Some((_, next)) = of_others.min() {
             self.look_at_worktree(next);
@@ -1475,7 +1479,9 @@ impl Looker {
             true => &self.workspace,
             false => &folder,
         };
-        if let Err(err) = looked.look(own, row.head, commit, &others) {
+        let found = looked.look(own, row.head, commit, &others);
+        looked.has_failed = found.is_err();
+        if let Err(err) = found {
             tracing::debug!("{}: {err}", folder.display());
         }
         self.worktrees.insert(folder, looked);
@@ -1681,14 +1687,14 @@ impl Looked {
             let path = file.diff.path().canonicalize();
             !file.is_repository || path.is_ok_and(|path| !worktrees.contains(&path))
         });
-        self.has_changes = !changed.is_empty();
+        let has_changes = !changed.is_empty();
         let times = changed.iter().filter_map(|file| {
             let file = file.diff.path().symlink_metadata().ok()?;
             let time = file.modified().ok()?;
             let since = time.duration_since(SystemTime::UNIX_EPOCH).ok()?;
             Some(since.as_secs() as i64)
         });
-        self.newest = times.max();
+        let newest = times.max();
         let of_base = match commit == head {
             true => changed,
             false => changed_files(&files, commit, &mut self.of_base, None)?,
@@ -1701,6 +1707,8 @@ impl Looked {
             lines.added += file.added;
             lines.removed += file.removed;
         }
+        self.has_changes = has_changes;
+        self.newest = newest;
         self.lines = Some(lines);
         Ok(())
     }
@@ -2694,14 +2702,14 @@ mod tests {
 
     /// What an app that asks for the review hears after each step, as its last word.
     struct Reviewed {
-        reviews: Reviews,
+        reviews: Arc<Reviews>,
         core_rpc: CoreRpcHandler,
         last: Option<Review>,
     }
 
     impl Reviewed {
         fn new() -> Self {
-            let reviews = Reviews::default();
+            let reviews = Arc::new(Reviews::default());
             reviews.want(Some(ReviewBase::Automatic));
             Self {
                 reviews,
@@ -2837,7 +2845,7 @@ mod tests {
     fn wait_for(
         core_rpc: &CoreRpcHandler,
         what: &str,
-        is_it: impl Fn(&CoreNotification) -> bool,
+        mut is_it: impl FnMut(&CoreNotification) -> bool,
     ) -> CoreNotification {
         let end = Instant::now() + Duration::from_secs(20);
         loop {
@@ -2924,6 +2932,39 @@ mod tests {
         tells.want(Some(Vec::new()), &repo.root, &core_rpc);
         let heard = wait_for(&core_rpc, "all again", |_| true);
         assert!(changes(&heard, "work").unwrap().lines.is_some(), "as known");
+    }
+
+    /// As with a file that is written while git reads it.
+    #[test]
+    fn a_look_that_fails_leaves_the_row_as_it_is_and_is_made_again() {
+        let mut repo = Repo::with_stack();
+        repo.git("checkout -q low");
+        repo.write("new", "1\n");
+        let core_rpc = CoreRpcHandler::new();
+        let tells = TellsAllWork::default();
+        tells.want(Some(Vec::new()), &repo.root, &core_rpc);
+        let lines_of = |heard: &_| changes(heard, "low")?.lines.map(|of| of.added);
+        let mut before = 0;
+        wait_for(&core_rpc, "its lines", |heard| {
+            before = lines_of(heard).unwrap_or(before);
+            before > 0
+        });
+        let index = repo.root.join(".git/index");
+        let as_it_was = fs::read(&index).unwrap();
+        fs::write(&index, "no index").unwrap();
+        repo.write("new", "1\n2\n");
+        tells.has_news();
+        thread::sleep(Duration::from_secs(1));
+        for heard in core_rpc.rx().try_iter() {
+            if let CoreRpc::Notification(heard) = heard {
+                let is_same = lines_of(&heard).is_none_or(|now| now == before);
+                assert!(is_same, "{heard:?}");
+            }
+        }
+        fs::write(&index, as_it_was).unwrap();
+        wait_for(&core_rpc, "the other line", |heard| {
+            lines_of(heard) == Some(before + 1)
+        });
     }
 
     #[test]

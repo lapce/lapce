@@ -6,8 +6,12 @@ use std::{
     fs::{self, FileType},
     io::{self, Read},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, AtomicUsize, Ordering},
-    time::{Duration, SystemTime},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, AtomicUsize, Ordering},
+    },
+    thread,
+    time::{Duration, Instant, SystemTime},
 };
 
 use anyhow::{Context, Result};
@@ -91,9 +95,20 @@ struct Work {
     /// Finds that.
     looker: Option<Looker>,
     seen: Seen,
+    /// Since when each look has failed.
+    failing: Option<Instant>,
     #[cfg(test)]
     runs: usize,
+    #[cfg(test)]
+    failed: usize,
 }
+
+/// A file that is written while git reads it can fail a look. An error of git is told once each look
+/// has failed for this long.
+const STAYS: Duration = Duration::from_secs(3);
+
+/// The pause before the first look after one that failed. Those after it are as long as all before.
+const PAUSE: Duration = Duration::from_millis(100);
 
 impl Reviews {
     pub fn want(&self, base: Option<ReviewBase>) {
@@ -112,7 +127,7 @@ impl Reviews {
 
     /// Tells the app of the piece of work and of the review, if it wants one, where they are others
     /// than it was told last.
-    pub fn look(&self, workspace: &Path, core_rpc: &CoreRpcHandler) {
+    pub fn look(self: &Arc<Self>, workspace: &Path, core_rpc: &CoreRpcHandler) {
         let look = self.looks.fetch_add(1, Ordering::SeqCst) + 1;
         let mut work = self.lock_work();
         // One that was asked for since waits for the lock, and sees all that this one would.
@@ -144,6 +159,7 @@ impl Reviews {
             work.told_work = told_work;
         }
         let Some(base) = wanted.base else {
+            work.failing = None;
             return;
         };
         work.ids.begin();
@@ -154,6 +170,21 @@ impl Reviews {
         };
         let texts = texts_of(&root, wanted.commented, &mut work.ids);
         work.ids.end();
+        if let Err(ReviewError::Git(why)) = &review {
+            #[cfg(test)]
+            {
+                work.failed += 1;
+            }
+            let failing = work.failing.get_or_insert_with(Instant::now).elapsed();
+            if failing < STAYS {
+                tracing::debug!("no review yet: {why}");
+                drop(work);
+                self.look_after(failing.max(PAUSE), look, workspace, core_rpc);
+                return;
+            }
+        } else {
+            work.failing = None;
+        }
         let told = Some((wanted.times, review, texts));
         if work.told != told
             && !self.tell(wanted.times, base.clone(), &told, core_rpc)
@@ -218,6 +249,25 @@ impl Reviews {
             });
         }
         true
+    }
+
+    /// Looks again after `pause`, if none has looked since `look`.
+    fn look_after(
+        self: &Arc<Self>,
+        pause: Duration,
+        look: u64,
+        workspace: &Path,
+        core_rpc: &CoreRpcHandler,
+    ) {
+        let reviews = self.clone();
+        let workspace = workspace.to_path_buf();
+        let core_rpc = core_rpc.clone();
+        thread::spawn(move || {
+            thread::sleep(pause);
+            if reviews.looks.load(Ordering::SeqCst) == look {
+                reviews.look(&workspace, &core_rpc);
+            }
+        });
     }
 }
 
@@ -1687,6 +1737,7 @@ mod tests {
         path::Path,
         process::Output,
         sync::{
+            Arc,
             atomic::Ordering,
             mpsc::{self, TryRecvError},
         },
@@ -2894,7 +2945,7 @@ mod tests {
             reading.send(()).ok();
             waits.recv().ok();
         }));
-        let reviews = Reviews::default();
+        let reviews = Arc::new(Reviews::default());
         reviews.work.lock().looker = Some(looker);
         reviews.want(Some(ReviewBase::Automatic));
         let core_rpc = CoreRpcHandler::new();
@@ -2942,6 +2993,83 @@ mod tests {
         let mut work = reviews.work.lock();
         let looker = work.looker.as_mut().unwrap();
         assert!(matches!(looker.settle(&|| true), Ok(Settled::On(Some(_)))));
+    }
+
+    /// A file is written while git reads it, before it is found out that `main` has the work of `low`.
+    #[test]
+    fn a_look_that_fails_meanwhile_is_made_again_and_all_is_found() {
+        let repo = Repo::with(&["a.txt"]);
+        repo.git(&["checkout", "-q", "-b", "low"]);
+        repo.write("low.txt", "low\n");
+        repo.commit("low");
+        repo.git(&["checkout", "-q", "-b", "high"]);
+        repo.write("high.txt", "high\n");
+        repo.commit("high");
+        repo.git(&["checkout", "-q", "main"]);
+        repo.git(&["merge", "-q", "--squash", "low"]);
+        for n in 0..5 {
+            repo.commit(&format!("main {n}"));
+        }
+        repo.git(&["checkout", "-q", "high"]);
+        let folder = repo.folder.path();
+        let (reading, reads) = mpsc::channel();
+        let (go_on, waits) = mpsc::channel::<()>();
+        let mut looker = Looker::new(folder);
+        looker.reads = Some(Box::new(move || {
+            reading.send(()).ok();
+            waits.recv().ok();
+        }));
+        let reviews = Arc::new(Reviews::default());
+        reviews.work.lock().looker = Some(looker);
+        reviews.want(Some(ReviewBase::Automatic));
+        let core_rpc = CoreRpcHandler::new();
+        let left = Duration::from_secs(20);
+        let next = || loop {
+            let heard = core_rpc.rx().recv_timeout(left).expect("a review");
+            if let CoreRpc::Notification(heard) = heard
+                && let CoreNotification::Review { review, .. } = *heard
+            {
+                let review = review.unwrap();
+                let names = review
+                    .files
+                    .iter()
+                    .map(|file| file_name(file.diff.path()).to_string());
+                break (review.base, names.collect::<Vec<_>>());
+            }
+        };
+        let wait_until = |is_so: &dyn Fn() -> bool| {
+            let end = Instant::now() + left;
+            while !is_so() {
+                assert!(Instant::now() < end, "it does not come");
+                thread::yield_now();
+            }
+        };
+        let told = |base: &str, names: &[&str]| {
+            let names = names.iter().map(|name| name.to_string());
+            (base.to_string(), names.collect::<Vec<_>>())
+        };
+        thread::scope(|scope| {
+            // It goes with the closure, also where that fails, and all end then.
+            let go_on = go_on;
+            let look = || reviews.look(folder, &core_rpc);
+            scope.spawn(look);
+            assert_eq!(next(), told("low", &["high.txt"]));
+            reads.recv_timeout(left).unwrap();
+            let index = folder.join(".git/index");
+            let as_it_was = fs::read(&index).unwrap();
+            fs::write(&index, "no index").unwrap();
+            fs::write(folder.join("new.txt"), "new\n").unwrap();
+            let failing = scope.spawn(look);
+            wait_until(&|| reviews.waiting.load(Ordering::SeqCst) > 0);
+            go_on.send(()).unwrap();
+            failing.join().unwrap();
+            assert_eq!(reviews.work.lock().failed, 1, "a look failed");
+            // Nothing asks for another look.
+            fs::write(&index, as_it_was).unwrap();
+        });
+        assert_eq!(next(), told("low", &["high.txt", "new.txt"]));
+        let all = ["high.txt", "low.txt", "new.txt"];
+        assert_eq!(next(), told("main", &all));
     }
 
     /// The name and the commit that automatic comes to.
@@ -3100,7 +3228,7 @@ mod tests {
     fn the_app_is_told_at_first_and_when_the_answer_is_another() {
         let repo = Repo::with(&["a.txt"]);
         let core_rpc = CoreRpcHandler::new();
-        let reviews = Reviews::default();
+        let reviews = Arc::new(Reviews::default());
         let look = || {
             reviews.look(repo.folder.path(), &core_rpc);
             heard(&core_rpc)
@@ -3126,7 +3254,7 @@ mod tests {
     fn the_piece_of_work_is_told_before_there_was_any_review() {
         let repo = Repo::with(&["a.txt"]);
         let core_rpc = CoreRpcHandler::new();
-        let reviews = Reviews::default();
+        let reviews = Arc::new(Reviews::default());
         reviews.look(repo.folder.path(), &core_rpc);
         let told = core_rpc.rx().try_iter().filter(|rpc| match rpc {
             CoreRpc::Notification(rpc) => {
@@ -3143,7 +3271,7 @@ mod tests {
     fn the_piece_of_work_is_told_before_any_answer() {
         let repo = Repo::with(&["a.txt"]);
         let core_rpc = CoreRpcHandler::new();
-        let reviews = Reviews::default();
+        let reviews = Arc::new(Reviews::default());
         let look = || {
             reviews.look(repo.folder.path(), &core_rpc);
             let of = |rpc| match rpc {
@@ -3194,7 +3322,7 @@ mod tests {
     fn the_texts_of_files_with_comments_are_told_of() {
         let repo = Repo::with(&["a.txt", "b.txt"]);
         let core_rpc = CoreRpcHandler::new();
-        let reviews = Reviews::default();
+        let reviews = Arc::new(Reviews::default());
         let look = || {
             reviews.look(repo.folder.path(), &core_rpc);
             let of = |rpc| match rpc {
@@ -3242,7 +3370,7 @@ mod tests {
     {
         let repo = Repo::with(&["a.txt", "in/b.txt"]);
         let core_rpc = CoreRpcHandler::new();
-        let reviews = Reviews::default();
+        let reviews = Arc::new(Reviews::default());
         reviews.want(Some(ReviewBase::Automatic));
         let files = ["a.txt", "in/b.txt"].map(str::to_string);
         reviews.tell_texts_of(files.to_vec());
@@ -3427,7 +3555,7 @@ mod tests {
     fn a_burst_of_news_makes_two_runs_at_most() {
         let repo = Repo::with(&["a.txt"]);
         let core_rpc = CoreRpcHandler::new();
-        let reviews = Reviews::default();
+        let reviews = Arc::new(Reviews::default());
         reviews.want(Some(ReviewBase::Automatic));
         thread::scope(|scope| {
             // As one that runs.
@@ -3443,6 +3571,90 @@ mod tests {
         });
         assert_eq!(reviews.work.lock().runs, 1);
         assert_eq!(heard(&core_rpc), [(ReviewBase::Automatic, 1)]);
+    }
+
+    /// As one that is half written each time it is looked at.
+    #[test]
+    fn a_file_that_changes_as_it_is_read_leaves_the_list_as_it_is() {
+        let repo = Repo::with(&["a.txt", "b.txt"]);
+        repo.write("a.txt", "one\n");
+        repo.write("b.txt", "one\n");
+        // One that git has to read to know whether it is another.
+        repo.write("c.txt", "one\n");
+        repo.git(&["add", "-N", "c.txt"]);
+        let folder = repo.folder.path();
+        let core_rpc = CoreRpcHandler::new();
+        let reviews = Arc::new(Reviews::default());
+        reviews.want(Some(ReviewBase::Automatic));
+        reviews.look(folder, &core_rpc);
+        let told = || {
+            let told = core_rpc.rx().try_iter().filter_map(|rpc| match rpc {
+                CoreRpc::Notification(rpc) => match *rpc {
+                    CoreNotification::Review { review, .. } => {
+                        Some(review.map(|review| review.files.len()))
+                    }
+                    _ => None,
+                },
+                _ => None,
+            });
+            told.collect::<Vec<_>>()
+        };
+        assert_eq!(told(), [Ok(3)]);
+
+        let path = folder.join("c.txt");
+        let file = fs::File::options().write(true).open(&path).unwrap();
+        let (at_work, is_over) = mpsc::channel::<()>();
+        thread::scope(|scope| {
+            let _at_work = at_work;
+            scope.spawn(|| {
+                let is_over = is_over;
+                // It takes longer to read than to cut short.
+                while is_over.try_recv() != Err(TryRecvError::Disconnected) {
+                    file.set_len(8_000_000).unwrap();
+                    thread::sleep(Duration::from_millis(1));
+                    file.set_len(6).unwrap();
+                }
+            });
+            let until = Instant::now() + Duration::from_secs(20);
+            while reviews.work.lock().failed == 0 && Instant::now() < until {
+                reviews.look(folder, &core_rpc);
+            }
+        });
+        assert!(reviews.work.lock().failed > 0, "no look failed");
+        // Nothing asks for the last look, as nothing is written.
+        let until = Instant::now() + Duration::from_secs(20);
+        let mut all = told();
+        while reviews.work.lock().failing.is_some() && Instant::now() < until {
+            thread::sleep(Duration::from_millis(10));
+        }
+        all.extend(told());
+        assert!(all.iter().all(|told| *told == Ok(3)), "{all:?}");
+        assert!(reviews.work.lock().failing.is_none(), "it looked again");
+    }
+
+    #[test]
+    fn an_error_that_stays_is_told_after_a_while() {
+        let repo = Repo::with(&["a.txt"]);
+        let core_rpc = CoreRpcHandler::new();
+        let reviews = Arc::new(Reviews::default());
+        reviews.want(Some(ReviewBase::Automatic));
+        reviews.look(repo.folder.path(), &core_rpc);
+        assert_eq!(heard(&core_rpc), [(ReviewBase::Automatic, 0)]);
+        repo.write(".git/index", "no index");
+        let begun = Instant::now();
+        reviews.look(repo.folder.path(), &core_rpc);
+        let rpc = loop {
+            let end = begun + Duration::from_secs(20);
+            match core_rpc.rx().recv_deadline(end).expect("it is told") {
+                CoreRpc::Notification(rpc) => match *rpc {
+                    CoreNotification::Review { review, .. } => break review,
+                    _ => continue,
+                },
+                _ => continue,
+            }
+        };
+        assert!(matches!(rpc, Err(ReviewError::Git(_))), "{rpc:?}");
+        assert!(begun.elapsed() >= super::STAYS, "{:?}", begun.elapsed());
     }
 
     /// The parting commit is worked out again only when one of the two is another.
