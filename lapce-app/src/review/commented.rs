@@ -140,6 +140,14 @@ struct Here {
     path: String,
 }
 
+/// The path of a file, also of an old text of it.
+fn path_of(content: &DocContent) -> Option<&PathBuf> {
+    match content {
+        DocContent::History(of) => Some(&of.path),
+        _ => content.path(),
+    }
+}
+
 impl CommentedWork {
     pub fn new(cx: Scope) -> Self {
         let works = Works::new(cx);
@@ -180,7 +188,7 @@ impl CommentedWork {
         let other = cx.create_memo(move |_| {
             let [old, new] = docs.map(|doc| {
                 let content = doc.get().content;
-                content.with(|content| content.path().cloned())
+                content.with(|content| path_of(content).cloned())
             });
             works.other_of(&new.or(old)?)
         });
@@ -388,7 +396,7 @@ impl CommentedWork {
 
     fn here(&self, content: &DocContent) -> Option<Here> {
         let work = self.work.get()??;
-        let other = self.works.other_of(content.path()?);
+        let other = self.works.other_of(path_of(content)?);
         self.other.with(|own| *own == other).then_some(())?;
         match content {
             DocContent::File { path, .. } => Some(Here {
@@ -540,8 +548,8 @@ pub struct CommentsShown {
 }
 
 impl CommentsShown {
-    /// `tab` is the work of the window tab. `is_there` says of a side, tracked, whether it is a file's text. `is_of` says, tracked,
-    /// whether the difference shows this text of a side by now.
+    /// `tab` is the work of the window tab. `is_there` says of a side, tracked, whether it is a
+    /// file's text. `is_of` says, tracked, whether the difference shows this text of a side by now.
     pub fn new(
         cx: Scope,
         id: EditorId,
