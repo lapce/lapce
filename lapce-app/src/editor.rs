@@ -298,6 +298,8 @@ pub struct EditorData {
     /// How far below the top of the view the pressed line is, till the rows are there without the
     /// open comment that the press closed.
     pub press_that_closes: Rc<Cell<Option<f64>>>,
+    /// As far below the top of the view is the line that a comment is opening at.
+    pub line_that_stays: Rc<Cell<Option<f64>>>,
     /// The press before from the caret's row, if it closed a comment: the text can have moved.
     pressed_from_caret: Rc<Cell<Option<Vec2>>>,
     /// Set to have the view go to the caret, if it is not in view.
@@ -354,6 +356,7 @@ impl EditorData {
             sticky_header_height: cx.create_rw_signal(0.0),
             pressed_at: Rc::default(),
             press_that_closes: Rc::default(),
+            line_that_stays: Rc::default(),
             pressed_from_caret: Rc::default(),
             show_caret: cx.create_rw_signal(()),
             common,
@@ -3381,14 +3384,17 @@ impl EditorData {
             self.find_focus.set(false);
         }
         let point = pointer_event.state.logical_point();
-        if pointer_event.button == Some(PointerButton::Primary)
-            && let Some(line) = self.sticky_line_at(point)
-        {
-            self.go_to_sticky_line(line);
-            return;
-        }
-        if self.is_on_no_line(point) {
-            return;
+        // What has come under the pointer by its first press is not what is pressed.
+        if !self.is_after_a_press_that_closed(pointer_event) {
+            if pointer_event.button == Some(PointerButton::Primary)
+                && let Some(line) = self.sticky_line_at(point)
+            {
+                self.go_to_sticky_line(line);
+                return;
+            }
+            if self.is_on_no_line(point) {
+                return;
+            }
         }
         match pointer_event.button {
             Some(PointerButton::Primary) => {
@@ -3656,15 +3662,38 @@ impl EditorData {
     /// Takes a later press of a click whose first one closed a comment here, where something else
     /// has come under the pointer by it. False for any other press.
     pub fn go_on_with_click(&self, pointer_event: &PointerButtonEvent) -> bool {
-        if pointer_event.state.count <= 1 {
-            self.pressed_from_caret.set(None);
-        }
-        let is_of_it = pointer_event.button == Some(PointerButton::Primary)
-            && self.pressed_from_caret.get().is_some();
+        let is_of_it = self.is_after_a_press_that_closed(pointer_event);
         if is_of_it {
             self.left_click(pointer_event);
         }
         is_of_it
+    }
+
+    /// Whether it is a later press of a click whose first one closed a comment here.
+    fn is_after_a_press_that_closed(
+        &self,
+        pointer_event: &PointerButtonEvent,
+    ) -> bool {
+        if pointer_event.state.count <= 1 {
+            self.pressed_from_caret.set(None);
+        }
+        pointer_event.button == Some(PointerButton::Primary)
+            && self.pressed_from_caret.get().is_some()
+    }
+
+    /// Has the row of a line stay where it is in view, while a comment opens at it and lines above
+    /// it come into sight.
+    pub fn hold_line(&self, line: usize) {
+        let view = self.viewport().get_untracked();
+        let height = self.line_height();
+        let row = self.drawn_row(RVLine::new(line, 0));
+        let top = row.map(|row| row as f64 * height - view.y0);
+        self.line_that_stays
+            .set(top.filter(|top| (0.0..view.height()).contains(top)));
+        let stays = self.line_that_stays.clone();
+        if !view::after_layout(self, move || stays.set(None)) {
+            self.line_that_stays.set(None);
+        }
     }
 
     /// `state` as [`Self::drawn_state`] has it, for the second or third press of a click, which is

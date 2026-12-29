@@ -701,6 +701,7 @@ impl CommentsShown {
         is_selection: bool,
     ) -> Result<(), NoComment> {
         let both = editor.doc().both();
+        let last = lines.end.saturating_sub(1);
         let mut about = match (&both, editor.diff_rows()) {
             (Some(both), _) => on_sides(&both.table, lines),
             (None, None) => vec![(Side::Right, lines)],
@@ -752,6 +753,7 @@ impl CommentsShown {
         if !editor.common.is_reviewing_untracked() {
             return Err(NoComment::NotInReview);
         }
+        editor.hold_line(last);
         self.write(about, editor.id())
     }
 

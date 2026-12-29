@@ -13,7 +13,11 @@ use lapce_app::{
     caret_note::{CaretNote, ReadOnly, Why},
     command::WindowCommand,
     db::LapceDb,
-    editor::{diff_rows::Side, location::EditorLocation, unified::DiffView},
+    editor::{
+        diff_rows::{Place, Side},
+        location::EditorLocation,
+        unified::DiffView,
+    },
     review::{
         all_comments::WorkComments,
         comment::{About, Comment, CommentSide},
@@ -2053,4 +2057,99 @@ pub fn a_double_click_on_a_line_with_a_comment_does_not_open_that() {
         press(&mut lapce, "Escape");
         pass_time(&mut lapce, 1000);
     }
+}
+
+/// Two comments of the new side, with one line more that both sides have between them. Beside each
+/// box the old side has an empty place, and the lower one comes under the pointer as the first press
+/// of a double click closes the upper box.
+pub fn a_double_click_goes_on_in_the_empty_place_beside_a_box() {
+    let mut lapce = in_review(files(&["a.txt"], &[]));
+    resized_window_layout(&mut lapce, 1200, 1000);
+    for line in [19, 18] {
+        put(&mut lapce, DiffView::SideBySide, Side::Right, line);
+        press(&mut lapce, "c");
+        lapce.type_text("one");
+        if line == 19 {
+            press(&mut lapce, "Escape");
+        }
+    }
+    // There is nothing above to scroll to.
+    with_first_tab(&mut lapce, |tab| {
+        active(tab).scroll_to().set(Some(Vec2::ZERO))
+    });
+    lapce.settle();
+    assert!(is_open(&lapce));
+    let (x, y) = read_first_tab(&lapce, |tab| {
+        let left = active_diff(tab).left;
+        let height = line_height(&left);
+        let row = left.drawn_row(RVLine::new(18, 0)).unwrap() as f64;
+        let origin = left.window_origin().get_untracked();
+        let y = row * height - left.viewport().get_untracked().y0;
+        (origin.x + 55.0, origin.y + y + height / 2.0)
+    });
+    lapce.click_at(x, y);
+    lapce.settle();
+    assert!(!is_open(&lapce));
+    let place = read_first_tab(&lapce, move |tab| {
+        let left = active_diff(tab).left;
+        let (rows, side) = left.diff_rows().unwrap();
+        let y = y - left.window_origin().get_untracked().y;
+        let y = y + left.viewport().get_untracked().y0;
+        let row = (y / line_height(&left)) as usize;
+        rows.with_untracked(|rows| rows.at(side, row))
+    });
+    assert!(matches!(place, Place::Comment { .. }), "{place:?}");
+    lapce.click_at(x, y);
+    lapce.settle();
+    assert!(!is_open(&lapce));
+    let word = ("a.txt 19".to_string(), "19".to_string());
+    assert_eq!(selected(&lapce), word);
+    set_clipboard(&lapce, "before");
+    lapce.press_command_key("c", &[]);
+    lapce.settle();
+    assert_eq!(clipboard(&lapce), "19");
+}
+
+/// The lines that come into sight above it go up out of the view.
+pub fn the_row_of_the_caret_stays_as_a_box_opens_beside_hidden_lines() {
+    let mut lapce = in_review(files(&["a.txt"], &[]));
+    for view in [DiffView::SideBySide, DiffView::Unified] {
+        show_as(&mut lapce, view);
+        for line in [17, 147] {
+            put(&mut lapce, view, Side::Right, line);
+            let before = seat(&lapce);
+            press(&mut lapce, "c");
+            assert!(is_open(&lapce));
+            let now = seat(&lapce);
+            assert_eq!(now.line, line);
+            assert!(
+                (now.y - before.y).abs() < 1.5,
+                "{view:?}: {before:?} {now:?}"
+            );
+            lapce.type_text("one");
+            press(&mut lapce, "Escape");
+            let id = kept(&lapce).pop().unwrap().id;
+            read_first_tab(&lapce, move |tab| {
+                tab.review.comments().unwrap().change(&id, Comment::delete);
+            });
+            lapce.settle();
+        }
+    }
+}
+
+/// As a click elsewhere does.
+pub fn what_is_composed_in_a_box_is_kept_by_a_quit() {
+    let mut lapce = in_review(files(&["a.txt"], &[]));
+    put(&mut lapce, DiffView::SideBySide, Side::Right, 18);
+    press(&mut lapce, "c");
+    lapce.type_text("why ");
+    let preedit = winit::event::Ime::Preedit("ni".to_string(), Some((2, 2)));
+    lapce.send_ime(preedit);
+    lapce.settle();
+    assert_eq!(texts(&lapce), ["why "]);
+    crate::quit::quit(&mut lapce);
+    crate::quit::wait_ended(&mut lapce);
+    let mut lapce = restart(lapce);
+    wait_for_the_work(&mut lapce);
+    lapce.wait_until_app("the comment", |lapce| texts(lapce) == ["why ni"]);
 }
