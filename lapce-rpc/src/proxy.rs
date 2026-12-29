@@ -31,9 +31,9 @@ use crate::{
     file::{FileNodeItem, PathObject},
     file_line::FileLine,
     plugin::{PluginId, VoltInfo, VoltMetadata},
-    source_control::{FileDiff, OldText, Reference, ReviewBase},
+    source_control::{FileDiff, OldText, Reference, ReviewBase, ReviewText},
     style::SemanticStyles,
-    terminal::{TermId, TerminalProfile},
+    terminal::{InFront, PasteAnswer, TermId, TerminalProfile, TerminalProgram},
 };
 
 #[allow(clippy::large_enum_variant)]
@@ -80,6 +80,13 @@ pub enum ProxyRequest {
         path: PathBuf,
         version: String,
     },
+    /// Both texts of a file in a review, as they are at once with their ids.
+    ReviewTexts {
+        /// The file in the base, with the version that `BufferHead` takes.
+        old: Option<(PathBuf, String)>,
+        /// The file now, and whether that is in git's index alone.
+        new: Option<(PathBuf, bool)>,
+    },
     GlobalSearch {
         pattern: String,
         case_sensitive: bool,
@@ -117,6 +124,28 @@ pub enum ProxyRequest {
         version: String,
     },
     GitReferences {},
+    /// The program that a terminal's keys go to.
+    TerminalInFront {
+        term_id: TermId,
+    },
+    /// Pastes `text`, if `program` is still in front as it is written. A text that has a control
+    /// character is refused, so no byte that ends a line is written, and a shell that reads UTF-8
+    /// never carries the text out.
+    ///
+    /// The program can end before it has read all of it, and three take the rest for something else
+    /// then:
+    ///
+    /// - A shell in vi mode that does not know the marks of a paste takes the first letters as
+    ///   commands, which can run a line of its history again. So have `text` begin with a letter
+    ///   that starts to type in vi's command mode, such as R.
+    /// - A program that takes single keys takes the first letters as answers.
+    /// - A shell that does not read UTF-8 takes letters beyond ASCII as commands, and a bash can run
+    ///   what is in backticks then.
+    TerminalPaste {
+        term_id: TermId,
+        program: TerminalProgram,
+        text: String,
+    },
     GetReferences {
         path: PathBuf,
         position: Position,
@@ -428,6 +457,12 @@ pub enum ProxyResponse {
     GitReferences {
         references: Vec<Reference>,
     },
+    TerminalInFront {
+        in_front: InFront,
+    },
+    TerminalPaste {
+        answer: PasteAnswer,
+    },
     NewBufferResponse {
         content: String,
         read_only: bool,
@@ -441,6 +476,10 @@ pub enum ProxyResponse {
     BufferHeadResponse {
         version: String,
         content: OldText,
+    },
+    ReviewTextsResponse {
+        /// None for a side that has no such file.
+        texts: [Option<ReviewText>; 2],
     },
     ReadDirResponse {
         dir: FileNodeItem,
@@ -836,6 +875,29 @@ impl ProxyRpcHandler {
         self.notification(ProxyNotification::TerminalClose { term_id });
     }
 
+    pub fn terminal_in_front(
+        &self,
+        term_id: TermId,
+        f: impl ProxyCallback + 'static,
+    ) {
+        self.request_async(ProxyRequest::TerminalInFront { term_id }, f);
+    }
+
+    pub fn terminal_paste(
+        &self,
+        term_id: TermId,
+        program: TerminalProgram,
+        text: String,
+        f: impl ProxyCallback + 'static,
+    ) {
+        let paste = ProxyRequest::TerminalPaste {
+            term_id,
+            program,
+            text,
+        };
+        self.request_async(paste, f);
+    }
+
     pub fn terminal_resize(&self, term_id: TermId, width: usize, height: usize) {
         self.notification(ProxyNotification::TerminalResize {
             term_id,
@@ -864,6 +926,15 @@ impl ProxyRpcHandler {
         f: impl ProxyCallback + 'static,
     ) {
         self.request_async(ProxyRequest::BufferHead { path, version }, f);
+    }
+
+    pub fn review_texts(
+        &self,
+        old: Option<(PathBuf, String)>,
+        new: Option<(PathBuf, bool)>,
+        f: impl ProxyCallback + 'static,
+    ) {
+        self.request_async(ProxyRequest::ReviewTexts { old, new }, f);
     }
 
     pub fn create_file(&self, path: PathBuf, f: impl ProxyCallback + 'static) {

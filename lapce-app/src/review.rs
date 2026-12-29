@@ -1,16 +1,20 @@
 //! What the window's workspace is reviewed against, and the files that differ.
 
 pub mod all_comments;
+pub mod all_kept;
+pub mod all_marks;
 pub mod comment;
 pub mod comment_actions;
 pub mod comment_box;
-pub mod comment_folder;
 pub mod comment_list;
 pub mod commented;
 pub mod copied_text;
+pub mod kept_folder;
 pub mod listed;
+pub mod mark;
 pub mod place;
 pub mod places;
+pub mod reviewed;
 
 use std::{
     collections::{BTreeSet, HashMap},
@@ -31,6 +35,7 @@ use serde::{Deserialize, Serialize};
 
 use self::{
     all_comments::WorkComments,
+    all_marks::WorkMarks,
     comment::About,
     commented::CommentedWork,
     listed::ListedComments,
@@ -76,6 +81,8 @@ pub struct ReviewData {
     review: RwSignal<Option<ReviewAnswer>>,
     commented: CommentedWork,
     listed: RwSignal<Option<ListedComments>>,
+    /// None till the work is told.
+    marks: RwSignal<Option<WorkMarks>>,
     is_list_open: RwSignal<bool>,
     /// How many times something was copied in the last moment.
     has_copied: RwSignal<usize>,
@@ -149,6 +156,7 @@ impl ReviewData {
             base: cx.create_rw_signal(None),
             commented,
             listed: cx.create_rw_signal(None),
+            marks: cx.create_rw_signal(None),
             is_list_open: cx
                 .create_rw_signal(LapceDb::global().is_comment_list_open()),
             has_copied: cx.create_rw_signal(0),
@@ -251,10 +259,15 @@ impl ReviewData {
         let common = &self.main_split.common;
         let machine = common.workspace.kind.to_string();
         let store = &common.window_common.comments;
+        let of_marks = &common.window_common.marks;
+        let marks = work
+            .as_ref()
+            .map(|work| of_marks.open(machine.clone(), work, clock));
         let comments = work.as_ref().map(|work| store.open(machine, work, clock));
         Effect::batch(|| {
             self.commented.work.set(Some(work.clone()));
             self.commented.comments.set(comments);
+            self.marks.set(marks);
         });
     }
 
@@ -266,6 +279,15 @@ impl ReviewData {
     /// Those of the work that is reviewed.
     pub fn comments(&self) -> Option<WorkComments> {
         self.commented.comments.get()
+    }
+
+    /// The marks of the work that is reviewed.
+    pub fn marks(&self) -> Option<WorkMarks> {
+        self.marks.get()
+    }
+
+    fn marks_untracked(&self) -> Option<WorkMarks> {
+        self.marks.get_untracked()
     }
 
     /// The file that the new side of a comment is about, by the name it has now. As in a comment it
@@ -450,6 +472,7 @@ mod tests {
             lines: None,
             is_repository: path.ends_with('/'),
             left_out: None,
+            texts: None,
         };
         paths.iter().map(file).collect()
     }
