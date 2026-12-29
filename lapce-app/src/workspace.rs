@@ -113,6 +113,23 @@ pub struct LapceWorkspace {
 }
 
 impl LapceWorkspace {
+    /// Of this machine.
+    pub fn of_folder(folder: PathBuf) -> Self {
+        Self {
+            path: Some(folder),
+            ..Self::default()
+        }
+    }
+
+    /// Another folder of the same machine.
+    pub fn with_folder(&self, folder: PathBuf) -> Self {
+        Self {
+            kind: self.kind.clone(),
+            path: Some(folder),
+            last_open: 0,
+        }
+    }
+
     /// Whether both are the same folder of the same machine.
     pub fn is_at(&self, other: &LapceWorkspace) -> bool {
         let (Some(folder), Some(of_other)) = (&self.path, &other.path) else {
@@ -124,6 +141,24 @@ impl LapceWorkspace {
         };
         self.kind == other.kind
             && (folder == of_other || self.kind.is_local() && is_one_on_disk())
+    }
+
+    /// Whether it is a folder of the worktree at `other`, by the disk of this machine. A repository
+    /// or another worktree can be within that one, and is not of it.
+    pub fn is_within(&self, other: &LapceWorkspace) -> bool {
+        let (Some(folder), Some(of_other)) = (&self.path, &other.path) else {
+            return false;
+        };
+        let real = |path: &PathBuf| std::fs::canonicalize(path).ok();
+        let (true, Some(folder), Some(of_other)) = (
+            self.kind.is_local() && other.kind.is_local(),
+            real(folder),
+            real(of_other),
+        ) else {
+            return false;
+        };
+        let mut above = folder.ancestors();
+        above.find(|folder| folder.join(".git").exists()) == Some(&of_other)
     }
 
     pub fn display(&self) -> Option<String> {
@@ -216,5 +251,32 @@ mod tests {
         assert!(!of(&host, &inner).is_at(&of(&local, &inner)));
         let none = LapceWorkspace::default();
         assert!(!none.is_at(&none));
+    }
+
+    #[test]
+    fn a_folder_is_within_its_own_worktree_alone() {
+        let folder = tempfile::tempdir().unwrap();
+        let main = folder.path().join("main");
+        for folder in ["src/of", "trees/a/src", ".git", "../beside"] {
+            std::fs::create_dir_all(main.join(folder)).unwrap();
+        }
+        std::fs::write(main.join("trees/a/.git"), "gitdir: elsewhere").unwrap();
+        let of = |path: &str| LapceWorkspace::of_folder(main.join(path));
+        for (path, of_main, of_tree) in [
+            ("src/of", true, false),
+            ("trees", true, false),
+            ("trees/a", false, true),
+            ("trees/a/src", false, true),
+            ("../beside", false, false),
+            ("gone", false, false),
+        ] {
+            assert_eq!(of(path).is_within(&of("")), of_main, "{path}");
+            assert_eq!(of(path).is_within(&of("trees/a")), of_tree, "{path}");
+        }
+        let there = LapceWorkspace {
+            kind: LapceWorkspaceType::RemoteSSH(SshHost::from_string("me@host")),
+            ..of("")
+        };
+        assert!(!there.with_folder(main.join("src")).is_within(&there));
     }
 }

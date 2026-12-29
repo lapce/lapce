@@ -28,35 +28,28 @@ use super::{
     },
 };
 use crate::{
-    all_work::{AllWorkData, WorkRow},
+    all_work::WorkRow,
     app::tooltip_label,
-    command::WindowCommand,
     config::{LapceConfig, color::LapceColor, icon::LapceIcons},
     focus_target::focused_by_a_press,
-    review::{ReviewData, Step, comment_list::bar_of_keys},
-    window_tab::{CommonData, Focus, WindowTabData},
-    workspace::LapceWorkspace,
+    review::{Step, comment_list::bar_of_keys},
+    window_tab::{Focus, WindowTabData},
 };
 
 type Config = ReadSignal<Arc<LapceConfig>>;
 
-const OPEN_IN_TAB: &str = "Open in New Window Tab";
 /// Between the icon at the start of a row and what comes after it.
 const AFTER_ICON: f64 = 4.0;
 
 /// Every branch and worktree with changes, the newest first.
 pub struct BranchesPanel {
-    all_work: AllWorkData,
-    review: ReviewData,
-    common: Rc<CommonData>,
+    tab: Rc<WindowTabData>,
 }
 
 impl BranchesPanel {
-    pub fn new(window_tab_data: &WindowTabData) -> Self {
+    pub fn new(window_tab_data: &Rc<WindowTabData>) -> Self {
         Self {
-            all_work: window_tab_data.all_work.clone(),
-            review: window_tab_data.review.clone(),
-            common: window_tab_data.common.clone(),
+            tab: window_tab_data.clone(),
         }
     }
 }
@@ -66,17 +59,14 @@ impl IntoView for BranchesPanel {
     type Intermediate = Stack;
 
     fn into_intermediate(self) -> Stack {
-        let Self {
-            all_work,
-            review,
-            common,
-        } = self;
+        let tab = self.tab;
+        let common = tab.common.clone();
         let config = common.config;
         let focus = common.focus;
         let width = RwSignal::new(0.0);
         let is_folder_open = common.workspace.path.is_some();
         let in_place_of_list = {
-            let all_work = all_work.clone();
+            let all_work = tab.all_work.clone();
             Memo::new(move |_| {
                 let is_empty = all_work.rows.is_empty();
                 all_work.repository.with(|repository| {
@@ -88,9 +78,7 @@ impl IntoView for BranchesPanel {
             .into_view()
             .style(|s| s.padding(PADDING));
         let has_list = move || in_place_of_list.with(Option::is_none);
-        let list = WorkList::new(all_work, review, common)
-            .panel_width(width)
-            .into_view();
+        let list = WorkList::new(tab).panel_width(width).into_view();
         let list_id = list.id();
         let is_focused = RwSignal::new(false);
         // The keys that come to the panel are the list's, also once there is one.
@@ -171,14 +159,14 @@ struct Order {
 }
 
 impl Order {
-    /// What is shown stands in the list, merged or not.
-    fn of(rows: &[WorkRow], shown: Option<&WorkId>) -> Self {
+    /// The work of the window stands in the list, merged or not.
+    fn of(rows: &[WorkRow], own: Option<&WorkId>) -> Self {
         let mut order = Self::default();
         for row in rows {
             let Some(git) = &row.git else {
                 continue;
             };
-            match git.is_merged && shown != Some(&row.id) {
+            match git.is_merged && own != Some(&row.id) {
                 true => order.merged.push(row.id.clone()),
                 false => order.list.push(row.id.clone()),
             }
@@ -205,13 +193,13 @@ impl Order {
         order
     }
 
-    fn items(&self, is_open: bool, shown: Option<&WorkId>) -> Rc<[Item]> {
+    fn items(&self, is_open: bool, own: Option<&WorkId>) -> Rc<[Item]> {
         let work = |id: &WorkId| Item::Work(id.clone());
         let mut items: Vec<_> = self.list.iter().map(work).collect();
         if !is_open {
-            // It was shown while the order stood still.
-            let shown = self.merged.iter().filter(|id| Some(*id) == shown);
-            items.extend(shown.map(work));
+            // It became the window's while the order stood still.
+            let own = self.merged.iter().filter(|id| Some(*id) == own);
+            items.extend(own.map(work));
         }
         if !self.merged.is_empty() {
             items.push(Item::Merged);
@@ -243,12 +231,12 @@ impl VirtualVector<Item> for Items {
 }
 
 /// Where the keys are: at `wanted`, or where that was if it has gone, and before any was wanted at
-/// what is shown.
+/// the work of the window.
 fn at(
     items: &[Item],
     before: Option<&(usize, Item)>,
     wanted: Option<&Item>,
-    shown: Option<&WorkId>,
+    own: Option<&WorkId>,
 ) -> Option<(usize, Item)> {
     let place = |of: &Item| items.iter().position(|item| item == of);
     let last = items.len().checked_sub(1)?;
@@ -257,8 +245,8 @@ fn at(
             .or_else(|| before.and_then(|(_, item)| place(item)))
             .or(before.map(|(at, _)| *at))
             .unwrap_or(0),
-        None => shown
-            .and_then(|shown| place(&Item::Work(shown.clone())))
+        None => own
+            .and_then(|own| place(&Item::Work(own.clone())))
             .unwrap_or(0),
     }
     .min(last);
@@ -267,9 +255,7 @@ fn at(
 
 #[derive(Clone)]
 struct WorkList {
-    all_work: AllWorkData,
-    review: ReviewData,
-    common: Rc<CommonData>,
+    tab: Rc<WindowTabData>,
     panel_width: RwSignal<f64>,
     /// Whether what is merged is listed.
     is_open: RwSignal<bool>,
@@ -283,15 +269,9 @@ struct WorkList {
 }
 
 impl WorkList {
-    fn new(
-        all_work: AllWorkData,
-        review: ReviewData,
-        common: Rc<CommonData>,
-    ) -> Self {
+    fn new(tab: Rc<WindowTabData>) -> Self {
         Self {
-            all_work,
-            review,
-            common,
+            tab,
             panel_width: RwSignal::new(f64::INFINITY),
             is_open: RwSignal::new(false),
             wanted: RwSignal::new(None),
@@ -307,41 +287,29 @@ impl WorkList {
     }
 
     fn work(&self, id: &WorkId) -> Option<ListedWork> {
-        let git = self.all_work.rows.by_key(id.clone()).git();
+        let git = self.tab.all_work.rows.by_key(id.clone()).git();
         git.try_get_untracked().flatten()
     }
 
-    fn show(&self, id: &WorkId) {
+    fn open(&self, id: &WorkId, in_new_window: bool) {
         if let Some(work) = self.work(id) {
-            self.review.show_work(&work);
+            self.tab.open_work(&work, in_new_window);
         }
     }
 
-    fn open_in_tab(&self, id: &WorkId) {
-        let work = self.work(id);
-        let Some(path) = work.and_then(|work| worktree_elsewhere(&work)) else {
-            return;
-        };
-        let commands = self.common.window_common.window_command;
-        commands.send(WindowCommand::GoToWorkspace {
-            workspace: LapceWorkspace {
-                kind: self.common.workspace.kind.clone(),
-                path: Some(path),
-                last_open: 0,
-            },
-        });
-    }
-
     fn menu(&self, id: &WorkId) -> Menu {
-        let has_worktree = self
-            .work(id)
-            .and_then(|work| worktree_elsewhere(&work))
-            .is_some();
-        let (it, id) = (self.clone(), id.clone());
-        Menu::new().item(OPEN_IN_TAB, move |item| {
-            item.enabled(has_worktree)
-                .action(move || it.open_in_tab(&id))
-        })
+        let work = self.work(id);
+        let has_folder = work.as_ref().is_some_and(|work| work.worktree.is_some());
+        let is_elsewhere = work.is_some_and(|work| !work.is_this_windows);
+        let open = |in_new_window| {
+            let (it, id) = (self.clone(), id.clone());
+            move || it.open(&id, in_new_window)
+        };
+        Menu::new()
+            .item("Open", |item| item.enabled(has_folder).action(open(false)))
+            .item("Open in New Window", |item| {
+                item.enabled(has_folder && is_elsewhere).action(open(true))
+            })
     }
 
     fn toggle(&self) {
@@ -360,17 +328,6 @@ impl WorkList {
             return EventPropagation::Continue;
         };
         let go = |to: usize| self.wanted.set(items.get(to).cloned());
-        let is_enter = *key == Key::Named(NamedKey::Enter);
-        let command = match cfg!(target_os = "macos") {
-            true => Modifiers::META,
-            false => Modifiers::CONTROL,
-        };
-        if is_enter && modifiers == command {
-            if let Item::Work(id) = &item {
-                self.open_in_tab(id);
-            }
-            return EventPropagation::Stop;
-        }
         let arrow = match key {
             Key::Named(NamedKey::ArrowLeft) => Some(false),
             Key::Named(NamedKey::ArrowRight) => Some(true),
@@ -393,7 +350,7 @@ impl WorkList {
             ListKey::Enter => {
                 go(at);
                 match &item {
-                    Item::Work(id) => self.show(id),
+                    Item::Work(id) => self.open(id, false),
                     Item::Merged => self.toggle(),
                 }
             }
@@ -404,27 +361,26 @@ impl WorkList {
     }
 }
 
-/// The folder of its worktree, if that is not the one of the window.
-fn worktree_elsewhere(work: &ListedWork) -> Option<std::path::PathBuf> {
-    work.worktree.clone().filter(|_| !work.is_this_windows)
-}
-
 impl IntoView for WorkList {
     type V = Scroll;
     type Intermediate = Scroll;
 
     fn into_intermediate(self) -> Scroll {
-        let line_height = self.common.ui_line_height;
-        let config = self.common.config;
-        let rows = self.all_work.rows;
+        let line_height = self.tab.common.ui_line_height;
+        let config = self.tab.common.config;
+        let rows = self.tab.all_work.rows;
         let (has_keys, under) = (self.has_keys, self.is_under_pointer);
         let has_used_keys = self.has_used_keys;
-        let shown = {
-            let review = self.review.clone();
-            Memo::new(move |_| review.shown_work())
-        };
+        let own = Memo::new(move |_| {
+            rows.with(|rows| {
+                let is_own = |row: &&WorkRow| {
+                    row.git.as_ref().is_some_and(|git| git.is_this_windows)
+                };
+                rows.iter().find(is_own).map(|row| row.id.clone())
+            })
+        });
         let order = Memo::new(move |before: Option<&Order>| {
-            let now = rows.with(|rows| Order::of(rows, shown.get().as_ref()));
+            let now = rows.with(|rows| Order::of(rows, own.get().as_ref()));
             match before.filter(|_| has_used_keys.get() || under.get()) {
                 Some(before) => now.as_it_stood(before),
                 None => now,
@@ -432,25 +388,25 @@ impl IntoView for WorkList {
         });
         let is_open = self.is_open;
         let items = Memo::new(move |_| {
-            let shown = shown.get();
-            order.with(|order| order.items(is_open.get(), shown.as_ref()))
+            let own = own.get();
+            order.with(|order| order.items(is_open.get(), own.as_ref()))
         });
         let merged = Memo::new(move |_| {
             let merged = order.with(|order| order.merged.len());
             let is_open = is_open.get();
-            let shown = shown.get();
-            // One that is shown while the row is closed stands in the list.
+            let own = own.get();
+            // The window's stands in the list while the row is closed.
             let is_out = |order: &Order| {
-                let is_it = |id| Some(id) == shown.as_ref();
+                let is_it = |id| Some(id) == own.as_ref();
                 !is_open && order.merged.iter().any(is_it)
             };
             merged - usize::from(order.with(is_out))
         });
         let wanted = self.wanted;
         let at = Memo::new(move |before: Option<&Option<(usize, Item)>>| {
-            let (wanted, shown) = (wanted.get(), shown.get());
+            let (wanted, own) = (wanted.get(), own.get());
             let before = before.and_then(Option::as_ref);
-            items.with(|items| at(items, before, wanted.as_ref(), shown.as_ref()))
+            items.with(|items| at(items, before, wanted.as_ref(), own.as_ref()))
         });
         let is_at = move |item: &Item| {
             has_keys.get()
@@ -474,21 +430,26 @@ impl IntoView for WorkList {
                 }
                 Item::Work(id) => {
                     let id = id.clone();
-                    let [of_show, of_menu, of_shown] =
+                    let [of_open, of_own, of_merged] =
                         [id.clone(), id.clone(), id.clone()];
-                    let (show, menu) = (it.clone(), it.clone());
-                    WorkRowView::new(id, rows, it.all_work.now, config)
+                    let (it, of_menu) = (it.clone(), (it.clone(), id.clone()));
+                    WorkRowView::new(id, rows, it.tab.all_work.now, config)
                         .panel_width(it.panel_width)
                         .selected(move || {
-                            shown.with(|shown| shown.as_ref() == Some(&of_shown))
+                            own.with(|own| own.as_ref() == Some(&of_own))
+                        })
+                        .under_merged(move || {
+                            let is_under =
+                                |order: &Order| order.merged.contains(&of_merged);
+                            is_open.get() && order.with(is_under)
                         })
                         .has_keys(move || is_at(&item))
-                        .on_show(move || {
-                            show.wanted.set(Some(Item::Work(of_show.clone())));
-                            show.show(&of_show);
+                        .on_open(move || {
+                            it.wanted.set(Some(Item::Work(of_open.clone())));
+                            it.open(&of_open, false);
                         })
                         .on_menu(move || {
-                            let menu = menu.menu(&of_menu);
+                            let menu = of_menu.0.menu(&of_menu.1);
                             Window::current().show_context_menu(menu, None);
                         })
                         .into_view()
@@ -641,6 +602,8 @@ struct Words {
     /// The branch that it stands on.
     on: Option<String>,
     is_merged: bool,
+    /// Not where the row that it is under says it.
+    shows_merged: bool,
     is_here: bool,
     lines: Option<ChangedLines>,
 }
@@ -665,6 +628,7 @@ impl Words {
             has_worktree: work.worktree.is_some(),
             on: is_on_a_branch.then(|| stands_on.short.clone()),
             is_merged: work.is_merged,
+            shows_merged: work.is_merged,
             is_here: work.is_this_windows,
             lines: work.lines,
         }
@@ -672,7 +636,7 @@ impl Words {
 
     /// After the branch and what it stands on.
     fn after(&self) -> impl Iterator<Item = &'static str> {
-        [(self.is_merged, "merged"), (self.is_here, "here")]
+        [(self.shows_merged, "merged"), (self.is_here, "here")]
             .into_iter()
             .filter_map(|(is, word)| is.then_some(word))
     }
@@ -754,8 +718,9 @@ struct WorkRowView {
     now: RwSignal<i64>,
     panel_width: RwSignal<f64>,
     selected: Rc<dyn Fn() -> bool>,
+    is_under_merged: Box<dyn Fn() -> bool>,
     has_keys: Box<dyn Fn() -> bool>,
-    on_show: Box<dyn Fn()>,
+    on_open: Box<dyn Fn()>,
     on_menu: Box<dyn Fn()>,
     config: Config,
 }
@@ -773,8 +738,9 @@ impl WorkRowView {
             now,
             panel_width: RwSignal::new(f64::INFINITY),
             selected: Rc::new(|| false),
+            is_under_merged: Box::new(|| false),
             has_keys: Box::new(|| false),
-            on_show: Box::new(|| {}),
+            on_open: Box::new(|| {}),
             on_menu: Box::new(|| {}),
             config,
         }
@@ -785,7 +751,13 @@ impl WorkRowView {
         self
     }
 
-    /// Whether Review shows it.
+    /// Whether it is listed under the row that says how many are merged.
+    fn under_merged(mut self, is_under: impl Fn() -> bool + 'static) -> Self {
+        self.is_under_merged = Box::new(is_under);
+        self
+    }
+
+    /// Whether it is the work of the window.
     fn selected(mut self, selected: impl Fn() -> bool + 'static) -> Self {
         self.selected = Rc::new(selected);
         self
@@ -796,8 +768,8 @@ impl WorkRowView {
         self
     }
 
-    fn on_show(mut self, on_show: impl Fn() + 'static) -> Self {
-        self.on_show = Box::new(on_show);
+    fn on_open(mut self, on_open: impl Fn() + 'static) -> Self {
+        self.on_open = Box::new(on_open);
         self
     }
 
@@ -818,8 +790,9 @@ impl IntoView for WorkRowView {
             now,
             panel_width,
             selected,
+            is_under_merged,
             has_keys,
-            on_show,
+            on_open,
             on_menu,
             config,
         } = self;
@@ -827,8 +800,10 @@ impl IntoView for WorkRowView {
         // The row is drawn once more after its work has gone.
         let git = of_words.git();
         let words = Memo::new(move |_| {
-            git.try_with(|git| git?.as_ref().map(Words::of))
-                .unwrap_or_default()
+            let words = git.try_with(|git| git?.as_ref().map(Words::of));
+            let mut words = words.unwrap_or_default();
+            words.shows_merged &= !is_under_merged();
+            words
         });
         let git = of_time.git();
         let time = Memo::new(move |_| {
@@ -900,8 +875,7 @@ impl IntoView for WorkRowView {
                 word(|words| words.has_no_branch.then(|| "no branch".to_string())),
                 word(|words| words.on.as_ref().map(|on| format!("on {on}")))
                     .style(move |s| s.apply_if(!fits.get().on, |s| s.hide())),
-                word(|words| words.is_merged.then(|| "merged".to_string())),
-                word(|words| words.is_here.then(|| "here".to_string())),
+                word(|words| words.shows_merged.then(|| "merged".to_string())),
             ))
             .style(|s| {
                 s.items_center()
@@ -922,6 +896,8 @@ impl IntoView for WorkRowView {
                     icon_style(s, &config.get(), LapceColor::PANEL_FOREGROUND_DIM)
                 }),
                 of_words,
+                word(|words| words.is_here.then(|| "here".to_string()))
+                    .style(|s| s.margin_left(GAP)),
                 Counts::new(
                     move || {
                         let lines = words.with(|words| words.lines);
@@ -940,7 +916,7 @@ impl IntoView for WorkRowView {
         let is_filled = selected.clone();
         Stack::vertical()
             .children((bar_of_keys(has_keys, config), first_line, second_line))
-            .on_event_stop(listener::Click, move |_, _| on_show())
+            .on_event_stop(listener::Click, move |_, _| on_open())
             .on_event_stop(listener::SecondaryClick, move |_, _| on_menu())
             .semantics(move |node| {
                 node.set_role(Role::ListBoxOption);
@@ -1026,9 +1002,9 @@ mod tests {
     }
 
     #[test]
-    fn what_is_merged_stands_under_its_row_unless_it_is_shown() {
+    fn what_is_merged_stands_under_its_row_but_for_the_work_of_the_window() {
         let c = id("c");
-        for (names, is_shown, closed, opened) in [
+        for (names, own, closed, opened) in [
             ("a b", None, "a b", "a b"),
             ("a -b c -d", None, "a c |", "a c | b d"),
             ("-c -b a", Some(&c), "c a |", "c a | b"),
@@ -1036,9 +1012,9 @@ mod tests {
             ("-c", None, "|", "| c"),
             ("", Some(&c), "", ""),
         ] {
-            let order = Order::of(&rows(names), is_shown);
-            assert_eq!(shown(&order.items(false, is_shown)), closed, "{names}");
-            assert_eq!(shown(&order.items(true, is_shown)), opened, "{names}");
+            let order = Order::of(&rows(names), own);
+            assert_eq!(shown(&order.items(false, own)), closed, "{names}");
+            assert_eq!(shown(&order.items(true, own)), opened, "{names}");
         }
     }
 
@@ -1071,9 +1047,9 @@ mod tests {
         assert_eq!(at(&[], None, None, Some(&b)), None);
         let all = items("a b c");
         assert_eq!(at(&all, None, None, None), Some((0, of("a"))));
-        let shown = at(&all, None, None, Some(&b));
-        assert_eq!(shown, Some((1, of("b"))));
-        let wanted = at(&all, shown.as_ref(), Some(&of("c")), Some(&b));
+        let own = at(&all, None, None, Some(&b));
+        assert_eq!(own, Some((1, of("b"))));
+        let wanted = at(&all, own.as_ref(), Some(&of("c")), Some(&b));
         assert_eq!(wanted, Some((2, of("c"))));
         let moved = at(&items("c a b"), wanted.as_ref(), Some(&of("c")), None);
         assert_eq!(moved, Some((0, of("c"))));

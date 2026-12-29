@@ -8,7 +8,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use floem::reactive::{SignalGet, SignalUpdate};
+use floem::{
+    menu::items::MenuItemKind,
+    reactive::{SignalGet, SignalUpdate},
+};
 use lapce_app::{
     app::AppCommand,
     command::WindowCommand,
@@ -16,13 +19,13 @@ use lapce_app::{
     panel::kind::PanelKind,
     window::WindowData,
     window_tab::{Focus, WindowTabData},
-    workspace::LapceWorkspace,
+    workspace::{LapceWorkspace, LapceWorkspaceType, SshHost},
 };
 use lapce_core::process::Start as _;
-use lapce_rpc::source_control::WorkId;
+use lapce_rpc::source_control::{ListedWork, WorkId};
 
 use crate::{
-    driver::{Fixture, Lapce, bounds, find_node, has_node, nodes, subtree},
+    driver::{Fixture, Lapce, bounds, has_node, nodes, subtree},
     review_panel::{rows, set_panel_width, start},
     tests::{Screenshot, git_in, move_pointer, read_first_tab, with_first_tab},
 };
@@ -174,7 +177,10 @@ pub fn the_panel_lists_branches_and_worktrees() {
     lapce.click_node(MERGED);
     wait_for_rows(&mut lapce, "opened", &[LOOSE, KEYS, PANEL, WORK, WENT_IN]);
     let o = lapce.snapshot();
-    assert!(has_node(&o, "Label value=\"merged\""), "{o}");
+    assert!(
+        !has_node(&o, "Label value=\"merged\""),
+        "its place says it: {o}"
+    );
     lapce.click_node(MERGED);
     wait_for_rows(&mut lapce, "closed", &[LOOSE, KEYS, PANEL, WORK]);
 }
@@ -190,7 +196,7 @@ pub fn the_keys_go_through_the_work_and_open_what_is_merged() {
     give_keys_to_the_panel(&mut lapce);
     let [loose, keys] = ["loose", "Go through the list by keys"];
     let [own, merged] = ["Work of the window", "1 merged"];
-    assert_eq!(at(&mut lapce).as_deref(), Some(own), "at what is shown");
+    assert_eq!(at(&mut lapce).as_deref(), Some(own), "at the window's own");
     for (key, name) in [
         ("ArrowDown", merged),
         ("ArrowDown", merged),
@@ -280,21 +286,50 @@ pub fn a_worktree_opens_in_a_tab_or_comes_to_the_front() {
     wait_for_rows(&mut lapce, "all", &[LOOSE, KEYS, PANEL, WORK]);
     give_keys_to_the_panel(&mut lapce);
     let front = format!("*{own}");
-    for keys in ["End", "ArrowUp", "Home"] {
-        lapce.press_key(keys, &[]);
-        if keys == "Home" {
-            // A branch without a worktree.
-            lapce.press_key("ArrowDown", &[]);
-        }
-        lapce.press_command_key("Enter", &[]);
-        lapce.settle();
-        assert_eq!(folders(&lapce), [[front.as_str()]], "{keys}");
-    }
-
+    // A branch without a worktree.
     lapce.press_key("Home", &[]);
-    lapce.press_command_key("Enter", &[]);
+    lapce.press_key("ArrowDown", &[]);
+    lapce.press_key("Enter", &[]);
     lapce.settle();
-    assert_eq!(folders(&lapce), [[own.as_str(), "*loose"]], "a new tab");
+    assert_eq!(folders(&lapce), [[front.as_str()]]);
+    let focus = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| tab.common.focus.get_untracked())
+    };
+    assert_eq!(focus(&lapce), Focus::Panel(PanelKind::Branches));
+    lapce.click_node("ListBoxOption \"Work of the window\"");
+    lapce.settle();
+    assert_eq!(
+        focus(&lapce),
+        Focus::Panel(PanelKind::Review),
+        "its own work"
+    );
+    assert_eq!(folders(&lapce), [[front.as_str()]]);
+
+    open_panel(&mut lapce);
+    give_keys_to_the_panel(&mut lapce);
+    lapce.press_key("Home", &[]);
+    lapce.press_key("Enter", &[]);
+    lapce.wait_until_app("a new tab", |lapce| folders(lapce)[0].len() == 2);
+    lapce.settle();
+    assert_eq!(folders(&lapce), [[own.as_str(), "*loose"]]);
+    assert_eq!(
+        reviewing(&lapce),
+        [("loose".to_string(), PanelKind::Review)]
+    );
+    let begun = Instant::now();
+    while at(&mut lapce).as_deref() != Some("kept.txt") {
+        let o = lapce.snapshot();
+        assert!(
+            begun.elapsed() < Duration::from_secs(20),
+            "the first file: {o}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let is_open = lapce.with_app(|app| {
+        let tab = app.active_window_tab().unwrap();
+        tab.main_split.active_editor.get_untracked().is_some()
+    });
+    assert!(!is_open, "no file is, till Enter");
     open_panel(&mut lapce);
     let is_there = |o: &str| rows(o).iter().any(|row| row.starts_with("*loose"));
     lapce.wait_for("the work of the new tab", is_there);
@@ -307,7 +342,10 @@ pub fn a_worktree_opens_in_a_tab_or_comes_to_the_front() {
         lapce.with_app(|app| {
             let windows = app.windows.get_untracked();
             let first = windows.keys().min_by_key(|id| id.into_raw()).unwrap();
-            let go = WindowCommand::GoToWorkspace { workspace };
+            let go = WindowCommand::GoToWorkspace {
+                workspace,
+                in_new_window: false,
+            };
             windows[first].run_window_command(go);
         });
         lapce.settle();
@@ -344,6 +382,148 @@ pub fn a_worktree_opens_in_a_tab_or_comes_to_the_front() {
     assert_eq!(folders(&lapce), [first, ["panel", front.as_str()]]);
     send(&mut lapce, &panel);
     assert_eq!(folders(&lapce), [first, ["*panel", own.as_str()]]);
+    let on = [("loose".to_string(), PanelKind::Branches)];
+    assert_eq!(reviewing(&lapce), on, "one that was there is as it was");
+}
+
+pub fn the_menu_of_a_worktree_opens_it_here_or_in_a_window() {
+    let mut lapce = start(work_of_each_kind());
+    open_panel(&mut lapce);
+    wait_for_rows(&mut lapce, "all", &[LOOSE, KEYS, PANEL, WORK]);
+    let [open, window] = ["Open", "Open in New Window"];
+    let grey = |name: &str| format!("({name})");
+    let of_own = menu_of(&mut lapce, "Work of the window");
+    assert_eq!(of_own, [open.to_string(), grey(window)]);
+    let of_branch = menu_of(&mut lapce, "List the files");
+    assert_eq!(of_branch, [grey(open), grey(window)]);
+    assert_eq!(menu_of(&mut lapce, "loose"), [open, window]);
+
+    lapce.with_app(|app| {
+        for window in app.windows.get_untracked().values() {
+            window.common.size.set((800.0, 600.0).into());
+        }
+    });
+    // Headless no item of such a menu can be chosen.
+    let work = work_named(&lapce, "loose");
+    with_first_tab(&mut lapce, move |tab| tab.open_work(&work, true));
+    lapce.wait_until_app("a window", |lapce| folders(lapce).len() == 2);
+    lapce.settle();
+    let own = lapce.fixture.workspace().file_name().unwrap();
+    let own = format!("*{}", own.to_str().unwrap());
+    assert_eq!(folders(&lapce), [[own.as_str()], ["*loose"]]);
+    assert_eq!(
+        reviewing(&lapce),
+        [("loose".to_string(), PanelKind::Review)]
+    );
+}
+
+pub fn a_worktree_that_has_gone_is_told_of() {
+    let fixture = work_of_each_kind();
+    let loose = beside(&fixture, "loose");
+    let mut lapce = start(fixture);
+    open_panel(&mut lapce);
+    wait_for_rows(&mut lapce, "all", &[LOOSE, KEYS, PANEL, WORK]);
+    let work = work_named(&lapce, "loose");
+    std::fs::remove_dir_all(&loose).unwrap();
+    let folder = work.worktree.clone().unwrap();
+    // The list can have been looked at again by now.
+    with_first_tab(&mut lapce, move |tab| tab.open_work(&work, false));
+    let told = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| {
+            let messages = tab.messages.get_untracked();
+            messages
+                .into_iter()
+                .map(|told| told.message.message)
+                .collect()
+        })
+    };
+    lapce.wait_until_app("a message", |lapce| {
+        let told: Vec<String> = told(lapce);
+        !told.is_empty()
+    });
+    let words = format!("The folder {} is not there.", folder.display());
+    assert_eq!(told(&lapce), [words]);
+    assert_eq!(folders(&lapce)[0].len(), 1);
+    wait_for_rows(&mut lapce, "without it", &[KEYS, PANEL, WORK]);
+}
+
+pub fn a_worktree_of_another_machine_opens_there() {
+    let mut lapce = start(work_of_each_kind());
+    lapce.settle();
+    lapce.with_app(|app| {
+        let host = SshHost::from_string("no.machine.invalid");
+        let there = LapceWorkspace {
+            kind: LapceWorkspaceType::RemoteSSH(host),
+            path: Some("/remote/main".into()),
+            last_open: 0,
+        };
+        for window in app.windows.get_untracked().values() {
+            window.run_window_command(WindowCommand::GoToWorkspace {
+                workspace: there.with_folder("/remote/loose".into()),
+                in_new_window: false,
+            });
+        }
+    });
+    // It does not settle, as nothing answers there.
+    let begun = Instant::now();
+    while folders(&lapce)[0].len() == 1 {
+        assert!(begun.elapsed() < Duration::from_secs(20), "no tab");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(folders(&lapce)[0].last().unwrap(), "*loose");
+    lapce.with_app(|app| {
+        let tab = app.active_window_tab().unwrap();
+        assert!(tab.workspace.kind.is_remote());
+        assert!(tab.common.reviewing.get_untracked().is_some());
+    });
+}
+
+/// The folders of the tabs with review on, each with the panel at the left.
+fn reviewing(lapce: &Lapce) -> Vec<(String, PanelKind)> {
+    lapce.with_app(|app| {
+        let windows = app.windows.get_untracked();
+        let tabs = windows.values().flat_map(|w| w.window_tabs.get_untracked());
+        let of = |(_, tab): (_, Rc<WindowTabData>)| {
+            tab.common.reviewing.get_untracked()?;
+            let path = tab.workspace.path.as_ref()?;
+            let review = PanelKind::Review;
+            let front = match tab.panel.is_panel_visible(&review) {
+                true => review,
+                false => PanelKind::Branches,
+            };
+            Some((path.file_name()?.to_str()?.to_string(), front))
+        };
+        tabs.filter_map(of).collect()
+    })
+}
+
+fn work_named(lapce: &Lapce, short: &'static str) -> ListedWork {
+    read_first_tab(lapce, move |tab| {
+        let rows = tab.all_work.rows.get_untracked();
+        let mut listed = rows.into_iter().filter_map(|row| row.git);
+        listed.find(|work| work.short == short).unwrap()
+    })
+}
+
+/// The items of a row's menu, those that cannot be chosen in brackets.
+fn menu_of(lapce: &mut Lapce, title: &str) -> Vec<String> {
+    let row = format!("ListBoxOption \"{title}\"");
+    let (x, y, w, h) = lapce.node_bounds(&row);
+    lapce.click_at_with("secondary", x + w / 2.0, y + h / 2.0);
+    lapce.settle();
+    let items = lapce.with_headless(|lapce| {
+        let window = lapce.app.windows()[0];
+        let menu = lapce.app.context_menu(window).expect("a menu");
+        let name = |item| match item {
+            MenuItemKind::MenuItem(item) if item.is_enabled() => item.text(),
+            MenuItemKind::MenuItem(item) => format!("({})", item.text()),
+            other => panic!("{other:?}"),
+        };
+        menu.items().into_iter().map(name).collect()
+    });
+    lapce.press_key("Escape", &[]);
+    lapce.settle();
+    items
 }
 
 pub fn a_repository_without_work_says_so() {

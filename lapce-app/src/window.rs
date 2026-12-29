@@ -343,10 +343,13 @@ impl WindowData {
                     .unwrap();
                 self.active.set(active);
             }
-            WindowCommand::GoToWorkspace { workspace } => {
+            WindowCommand::GoToWorkspace {
+                workspace,
+                in_new_window,
+            } => {
                 self.app_command.send(AppCommand::GoToWorkspace {
                     workspace,
-                    from: self.window_id,
+                    from: (!in_new_window).then_some(self.window_id),
                 });
             }
             WindowCommand::CloseWorkspaceTab { index } => {

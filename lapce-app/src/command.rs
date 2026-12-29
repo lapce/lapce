@@ -1206,9 +1206,10 @@ pub enum WindowCommand {
         workspace: LapceWorkspace,
         end: bool,
     },
-    /// Goes to the tab that has it, in whichever window, or opens one.
+    /// Goes to the tab that has it, in whichever window, or opens one with review on.
     GoToWorkspace {
         workspace: LapceWorkspace,
+        in_new_window: bool,
     },
     NextWorkspaceTab,
     PreviousWorkspaceTab,

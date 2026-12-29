@@ -197,10 +197,11 @@ pub enum AppCommand {
         folder: Option<PathBuf>,
     },
     CloseWindow(WindowId),
-    /// Goes to the window tab that has it, or opens one in the window `from`.
+    /// Goes to the window tab that has it, or opens one with review on in the window `from`. Without
+    /// that one it opens a window of its own.
     GoToWorkspace {
         workspace: LapceWorkspace,
-        from: WindowId,
+        from: Option<WindowId>,
     },
     WindowGotFocus(WindowId),
     WindowClosed(WindowId),
@@ -360,12 +361,18 @@ impl AppData {
     }
 
     pub fn new_window(&self, folder: Option<PathBuf>) {
-        self.new_window_with(folder.into_iter().collect(), Vec::new());
+        let workspaces = folder.map(LapceWorkspace::of_folder);
+        self.new_window_with(workspaces.into_iter().collect(), Vec::new(), false);
     }
 
-    /// Opens a window with a tab for each of `folders`, and `files` in that of the first one's
-    /// folder, or else in the first tab.
-    fn new_window_with(&self, folders: Vec<PathBuf>, files: Vec<PathObject>) {
+    /// Opens a window with a tab for each of `workspaces`, and `files` in that of the first one's
+    /// folder, or else in the first tab, which has review on if `is_reviewing`.
+    fn new_window_with(
+        &self,
+        mut workspaces: Vec<LapceWorkspace>,
+        files: Vec<PathObject>,
+        is_reviewing: bool,
+    ) {
         let place = self
             .active_window()
             .map(|window| {
@@ -390,24 +397,22 @@ impl AppData {
         } else {
             config
         };
-        let of_folder = |path| LapceWorkspace {
-            path,
-            ..Default::default()
+        let holds = |workspace: &LapceWorkspace| {
+            let folder = workspace.path.as_ref();
+            folder.is_some_and(|folder| files[0].path.starts_with(folder))
         };
-        let holds = |folder: &PathBuf| files[0].path.starts_with(folder);
         let active_tab = match files.is_empty() {
             true => 0,
-            false => folders.iter().position(holds).unwrap_or(0),
+            false => workspaces.iter().position(holds).unwrap_or(0),
         };
-        let mut workspaces: Vec<_> =
-            folders.into_iter().map(Some).map(of_folder).collect();
         if workspaces.is_empty() {
-            workspaces.push(of_folder(None));
+            workspaces.push(LapceWorkspace::default());
         }
         let app_data = self.clone();
         Window::open(
             move |window| {
-                app_data.app_view(
+                let id = window.id();
+                let view = app_data.app_view(
                     window,
                     WindowInfo {
                         size,
@@ -419,7 +424,16 @@ impl AppData {
                         },
                     },
                     files,
-                )
+                );
+                if is_reviewing {
+                    let windows = app_data.windows.get_untracked();
+                    let window = id.and_then(|id| windows.get(&id));
+                    if let Some(tab) = window.and_then(WindowData::active_window_tab)
+                    {
+                        tab.open_in_review();
+                    }
+                }
+                view
             },
             Some(config),
         );
@@ -449,7 +463,8 @@ impl AppData {
                     paths.into_iter().partition(|path: &PathObject| path.is_dir);
                 let folders: Vec<PathObject> = folders;
                 let folders = folders.into_iter().map(|folder| folder.path);
-                self.new_window_with(folders.collect(), files);
+                let workspaces = folders.map(LapceWorkspace::of_folder);
+                self.new_window_with(workspaces.collect(), files, false);
                 None
             }
         }
@@ -472,18 +487,26 @@ impl AppData {
         Some(window)
     }
 
-    fn go_to_workspace(&self, workspace: LapceWorkspace, from: WindowId) {
+    fn go_to_workspace(&self, workspace: LapceWorkspace, from: Option<WindowId>) {
+        let Some(from) = from else {
+            self.new_window_with(vec![workspace], Vec::new(), true);
+            return;
+        };
         let windows = self.windows.get_untracked();
         let mut ids: Vec<_> = windows.keys().copied().collect();
         ids.sort_by_key(|id| *id != from);
-        for id in ids {
-            let window = &windows[&id];
-            let index = window.window_tabs.with_untracked(|tabs| {
-                tabs.iter()
-                    .position(|(_, tab)| tab.workspace.is_at(&workspace))
+        let is_it: [fn(&LapceWorkspace, &LapceWorkspace) -> bool; 2] =
+            [LapceWorkspace::is_at, LapceWorkspace::is_within];
+        for is_it in is_it {
+            let tab = ids.iter().find_map(|id| {
+                let tabs = windows[id].window_tabs.get_untracked();
+                let mut tabs = tabs.iter();
+                let index =
+                    tabs.position(|(_, tab)| is_it(&tab.workspace, &workspace))?;
+                Some((*id, index))
             });
-            if let Some(index) = index {
-                window.active.set(index);
+            if let Some((id, index)) = tab {
+                windows[&id].active.set(index);
                 self.bring_forward(id);
                 return;
             }
@@ -494,6 +517,9 @@ impl AppData {
                 workspace,
                 end,
             });
+            if let Some(tab) = window.active_window_tab() {
+                tab.open_in_review();
+            }
         }
     }
 

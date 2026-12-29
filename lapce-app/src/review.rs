@@ -28,8 +28,8 @@ use floem::reactive::{
 use lapce_rpc::{
     proxy::ProxyRpcHandler,
     source_control::{
-        FileDiff, HEAD, ListedWork, PieceOfWork, Review, ReviewBase, ReviewError,
-        ReviewFile, WorkId, WorkName,
+        FileDiff, HEAD, PieceOfWork, Review, ReviewBase, ReviewError, ReviewFile,
+        WorkId, WorkName,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -277,23 +277,18 @@ impl ReviewData {
         self.commented.work.get()
     }
 
-    /// The work that is shown, tracked. None where there is no repository, and till it is told.
-    pub fn shown_work(&self) -> Option<WorkId> {
-        let work = self.work()??;
-        Some(match work.name {
-            WorkName::Branch(name) => WorkId::Branch(name),
-            WorkName::Commit(_) => WorkId::Worktree(work.root),
-        })
-    }
-
-    /// Shows `work`. So far that is the work of the window alone, which is shown always.
-    pub fn show_work(&self, _work: &ListedWork) {}
-
     /// The bases that were chosen for a piece of work in the place of its own, tracked.
     pub fn chosen_bases(&self) -> Vec<(WorkId, ReviewBase)> {
         match self.choice() {
             ReviewBase::Automatic => Vec::new(),
-            base => self.shown_work().map(|id| (id, base)).into_iter().collect(),
+            base => {
+                let of = |work: PieceOfWork| match work.name {
+                    WorkName::Branch(name) => WorkId::Branch(name),
+                    WorkName::Commit(_) => WorkId::Worktree(work.root),
+                };
+                let work = self.work().flatten().map(of);
+                work.map(|id| (id, base)).into_iter().collect()
+            }
         }
     }
 
