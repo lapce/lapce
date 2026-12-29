@@ -12,7 +12,7 @@ use floem::reactive::{
     Memo, RwSignal, Scope, SignalGet, SignalTrack, SignalUpdate, SignalWith,
 };
 use floem_rope::Rope;
-use lapce_core::buffer::rope_text::RopeText;
+use lapce_core::buffer::{Buffer, rope_text::RopeText};
 use lapce_rpc::{
     buffer::BufferId,
     proxy::{ProxyResponse, ProxyRpcHandler},
@@ -94,28 +94,59 @@ impl List {
         &self,
         file: &Listed,
         proxy: &ProxyRpcHandler,
-        answer: impl FnOnce(Option<ShownTexts>) + Send + 'static,
+        answer: impl FnOnce(Option<TextsRead>) + Send + 'static,
     ) {
         if file.is_repository {
             // It is known by its commit, and has no text.
             let id = |id: String| ShownText { id, text: None };
-            return answer(file.ids.clone().map(|ids| ids.map(|of| of.map(id))));
+            return answer(file.ids.clone().map(|ids| TextsRead {
+                shown: ids.clone().map(|of| of.map(id)),
+                ids,
+            }));
         }
         let old = file.base_name.is_some();
         let old = old.then(|| (file.base_path.clone(), self.version.clone()));
         let new = (!file.is_deleted).then(|| (file.path.clone(), file.is_left_out));
         proxy.review_texts(old, new, move |response| {
-            let shown = |of: ReviewText| ShownText {
-                id: of.id,
-                text: of.text.map(Rope::from),
-            };
             answer(match response {
                 Ok(ProxyResponse::ReviewTextsResponse { texts }) => {
-                    Some(texts.map(|of| of.map(shown)))
+                    let id = |of: &Option<ReviewText>| Some(of.as_ref()?.id.clone());
+                    Some(TextsRead {
+                        ids: texts.each_ref().map(id),
+                        shown: texts.map(|of| of.map(as_shown)),
+                    })
                 }
                 _ => None,
             });
         });
+    }
+}
+
+/// Both texts of a file that were read.
+struct TextsRead {
+    /// Of what is in the files, as the list has them.
+    ids: TextIds,
+    shown: ShownTexts,
+}
+
+/// The text that an editor has of what was read: it takes a lone CR for the end of a line and
+/// writes it as the others.
+fn as_shown(read: ReviewText) -> ShownText {
+    let ReviewText { id, text } = read;
+    let Some(text) = text else {
+        return ShownText { id, text: None };
+    };
+    let bytes = text.as_bytes();
+    let is_lone =
+        |at: usize| bytes[at] == b'\r' && bytes.get(at + 1) != Some(&b'\n');
+    let has_lone_cr = (0..bytes.len()).any(is_lone);
+    let text = Rope::from(text);
+    match has_lone_cr {
+        true => ShownText::of(Buffer::new(text).text().clone()),
+        false => ShownText {
+            id,
+            text: Some(text),
+        },
     }
 }
 
@@ -379,7 +410,8 @@ impl ReviewedFiles {
         }
         let it = self.clone();
         let (list, file) = (of.list.clone(), of.file.clone());
-        let answer = self.scope.create_sender(move |texts: Option<ShownTexts>| {
+        let answer = self.scope.create_sender(move |texts: Option<TextsRead>| {
+            let texts = texts.map(|texts| texts.shown);
             if let Some([old, _]) = texts.as_ref().filter(|_| is_open) {
                 let known = (of.from.clone(), old.clone());
                 it.old.borrow_mut().insert(of.file.name.clone(), known);
@@ -419,10 +451,15 @@ impl ReviewedFiles {
                 None => [old, new],
             });
             // One that cannot be read is not shown as reviewed.
-            let judged = texts.map(|texts| {
-                judge(&of.from.marks, &texts, &|id| text.as_ref()?(id))
+            let reviewed = texts.map(|texts| {
+                let marks = &of.from.marks;
+                // It is known of one too that is too large to be read, if its difference was marked.
+                let known = marks.seen(&ids(&texts));
+                known.unwrap_or_else(|| {
+                    judge(marks, &texts, &|id| text.as_ref()?(id)).reviewed
+                })
             });
-            done(judged.map_or(Reviewed::None, |judged| judged.reviewed));
+            done(reviewed.unwrap_or_default());
         });
     }
 
@@ -480,8 +517,9 @@ impl ReviewedFiles {
         marks.act(vec![change], done);
     }
 
-    /// Takes back what one act has marked, where that still is.
-    pub fn take_back(&self, given: AllGiven, done: impl FnOnce() + 'static) {
+    /// Takes back what one act has marked, where that still is. `done` hears whether it was
+    /// anywhere.
+    pub fn take_back(&self, given: AllGiven, done: impl FnOnce(bool) + 'static) {
         let Some(marks) = self.review.marks_untracked() else {
             return;
         };
@@ -502,7 +540,7 @@ impl ReviewedFiles {
             let was = names.get(&now).cloned();
             MarkChange::new(now, was, Act::TakeBack(given))
         });
-        marks.act(changes.collect(), |_| done());
+        marks.take_back(changes.collect(), done);
     }
 }
 
@@ -590,16 +628,16 @@ impl ActOnFiles {
         }
     }
 
-    fn take(&self, file: &Listed, texts: Option<ShownTexts>) {
+    fn take(&self, file: &Listed, texts: Option<TextsRead>) {
         // A person has seen no other text than the one that the list was told of.
-        let is_it = |texts: &ShownTexts| file.ids.as_ref() == Some(&ids(texts));
+        let is_it = |texts: &TextsRead| file.ids.as_ref() == Some(&texts.ids);
         let Some(texts) = texts.filter(is_it) else {
             self.others.borrow_mut().push(file.name.clone());
             return;
         };
         let was = self.names.get(&file.name).cloned();
         let all = [Lines::all(), Lines::all()];
-        let change = change(&self.list, file, was, texts, all, self.what);
+        let change = change(&self.list, file, was, texts.shown, all, self.what);
         self.changes.borrow_mut().push(change);
     }
 }

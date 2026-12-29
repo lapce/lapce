@@ -1011,6 +1011,10 @@ pub enum InternalCommand {
     LeaveLastChange {
         step: Step,
     },
+    /// Goes on from the file of this name, as nothing of it is left to be reviewed.
+    LeaveReviewedFile {
+        name: String,
+    },
     ReloadFileExplorer,
     /// Test whether a file/directory can be created at that path
     TestPathCreation {

@@ -52,7 +52,7 @@ use super::{
     view::{MIN_WRAPPED_WIDTH, after_layout},
 };
 use crate::{
-    command::LapceWorkbenchCommand,
+    command::InternalCommand,
     config::{color::LapceColor, icon::LapceIcons},
     doc::{Doc, DocContent, offset_within},
     id::{DiffEditorId, EditorTabId},
@@ -208,6 +208,8 @@ pub struct DiffEditorData {
     starts_at: Rc<Cell<Option<Start>>>,
     /// The line of a side that it is to go to once it is compared.
     goes_to: Rc<Cell<Option<(Side, usize)>>>,
+    /// Set till that line is in view. The first lines can be laid out before.
+    is_on_its_way: Rc<Cell<bool>>,
     /// The caret of the new side, while the one of the old side is to be in front once the
     /// differences are known. One column has the new side alone before.
     old_side_waits: Rc<Cell<Option<usize>>>,
@@ -500,6 +502,7 @@ impl DiffEditorData {
             focus_right: cx.create_rw_signal(right_in_front),
             starts_at: Rc::default(),
             goes_to: Rc::default(),
+            is_on_its_way: Rc::default(),
             old_side_waits: Rc::default(),
             origin: cx.create_rw_signal(
                 of.map_or_else(DiffOrigin::default, |of| of.origin.get_untracked()),
@@ -836,15 +839,17 @@ impl DiffEditorData {
 
     /// Marks the whole file, or takes its marks off.
     pub fn mark_file(&self, what: Whole) {
-        self.act_on_file(what, || {});
+        self.act_on_file(what, |_| {});
     }
 
-    pub fn act_on_file(&self, what: Whole, done: impl FnOnce() + 'static) {
+    /// `done` hears whether it was done: not to a file without text that is another by now than the
+    /// list was told.
+    pub fn act_on_file(&self, what: Whole, done: impl FnOnce(bool) + 'static) {
         let work = self.right.common.commented;
         if let Some(marks) = self.marks.get_untracked() {
             return marks.act(all_lines(), what, move |given| {
                 work.has_marked(given);
-                done();
+                done(true);
             });
         }
         // It has no text.
@@ -853,7 +858,7 @@ impl DiffEditorData {
         if let (Some(files), Some(name)) = (files, name) {
             files.act_on_files(&[name], what, move |came| {
                 work.has_marked(came.given);
-                done();
+                done(came.others.is_empty());
             });
         }
     }
@@ -908,13 +913,60 @@ impl DiffEditorData {
                 // It has no changed line, and is marked as a whole.
                 (None, ToOpen::GoesOn) if changes.all().is_empty() => {}
                 (None, ToOpen::GoesOn) => {
-                    let commands = diff.right.common.workbench_command;
-                    commands.send(LapceWorkbenchCommand::NextOpenChange);
+                    let name = marks.name().to_string();
+                    let commands = diff.right.common.internal_command;
+                    commands.send(InternalCommand::LeaveReviewedFile { name });
                 }
                 _ => {}
             }
         };
         after_layout(&editor, show);
+    }
+
+    /// Whether it is told which of its changes are reviewed, or that it has none to tell of,
+    /// tracked.
+    pub fn is_told(&self) -> bool {
+        self.changes.track();
+        let sides = [&self.left, &self.right].map(|side| side.doc_signal().get());
+        let has_no_text = sides.iter().any(|doc| {
+            doc.content.track();
+            doc.has_no_text()
+        });
+        let marks = self.marks.get();
+        self.name_in_review().is_none()
+            || has_no_text
+            || self.is_compared() && marks.is_some_and(|marks| marks.is_known())
+    }
+
+    /// Whether it is told and has no changed line, untracked.
+    pub fn is_without_lines(&self) -> bool {
+        Effect::untrack(|| {
+            let marks = self.marks.get();
+            let has_lines = marks.is_some_and(|marks| !marks.reviewed().is_empty());
+            self.is_told() && !has_lines
+        })
+    }
+
+    /// Runs `f` once it is told and shown, with what is in view noted. False if that is still to
+    /// come, tracked.
+    pub fn once_shown(&self, f: impl FnOnce() + 'static) -> bool {
+        if !self.is_told() {
+            return false;
+        }
+        if self.marks.get().is_none() {
+            // Nothing of it is laid out that it could wait for.
+            f();
+            return true;
+        }
+        for editor in self.shown_editors() {
+            editor.viewport().track();
+        }
+        let scroll = self.scroll_in_front();
+        scroll.track_going();
+        let is_there = self.to_open.get().is_none()
+            && !scroll.is_going_to_a_place()
+            && !Effect::untrack(|| scroll.view()).is_empty();
+        is_there && after_layout(&self.editor_in_front().clone(), f)
     }
 
     /// The editors that are shown, tracked.
@@ -933,12 +985,24 @@ impl DiffEditorData {
         unified.map_or_else(|| self.scroll.clone(), |unified| unified.scroll)
     }
 
+    /// Whether the line that it opened for is not in view yet.
+    fn is_to_arrive(&self) -> bool {
+        if self.is_on_its_way.get() {
+            let editor = Effect::untrack(|| self.editor_in_front().clone());
+            let view = editor.viewport().get_untracked();
+            let is_in_view = |top: f64| view.y0 <= top && top < view.y1;
+            let is_there = editor.top_of_caret().is_some_and(is_in_view);
+            self.is_on_its_way.set(!is_there);
+        }
+        self.is_on_its_way.get()
+    }
+
     /// Notes the lines in view, unless the view is on its way to a place.
     fn note_sight(&self, marks: DiffMarks) {
         let editor = Effect::untrack(|| self.editor_in_front().clone());
         let diff = self.clone();
         after_layout(&editor, move || {
-            if diff.scroll_in_front().is_going_to_a_place() {
+            if diff.scroll_in_front().is_going_to_a_place() || diff.is_to_arrive() {
                 return;
             }
             for editor in Effect::untrack(|| diff.shown_editors()) {
@@ -1489,6 +1553,7 @@ impl DiffEditorData {
     /// Shows other texts in its tab.
     pub fn update_docs(&self, docs: [Rc<Doc>; 2], modal: bool) {
         self.starts_at.set(None);
+        self.is_on_its_way.set(false);
         self.old_side_waits.set(None);
         self.scroll.texts_are_new();
         if let Some(unified) = self.unified.get() {
@@ -1913,6 +1978,7 @@ impl DiffEditorData {
                                 diff.to_open.set(Some(ToOpen::From(caret)));
                             }
                             if let Some((side, line)) = diff.goes_to.take() {
+                                diff.is_on_its_way.set(true);
                                 diff.go_to_line(side, line);
                             }
                         } else {

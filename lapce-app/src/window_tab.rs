@@ -744,6 +744,7 @@ impl WindowTabData {
             common,
         };
         window_tab_data.follow_comments(cx);
+        window_tab_data.review.follow_asked(cx);
 
         {
             let focus = window_tab_data.common.focus;
@@ -1608,12 +1609,14 @@ impl WindowTabData {
             Comment => self.comment(),
             UndoReview => self.review.undo(),
             MarkChange => {
-                self.go_from_the_list_into_the_text();
-                self.review.mark_change();
+                if self.go_from_the_list_into_the_text() {
+                    self.review.mark_change();
+                }
             }
             MarkFunction => {
-                self.go_from_the_list_into_the_text();
-                self.review.mark_function();
+                if self.go_from_the_list_into_the_text() {
+                    self.review.mark_function();
+                }
             }
             MarkFile => self.review.mark_file(),
             NextOpenChange => self.review.go_to_next_open_change(),
@@ -1893,6 +1896,9 @@ impl WindowTabData {
             }
             InternalCommand::LeaveLastChange { step } => {
                 self.leave_last_change(step);
+            }
+            InternalCommand::LeaveReviewedFile { name } => {
+                self.review.leave_reviewed(name);
             }
             InternalCommand::ReloadFileExplorer => {
                 self.file_explorer.reload();
@@ -3233,11 +3239,17 @@ impl WindowTabData {
         LapceDb::global().save_diff_view(view);
     }
 
-    /// Has the text in front take the keys if the Review panel has them.
-    fn go_from_the_list_into_the_text(&self) {
-        if self.common.focus.get_untracked() == Focus::Panel(PanelKind::Review) {
+    /// Has the text in front take the keys if the Review panel has them. False if they stay there,
+    /// as they would type into the text with review off.
+    fn go_from_the_list_into_the_text(&self) -> bool {
+        if self.common.focus.get_untracked() != Focus::Panel(PanelKind::Review) {
+            return true;
+        }
+        let is_reviewing = self.common.is_reviewing_untracked();
+        if is_reviewing {
             self.common.focus.set(Focus::Workbench);
         }
+        is_reviewing
     }
 
     /// Opens a comment where the caret is.

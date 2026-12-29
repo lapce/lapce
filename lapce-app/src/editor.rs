@@ -3632,7 +3632,7 @@ impl EditorData {
     }
 
     /// The top of the row that the caret is drawn in.
-    fn top_of_caret(&self) -> Option<f64> {
+    pub fn top_of_caret(&self) -> Option<f64> {
         let (offset, affinity) = self
             .cursor()
             .with_untracked(|cursor| (cursor.offset(), cursor.affinity()));

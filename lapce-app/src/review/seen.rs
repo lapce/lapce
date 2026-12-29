@@ -153,6 +153,18 @@ mod tests {
     }
 
     #[test]
+    fn a_line_that_is_written_anew_has_no_row_that_was_seen() {
+        let of = BufferId::next();
+        let [before, after] = ["one\nlong\n", "one\nother\n"].map(Rope::from);
+        let mut seen = Seen::default();
+        seen.follow([None, Some(((of, 1), &before))]);
+        seen.see(Side::Right, 1, 0, 2);
+        seen.follow([None, Some(((of, 2), &after))]);
+        seen.see(Side::Right, 1, 1, 2);
+        assert_eq!(seen.first_unseen(&[0..0, 1..2]), [None, Some((1, 0))]);
+    }
+
+    #[test]
     fn a_line_that_is_written_anew_is_unseen_and_the_others_stay_so() {
         let of = BufferId::next();
         let before = text(numbered(0..20));

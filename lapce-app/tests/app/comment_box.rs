@@ -1469,6 +1469,10 @@ pub fn u_brings_the_one_back_that_was_deleted_last() {
         lapce.type_keys(text);
         press(&mut lapce, "Escape");
     }
+    // They are listed by their numbers, which they get as they are written to the disk.
+    lapce.wait_until_app("their numbers", |lapce| {
+        kept(lapce).iter().all(|of| of.number.is_some())
+    });
     let ids = kept(&lapce).into_iter().map(|of| of.id).collect::<Vec<_>>();
     for i in [1, 2, 0] {
         let id = ids[i].clone();

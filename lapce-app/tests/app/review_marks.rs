@@ -9,13 +9,14 @@ use floem::{
     views::editor::visual_line::RVLine,
 };
 use lapce_app::{
+    command::LapceWorkbenchCommand,
     editor::{
         diff_rows::Side::{self, Left, Right},
         unified::DiffView,
     },
     panel::kind::PanelKind,
-    review::mark::Reviewed,
-    window_tab::Focus,
+    review::{mark::Reviewed, reviewed::Whole},
+    window_tab::{Focus, WindowTabData},
 };
 
 use crate::{
@@ -26,7 +27,7 @@ use crate::{
         files, go_to, kinds, line_height, open_changes, path_of, text, turn_off,
         wait_for_kind, wait_for_the_answer,
     },
-    review_on::{active, has_words, start, turn_on},
+    review_on::{active, has_words, send, start, turn_on},
     tests::{
         close_focused_editor, git_in, lapce_focus, read_first_tab,
         resized_window_layout, with_first_tab,
@@ -854,4 +855,298 @@ pub fn undo_in_a_box_takes_back_no_mark() {
     lapce.settle();
     assert_ne!(texts(&lapce), ["one"]);
     is_reviewed(&mut lapce, &[All, Open]);
+}
+
+/// Opens a file of the list and runs `then`, before anything of the file is known.
+fn open_and(
+    lapce: &mut Lapce,
+    name: &'static str,
+    then: impl Fn(&WindowTabData) + Send + 'static,
+) {
+    with_first_tab(lapce, move |tab| {
+        let Some(Ok(review)) = Effect::untrack(|| tab.review.review()) else {
+            panic!("no review");
+        };
+        let files = &review.files;
+        let file = files.iter().find(|file| file.diff.path().ends_with(name));
+        tab.review.open(file.unwrap());
+        then(tab);
+    });
+    wait_for_kind(lapce, name, true);
+    known(lapce);
+}
+
+/// As a key that is held presses it.
+pub fn r_waits_for_the_marks_of_a_file_that_has_just_opened() {
+    let mut lapce =
+        reading_a(files(&["a.txt", "b.txt", "c.txt"], &[]), DiffView::Unified);
+    open_and(&mut lapce, "b.txt", |tab| {
+        for _ in 0..5 {
+            tab.review.mark_change();
+        }
+    });
+    is_reviewed(&mut lapce, &[All, Open]);
+    assert_eq!(seat(&lapce).line, 150);
+    assert_eq!(note(&lapce), None);
+    open_and(&mut lapce, "c.txt", |tab| {
+        tab.review.go_to_next_open_change()
+    });
+    assert_eq!((name(&lapce).as_str(), seat(&lapce).line), ("c.txt", 150));
+    is_reviewed(&mut lapce, &[Open, Open]);
+    // It is not for another file, nor for the same one later.
+    open_and(&mut lapce, "a.txt", |tab| {
+        tab.review.mark_change();
+        let Some(Ok(review)) = Effect::untrack(|| tab.review.review()) else {
+            panic!("no review");
+        };
+        tab.review.open(&review.files[2]);
+        tab.review.open(&review.files[0]);
+    });
+    is_reviewed(&mut lapce, &[Open, Open]);
+    open(&mut lapce, "c.txt");
+    is_reviewed(&mut lapce, &[Open, Open]);
+}
+
+/// Neither is what git or a reader of lines takes for a text of lines, and both are shown as one.
+pub fn a_text_with_a_nul_or_with_old_line_ends_is_reviewed_by_its_lines() {
+    let cr = |second: &str| format!("a\r{second}\rc\r");
+    let nul = |last: &str| format!("one\n\0\n{last}\n");
+    let fixture = Fixture::new()
+        .file("a_nul.txt", &nul("a"))
+        .file("b_cr.txt", &cr("b"))
+        .file("c.txt", "one\n")
+        .git(
+            "main",
+            &[
+                ("a_nul.txt", &nul("b")),
+                ("b_cr.txt", &cr("x")),
+                ("c.txt", "two\n"),
+            ],
+        );
+    let mut lapce = reading(fixture);
+    open(&mut lapce, "a_nul.txt");
+    for name_now in ["a_nul.txt", "b_cr.txt", "c.txt"] {
+        assert_eq!(name(&lapce), name_now);
+        known(&mut lapce);
+        is_reviewed(&mut lapce, &[Open]);
+        press(&mut lapce, "r");
+    }
+    assert_eq!(note(&lapce).as_deref(), Some("All 3 files are reviewed."));
+    let of = |lapce: &Lapce| {
+        ["a_nul.txt", "b_cr.txt", "c.txt"].map(|name| in_the_list(lapce, name))
+    };
+    assert_eq!(of(&lapce), [Some(All); 3]);
+    close_all(&mut lapce);
+    assert_eq!(of(&lapce), [Some(All); 3]);
+}
+
+fn in_the_list(lapce: &Lapce, name: &'static str) -> Option<Reviewed> {
+    read_first_tab(lapce, move |tab| {
+        let files = tab.common.marking.files.get_untracked().unwrap();
+        Effect::untrack(|| files.reviewed(name))
+    })
+}
+
+/// The list takes two files as not reviewed, which are larger than what it reads, and their
+/// differences show nothing that is left.
+pub fn r_goes_through_each_file_once_and_tells_what_is_left() {
+    let large = |fifth: &str, last: &str| {
+        // The long lines are among the hidden ones.
+        let many = format!("{}\n", "large ".repeat(1200)).repeat(300);
+        let few = numbered("few", 9);
+        format!("{few}{fifth}\n{few}{many}{few}{last}\n")
+    };
+    let (old, new) = (large("5", "end"), large("five", "the end"));
+    let names = ["a_large.txt", "b_large.txt"];
+    let mut fixture = Fixture::new().file("c.txt", "one\n");
+    for name in names {
+        fixture = fixture.file(name, &old);
+    }
+    let fixture = fixture.git(
+        "main",
+        &[(names[0], &new), (names[1], &new), ("c.txt", "two\n")],
+    );
+    let mut lapce = reading(fixture);
+    for name in names {
+        open(&mut lapce, name);
+        read_first_tab(&lapce, |tab| tab.main_split.turn_file(Whole::Mark));
+        is_reviewed(&mut lapce, &[All, All]);
+        write(&mut lapce, name, large("five", "end"));
+        is_reviewed(&mut lapce, &[All]);
+    }
+    open(&mut lapce, "c.txt");
+    lapce.wait_until_app("what the list takes them for", move |lapce| {
+        names.map(|name| in_the_list(lapce, name)) == [Some(Open); 2]
+    });
+    press(&mut lapce, "r");
+    lapce.wait_until_app("the note", |lapce| note(lapce).is_some());
+    lapce.settle();
+    assert_eq!(
+        note(&lapce).as_deref(),
+        Some(
+            "All reviewed but a_large.txt and 1 more, which have no lines to show."
+        )
+    );
+}
+
+/// The key comes before the list is told of another picture.
+pub fn a_picture_that_is_written_since_is_not_told_as_reviewed() {
+    let fixture = Fixture::new().file("a.txt", "one\n").git("main", &[]);
+    let folder = fixture.workspace().to_path_buf();
+    write_picture(&folder, "new.png", 1);
+    let mut lapce = reading(fixture);
+    open_from_the_list(&mut lapce, "new.png");
+    lapce.wait_until_app("the picture", is_open_without_text);
+    lapce.settle();
+    with_first_tab(&mut lapce, move |tab| {
+        write_picture(&folder, "new.png", 2);
+        tab.review.mark_change();
+    });
+    lapce.settle();
+    assert_eq!(note(&lapce), None);
+    assert_eq!(in_the_list(&lapce, "new.png"), Some(Open));
+    let words = "The file is reviewed.";
+    lapce.wait_until_app(words, move |lapce| {
+        read_first_tab(lapce, |tab| tab.review.mark_change());
+        note(lapce).as_deref() == Some(words)
+    });
+    assert_eq!(in_the_list(&lapce, "new.png"), Some(All));
+}
+
+pub fn u_goes_on_from_a_mark_that_is_there_no_more() {
+    let mut lapce = reading_a(files(&["a.txt"], &[]), DiffView::Unified);
+    press(&mut lapce, "r");
+    press(&mut lapce, "r");
+    is_reviewed(&mut lapce, &[All, All]);
+    lapce.click_node("CheckBox \"Change, line 150, reviewed\"");
+    is_reviewed(&mut lapce, &[All, Open]);
+    press(&mut lapce, "u");
+    is_reviewed(&mut lapce, &[Open, Open]);
+    press(&mut lapce, "u");
+    let words = "Nothing to undo.";
+    lapce.wait_until_app(words, move |lapce| note(lapce).as_deref() == Some(words));
+}
+
+pub fn r_does_nothing_from_the_panel_with_review_off() {
+    let mut lapce = reading_a(files(&["a.txt"], &[]), DiffView::Unified);
+    turn_off(&mut lapce);
+    let the_list = Focus::Panel(PanelKind::Review);
+    read_first_tab(&lapce, |tab| {
+        tab.panel.show_panel(&PanelKind::Review);
+        tab.common.focus.set(Focus::Panel(PanelKind::Review));
+    });
+    lapce.settle();
+    for key in ["r", "R"] {
+        match key {
+            "r" => press(&mut lapce, "r"),
+            _ => shift_r(&mut lapce),
+        }
+        assert_eq!(lapce_focus(&lapce), the_list, "{key}");
+        assert_eq!(note(&lapce), None, "{key}");
+    }
+}
+
+/// Through the files in the order of the list, after the last from the first, and at last back to
+/// what stands before the caret.
+pub fn r_goes_on_from_where_the_caret_is_and_round() {
+    let fixture = files(&["a.txt", "b.txt", "c.txt"], &[]);
+    let mut lapce = reading(fixture);
+    show_as(&mut lapce, DiffView::Unified);
+    open(&mut lapce, "b.txt");
+    put_caret_on(&mut lapce, Right, 150, 0);
+    known(&mut lapce);
+    let mut steps = Vec::new();
+    while note(&lapce).is_none() {
+        steps.push((name(&lapce), seat(&lapce).line));
+        assert!(steps.len() < 9, "{steps:?}");
+        press(&mut lapce, "r");
+        known(&mut lapce);
+    }
+    let wanted = [
+        ("b.txt", 150),
+        ("c.txt", 20),
+        ("c.txt", 150),
+        ("a.txt", 20),
+        ("a.txt", 150),
+        ("b.txt", 20),
+    ];
+    let wanted = wanted.map(|(name, line)| (name.to_string(), line));
+    assert_eq!(steps, wanted);
+}
+
+/// With one file there is no other to go round by.
+pub fn r_goes_back_to_a_change_before_the_caret() {
+    let mut lapce = reading_a(files(&["a.txt"], &[]), DiffView::Unified);
+    put_caret_on(&mut lapce, Right, 150, 0);
+    press(&mut lapce, "r");
+    is_reviewed(&mut lapce, &[Open, All]);
+    assert_eq!(seat(&lapce).line, 20);
+}
+
+/// The other file comes before the mark is made.
+pub fn r_does_not_go_on_from_a_file_that_was_left() {
+    let mut lapce =
+        reading_a(files(&["a.txt", "b.txt", "c.txt"], &[]), DiffView::Unified);
+    press(&mut lapce, "r");
+    is_reviewed(&mut lapce, &[All, Open]);
+    with_first_tab(&mut lapce, |tab| {
+        tab.review.mark_change();
+        let Some(Ok(review)) = Effect::untrack(|| tab.review.review()) else {
+            panic!("no review");
+        };
+        tab.review.open(&review.files[2]);
+    });
+    wait_for_kind(&mut lapce, "c.txt", true);
+    lapce.wait_until_app("the mark", |lapce| {
+        in_the_list(lapce, "a.txt") == Some(All)
+    });
+    lapce.settle();
+    assert_eq!((name(&lapce).as_str(), seat(&lapce).line), ("c.txt", 20));
+}
+
+/// Whether a line of the new side was in sight.
+fn was_seen(lapce: &Lapce, line: usize) -> bool {
+    read_first_tab(lapce, move |tab| {
+        let marks = Effect::untrack(|| active_diff(tab).marks()).unwrap();
+        let line = line - 1..line;
+        marks.with_seen(|seen| seen.first_unseen(&[0..0, line])[1].is_none())
+    })
+}
+
+pub fn what_a_view_goes_past_was_not_in_sight() {
+    let mut lapce = reading(files(&["a.txt"], &[]));
+    show_as(&mut lapce, DiffView::FullFile);
+    open_and(&mut lapce, "a.txt", |tab| {
+        active_diff(tab).go_to_line(Right, 149);
+    });
+    assert_eq!(seat(&lapce).line, 150);
+    assert!(was_seen(&lapce, 150));
+    for line in [1, 5, 20] {
+        assert!(!was_seen(&lapce, line), "{line}");
+    }
+}
+
+pub fn nothing_is_marked_by_a_key_with_review_off() {
+    let fixture = files(&["a.txt"], &[]);
+    write_picture(&fixture.workspace(), "new.png", 1);
+    let mut lapce = reading_a(fixture, DiffView::SideBySide);
+    lapce.focus_editor();
+    turn_off(&mut lapce);
+    for command in [
+        LapceWorkbenchCommand::MarkChange,
+        LapceWorkbenchCommand::MarkFunction,
+        LapceWorkbenchCommand::MarkFile,
+    ] {
+        press(&mut lapce, "Escape");
+        assert_eq!(note(&lapce), None);
+        send(&mut lapce, command);
+        lapce.settle();
+        let words = "Changes are marked while Review is on.";
+        assert_eq!(note(&lapce).as_deref(), Some(words));
+        assert_eq!(in_the_list(&lapce, "a.txt"), Some(Open));
+    }
+    open_from_the_list(&mut lapce, "new.png");
+    lapce.wait_until_app("the picture", is_open_without_text);
+    lapce.settle();
+    assert!(!sees(&mut lapce, "Button \"Mark File as Reviewed\""));
 }

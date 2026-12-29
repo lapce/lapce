@@ -22,8 +22,10 @@ pub mod reviewed;
 pub mod seen;
 
 use std::{
+    cell::RefCell,
     collections::{BTreeSet, HashMap},
     path::{Path, PathBuf},
+    rc::Rc,
     sync::Arc,
 };
 
@@ -44,6 +46,7 @@ use self::{
     comment::About,
     commented::CommentedWork,
     listed::ListedComments,
+    mark_steps::MarkStep,
     turn::{Compared, DiffOrigin},
 };
 use crate::{
@@ -95,6 +98,10 @@ pub struct ReviewData {
     is_answered: RwSignal<bool>,
     /// One that waits for the list.
     step: RwSignal<Option<Step>>,
+    /// What a key asked for in the file of this path, till it is told what is reviewed there.
+    asked: RwSignal<Option<(PathBuf, MarkStep)>>,
+    /// The names of the files that the last step of a person has gone through by itself.
+    passed: Rc<RefCell<Vec<String>>>,
     active_file: Memo<Option<PathBuf>>,
     main_split: MainSplitData,
     proxy: ProxyRpcHandler,
@@ -168,6 +175,8 @@ impl ReviewData {
             review,
             is_answered: cx.create_rw_signal(false),
             step: cx.create_rw_signal(None),
+            asked: cx.create_rw_signal(None),
+            passed: Rc::default(),
             active_file,
             proxy: main_split.common.proxy.clone(),
             main_split,

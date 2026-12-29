@@ -2,14 +2,14 @@
 
 use std::ops::Range;
 
-use floem::reactive::{Effect, SignalGet, SignalWith};
+use floem::reactive::{
+    Effect, Scope, SignalGet, SignalTrack, SignalUpdate, SignalWith,
+};
 use lapce_core::{buffer::rope_text::RopeText, cursor::Cursor, units::Function};
 use lapce_rpc::source_control::ReviewFile;
 
 use super::{
-    ReviewData, Step,
-    all_marks::AllGiven,
-    beside,
+    ReviewData, Step, beside,
     diff_marks::{DiffMarks, lines_of},
     done::Done,
     mark::{Lines, Reviewed},
@@ -25,6 +25,14 @@ use crate::{
     },
     main_split::MainSplitData,
 };
+
+/// What a key does with the changes that are to be reviewed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MarkStep {
+    Change,
+    Function,
+    Next,
+}
 
 /// The changes that a person is at.
 #[derive(Clone)]
@@ -205,17 +213,71 @@ impl ReviewData {
         is_reviewing
     }
 
+    /// Does what a key asked for in a file of the list once it is told what is reviewed there.
+    /// Another key does not come behind it, and it ends as another file comes to the front.
+    pub fn follow_asked(&self, cx: Scope) {
+        let review = self.clone();
+        cx.create_effect(move |_| {
+            let Some((path, step)) = review.asked.get() else {
+                return;
+            };
+            let main_split = &review.main_split;
+            main_split.active_editor.track();
+            let diff = main_split.active_diff();
+            if !main_split.common.is_reviewing()
+                || main_split.active_path().as_ref() != Some(&path)
+            {
+                review.asked.set(None);
+                return;
+            }
+            // It is one as soon as its text is there.
+            let Some(diff) = diff else {
+                return;
+            };
+            let to = review.clone();
+            diff.once_shown(move || {
+                if to.asked.get_untracked().is_some() {
+                    to.asked.set(None);
+                    to.take_step(step);
+                }
+            });
+        });
+    }
+
+    /// Whether `step` waits for the file in front, of which nothing is told yet.
+    fn waits(&self, step: MarkStep) -> bool {
+        let is_told = match Effect::untrack(|| self.main_split.active_diff()) {
+            Some(diff) => Effect::untrack(|| diff.is_told()),
+            None => {
+                let editor = self.main_split.active_editor.get_untracked();
+                self.active_in_list().is_none()
+                    || editor.is_none_or(|of| of.doc().loaded.get_untracked())
+            }
+        };
+        if !is_told && self.asked.with_untracked(Option::is_none) {
+            let path = self.main_split.active_path();
+            self.asked.set(path.map(|path| (path, step)));
+        }
+        !is_told
+    }
+
+    fn take_step(&self, step: MarkStep) {
+        match step {
+            MarkStep::Change => self.mark_change(),
+            MarkStep::Function => self.mark_function(),
+            MarkStep::Next => self.go_to_next_open_change(),
+        }
+    }
+
     /// Marks the change that the caret is at, and goes to the next one that is not reviewed. Where
     /// something of it was not in sight yet it goes there, and marks nothing.
     pub fn mark_change(&self) {
-        if !self.can_mark() {
+        if !self.can_mark() || self.waits(MarkStep::Change) {
             return;
         }
+        self.passed.take();
         let here = self.main_split.marks_here();
-        let has_lines = here.as_ref().is_some_and(|here| {
-            !Effect::untrack(|| here.marks.reviewed()).is_empty()
-        });
-        if !has_lines && self.is_open_without_lines() {
+        if self.is_open_without_lines() {
             return self.mark_file();
         }
         let Some(here) = here else {
@@ -237,7 +299,8 @@ impl ReviewData {
     /// Whether the active difference, which has no changed lines, is known to be not reviewed.
     fn is_open_without_lines(&self) -> bool {
         Effect::untrack(|| {
-            let name = self.main_split.active_diff()?.name_in_review()?;
+            let diff = self.main_split.active_diff()?;
+            let name = diff.name_in_review().filter(|_| diff.is_without_lines())?;
             let files = self.main_split.common.marking.files.get()?;
             files.reviewed(&name)
         })
@@ -246,9 +309,10 @@ impl ReviewData {
 
     /// Marks what has changed in the function that the caret is in, seen or not, and goes on.
     pub fn mark_function(&self) {
-        if !self.can_mark() {
+        if !self.can_mark() || self.waits(MarkStep::Function) {
             return;
         }
+        self.passed.take();
         let here = self.main_split.marks_here();
         let is_on_a_change = here.as_ref().is_some_and(|here| !here.at.is_empty());
         let Some(function) = self.main_split.function_here() else {
@@ -275,19 +339,24 @@ impl ReviewData {
         let Some(diff) = Effect::untrack(|| self.main_split.active_diff()) else {
             return;
         };
+        self.passed.take();
         let review = self.clone();
         let of = diff.clone();
         let name = Effect::untrack(|| diff.name_in_review());
-        diff.act_on_file(Whole::Mark, move || {
-            if review.is_active(&of) {
+        diff.act_on_file(Whole::Mark, move |is_done| {
+            if is_done && review.is_active(&of, name.as_deref()) {
                 review.go_to_an_open_file(Vec::from_iter(name));
             }
         });
     }
 
-    fn is_active(&self, diff: &DiffEditorData) -> bool {
+    /// Whether the file of this name is in front, in `diff`. That can show another one by now.
+    fn is_active(&self, diff: &DiffEditorData, name: Option<&str>) -> bool {
         let active = Effect::untrack(|| self.main_split.active_diff());
-        active.is_some_and(|active| active.id == diff.id)
+        active.is_some_and(|active| {
+            active.id == diff.id
+                && Effect::untrack(|| active.name_in_review()).as_deref() == name
+        })
     }
 
     fn mark_and_go_on(&self, here: &Here, lines: [Lines; 2], next: usize) {
@@ -295,7 +364,7 @@ impl ReviewData {
         let (diff, marks) = (here.diff.clone(), here.marks.clone());
         here.marks.act(lines, Whole::Mark, move |given| {
             commented.has_marked(given);
-            if review.is_active(&diff) {
+            if review.is_active(&diff, Some(marks.name())) {
                 review.go_on(&diff, &marks, next);
             }
         });
@@ -303,10 +372,30 @@ impl ReviewData {
 
     /// Goes to the next change that is not reviewed, after the caret and then in all files.
     pub fn go_to_next_open_change(&self) {
+        if self.waits(MarkStep::Next) {
+            return;
+        }
+        self.passed.take();
         match self.main_split.marks_here() {
             Some(here) => self.go_on(&here.diff, &here.marks, here.at.end),
             None => self.go_to_an_open_file(Vec::new()),
         }
+    }
+
+    /// Goes on from a file that a step of a person has come through, which has nothing left. The
+    /// list can take it for one that is not reviewed: the step comes there once.
+    pub fn leave_reviewed(&self, name: String) {
+        let active =
+            Effect::untrack(|| self.main_split.active_diff()?.name_in_review());
+        if active.as_ref() == Some(&name) {
+            self.passed.borrow_mut().push(name);
+            self.go_to_an_open_file(Vec::new());
+        }
+    }
+
+    fn has_passed(&self, file: &ReviewFile) -> bool {
+        let name = Effect::untrack(|| self.name_of(file.diff.path()));
+        name.is_some_and(|name| self.passed.borrow().contains(&name))
     }
 
     /// Goes to the first change from `from` on that is not reviewed, or to another file with one.
@@ -364,6 +453,7 @@ impl ReviewData {
             // One whose marks are not known yet goes on by itself if nothing is open.
             if !is_here
                 && !self.is_reviewed(file, &marked)
+                && !self.has_passed(file)
                 && let Some(diff) = self.open(file)
             {
                 return diff.start_at_open();
@@ -376,9 +466,10 @@ impl ReviewData {
                 return diff.show_change(&changes.all()[n]);
             }
         }
-        let left = files
-            .iter()
-            .filter(|file| file.is_repository && !self.is_reviewed(file, &marked));
+        let left = files.iter().filter(|file| {
+            (file.is_repository || self.has_passed(file))
+                && !self.is_reviewed(file, &marked)
+        });
         let names = left
             .filter_map(|file| Effect::untrack(|| self.name_of(file.diff.path())));
         let has_comments = self.commented.comments.with_untracked(|comments| {
@@ -401,6 +492,7 @@ impl ReviewData {
         else {
             return;
         };
+        self.passed.take();
         let review = self.clone();
         let mut marked = names.to_vec();
         files.act_on_files(names, Whole::Mark, move |came| {
@@ -414,7 +506,18 @@ impl ReviewData {
     pub fn undo(&self) {
         while let Some(done) = self.commented.take_last_done() {
             match done {
-                Done::Marked(given) => return self.take_back(given),
+                Done::Marked(given) => {
+                    let files = &self.main_split.common.marking.files;
+                    let Some(files) = files.get_untracked() else {
+                        return;
+                    };
+                    let review = self.clone();
+                    return files.take_back(given, move |was_there| {
+                        if !was_there {
+                            review.undo();
+                        }
+                    });
+                }
                 Done::Deleted(comment, texts) => {
                     // It can have been brought back at its place.
                     if self.commented.restore(&comment, &texts) {
@@ -424,11 +527,5 @@ impl ReviewData {
             }
         }
         self.tell(Why::NothingToUndo);
-    }
-
-    fn take_back(&self, given: AllGiven) {
-        if let Some(files) = self.main_split.common.marking.files.get_untracked() {
-            files.take_back(given, || {});
-        }
     }
 }
