@@ -750,6 +750,7 @@ pub(crate) fn changed_files(
         of_kept.filter(|change| is_taken_as_unchanged(&index, change.path())),
     );
     changes.sort_by(|a, b| a.path().cmp(b.path()));
+    join_those_of_one_path(&mut changes);
     let unpaired = unpaired(files, &changes);
     let is_seen = unpaired == seen.unpaired && {
         let old_files = unpaired.iter().filter_map(|side| match side {
@@ -1238,6 +1239,34 @@ fn count_same_text(files: &WorkspaceRepository, change: &Change) -> Result<Count
 /// As git has it.
 fn is_binary(text: &[u8]) -> bool {
     text.iter().take(8000).any(|byte| *byte == 0)
+}
+
+/// Makes one change of a deleted file and a repository in its place, or of the other way round. They
+/// have two names for libgit2, as that of a repository ends in a slash.
+fn join_those_of_one_path(changes: &mut Vec<Change>) {
+    changes.dedup_by(|second, first| {
+        let kinds = (first.kind, second.kind);
+        let is_joined = first.path() == second.path()
+            && matches!(
+                kinds,
+                (Kind::Deleted, Kind::Added) | (Kind::Added, Kind::Deleted)
+            );
+        if is_joined {
+            if second.kind == Kind::Deleted {
+                std::mem::swap(first, second);
+            }
+            *first = Change {
+                at: None,
+                kind: Kind::Modified,
+                old: first.old.take(),
+                new: second.new.take(),
+                is_repository: second.is_repository,
+                kept: second.kept,
+                modes: (first.modes.0, second.modes.1),
+            };
+        }
+        is_joined
+    });
 }
 
 /// Counts the lines of a file that libgit2 has no patch of: one that has become a link, or was one.
@@ -2573,6 +2602,34 @@ mod tests {
             }),
             "{review:?}"
         );
+    }
+
+    #[test]
+    fn a_repository_in_the_place_of_a_file_is_one_entry() {
+        for has_modes in [true, false] {
+            let mut repo = match has_modes {
+                true => Repo::with(&["a.txt", "b"]),
+                false => without_modes(&["a.txt", "b"]),
+            };
+            repo.remove("b");
+            repo.git(&["init", "-q", "b"]);
+            repo.write("b/in.txt", "in\n");
+            repo.git(&["-C", "b", "add", "in.txt"]);
+            repo.git(&["-C", "b", "commit", "-q", "-m", "in"]);
+            let commit = repo.git(&["-C", "b", "rev-parse", "HEAD"]);
+            for is_staged in [false, true] {
+                if is_staged {
+                    repo.git(&["add", "b"]);
+                }
+                let review = repo.against("HEAD");
+                let [file] = &review.files[..] else {
+                    panic!("staged {is_staged}, modes {has_modes}: {review:?}");
+                };
+                assert_eq!(file.diff.kind(), FileDiffKind::Modified);
+                assert!(file.is_repository);
+                assert_eq!(file.texts.as_ref().unwrap()[1], Some(commit.clone()));
+            }
+        }
     }
 
     /// As it is on Windows, where the disk has no modes.

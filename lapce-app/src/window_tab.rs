@@ -3280,7 +3280,12 @@ impl WindowTabData {
             typ: lsp_types::MessageType::INFO,
             message: ReadOnly::InReview.words().to_string(),
         };
-        self.show_message("Review Changes", &message);
+        let is_told = self.messages.with_untracked(|all| {
+            all.iter().any(|of| of.message.message == message.message)
+        });
+        if !is_told {
+            self.show_message("Review Changes", &message);
+        }
     }
 
     /// Chooses the view of the differences, unless the active one has one alone.

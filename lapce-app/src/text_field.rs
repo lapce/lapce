@@ -3,10 +3,13 @@ use std::{cell::RefCell, ops::Range, rc::Rc};
 use floem::{
     AnyView, IntoView,
     accesskit::Role,
-    event::listener,
+    event::{
+        EventCallbackConfig, EventPropagation, ImeEvent, KeyEvent, Phases, listener,
+    },
     menu::Menu,
     reactive::{RwSignal, SignalGet, SignalUpdate},
     style::{CursorColor, CursorStyle, SelectionColor},
+    ui_events::keyboard::{Key, NamedKey},
     views::{Decorators, TextArea, TextFieldHandle, TextInput},
 };
 use lapce_core::command::EditCommand;
@@ -27,7 +30,60 @@ pub struct TextField {
     common: Rc<CommonData>,
     is_multiline: bool,
     begins_at_end: bool,
+    composed: Option<Composed>,
     selection: Option<LastSelection>,
+}
+
+/// What an input method composes in a field, which has it in no text yet. A field that is taken away
+/// has nobody to tell, so what ends with it asks here.
+#[derive(Clone, Default)]
+pub struct Composed(Rc<RefCell<Option<Composition>>>);
+
+struct Composition {
+    /// The text of the field with what is composed.
+    text: String,
+    /// The text without it, while the field can still tell that what was selected has gone for it. It
+    /// tells that before the next key.
+    to_come: Option<String>,
+}
+
+impl Composed {
+    /// The text of the field with what is composed in it, if anything is.
+    pub fn take(&self) -> Option<String> {
+        self.0.take().map(|composition| composition.text)
+    }
+
+    fn compose(&self, field: &TextFieldHandle, composed: &str) {
+        let composition = (!composed.is_empty()).then(|| {
+            let (mut around, selected) = (field.text(), field.selection());
+            let at = selected.start;
+            around.replace_range(selected, "");
+            let mut text = around.clone();
+            text.insert_str(at, composed);
+            let to_come = Some(around);
+            Composition { text, to_come }
+        });
+        self.0.replace(composition);
+    }
+
+    /// The field has the key `key` now, or something else that a person asks for.
+    fn is_asked(&self, key: Option<&Key>) {
+        // The field drops then what is composed, and tells nobody.
+        if key == Some(&Key::Named(NamedKey::Escape)) {
+            self.0.take();
+        }
+        if let Some(composition) = &mut *self.0.borrow_mut() {
+            composition.to_come = None;
+        }
+    }
+
+    /// The field has the text `now`. A selection goes as the composition in its place begins, and any
+    /// other change ends that.
+    fn follow(&self, now: &str) {
+        self.0.borrow_mut().take_if(|composition| {
+            composition.to_come.take().is_none_or(|text| text != now)
+        });
+    }
 }
 
 /// The selection of a field that was taken away, for the one that goes on in its place.
@@ -63,6 +119,7 @@ impl TextField {
             common,
             is_multiline: false,
             begins_at_end: false,
+            composed: None,
             selection: None,
         }
     }
@@ -79,6 +136,12 @@ impl TextField {
         self
     }
 
+    /// Tells `composed` of what an input method composes in it.
+    pub fn composes_in(mut self, composed: Composed) -> Self {
+        self.composed = Some(composed);
+        self
+    }
+
     /// Goes on with the selection of the field before it, and leaves its own there at its end.
     pub fn goes_on_with(mut self, selection: LastSelection) -> Self {
         self.selection = Some(selection);
@@ -91,16 +154,27 @@ impl IntoView for TextField {
     type Intermediate = AnyView;
 
     fn into_intermediate(self) -> AnyView {
+        let composed = self.composed.unwrap_or_default();
+        // The letters of a field that this one takes the place of are not in this one.
+        composed.take();
+        let of_change = composed.clone();
+        let of_key = composed.clone();
+        let of_command = composed.clone();
+        let on_change = self.on_change;
+        let on_change = move |now: String| {
+            of_change.follow(&now);
+            on_change(now);
+        };
         let (field, handle, role) = if self.is_multiline {
             let area = TextArea::new(self.text)
-                .on_change(self.on_change)
+                .on_change(on_change)
                 .placeholder(self.name)
                 .rows(1);
             let handle = area.handle();
             (area.into_any(), handle, Role::MultilineTextInput)
         } else {
             let input = TextInput::new(self.text)
-                .on_change(self.on_change)
+                .on_change(on_change)
                 .placeholder(self.name);
             let handle = input.handle();
             (input.into_any(), handle, Role::TextInput)
@@ -116,14 +190,41 @@ impl IntoView for TextField {
         let name = self.name;
         let id = field.id();
         let keyboard_focus = common.keyboard_focus;
-        let edit: Rc<dyn Fn(EditCommand)> =
-            Rc::new(move |command| run_edit(&handle, command));
+        let edit: Rc<dyn Fn(EditCommand)> = Rc::new(move |command| {
+            of_command.is_asked(None);
+            run_edit(&handle, command)
+        });
         focus_target_view(
             field,
             common.focus_targets,
             self.target,
             role,
             move || name.to_string(),
+        )
+        // Before the field, which keeps it to itself.
+        .on_event_with_config(
+            listener::ImePreedit,
+            EventCallbackConfig {
+                phases: Phases::TARGET | Phases::CAPTURE,
+                ..Default::default()
+            },
+            move |_, event| {
+                if let ImeEvent::Preedit { text, .. } = event {
+                    composed.compose(&handle, text);
+                }
+                EventPropagation::Continue
+            },
+        )
+        .on_event_with_config(
+            listener::KeyDown,
+            EventCallbackConfig {
+                phases: Phases::TARGET | Phases::CAPTURE,
+                ..Default::default()
+            },
+            move |_, KeyEvent { event, .. }| {
+                of_key.is_asked(Some(&event.key));
+                EventPropagation::Continue
+            },
         )
         .on_event_cont(listener::FocusGained, move |_, _| {
             keyboard_focus.set(Some(FocusedField::new(id, edit.clone())));

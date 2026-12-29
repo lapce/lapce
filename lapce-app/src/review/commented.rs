@@ -30,7 +30,7 @@ use crate::{
         diff_rows::Side,
         unified::Table,
     },
-    text_field::LastSelection,
+    text_field::{Composed, LastSelection},
 };
 
 /// The piece of work of a window tab and its comments, which editors ask for theirs.
@@ -84,6 +84,8 @@ pub struct OpenComment {
     comment: Comment,
     is_new: bool,
     comments: WorkComments,
+    /// What an input method composes in its box.
+    pub composed: Composed,
     /// Of its box, which is made anew as the file turns into its difference.
     pub selection: LastSelection,
 }
@@ -111,8 +113,11 @@ impl OpenComment {
         }
     }
 
-    /// One that was emptied is deleted. A new one has nothing to bring back.
+    /// One that was emptied is deleted, and what is composed in it is kept. A new one has nothing to bring back.
     fn end(&self) {
+        if let Some(text) = self.composed.take() {
+            self.set_text(text);
+        }
         self.comments.change(self.id(), |kept| {
             if kept.is_deleted || !kept.text.trim().is_empty() {
                 return;
@@ -225,6 +230,7 @@ impl CommentedWork {
             comment,
             is_new,
             comments,
+            composed: Composed::default(),
             selection: LastSelection::default(),
         }));
     }
@@ -705,6 +711,7 @@ impl CommentsShown {
         is_selection: bool,
     ) -> Result<(), NoComment> {
         let both = editor.doc().both();
+        let last = lines.end.saturating_sub(1);
         let mut about = match (&both, editor.diff_rows()) {
             (Some(both), _) => on_sides(&both.table, lines),
             (None, None) => vec![(Side::Right, lines)],
@@ -756,6 +763,7 @@ impl CommentsShown {
         if !editor.common.is_reviewing_untracked() {
             return Err(NoComment::NotInReview);
         }
+        editor.hold_line(last);
         self.write(about, editor.id())
     }
 
