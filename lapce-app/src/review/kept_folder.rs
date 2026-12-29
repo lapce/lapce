@@ -677,11 +677,13 @@ mod tests {
         let disk = tempfile::tempdir().unwrap();
         let folder = folder_in(disk.path());
         let [work, near, far] = ["work", "near", "far"].map(branch);
+        // The numbers go by the time at which each was written.
+        let one = comment("one", "a");
         let mut deleted = comment("deleted", "b");
         deleted.delete();
         let mut later = comment("later", "b");
         later.written += 3_600_000;
-        let of_near = [comment("one", "a"), deleted, later];
+        let of_near = [one, deleted, later];
         join(&folder, &near, &of_near, &texts(&["a", "b"])).unwrap();
         join(&folder, &far, &[comment("far", "a")], &texts(&["a"])).unwrap();
         let steps = [

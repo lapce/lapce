@@ -23,6 +23,8 @@ struct Inner {
     /// The windows in which an input method composes.
     composing: RefCell<HashSet<WindowId>>,
     waiting: RefCell<Option<Box<dyn FnOnce()>>>,
+    acts: Cell<u64>,
+    presses: Cell<u64>,
 }
 
 impl Typing {
@@ -32,6 +34,8 @@ impl Typing {
             pause: Cell::default(),
             composing: RefCell::default(),
             waiting: RefCell::default(),
+            acts: Cell::default(),
+            presses: Cell::default(),
         }))
     }
 
@@ -45,6 +49,29 @@ impl Typing {
         if let Some(last) = self.0.pause.replace(Some(pause)) {
             last.cancel();
         }
+    }
+
+    /// How often a key or a button of the mouse was pressed in any window, but for what
+    /// [`Self::leave_out`] was told of.
+    pub fn acts(&self) -> u64 {
+        self.0.acts.get()
+    }
+
+    /// How often one was pressed, whatever for. What a key sends while it is held is no press.
+    pub fn presses(&self) -> u64 {
+        self.0.presses.get()
+    }
+
+    pub fn act(&self, is_repeated: bool) {
+        self.0.acts.set(self.0.acts.get() + 1);
+        if !is_repeated {
+            self.0.presses.set(self.0.presses.get() + 1);
+        }
+    }
+
+    /// The press that was counted last is one of those that are not meant.
+    pub fn leave_out(&self) {
+        self.0.acts.set(self.0.acts.get().saturating_sub(1));
     }
 
     /// Whether an input method composes a text in `window`, however long it takes.

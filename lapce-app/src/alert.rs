@@ -247,6 +247,7 @@ pub fn alert_box(
                     // On an answer that has the focus it is that one's.
                     Key::Named(NamedKey::Enter)
                         if cx.phase == Phase::Target
+                            && !event.repeat
                             && enter_answers.get_untracked() =>
                     {
                         let first = buttons.with_untracked(|b| b.first().cloned());

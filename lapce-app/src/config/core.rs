@@ -26,4 +26,8 @@ pub struct CoreConfig {
         desc = "Match keyboard shortcuts by key position on a US keyboard, not by the character typed"
     )]
     pub shortcuts_by_position: bool,
+    #[field_names(
+        desc = "The folder that new worktrees go into, each by the name of its branch. Empty is the folder beside the repository's with \".worktrees\" after its name. An example is \"~/worktrees/{repository}\""
+    )]
+    pub worktrees_folder: String,
 }
