@@ -47,10 +47,12 @@ pub mod rename;
 mod restart;
 pub mod review;
 pub mod settings;
+mod short_name;
 pub mod snippet;
 pub mod source_control;
 pub mod status;
 mod stored_files;
+pub mod tab_name;
 pub mod terminal;
 #[cfg(feature = "test-support")]
 pub mod test_support;

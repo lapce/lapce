@@ -43,6 +43,7 @@ mod review_on;
 mod review_panel;
 mod settings_list;
 mod source_control;
+mod tab_names;
 mod terminal;
 mod tests;
 mod typed_shortcut;
