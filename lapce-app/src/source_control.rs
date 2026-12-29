@@ -11,6 +11,7 @@ use lapce_rpc::{RpcError, proxy::ProxyResponse, source_control::FileDiff};
 use crate::{
     command::CommandExecuted,
     keypress::{KeyPressFocus, condition::Condition},
+    text_field::Composed,
     window_tab::CommonData,
 };
 
@@ -23,6 +24,8 @@ pub struct SourceControlData {
     pub tags: RwSignal<im::Vector<String>>,
     /// The text of the field for the commit's message.
     pub message: RwSignal<String>,
+    /// What an input method composes in that field.
+    pub composed: Composed,
     /// Whether a commit is on its way that git has not answered.
     committing: RwSignal<bool>,
     pub common: Rc<CommonData>,
@@ -64,9 +67,15 @@ impl SourceControlData {
             branches: cx.create_rw_signal(im::Vector::new()),
             tags: cx.create_rw_signal(im::Vector::new()),
             message: cx.create_rw_signal(String::new()),
+            composed: Composed::new(cx),
             committing: cx.create_rw_signal(false),
             common,
         }
+    }
+
+    /// The message with what is composed in it, untracked.
+    pub fn message_to_keep(&self) -> String {
+        self.composed.put_in(self.message.get_untracked())
     }
 
     /// Commits the ticked files. The message stays in its field until git has made the commit.

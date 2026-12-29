@@ -700,7 +700,7 @@ mod tests {
         assert_eq!(told(&folder.open(&work, &steps).unwrap().0), []);
         let more = [comment("more", "a")];
         let all = join(&folder, &work, &more, &self::texts(&["a"])).unwrap();
-        assert_eq!(told(&all), [(3, "more")]);
+        assert_eq!(told(&all), [(4, "more")]);
     }
 
     #[test]

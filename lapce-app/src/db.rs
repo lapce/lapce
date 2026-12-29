@@ -16,7 +16,7 @@ use crate::{
     id::WindowTabId,
     kept_texts::{KeptTexts, Place},
     main_split::SplitInfo,
-    panel::{data::PanelOrder, kind::PanelKind},
+    panel::data::{PanelOrder, add_new_panels},
     stored_files::StoredFiles,
     unsaved_tabs::{Tabs, Unsaved},
     window::WindowInfo,
@@ -339,14 +339,7 @@ impl LapceDb {
         let path = self.folder.join(PANEL_ORDERS);
         let mut panel_orders: PanelOrder = self.files.read(&path)?;
 
-        use strum::IntoEnumIterator;
-        for kind in PanelKind::iter() {
-            if kind.position(&panel_orders).is_none() {
-                let panels =
-                    panel_orders.entry(kind.default_position()).or_default();
-                panels.push_back(kind);
-            }
-        }
+        add_new_panels(&mut panel_orders);
 
         Ok(panel_orders)
     }

@@ -312,6 +312,48 @@ pub fn a_commit_message_is_there_after_a_restart_until_its_commit() {
     assert_eq!(commit_message(&restarted(lapce)), "");
 }
 
+pub fn what_is_composed_in_the_commit_box_is_kept_by_a_quit() {
+    use winit::event::Ime;
+    let compose = |lapce: &mut Lapce, text: &str| {
+        let end = text.len();
+        lapce.send_ime(Ime::Preedit(text.to_string(), Some((end, end))));
+        lapce.settle();
+    };
+    let restarted = |mut lapce: Lapce| {
+        crate::quit::quit(&mut lapce);
+        crate::quit::wait_ended(&mut lapce);
+        crate::tests::restart(lapce)
+    };
+    let (mut lapce, the_box) = with_box(Fixture::new());
+    click_the_box(&mut lapce, the_box);
+    lapce.type_text("fix not");
+    for _ in 0..3 {
+        lapce.press_key("ArrowLeft", &["shift"]);
+    }
+    compose(&mut lapce, "n");
+    compose(&mut lapce, "ni");
+    let mut lapce = restarted(lapce);
+    assert_eq!(commit_message(&lapce), "fix ni");
+
+    // Letters that were dropped, and those of a text that has gone, are not.
+    let the_box = lapce.node_bounds("MultilineTextInput \"Commit Message\"");
+    click_the_box(&mut lapce, the_box);
+    compose(&mut lapce, "hao");
+    lapce.press_key("Escape", &[]);
+    lapce.settle();
+    let mut lapce = restarted(lapce);
+    assert_eq!(commit_message(&lapce), "fix ni");
+    let the_box = lapce.node_bounds("MultilineTextInput \"Commit Message\"");
+    click_the_box(&mut lapce, the_box);
+    compose(&mut lapce, "hao");
+    with_first_tab(&mut lapce, |tab| {
+        use floem::reactive::SignalUpdate;
+        tab.source_control.message.set(String::new());
+    });
+    lapce.settle();
+    assert_eq!(commit_message(&restarted(lapce)), "");
+}
+
 /// floem gives its focus to a label that is clicked, which has no use for keys.
 pub fn a_click_beside_the_commit_box_leaves_the_keys_to_it() {
     let mut lapce = Lapce::start(repository_to_commit_in());

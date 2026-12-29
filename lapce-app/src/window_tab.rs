@@ -46,8 +46,8 @@ use lapce_rpc::{
     disk::Overwrite,
     file::{Naming, PathObject},
     plugin::PluginId,
-    proxy::{ProxyResponse, ProxyRpcHandler, ProxyStatus},
-    source_control::{FileDiff, HEAD, INDEX, ReviewBase},
+    proxy::{PathRequest, ProxyResponse, ProxyRpcHandler, ProxyStatus},
+    source_control::{FileDiff, HEAD, INDEX, ListedWork, ReviewBase},
     terminal::TermId,
 };
 use lsp_types::{
@@ -278,6 +278,8 @@ pub struct WindowTabData {
     pub source_control: SourceControlData,
     pub review: ReviewData,
     pub all_work: AllWorkData,
+    /// Whether it is the tab that its window shows.
+    pub is_in_front: RwSignal<bool>,
     pub rename: RenameData,
     pub global_search: GlobalSearchData,
     pub call_hierarchy_data: CallHierarchyData,
@@ -725,6 +727,7 @@ impl WindowTabData {
             source_control,
             review,
             all_work,
+            is_in_front: cx.create_rw_signal(false),
             plugin,
             rename,
             global_search,
@@ -795,6 +798,20 @@ impl WindowTabData {
             window_tab_data
                 .review
                 .list_comments(cx, move || shown.get());
+        }
+
+        {
+            let panel = window_tab_data.panel.clone();
+            let review = window_tab_data.review.clone();
+            let is_tab_in_front = window_tab_data.is_in_front;
+            let is_window_in_front =
+                window_tab_data.common.window_common.is_in_front;
+            window_tab_data.all_work.ask_while(cx, move || {
+                let is_seen = panel.is_panel_shown(&PanelKind::Branches, true)
+                    && is_tab_in_front.get()
+                    && is_window_in_front.get();
+                is_seen.then(|| review.chosen_bases())
+            });
         }
 
         window_tab_data.main_split.turn_what_is_in_sight();
@@ -1491,6 +1508,9 @@ impl WindowTabData {
             ToggleSourceControlFocus => {
                 self.toggle_panel_focus(PanelKind::SourceControl);
             }
+            ToggleBranchesFocus => {
+                self.toggle_panel_focus(PanelKind::Branches);
+            }
             ToggleReviewFocus => {
                 self.toggle_panel_focus(PanelKind::Review);
             }
@@ -1521,6 +1541,9 @@ impl WindowTabData {
             }
             ToggleSourceControlVisual => {
                 self.toggle_panel_visual(PanelKind::SourceControl);
+            }
+            ToggleBranchesVisual => {
+                self.toggle_panel_visual(PanelKind::Branches);
             }
             ToggleReviewVisual => {
                 self.toggle_panel_visual(PanelKind::Review);
@@ -2700,6 +2723,7 @@ impl WindowTabData {
                 | PanelKind::Search
                 | PanelKind::Plugin
                 | PanelKind::SourceControl
+                | PanelKind::Branches
                 | PanelKind::Review
                 | PanelKind::Terminal),
             ) => Focus::Panel(*kind),
@@ -2894,7 +2918,7 @@ impl WindowTabData {
                 })
                 .collect(),
             review_base: self.review.choice_untracked(),
-            commit_message: self.source_control.message.get_untracked(),
+            commit_message: self.source_control.message_to_keep(),
             reviewing: self.common.reviewing.get_untracked(),
             diff_view: Some(self.common.diff_view.get_untracked()),
         }
@@ -3158,6 +3182,16 @@ impl WindowTabData {
             self.show_message("Review Changes", &message);
             return;
         }
+        self.begin_review();
+    }
+
+    /// Has review on from the start, before git is looked at, and the keys in its list.
+    pub(crate) fn open_in_review(&self) {
+        self.begin_review();
+        self.common.focus.set(Focus::Panel(PanelKind::Review));
+    }
+
+    fn begin_review(&self) {
         let review = PanelKind::Review;
         let position = self.panel.panel_position(&review);
         let panel_before = position
@@ -3171,6 +3205,39 @@ impl WindowTabData {
         }
         self.common.reviewing.set(Some(Reviewing { panel_before }));
         self.panel.show_panel(&review);
+    }
+
+    /// Goes to the folder of `work`, which has it for this window as it is. Work without a worktree
+    /// has no folder to go to.
+    pub fn open_work(&self, work: &ListedWork, in_new_window: bool) {
+        if work.is_this_windows {
+            self.show_panel(PanelKind::Review);
+            return;
+        }
+        let Some(folder) = work.worktree.clone() else {
+            return;
+        };
+        let request = PathRequest::Path(folder.clone());
+        let tab = self.clone();
+        let send = self.scope.create_sender(move |is_there: bool| {
+            if is_there {
+                let workspace = tab.workspace.with_folder(folder);
+                let commands = tab.common.window_common.window_command;
+                commands.send(WindowCommand::GoToWorkspace {
+                    workspace,
+                    in_new_window,
+                });
+                return;
+            }
+            let message = ShowMessageParams {
+                typ: lsp_types::MessageType::WARNING,
+                message: format!("The folder {} is not there.", folder.display()),
+            };
+            tab.show_message("Branches and Pull Requests", &message);
+        });
+        self.common
+            .proxy
+            .read_dir(request, move |answer| send(answer.is_ok()));
     }
 
     /// `restores_panel`: the panel that Review took the place of is back, if Review is still in
@@ -3407,6 +3474,7 @@ impl WindowTabData {
             }
             PanelKind::Terminal
             | PanelKind::SourceControl
+            | PanelKind::Branches
             | PanelKind::Review
             | PanelKind::Search
             | PanelKind::FileExplorer => self.is_panel_focused(kind),
@@ -3463,7 +3531,7 @@ impl WindowTabData {
         }
     }
 
-    fn is_panel_focused(&self, kind: PanelKind) -> bool {
+    pub(crate) fn is_panel_focused(&self, kind: PanelKind) -> bool {
         // Moving between e.g. Search and Problems doesn't affect focus, so we need to also check
         // visibility.
         self.common.focus.get_untracked() == Focus::Panel(kind)

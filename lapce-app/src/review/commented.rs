@@ -42,6 +42,8 @@ pub struct CommentedWork {
     /// The last answer to the choice, which stays while there is no review.
     pub(super) review: RwSignal<Option<ReviewAnswer>>,
     open: RwSignal<Option<OpenComment>>,
+    /// What an input method composes in the box of the open one.
+    composed: Composed,
     /// The last things that a person did, which nobody is told of.
     pub(super) done: RwSignal<Vec<Done>>,
     /// The editor that the button for a new comment is in, and where.
@@ -150,6 +152,7 @@ impl CommentedWork {
             texts: cx.create_rw_signal(HashMap::new()),
             review: cx.create_rw_signal(None),
             open: cx.create_rw_signal(None),
+            composed: Composed::new(cx),
             done: cx.create_rw_signal(Vec::new()),
             button: cx.create_rw_signal(None),
         }
@@ -234,7 +237,7 @@ impl CommentedWork {
             comment,
             is_new,
             comments,
-            composed: Composed::default(),
+            composed: self.composed,
             selection: LastSelection::default(),
         }));
     }
@@ -258,6 +261,14 @@ impl CommentedWork {
             Some(text) => text.try_with(|text| read(text.map_or("", |text| text))),
             None => read(""),
         }
+    }
+
+    /// As [`Self::with_text`] for the open one, with what is composed in its box.
+    pub fn with_text_in_box<T>(&self, id: &str, read: impl FnOnce(&str) -> T) -> T {
+        self.composed.with(|composed| match composed {
+            Some(text) => read(text),
+            None => self.with_text(id, read),
+        })
     }
 
     /// Closes the open one where it is deleted, and with another piece of work.

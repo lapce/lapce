@@ -1,17 +1,26 @@
 //! The work there is in the repository of a window tab: its branches and its worktrees.
 
 use std::{
+    cell::Cell,
     cmp::Reverse,
     collections::{HashMap, HashSet},
     path::PathBuf,
+    rc::Rc,
+    time::Duration,
 };
 
-use floem::reactive::{RwSignal, Scope, SignalUpdate, SignalWith};
+use floem::{
+    Timer,
+    reactive::{RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
+};
 use floem_store::Store;
 use lapce_rpc::{
     proxy::ProxyRpcHandler,
     source_control::{AllWork, ListedWork, ReviewBase, ReviewError, WorkId},
 };
+
+/// How often its clock goes on.
+const TICK: Duration = Duration::from_secs(30);
 
 /// A piece of work, with what is known of it from each side.
 #[derive(Clone, Debug, PartialEq, Store)]
@@ -34,8 +43,10 @@ pub struct AllWorkData {
     pub rows: Store<Vec<WorkRow>>,
     /// The repository of all of it, or why there is none. None till it is told.
     pub repository: RwSignal<Option<Result<PathBuf, ReviewError>>>,
-    /// The clock of the repository's machine when it told last, in seconds since 1970.
+    /// The clock of the repository's machine, in seconds since 1970. It goes on by half minutes
+    /// while the work is asked for.
     pub now: RwSignal<i64>,
+    tick: Rc<Cell<Option<Timer>>>,
     proxy: ProxyRpcHandler,
 }
 
@@ -45,7 +56,39 @@ impl AllWorkData {
             rows: cx.enter(|| Store::new(Vec::new())),
             repository: cx.create_rw_signal(None),
             now: cx.create_rw_signal(0),
+            tick: Rc::default(),
             proxy,
+        }
+    }
+
+    /// Asks with the bases that `wanted` gives, and no more while it gives none.
+    pub fn ask_while(
+        &self,
+        cx: Scope,
+        wanted: impl Fn() -> Option<Vec<(WorkId, ReviewBase)>> + 'static,
+    ) {
+        let wanted = cx.create_memo(move |_| wanted());
+        let data = self.clone();
+        cx.create_effect(move |was_asked: Option<bool>| {
+            let bases = wanted.get();
+            let is_asked = bases.is_some();
+            match bases {
+                Some(bases) => data.ask(bases),
+                None if was_asked == Some(true) => data.ask_no_more(),
+                None => {}
+            }
+            is_asked
+        });
+    }
+
+    fn go_on(&self) {
+        let data = self.clone();
+        let tick = Timer::after(TICK, move || {
+            data.now.update(|now| *now += TICK.as_secs() as i64);
+            data.go_on();
+        });
+        if let Some(before) = self.tick.replace(Some(tick)) {
+            before.cancel();
         }
     }
 
@@ -53,11 +96,15 @@ impl AllWorkData {
     /// machine of the repository something, so [`Self::ask_no_more`] while nobody sees it.
     pub fn ask(&self, bases: Vec<(WorkId, ReviewBase)>) {
         self.proxy.list_work(Some(bases));
+        self.go_on();
     }
 
     /// What is known stays.
     pub fn ask_no_more(&self) {
         self.proxy.list_work(None);
+        if let Some(tick) = self.tick.take() {
+            tick.cancel();
+        }
     }
 
     pub(crate) fn receive(&self, all: &Result<AllWork, ReviewError>, now: i64) {
