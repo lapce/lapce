@@ -162,6 +162,11 @@ impl AllComments {
 }
 
 impl WorkComments {
+    /// Whether both are those of the same piece of work.
+    pub fn is_same(&self, other: &Self) -> bool {
+        self.key == other.key
+    }
+
     pub fn all(&self) -> Store<Comments> {
         self.all
     }
@@ -225,7 +230,7 @@ impl WorkComments {
     }
 
     /// Sends them to the disk, if there is a change since that was done last.
-    fn write(&self) {
+    pub fn write(&self) {
         if !self.is_due.replace(false) {
             return;
         }

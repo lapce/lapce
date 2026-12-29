@@ -20,11 +20,13 @@ use crate::{
 
 /// A text field of floem's, which edits its text itself, in Lapce's focus, colours and menu.
 pub struct TextField {
-    text: RwSignal<String>,
+    text: Box<dyn Fn() -> String>,
+    on_change: Box<dyn Fn(String)>,
     name: &'static str,
     target: FocusTarget,
     common: Rc<CommonData>,
     is_multiline: bool,
+    begins_at_end: bool,
 }
 
 impl TextField {
@@ -36,18 +38,39 @@ impl TextField {
         target: FocusTarget,
         common: Rc<CommonData>,
     ) -> Self {
+        let on_change = move |now| text.set(now);
+        Self::following(move || text.get(), on_change, name, target, common)
+    }
+
+    /// As [`Self::new`], for a text that is kept elsewhere: `on_change` is told what a person makes
+    /// of it.
+    pub fn following(
+        text: impl Fn() -> String + 'static,
+        on_change: impl Fn(String) + 'static,
+        name: &'static str,
+        target: FocusTarget,
+        common: Rc<CommonData>,
+    ) -> Self {
         Self {
-            text,
+            text: Box::new(text),
+            on_change: Box::new(on_change),
             name,
             target,
             common,
             is_multiline: false,
+            begins_at_end: false,
         }
     }
 
     /// Makes it a field of several lines, as high as its text or its style.
     pub fn multiline(mut self) -> Self {
         self.is_multiline = true;
+        self
+    }
+
+    /// Has the caret after the text that is there, and not before it.
+    pub fn caret_at_end(mut self) -> Self {
+        self.begins_at_end = true;
         self
     }
 }
@@ -58,14 +81,22 @@ impl IntoView for TextField {
 
     fn into_intermediate(self) -> AnyView {
         let (field, handle, role) = if self.is_multiline {
-            let area = TextArea::new_rw(self.text).placeholder(self.name).rows(1);
+            let area = TextArea::new(self.text)
+                .on_change(self.on_change)
+                .placeholder(self.name)
+                .rows(1);
             let handle = area.handle();
             (area.into_any(), handle, Role::MultilineTextInput)
         } else {
-            let input = TextInput::new_rw(self.text).placeholder(self.name);
+            let input = TextInput::new(self.text)
+                .on_change(self.on_change)
+                .placeholder(self.name);
             let handle = input.handle();
             (input.into_any(), handle, Role::TextInput)
         };
+        if self.begins_at_end {
+            handle.move_to_end();
+        }
         let config = self.common.config;
         let common = self.common.clone();
         let name = self.name;

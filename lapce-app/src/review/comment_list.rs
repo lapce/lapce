@@ -1,0 +1,678 @@
+//! The list of the work's comments in the Review panel, over its files.
+
+use std::{ops::Range, rc::Rc, sync::Arc};
+
+use floem::{
+    AnyView, IntoView, ParentView, View,
+    accesskit::Role,
+    event::{EventPropagation, listener},
+    menu::Menu,
+    peniko::Color,
+    reactive::{
+        Effect, Memo, ReadSignal, RwSignal, SignalGet, SignalUpdate, SignalWith,
+    },
+    style::{CursorStyle, Style},
+    taffy::Overflow,
+    ui_events::keyboard::{Key, Modifiers, NamedKey},
+    views::{
+        Decorators, Empty, Label, Scroll, Stack, Svg, VirtualStack, VirtualVector,
+    },
+    window::Window,
+};
+
+use super::{
+    ReviewData, listed::ListedComment, listed::ListedComments, place::Sign,
+};
+use crate::{
+    action_button::{Action, ActionButton, ActionKey},
+    app::tooltip_label,
+    command::LapceWorkbenchCommand,
+    config::{LapceConfig, color::LapceColor, icon::LapceIcons},
+    focus_target::navigable,
+    listener::Listener,
+    panel::review_view::{PADDING, text_width},
+    window_tab::CommonData,
+};
+
+/// That there are more rows is seen by the half of one.
+const ROWS_IN_SIGHT: f64 = 5.5;
+const AFTER_NUMBER: f64 = 7.0;
+const BEFORE_PLACE: f64 = 8.0;
+const BEFORE_SIGN: f64 = 7.0;
+/// At the left of the row that the keys are at.
+const BAR: f64 = 3.0;
+/// Below the last row.
+const BELOW: f64 = 4.0;
+
+/// The comments of the work, while there are any.
+pub struct CommentList {
+    review: ReviewData,
+    common: Rc<CommonData>,
+    panel_width: RwSignal<f64>,
+}
+
+impl CommentList {
+    pub fn new(review: ReviewData, common: Rc<CommonData>) -> Self {
+        Self {
+            review,
+            common,
+            panel_width: RwSignal::new(f64::INFINITY),
+        }
+    }
+
+    pub fn panel_width(mut self, width: RwSignal<f64>) -> Self {
+        self.panel_width = width;
+        self
+    }
+}
+
+fn count(comments: usize) -> String {
+    match comments {
+        1 => "1 comment".to_string(),
+        count => format!("{count} comments"),
+    }
+}
+
+impl IntoView for CommentList {
+    type V = Stack;
+    type Intermediate = Stack;
+
+    fn into_intermediate(self) -> Stack {
+        let config = self.common.config;
+        let review = self.review.clone();
+        let is_there = Memo::new(move |_| {
+            let listed = review.listed();
+            listed.is_some_and(|listed| listed.listed().with(|all| !all.is_empty()))
+        });
+        Stack::new()
+            .children_from(
+                move || is_there.get(),
+                move |is_there| {
+                    let listed = self.review.listed.get_untracked();
+                    match listed.filter(|_| is_there) {
+                        Some(listed) => ListOf {
+                            listed,
+                            review: self.review.clone(),
+                            common: self.common.clone(),
+                            panel_width: self.panel_width,
+                            current: RwSignal::new(None),
+                            has_keys: RwSignal::new(false),
+                        }
+                        .view(),
+                        None => Empty::new().into_any(),
+                    }
+                },
+            )
+            .style(move |s| {
+                s.flex_col()
+                    .width_full()
+                    .flex_shrink(0.0f32)
+                    .border_bottom(1.0)
+                    .border_color(config.get().color(LapceColor::LAPCE_BORDER))
+                    .apply_if(!is_there.get(), |s| s.hide())
+            })
+            .debug_name("Comment List")
+    }
+}
+
+#[derive(Clone)]
+struct ListOf {
+    listed: ListedComments,
+    review: ReviewData,
+    common: Rc<CommonData>,
+    panel_width: RwSignal<f64>,
+    /// The row that the keys are at, by its comment.
+    current: RwSignal<Option<String>>,
+    has_keys: RwSignal<bool>,
+}
+
+impl ListOf {
+    fn view(self) -> AnyView {
+        let review = self.review.clone();
+        let is_open = Memo::new(move |_| review.is_comment_list_open());
+        Stack::vertical()
+            .children((
+                self.head(),
+                self.rows()
+                    .style(move |s| s.apply_if(!is_open.get(), |s| s.hide())),
+            ))
+            .style(|s| s.width_full())
+            .into_any()
+    }
+
+    fn all(&self) -> Memo<usize> {
+        let all = self.listed.listed();
+        Memo::new(move |_| all.with(Vec::len))
+    }
+
+    fn head(&self) -> impl View + use<> {
+        let config = self.common.config;
+        let all = self.all();
+        let review = self.review.clone();
+        let is_open = move || review.is_comment_list_open();
+        let chevron = is_open.clone();
+        let review = self.review.clone();
+        let toggle = move || {
+            let is_open = review.is_list_open.get_untracked();
+            review.open_comment_list(!is_open);
+        };
+        let review = self.review.clone();
+        let icon = move |s: Style| {
+            let config = config.get();
+            let size = config.ui.icon_size() as f32;
+            s.size(size, size)
+                .flex_shrink(0.0f32)
+                .color(config.color(LapceColor::LAPCE_ICON_ACTIVE))
+        };
+        let words = Stack::horizontal()
+            .children((
+                Svg::new(move || {
+                    config.get().ui_svg(match chevron() {
+                        true => LapceIcons::ITEM_OPENED,
+                        false => LapceIcons::ITEM_CLOSED,
+                    })
+                })
+                .style(icon),
+                Label::new(move || count(all.get()))
+                    .style(|s| s.margin_left(6.0).min_width(0.0).text_ellipsis()),
+            ))
+            .on_event_stop(listener::Click, move |_, _| toggle())
+            .on_event(listener::KeyDown, move |_, key| {
+                let to = match &key.key {
+                    Key::Named(NamedKey::ArrowLeft) => false,
+                    Key::Named(NamedKey::ArrowRight) => true,
+                    _ => return EventPropagation::Continue,
+                };
+                review.open_comment_list(to);
+                EventPropagation::Stop
+            })
+            .semantics(move |node| {
+                node.set_role(Role::Button);
+                node.set_label(count(all.get()));
+                node.set_expanded(is_open());
+            })
+            .style(move |s| {
+                navigable(s, &config.get())
+                    .flex_grow(1.0f32)
+                    .flex_basis(0.0)
+                    .min_width(0.0)
+                    .margin_right(6.0)
+                    .height_full()
+                    .items_center()
+                    .selectable(false)
+                    .cursor(CursorStyle::Pointer)
+            });
+        Stack::horizontal()
+            .children((words, self.button(), self.more()))
+            .style(|s| {
+                s.width_full()
+                    .height(29.0)
+                    .items_center()
+                    .padding_left(PADDING)
+                    .padding_right(6.0)
+            })
+    }
+
+    /// How many there are, and how many of them have a text that was not copied. Counted with each
+    /// call: a memo that nobody follows is not told that a comment has gone, and keeps its number.
+    fn counts(&self) -> impl Fn() -> (usize, usize) + Clone + use<> {
+        let listed = self.listed.clone();
+        move || {
+            let ids = listed
+                .listed()
+                .with(|all| all.iter().map(|of| of.id.clone()).collect::<Vec<_>>());
+            let new = ids.iter().filter(|id| listed.is_new(id)).count();
+            (ids.len(), new)
+        }
+    }
+
+    fn button(&self) -> impl View + use<> {
+        let config = self.common.config;
+        let counts = self.counts();
+        let review = self.review.clone();
+        let word = Memo::new(move |_| {
+            if review.has_just_copied() {
+                return "Copied".to_string();
+            }
+            match counts() {
+                (_, 0) => "Copy Again".to_string(),
+                (all, new) if new < all => format!("Copy {new} New"),
+                _ => "Copy".to_string(),
+            }
+        });
+        let commands = self.common.workbench_command;
+        ActionButton::new(&self.common, move || {
+            Some(Action {
+                name: word.get(),
+                key: ActionKey::None,
+            })
+        })
+        .on_press(move || commands.send(LapceWorkbenchCommand::CopyComments))
+        .into_view()
+        .style(move |s| {
+            navigable(s, &config.get())
+                .padding_vert(1.0)
+                .border_top_right_radius(0.0)
+                .border_bottom_right_radius(0.0)
+        })
+    }
+
+    fn more(&self) -> impl View + use<> {
+        let config = self.common.config;
+        let counts = self.counts();
+        let commands: Listener<LapceWorkbenchCommand> =
+            self.common.workbench_command;
+        let menu = move || {
+            let (all, new) = Effect::untrack(&counts);
+            let send = move |command: LapceWorkbenchCommand| {
+                move || commands.send(command.clone())
+            };
+            let first = match new {
+                0 => "Copy Again".to_string(),
+                new if new < all => format!("Copy {new} New"),
+                1 => "Copy 1 Comment".to_string(),
+                new => format!("Copy {new} Comments"),
+            };
+            let menu = Menu::new().item(first, |item| {
+                item.action(send(LapceWorkbenchCommand::CopyComments))
+            });
+            match new > 0 && new < all {
+                true => menu.item(format!("Copy All {all}"), |item| {
+                    item.action(send(LapceWorkbenchCommand::CopyAllComments))
+                }),
+                false => menu,
+            }
+        };
+        let arrow =
+            Svg::new(move || config.get().ui_svg(LapceIcons::DROPDOWN_ARROW)).style(
+                move |s| {
+                    let config = config.get();
+                    let size = config.ui.icon_size() as f32;
+                    s.size(size, size)
+                        .color(config.color(LapceColor::LAPCE_ICON_ACTIVE))
+                },
+            );
+        Stack::new()
+            .children(arrow)
+            .on_event_stop(listener::Click, move |_, _| {
+                Window::current().show_context_menu(menu(), None);
+            })
+            .semantics(|node| {
+                node.set_role(Role::Button);
+                node.set_label("More Ways to Copy");
+            })
+            .style(move |s| {
+                let config = config.get();
+                navigable(s, &config)
+                    .items_center()
+                    .padding_horiz(4.0)
+                    .flex_shrink(0.0f32)
+                    .border(1.0)
+                    .border_left(0.0)
+                    .border_top_right_radius(6.0)
+                    .border_bottom_right_radius(6.0)
+                    .border_color(config.color(LapceColor::LAPCE_BORDER))
+                    .cursor(CursorStyle::Pointer)
+                    .hover(|s| {
+                        s.background(
+                            config.color(LapceColor::PANEL_HOVERED_BACKGROUND),
+                        )
+                    })
+            })
+    }
+
+    /// The comment `by` rows from the one that the keys are at.
+    fn go_by(&self, by: impl FnOnce(Option<usize>, usize) -> usize) {
+        let now = self.current.get_untracked();
+        let to = self.listed.listed().with_untracked(|all| {
+            let at = all.iter().position(|of| Some(&of.id) == now.as_ref());
+            let last = all.len().checked_sub(1)?;
+            Some(all[by(at, last).min(last)].id.clone())
+        });
+        if to != now {
+            self.current.set(to);
+        }
+    }
+
+    fn current(&self) -> Option<ListedComment> {
+        let id = self.current.get_untracked()?;
+        self.listed
+            .listed()
+            .with_untracked(|all| all.iter().find(|of| of.id == id).cloned())
+    }
+
+    /// Takes the one away that the keys are at, and goes to the one that comes in its place.
+    fn delete(&self) {
+        let Some(now) = self.current() else {
+            return;
+        };
+        let next = self.listed.listed().with_untracked(|all| {
+            let at = all.iter().position(|of| of.id == now.id)?;
+            let next = all.get(at + 1).or_else(|| all.get(at.checked_sub(1)?));
+            next.map(|of| of.id.clone())
+        });
+        self.current.set(next);
+        self.review.commented.change(&now.id, |of| of.delete());
+    }
+
+    fn key(&self, key: &Key, modifiers: Modifiers) -> EventPropagation {
+        if !modifiers.is_empty() {
+            return EventPropagation::Continue;
+        }
+        match key {
+            Key::Named(NamedKey::ArrowDown) => {
+                self.go_by(|at, _| at.map_or(0, |at| at + 1));
+            }
+            Key::Named(NamedKey::ArrowUp) => {
+                self.go_by(|at, last| at.map_or(last, |at| at.saturating_sub(1)));
+            }
+            Key::Named(NamedKey::Home) => self.go_by(|_, _| 0),
+            Key::Named(NamedKey::End) => self.go_by(|_, last| last),
+            Key::Named(NamedKey::Enter) => {
+                if let Some(of) = self.current() {
+                    self.review.go_to_comment(&of);
+                }
+            }
+            // The key that a Mac calls Delete is Backspace.
+            Key::Named(NamedKey::Delete | NamedKey::Backspace) => self.delete(),
+            Key::Named(NamedKey::ArrowLeft) => self.review.open_comment_list(false),
+            Key::Character(key) if key == "u" => self.review.bring_back_last(),
+            _ => return EventPropagation::Continue,
+        }
+        EventPropagation::Stop
+    }
+
+    fn rows(&self) -> impl View + use<> {
+        let line_height = self.common.ui_line_height;
+        let listed = self.listed.listed();
+        let ids = Memo::new(move |_| {
+            listed
+                .with(|all| all.iter().map(|of| of.id.clone()).collect::<Rc<[_]>>())
+        });
+        let (it, current) = (self.clone(), self.current);
+        let list = VirtualStack::full(
+            move || Ids(ids.get()),
+            |id| id.clone(),
+            move |id| {
+                let of = it.clone();
+                CommentRow { of, id }
+                    .into_view()
+                    .style(move |s| s.height(line_height.get() as f32))
+            },
+        )
+        .item_size_fixed(move || line_height.get())
+        .scroll_to_item(move || {
+            let current = current.get()?;
+            ids.with(|ids| ids.iter().position(|id| *id == current))
+        })
+        .style(|s| s.flex_col().width_full());
+        let (it, has_keys) = (self.clone(), self.has_keys);
+        Scroll::new(list)
+            .on_event(listener::KeyDown, move |_, key| {
+                it.key(&key.key, key.modifiers)
+            })
+            .on_event_cont(listener::FocusGained, {
+                let it = self.clone();
+                move |_, _| {
+                    has_keys.set(true);
+                    if it.current().is_none() {
+                        it.go_by(|_, _| 0);
+                    }
+                }
+            })
+            .on_event_cont(listener::FocusLost, move |_, _| has_keys.set(false))
+            .semantics(|node| {
+                node.set_role(Role::ListBox);
+                node.set_label("Comments");
+            })
+            .style(move |s| {
+                let rows = ids.with(|ids| ids.len()) as f64;
+                // The bar of the current row says that the list has the keys.
+                s.keyboard_navigable()
+                    .focus_visible(|s| s.outline(0.0))
+                    .width_full()
+                    .margin_bottom(BELOW)
+                    .height(rows.min(ROWS_IN_SIGHT) * line_height.get())
+                    .overflow_x(Overflow::Hidden)
+            })
+    }
+}
+
+struct Ids(Rc<[String]>);
+
+impl VirtualVector<String> for Ids {
+    fn total_len(&self) -> usize {
+        self.0.len()
+    }
+
+    fn slice(&self, range: Range<usize>) -> impl Iterator<Item = String> {
+        self.0.get(range).unwrap_or_default().to_vec().into_iter()
+    }
+}
+
+/// One comment: its number, how its text begins, its place, and what became of that.
+struct CommentRow {
+    of: ListOf,
+    id: String,
+}
+
+/// What stands at the end of a row, and what it means.
+#[derive(Clone, Copy, PartialEq)]
+enum RowSign {
+    FileGone,
+    NoChanges,
+    Gone,
+    Changed,
+    New,
+}
+
+impl RowSign {
+    fn of(comment: &ListedComment, is_new: bool) -> Option<Self> {
+        match comment.sign() {
+            _ if comment.is_file_gone => Some(RowSign::FileGone),
+            _ if comment.has_no_changes_now => Some(RowSign::NoChanges),
+            Some(Sign::Gone) => Some(RowSign::Gone),
+            Some(Sign::Changed) => Some(RowSign::Changed),
+            None => is_new.then_some(RowSign::New),
+        }
+    }
+
+    const fn words(self) -> &'static str {
+        match self {
+            RowSign::FileGone => "Its file is gone",
+            RowSign::NoChanges => "Its file has no changes any more",
+            RowSign::Gone => "Its line is gone",
+            RowSign::Changed => "Its line has changed",
+            RowSign::New => "Not copied yet",
+        }
+    }
+
+    const fn icon(self) -> (&'static str, &'static str) {
+        match self {
+            RowSign::FileGone | RowSign::NoChanges | RowSign::Gone => (
+                LapceIcons::SCM_DIFF_REMOVED,
+                LapceColor::SOURCE_CONTROL_REMOVED,
+            ),
+            RowSign::Changed => (
+                LapceIcons::SCM_DIFF_MODIFIED,
+                LapceColor::SOURCE_CONTROL_MODIFIED,
+            ),
+            RowSign::New => (LapceIcons::COMMENT_NEW, LapceColor::EDITOR_CARET),
+        }
+    }
+}
+
+impl IntoView for CommentRow {
+    type V = Stack;
+    type Intermediate = Stack;
+
+    fn into_intermediate(self) -> Stack {
+        let Self { of, id } = self;
+        let config: ReadSignal<Arc<LapceConfig>> = of.common.config;
+        let work = of.review.commented;
+        let comment = {
+            let (listed, id) = (of.listed.clone(), id.clone());
+            Memo::new(move |_| listed.one(&id))
+        };
+        let sign = {
+            let (listed, id) = (of.listed.clone(), id.clone());
+            Memo::new(move |_| {
+                comment.with(|of| RowSign::of(of.as_ref()?, listed.is_new(&id)))
+            })
+        };
+        let number = {
+            let id = id.clone();
+            Memo::new(move |_| {
+                let number = work.number_of(&id);
+                number.map(|number| number.to_string()).unwrap_or_default()
+            })
+        };
+        let first_line = {
+            let id = id.clone();
+            Memo::new(move |_| {
+                work.with_text(&id, |text| {
+                    text.trim().lines().next().unwrap_or("").to_string()
+                })
+            })
+        };
+        let file = Memo::new(move |_| {
+            comment.with(|of| of.as_ref().map(|of| of.file.clone()))
+        });
+        let name = Memo::new(move |_| {
+            let file = file.get().unwrap_or_default();
+            file.rsplit('/').next().unwrap_or("").to_string()
+        });
+        let lines = Memo::new(move |_| {
+            let lines = comment.with(|of| of.as_ref()?.lines());
+            match lines {
+                Some(lines) if lines.len() == 1 => format!("{}", lines.end),
+                Some(lines) => format!("{}-{}", lines.start + 1, lines.end),
+                None => String::new(),
+            }
+        });
+        let panel_width = of.panel_width;
+        // The name goes where the text would be cut. The line never does.
+        let has_name = Memo::new(move |_| {
+            let config = config.get();
+            let width = |text: &str| text_width(text, &config);
+            let icon = config.ui.icon_size() as f64;
+            let taken = number.with(|number| width(number)).max(icon)
+                + AFTER_NUMBER
+                + first_line.with(|line| width(line))
+                + BEFORE_PLACE
+                + name.with(|name| width(name))
+                + lines.with(|lines| width(&format!(":{lines}")))
+                + BEFORE_SIGN
+                + icon;
+            taken + 2.0 * PADDING <= panel_width.get()
+        });
+        let dim = move |s: Style| {
+            s.color(config.get().color(LapceColor::PANEL_FOREGROUND_DIM))
+                .flex_shrink(0.0f32)
+        };
+        let text = {
+            let id = id.clone();
+            let label = Label::new(move || first_line.get())
+                .style(|s| s.width_full().text_ellipsis());
+            tooltip_label(config, label, move || {
+                floem::reactive::Effect::untrack(|| {
+                    work.with_text(&id, |text| text.trim().to_string())
+                })
+            })
+            .style(|s| s.flex_grow(1.0f32).flex_basis(0.0).min_width(0.0))
+        };
+        let place = Label::new(move || match has_name.get() {
+            true => format!("{}:{}", name.get(), lines.get()),
+            false => format!(":{}", lines.get()),
+        });
+        let place = tooltip_label(config, place, move || {
+            let file = file.get_untracked().unwrap_or_default();
+            format!("{file}:{}", lines.get_untracked())
+        })
+        .style(move |s| dim(s).margin_left(BEFORE_PLACE));
+        let icon = Svg::new(move || {
+            let sign = sign.get().unwrap_or(RowSign::New);
+            config.get().ui_svg(sign.icon().0)
+        })
+        .style(move |s| {
+            let config = config.get();
+            let size = config.ui.icon_size() as f32;
+            let Some(sign) = sign.get() else {
+                return s.size(size, size).color(Color::TRANSPARENT);
+            };
+            // The dot is a small one.
+            let is_dot = sign == RowSign::New;
+            let gap = if is_dot { size * 0.2 } else { 0.0 };
+            s.size(size - 2.0 * gap, size - 2.0 * gap)
+                .margin(gap)
+                .color(config.color(sign.icon().1))
+        });
+        let icon = tooltip_label(config, icon, move || match sign.get_untracked() {
+            Some(sign) => sign.words(),
+            None => "Copied. Its line is as it was",
+        })
+        .style(|s| s.margin_left(BEFORE_SIGN).flex_shrink(0.0f32));
+        let described = move || {
+            let number = number.get();
+            let lines = lines.get();
+            let word = if lines.contains('-') { "lines" } else { "line" };
+            let sign = match sign.get() {
+                Some(sign) => sign.words().to_lowercase(),
+                None => "copied, its line is as it was".to_string(),
+            };
+            let text = first_line.get();
+            format!("{number}, {text}, {} {word} {lines}, {sign}", name.get())
+        };
+        let is_current = {
+            let (current, id) = (of.current, id.clone());
+            Memo::new(move |_| current.with(|current| current.as_ref() == Some(&id)))
+        };
+        let has_keys = of.has_keys;
+        let bar = Empty::new().style(move |s| {
+            s.absolute()
+                .inset_left(0.0)
+                .inset_top(0.0)
+                .height_full()
+                .width(BAR)
+                .background(config.get().color(LapceColor::EDITOR_CARET))
+                .apply_if(!(is_current.get() && has_keys.get()), |s| s.hide())
+        });
+        Stack::horizontal()
+            .children((
+                bar,
+                Label::new(move || number.get()).style(move |s| {
+                    dim(s)
+                        .min_width(config.get().ui.icon_size() as f32)
+                        .justify_end()
+                        .margin_right(AFTER_NUMBER)
+                }),
+                text,
+                place,
+                icon,
+            ))
+            .on_event_stop(listener::Click, move |_, _| {
+                of.current.set(Some(id.clone()));
+                if let Some(comment) = comment.get_untracked() {
+                    of.review.go_to_comment(&comment);
+                }
+            })
+            .semantics(move |node| {
+                node.set_role(Role::ListBoxOption);
+                node.set_label(described());
+                node.set_selected(is_current.get());
+            })
+            .style(move |s| {
+                let config = config.get();
+                s.width_full()
+                    .items_center()
+                    .padding_horiz(PADDING)
+                    .selectable(false)
+                    .cursor(CursorStyle::Pointer)
+                    .hover(|s| {
+                        s.background(
+                            config.color(LapceColor::PANEL_HOVERED_BACKGROUND),
+                        )
+                    })
+            })
+    }
+}

@@ -200,6 +200,7 @@ impl MainSplitData {
             );
             diff.origin.set(DiffOrigin::File);
             diff.go_on_from(&file);
+            diff.take_comment_of(&file);
             self.diff_editors.update(|diffs| {
                 diffs.insert(diff.id, diff.clone());
             });

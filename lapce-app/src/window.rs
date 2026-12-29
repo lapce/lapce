@@ -8,6 +8,7 @@ use floem::{
     },
     window::WindowId,
 };
+use lapce_rpc::file::PathObject;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -20,6 +21,7 @@ use crate::{
     keypress::EventRef,
     listener::Listener,
     review::all_comments::AllComments,
+    typing::Typing,
     update::ReleaseInfo,
     window_tab::WindowTabData,
     workspace::LapceWorkspace,
@@ -51,6 +53,9 @@ pub struct WindowCommonData {
     pub window_maximized: RwSignal<bool>,
     pub window_tab_header_height: RwSignal<f64>,
     pub latest_release: ReadSignal<Arc<Option<ReleaseInfo>>>,
+    /// Whether Lapce updates, in whichever window that was asked for.
+    pub is_updating: ReadSignal<bool>,
+    pub typing: Typing,
     pub ime_allowed: RwSignal<bool>,
     pub cursor_blink_timer: RwSignal<Option<Timer>>,
     // the value to be update by cursor blinking
@@ -92,6 +97,13 @@ pub struct WindowData {
 }
 
 impl WindowData {
+    /// Closes the comments that are open in its tabs, which ends those without a text.
+    pub fn close_comments(&self) {
+        for (_, tab) in self.window_tabs.get_untracked() {
+            tab.common.commented.close();
+        }
+    }
+
     /// Ends the proxies of the window's tabs, with their plugins, terminals and file watchers.
     pub fn shutdown_proxies(&self) {
         for (_, tab) in self.window_tabs.get_untracked() {
@@ -105,6 +117,8 @@ impl WindowData {
         info: WindowInfo,
         window_scale: RwSignal<f64>,
         latest_release: ReadSignal<Arc<Option<ReleaseInfo>>>,
+        is_updating: ReadSignal<bool>,
+        typing: Typing,
         extra_plugin_paths: Arc<Vec<PathBuf>>,
         app_command: Listener<AppCommand>,
         comments: AllComments,
@@ -141,6 +155,8 @@ impl WindowData {
             window_maximized,
             window_tab_header_height,
             latest_release,
+            is_updating,
+            typing,
             ime_allowed,
             cursor_blink_timer,
             hide_cursor,
@@ -231,6 +247,9 @@ impl WindowData {
                     tracing::error!("{:?}", err);
                 }
 
+                if let Some(tab) = self.active_window_tab() {
+                    tab.common.commented.close();
+                }
                 let active = self.active.get_untracked();
                 self.window_tabs.with_untracked(|window_tabs| {
                     if !window_tabs.is_empty() {
@@ -299,6 +318,13 @@ impl WindowData {
             WindowCommand::CloseWorkspaceTab { index } => {
                 let active = self.active.get_untracked();
                 let index = index.unwrap_or(active);
+                let tab = self.window_tabs.with_untracked(|tabs| {
+                    let tab = tabs.get(index).filter(|_| tabs.len() > 1);
+                    tab.map(|(_, tab)| tab.clone())
+                });
+                if let Some(tab) = tab {
+                    tab.common.commented.close();
+                }
                 self.window_tabs.update(|window_tabs| {
                     if window_tabs.len() < 2 {
                         return;
@@ -357,6 +383,10 @@ impl WindowData {
             }
             WindowCommand::Quit => {
                 self.app_command.send(AppCommand::Quit);
+                return;
+            }
+            WindowCommand::RestartToUpdate => {
+                self.app_command.send(AppCommand::RestartToUpdate);
                 return;
             }
         }
@@ -424,6 +454,36 @@ impl WindowData {
         window_tabs.get(active)?.1.focus_state_target()
     }
 
+    /// Opens each folder as a tab, and each file in the tab of the given folder that it is in, or
+    /// else in the one that is in front now.
+    pub fn open_paths(&self, paths: &[PathObject]) {
+        let Some(front) = self.active_window_tab() else {
+            return;
+        };
+        let (folders, files): (Vec<_>, Vec<_>) =
+            paths.iter().partition(|path| path.is_dir);
+        let tabs: Vec<_> = folders
+            .into_iter()
+            .filter_map(|folder| {
+                let workspace = LapceWorkspace {
+                    kind: front.workspace.kind.clone(),
+                    path: Some(folder.path.clone()),
+                    last_open: 0,
+                };
+                self.run_window_command(WindowCommand::NewWorkspaceTab {
+                    workspace,
+                    end: false,
+                });
+                Some((&folder.path, self.active_window_tab()?))
+            })
+            .collect();
+        for file in files {
+            let tab = tabs.iter().find(|(path, _)| file.path.starts_with(path));
+            let tab = tab.map_or(&front, |(_, tab)| tab);
+            tab.open_paths(std::slice::from_ref(file));
+        }
+    }
+
     pub fn active_window_tab(&self) -> Option<Rc<WindowTabData>> {
         let window_tabs = self.window_tabs.get_untracked();
         let active = self
@@ -431,6 +491,12 @@ impl WindowData {
             .get_untracked()
             .min(window_tabs.len().saturating_sub(1));
         window_tabs.get(active).map(|(_, tab)| tab.clone())
+    }
+
+    /// Whether the tab in front shows a question.
+    pub fn is_asked(&self) -> bool {
+        let tab = self.active_window_tab();
+        tab.is_some_and(|tab| tab.alert_data.active.get_untracked())
     }
 
     pub fn move_tab(&self, tab: WindowTabId, to_index: usize) {
