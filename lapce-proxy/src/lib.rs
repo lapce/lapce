@@ -1,5 +1,6 @@
 #![allow(clippy::manual_clamp)]
 
+mod all_work;
 pub mod buffer;
 pub mod cli;
 pub mod disk;

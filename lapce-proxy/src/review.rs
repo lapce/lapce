@@ -33,13 +33,13 @@ use crate::dispatch::{
 use crate::piece_of_work::piece_of_work;
 
 /// The lines of a file with more bytes than this on a side are not counted.
-const LARGEST_COUNTED: i64 = 2_000_000;
+pub(crate) const LARGEST_COUNTED: i64 = 2_000_000;
 
 /// No text of a file with more bytes than this is read for its id.
 const LARGEST_READ: u64 = 64_000_000;
 
 /// No more files than this are counted.
-const COUNTED_AT_MOST: usize = 5_000;
+pub(crate) const COUNTED_AT_MOST: usize = 5_000;
 
 #[derive(Default)]
 pub struct Reviews {
@@ -155,14 +155,14 @@ impl Reviews {
     }
 }
 
-fn seconds_since_1970() -> i64 {
+pub(crate) fn seconds_since_1970() -> i64 {
     let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
     now.map_or(0, |now| now.as_secs() as i64)
 }
 
 /// The ids of texts by [`text_id`]. One is worked out again only once its file was written.
 #[derive(Default)]
-struct Ids {
+pub(crate) struct Ids {
     on_disk: HashMap<PathBuf, (Stamp, String)>,
     in_git: HashMap<Oid, String>,
     /// Those of the look before. What this one asks for is taken over.
@@ -377,7 +377,7 @@ fn review(
         base: name,
         commit: commit.map(|commit| commit.to_string()),
         is_related,
-        files: changed_files(&files, commit, &mut work.seen, &mut work.ids)
+        files: changed_files(&files, commit, &mut work.seen, Some(&mut work.ids))
             .map_err(told)?,
     })
 }
@@ -557,10 +557,27 @@ fn parting(
     }
 }
 
-/// The branches that can be the default one, but for the one that is checked out: those that the
-/// remotes say are theirs, and those with a usual name. Each with its last commit, the one to take
-/// first where several are as near.
+/// The branches that can be the default one, but for the one that is checked out, each with its last
+/// commit.
 fn default_branches(repo: &Repository) -> Result<Vec<(String, Oid)>, git2::Error> {
+    let checked_out = repo
+        .find_reference("HEAD")
+        .ok()
+        .and_then(|head| Some(head.symbolic_target().ok()??.to_string()));
+    let mut found = all_default_branches(repo)?;
+    found.retain(|(name, ..)| checked_out.as_ref() != Some(name));
+    Ok(found
+        .into_iter()
+        .map(|(_, short, tip)| (short, tip))
+        .collect())
+}
+
+/// The branches that can be the default one: those that the remotes say are theirs, and those with a
+/// usual name. Each with its full name, its short one and its last commit, the one to take first
+/// where several are as near.
+pub(crate) fn all_default_branches(
+    repo: &Repository,
+) -> Result<Vec<(String, String, Oid)>, git2::Error> {
     let remotes = repo.remotes()?;
     let mut remotes: Vec<_> = remotes.iter().flatten().flatten().collect();
     remotes.sort_by_key(|name| *name != "origin");
@@ -578,23 +595,16 @@ fn default_branches(repo: &Repository) -> Result<Vec<(String, Oid)>, git2::Error
         names.extend(remotes.iter().map(of));
         names.push(format!("refs/heads/{name}"));
     }
-    let checked_out = repo
-        .find_reference("HEAD")
-        .ok()
-        .and_then(|head| Some(head.symbolic_target().ok()??.to_string()));
-    let mut found: Vec<(String, Oid)> = Vec::new();
+    let mut found: Vec<(String, String, Oid)> = Vec::new();
     for name in names {
-        if checked_out.as_ref() == Some(&name) {
-            continue;
-        }
         let Ok(branch) = repo.find_reference(&name) else {
             continue;
         };
         let short = branch.shorthand()?.to_string();
-        if found.iter().all(|(known, _)| *known != short)
+        if found.iter().all(|(_, known, _)| *known != short)
             && let Ok(tip) = branch.peel_to_commit()
         {
-            found.push((short, tip.id()));
+            found.push((name, short, tip.id()));
         }
     }
     Ok(found)
@@ -602,7 +612,7 @@ fn default_branches(repo: &Repository) -> Result<Vec<(String, Oid)>, git2::Error
 
 /// What earlier looks found of files that are the same since.
 #[derive(Default)]
-struct Seen {
+pub(crate) struct Seen {
     /// The new and the deleted files that were compared for renames, and those that are one.
     unpaired: Vec<Side>,
     renamed: Vec<(PathBuf, PathBuf)>,
@@ -685,12 +695,12 @@ const NOT_COUNTED: Count = Count {
     is_same_text: false,
 };
 
-/// What `git add -A` would change of `commit`, or of nothing.
-fn changed_files(
+/// What `git add -A` would change of `commit`, or of nothing. Without `ids` no text is read for its id.
+pub(crate) fn changed_files(
     files: &WorkspaceRepository,
     commit: Option<Oid>,
     seen: &mut Seen,
-    ids: &mut Ids,
+    mut ids: Option<&mut Ids>,
 ) -> Result<Vec<ReviewFile>> {
     let repo = &files.repo;
     let tree = commit
@@ -853,7 +863,7 @@ fn changed_files(
                 is_repository: change.is_repository,
                 left_out: left_out.map(|id| id.to_string()),
                 texts: is_counted
-                    .then(|| ids.of(files, change, left_out))
+                    .then(|| ids.as_mut()?.of(files, change, left_out))
                     .flatten(),
             });
         }
