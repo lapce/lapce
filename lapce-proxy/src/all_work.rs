@@ -2074,6 +2074,19 @@ mod tests {
         repo.add("more", 16);
         let on_work = "agent-1 on work +16 -0";
         assert_eq!(told(&repo), [on_work, all[1], all[2]], "it goes on");
+
+        // Neither is made of the other.
+        let mut repo = Repo::new();
+        repo.git("checkout -q -b feature");
+        repo.add("feature", 1);
+        repo.git("checkout -q -b dev main");
+        repo.add("dev", 2);
+        repo.git("merge -q --no-edit feature");
+        let both = ["dev on main +3 -0", "feature on main +1 -0"];
+        assert_eq!(told(&repo), both);
+        repo.git("reset -q --hard HEAD~1");
+        repo.git("reset -q --hard HEAD@{1}");
+        assert_eq!(told(&repo), both, "the merge is back");
     }
 
     #[test]
@@ -2094,10 +2107,11 @@ mod tests {
         let other = "other on main +16 -0";
         let onto = ["high on other +4 -0", low, middle, other];
         assert_eq!(told(&repo), onto, "rebased onto another");
+        repo.git("commit -q --amend -m again");
+        assert_eq!(told(&repo), onto, "and amended");
         // One that is made of it now is not what it stands on.
         repo.git("branch above");
         repo.add("last", 32);
-        repo.git("commit -q --amend -m again");
         assert_eq!(told(&repo)[1], "high on other +36 -0");
         repo.git("reset -q --hard HEAD~1");
         assert_eq!(told(&repo)[1], "high on other +4 -0", "its own commit");
@@ -2127,6 +2141,12 @@ mod tests {
             repo.git("checkout -q high");
             let high = format!("high on low +{} -0", 2 * count);
             assert_eq!(told(&repo), [&high, "low on main +1 -0"]);
+            if count > 1 {
+                // The last of them is in no branch.
+                repo.git("reset -q --hard HEAD~1");
+                let high = format!("high on low +{} -0", 2 * (count - 1));
+                assert_eq!(told(&repo)[0], high);
+            }
 
             // Off main, which is chosen.
             let mut repo = Repo::new();
@@ -2175,6 +2195,17 @@ mod tests {
         assert_eq!(reviewed.look(&repo).base, "high");
         repo.git("checkout -q --detach low");
         assert_eq!(reviewed.look(&repo).base, "main");
+
+        // The branch below it is in main, by what it changes.
+        repo.git("checkout -q main");
+        repo.add("mains", 1);
+        repo.git("merge -q --squash low");
+        repo.git("commit -q -m low");
+        repo.git("checkout -q middle");
+        let of_branch = settled(&repo.root);
+        assert_eq!(of_branch.base, "main");
+        repo.git("checkout -q --detach middle");
+        assert_eq!(settled(&repo.root), of_branch);
     }
 
     #[test]
@@ -2362,6 +2393,23 @@ mod tests {
         let lines = work.lines.unwrap();
         // The file in the conflict has git's marks. What came of main is none of its work.
         assert!((3..12).contains(&lines.added), "{lines:?}");
+
+        // Onto what is another now than the one it was made of.
+        let mut repo = Repo::new();
+        repo.git("checkout -q -b low");
+        repo.commit_file("low\n");
+        repo.git("checkout -q -b high");
+        repo.commit_file("high\n");
+        repo.git("checkout -q low");
+        repo.commit_file("more\n");
+        repo.git("checkout -q high");
+        let root = repo.root.clone();
+        assert!(!repo.run(&root, "rebase low").0, "it stops");
+        assert_eq!(seen(&repo, &repo.root)["high"].stands_on.short, "low");
+        assert_eq!(
+            seen(&repo, &repo.root)["high"].stands_on.commit,
+            Some(repo.git("rev-parse low"))
+        );
     }
 
     #[test]

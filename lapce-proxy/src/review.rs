@@ -2865,7 +2865,7 @@ mod tests {
             let look = || reviews.look(folder, &core_rpc);
             scope.spawn(look);
             let first = next();
-            reads.recv().unwrap();
+            reads.recv_timeout(Duration::from_secs(20)).unwrap();
             fs::write(folder.join("new.txt"), "new\n").unwrap();
             scope.spawn(look);
             is_waited_for();
@@ -2873,12 +2873,12 @@ mod tests {
             let now = next();
             assert_eq!(now.files.len(), first.files.len() + 1);
 
-            reads.recv().unwrap();
+            reads.recv_timeout(Duration::from_secs(20)).unwrap();
             let base = scope.spawn(|| reviews.automatic(folder).unwrap());
             is_waited_for();
             go_on.send(()).unwrap();
             assert_eq!(base.join().unwrap(), "main");
-            reads.recv().unwrap();
+            reads.recv_timeout(Duration::from_secs(20)).unwrap();
         });
         // It went on after each of them, and read none twice.
         assert_eq!(reads.try_iter().count(), 4);
