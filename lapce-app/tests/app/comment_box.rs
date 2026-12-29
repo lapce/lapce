@@ -27,8 +27,8 @@ use lapce_app::{
     window_tab::Focus,
 };
 use lapce_core::{
-    buffer::rope_text::RopeText, cursor::CursorAffinity, editor::EditType,
-    selection::Selection,
+    buffer::rope_text::RopeText, command::EditCommand, cursor::CursorAffinity,
+    editor::EditType, selection::Selection,
 };
 use lapce_rpc::source_control::ReviewFile;
 
@@ -2241,6 +2241,19 @@ pub fn what_a_key_took_out_of_a_composition_does_not_come_back() {
     press(&mut lapce, "c");
     compose(&mut lapce, "ni");
     lapce.press_command_key("z", &[]);
+    lapce.settle();
+    let after_undo = texts(&lapce);
+    assert!(!after_undo[0].contains("ni"), "{after_undo:?}");
+    with_first_tab(&mut lapce, |tab| tab.common.commented.close());
+    assert_eq!(texts(&lapce), after_undo);
+
+    // As a menu asks for it.
+    press(&mut lapce, "c");
+    compose(&mut lapce, "ni");
+    with_first_tab(&mut lapce, |tab| {
+        let field = tab.common.keyboard_focus.get_untracked().unwrap();
+        field.edit(EditCommand::Undo);
+    });
     lapce.settle();
     let after_undo = texts(&lapce);
     assert!(!after_undo[0].contains("ni"), "{after_undo:?}");

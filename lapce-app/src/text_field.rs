@@ -41,7 +41,8 @@ pub struct Composed(Rc<RefCell<Option<Composition>>>);
 struct Composition {
     /// The text of the field with what is composed.
     text: String,
-    /// The text without it, if the field is still to tell that what was selected has gone for it.
+    /// The text without it, while the field can still tell that what was selected has gone for it. It
+    /// tells that before the next key.
     to_come: Option<String>,
 }
 
@@ -55,14 +56,24 @@ impl Composed {
         let composition = (!composed.is_empty()).then(|| {
             let (mut around, selected) = (field.text(), field.selection());
             let at = selected.start;
-            let has_selected = !selected.is_empty();
             around.replace_range(selected, "");
             let mut text = around.clone();
             text.insert_str(at, composed);
-            let to_come = has_selected.then_some(around);
+            let to_come = Some(around);
             Composition { text, to_come }
         });
         self.0.replace(composition);
+    }
+
+    /// The field has the key `key` now, or something else that a person asks for.
+    fn is_asked(&self, key: Option<&Key>) {
+        // The field drops then what is composed, and tells nobody.
+        if key == Some(&Key::Named(NamedKey::Escape)) {
+            self.0.take();
+        }
+        if let Some(composition) = &mut *self.0.borrow_mut() {
+            composition.to_come = None;
+        }
     }
 
     /// The field has the text `now`. A selection goes as the composition in its place begins, and any
@@ -134,7 +145,8 @@ impl IntoView for TextField {
     fn into_intermediate(self) -> AnyView {
         let composed = self.composed.unwrap_or_default();
         let of_change = composed.clone();
-        let of_escape = composed.clone();
+        let of_key = composed.clone();
+        let of_command = composed.clone();
         let on_change = self.on_change;
         let on_change = move |now: String| {
             of_change.follow(&now);
@@ -162,8 +174,10 @@ impl IntoView for TextField {
         let name = self.name;
         let id = field.id();
         let keyboard_focus = common.keyboard_focus;
-        let edit: Rc<dyn Fn(EditCommand)> =
-            Rc::new(move |command| run_edit(&handle, command));
+        let edit: Rc<dyn Fn(EditCommand)> = Rc::new(move |command| {
+            of_command.is_asked(None);
+            run_edit(&handle, command)
+        });
         focus_target_view(
             field,
             common.focus_targets,
@@ -185,7 +199,6 @@ impl IntoView for TextField {
                 EventPropagation::Continue
             },
         )
-        // The field drops then what is composed, and tells nobody.
         .on_event_with_config(
             listener::KeyDown,
             EventCallbackConfig {
@@ -193,9 +206,7 @@ impl IntoView for TextField {
                 ..Default::default()
             },
             move |_, KeyEvent { event, .. }| {
-                if event.key == Key::Named(NamedKey::Escape) {
-                    of_escape.take();
-                }
+                of_key.is_asked(Some(&event.key));
                 EventPropagation::Continue
             },
         )
