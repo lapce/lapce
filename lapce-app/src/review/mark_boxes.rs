@@ -1,29 +1,31 @@
 //! The boxes that show how far a change and a file are reviewed, and mark them.
 
-use std::rc::Rc;
+use std::{rc::Rc, sync::Arc};
 
 use floem::{
     AnyView, IntoView, ParentView,
     accesskit::{Role, Toggled},
     event::listener,
-    reactive::{Effect, Memo, RwSignal, SignalGet, SignalWith},
-    style::CursorStyle,
-    views::{Decorators, Empty, Label, Stack},
+    reactive::{Effect, Memo, ReadSignal, RwSignal, SignalGet, SignalWith},
+    style::{CursorStyle, Style},
+    views::{Decorators, Empty, Label, Stack, Svg},
 };
 
 use super::{
+    ReviewData,
     diff_marks::{DiffMarks, lines_of},
     mark::{Lines, Reviewed},
     reviewed::Whole,
 };
 use crate::{
-    config::color::LapceColor,
+    config::{LapceConfig, color::LapceColor, icon::LapceIcons},
     editor::{
         EditorData,
         changes::{self, Change},
         diff::DiffEditorData,
         diff_rows::Side,
     },
+    focus_target::navigable,
     keyed_stack::keyed_stack,
     settings::checkbox_of_a_part,
 };
@@ -36,7 +38,7 @@ fn toggled(reviewed: Reviewed) -> Toggled {
     }
 }
 
-const fn words(reviewed: Reviewed) -> &'static str {
+pub const fn words(reviewed: Reviewed) -> &'static str {
     match reviewed {
         Reviewed::None => "not reviewed",
         Reviewed::Part => "reviewed in part",
@@ -324,6 +326,83 @@ impl IntoView for FileMark {
                     .apply_if(shown.get().is_none(), |s| s.hide())
             })
             .debug_name("File Mark")
+    }
+}
+
+/// How far a file is reviewed, at the end of its row. It is a sign and no button.
+pub struct RowMark {
+    reviewed: Memo<Reviewed>,
+    config: ReadSignal<Arc<LapceConfig>>,
+}
+
+impl RowMark {
+    pub fn new(
+        reviewed: Memo<Reviewed>,
+        config: ReadSignal<Arc<LapceConfig>>,
+    ) -> Self {
+        Self { reviewed, config }
+    }
+}
+
+impl IntoView for RowMark {
+    type V = Stack;
+    type Intermediate = Stack;
+
+    fn into_intermediate(self) -> Stack {
+        let Self { reviewed, config } = self;
+        let shown_for = move |of: Reviewed| {
+            move |s: Style| s.apply_if(reviewed.get() != of, |s| s.hide())
+        };
+        let part = Svg::new(move || config.get().ui_svg(LapceIcons::REVIEW_PART));
+        Stack::new()
+            .children((
+                checkbox_of_a_part(|| Toggled::True, config)
+                    .semantics(|node| node.set_role(Role::GenericContainer))
+                    .style(shown_for(Reviewed::All)),
+                part.style(move |s| {
+                    let config = config.get();
+                    let size = config.ui.icon_size() as f32;
+                    s.size(size, size)
+                        .color(config.color(LapceColor::PANEL_FOREGROUND))
+                })
+                .style(shown_for(Reviewed::Part)),
+            ))
+            .style(move |s| {
+                s.flex_shrink(0.0f32)
+                    .items_center()
+                    .apply_if(reviewed.get() == Reviewed::None, |s| s.hide())
+            })
+    }
+}
+
+/// The box that marks all files of the list.
+pub struct WholeMark {
+    review: ReviewData,
+    config: ReadSignal<Arc<LapceConfig>>,
+}
+
+impl WholeMark {
+    pub fn new(review: ReviewData, config: ReadSignal<Arc<LapceConfig>>) -> Self {
+        Self { review, config }
+    }
+}
+
+impl IntoView for WholeMark {
+    type V = AnyView;
+    type Intermediate = AnyView;
+
+    fn into_intermediate(self) -> AnyView {
+        let Self { review, config } = self;
+        let of = review.clone();
+        let state =
+            Memo::new(move |_| of.all_reviewed().unwrap_or_default().state());
+        checkbox_of_a_part(move || toggled(state.get()), config)
+            .semantics(move |node| {
+                node.set_label(format!("All files, {}", words(state.get())));
+            })
+            .on_event_stop(listener::Click, move |_, _| review.turn_all())
+            .style(move |s| navigable(s, &config.get()).cursor(CursorStyle::Pointer))
+            .into_any()
     }
 }
 

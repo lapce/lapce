@@ -1,0 +1,229 @@
+//! How far each file of the Review panel is reviewed, and marking files there.
+
+use floem::menu::items::MenuItemKind;
+use lapce_app::{command::LapceWorkbenchCommand, panel::kind::PanelKind};
+
+use crate::{
+    comment_box::press,
+    driver::{Fixture, Lapce, bounds, find_node, has_node, nodes},
+    review_files::{files, path_of, text},
+    review_marks::open,
+    review_on::{has_words, send, start},
+    review_panel::{open_panel, rows},
+    tests::{git_in, read_first_tab},
+};
+
+const A: &str = "a.txt: modified, 2 added, 2 removed";
+const B: &str = "b.txt: modified, 2 added, 2 removed";
+const C: &str = "c.txt: modified, 2 added, 2 removed";
+
+fn told(row: &str, is_at: bool, what: &str) -> String {
+    let at = if is_at { "*" } else { "" };
+    format!("{at}{row}{what}")
+}
+
+/// The panel with files that have changed at two lines each, and the keys on their list.
+fn listed(names: &[&str]) -> Lapce {
+    listed_of(files(names, &[]), names.len())
+}
+
+fn listed_of(fixture: Fixture, count: usize) -> Lapce {
+    let mut lapce = start(fixture);
+    open_panel(&mut lapce);
+    lapce.wait_for("the files", |o| rows(o).len() == count);
+    lapce.settle();
+    let list = "ListBox \"Changed files\" focused";
+    lapce.wait_for("the list has the keys", |o| has_node(o, list));
+    lapce
+}
+
+#[track_caller]
+fn wait_for(lapce: &mut Lapce, expected: &[String]) {
+    lapce.wait_for(&format!("{expected:?}"), |o| rows(o) == expected);
+}
+
+/// The labels in the row of a file that say something.
+fn labels(outline: &str, name: &str) -> Vec<String> {
+    let row = find_node(outline, &format!("ListBoxOption \"{name}\"")).unwrap();
+    let (_, y, _, height) = bounds(row).unwrap();
+    let in_row = |node: &&str| {
+        bounds(node).is_some_and(|(_, top, _, _)| top >= y && top < y + height)
+    };
+    nodes(outline)
+        .filter(|node| node.starts_with("Label value=\""))
+        .filter(in_row)
+        .map(|node| node.split('"').nth(1).unwrap().to_string())
+        .filter(|text| !text.is_empty())
+        .collect()
+}
+
+pub fn space_marks_the_file_that_the_keys_are_at() {
+    let mut lapce = listed(&["a.txt", "b.txt"]);
+    // Nothing is open, and the keys are at the first one.
+    press(&mut lapce, " ");
+    let of = |a: &str, b: &str| [told(A, false, a), told(B, false, b)];
+    wait_for(&mut lapce, &of(", reviewed", ""));
+    let o = lapce.snapshot();
+    assert_eq!(labels(&o, "a.txt"), ["a.txt"]);
+    assert_eq!(labels(&o, "b.txt"), ["b.txt", "+2", "-2"]);
+    press(&mut lapce, "ArrowDown");
+    press(&mut lapce, " ");
+    let of = |a: &str, b: &str| [told(A, false, a), told(B, true, b)];
+    wait_for(&mut lapce, &of(", reviewed", ", reviewed"));
+    press(&mut lapce, " ");
+    wait_for(&mut lapce, &of(", reviewed", ""));
+    press(&mut lapce, "u");
+    wait_for(&mut lapce, &of(", reviewed", ", reviewed"));
+    lapce.press_command_key("z", &[]);
+    wait_for(&mut lapce, &of(", reviewed", ""));
+    press(&mut lapce, "u");
+    wait_for(&mut lapce, &of("", ""));
+    let list = "ListBox \"Changed files\" focused";
+    assert!(has_node(&lapce.snapshot(), list), "the keys stay");
+}
+
+pub fn a_row_tells_of_a_file_that_is_reviewed_in_part() {
+    let mut lapce = listed(&["a.txt", "b.txt"]);
+    crate::review_on::turn_on(&mut lapce);
+    open(&mut lapce, "a.txt");
+    press(&mut lapce, "r");
+    let of = |a: &str| [told(A, true, a), told(B, false, "")];
+    wait_for(&mut lapce, &of(", reviewed in part"));
+    let o = lapce.snapshot();
+    assert_eq!(labels(&o, "a.txt"), ["a.txt", "+2", "-2"]);
+    assert!(has_words(&o, "2 files"), "none of them is reviewed: {o}");
+    press(&mut lapce, "r");
+    lapce.wait_for("one is", |o| has_words(o, "1 of 2 reviewed"));
+    crate::review_files::turn_off(&mut lapce);
+    let rows = rows(&lapce.snapshot());
+    assert!(rows[0].ends_with(", reviewed"), "with review off: {rows:?}");
+}
+
+pub fn the_box_in_the_head_marks_all_files() {
+    // One is a picture, and one a repository, which has no text and is not opened.
+    let fixture = files(&["a.txt", "b.txt", "c.txt"], &[]);
+    let folder = fixture.workspace().to_path_buf();
+    std::fs::write(folder.join("p.png"), b"\x89PNG\r\n\x1a\n\0\0").unwrap();
+    std::fs::create_dir(folder.join("own")).unwrap();
+    git_in(&folder.join("own"), &["init", "-q"]);
+    std::fs::write(folder.join("own/x"), "x").unwrap();
+    git_in(&folder.join("own"), &["add", "-A"]);
+    git_in(&folder.join("own"), &["commit", "-q", "-m", "own"]);
+    let mut lapce = listed_of(fixture, 5);
+    let all_are = |o: &str, what: &str| {
+        rows(o).iter().all(|row| row.ends_with(", reviewed")) == (what == "all")
+    };
+    press(&mut lapce, " ");
+    lapce.wait_for("one", |o| has_words(o, "1 of 5 reviewed"));
+    lapce.click_node("CheckBox \"All files, reviewed in part\"");
+    lapce.wait_for("all", |o| all_are(o, "all"));
+    let o = lapce.snapshot();
+    assert!(has_words(&o, "5 files"), "{o}");
+    lapce.click_node("CheckBox \"All files, reviewed\"");
+    let none = "CheckBox \"All files, not reviewed\"";
+    lapce.wait_for("none", |o| has_node(o, none));
+    press(&mut lapce, "u");
+    lapce.wait_for("all again", |o| all_are(o, "all"));
+    press(&mut lapce, "u");
+    lapce.wait_for("the first", |o| has_words(o, "1 of 5 reviewed"));
+    press(&mut lapce, "u");
+    lapce.wait_for("none", |o| has_node(o, none));
+    send(&mut lapce, LapceWorkbenchCommand::MarkAll);
+    lapce.wait_for("by the command", |o| all_are(o, "all"));
+}
+
+/// An agent writes into one before the list is told of it.
+pub fn a_file_that_changes_as_all_are_marked_is_not() {
+    let mut lapce = listed(&["a.txt", "b.txt", "c.txt"]);
+    let newer = text("b.txt", true).replace("b.txt new 20", "newer");
+    let path = path_of(&lapce, "b.txt");
+    let (x, y, w, h) = lapce.node_bounds("CheckBox \"All files, not reviewed\"");
+    std::fs::write(path, newer).unwrap();
+    lapce.click_at(x + w / 2.0, y + h / 2.0);
+    let reviewed = [A, B, C].map(|of| told(of, false, ", reviewed"));
+    let expected = [&reviewed[0], &told(B, false, ""), &reviewed[2]];
+    lapce.wait_for("two of them", |o| rows(o).iter().eq(expected));
+    assert!(has_words(&lapce.snapshot(), "2 of 3 reviewed"));
+}
+
+pub fn the_menu_of_a_row_opens_and_marks_it() {
+    let mut lapce = listed(&["a.txt", "b.txt"]);
+    let menu = |lapce: &mut Lapce| {
+        let (x, y, w, h) = lapce.node_bounds("ListBoxOption \"b.txt\"");
+        lapce.click_at_with("secondary", x + w / 2.0, y + h / 2.0);
+        lapce.settle();
+        lapce.with_headless(|lapce| {
+            let window = lapce.app.windows()[0];
+            let menu = lapce.app.context_menu(window).expect("a menu");
+            let items = menu.items();
+            let items = items.iter().map(|item| match item {
+                MenuItemKind::MenuItem(item) => item.text(),
+                _ => String::new(),
+            });
+            items.collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(menu(&mut lapce), ["Open", "Mark File as Reviewed"]);
+    lapce.press_key("Escape", &[]);
+    press(&mut lapce, "ArrowDown");
+    press(&mut lapce, " ");
+    let expected = [told(A, false, ""), told(B, true, ", reviewed")];
+    wait_for(&mut lapce, &expected);
+    assert_eq!(menu(&mut lapce), ["Open", "Mark File as Not Reviewed"]);
+}
+
+/// The base, the box for all, and the files; between these the comments, if there are any.
+pub fn tab_goes_through_the_head_to_the_files() {
+    let mut lapce = listed(&["a.txt", "b.txt"]);
+    let has_keys = |lapce: &mut Lapce, node: &str| {
+        let o = lapce.snapshot();
+        let is_it = nodes(&o).any(|n| n.starts_with(node) && n.contains(" focused"));
+        assert!(is_it, "{node}: {o}");
+    };
+    let stops = [
+        "ListBox \"Changed files\"",
+        "CheckBox \"All files, not reviewed\"",
+        "Button \"Base\"",
+    ];
+    for stop in &stops[1..] {
+        lapce.press_key("Tab", &["shift"]);
+        lapce.settle();
+        has_keys(&mut lapce, stop);
+    }
+    for stop in stops[..2].iter().rev() {
+        lapce.press_key("Tab", &[]);
+        lapce.settle();
+        has_keys(&mut lapce, stop);
+    }
+    lapce.press_key("Tab", &["shift"]);
+    press(&mut lapce, " ");
+    lapce.wait_for("all by a key", |o| {
+        has_node(o, "CheckBox \"All files, reviewed\"")
+    });
+    lapce.press_key("Tab", &["shift"]);
+    lapce.settle();
+    press(&mut lapce, "ArrowDown");
+    has_keys(&mut lapce, stops[0]);
+    let is_at = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| {
+            let path = tab.main_split.active_path();
+            path.is_some_and(|path| path.ends_with("a.txt"))
+        })
+    };
+    assert!(is_at(&lapce), "the first is open");
+    for key in ["Enter", " "] {
+        for _ in 0..2 {
+            lapce.press_key("Tab", &["shift"]);
+        }
+        lapce.settle();
+        has_keys(&mut lapce, stops[2]);
+        press(&mut lapce, key);
+        lapce.wait_for("the picker", |o| has_words(o, "Uncommitted changes"));
+        press(&mut lapce, "Escape");
+        read_first_tab(&lapce, |tab| {
+            tab.panel.show_panel(&PanelKind::Review);
+        });
+        lapce.click_node("ListBoxOption \"a.txt\"");
+        lapce.settle();
+    }
+}

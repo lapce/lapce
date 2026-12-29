@@ -60,7 +60,7 @@ fn reading(fixture: Fixture) -> Lapce {
     lapce
 }
 
-fn open(lapce: &mut Lapce, name: &'static str) {
+pub fn open(lapce: &mut Lapce, name: &'static str) {
     open_from_the_list(lapce, name);
     wait_for_kind(lapce, name, true);
     known(lapce);

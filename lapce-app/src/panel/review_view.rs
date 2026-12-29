@@ -7,16 +7,18 @@ use std::{
 };
 
 use floem::{
-    IntoView, ParentView, View,
+    IntoView, ParentView, View, ViewId,
     accesskit::Role,
     event::{EventCallbackConfig, EventPropagation, Phases, listener},
+    menu::Menu,
     reactive::{
         Effect, Memo, ReadSignal, RwSignal, SignalGet, SignalUpdate, SignalWith,
     },
     style::{CursorStyle, Style},
     text::{Attrs, AttrsList, TextLayout},
-    ui_events::keyboard::{Key, Modifiers, NamedKey},
+    ui_events::keyboard::{Code, Key, Modifiers, NamedKey},
     views::{Decorators, Label, Scroll, Stack, Svg, VirtualStack, VirtualVector},
+    window::Window,
 };
 use lapce_rpc::source_control::{
     ChangedLines, FileDiff, FileDiffKind, Review, ReviewBase, ReviewError,
@@ -29,11 +31,14 @@ use crate::{
     app::tooltip_label,
     command::LapceWorkbenchCommand,
     config::{LapceConfig, color::LapceColor, icon::LapceIcons},
-    focus_target::focused_by_a_press,
+    focus_target::{focused_by_a_press, navigable},
     listener::Listener,
     review::{
         ReviewAnswer, ReviewData, Step, UNCOMMITTED, base_name,
         comment_list::{CommentList, bar_of_keys},
+        mark::Reviewed,
+        mark_boxes::{RowMark, WholeMark, turned, words as words_of},
+        reviewed::Whole,
         short_name,
     },
     window_tab::{CommonData, Focus, WindowTabData},
@@ -91,8 +96,18 @@ impl IntoView for ReviewPanel {
         let width = RwSignal::new(0.0);
         let has_keys = RwSignal::new(false);
         let had_g = Cell::new(false);
+        let list_id = RwSignal::new(None::<ViewId>);
         let head = ReviewHead::new(review.clone(), config)
             .panel_width(width)
+            .on_down({
+                let review = review.clone();
+                move || {
+                    if let Some(list) = list_id.get_untracked() {
+                        review.open_at_the_end(true);
+                        list.request_focus();
+                    }
+                }
+            })
             .on_choose(move || {
                 command.send(LapceWorkbenchCommand::ReviewChooseBase)
             });
@@ -120,6 +135,7 @@ impl IntoView for ReviewPanel {
                 let file_path = path.clone();
                 let entered = path.clone();
                 let opened = file.clone();
+                let of_menu = (review.clone(), file.clone());
                 ReviewRow::new(file, config)
                     .workspace(workspace.as_deref())
                     .panel_width(width)
@@ -139,9 +155,17 @@ impl IntoView for ReviewPanel {
                         let (review, path) = (review.clone(), file_path.clone());
                         move || review.comments_in(&path)
                     })
+                    .reviewed({
+                        let (review, path) = (review.clone(), file_path.clone());
+                        move || review.reviewed(&path).unwrap_or_default()
+                    })
                     .on_comments({
                         let review = review.clone();
                         move || review.go_to_next_comment_in(&file_path)
+                    })
+                    .on_menu(move || {
+                        let menu = menu_of(&of_menu.0, &of_menu.1);
+                        Window::current().show_context_menu(menu, None);
                     })
                     .on_open({
                         let review = review.clone();
@@ -167,6 +191,16 @@ impl IntoView for ReviewPanel {
             .style(|s| s.flex_col().width_full());
         let list = focused_by_a_press(Scroll::new(list))
             .on_event(listener::KeyDown, move |_, key| {
+                if key.code == Code::Space && key.modifiers.is_empty() {
+                    had_g.set(false);
+                    let active = review.active_in_list();
+                    let active = active.map(|file| file.diff.path().clone());
+                    let at = active.or_else(|| first.get_untracked());
+                    if let Some(at) = at.filter(|_| !key.repeat) {
+                        review.turn_file(&at);
+                    }
+                    return EventPropagation::Stop;
+                }
                 match list_key(&key.key, key.modifiers, &had_g) {
                     ListKey::Step(step) => review.step_in_the_list(step),
                     ListKey::End { is_first } => review.open_at_the_end(is_first),
@@ -191,12 +225,15 @@ impl IntoView for ReviewPanel {
             .style(|s| s.keyboard_navigable().focus_visible(|s| s.outline(0.0)))
             .style(|s| s.overflow_x(floem::taffy::Overflow::Hidden))
             .style(|s| s.absolute().size_full());
-        let list_id = list.id();
+        list_id.set(Some(list.id()));
         let is_focused = RwSignal::new(false);
         // The keys that come to the panel are the list's, also once there is one.
         Effect::new(move |_| {
-            if in_place_of_list.with(Option::is_none) && is_focused.get() {
-                list_id.request_focus();
+            if in_place_of_list.with(Option::is_none)
+                && is_focused.get()
+                && let Some(list) = list_id.get_untracked()
+            {
+                list.request_focus();
             }
         });
         let itself = EventCallbackConfig {
@@ -233,6 +270,27 @@ impl IntoView for ReviewPanel {
             .style(|s| s.flex_col().size_full())
             .debug_name("Review Panel")
     }
+}
+
+fn menu_of(review: &ReviewData, file: &ReviewFile) -> Menu {
+    let path = file.diff.path().clone();
+    let reviewed = Effect::untrack(|| review.reviewed(&path));
+    let mark = match turned(reviewed.unwrap_or_default()) {
+        Whole::Mark => "Mark File as Reviewed",
+        Whole::TakeOff => "Mark File as Not Reviewed",
+    };
+    let (to_open, opened) = (review.clone(), file.clone());
+    let to_mark = review.clone();
+    Menu::new()
+        .item("Open", |item| {
+            item.enabled(!file.is_repository).action(move || {
+                to_open.open(&opened);
+            })
+        })
+        .item(mark, |item| {
+            item.enabled(reviewed.is_some())
+                .action(move || to_mark.turn_file(&path))
+        })
 }
 
 /// What a key does in the list of files.
@@ -462,12 +520,16 @@ pub fn text_width(text: &str, config: &LapceConfig) -> f64 {
     layout.size().width + LABEL_SLACK
 }
 
+/// Between the box for all files and what they come to.
+const AFTER_MARK: f64 = 6.0;
+
 /// The base, which is a button to choose another, and what the files come to.
 struct ReviewHead {
     review: ReviewData,
     panel_width: RwSignal<f64>,
     config: Config,
     on_choose: Box<dyn Fn()>,
+    on_down: Box<dyn Fn()>,
 }
 
 impl ReviewHead {
@@ -477,7 +539,14 @@ impl ReviewHead {
             panel_width: RwSignal::new(f64::INFINITY),
             config,
             on_choose: Box::new(|| {}),
+            on_down: Box::new(|| {}),
         }
+    }
+
+    /// For the key that goes from the base to the list.
+    fn on_down(mut self, on_down: impl Fn() + 'static) -> Self {
+        self.on_down = Box::new(on_down);
+        self
     }
 
     fn panel_width(mut self, width: RwSignal<f64>) -> Self {
@@ -501,6 +570,7 @@ impl IntoView for ReviewHead {
             panel_width,
             config,
             on_choose,
+            on_down,
         } = self;
         let base = {
             let review = review.clone();
@@ -517,6 +587,16 @@ impl IntoView for ReviewHead {
                 has_files.then(|| Summary::of(&review))
             })
         };
+        let progress = {
+            let review = review.clone();
+            Memo::new(move |_| {
+                let all = review.all_reviewed()?;
+                let is_begun = all.reviewed > 0 && all.reviewed < all.files;
+                is_begun
+                    .then(|| format!("{} of {} reviewed", all.reviewed, all.files))
+            })
+        };
+        let mark = WholeMark::new(review.clone(), config);
         let is_unrelated = Memo::new(move |_| {
             let answer = review.review().and_then(Result::ok);
             answer.is_some_and(|review| !review.is_related)
@@ -540,15 +620,24 @@ impl IntoView for ReviewHead {
                     }),
             ))
             .on_event_stop(listener::Click, move |_, _| on_choose())
+            .on_event(listener::KeyDown, move |_, key| {
+                let is_down = key.key == Key::Named(NamedKey::ArrowDown);
+                if !is_down || !key.modifiers.is_empty() {
+                    return EventPropagation::Continue;
+                }
+                on_down();
+                EventPropagation::Stop
+            })
             .semantics(move |node| {
                 node.set_role(Role::Button);
                 node.set_label("Base");
                 node.set_value(base.get());
             })
             .style(move |s| {
-                let hovered =
-                    config.get().color(LapceColor::PANEL_HOVERED_BACKGROUND);
-                s.items_center()
+                let config = config.get();
+                let hovered = config.color(LapceColor::PANEL_HOVERED_BACKGROUND);
+                navigable(s, &config)
+                    .items_center()
                     .width_full()
                     .padding_horiz(PADDING)
                     .padding_vert(6.0)
@@ -569,15 +658,23 @@ impl IntoView for ReviewHead {
                 else {
                     return false;
                 };
+                if progress.with(Option::is_some) {
+                    return false;
+                }
                 let config = config.get();
                 let width = |text: &str| text_width(text, &config);
                 let taken = width(files) + width(since) + counts_width(lines, width);
-                taken + 4.0 + 2.0 * PADDING <= panel_width.get()
+                let mark = config.ui.font_size() as f64 + AFTER_MARK;
+                mark + taken + 4.0 + 2.0 * PADDING <= panel_width.get()
             })
         });
         let words = Stack::new()
             .children((
-                part(|found| Some(found.files)).style(|s| s.flex_shrink(0.0f32)),
+                Label::new(move || {
+                    let files = || found.with(|of| Some(of.as_ref()?.files.clone()));
+                    progress.get().or_else(files).unwrap_or_default()
+                })
+                .style(|s| s.flex_shrink(0.0f32)),
                 part(|found| found.since).style(move |s| {
                     s.color(dim())
                         .margin_left(4.0)
@@ -593,6 +690,8 @@ impl IntoView for ReviewHead {
         .style(|s| s.flex_grow(1.0f32).flex_shrink(0.0f32));
         let summary = Stack::new()
             .children((
+                mark.into_view()
+                    .style(|s| s.margin_right(AFTER_MARK).flex_shrink(0.0f32)),
                 words,
                 Counts::new(
                     move || found.with(|found| found.as_ref().map(|f| f.lines)),
@@ -807,6 +906,8 @@ struct ReviewRow {
     has_keys: Box<dyn Fn() -> bool>,
     comments: Rc<dyn Fn() -> usize>,
     on_comments: Rc<dyn Fn()>,
+    reviewed: Rc<dyn Fn() -> Reviewed>,
+    on_menu: Box<dyn Fn()>,
     config: Config,
 }
 
@@ -822,6 +923,8 @@ impl ReviewRow {
             has_keys: Box::new(|| false),
             comments: Rc::new(|| 0),
             on_comments: Rc::new(|| {}),
+            reviewed: Rc::new(|| Reviewed::None),
+            on_menu: Box::new(|| {}),
             config,
         }
     }
@@ -856,6 +959,16 @@ impl ReviewRow {
 
     fn on_open(mut self, on_open: impl Fn() + 'static) -> Self {
         self.on_open = Box::new(on_open);
+        self
+    }
+
+    fn reviewed(mut self, reviewed: impl Fn() -> Reviewed + 'static) -> Self {
+        self.reviewed = Rc::new(reviewed);
+        self
+    }
+
+    fn on_menu(mut self, on_menu: impl Fn() + 'static) -> Self {
+        self.on_menu = Box::new(on_menu);
         self
     }
 
@@ -922,9 +1035,10 @@ impl RowParts {
     const BEFORE_SIGN: f64 = 7.0 - LABEL_SLACK;
     const BESIDE_ARROW: f64 = 5.0 - LABEL_SLACK;
 
-    /// The folder gives way first, then the old name, then the counts, and the name last.
-    fn that_fit(of: &RowWidths, comments: f64, panel: f64) -> Self {
-        let icons = 2.0 * of.icon + Self::AFTER_ICON + Self::BEFORE_SIGN + comments;
+    /// The folder gives way first, then the old name, then the counts, and the name last. `beside`
+    /// is what the number of comments and the mark take.
+    fn that_fit(of: &RowWidths, beside: f64, panel: f64) -> Self {
+        let icons = 2.0 * of.icon + Self::AFTER_ICON + Self::BEFORE_SIGN + beside;
         let all = panel - 2.0 * PADDING - icons;
         // Less than a point is not seen.
         let is_whole = |room: f64| of.name - room < 1.0;
@@ -1019,6 +1133,20 @@ impl IntoView for ReviewRow {
                 }
             }
         });
+        let reviewed = Memo::new({
+            let reviewed = self.reviewed.clone();
+            move |_| reviewed()
+        });
+        // What is reviewed has its tick in the place of its lines.
+        let lines_left = move || lines.filter(|_| reviewed.get() != Reviewed::All);
+        let mark_width = move || {
+            let ui = &config.get().ui;
+            match reviewed.get() {
+                Reviewed::None => 0.0,
+                Reviewed::Part => ui.icon_size() as f64 + RowParts::BEFORE_SIGN,
+                Reviewed::All => ui.font_size() as f64 + RowParts::BEFORE_SIGN,
+            }
+        };
         let parts = {
             let (name, old, folder) =
                 (name.clone(), old_name.clone(), folder.clone());
@@ -1026,7 +1154,8 @@ impl IntoView for ReviewRow {
             let widths = Memo::new(move |_| {
                 let config = config.get();
                 let width = |text: &str| text_width(text, &config);
-                let counts = lines.map_or(0.0, |lines| counts_width(&lines, width));
+                let counts =
+                    lines_left().map_or(0.0, |lines| counts_width(&lines, width));
                 RowWidths {
                     icon: config.ui.icon_size() as f64,
                     old: old.as_deref().map(width),
@@ -1042,9 +1171,9 @@ impl IntoView for ReviewRow {
                 }
             });
             Memo::new(move |_| {
-                let comments = comments_width.get();
+                let beside = comments_width.get() + mark_width();
                 widths.with(|widths| {
-                    RowParts::that_fit(widths, comments, panel_width.get())
+                    RowParts::that_fit(widths, beside, panel_width.get())
                 })
             })
         };
@@ -1055,15 +1184,15 @@ impl IntoView for ReviewRow {
         let name_label =
             Label::new(name.clone()).style(|s| s.width_full().text_ellipsis());
         let name_label = tooltip_label(config, name_label, move || {
-            let left_out = match parts.get_untracked().counts {
-                true => "",
-                false => told_lines.as_str(),
-            };
+            let has_counts = parts.get_untracked().counts
+                && reviewed.get_untracked() != Reviewed::All;
+            let left_out = if has_counts { "" } else { told_lines.as_str() };
             format!("{whole_path}{left_out}")
         })
         .style(move |s| {
             s.min_width(0.0)
                 .apply_if(parts.get().counts, |s| s.flex_shrink(0.0f32))
+                .apply_if(reviewed.get() == Reviewed::All, dim)
         });
         let has_old = old_name.is_some();
         let words = Stack::new()
@@ -1105,6 +1234,8 @@ impl IntoView for ReviewRow {
             on_open,
             on_enter,
             has_keys,
+            on_menu,
+            on_comments,
             ..
         } = self;
         let is_selected = selected.clone();
@@ -1122,10 +1253,16 @@ impl IntoView for ReviewRow {
                 words,
                 CommentsOfFile {
                     count: comments,
-                    on_press: self.on_comments,
+                    on_press: on_comments,
                     config,
                 },
-                Counts::new(move || lines.filter(|_| parts.get().counts), config),
+                Counts::new(
+                    move || lines_left().filter(|_| parts.get().counts),
+                    config,
+                ),
+                RowMark::new(reviewed, config)
+                    .into_view()
+                    .style(|s| s.margin_left(RowParts::BEFORE_SIGN)),
                 Svg::new(move || config.get().ui_svg(sign)).style(move |s| {
                     let config = config.get();
                     let size = config.ui.icon_size() as f32;
@@ -1137,10 +1274,14 @@ impl IntoView for ReviewRow {
             ))
             .on_event_stop(listener::Click, move |_, _| on_open())
             .on_event_stop(listener::DoubleClick, move |_, _| on_enter())
+            .on_event_stop(listener::SecondaryClick, move |_, _| on_menu())
             .semantics(move |node| {
                 node.set_role(Role::ListBoxOption);
                 node.set_label(name.clone());
-                node.set_description(description.clone());
+                node.set_description(match reviewed.get() {
+                    Reviewed::None => description.clone(),
+                    reviewed => format!("{description}, {}", words_of(reviewed)),
+                });
                 node.set_selected(selected());
             })
             .style(move |s| {

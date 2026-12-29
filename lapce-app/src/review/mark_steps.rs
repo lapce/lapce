@@ -1,6 +1,6 @@
 //! Going through a review: a change is marked, and the next one shown that is not reviewed.
 
-use std::ops::Range;
+use std::{ops::Range, path::Path};
 
 use floem::reactive::{
     Effect, Scope, SignalGet, SignalTrack, SignalUpdate, SignalWith,
@@ -14,7 +14,7 @@ use super::{
     done::Done,
     mark::{Lines, Reviewed},
     mark_boxes::turned,
-    reviewed::Whole,
+    reviewed::{AllReviewed, Whole},
 };
 use crate::{
     caret_note::{MarkedFunction, Why},
@@ -484,6 +484,47 @@ impl ReviewData {
             left: names.collect(),
             has_comments,
         });
+    }
+
+    /// How far a file of the list is reviewed, tracked. None while that is not known.
+    pub fn reviewed(&self, path: &Path) -> Option<Reviewed> {
+        let files = self.main_split.common.marking.files.get()?;
+        files.reviewed(&self.name_of(path)?)
+    }
+
+    pub fn all_reviewed(&self) -> Option<AllReviewed> {
+        self.main_split.common.marking.files.get()?.all()
+    }
+
+    fn act_on(&self, names: &[String], what: Whole) {
+        let commented = self.commented;
+        if let Some(files) = self.main_split.common.marking.files.get_untracked() {
+            files.act_on_files(names, what, move |came| {
+                commented.has_marked(came.way_back);
+            });
+        }
+    }
+
+    /// Marks a file of the list, or takes its marks off if all of it has them.
+    pub fn turn_file(&self, path: &Path) {
+        let (name, reviewed) =
+            Effect::untrack(|| (self.name_of(path), self.reviewed(path)));
+        if let (Some(name), Some(reviewed)) = (name, reviewed) {
+            self.act_on(&[name], turned(reviewed));
+        }
+    }
+
+    /// Marks all files of the list, or takes their marks off.
+    pub fn act_on_all(&self, what: Whole) {
+        if let Some(files) = self.main_split.common.marking.files.get_untracked() {
+            self.act_on(&files.names(), what);
+        }
+    }
+
+    pub fn turn_all(&self) {
+        if let Some(all) = Effect::untrack(|| self.all_reviewed()) {
+            self.act_on_all(turned(all.state()));
+        }
     }
 
     /// Marks the files of these names, which cannot be opened.

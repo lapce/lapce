@@ -250,6 +250,30 @@ pub struct FilesMarked {
     pub others: Vec<String>,
 }
 
+/// How many files of the list are reviewed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AllReviewed {
+    pub files: usize,
+    pub reviewed: usize,
+    pub in_part: usize,
+}
+
+impl AllReviewed {
+    pub fn state(&self) -> Reviewed {
+        match self {
+            Self {
+                files, reviewed, ..
+            } if reviewed == files && *files > 0 => Reviewed::All,
+            Self {
+                reviewed: 0,
+                in_part: 0,
+                ..
+            } => Reviewed::None,
+            _ => Reviewed::Part,
+        }
+    }
+}
+
 /// The list, and those of its files that have marks, by their names.
 type Marked = (Rc<List>, Rc<BTreeMap<String, (Listed, FileMarks)>>);
 
@@ -383,6 +407,31 @@ impl ReviewedFiles {
     pub fn reviewed(&self, file: &str) -> Option<Reviewed> {
         let known = self.states.with(|states| states.get(file).copied());
         known.unwrap_or(Some(Reviewed::None))
+    }
+
+    /// How far all of them are reviewed, tracked. None while there is no list.
+    pub fn all(&self) -> Option<AllReviewed> {
+        let list = self.list.get()?;
+        self.states.with(|states| {
+            let marked = |of: Reviewed| {
+                let is_it =
+                    |file: &&Listed| states.get(&file.name) == Some(&Some(of));
+                list.files.iter().filter(is_it).count()
+            };
+            Some(AllReviewed {
+                files: list.files.len(),
+                reviewed: marked(Reviewed::All),
+                in_part: marked(Reviewed::Part),
+            })
+        })
+    }
+
+    /// The names of all files of the list, untracked.
+    pub fn names(&self) -> Vec<String> {
+        self.list.with_untracked(|list| {
+            let files = list.iter().flat_map(|list| &list.files);
+            files.map(|file| file.name.clone()).collect()
+        })
     }
 
     /// Whether `of` is what the file is still to be known by.
