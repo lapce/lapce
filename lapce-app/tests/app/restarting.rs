@@ -471,7 +471,7 @@ pub fn enter_gives_no_answer_to_the_updates_question() {
     assert!(updated.is_updating());
     // On an answer that has the focus it gives that one.
     updated.lapce.press_key("Tab", &[]);
-    updated.lapce.press_key("Enter", &[]);
+    updated.lapce.press_key_closing_window("Enter", &[]);
     updated.assert_it_restarts();
     let saved = on_disk(&updated.lapce, "a.txt").unwrap();
     assert_eq!(saved, "MINE alpha\n");
