@@ -460,6 +460,22 @@ mod tests {
         assert_eq!([of("a.txt"), of("b.txt"), of("c.txt")], [0, 9, 8]);
     }
 
+    /// An agent has written between two marks that go to the disk together.
+    #[test]
+    fn what_was_marked_in_two_texts_is_written_at_once() {
+        let disk = tempfile::tempdir().unwrap();
+        let folder = folder_in(disk.path());
+        let work = branch("work");
+        let text = numbered("a", 9);
+        let later = format!("above\n{text}");
+        let changes = vec![
+            mark("a.txt", ["", &*text], new_lines(0..3)),
+            mark("a.txt", ["", &*later], new_lines(8..9)),
+        ];
+        folder.join(&work, &changes).unwrap();
+        assert_eq!(marked(&folder, &work, "a.txt", ["", &*later]), 4);
+    }
+
     #[test]
     fn an_older_and_a_newer_lapce_mark_side_by_side() {
         let disk = tempfile::tempdir().unwrap();

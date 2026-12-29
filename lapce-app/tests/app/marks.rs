@@ -8,6 +8,7 @@ use std::{
 use floem::reactive::{Effect, SignalGet, SignalWith};
 use floem_rope::Rope;
 use lapce_app::{
+    keypress::KeyPressFocus,
     db::LapceDb,
     review::{
         all_marks::{Act, AllGiven, AllMarks, MarkChange},
@@ -23,7 +24,7 @@ use crate::{
     driver::{Fixture, Lapce},
     review_files::{files, go_to, path_of, text, turn_off, wait_for_kind},
     review_on::{start, turn_on},
-    tests::{git_in, read_first_tab, restart},
+    tests::{git_in, read_first_tab, restart, with_first_tab},
 };
 
 const NONE: Option<Reviewed> = Some(Reviewed::None);
@@ -377,6 +378,96 @@ pub fn a_renamed_file_keeps_its_marks() {
     write_in(&lapce, "in/same.txt", |old| format!("above\n{old}"));
     to("in/a.txt", "a.txt");
     wait_for(&mut lapce, &[("a.txt", ALL), ("in/same.txt", NONE)]);
+}
+
+/// What the disk has is known by its id, and says nothing of what is typed.
+pub fn an_open_file_with_an_unsaved_line_is_not_all_reviewed() {
+    let mut lapce = start(files(&["a.txt", "b.txt"], &[]));
+    show(&mut lapce);
+    act(&mut lapce, &["a.txt", "b.txt"], Whole::Mark);
+    go_to(&mut lapce, "a.txt", None, true);
+    wait_for_kind(&mut lapce, "a.txt", true);
+    wait_for(&mut lapce, &[("a.txt", ALL)]);
+    with_first_tab(&mut lapce, |tab| {
+        let diff = tab.main_split.active_diff().unwrap();
+        diff.right.receive_char("typed ");
+    });
+    wait_for(&mut lapce, &[("a.txt", PART), ("b.txt", ALL)]);
+    turn_off(&mut lapce);
+}
+
+pub fn an_open_file_is_judged_by_the_base_as_it_goes_on() {
+    let mut lapce = start(files(&["a.txt", "b.txt"], &[]));
+    show(&mut lapce);
+    act(&mut lapce, &["a.txt"], Whole::Mark);
+    go_to(&mut lapce, "a.txt", None, true);
+    wait_for_kind(&mut lapce, "a.txt", true);
+    assert_eq!(reviewed(&lapce, &["a.txt"]), [ALL]);
+    // The commit has another line than the disk, which nobody has looked at.
+    let folder = lapce.fixture.workspace().to_path_buf();
+    let committed = text("a.txt", false).replace("a.txt 60\n", "other\n");
+    std::fs::write(folder.join(".git/committed"), committed).unwrap();
+    let id = git_in(&folder, &["hash-object", "-w", ".git/committed"]);
+    let entry = format!("100644,{},a.txt", id.trim());
+    git_in(&folder, &["update-index", "--cacheinfo", &entry]);
+    git_in(&folder, &["commit", "-q", "-m", "another line"]);
+    wait_for(&mut lapce, &[("a.txt", PART), ("b.txt", NONE)]);
+    turn_off(&mut lapce);
+}
+
+/// Nothing is written after the rename, so the marks still go by the name that it had.
+pub fn a_file_that_was_just_renamed_can_get_more_marks_or_lose_them() {
+    let mut lapce = start(files(&["a.txt", "b.txt"], &[]));
+    show(&mut lapce);
+    let mark = |lapce: &Lapce, name: &'static str, old: Lines, new: Lines| {
+        with_files(lapce, move |_, files| {
+            let text = |is_new| Some(text("b.txt", is_new).as_str().into());
+            let texts = [false, true].map(text);
+            files.act_on_lines(name, texts, [old, new], Whole::Mark, |_| {});
+        });
+    };
+    act(&mut lapce, &["a.txt"], Whole::Mark);
+    mark(&lapce, "b.txt", Lines::default(), Lines::all());
+    wait_for(&mut lapce, &[("a.txt", ALL), ("b.txt", PART)]);
+    let folder = lapce.fixture.workspace().to_path_buf();
+    for (from, to) in [("a.txt", "c.txt"), ("b.txt", "d.txt")] {
+        std::fs::rename(folder.join(from), folder.join(to)).unwrap();
+    }
+    wait_for(&mut lapce, &[("c.txt", ALL), ("d.txt", PART)]);
+    mark(&lapce, "d.txt", Lines::all(), Lines::default());
+    act(&mut lapce, &["c.txt"], Whole::TakeOff);
+    wait_for(&mut lapce, &[("c.txt", NONE), ("d.txt", ALL)]);
+    let mut lapce = restart(lapce);
+    show(&mut lapce);
+    wait_for(&mut lapce, &[("c.txt", NONE), ("d.txt", ALL)]);
+    lapce.settle();
+    assert_eq!(reviewed(&lapce, &["c.txt"]), [NONE]);
+}
+
+pub fn a_repository_and_a_file_that_is_left_out_can_be_marked() {
+    let fixture = Fixture::new()
+        .file("in/kept.txt", "kept\n")
+        .file("out/a.txt", "one\ntwo\n")
+        .git("main", &[]);
+    let folder = fixture.workspace().to_path_buf();
+    git_in(&folder, &["checkout", "-q", "-b", "work"]);
+    std::fs::write(folder.join("out/a.txt"), "one\nII\n").unwrap();
+    git_in(&folder, &["commit", "-q", "-a", "-m", "work"]);
+    git_in(&folder, &["sparse-checkout", "set", "in"]);
+    assert!(!folder.join("out/a.txt").exists());
+    let inner = folder.join("in/inner");
+    std::fs::create_dir(&inner).unwrap();
+    git_in(&inner, &["init", "-q"]);
+    let commit = ["commit", "-q", "--allow-empty", "-m", "inner"];
+    git_in(&inner, &commit);
+    let mut lapce = start(fixture);
+    show(&mut lapce);
+    act(&mut lapce, &["in/inner", "out/a.txt"], Whole::Mark);
+    assert_eq!(others(&lapce), Vec::<String>::new());
+    wait_for(&mut lapce, &[("in/inner", ALL), ("out/a.txt", ALL)]);
+    // It is another one with the next commit in it.
+    git_in(&inner, &commit);
+    wait_for(&mut lapce, &[("in/inner", NONE), ("out/a.txt", ALL)]);
 }
 
 pub fn marks_go_with_the_work_and_stay_over_a_commit() {
