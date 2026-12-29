@@ -175,7 +175,7 @@ impl Order {
     }
 
     /// The rows of `self` where they stood in `before`, and the new ones at the end.
-    fn as_it_stood(self, before: &Order) -> Self {
+    fn keep_places_of(self, before: &Order) -> Self {
         let has = |order: &Order, id: &WorkId| {
             order.list.contains(id) || order.merged.contains(id)
         };
@@ -382,7 +382,7 @@ impl IntoView for WorkList {
         let order = Memo::new(move |before: Option<&Order>| {
             let now = rows.with(|rows| Order::of(rows, own.get().as_ref()));
             match before.filter(|_| has_used_keys.get() || under.get()) {
-                Some(before) => now.as_it_stood(before),
+                Some(before) => now.keep_places_of(before),
                 None => now,
             }
         });
@@ -703,8 +703,8 @@ const DAY: i64 = 24 * HOUR;
 fn ago(seconds: i64) -> (String, String) {
     let (count, letter, word) = match seconds {
         ..MINUTE => return ("now".to_string(), "now".to_string()),
-        ..HOUR => (seconds / MINUTE, 'm', "minute"),
-        ..DAY => (seconds / HOUR, 'h', "hour"),
+        MINUTE..HOUR => (seconds / MINUTE, 'm', "minute"),
+        HOUR..DAY => (seconds / HOUR, 'h', "hour"),
         _ => (seconds / DAY, 'd', "day"),
     };
     let s = if count == 1 { "" } else { "s" };
@@ -1029,11 +1029,11 @@ mod tests {
             ("d -a b c -e", "a b c | d e"),
             ("", ""),
         ] {
-            let now = Order::of(&rows(names), None).as_it_stood(&before);
+            let now = Order::of(&rows(names), None).keep_places_of(&before);
             assert_eq!(shown(&now.items(true, None)), items, "{names}");
         }
         let d = id("d");
-        let now = Order::of(&rows("a b c -d -e"), Some(&d)).as_it_stood(&before);
+        let now = Order::of(&rows("a b c -d -e"), Some(&d)).keep_places_of(&before);
         assert_eq!(shown(&now.items(false, Some(&d))), "a b c d |");
         assert_eq!(shown(&now.items(true, Some(&d))), "a b c | d e");
     }
