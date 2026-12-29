@@ -398,7 +398,7 @@ impl Editors {
 /// The text of a document that a session kept, since it was not saved.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct UnsavedText {
-    pub text: String,
+    pub text: Rope,
     pub was_on_disk: bool,
     /// What was on disk when the text was read from it or last saved, if the session says so.
     pub text_from: Option<DiskStamp>,
@@ -1758,6 +1758,7 @@ impl MainSplitData {
 
     /// Removes a diff editor and its two editors, whose scopes end with its own.
     pub fn remove_diff_editor(&self, diff_editor_id: DiffEditorId) {
+        self.common.kept_soon.has_changed();
         let removed = self
             .diff_editors
             .try_update(|diff_editors| diff_editors.remove(&diff_editor_id))
@@ -1776,6 +1777,7 @@ impl MainSplitData {
     }
 
     pub fn remove_editor(&self, editor_id: EditorId) {
+        self.common.kept_soon.has_changed();
         if let Some(editor) = self.editors.remove(editor_id) {
             editor.save_doc_position();
 
@@ -2989,6 +2991,7 @@ impl MainSplitData {
                     doc.buffer.update(|buffer| {
                         buffer.set_pristine();
                     });
+                    doc.kept_is_another();
                     main_split.goes_on_as(&doc, path);
                     action();
                 }

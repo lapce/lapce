@@ -182,7 +182,7 @@ impl LapceDb {
 
     /// Writes all that was saved so far.
     #[cfg(feature = "test-support")]
-    pub(crate) fn write_all(&self) {
+    pub fn write_all(&self) {
         if let Err(err) = self.files.write_all() {
             tracing::error!("{err:?}");
         }
@@ -271,8 +271,21 @@ impl LapceDb {
         Ok(())
     }
 
+    /// Keeps what `tab` has that is not saved, in a while, and gives the bytes that are to be written.
+    pub fn keep_unsaved_soon(&self, tab: &WindowTabData) -> usize {
+        let place = Place::of(&tab.workspace);
+        self.unsaved
+            .keep_soon(tab.window_tab_id, place, tab.unsaved())
+    }
+
+    /// Whether a text could not be kept. It is tried again then.
+    pub fn try_failed_again(&self) -> bool {
+        self.files.try_failed_again()
+    }
+
     /// Keeps what `tab` has, which ends, for the next one in its place.
     pub fn end_tab(&self, tab: &WindowTabData) {
+        tab.common.kept_soon.end();
         tab.end_compositions();
         if let Err(err) = self.save_window_tab(tab) {
             tracing::error!("{err:?}");

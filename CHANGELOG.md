@@ -39,6 +39,7 @@
 - A folder that is open in several tabs or windows, of one Lapce or of two, keeps the unsaved text of each for the next start. Only that of one was kept. Of two texts of one file the later has the file, and the other comes as an untitled "a.rs (2)". An older Lapce does not see the texts that this one keeps
 - Unsaved text of the last session is no more lost when its tab is closed before the file is read, or when the file can't be read any more: Save asks for another place then
 - Letters that an input method composes are part of the text when Lapce is quit, a file is saved or its tab is closed. They were lost
+- Unsaved text and the commit message are kept while they are typed: one to two seconds after the last letter, and every ten where the typing goes on. After a crash all but that is there again
 - If unsaved text can't be kept for the next start, as on a full disk, Quit says so and Lapce stays open
 - The mouse wheel glides, and a step of it goes as far as in a browser: 120 pixels on Linux, 100 on Windows, where the system's setting counts, and on macOS about twice as far as before. With Shift it goes sideways
 - A swipe stays in the list or editor it began over, and near an axis on that axis. On Wayland the text goes on after a swipe on a touchpad

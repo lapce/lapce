@@ -541,10 +541,11 @@ pub fn a_diff_of_an_older_session_leaves_the_tab_behind_it_its_text() {
         let file = file.to_data(tab.main_split.clone(), id);
         // Lapce can be closed again before the files are read.
         let kept = diff.diff_editor_info().right_unsaved.unwrap();
-        assert_eq!(kept.text, "MINE alpha\n");
+        assert_eq!(kept.text.to_string(), "MINE alpha\n");
         let file = tab.main_split.editors.editor_untracked(file).unwrap();
         let kept = file.editor_info(tab);
-        assert_eq!(kept.unsaved.as_deref(), Some("MINE alpha\n"));
+        let text = kept.unsaved.as_ref().map(|text| text.to_string());
+        assert_eq!(text.as_deref(), Some("MINE alpha\n"));
         assert!(kept.was_on_disk, "a.txt was on disk");
     });
     wait_loaded(&mut lapce);

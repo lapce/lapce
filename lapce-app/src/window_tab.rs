@@ -87,10 +87,11 @@ use crate::{
     hover::HoverData,
     id::{WindowMessageId, WindowTabId},
     inline_completion::InlineCompletionData,
+    kept_soon::{Keeps, KeptSoon},
     keypress::{EventRef, KeyPressData, KeyPressFocus, condition::Condition},
     listener::Listener,
     lsp::path_from_url,
-    main_split::{MainSplitData, SplitDirection, SplitMoveDirection},
+    main_split::{MainSplitData, SplitDirection, SplitInfo, SplitMoveDirection},
     palette::{DEFAULT_RUN_TOML, PaletteData, PaletteStatus, kind::PaletteKind},
     panel::{
         call_hierarchy_view::{CallHierarchyData, CallHierarchyItemData},
@@ -115,6 +116,7 @@ use crate::{
         panel::TerminalPanelData,
     },
     tracing::*,
+    unsaved_tabs::Unsaved,
     window::WindowCommonData,
     workspace::{LapceWorkspace, LapceWorkspaceType, WorkspaceInfo},
 };
@@ -192,6 +194,20 @@ pub struct CommonData {
     pub caret_note_rect: RwSignal<Rect>,
     /// The key pressed last found the note that there is no change further on.
     no_change_told: Rc<Cell<Option<Step>>>,
+    pub kept_soon: KeptSoon,
+}
+
+/// Till [`KeptSoon::end`], as the tab has that itself.
+struct KeepsTab(WindowTabData);
+
+impl Keeps for KeepsTab {
+    fn keep(&self) -> usize {
+        LapceDb::global().keep_unsaved_soon(&self.0)
+    }
+
+    fn has_failed(&self) -> bool {
+        LapceDb::global().try_failed_again()
+    }
 }
 
 impl CommonData {
@@ -549,6 +565,7 @@ impl WindowTabData {
             commented: CommentedWork::new(cx),
             marking: Marking::new(cx),
             caret_note_rect: cx.create_rw_signal(Rect::ZERO),
+            kept_soon: KeptSoon::default(),
             no_change_told: Rc::default(),
         });
 
@@ -748,6 +765,20 @@ impl WindowTabData {
             common,
         };
         window_tab_data.follow_comments(cx);
+        window_tab_data
+            .common
+            .kept_soon
+            .begin(KeepsTab(window_tab_data.clone()));
+        {
+            let message = window_tab_data.source_control.message;
+            let composed = window_tab_data.source_control.composed;
+            let kept_soon = window_tab_data.common.kept_soon.clone();
+            cx.create_effect(move |_| {
+                message.track();
+                composed.with(|_| ());
+                kept_soon.has_changed();
+            });
+        }
         window_tab_data.review.follow_asked(cx);
 
         {
@@ -2893,6 +2924,23 @@ impl WindowTabData {
         }
         if has_ended {
             self.common.window_common.flush_input_method();
+        }
+    }
+
+    /// What is not saved in its editors, and the commit message.
+    pub fn unsaved(&self) -> Unsaved {
+        let root = self.main_split.root_split;
+        let root = self
+            .main_split
+            .splits
+            .with_untracked(|all| all.get(&root).copied());
+        let mut split = root.map_or_else(SplitInfo::empty, |root| {
+            root.get_untracked().split_info(self)
+        });
+        Unsaved {
+            tabs: split.take_unsaved(),
+            commit_message: self.source_control.message_to_keep(),
+            written: 0,
         }
     }
 

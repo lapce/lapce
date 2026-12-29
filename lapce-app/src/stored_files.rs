@@ -10,6 +10,7 @@ use std::{
 
 use anyhow::{Result, anyhow};
 use crossbeam_channel::{Sender, unbounded};
+use floem_rope::Rope;
 use parking_lot::{Mutex, MutexGuard};
 use serde::{Serialize, de::DeserializeOwned};
 
@@ -26,9 +27,9 @@ impl<T: Serialize + Send + Sync> Contents for Json<T> {
     }
 }
 
-impl Contents for String {
+impl Contents for Rope {
     fn text(&self) -> Result<Cow<'_, str>> {
-        Ok(self.as_str().into())
+        Ok(self.slice_to_cow(..))
     }
 }
 
@@ -138,7 +139,7 @@ impl StoredFiles {
     }
 
     /// As [`Self::put_safely`], with the text as it is.
-    pub fn put_text(&self, path: PathBuf, text: String) {
+    pub fn put_text(&self, path: PathBuf, text: Rope) {
         self.write(path, Arc::new(text), Care::Told, &[]);
     }
 
@@ -175,9 +176,7 @@ impl StoredFiles {
             has_failed: false,
         });
         drop(waiting);
-        if let Err(err) = self.wake.send(()) {
-            tracing::error!("{:?}", err);
-        }
+        self.wake();
     }
 
     /// The text that was put there last, written or not.
@@ -228,11 +227,49 @@ impl StoredFiles {
         done
     }
 
+    /// Whether something that is to be safe could not be written. It is tried again then.
+    pub fn try_failed_again(&self) -> bool {
+        let mut waiting = self.files.waiting.lock();
+        let is_to_be_safe = |one: &Waiting| {
+            matches!(
+                one.step,
+                Step::Write {
+                    care: Care::Told,
+                    ..
+                }
+            )
+        };
+        if !waiting
+            .iter()
+            .any(|one| one.has_failed && is_to_be_safe(one))
+        {
+            return false;
+        }
+        for one in waiting.iter_mut() {
+            one.has_failed = false;
+        }
+        drop(waiting);
+        self.wake();
+        true
+    }
+
+    fn wake(&self) {
+        if let Err(err) = self.wake.send(()) {
+            tracing::error!("{:?}", err);
+        }
+    }
+
     /// Has every write fail, as on a full disk, or none any more.
     #[cfg(any(test, feature = "test-support"))]
     pub fn fail_writes(&self, fails: bool) {
         let of = &self.files.fails;
         of.store(fails, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Has the thread wait till this goes.
+    #[cfg(test)]
+    pub fn hold_writing(&self) -> MutexGuard<'_, ()> {
+        self.files.writing.lock()
     }
 
     /// Does nothing of what waits, as where Lapce is killed.
@@ -412,7 +449,7 @@ mod tests {
         fs::write(folder.path().join("in"), "no folder").unwrap();
         let files = StoredFiles::new();
         let runs = Arc::new(Mutex::new(0));
-        files.put_text(new.clone(), "typed".to_string());
+        files.put_text(new.clone(), Rope::from("typed"));
         files.remove(old.clone(), std::slice::from_ref(&new));
         let count = runs.clone();
         files.run(std::slice::from_ref(&new), move || *count.lock() += 1);

@@ -142,7 +142,7 @@ pub enum InlineFindDirection {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct EditorInfo {
     pub content: DocContent,
-    pub unsaved: Option<String>,
+    pub unsaved: Option<Rope>,
     /// Whether an untitled file has a text, which is kept apart from the layout.
     #[serde(default)]
     pub text_is_apart: bool,

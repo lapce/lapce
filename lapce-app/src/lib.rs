@@ -28,6 +28,7 @@ pub mod history;
 pub mod hover;
 pub mod id;
 pub mod inline_completion;
+mod kept_soon;
 mod kept_texts;
 pub mod keyed_stack;
 pub mod keymap;
