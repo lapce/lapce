@@ -6,7 +6,7 @@ use std::{
     fs::{self, FileType},
     io::{self, Read},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::atomic::{AtomicU64, AtomicUsize, Ordering},
     time::{Duration, SystemTime},
 };
 
@@ -24,14 +24,14 @@ use lapce_rpc::{
         WorkName, text_id, text_id_of,
     },
 };
-use parking_lot::Mutex;
+use parking_lot::{Mutex, MutexGuard};
 
 use crate::dispatch::{
     COMPARED_AT_MOST, WorkspaceRepository, git_message, has_no_head, id_in_version,
     index_entry, is_taken_as_unchanged,
 };
 use crate::{
-    all_work::{Looker, commit_named, fork_point},
+    all_work::{Looker, Settled, commit_named, fork_point},
     piece_of_work::{name_of, piece_of_work},
 };
 
@@ -50,6 +50,8 @@ pub struct Reviews {
     /// How many looks have been asked for.
     looks: AtomicU64,
     work: Mutex<Work>,
+    /// How many wait for that.
+    waiting: AtomicUsize,
 }
 
 #[derive(Default, Clone)]
@@ -112,7 +114,7 @@ impl Reviews {
     /// than it was told last.
     pub fn look(&self, workspace: &Path, core_rpc: &CoreRpcHandler) {
         let look = self.looks.fetch_add(1, Ordering::SeqCst) + 1;
-        let mut work = self.work.lock();
+        let mut work = self.lock_work();
         // One that was asked for since waits for the lock, and sees all that this one would.
         if self.looks.load(Ordering::SeqCst) != look {
             return;
@@ -159,16 +161,37 @@ impl Reviews {
             return;
         }
         work.told = told;
-        // It is told before, as this can take a while.
-        if base == ReviewBase::Automatic && work.settle() {
-            drop(work);
-            self.look(workspace, core_rpc);
+        if base != ReviewBase::Automatic {
+            return;
         }
+        // It is told before, as this can take a while. Whoever waits comes first.
+        let is_waited_for = || self.waiting.load(Ordering::SeqCst) > 0;
+        loop {
+            match work.settle(&is_waited_for) {
+                Some(false) => return,
+                Some(true) => break,
+                None => {}
+            }
+            MutexGuard::unlock_fair(work);
+            if self.looks.load(Ordering::SeqCst) != look {
+                return;
+            }
+            work = self.lock_work();
+        }
+        drop(work);
+        self.look(workspace, core_rpc);
+    }
+
+    fn lock_work(&self) -> MutexGuard<'_, Work> {
+        self.waiting.fetch_add(1, Ordering::SeqCst);
+        let work = self.work.lock();
+        self.waiting.fetch_sub(1, Ordering::SeqCst);
+        work
     }
 
     /// The name of what [`ReviewBase::Automatic`] comes to.
     pub(crate) fn automatic(&self, workspace: &Path) -> Result<String> {
-        let mut work = self.work.lock();
+        let mut work = self.lock_work();
         let files = WorkspaceRepository::of(workspace)?;
         let on = work.automatic(workspace, &files.repo)?;
         Ok(on.map_or_else(|| "HEAD".to_string(), |on| on.short))
@@ -468,14 +491,16 @@ impl Work {
         Ok(on)
     }
 
-    /// Whether the work stands on something else than it was taken to.
-    fn settle(&mut self) -> bool {
+    /// Whether the work stands on something else than it was taken to. None if it stopped before that
+    /// was found out.
+    fn settle(&mut self, is_to_stop: &dyn Fn() -> bool) -> Option<bool> {
         let (Some(looker), Some(found)) = (&mut self.looker, &mut self.stands_on)
         else {
-            return false;
+            return Some(false);
         };
-        match looker.settle() {
-            Ok(Some(now)) if now != found.on => {
+        Some(match looker.settle(is_to_stop) {
+            Ok(Settled::Stopped) => return None,
+            Ok(Settled::On(Some(now))) if now != found.on => {
                 found.on = now;
                 found.head = None;
                 true
@@ -485,7 +510,7 @@ impl Work {
                 tracing::error!("{err:?}");
                 false
             }
-        }
+        })
     }
 }
 
@@ -1619,7 +1644,7 @@ pub(crate) fn settled(workspace: &Path) -> Review {
     let mut work = Work::default();
     let automatic = ReviewBase::Automatic;
     let first = review(workspace, &automatic, &mut work).unwrap();
-    let has_changed = work.settle();
+    let has_changed = work.settle(&|| false).unwrap();
     let last = review(workspace, &automatic, &mut work).unwrap();
     assert!(has_changed || first == last, "{first:?} {last:?}");
     last
@@ -1654,6 +1679,7 @@ mod tests {
         WorkspaceRepository, is_converted, references, review, review_texts,
     };
     use crate::{
+        all_work::{Looker, Settled},
         dispatch::{git_without_upkeep, leave_out_settings_of_the_user},
         piece_of_work::tests::{assert_is_as_before, contents},
     };
@@ -1733,7 +1759,9 @@ mod tests {
 
         fn review(&mut self, base: &ReviewBase) -> Result<Review, ReviewError> {
             let first = review(self.folder.path(), base, &mut self.work);
-            match *base == ReviewBase::Automatic && self.work.settle() {
+            match *base == ReviewBase::Automatic
+                && self.work.settle(&|| false).unwrap()
+            {
                 true => review(self.folder.path(), base, &mut self.work),
                 false => first,
             }
@@ -2789,6 +2817,76 @@ mod tests {
         assert_eq!(repo.against("refs/tags/a-tag").files.len(), 1);
     }
 
+    /// What a branch has done is looked for in many commits of the default one.
+    #[test]
+    fn what_is_asked_for_meanwhile_does_not_wait_until_all_is_found() {
+        let repo = Repo::with(&["a.txt"]);
+        repo.git(&["checkout", "-q", "-b", "work"]);
+        repo.commit("work");
+        repo.git(&["checkout", "-q", "main"]);
+        for n in 0..5 {
+            repo.commit(&format!("main {n}"));
+        }
+        repo.git(&["checkout", "-q", "work"]);
+        let folder = repo.folder.path();
+        let (reading, reads) = mpsc::channel();
+        let (go_on, waits) = mpsc::channel::<()>();
+        let mut looker = Looker::new(folder);
+        // Each commit waits for a word, till there is nobody to say it.
+        looker.reads = Some(Box::new(move || {
+            reading.send(()).ok();
+            waits.recv().ok();
+        }));
+        let reviews = Reviews::default();
+        reviews.work.lock().looker = Some(looker);
+        reviews.want(Some(ReviewBase::Automatic));
+        let core_rpc = CoreRpcHandler::new();
+        let next = || {
+            let left = Duration::from_secs(20);
+            loop {
+                let heard = core_rpc.rx().recv_timeout(left).expect("a review");
+                if let CoreRpc::Notification(heard) = heard
+                    && let CoreNotification::Review { review, .. } = *heard
+                {
+                    return review.unwrap();
+                }
+            }
+        };
+        let is_waited_for = || {
+            let end = Instant::now() + Duration::from_secs(20);
+            while reviews.waiting.load(Ordering::SeqCst) == 0 {
+                assert!(Instant::now() < end, "nobody waits");
+                thread::yield_now();
+            }
+        };
+        thread::scope(|scope| {
+            // It goes with the closure, also where that fails, and all end then.
+            let go_on = go_on;
+            let look = || reviews.look(folder, &core_rpc);
+            scope.spawn(look);
+            let first = next();
+            reads.recv().unwrap();
+            fs::write(folder.join("new.txt"), "new\n").unwrap();
+            scope.spawn(look);
+            is_waited_for();
+            go_on.send(()).unwrap();
+            let now = next();
+            assert_eq!(now.files.len(), first.files.len() + 1);
+
+            reads.recv().unwrap();
+            let base = scope.spawn(|| reviews.automatic(folder).unwrap());
+            is_waited_for();
+            go_on.send(()).unwrap();
+            assert_eq!(base.join().unwrap(), "main");
+            reads.recv().unwrap();
+        });
+        // It went on after each of them, and read none twice.
+        assert_eq!(reads.try_iter().count(), 4);
+        let mut work = reviews.work.lock();
+        let looker = work.looker.as_mut().unwrap();
+        assert!(matches!(looker.settle(&|| true), Ok(Settled::On(Some(_)))));
+    }
+
     /// The name and the commit that automatic comes to.
     #[track_caller]
     fn assert_automatic(repo: &mut Repo, name: &str, commit: &str, when: &str) {
@@ -2825,7 +2923,8 @@ mod tests {
         repo.commit("work");
         assert_automatic(&mut repo, "origin/main", "work~1", "main is stale");
         repo.git(&["checkout", "-q", "--detach"]);
-        assert_automatic(&mut repo, "work", "work", "detached at a branch");
+        let detached = "detached at a branch";
+        assert_automatic(&mut repo, "origin/main", "work~1", detached);
         repo.git(&["checkout", "-q", "work"]);
         repo.git(&["branch", "-f", "main", "HEAD~1"]);
         assert_automatic(&mut repo, "origin/main", "work~1", "a tie");
