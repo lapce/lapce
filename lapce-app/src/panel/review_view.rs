@@ -105,6 +105,10 @@ impl IntoView for ReviewPanel {
             .into_view()
             .style(|s| s.padding(PADDING));
         let active = review.active_file();
+        let first = {
+            let review = review.clone();
+            Memo::new(move |_| review.first_if_none_is_active())
+        };
         let row = {
             let review = review.clone();
             move |file: ReviewFile| {
@@ -118,7 +122,15 @@ impl IntoView for ReviewPanel {
                     .selected(move || {
                         active.with(|active| active.as_ref() == Some(&path))
                     })
-                    .has_keys(move || has_keys.get())
+                    .has_keys({
+                        let path = file_path.clone();
+                        move || {
+                            let is_it =
+                                |of: &Option<PathBuf>| of.as_ref() == Some(&path);
+                            has_keys.get()
+                                && (active.with(is_it) || first.with(is_it))
+                        }
+                    })
                     .comments({
                         let (review, path) = (review.clone(), file_path.clone());
                         move || review.comments_in(&path)
@@ -152,9 +164,14 @@ impl IntoView for ReviewPanel {
         let list = Scroll::new(list)
             .on_event(listener::KeyDown, move |_, key| {
                 match list_key(&key.key, key.modifiers, &had_g) {
-                    ListKey::Step(step) => review.step(step),
+                    ListKey::Step(step) => review.step_in_the_list(step),
                     ListKey::End { is_first } => review.open_at_the_end(is_first),
-                    ListKey::Enter => go_into_text(&review, focus),
+                    ListKey::Enter => {
+                        if first.with_untracked(Option::is_some) {
+                            review.open_at_the_end(true);
+                        }
+                        go_into_text(&review, focus);
+                    }
                     ListKey::Waits => {}
                     ListKey::Other => return EventPropagation::Continue,
                 }
@@ -790,7 +807,7 @@ impl ReviewRow {
         self
     }
 
-    /// Whether the list has the keys, which are at the selected row.
+    /// Whether the keys of the list are at this row.
     fn has_keys(mut self, has_keys: impl Fn() -> bool + 'static) -> Self {
         self.has_keys = Box::new(has_keys);
         self
@@ -1056,10 +1073,9 @@ impl IntoView for ReviewRow {
             ..
         } = self;
         let is_selected = selected.clone();
-        let is_at = selected.clone();
         Stack::new()
             .children((
-                bar_of_keys(move || is_at() && has_keys(), config),
+                bar_of_keys(has_keys, config),
                 Svg::new(move || config.get().file_svg(&path).0).style(move |s| {
                     let config = config.get();
                     let size = config.ui.icon_size() as f32;

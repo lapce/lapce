@@ -34,8 +34,9 @@ use crate::{
         active, has_words, is_on, note, press_the_button, send, start, turn_on,
     },
     tests::{
-        active_editor_text, git_in, lapce_focus, open_confirmed, pass_time,
-        read_first_tab, resized_window_layout, with_first_tab,
+        active_editor_text, close_focused_editor, git_in, lapce_focus,
+        open_confirmed, pass_time, read_first_tab, resized_window_layout,
+        with_first_tab,
     },
     unified::seat,
 };
@@ -1210,4 +1211,47 @@ pub fn the_keys_of_changes_work_from_the_panel() {
     assert!(is_open(&lapce));
     press(&mut lapce, "why");
     assert_eq!(texts(&lapce), ["why"]);
+}
+
+/// Tab comes to the list while no file is open: the keys are at its first row, and nothing opens.
+pub fn the_keys_of_the_list_begin_at_its_first_file() {
+    let mut lapce = start(files(&["a.txt", "b.txt"], &[]));
+    press_the_button(&mut lapce);
+    wait_for_the_answer(&mut lapce);
+    let active = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| tab.main_split.active_path().is_some())
+    };
+    tab_to_the_files(&mut lapce);
+    lapce.press_key("ArrowUp", &[]);
+    lapce.settle();
+    assert!(!active(&lapce));
+    lapce.press_key("ArrowDown", &[]);
+    wait_for_kind(&mut lapce, "b.txt", true);
+    lapce.settle();
+    assert!(is_list_in_keys(&lapce));
+
+    close_focused_editor(&mut lapce);
+    lapce.settle();
+    assert!(!active(&lapce));
+    tab_to_the_files(&mut lapce);
+    lapce.press_key("Enter", &[]);
+    wait_for_kind(&mut lapce, "a.txt", true);
+    assert_eq!(lapce_focus(&lapce), Focus::Workbench);
+}
+
+fn tab_to_the_files(lapce: &mut Lapce) {
+    read_first_tab(lapce, |tab| {
+        tab.common.focus.set(Focus::Panel(PanelKind::Review));
+    });
+    lapce.settle();
+    for _ in 0..12 {
+        let outline = lapce.snapshot();
+        let list = find_node(&outline, "ListBox \"Changed files\"");
+        if list.is_some_and(|list| list.contains("focused")) {
+            return;
+        }
+        lapce.press_key("Tab", &[]);
+        lapce.settle();
+    }
+    panic!("Tab does not reach the list: {}", lapce.snapshot());
 }

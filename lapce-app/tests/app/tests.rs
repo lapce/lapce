@@ -1467,6 +1467,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("review_ends_the_insert_mode_of_modal_editing", crate::review_keys::review_ends_the_insert_mode_of_modal_editing),
     Test::headless_only("the_list_of_files_has_its_keys_until_one_goes_into_the_text", crate::review_keys::the_list_of_files_has_its_keys_until_one_goes_into_the_text),
     Test::headless_only("the_keys_of_changes_work_from_the_panel", crate::review_keys::the_keys_of_changes_work_from_the_panel),
+    Test::headless_only("the_keys_of_the_list_begin_at_its_first_file", crate::review_keys::the_keys_of_the_list_begin_at_its_first_file),
     Test::headless_only("files_turn_in_their_tabs_and_back_on_their_lines", crate::review_files::files_turn_in_their_tabs_and_back_on_their_lines),
     Test::headless_only("a_file_opens_in_its_difference_at_the_line_asked_for", crate::review_files::a_file_opens_in_its_difference_at_the_line_asked_for),
     Test::headless_only("a_line_asked_for_is_in_view_once_the_old_text_is_there", crate::review_files::a_line_asked_for_is_in_view_once_the_old_text_is_there),
