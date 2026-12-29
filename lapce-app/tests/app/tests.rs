@@ -1118,6 +1118,7 @@ pub const ALL: &[Test] = &[
     ),
     Test::headless_only("each_tab_has_the_name_of_its_branch", crate::tab_names::each_tab_has_the_name_of_its_branch),
     Test::headless_only("a_long_name_of_a_branch_stays_in_its_tab", crate::tab_names::a_long_name_of_a_branch_stays_in_its_tab),
+    Test::headless_only("a_branch_in_parts_loses_its_front_in_its_tab", crate::tab_names::a_branch_in_parts_loses_its_front_in_its_tab),
     Test::headless_only("a_tab_of_another_machine_has_the_name_of_its_folder_till_it_is_reached", crate::tab_names::a_tab_of_another_machine_has_the_name_of_its_folder_till_it_is_reached),
     Test::headless_only(
         "an_editor_tab_closed_while_dragged_onto_a_tab_moves_nothing",

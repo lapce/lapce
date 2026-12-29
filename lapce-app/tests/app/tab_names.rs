@@ -107,6 +107,25 @@ pub fn each_tab_has_the_name_of_its_branch() {
     wait_for_names(&mut lapce, "no repository", &["main", "work", "*plain"]);
 }
 
+pub fn a_branch_in_parts_loses_its_front_in_its_tab() {
+    let fixture = Fixture::new().file("kept.txt", "kept\n").git("main", &[]);
+    let branch = "someone-with-a-long-name/of-a-team/the-scroll-place";
+    let other = repository(&fixture, "other", branch);
+    let mut lapce = Lapce::start(fixture);
+    lapce.settle();
+    open(&lapce, local(&other));
+    wait_for_names(&mut lapce, "both", &["main", &format!("*{branch}")]);
+    let ends = [
+        "Label value=\"the-scroll-place\"",
+        "Label value=\"of-a-team/the-scroll-place\"",
+    ];
+    // The status bar has the whole name.
+    lapce.wait_for("the end", |o| {
+        let tab = subtree(o, &format!("Tab \"{branch}\"")).unwrap_or_default();
+        ends.iter().any(|end| tab.iter().any(|node| node.starts_with(end)))
+    });
+}
+
 pub fn a_long_name_of_a_branch_stays_in_its_tab() {
     let fixture = Fixture::new().file("kept.txt", "kept\n").git("main", &[]);
     let long = "feature/a-name-that-is-longer-than-a-tab-of-a-window-is-wide";
@@ -130,7 +149,7 @@ pub fn a_long_name_of_a_branch_stays_in_its_tab() {
     };
     for (n, folder) in ["one", "two"].into_iter().enumerate() {
         let (x, _, width, _) = tab(n + 1);
-        let (of_branch, _, wide, _) = label(long, n);
+        let (of_branch, _, wide, _) = label(&long["feature/".len()..], n);
         let (of_folder, _, beside, _) = label(folder, 0);
         assert!(of_branch >= x && wide > 50.0, "{o}");
         assert!(of_folder >= of_branch + wide, "{o}");
