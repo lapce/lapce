@@ -1,6 +1,7 @@
 pub mod about;
 pub mod action_button;
 pub mod alert;
+pub mod all_work;
 pub mod app;
 #[cfg(target_os = "macos")]
 mod app_menu;

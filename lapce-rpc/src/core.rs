@@ -24,7 +24,10 @@ use crate::{
     file::PathObject,
     plugin::{PluginId, VoltInfo, VoltMetadata},
     proxy::ProxyStatus,
-    source_control::{DiffInfo, PieceOfWork, Review, ReviewBase, ReviewError},
+    source_control::{
+        AllWork, DiffInfo, ListedWork, PieceOfWork, Review, ReviewBase, ReviewError,
+        WorkId,
+    },
     terminal::TermId,
 };
 
@@ -126,6 +129,18 @@ pub enum CoreNotification {
         /// None where there is no repository.
         work: Option<PieceOfWork>,
         /// The clock of the repository's machine, in seconds since 1970.
+        now: i64,
+    },
+    /// The answer to each time the app asks for all work.
+    AllWork {
+        all: Result<AllWork, ReviewError>,
+        /// The clock of the repository's machine, in seconds since 1970.
+        now: i64,
+    },
+    /// What is another since.
+    WorkChanged {
+        changed: Vec<ListedWork>,
+        gone: Vec<WorkId>,
         now: i64,
     },
     UpdateTerminal {

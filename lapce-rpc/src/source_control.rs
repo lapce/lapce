@@ -112,6 +112,60 @@ pub struct WorkBefore {
     pub is_of_base: bool,
 }
 
+/// All work there is in a repository, the newest first.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AllWork {
+    /// The folder that all worktrees of the repository have in common.
+    pub repository: PathBuf,
+    pub list: Vec<ListedWork>,
+}
+
+/// Tells one of the work in a repository from the others.
+#[derive(
+    Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash, PartialOrd, Ord,
+)]
+pub enum WorkId {
+    /// A branch by its full name, as "refs/heads/main".
+    Branch(String),
+    /// The folder of a worktree that is on no branch.
+    Worktree(PathBuf),
+}
+
+/// A branch with changes, or a worktree with changes.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ListedWork {
+    pub id: WorkId,
+    /// What its comments belong to, with the repository.
+    pub name: WorkName,
+    /// As it is shown: the branch, or the name of the folder.
+    pub short: String,
+    /// The folder of its worktree.
+    pub worktree: Option<PathBuf>,
+    /// Whether it is what the workspace is at.
+    pub is_this_windows: bool,
+    /// The last commit's, if it has one of its own.
+    pub title: Option<String>,
+    pub stands_on: StandsOn,
+    /// When the last commit was made or the newest changed file written, in seconds since 1970 by
+    /// the clock of the repository's machine.
+    pub changed: i64,
+    /// Whether the default branch has it, as far as that was found out.
+    pub is_merged: bool,
+    /// None till they are counted.
+    pub lines: Option<ChangedLines>,
+}
+
+/// What the lines of a piece of work are counted against.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct StandsOn {
+    /// What a review of it takes.
+    pub base: ReviewBase,
+    /// As it is shown.
+    pub short: String,
+    /// The commit where the work began. None where there is none, and till it is found.
+    pub commit: Option<String>,
+}
+
 /// What a branch would change if all that is on disk were committed now.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Review {
