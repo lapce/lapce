@@ -60,6 +60,7 @@ use lapce_core::{
         edit::SyntaxEdit,
         parses::{Parsed, Parses},
     },
+    units::{self, Cut},
     word::{CharClassification, WordCursor, get_char_property},
 };
 use lapce_rpc::{
@@ -1983,6 +1984,19 @@ impl Doc {
             send(Find::find(&text, &search, case_matching, whole_words));
             drop(pending);
         });
+    }
+
+    /// Where functions and types cut `runs`, lines of the text at `rev`. None without its tree.
+    pub fn cuts(&self, rev: u64, runs: &[Range<usize>]) -> Vec<Cut> {
+        self.syntax.with_untracked(|syntax| {
+            let layers = syntax.layers.as_ref();
+            let tree = layers
+                .filter(|_| has_tree_of(syntax, rev))
+                .and_then(|layers| layers.try_tree());
+            tree.map_or_else(Vec::new, |tree| {
+                units::cuts(syntax.language.units(), tree, runs)
+            })
+        })
     }
 
     /// Get the sticky headers for a particular line, creating them if necessary.

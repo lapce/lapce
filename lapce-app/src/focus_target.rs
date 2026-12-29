@@ -43,6 +43,9 @@ pub enum FocusTarget {
     CommitMessage,
     /// The field that searches the extensions, which edits its text itself.
     ExtensionSearch,
+    /// The field of the comment that is open with the caret in this editor, which edits its text
+    /// itself.
+    Comment(EditorId),
     CodeAction,
     About,
     Alert,
@@ -102,7 +105,9 @@ impl FocusTarget {
     pub fn edits_itself(&self) -> bool {
         matches!(
             self,
-            FocusTarget::CommitMessage | FocusTarget::ExtensionSearch
+            FocusTarget::CommitMessage
+                | FocusTarget::ExtensionSearch
+                | FocusTarget::Comment(_)
         )
     }
 
@@ -115,6 +120,7 @@ impl FocusTarget {
             | FocusTarget::Replace(_)
             | FocusTarget::CommitMessage
             | FocusTarget::ExtensionSearch
+            | FocusTarget::Comment(_)
             | FocusTarget::Terminal(_) => true,
             FocusTarget::EditorTabChild(_)
             | FocusTarget::CodeAction
