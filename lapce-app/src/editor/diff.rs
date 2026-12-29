@@ -192,6 +192,8 @@ pub struct DiffEditorData {
     unified: Rc<OnceCell<Unified>>,
     /// What it shows once its differences are known, if not the first one.
     starts_at: Rc<Cell<Option<Start>>>,
+    /// The line of a side that it is to go to once it is compared.
+    goes_to: Rc<Cell<Option<(Side, usize)>>>,
     /// The caret of the new side, while the one of the old side is to be in front once the
     /// differences are known. One column has the new side alone before.
     old_side_waits: Rc<Cell<Option<usize>>>,
@@ -467,6 +469,7 @@ impl DiffEditorData {
             confirmed,
             focus_right: cx.create_rw_signal(right_in_front),
             starts_at: Rc::default(),
+            goes_to: Rc::default(),
             old_side_waits: Rc::default(),
             origin: Rc::new(Cell::new(
                 of.map_or_else(DiffOrigin::default, |of| of.origin.get()),
@@ -746,6 +749,12 @@ impl DiffEditorData {
         }
     }
 
+    /// The side that the caret is on and its line there, untracked.
+    pub fn line_of_caret(&self) -> (Side, usize) {
+        let (side, line, _) = Effect::untrack(|| self.caret_on_a_side());
+        (side, line)
+    }
+
     /// The caret's place, by a line of one of the sides.
     fn caret_on_a_side(&self) -> (Side, usize, usize) {
         let editor = self.editor_in_front();
@@ -917,6 +926,26 @@ impl DiffEditorData {
         }
         let editor = Effect::untrack(|| self.editor_in_front().clone());
         editor.go_to_location(location, None);
+    }
+
+    /// Goes to a line of a side, now or once the differences are known.
+    pub fn go_to_line(&self, side: Side, line: usize) {
+        if !self.is_compared() {
+            self.starts_at.set(Some(Start::Caret));
+            self.goes_to.set(Some((side, line)));
+            return;
+        }
+        let front = Effect::untrack(|| self.front());
+        if front == Front::Sides {
+            self.focus_right.set(side == Side::Right);
+        }
+        let editor = Effect::untrack(|| self.editor_in_front().clone());
+        let both = self.unified().and_then(Unified::both);
+        let line = match both.filter(|_| front == Front::Both) {
+            Some(both) => both.table.line_of(side, line).unwrap_or(0),
+            None => line,
+        };
+        editor.go_to_shown_line(line);
     }
 
     /// Shows what `file`, an editor of the new side's text, has shown till now.
@@ -1512,6 +1541,9 @@ impl DiffEditorData {
                         }
                         if opens {
                             diff.open_view(start, opens_at_difference);
+                            if let Some((side, line)) = diff.goes_to.take() {
+                                diff.go_to_line(side, line);
+                            }
                         } else {
                             // A deleted file can be back.
                             Effect::untrack(|| diff.change_view());

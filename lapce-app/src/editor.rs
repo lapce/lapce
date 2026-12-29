@@ -2607,13 +2607,38 @@ impl EditorData {
             }
             None => offset,
         };
-        let config = self.common.config.get_untracked();
+        let is_wrapped = self
+            .common
+            .config
+            .with_untracked(|config| config.editor.wrap_style != WrapStyle::None);
         // A place in wrapped text is of when the rows above it were known. They are not in a new
         // view, where it is another line's.
-        let is_wrapped = config.editor.wrap_style != WrapStyle::None;
         self.first_line
             .caret_is_to_be_shown(scroll_offset.is_none() || is_wrapped);
-        self.cursor().set(if config.core.modal {
+        self.put_new_caret(offset);
+        if let Some(mut scroll_offset) = scroll_offset {
+            // What is saved of a view that was not on screen is 0, a pixel off its left end.
+            if scroll_offset.x == 0.0 {
+                scroll_offset.x = -TEXT_FROM;
+            }
+            self.first_line.go_to(scroll_offset.y);
+            self.editor.scroll_to.set(Some(scroll_offset));
+        }
+        if let Some(edits) = edits.as_ref() {
+            self.do_text_edit(edits);
+        }
+    }
+
+    /// Goes to a line of the text as it is here, which can be that of both sides.
+    pub fn go_to_shown_line(&self, line: usize) {
+        let text = self.editor.rope_text();
+        let line = line.min(text.last_line());
+        self.first_line.caret_is_to_be_shown(true);
+        self.put_new_caret(text.first_non_blank_character_on_line(line));
+    }
+
+    fn put_new_caret(&self, offset: usize) {
+        self.cursor().set(if self.is_modal() {
             Cursor::new(
                 CursorMode::Normal {
                     offset,
@@ -2632,17 +2657,6 @@ impl EditorData {
                 None,
             )
         });
-        if let Some(mut scroll_offset) = scroll_offset {
-            // What is saved of a view that was not on screen is 0, a pixel off its left end.
-            if scroll_offset.x == 0.0 {
-                scroll_offset.x = -TEXT_FROM;
-            }
-            self.first_line.go_to(scroll_offset.y);
-            self.editor.scroll_to.set(Some(scroll_offset));
-        }
-        if let Some(edits) = edits.as_ref() {
-            self.do_text_edit(edits);
-        }
     }
 
     pub fn get_code_actions(&self) {
@@ -4378,6 +4392,8 @@ impl KeyPressFocus for EditorData {
             }
             CommandKind::Workbench(
                 command @ (LapceWorkbenchCommand::Comment
+                | LapceWorkbenchCommand::NextComment
+                | LapceWorkbenchCommand::CopyComments
                 | LapceWorkbenchCommand::UndoDeleteComment),
             ) => {
                 self.common.workbench_command.send(command.clone());

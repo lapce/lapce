@@ -1282,7 +1282,7 @@ command = "goto_definition"
             }
             data.keymaps = std::rc::Rc::new(loader.finalize().0);
             for (mode, letter) in
-                modes.into_iter().cartesian_product("crusCRJK".chars())
+                modes.into_iter().cartesian_product("crusCRJKY".chars())
             {
                 let mut focus = Focus::new(mode);
                 focus.holds = vec![
@@ -1301,6 +1301,7 @@ command = "goto_definition"
                     'u' => Code::KeyU,
                     's' => Code::KeyS,
                     'j' => Code::KeyJ,
+                    'y' => Code::KeyY,
                     _ => Code::KeyK,
                 };
                 let press = typing(&letter.to_string(), code, &own, modifiers);

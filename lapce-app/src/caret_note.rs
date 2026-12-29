@@ -1,6 +1,6 @@
 //! A line under the caret for a command that can't do what it is for.
 
-use std::{path::PathBuf, rc::Rc};
+use std::{borrow::Cow, path::PathBuf, rc::Rc};
 
 use floem::{
     IntoView, ParentView,
@@ -15,12 +15,18 @@ use lapce_core::{command::FocusCommand, cursor::CursorAffinity};
 
 use crate::{
     action_button::{Action, ActionButton, ActionKey},
+    alert::wrapped,
     command::LapceWorkbenchCommand,
     config::color::LapceColor,
     editor::diff::OnlyView,
     review::{Step, commented::NoComment},
     window_tab::WindowTabData,
 };
+
+const PADDING: f64 = 6.0;
+const PADDING_LEFT: f64 = 10.0;
+const BORDER: f64 = 1.0;
+const AROUND_WORDS: f64 = PADDING_LEFT + PADDING + 2.0 * BORDER;
 
 /// Why a text takes no edit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,11 +68,16 @@ pub enum Why {
     /// The line is one of the old text, which no server knows.
     RemovedLine,
     NoComment(NoComment),
+    /// So many comments are on the clipboard.
+    Copied(usize),
+    /// The work has no comment, or none in another place.
+    NoComments,
+    NotSavedYet,
 }
 
 impl Why {
-    pub const fn words(&self) -> &'static str {
-        match self {
+    pub fn words(&self) -> Cow<'static, str> {
+        Cow::Borrowed(match self {
             Why::ReadOnly(why) => why.words(),
             Why::NoChange {
                 step: Step::Next, ..
@@ -78,7 +89,17 @@ impl Why {
             Why::OnlyView(why) => why.words(),
             Why::NoComment(why) => why.words(),
             Why::RemovedLine => "Nothing can be found from a removed line.",
-        }
+            Why::Copied(1) => "Copied 1 comment. Paste it to your agent.",
+            Why::Copied(count) => {
+                return Cow::Owned(format!(
+                    "Copied {count} comments. Paste them to your agent."
+                ));
+            }
+            Why::NoComments => "No comments yet.",
+            Why::NotSavedYet => {
+                "Not copied: the comments could not be saved, and have no numbers yet."
+            }
+        })
     }
 }
 
@@ -142,6 +163,7 @@ impl IntoView for CaretNoteView {
 
     fn into_intermediate(self) -> Self::Intermediate {
         let place = self.place();
+        let width = self.place();
         let Self { tab, size } = self;
         let rect_in_window = tab.common.caret_note_rect;
         let config = tab.common.config;
@@ -149,13 +171,22 @@ impl IntoView for CaretNoteView {
         let words = Label::new(move || {
             note.get().map(|note| note.why.words()).unwrap_or_default()
         })
-        .style(|s| s.selectable(false));
+        .style(move |s| {
+            // A share of the note's width in its place leaves the note one line high.
+            let width = width().map_or(0.0, |(_, width)| width - AROUND_WORDS);
+            wrapped(s).max_width(width.max(0.0)).selectable(false)
+        });
         let comment = {
             let tab = tab.clone();
+            let reviewing = tab.common.reviewing;
             ActionButton::new(&tab.clone().common, move || {
-                let is_in_review =
-                    note.get()?.why == Why::ReadOnly(ReadOnly::InReview);
-                is_in_review.then(|| Action {
+                let why = note.get()?.why;
+                let can_comment = match why {
+                    Why::ReadOnly(why) => why == ReadOnly::InReview,
+                    Why::NoComments => reviewing.with(Option::is_some),
+                    _ => false,
+                };
+                can_comment.then(|| Action {
                     name: "Comment".to_string(),
                     key: ActionKey::Of(LapceWorkbenchCommand::Comment.into()),
                 })
@@ -235,9 +266,9 @@ impl IntoView for CaretNoteView {
                     .items_center()
                     .flex_wrap(FlexWrap::Wrap)
                     .gap(8.0)
-                    .padding(6.0)
-                    .padding_left(10.0)
-                    .border(1.0)
+                    .padding(PADDING)
+                    .padding_left(PADDING_LEFT)
+                    .border(BORDER)
                     .border_radius(6.0)
                     .border_color(config.color(LapceColor::LAPCE_BORDER))
                     .color(config.color(LapceColor::PANEL_FOREGROUND))

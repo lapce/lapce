@@ -663,8 +663,13 @@ impl IntoView for CommentBox {
             .on_event_cont(listener::PointerEnter, move |_, _| is_hovered.set(true))
             .on_event_cont(listener::PointerLeave, move |_, _| is_hovered.set(false))
             // A key that the field has no use for.
-            .on_event(listener::KeyDown, move |_, key| {
-                match closes(key) && state.get_untracked() == State::Open {
+            .on_event(listener::KeyDown, move |cx, key| {
+                let is_open = state.get_untracked() == State::Open;
+                if is_open && key.key == Key::Named(NamedKey::Tab) {
+                    // It would take the keys to the panel, and end the comment.
+                    cx.prevent_default();
+                }
+                match closes(key) && is_open {
                     true => {
                         work.close();
                         EventPropagation::Stop

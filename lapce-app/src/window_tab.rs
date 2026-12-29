@@ -786,6 +786,9 @@ impl WindowTabData {
                 let base = is_asked.then(|| review.choice());
                 Effect::untrack(|| review.set_base(base));
             });
+            window_tab_data
+                .review
+                .list_comments(cx, move || shown.get());
         }
 
         window_tab_data.main_split.turn_what_is_in_sight();
@@ -1600,6 +1603,9 @@ impl WindowTabData {
             NextDiffView => self.show_diffs_as(DiffView::next),
             Comment => self.comment(),
             UndoDeleteComment => self.bring_back_comment(),
+            NextComment => self.review.go_to_next_comment(),
+            CopyComments => self.review.copy_comments(false),
+            CopyAllComments => self.review.copy_comments(true),
             OtherSideOfDiff => {
                 if let Some(diff) = Effect::untrack(|| self.main_split.active_diff())
                 {

@@ -58,6 +58,12 @@ impl CommentPlaces {
         self.found
     }
 
+    /// Has them at places that are known without a look, and ends the look before.
+    pub fn take(&self, of: Stamp, found: Found) {
+        self.latest.fetch_add(1, Ordering::AcqRel);
+        self.found.set(Some((of, found)));
+    }
+
     /// Looks for `wanted` in the text `now`, and for nothing that was asked for before.
     pub fn look(&self, now: Rope, of: Stamp, wanted: Vec<Wanted>) {
         let look = self.latest.fetch_add(1, Ordering::AcqRel) + 1;

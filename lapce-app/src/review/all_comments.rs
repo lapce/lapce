@@ -230,7 +230,7 @@ impl WorkComments {
     }
 
     /// Sends them to the disk, if there is a change since that was done last.
-    fn write(&self) {
+    pub fn write(&self) {
         if !self.is_due.replace(false) {
             return;
         }

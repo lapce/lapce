@@ -12,6 +12,7 @@ mod breakpoints;
 mod caret;
 mod closing_tabs;
 mod comment_box;
+mod comment_list;
 mod comment_rows;
 mod commit_box;
 mod diff;
