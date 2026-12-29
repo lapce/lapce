@@ -115,6 +115,7 @@ use crate::{
         view::panel_container_view,
     },
     plugin::{PluginData, plugin_info_view},
+    pointer::{DoneClick, keep_back_clicks},
     quit::Leaving,
     review::{all_comments::AllComments, all_marks::AllMarks},
     settings::{settings_view, theme_color_settings_view},
@@ -230,6 +231,7 @@ pub struct AppData {
     /// What Lapce was last asked to leave for.
     pub leaving: Leaving,
     pub typing: Typing,
+    pub done_click: DoneClick,
     /// The comments in Review.
     pub comments: AllComments,
     pub marks: AllMarks,
@@ -294,6 +296,7 @@ impl AppData {
             config: scope.create_rw_signal(Arc::new(config)),
             plugin_paths,
             leaving: Rc::default(),
+            done_click: DoneClick::default(),
             typing: Typing::new(move || {
                 windows.get_untracked().values().any(WindowData::is_asked)
             }),
@@ -743,6 +746,7 @@ impl AppData {
             self.latest_release.read_only(),
             self.is_updating.read_only(),
             self.typing.clone(),
+            self.done_click.clone(),
             self.plugin_paths.clone(),
             self.app_command,
             self.comments.clone(),
@@ -949,13 +953,16 @@ impl AppData {
         let last_focused = window_data.common.last_focused.clone();
         let complete_window_data = window_data.clone();
         let ime_allowed = window_data.common.ime_allowed;
-        let second_click = window_data.common.second_click.clone();
+        let done_click = window_data.common.done_click.clone();
 
         let (typing, composing) = (self.typing.clone(), self.typing.clone());
         let capture = || EventCallbackConfig {
             phases: Phases::CAPTURE,
         };
 
+        let view = keep_back_clicks(view, move |_, press| {
+            done_click.has_also(press.state.count)
+        });
         view.window_scale(move || window_scale.get())
             .style(|s| s.focusable())
             .on_event_with_config(
@@ -980,19 +987,6 @@ impl AppData {
                     }
                 },
             )
-            .on_event_with_config(listener::PointerDown, capture(), {
-                let second_click = second_click.clone();
-                move |_, press| match second_click.is_swallowed(press.state.count) {
-                    true => EventPropagation::Stop,
-                    false => EventPropagation::Continue,
-                }
-            })
-            .on_event_with_config(listener::Click, capture(), move |_, _| {
-                match second_click.was_swallowed() {
-                    true => EventPropagation::Stop,
-                    false => EventPropagation::Continue,
-                }
-            })
             .on_event_with_config(listener::ImePreedit, capture(), {
                 let typing = composing.clone();
                 move |_, event| {

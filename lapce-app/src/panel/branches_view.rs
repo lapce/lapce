@@ -458,7 +458,7 @@ impl IntoView for WorkList {
                         .on_open(move || {
                             it.wanted.set(Some(Item::Work(of_open.clone())));
                             // It can go to a tab that has something else here.
-                            it.tab.common.window_common.second_click.is_unwanted();
+                            it.tab.common.window_common.done_click.is_done();
                             it.open(&of_open, false);
                         })
                         .on_menu(move || {

@@ -14,7 +14,7 @@ use floem::{
 };
 use lapce_app::{
     app::AppCommand,
-    command::WindowCommand,
+    command::{LapceWorkbenchCommand, WindowCommand},
     config::color::LapceColor,
     panel::kind::PanelKind,
     window::WindowData,
@@ -433,6 +433,98 @@ pub fn a_double_click_opens_a_worktree_and_nothing_in_it() {
     pass_time(&mut lapce, 1000);
     click(&mut lapce);
     lapce.wait_until_app("the file", is_open);
+
+    // The tab is there now, with a file open and the keys on the list.
+    let has_keys = "ListBox \"Changed files\" focused";
+    let go_back = |lapce: &mut Lapce| {
+        lapce.with_app(|app| {
+            let windows = app.windows.get_untracked();
+            windows.values().next().unwrap().active.set(0);
+        });
+        lapce.settle();
+        pass_time(lapce, 1000);
+    };
+    let review_has_keys = |lapce: &Lapce| {
+        lapce.with_app(|app| {
+            let tab = app.active_window_tab().unwrap();
+            tab.common.focus.set(Focus::Panel(PanelKind::Review));
+        });
+    };
+    for what in ["another file", "the file that is open"] {
+        review_has_keys(&lapce);
+        lapce.wait_for("the list has the keys", |o| has_node(o, has_keys));
+        go_back(&mut lapce);
+        let o = lapce.snapshot();
+        let row = nodes(&o).find(|node| node.starts_with("ListBoxOption \"loose\""));
+        let (_, now, _, _) = bounds(row.unwrap()).unwrap();
+        let click = |lapce: &mut Lapce| lapce.click_at(x + w / 2.0, now + h / 2.0);
+        click(&mut lapce);
+        let in_front = |lapce: &Lapce| folders(lapce)[0][1] == "*loose";
+        lapce.wait_until_app("the tab again", in_front);
+        click(&mut lapce);
+        lapce.settle();
+        let o = lapce.snapshot();
+        assert!(has_node(&o, has_keys), "over {what}: {o}");
+        let focus = lapce.with_app(|app| {
+            let tab = app.active_window_tab().unwrap();
+            tab.common.focus.get_untracked()
+        });
+        assert_eq!(focus, Focus::Panel(PanelKind::Review), "over {what}");
+        // The file there is the one that is open in the next round.
+        pass_time(&mut lapce, 1000);
+        click(&mut lapce);
+        lapce.settle();
+    }
+}
+
+pub fn enter_presses_a_button_after_a_double_click() {
+    let mut lapce = start(work_of_each_kind());
+    open_panel(&mut lapce);
+    lapce.wait_for("the row", |o| has_node(o, "ListBoxOption \"loose\""));
+    let (x, y, w, h) = lapce.node_bounds("ListBoxOption \"loose\"");
+    for _ in 0..2 {
+        lapce.click_at(x + w / 2.0, y + h / 2.0);
+    }
+    lapce.wait_until_app("a new tab", |lapce| folders(lapce)[0].len() == 2);
+    lapce.settle();
+    let editors = |lapce: &Lapce| {
+        lapce.with_app(|app| {
+            let tab = app.active_window_tab().unwrap();
+            tab.main_split.editors.in_tabs().len()
+        })
+    };
+    // By keys alone, as the next press of the mouse is another matter.
+    lapce.with_app(|app| {
+        let tab = app.active_window_tab().unwrap();
+        // Nothing can be typed in review.
+        for command in [
+            LapceWorkbenchCommand::ToggleReview,
+            LapceWorkbenchCommand::NewFile,
+        ] {
+            tab.common.workbench_command.send(command);
+        }
+    });
+    lapce.settle();
+    lapce.type_text("x");
+    lapce.settle();
+    assert_eq!(editors(&lapce), 1);
+    lapce.press_command_key("w", &[]);
+    let is_at_it = |lapce: &mut Lapce| {
+        let o = lapce.snapshot();
+        let mut nodes = nodes(&o);
+        nodes.any(|n| n.contains("value=\"Don't Save\"") && n.contains(" focused"))
+    };
+    for _ in 0..5 {
+        lapce.press_key("Tab", &[]);
+        lapce.settle();
+        if is_at_it(&mut lapce) {
+            break;
+        }
+    }
+    assert!(is_at_it(&mut lapce), "{}", lapce.snapshot());
+    lapce.press_key("Enter", &[]);
+    lapce.settle();
+    assert_eq!(editors(&lapce), 0);
 }
 
 pub fn the_menu_of_a_worktree_opens_it_here_or_in_a_window() {
@@ -636,7 +728,8 @@ pub fn the_rows_of_the_work_give_way_in_a_narrow_panel() {
     open_panel(&mut lapce);
     let is_told = |o: &str| rows(o).first().is_some_and(|row| row.contains("added"));
     lapce.wait_for("the lines", is_told);
-    for width in [180.0, 250.0, 420.0] {
+    // The letters are those of the system's font: at 600 there is room for any.
+    for width in [180.0, 250.0, 600.0] {
         set_panel_width(&mut lapce, width);
         let o = lapce.snapshot();
         let of_list = subtree(&o, "ListBox ").unwrap();
@@ -674,13 +767,13 @@ pub fn the_rows_of_the_work_give_way_in_a_narrow_panel() {
         assert_eq!(count("feature/") + without_front, made, "{width}");
         match width {
             180.0 => assert_eq!(without_front, made),
-            420.0 => assert_eq!(without_front, 0),
+            600.0 => assert_eq!(without_front, 0),
             _ => {}
         }
         let wide = if width < 229.0 { 0 } else { made };
         assert_eq!(count("+1"), wide, "{width}");
         assert_eq!(count("1h") + count("2h"), wide, "{width}");
-        let on = if width < 420.0 { 0 } else { made };
+        let on = if width < 600.0 { 0 } else { made };
         assert_eq!(count("on feature/"), on, "{width}");
     }
     give_keys_to_the_panel(&mut lapce);
