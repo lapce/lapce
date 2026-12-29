@@ -135,7 +135,9 @@ fn run(mut looker: Looker, news: Receiver<News>, core_rpc: &CoreRpcHandler) {
                 (Ok(()), true) => core_rpc.notification(looker.all()),
                 (Ok(()), false) => looker.tell_changes(core_rpc),
                 (Err(err), true) => {
+                    // All is told once there is a repository again.
                     looker.told = None;
+                    looker.refs = None;
                     core_rpc.notification(CoreNotification::AllWork {
                         all: Err(match is_no_repository(&err) {
                             true => ReviewError::NoRepository,
@@ -2051,10 +2053,16 @@ mod tests {
 
     #[test]
     fn a_folder_without_a_repository_is_told_as_that() {
-        let folder = tempfile::tempdir().unwrap();
+        let repo = Repo::with_stack();
         let core_rpc = CoreRpcHandler::new();
         let tells = TellsAllWork::default();
-        tells.want(Some(Vec::new()), folder.path(), &core_rpc);
+        let is_told = |heard: &CoreNotification| changes(heard, "low").is_some();
+        tells.want(Some(Vec::new()), &repo.root, &core_rpc);
+        wait_for(&core_rpc, "all", is_told);
+        let git = repo.root.join(".git");
+        let away = repo.root.with_file_name("away");
+        fs::rename(&git, &away).unwrap();
+        tells.want(Some(Vec::new()), &repo.root, &core_rpc);
         wait_for(&core_rpc, "that there is none", |heard| {
             matches!(
                 heard,
@@ -2062,6 +2070,10 @@ mod tests {
                     if *err == ReviewError::NoRepository
             )
         });
+        let heard = core_rpc.rx().recv_timeout(Duration::from_secs(3));
+        assert!(heard.is_err(), "nothing of what was there");
+        fs::rename(&away, &git).unwrap();
+        wait_for(&core_rpc, "all again", is_told);
     }
 
     #[test]
