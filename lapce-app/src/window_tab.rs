@@ -59,6 +59,7 @@ use tracing::{Level, debug, error, event};
 use crate::{
     about::AboutData,
     alert::{AlertBoxData, AlertButton},
+    all_work::AllWorkData,
     caret_note::{CaretNote, ReadOnly, Why},
     code_action::{CodeActionData, CodeActionStatus},
     command::{
@@ -277,6 +278,7 @@ pub struct WindowTabData {
     pub code_lens: RwSignal<Option<ViewId>>,
     pub source_control: SourceControlData,
     pub review: ReviewData,
+    pub all_work: AllWorkData,
     pub rename: RenameData,
     pub global_search: GlobalSearchData,
     pub call_hierarchy_data: CallHierarchyData,
@@ -609,6 +611,7 @@ impl WindowTabData {
             .marking
             .files
             .set(Some(ReviewedFiles::new(cx, review.clone())));
+        let all_work = AllWorkData::new(cx, common.proxy.clone());
         let palette = PaletteData::new(
             cx,
             workspace.clone(),
@@ -745,6 +748,7 @@ impl WindowTabData {
             code_lens: cx.create_rw_signal(None),
             source_control,
             review,
+            all_work,
             plugin,
             rename,
             global_search,
@@ -2354,6 +2358,12 @@ impl WindowTabData {
                 texts,
             } => {
                 self.review.receive(base, review, texts);
+            }
+            CoreNotification::AllWork { all, now } => {
+                self.all_work.receive(all, *now);
+            }
+            CoreNotification::WorkChanged { changed, gone, now } => {
+                self.all_work.receive_changes(changed, gone, *now);
             }
             CoreNotification::CompletionResponse {
                 request_id,
