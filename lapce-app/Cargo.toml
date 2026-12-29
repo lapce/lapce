@@ -67,6 +67,7 @@ percent-encoding = { version = "2.3.1" }
 
 [target.'cfg(target_os="macos")'.dependencies]
 core-foundation-sys = "0.8.6"
+unicode-normalization = "0.1.26"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

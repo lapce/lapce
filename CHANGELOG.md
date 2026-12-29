@@ -3,7 +3,7 @@
 ## Unreleased
 
 ### Features/Changes
-- A Review panel lists the files that differ from a branch, a tag or the last commit, whether committed or not, and opens each beside its old text. "Review: Next File" and "Review: Previous File" go through them
+- A Review panel lists the files that differ from a branch, a tag or the last commit, whether committed or not, and opens each beside its old text. "Review: Next File" and "Review: Previous File" go through them, and so do the arrow keys in the panel. Enter or a double click there goes into the text
 - The button "Review Changes" beside Run and Debug, and Ctrl+Alt+R (Cmd+Option+R on macOS), turn review on and off. While it is on, files are read only: a command that would edit says so under the caret, and nothing is formatted on save
 - While review is on, a letter moves as in vim's normal mode, without modal editing too: h j k l, w, b, gg, G, / and the rest, and v to select. With Ctrl, Alt or Cmd every key stays as it is. Shift+J and Shift+K, or ] c and [ c, go to the next and the previous change and on into the next file, and Tab to the other side of a difference
 - Next and Previous Change stop at each function and type of a new file, and of any other run of changed lines, where the syntax of its language is there. The comment and the attributes right above one belong to it
@@ -14,6 +14,8 @@
 - The Review panel lists the comments over the files, with what became of the line of each. "Copy Comments", Shift+Y while review is on, puts those that are new or changed on the clipboard as text for an agent, "Copy All Comments" all of them. Shift+C goes to the next comment through all files, and so does the number of comments beside a file in the panel
 - Add file type detection for jinja2 (syntax highlighting added previously)
 - Add file type detection and syntax highlighting for Verilog, SystemVerilog and VHDL
+- Files of some fifty more languages have their syntax highlighting, indentation and comments by their names, as `.scala`, `.gradle`, `.graphql`, `.f90`, `.nu`, `.typ`, `.gleam`, `.ron`, `.ini`, `Makefile`, `go.mod`, `meson.build` and Git's commit messages. The language had to be picked by hand. `CMakeLists.txt` is no longer plain text
+- `.fs` is F#. It was GLSL, which keeps `.fsh`, `.fshader` and `.frag`
 - Added document highlight for LSPs which support this feature
 - (Un)confirmed state of the editor is properly (re)stored
 - Implemented Folder/File choosing in remotes
@@ -26,6 +28,7 @@
 - Cmd+Q quits Lapce on macOS, from wherever the focus is while a window is open
 - The menu bar on macOS has New Window, Open Folder and Quit while no window is open
 - Files and folders open in the Lapce that runs from the Finder on macOS, from "Open With", from the Dock's icon and by `open -a`. It said that it can't open them ([#578](https://github.com/lapce/lapce/issues/578))
+- Fix a file with an accent in its name opening a second time from the file dialogs on macOS, and a new file saved there getting its accents apart from their letters
 - A local file that is opened from outside goes to a window with a local folder, or to a new one, and not to one that shows a folder over SSH
 - Quit asks once about the unsaved text of all windows and can save it all. It says whether what is not saved is there at the next start
 - Escape closes a question, as Cancel does
@@ -197,6 +200,7 @@
 - Fix an inline completion taken right after typing on: the letters typed since stood behind it a second time. One that comes for an older text is no longer shown, and one that is shown goes along with its text, or away with it. Alt+] and Alt+[ show the next and the previous one, and Tab takes only what is shown
 - Close the completion list when an edit by another program or in another place moves the word it is for: what an item adds elsewhere, such as an import, went to a wrong place
 - Fix a crash on typing with the completion lens on and letters beyond ASCII
+- Fix a crash that lost all unsaved text, on Toggle Comment over lines that are indented with letters beyond ASCII, such as a no-break or an ideographic space
 - Fix the jump to a matching or an enclosing bracket going to a wrong place right after an edit, and the same for the indent of a closing bracket. In a file without colours the jump to the closing one that encloses the caret stopped behind it
 - Fix the text of a question or a message running out of its box: it wraps, and a long name or path is broken
 - Fix a diff that stops before its end after its hidden lines are shown, or does not scroll at all

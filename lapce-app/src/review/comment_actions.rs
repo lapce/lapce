@@ -21,6 +21,7 @@ use crate::{
         location::{EditorLocation, EditorPosition},
     },
     main_split::dispose_after_update,
+    panel::kind::PanelKind,
     window_tab::Focus,
 };
 
@@ -174,6 +175,10 @@ impl ReviewData {
     /// It passes over those whose file is gone.
     pub fn go_to_next_comment(&self) {
         let review = self.clone();
+        let common = &self.main_split.common;
+        // The next press would type into the text.
+        let stays = common.has_review_focus() && !common.is_reviewing_untracked();
+        let focus = common.focus;
         self.once_listed(ListedComments::is_found, move |listed, _| {
             let all = listed.listed().get_untracked();
             let at = review.place_of_caret();
@@ -188,7 +193,12 @@ impl ReviewData {
                 None => None,
             };
             match next.or_else(|| there.next()).or(all.first()) {
-                Some(next) => review.go_to_comment(next),
+                Some(next) => {
+                    review.go_to_comment(next);
+                    if stays {
+                        focus.set(Focus::Panel(PanelKind::Review));
+                    }
+                }
                 None => review.tell(Why::NoComments),
             }
         });

@@ -1,6 +1,10 @@
 # Link runtime statically so Visual C++ Redist is not required
+# The main thread has 1 MB of stack otherwise, and 8 MB on Linux and macOS
 [target.'cfg(all(windows, target_env = "msvc"))']
-rustflags = ["-C", "target-feature=+crt-static"]
+rustflags = [
+  "-C", "target-feature=+crt-static",
+  "-C", "link-arg=/STACK:8388608",
+]
 
 [profile.ci]
 inherits  = "dev"

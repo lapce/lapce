@@ -472,6 +472,8 @@ pub const ALL: &[Test] = &[
         "an_edit_lapce_makes_itself_waits_for_the_text",
         an_edit_lapce_makes_itself_waits_for_the_text,
     ),
+    Test::headless_only("a_settle_that_fails_names_what_is_pending_and_for_how_long", a_settle_that_fails_names_what_is_pending_and_for_how_long),
+    Test::headless_only("a_settle_without_a_window_names_no_time", a_settle_without_a_window_names_no_time),
     Test::headless_only(
         "a_proxy_request_is_pending_until_its_response_handler_has_run",
         a_proxy_request_is_pending_until_its_response_handler_has_run,
@@ -1506,6 +1508,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("r_goes_through_each_file_once_and_tells_what_is_left", crate::review_marks::r_goes_through_each_file_once_and_tells_what_is_left),
     Test::headless_only("a_picture_that_is_written_since_is_not_told_as_reviewed", crate::review_marks::a_picture_that_is_written_since_is_not_told_as_reviewed),
     Test::headless_only("u_goes_on_from_a_mark_that_is_there_no_more", crate::review_marks::u_goes_on_from_a_mark_that_is_there_no_more),
+    Test::headless_only("r_from_the_panel_opens_a_file_and_goes_into_it", crate::review_marks::r_from_the_panel_opens_a_file_and_goes_into_it),
     Test::headless_only("r_does_nothing_from_the_panel_with_review_off", crate::review_marks::r_does_nothing_from_the_panel_with_review_off),
     Test::headless_only("r_goes_on_from_where_the_caret_is_and_round", crate::review_marks::r_goes_on_from_where_the_caret_is_and_round),
     Test::headless_only("r_goes_back_to_a_change_before_the_caret", crate::review_marks::r_goes_back_to_a_change_before_the_caret),
@@ -1516,6 +1519,15 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_line_is_seen_once_all_of_its_row_is_in_view", crate::review_marks::a_line_is_seen_once_all_of_its_row_is_in_view),
     Test::headless_only("a_box_is_of_the_file_that_its_tab_shows_now", crate::review_marks::a_box_is_of_the_file_that_its_tab_shows_now),
     Test::headless_only("a_comment_within_a_change_leaves_its_lines_to_be_seen", crate::review_marks::a_comment_within_a_change_leaves_its_lines_to_be_seen),
+    Test::headless_only("the_list_of_files_has_its_keys_until_one_goes_into_the_text", crate::review_keys::the_list_of_files_has_its_keys_until_one_goes_into_the_text),
+    Test::headless_only("the_keys_of_changes_work_from_the_panel", crate::review_keys::the_keys_of_changes_work_from_the_panel),
+    Test::headless_only("keys_of_the_panel_type_nothing_with_review_off", crate::review_keys::keys_of_the_panel_type_nothing_with_review_off),
+    Test::headless_only("a_key_of_changes_opens_a_file_of_the_list_while_none_is_in_front", crate::review_keys::a_key_of_changes_opens_a_file_of_the_list_while_none_is_in_front),
+    Test::headless_only("the_command_of_the_panel_gives_the_keys_to_the_list", crate::review_keys::the_command_of_the_panel_gives_the_keys_to_the_list),
+    Test::headless_only("a_double_click_on_a_row_that_opens_nothing_leaves_the_keys_in_the_list", crate::review_keys::a_double_click_on_a_row_that_opens_nothing_leaves_the_keys_in_the_list),
+    Test::headless_only("a_press_on_a_name_gives_the_keys_to_the_list", crate::review_keys::a_press_on_a_name_gives_the_keys_to_the_list),
+    Test::headless_only("shift_c_from_the_panel_stays_there_with_review_off", crate::review_keys::shift_c_from_the_panel_stays_there_with_review_off),
+    Test::headless_only("the_keys_of_the_list_begin_at_its_first_file", crate::review_keys::the_keys_of_the_list_begin_at_its_first_file),
     Test::headless_only("files_turn_in_their_tabs_and_back_on_their_lines", crate::review_files::files_turn_in_their_tabs_and_back_on_their_lines),
     Test::headless_only("a_file_opens_in_its_difference_at_the_line_asked_for", crate::review_files::a_file_opens_in_its_difference_at_the_line_asked_for),
     Test::headless_only("a_line_asked_for_is_in_view_once_the_old_text_is_there", crate::review_files::a_line_asked_for_is_in_view_once_the_old_text_is_there),
@@ -3126,6 +3138,45 @@ fn an_edit_lapce_makes_itself_waits_for_the_text() {
         editor.do_text_edit(&[TextEdit::new(range, "gamma".to_string())]);
     });
     assert_eq!(active_editor_text(&lapce), "alpha\ngamma\n");
+}
+
+fn a_settle_that_fails_names_what_is_pending_and_for_how_long() {
+    use floem::prelude::SignalGet;
+
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    lapce.settle();
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    lapce.with_headless(move |lapce| {
+        let window = lapce.app_data.windows.get_untracked();
+        let tab = window.values().next().unwrap().window_tabs.get_untracked();
+        tab[0].1.common.proxy.get_files(move |_| {
+            let _ = held.recv();
+        });
+    });
+    let bound = std::time::Duration::from_millis(2200);
+    let pending = lapce.settle_within(bound).unwrap_err();
+    assert!(pending.contains(", GetFiles\""), "{pending}");
+    let (_, age) = pending.rsplit_once(", for ").unwrap();
+    let age: f64 = age.split_once('s').unwrap().0.parse().unwrap();
+    assert!((1.0..60.0).contains(&age), "{pending}");
+    release.send(()).unwrap();
+    lapce.settle();
+}
+
+/// The time is over only where work is still pending.
+fn a_settle_without_a_window_names_no_time() {
+    let fixture = Fixture::new()
+        .keymaps("[[keymaps]]\ncommand = \"close_window\"\nkey = \"Ctrl+Alt+F4\"\n");
+    let mut lapce = Lapce::start(fixture);
+    lapce.settle();
+    lapce.press_key_closing_window("F4", &["ctrl", "alt"]);
+    let settle = std::panic::AssertUnwindSafe(|| lapce.settle());
+    let told = std::panic::catch_unwind(settle).unwrap_err();
+    let told = told.downcast_ref::<String>().unwrap();
+    assert!(
+        told.starts_with("Lapce did not settle: no window"),
+        "{told}"
+    );
 }
 
 fn a_proxy_request_is_pending_until_its_response_handler_has_run() {

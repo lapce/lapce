@@ -338,6 +338,54 @@ impl ReviewData {
         }
     }
 
+    /// The first file of the list while none of it is in front, tracked. The keys of the list begin
+    /// there.
+    pub fn first_if_none_is_active(&self) -> Option<PathBuf> {
+        let active = self.active_file.get();
+        self.review.with(|review| {
+            let files = &review.as_ref()?.as_ref().ok()?.files;
+            if active.is_some_and(|active| find(files, &active).is_ok()) {
+                return None;
+            }
+            let first = beside(files, None, Step::Next)?;
+            Some(files[first].diff.path().clone())
+        })
+    }
+
+    /// Opens the file beside the row that the keys of the list are at. The first row stays as it is
+    /// for a step up while nothing is open.
+    pub fn step_in_the_list(&self, step: Step) {
+        let first = Effect::untrack(|| self.first_if_none_is_active());
+        let Some(first) = first else {
+            return self.step(step);
+        };
+        let next = self.review.with_untracked(|review| {
+            let files = &review.as_ref()?.as_ref().ok()?.files;
+            let next = beside(files, Some(&first), step);
+            // It can be the only one.
+            let next = next.or_else(|| match step {
+                Step::Next => beside(files, None, step),
+                Step::Previous => None,
+            })?;
+            Some(files[next].clone())
+        });
+        if let Some(file) = next {
+            self.open(&file);
+        }
+    }
+
+    /// Opens the first file of the list or the last one.
+    pub fn open_at_the_end(&self, is_first: bool) {
+        let file = self.review.with_untracked(|review| {
+            let files = &review.as_ref()?.as_ref().ok()?.files;
+            let step = if is_first { Step::Next } else { Step::Previous };
+            Some(files[beside(files, None, step)?].clone())
+        });
+        if let Some(file) = file {
+            self.open(&file);
+        }
+    }
+
     /// The file beside the active one in the list.
     pub fn beside_active(&self, step: Step) -> Option<ReviewFile> {
         let active = self.main_split.active_path();

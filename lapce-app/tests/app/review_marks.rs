@@ -1027,6 +1027,31 @@ pub fn u_goes_on_from_a_mark_that_is_there_no_more() {
     lapce.wait_until_app(words, move |lapce| note(lapce).as_deref() == Some(words));
 }
 
+pub fn r_from_the_panel_opens_a_file_and_goes_into_it() {
+    let mut lapce = reading_a(files(&["a.txt"], &[]), DiffView::Unified);
+    for has_settings in [false, true] {
+        close_all(&mut lapce);
+        if has_settings {
+            send(&mut lapce, LapceWorkbenchCommand::OpenSettings);
+            lapce.settle();
+        }
+        read_first_tab(&lapce, |tab| {
+            tab.panel.show_panel(&PanelKind::Review);
+            tab.common.focus.set(Focus::Panel(PanelKind::Review));
+        });
+        lapce.settle();
+        press(&mut lapce, "r");
+        wait_for_kind(&mut lapce, "a.txt", true);
+        lapce.settle();
+        assert_eq!(
+            lapce_focus(&lapce),
+            Focus::Workbench,
+            "settings {has_settings}"
+        );
+        assert!(reviewed(&lapce).iter().all(|of| *of == Open));
+    }
+}
+
 pub fn r_does_nothing_from_the_panel_with_review_off() {
     let mut lapce = reading_a(files(&["a.txt"], &[]), DiffView::Unified);
     turn_off(&mut lapce);

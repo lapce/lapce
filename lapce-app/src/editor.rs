@@ -2936,7 +2936,9 @@ impl EditorData {
 
     /// Goes to the next or the previous difference, in review on into the next file.
     pub fn go_to_change(&self, step: Step) {
-        if !self.go_to_difference(step) && self.common.is_reviewing_untracked() {
+        let goes_on =
+            self.common.is_reviewing_untracked() || self.common.has_review_focus();
+        if !self.go_to_difference(step) && goes_on {
             self.common
                 .internal_command
                 .send(InternalCommand::LeaveLastChange { step });

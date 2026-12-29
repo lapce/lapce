@@ -16,6 +16,7 @@ pub mod diagnostics;
 pub mod doc;
 pub mod editor;
 pub mod editor_tab;
+pub mod file_dialog;
 pub mod file_explorer;
 pub mod find;
 pub mod focus_target;

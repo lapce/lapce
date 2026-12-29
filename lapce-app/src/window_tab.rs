@@ -77,6 +77,7 @@ use crate::{
         unified::DiffView,
     },
     editor_tab::EditorTabChild,
+    file_dialog::chosen,
     file_explorer::data::FileExplorerData,
     find::Find,
     focus_target::{FocusTarget, FocusTargets, FocusedField},
@@ -197,6 +198,11 @@ impl CommonData {
         self.reviewing.with(Option::is_some)
     }
 
+    /// Whether the keys are the Review panel's.
+    pub fn has_review_focus(&self) -> bool {
+        self.focus.get_untracked() == Focus::Panel(PanelKind::Review)
+    }
+
     pub fn is_reviewing_untracked(&self) -> bool {
         self.reviewing.with_untracked(Option::is_some)
     }
@@ -314,9 +320,7 @@ impl KeyPressFocus for WindowTabData {
                 self.common.focus.get_untracked()
                     == Focus::Panel(PanelKind::SourceControl)
             }
-            Condition::ReviewFocus => {
-                self.common.focus.get_untracked() == Focus::Panel(PanelKind::Review)
-            }
+            Condition::ReviewFocus => self.common.has_review_focus(),
             Condition::FileExplorerFocus => {
                 self.common.focus.get_untracked()
                     == Focus::Panel(PanelKind::FileExplorer)
@@ -344,6 +348,20 @@ impl KeyPressFocus for WindowTabData {
                 };
                 self.common.focus.set(Focus::Workbench);
                 return editor.run_command(command, count, mods);
+            }
+            CommandKind::Focus(
+                cmd @ (FocusCommand::NextDiff | FocusCommand::PreviousDiff),
+            ) if self.common.has_review_focus() => {
+                match self.main_split.key_editor() {
+                    Some(editor) => {
+                        editor.run_command(command, count, mods);
+                    }
+                    None => self.go_to_change_beside(match cmd {
+                        FocusCommand::NextDiff => Step::Next,
+                        _ => Step::Previous,
+                    }),
+                }
+                self.go_into_the_text_to_read();
             }
             CommandKind::Focus(cmd) => {
                 if self.common.focus.get_untracked() == Focus::Workbench {
@@ -952,15 +970,10 @@ impl WindowTabData {
                         options
                     };
                     options.open(move |file| {
-                        if let Some(file) = file {
+                        if let Some(path) = chosen(file) {
                             let workspace = LapceWorkspace {
                                 kind: LapceWorkspaceType::Local,
-                                path: Some(if let Some(path) = file.paths().last().cloned() {
-                                    path
-                                } else {
-                                    tracing::error!("No path");
-                                    return;
-                                }),
+                                path: Some(path),
                                 last_open: std::time::SystemTime::now()
                                     .duration_since(std::time::UNIX_EPOCH)
                                     .unwrap()
@@ -990,15 +1003,8 @@ impl WindowTabData {
                     let internal_command = self.common.internal_command;
                     let options = FileDialog::new().title("Choose a file");
                     options.open(move |file| {
-                        if let Some(file) = file {
-                            internal_command.send(InternalCommand::OpenFile {
-                                path: if let Some(path) = file.paths().last().cloned() {
-                                    path
-                                } else {
-                                    tracing::error!("No path");
-                                    return;
-                                },
-                            })
+                        if let Some(path) = chosen(file) {
+                            internal_command.send(InternalCommand::OpenFile { path })
                         }
                     });
                 } else { // TODO: Force only choosing files?
@@ -1608,16 +1614,8 @@ impl WindowTabData {
             NextDiffView => self.show_diffs_as(DiffView::next),
             Comment => self.comment(),
             UndoReview => self.review.undo(),
-            MarkChange => {
-                if self.go_from_the_list_into_the_text() {
-                    self.review.mark_change();
-                }
-            }
-            MarkFunction => {
-                if self.go_from_the_list_into_the_text() {
-                    self.review.mark_function();
-                }
-            }
+            MarkChange => self.mark_in_the_text(ReviewData::mark_change),
+            MarkFunction => self.mark_in_the_text(ReviewData::mark_function),
             MarkFile => self.review.mark_file(),
             NextOpenChange => self.review.go_to_next_open_change(),
             NextComment => self.review.go_to_next_comment(),
@@ -3239,17 +3237,31 @@ impl WindowTabData {
         LapceDb::global().save_diff_view(view);
     }
 
-    /// Has the text in front take the keys if the Review panel has them. False if they stay there,
-    /// as they would type into the text with review off.
-    fn go_from_the_list_into_the_text(&self) -> bool {
-        if self.common.focus.get_untracked() != Focus::Panel(PanelKind::Review) {
-            return true;
-        }
-        let is_reviewing = self.common.is_reviewing_untracked();
-        if is_reviewing {
+    /// Has the text in front take the keys, unless they would type into it.
+    fn go_into_the_text_to_read(&self) {
+        let Some(editor) = self.main_split.key_editor() else {
+            return;
+        };
+        let is_local = editor.doc().content.with_untracked(|of| of.is_local());
+        if self.common.is_reviewing_untracked() && !is_local {
+            editor.find_focus.set(false);
             self.common.focus.set(Focus::Workbench);
         }
-        is_reviewing
+    }
+
+    /// Marks in the text in front, or goes on to a file that is not open yet, and from the list the
+    /// keys go along. With review off they stay there.
+    fn mark_in_the_text(&self, mark: impl FnOnce(&ReviewData)) {
+        if self.common.has_review_focus() {
+            if !self.common.is_reviewing_untracked() {
+                return;
+            }
+            self.go_into_the_text_to_read();
+        }
+        mark(&self.review);
+        if self.common.has_review_focus() {
+            self.go_into_the_text_to_read();
+        }
     }
 
     /// Opens a comment where the caret is.
@@ -3257,6 +3269,12 @@ impl WindowTabData {
         let Some(editor) = self.main_split.key_editor() else {
             return;
         };
+        if self.common.has_review_focus() {
+            if !self.common.is_reviewing_untracked() {
+                return;
+            }
+            self.go_into_the_text_to_read();
+        }
         editor.comment(|comments| comments.comment(&editor));
     }
 

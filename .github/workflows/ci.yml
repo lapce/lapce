@@ -8,6 +8,7 @@ on:
       - Cargo.toml
       - Cargo.lock
       - lapce-**
+      - .cargo/**
       - .github/workflows/ci.yml
   workflow_dispatch:
 
