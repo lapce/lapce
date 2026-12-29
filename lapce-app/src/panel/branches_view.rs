@@ -33,13 +33,25 @@ use crate::{
     config::{LapceConfig, color::LapceColor, icon::LapceIcons},
     focus_target::focused_by_a_press,
     review::{Step, comment_list::bar_of_keys},
+    short_name::end_that_fits,
     window_tab::{Focus, WindowTabData},
 };
 
 type Config = ReadSignal<Arc<LapceConfig>>;
 
+/// Before the first icon of a row.
+const EDGE: f64 = 4.0;
 /// Between the icon at the start of a row and what comes after it.
 const AFTER_ICON: f64 = 4.0;
+
+/// One of the two lines of a row: 18 points in the font of 13.
+fn line_height(config: &LapceConfig) -> f64 {
+    (config.ui.font_size() as f64 * 18.0 / 13.0).round()
+}
+
+fn row_height(config: &LapceConfig) -> f64 {
+    2.0 * line_height(config) + 6.0
+}
 
 /// Every branch and worktree with changes, the newest first.
 pub struct BranchesPanel {
@@ -137,8 +149,7 @@ fn in_place_of_list(
         None => None,
         Some(Ok(_)) if !is_empty => return None,
         Some(Ok(_)) => Some(plain("No branches yet.").more(
-            "A branch, a worktree or a pull request is listed here once it changes \
-             something.",
+            "A branch or a worktree is listed here once it changes something.",
         )),
         Some(Err(ReviewError::Git(why))) => {
             Some(Said::new(Kind::Error, "git can't list the branches.").more(why))
@@ -446,6 +457,8 @@ impl IntoView for WorkList {
                         .has_keys(move || is_at(&item))
                         .on_open(move || {
                             it.wanted.set(Some(Item::Work(of_open.clone())));
+                            // It can go to a tab that has something else here.
+                            it.tab.common.window_common.second_click.is_unwanted();
                             it.open(&of_open, false);
                         })
                         .on_menu(move || {
@@ -453,13 +466,13 @@ impl IntoView for WorkList {
                             Window::current().show_context_menu(menu, None);
                         })
                         .into_view()
-                        .style(move |s| s.height(2.0 * line_height.get() as f32))
+                        .style(move |s| s.height(row_height(&config.get())))
                 }
             }
         };
         let list = VirtualStack::full(move || Items(items.get()), Item::clone, row)
             .item_size_fn(move |item| match item {
-                Item::Work(_) => 2.0 * line_height.get(),
+                Item::Work(_) => row_height(&config.get()),
                 Item::Merged => line_height.get(),
             })
             .scroll_to_item(move || {
@@ -567,7 +580,13 @@ impl IntoView for MergedRow {
                 node.set_label(words());
                 node.set_expanded(is_open());
             })
-            .style(move |s| row_style(s, &config.get(), false).items_center())
+            .style(move |s| {
+                let config = config.get();
+                row_style(s, &config, false)
+                    .items_center()
+                    .border_top(1.0)
+                    .border_color(config.color(LapceColor::LAPCE_BORDER))
+            })
     }
 }
 
@@ -581,7 +600,8 @@ fn icon_style(s: Style, config: &LapceConfig, color: &str) -> Style {
 
 fn row_style(s: Style, config: &LapceConfig, is_filled: bool) -> Style {
     s.width_full()
-        .padding_horiz(PADDING)
+        .padding_left(EDGE)
+        .padding_right(PADDING)
         .selectable(false)
         .cursor(CursorStyle::Pointer)
         .color(config.color(LapceColor::PANEL_FOREGROUND))
@@ -662,9 +682,11 @@ impl Words {
     }
 }
 
-/// The parts of the second line that show beside its words.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// What of a row there is room for.
+#[derive(Clone, Debug, PartialEq)]
 struct Fits {
+    first: String,
+    branch: String,
     on: bool,
     /// The time of the first line too.
     lines: bool,
@@ -673,23 +695,42 @@ struct Fits {
 impl Fits {
     fn of(
         words: &Words,
+        time: &str,
         icon: f64,
         panel: f64,
         width: impl Fn(&str) -> f64,
     ) -> Self {
         let lines = panel >= RowParts::LEAST_FOR_COUNTS;
         let beside = |text: &str| GAP + width(text);
-        let branch = words.branch.as_deref().map_or(0.0, &width);
+        let icon = icon + AFTER_ICON;
+        let all = panel - EDGE - PADDING;
+        let of_time = if lines { beside(time) } else { 0.0 };
+        let first = match words.branch {
+            // The title of a pull request or a commit.
+            Some(_) => &words.first,
+            None => {
+                let room = all - icon - of_time;
+                end_that_fits(&words.first, room, &width)
+            }
+        };
+        let branch = words.branch.as_deref().unwrap_or_default();
         let no_branch = words.has_no_branch.then(|| beside("no branch"));
         let counts = words.lines.filter(|_| lines);
-        let taken = 2.0 * (icon + AFTER_ICON + PADDING)
-            + branch
+        let taken = 3.0 * icon
             + no_branch.unwrap_or(0.0)
             + words.after().map(beside).sum::<f64>()
             + counts.map_or(0.0, |counts| counts_width(&counts, &width));
+        let room = all - taken;
+        let of_branch = if branch.is_empty() {
+            0.0
+        } else {
+            width(branch)
+        };
         let on = words.on.as_ref().map(|on| beside(&format!("on {on}")));
         Self {
-            on: on.is_some_and(|on| taken + on <= panel),
+            first: first.to_string(),
+            branch: end_that_fits(branch, room, &width).to_string(),
+            on: on.is_some_and(|on| of_branch + on <= room),
             lines,
         }
     }
@@ -814,14 +855,15 @@ impl IntoView for WorkRowView {
             let config = config.get();
             let icon = config.ui.icon_size() as f64;
             let panel = panel_width.get();
-            words.with(|words| {
-                Fits::of(words, icon, panel, |text| text_width(text, &config))
+            let width = |text: &str| text_width(text, &config);
+            time.with(|(time, _)| {
+                words.with(|words| Fits::of(words, time, icon, panel, width))
             })
         });
         let dim = move |s: Style| {
             s.color(config.get().color(LapceColor::PANEL_FOREGROUND_DIM))
         };
-        let first = Label::new(move || words.with(|words| words.first.clone()))
+        let first = Label::new(move || fits.with(|fits| fits.first.clone()))
             .style(|s| s.width_full().text_ellipsis());
         let first = tooltip_label(config, first, move || {
             words.with_untracked(|words| words.first.clone())
@@ -835,14 +877,16 @@ impl IntoView for WorkRowView {
                         dim(s)
                             .margin_left(GAP)
                             .flex_shrink(0.0f32)
-                            .apply_if(!fits.get().lines, |s| s.hide())
+                            .apply_if(!fits.with(|fits| fits.lines), |s| s.hide())
                     },
                 ),
             ))
             .style(move |s| {
+                let config = config.get();
                 // The room of a sign.
-                let icon = config.get().ui.icon_size() as f64;
+                let icon = config.ui.icon_size() as f64;
                 s.width_full()
+                    .height(line_height(&config))
                     .items_center()
                     .padding_left(icon + AFTER_ICON)
             });
@@ -854,9 +898,8 @@ impl IntoView for WorkRowView {
             })
         };
         let is_named = move || words.with(|words| words.branch.is_some());
-        let branch =
-            Label::new(move || words.with(|w| w.branch.clone().unwrap_or_default()))
-                .style(|s| s.width_full().text_ellipsis());
+        let branch = Label::new(move || fits.with(|fits| fits.branch.clone()))
+            .style(|s| s.width_full().text_ellipsis());
         let branch = tooltip_label(config, branch, move || {
             words.with_untracked(|words| {
                 let branch = words.branch.clone().unwrap_or_default();
@@ -872,9 +915,13 @@ impl IntoView for WorkRowView {
         let of_words = Stack::horizontal()
             .children((
                 branch,
-                word(|words| words.has_no_branch.then(|| "no branch".to_string())),
-                word(|words| words.on.as_ref().map(|on| format!("on {on}")))
-                    .style(move |s| s.apply_if(!fits.get().on, |s| s.hide())),
+                word(|words| words.has_no_branch.then(|| "no branch".to_string()))
+                    .style(dim),
+                word(|words| words.on.as_ref().map(|on| format!("on {on}"))).style(
+                    move |s| {
+                        dim(s).apply_if(!fits.with(|fits| fits.on), |s| s.hide())
+                    },
+                ),
                 word(|words| words.shows_merged.then(|| "merged".to_string())),
             ))
             .style(|s| {
@@ -893,7 +940,7 @@ impl IntoView for WorkRowView {
                     })
                 })
                 .style(move |s| {
-                    icon_style(s, &config.get(), LapceColor::PANEL_FOREGROUND_DIM)
+                    icon_style(s, &config.get(), LapceColor::PANEL_FOREGROUND)
                 }),
                 of_words,
                 word(|words| words.is_here.then(|| "here".to_string()))
@@ -901,17 +948,19 @@ impl IntoView for WorkRowView {
                 Counts::new(
                     move || {
                         let lines = words.with(|words| words.lines);
-                        lines.filter(|_| fits.get().lines)
+                        lines.filter(|_| fits.with(|fits| fits.lines))
                     },
                     config,
                 ),
             ))
             .style(move |s| {
-                let icon = config.get().ui.icon_size() as f64;
-                dim(s)
-                    .width_full()
+                let config = config.get();
+                // Right of the title, which the sign of a pull request stands before.
+                let icon = config.ui.icon_size() as f64;
+                s.width_full()
+                    .height(line_height(&config))
                     .items_center()
-                    .padding_left(icon + AFTER_ICON)
+                    .padding_left(2.0 * (icon + AFTER_ICON))
             });
         let is_filled = selected.clone();
         Stack::vertical()
@@ -926,9 +975,7 @@ impl IntoView for WorkRowView {
                 node.set_selected(selected());
             })
             .style(move |s| {
-                row_style(s, &config.get(), is_filled())
-                    .justify_center()
-                    .gap(2.0)
+                row_style(s, &config.get(), is_filled()).justify_center()
             })
     }
 }
@@ -1096,18 +1143,49 @@ mod tests {
         work.stands_on.short = "panel".into();
         let words = Words::of(&work);
         // Ten points for each letter.
+        let width = |text: &str| text.len() as f64 * 10.0;
         let fits = |panel| {
-            let fits =
-                Fits::of(&words, 13.0, panel, |text| text.len() as f64 * 10.0);
+            let fits = Fits::of(&words, "2d", 13.0, panel, width);
             (fits.on, fits.lines)
         };
-        // 54 at the sides, 60, 85 and two counts of 35.
-        assert_eq!(fits(269.0), (true, true));
-        assert_eq!(fits(268.0), (false, true));
+        // 65 at the sides, 60, 85 and two counts of 35.
+        assert_eq!(fits(280.0), (true, true));
+        assert_eq!(fits(279.0), (false, true));
         assert_eq!(fits(229.0), (false, true));
         assert_eq!(fits(228.0), (true, false), "in the place of the lines");
-        assert_eq!(fits(199.0), (true, false));
-        assert_eq!(fits(198.0), (false, false));
+        assert_eq!(fits(210.0), (true, false));
+        assert_eq!(fits(209.0), (false, false));
+    }
+
+    #[test]
+    fn the_front_of_a_branch_goes_after_what_it_stands_on() {
+        let mut work = work("feature/login/ui");
+        work.stands_on.base = ReviewBase::Named("refs/heads/a".into());
+        work.stands_on.short = "a".into();
+        work.lines = None;
+        let width = |text: &str| text.len() as f64 * 10.0;
+        let fits = |work: &ListedWork, panel| {
+            Fits::of(&Words::of(work), "2d", 13.0, panel, width)
+        };
+        let of_branch = |panel| {
+            let fits = fits(&work, panel);
+            assert_eq!(fits.first, "Title of feature/login/ui");
+            (fits.branch, fits.on)
+        };
+        let both = |branch: &str, on| (branch.to_string(), on);
+        // 65 at the sides, 160 and 45.
+        assert_eq!(of_branch(270.0), both("feature/login/ui", true));
+        assert_eq!(of_branch(269.0), both("feature/login/ui", false));
+        assert_eq!(of_branch(224.0), both("login/ui", false));
+        assert_eq!(of_branch(144.0), both("ui", false));
+
+        // Without a title the name is on the first line, with 31 at the sides and 25 of the time.
+        let mut untitled = work.clone();
+        untitled.title = None;
+        let first = |panel| fits(&untitled, panel).first;
+        assert_eq!(first(229.0), "feature/login/ui");
+        assert_eq!(first(191.0), "feature/login/ui");
+        assert_eq!(first(190.0), "login/ui");
     }
 
     #[test]
@@ -1137,8 +1215,7 @@ mod tests {
         assert_eq!(
             in_place_of_list(true, Some(&repository), true),
             Some(Some(plain("No branches yet.").more(
-                "A branch, a worktree or a pull request is listed here once it \
-                 changes something."
+                "A branch or a worktree is listed here once it changes something."
             )))
         );
         assert_eq!(

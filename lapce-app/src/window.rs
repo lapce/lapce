@@ -65,11 +65,42 @@ pub struct WindowCommonData {
     pub app_view_id: RwSignal<ViewId>,
     /// The view that had floem's focus as the last update finished.
     pub last_focused: Rc<Cell<Option<ViewId>>>,
+    /// Where a click puts another view under the pointer, the rest of a double click is not for
+    /// that one.
+    pub second_click: Rc<SecondClick>,
     pub extra_plugin_paths: Arc<Vec<PathBuf>>,
     /// One for all windows.
     pub comments: AllComments,
     /// One for all windows.
     pub marks: AllMarks,
+}
+
+/// Whether a click has done what it is to do, so that a second one right after it does nothing.
+#[derive(Default)]
+pub struct SecondClick {
+    is_unwanted: Cell<bool>,
+    is_down: Cell<bool>,
+}
+
+impl SecondClick {
+    /// Says so of the click that is at work now.
+    pub fn is_unwanted(&self) {
+        self.is_unwanted.set(true);
+    }
+
+    /// Whether a press, the one of `count` in a row, goes to nobody.
+    pub fn is_swallowed(&self, count: u8) -> bool {
+        if count < 2 {
+            self.is_unwanted.set(false);
+        }
+        self.is_down.set(self.is_unwanted.get());
+        self.is_down.get()
+    }
+
+    /// Whether what follows a press goes to nobody.
+    pub fn was_swallowed(&self) -> bool {
+        self.is_down.get()
+    }
 }
 
 /// `WindowData` is the application model for a top-level window.
@@ -168,6 +199,7 @@ impl WindowData {
             hide_cursor,
             app_view_id,
             last_focused: Rc::default(),
+            second_click: Rc::default(),
             extra_plugin_paths,
             comments,
             marks,

@@ -949,6 +949,7 @@ impl AppData {
         let last_focused = window_data.common.last_focused.clone();
         let complete_window_data = window_data.clone();
         let ime_allowed = window_data.common.ime_allowed;
+        let second_click = window_data.common.second_click.clone();
 
         let (typing, composing) = (self.typing.clone(), self.typing.clone());
         let capture = || EventCallbackConfig {
@@ -979,6 +980,19 @@ impl AppData {
                     }
                 },
             )
+            .on_event_with_config(listener::PointerDown, capture(), {
+                let second_click = second_click.clone();
+                move |_, press| match second_click.is_swallowed(press.state.count) {
+                    true => EventPropagation::Stop,
+                    false => EventPropagation::Continue,
+                }
+            })
+            .on_event_with_config(listener::Click, capture(), move |_, _| {
+                match second_click.was_swallowed() {
+                    true => EventPropagation::Stop,
+                    false => EventPropagation::Continue,
+                }
+            })
             .on_event_with_config(listener::ImePreedit, capture(), {
                 let typing = composing.clone();
                 move |_, event| {

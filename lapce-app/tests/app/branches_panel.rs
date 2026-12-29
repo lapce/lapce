@@ -22,12 +22,14 @@ use lapce_app::{
     workspace::{LapceWorkspace, LapceWorkspaceType, SshHost},
 };
 use lapce_core::process::Start as _;
-use lapce_rpc::source_control::{ListedWork, WorkId};
+use lapce_rpc::source_control::{ListedWork, ReviewBase, WorkId};
 
 use crate::{
     driver::{Fixture, Lapce, bounds, has_node, nodes, subtree},
     review_panel::{rows, set_panel_width, start},
-    tests::{Screenshot, git_in, move_pointer, read_first_tab, with_first_tab},
+    tests::{
+        Screenshot, git_in, move_pointer, pass_time, read_first_tab, with_first_tab,
+    },
 };
 
 const MINUTE: i64 = 60;
@@ -386,6 +388,53 @@ pub fn a_worktree_opens_in_a_tab_or_comes_to_the_front() {
     assert_eq!(reviewing(&lapce), on, "one that was there is as it was");
 }
 
+pub fn a_double_click_opens_a_worktree_and_nothing_in_it() {
+    let fixture = work_of_each_kind();
+    let loose = beside(&fixture, "loose");
+    // Wherever the row is, a file is there in the new tab.
+    for n in 0..60 {
+        std::fs::write(loose.join(format!("new-{n:02}.txt")), "x\n").unwrap();
+    }
+    // The third row, as over the files are other things in the new tab.
+    let folder = fixture.workspace().to_path_buf();
+    for (name, ago) in [("later", -20), ("latest", -40)] {
+        branch(&folder, name, "main");
+        commit(&folder, &format!("{name}.txt"), name, ago);
+    }
+    git_in(&folder, &["checkout", "-q", "work"]);
+    let mut lapce = start(fixture);
+    open_panel(&mut lapce);
+    let is_loose = |row: &String| row.starts_with("loose: no branch, 61 added");
+    let o = lapce.wait_for("all", |o| rows(o).get(2).is_some_and(is_loose));
+    let row = nodes(&o).find(|node| node.starts_with("ListBoxOption \"loose\""));
+    let (x, y, w, h) = bounds(row.unwrap()).unwrap();
+    let click = |lapce: &mut Lapce| lapce.click_at(x + w / 2.0, y + h / 2.0);
+    click(&mut lapce);
+    lapce.wait_until_app("a new tab", |lapce| folders(lapce)[0].len() == 2);
+    let is_in_a_row = |o: &str| {
+        let mut rows = nodes(o).filter(|node| node.starts_with("ListBoxOption "));
+        rows.any(|row| {
+            let (_, top, _, height) = bounds(row).unwrap();
+            row.contains(".txt") && (top..top + height).contains(&(y + h / 2.0))
+        })
+    };
+    let o = lapce.wait_for("the files", |o| o.contains("new-00.txt"));
+    assert!(is_in_a_row(&o), "{y}: {o}");
+    click(&mut lapce);
+    lapce.settle();
+    let is_open = |lapce: &Lapce| {
+        lapce.with_app(|app| {
+            let tab = app.active_window_tab().unwrap();
+            tab.main_split.active_editor.get_untracked().is_some()
+        })
+    };
+    assert!(!is_open(&lapce));
+    // A click of its own there opens it.
+    pass_time(&mut lapce, 1000);
+    click(&mut lapce);
+    lapce.wait_until_app("the file", is_open);
+}
+
 pub fn the_menu_of_a_worktree_opens_it_here_or_in_a_window() {
     let mut lapce = start(work_of_each_kind());
     open_panel(&mut lapce);
@@ -532,8 +581,7 @@ pub fn a_repository_without_work_says_so() {
     open_panel(&mut lapce);
     let o =
         lapce.wait_for("why", |o| has_node(o, "Label value=\"No branches yet.\""));
-    let more = "A branch, a worktree or a pull request is listed here once it \
-                changes something.";
+    let more = "A branch or a worktree is listed here once it changes something.";
     assert!(has_node(&o, &format!("Label value=\"{more}\"")), "{o}");
     let folder = lapce.fixture.workspace().to_path_buf();
     branch(&folder, "work", "main");
@@ -600,7 +648,21 @@ pub fn the_rows_of_the_work_give_way_in_a_narrow_panel() {
         assert!((10..30).contains(&made), "{width}: {made} rows");
         for label in &labels {
             let (x, _, taken, _) = bounds(label).unwrap();
-            assert!(x >= 27.0 && x + taken <= width - 10.0, "{width}: {label}");
+            assert!(x >= 21.0 && x + taken <= width - 10.0, "{width}: {label}");
+        }
+        let left = |text: &str| {
+            let of = |node: &&&str| {
+                node.starts_with("Label ") && node.contains(&format!("\"{text}"))
+            };
+            labels.iter().find(of).map(|label| bounds(label).unwrap().0)
+        };
+        assert_eq!(left("Title "), Some(21.0), "{width}");
+        // The sign before the branch is 17 right of the title, and the branch after it.
+        let branch = left("feature/").or(left("with-a-name"));
+        assert_eq!(branch, Some(55.0), "{width}");
+        for row in nodes(&o).filter(|node| node.starts_with("ListBoxOption \"Title"))
+        {
+            assert_eq!(bounds(row).unwrap().3, 42.0, "{width}: {row}");
         }
         let count = |text: &str| {
             let is_it =
@@ -608,7 +670,13 @@ pub fn the_rows_of_the_work_give_way_in_a_narrow_panel() {
             labels.iter().filter(is_it).count()
         };
         assert_eq!(count("Title "), made, "{width}");
-        assert_eq!(count("feature/"), made, "{width}");
+        let without_front = count("with-a-name");
+        assert_eq!(count("feature/") + without_front, made, "{width}");
+        match width {
+            180.0 => assert_eq!(without_front, made),
+            420.0 => assert_eq!(without_front, 0),
+            _ => {}
+        }
         let wide = if width < 229.0 { 0 } else { made };
         assert_eq!(count("+1"), wide, "{width}");
         assert_eq!(count("1h") + count("2h"), wide, "{width}");
@@ -622,6 +690,35 @@ pub fn the_rows_of_the_work_give_way_in_a_narrow_panel() {
     let last = rows(&o).pop().unwrap();
     assert!(last.starts_with("Title 00"), "{last}");
     assert!(at(&mut lapce).unwrap().starts_with("Title 00"));
+}
+
+pub fn the_icons_of_the_panels_stand_closer_where_there_is_no_room() {
+    let mut lapce = start(work_of_each_kind());
+    let icons = |lapce: &mut Lapce, width: f64| {
+        set_panel_width(lapce, width);
+        let o = lapce.snapshot();
+        let is_icon = |node: &&str| {
+            node.starts_with("Button ")
+                && bounds(node).is_some_and(|(x, y, _, _)| x < width && y < 80.0)
+        };
+        let all: Vec<_> = nodes(&o).filter(is_icon).map(str::to_string).collect();
+        let mut lefts: Vec<_> = all.iter().map(|n| bounds(n).unwrap()).collect();
+        lefts.sort_by(|a, b| a.0.total_cmp(&b.0));
+        lefts
+    };
+    for (width, apart) in [(180.0, 29.0), (221.0, 29.0), (222.0, 37.0)] {
+        let icons = icons(&mut lapce, width);
+        assert_eq!(icons.len(), 6, "{width}");
+        for pair in icons.windows(2) {
+            assert_eq!(pair[1].0 - pair[0].0, apart, "{width}");
+        }
+        let (x, _, taken, _) = icons[5];
+        assert!(
+            x + taken <= width,
+            "{width}: the last ends at {}",
+            x + taken
+        );
+    }
 }
 
 pub fn the_work_is_looked_for_only_while_it_is_seen() {
@@ -672,4 +769,93 @@ pub fn the_work_is_looked_for_only_while_it_is_seen() {
     unseen(&mut lapce, "hidden");
     open_panel(&mut lapce);
     lapce.wait_until_app("shown again", |lapce| has(lapce, "hidden"));
+
+    let loose = beside(&lapce.fixture, "loose");
+    new_tab(&mut lapce, &loose);
+    assert_eq!(folders(&lapce)[0][1], "*loose");
+    unseen(&mut lapce, "of-a-tab-behind");
+    lapce.with_app(|app| {
+        let windows = app.windows.get_untracked();
+        windows.values().next().unwrap().active.set(0);
+    });
+    lapce.wait_until_app("the tab in front again", |lapce| {
+        has(lapce, "of-a-tab-behind")
+    });
+}
+
+/// Opens `folder` in a tab at the end of the window, in front.
+fn new_tab(lapce: &mut Lapce, folder: &Path) {
+    let workspace = LapceWorkspace {
+        path: Some(folder.to_path_buf()),
+        ..Default::default()
+    };
+    lapce.with_app(move |app| {
+        let windows = app.windows.get_untracked();
+        let end = true;
+        let new = WindowCommand::NewWorkspaceTab { workspace, end };
+        windows.values().next().unwrap().run_window_command(new);
+    });
+    lapce.settle();
+}
+
+pub fn the_work_has_the_base_of_review_and_its_times_go_on() {
+    let mut lapce = start(work_of_each_kind());
+    open_panel(&mut lapce);
+    wait_for_rows(&mut lapce, "all", &[LOOSE, KEYS, PANEL, WORK]);
+    assert_eq!(work_named(&lapce, "work").stands_on.short, "main");
+    lapce.wait_until_app("the window's work", |lapce| {
+        read_first_tab(lapce, |tab| tab.review.work().is_some())
+    });
+    with_first_tab(&mut lapce, |tab| {
+        let panel = ReviewBase::Named("refs/heads/review-panel".into());
+        tab.review.choose(panel);
+    });
+    lapce.wait_until_app("the base that was chosen", |lapce| {
+        work_named(lapce, "work").stands_on.short == "review-panel"
+    });
+
+    let now = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| tab.all_work.now.get_untracked())
+    };
+    let first = now(&lapce);
+    for n in 1..=4 {
+        pass_time(&mut lapce, 30_000);
+        assert_eq!(now(&lapce), first + 30 * n);
+    }
+    let o = lapce.snapshot();
+    assert!(!o.contains("12 minutes ago"), "{o}");
+    lapce.click_panel_switcher("File Explorer");
+    lapce.settle();
+    pass_time(&mut lapce, 90_000);
+    assert_eq!(now(&lapce), first + 120, "nobody sees it");
+}
+
+pub fn a_worktree_comes_to_the_front_in_a_tab_on_a_folder_within() {
+    let fixture = work_of_each_kind();
+    let loose = beside(&fixture, "loose");
+    let within = loose.join("within");
+    std::fs::create_dir(&within).unwrap();
+    let own = fixture.workspace().file_name().unwrap();
+    let own = own.to_str().unwrap().to_string();
+    let mut lapce = start(fixture);
+    open_panel(&mut lapce);
+    let go = |lapce: &mut Lapce| {
+        lapce.with_app(|app| {
+            let windows = app.windows.get_untracked();
+            windows.values().next().unwrap().active.set(0);
+        });
+        lapce.settle();
+        lapce.wait_for("the row", |o| has_node(o, "ListBoxOption \"loose\""));
+        lapce.click_node("ListBoxOption \"loose\"");
+        lapce.settle();
+        // The next click is one of its own.
+        pass_time(lapce, 1000);
+    };
+    new_tab(&mut lapce, &within);
+    go(&mut lapce);
+    assert_eq!(folders(&lapce), [[own.as_str(), "*within"]]);
+    new_tab(&mut lapce, &loose);
+    go(&mut lapce);
+    let all = [own.as_str(), "within", "*loose"];
+    assert_eq!(folders(&lapce), [all], "the one on it itself");
 }
