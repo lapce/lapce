@@ -18,6 +18,7 @@ use lapce_app::{
     window_tab::{Focus, WindowTabData},
     workspace::LapceWorkspace,
 };
+use lapce_core::process::Start as _;
 use lapce_rpc::source_control::WorkId;
 
 use crate::{
@@ -44,7 +45,7 @@ fn commit(folder: &Path, file: &str, title: &str, ago: i64) {
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_COMMITTER_DATE", format!("{} +0000", now - ago))
-        .output()
+        .start_for_output()
         .unwrap();
     assert!(output.status.success(), "{output:?}");
 }
@@ -393,7 +394,7 @@ fn a_hundred_branches() -> Fixture {
         .args(["fast-import", "--quiet"])
         .current_dir(fixture.workspace())
         .stdin(std::process::Stdio::piped())
-        .spawn()
+        .start()
         .unwrap();
     let mut stdin = git.stdin.take().unwrap();
     stdin.write_all(stream.as_bytes()).unwrap();
