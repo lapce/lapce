@@ -587,6 +587,25 @@ pub fn an_update_goes_on_with_what_is_known_if_github_takes_no_question() {
     updated.assert_it_restarts();
 }
 
+/// There can be a later one since that was heard.
+pub fn a_refusal_is_not_taken_for_the_latest_version() {
+    let (header, time) = free_again();
+    let mut updated = refused(true, &format!("403 Forbidden\r\n{header}"));
+    let own = lapce_core::meta::VERSION;
+    updated.lapce.with_app(move |app| {
+        let known = app.latest_release.get_untracked();
+        let mut known = known.as_ref().clone().unwrap();
+        known.version = own.to_string();
+        app.latest_release.set(Arc::new(Some(known)));
+    });
+    updated.ask_and_wait("a message", |lapce| !messages(lapce).is_empty());
+    let expected = format!(
+        "GitHub takes no more questions from this network until {time}. Try again then.\nLapce {own} stays as it is."
+    );
+    assert_eq!(messages(&updated.lapce), [expected]);
+    updated.assert_it_stays();
+}
+
 pub fn an_update_to_a_replaced_file_waits_until_github_takes_questions() {
     let (header, time) = free_again();
     let mut updated = refused(true, &format!("403 Forbidden\r\n{header}"));

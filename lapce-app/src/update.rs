@@ -289,7 +289,7 @@ pub fn get_ready(
     };
     tell(release.clone());
     if release.version == meta::VERSION {
-        return Err(Failure::IsLatest);
+        return Err(refusal.unwrap_or(Failure::IsLatest));
     }
     let folder = Folder::new(&place.folder_for_update())?;
     let downloaded = download(&release, &place.asset(), folder.path());

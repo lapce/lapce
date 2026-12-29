@@ -1589,6 +1589,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("an_update_waits_for_the_answer_about_quitting", crate::restarting::an_update_waits_for_the_answer_about_quitting),
     Test::headless_only("an_update_does_not_wait_for_a_question_that_closed_with_its_window", crate::restarting::an_update_does_not_wait_for_a_question_that_closed_with_its_window),
     Test::headless_only("an_update_goes_on_with_what_is_known_if_github_takes_no_question", crate::restarting::an_update_goes_on_with_what_is_known_if_github_takes_no_question),
+    Test::headless_only("a_refusal_is_not_taken_for_the_latest_version", crate::restarting::a_refusal_is_not_taken_for_the_latest_version),
     Test::headless_only("an_update_to_a_replaced_file_waits_until_github_takes_questions", crate::restarting::an_update_to_a_replaced_file_waits_until_github_takes_questions),
     Test::headless_only("an_update_that_nothing_is_known_of_says_that_github_takes_no_question", crate::restarting::an_update_that_nothing_is_known_of_says_that_github_takes_no_question),
     Test::headless_only("an_update_that_is_refused_for_something_else_says_so", crate::restarting::an_update_that_is_refused_for_something_else_says_so),
