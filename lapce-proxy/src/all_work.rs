@@ -634,8 +634,9 @@ impl Looker {
         }
     }
 
-    /// What the workspace's own work stands on, as its entry has it, by what is found so far of what
-    /// the default branch has.
+    /// What a review of the workspace's own work compares with, by what is found so far of what the
+    /// default branch has. It is what the entry stands on, but for work that is merged: that has
+    /// nothing left to review but what is not committed.
     pub(crate) fn stands_on(&mut self) -> Result<Option<StandsOn>> {
         self.look_at_branches()?;
         let files = WorkspaceRepository::of(&self.workspace)?;
@@ -647,14 +648,23 @@ impl Looker {
             self.arrange_again(repo);
         }
         let n = self.own_row()?;
-        if self.commit_of(&self.rows[n]).is_none() {
-            self.find_begun(repo);
+        if !self.is_in_default(&self.rows[n]) {
+            return Some(self.stands_on_of(&self.rows[n]));
         }
-        // What is merged is open work again with changes.
-        if self.is_in_default(&self.rows[n]) {
-            self.look_at_worktree(n);
-        }
-        Some(self.stands_on_of(&self.rows[n]))
+        self.look_at_worktree(n);
+        let row = &self.rows[n];
+        let looked = row.worktree.as_ref().and_then(|of| self.worktrees.get(of));
+        let has_changes = looked.is_some_and(|looked| looked.has_changes);
+        let (base, short) = match has_changes {
+            true => (ReviewBase::Named("HEAD".into()), "HEAD".to_string()),
+            false => (row.base.clone(), row.base_short.clone()),
+        };
+        let commit = row.head.map(|head| head.to_string());
+        Some(StandsOn {
+            base,
+            short,
+            commit,
+        })
     }
 
     /// As [`Self::stands_on`], once it is found out whether the default branch has the changes of the
@@ -1658,8 +1668,16 @@ mod tests {
 
     #[track_caller]
     fn assert_counts_as(review: &Review, work: &ListedWork, name: &str) {
+        if work.is_merged {
+            assert_eq!(review.base, work.stands_on.short, "{name}");
+            assert!(review.files.is_empty(), "{name}: {:?}", review.files);
+            return;
+        }
         assert_eq!(review.commit, work.stands_on.commit, "{name}");
-        assert_eq!(review.base, work.stands_on.short, "{name}");
+        // Of merged work what is not committed.
+        if review.base != "HEAD" {
+            assert_eq!(review.base, work.stands_on.short, "{name}");
+        }
         let mut lines = ChangedLines {
             added: 0,
             removed: 0,
@@ -2255,6 +2273,33 @@ mod tests {
         is_on(&mut repo, "main", "low", "the lower one is merged");
         repo.git("branch -D low");
         is_on(&mut repo, "main", "main^2", "the lower one is gone");
+    }
+
+    #[test]
+    fn a_review_of_merged_work_has_what_is_not_committed_alone() {
+        for merge in ["merge -q --no-ff --no-edit work", "merge -q --squash work"] {
+            let mut repo = Repo::new();
+            repo.git("checkout -q -b work");
+            repo.add("own", 1);
+            repo.git("checkout -q main");
+            repo.add("other", 1);
+            repo.git(merge);
+            repo.git("commit -q --allow-empty -m merged");
+            repo.git("checkout -q work");
+            let mut reviewed = Reviewed::new();
+            let head = Some(repo.head());
+            let review = reviewed.look(&repo);
+            assert_eq!((review.base.as_str(), &review.commit), ("main", &head));
+            assert!(review.files.is_empty(), "{merge}: {review:?}");
+            repo.write("new", "new\n");
+            let review = reviewed.look(&repo);
+            assert_eq!((review.base.as_str(), &review.commit), ("HEAD", &head));
+            assert_eq!(review.files.len(), 1, "{merge}: {review:?}");
+            // It is open work again.
+            repo.add("new", 1);
+            let review = reviewed.look(&repo);
+            assert_eq!(review.base, "main", "{merge}");
+        }
     }
 
     #[test]

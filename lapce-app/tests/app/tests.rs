@@ -1502,6 +1502,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("the_keys_of_the_list_begin_at_its_first_file", crate::review_keys::the_keys_of_the_list_begin_at_its_first_file),
     Test::headless_only("files_turn_in_their_tabs_and_back_on_their_lines", crate::review_files::files_turn_in_their_tabs_and_back_on_their_lines),
     Test::headless_only("a_file_opens_in_its_difference_at_the_line_asked_for", crate::review_files::a_file_opens_in_its_difference_at_the_line_asked_for),
+    Test::headless_only("a_text_stays_as_it_is_read_while_the_branch_below_changes", crate::review_files::a_text_stays_as_it_is_read_while_the_branch_below_changes),
     Test::headless_only("a_line_asked_for_is_in_view_once_the_old_text_is_there", crate::review_files::a_line_asked_for_is_in_view_once_the_old_text_is_there),
     Test::headless_only("a_file_does_not_turn_by_an_answer_of_the_review_before", crate::review_files::a_file_does_not_turn_by_an_answer_of_the_review_before),
     Test::headless_only("a_file_turns_once_it_differs_and_stays_a_difference", crate::review_files::a_file_turns_once_it_differs_and_stays_a_difference),
