@@ -311,13 +311,17 @@ impl WorkList {
     fn menu(&self, id: &WorkId) -> Menu {
         let work = self.work(id);
         let has_folder = work.as_ref().is_some_and(|work| work.worktree.is_some());
+        let can_have_one = matches!(id, WorkId::Branch(_)) && work.is_some();
         let is_elsewhere = work.is_some_and(|work| !work.is_this_windows);
         let open = |in_new_window| {
             let (it, id) = (self.clone(), id.clone());
             move || it.open(&id, in_new_window)
         };
         Menu::new()
-            .item("Open", |item| item.enabled(has_folder).action(open(false)))
+            .item("Open", |item| {
+                let can_open = has_folder || can_have_one;
+                item.enabled(can_open).action(open(false))
+            })
             .item("Open in New Window", |item| {
                 item.enabled(has_folder && is_elsewhere).action(open(true))
             })
@@ -481,8 +485,13 @@ impl IntoView for WorkList {
             })
             .style(|s| s.flex_col().width_full());
         let had_g = Cell::new(false);
+        // A worktree that is made comes in front although the list was gone through meanwhile.
+        let typing = self.tab.common.window_common.typing.clone();
+        let of_press = typing.clone();
         focused_by_a_press(Scroll::new(list))
+            .on_event_cont(listener::PointerDown, move |_, _| of_press.leave_out())
             .on_event(listener::KeyDown, move |_, key| {
+                typing.leave_out();
                 has_used_keys.set(true);
                 let items = items.get_untracked();
                 let at = at.get_untracked();
@@ -651,6 +660,15 @@ impl Words {
             shows_merged: work.is_merged,
             is_here: work.is_this_windows,
             lines: work.lines,
+        }
+    }
+
+    /// Those of a branch while git makes a worktree of it.
+    fn while_made(self) -> Self {
+        Self {
+            branch: Some("Making a worktree...".to_string()),
+            on: None,
+            ..self
         }
     }
 
@@ -839,10 +857,13 @@ impl IntoView for WorkRowView {
         } = self;
         let [of_words, of_time] = [rows.by_key(id.clone()), rows.by_key(id)];
         // The row is drawn once more after its work has gone.
-        let git = of_words.git();
+        let (git, makes) = (of_words.git(), of_words.makes_worktree());
         let words = Memo::new(move |_| {
             let words = git.try_with(|git| git?.as_ref().map(Words::of));
             let mut words = words.unwrap_or_default();
+            if makes.try_get() == Some(true) {
+                words = words.while_made();
+            }
             words.shows_merged &= !is_under_merged();
             words
         });
@@ -1028,6 +1049,7 @@ mod tests {
             WorkRow {
                 id: git.id.clone(),
                 git: Some(git),
+                makes_worktree: false,
             }
         };
         names.split_whitespace().map(row).collect()
