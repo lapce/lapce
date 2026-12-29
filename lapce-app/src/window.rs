@@ -20,6 +20,7 @@ use crate::{
     keypress::EventRef,
     listener::Listener,
     review::all_comments::AllComments,
+    typing::Typing,
     update::ReleaseInfo,
     window_tab::WindowTabData,
     workspace::LapceWorkspace,
@@ -51,6 +52,9 @@ pub struct WindowCommonData {
     pub window_maximized: RwSignal<bool>,
     pub window_tab_header_height: RwSignal<f64>,
     pub latest_release: ReadSignal<Arc<Option<ReleaseInfo>>>,
+    /// Whether Lapce updates, in whichever window that was asked for.
+    pub is_updating: ReadSignal<bool>,
+    pub typing: Typing,
     pub ime_allowed: RwSignal<bool>,
     pub cursor_blink_timer: RwSignal<Option<Timer>>,
     // the value to be update by cursor blinking
@@ -105,6 +109,8 @@ impl WindowData {
         info: WindowInfo,
         window_scale: RwSignal<f64>,
         latest_release: ReadSignal<Arc<Option<ReleaseInfo>>>,
+        is_updating: ReadSignal<bool>,
+        typing: Typing,
         extra_plugin_paths: Arc<Vec<PathBuf>>,
         app_command: Listener<AppCommand>,
         comments: AllComments,
@@ -141,6 +147,8 @@ impl WindowData {
             window_maximized,
             window_tab_header_height,
             latest_release,
+            is_updating,
+            typing,
             ime_allowed,
             cursor_blink_timer,
             hide_cursor,
@@ -359,6 +367,10 @@ impl WindowData {
                 self.app_command.send(AppCommand::Quit);
                 return;
             }
+            WindowCommand::RestartToUpdate => {
+                self.app_command.send(AppCommand::RestartToUpdate);
+                return;
+            }
         }
         self.app_command.send(AppCommand::SaveApp);
     }
@@ -431,6 +443,12 @@ impl WindowData {
             .get_untracked()
             .min(window_tabs.len().saturating_sub(1));
         window_tabs.get(active).map(|(_, tab)| tab.clone())
+    }
+
+    /// Whether the tab in front shows a question.
+    pub fn is_asked(&self) -> bool {
+        let tab = self.active_window_tab();
+        tab.is_some_and(|tab| tab.alert_data.active.get_untracked())
     }
 
     pub fn move_tab(&self, tab: WindowTabId, to_index: usize) {

@@ -23,7 +23,7 @@ use clap::Parser;
 use floem::{
     IntoView, ParentView, View,
     accesskit::Role,
-    event::{EventCallbackConfig, EventPropagation, Phases, listener},
+    event::{EventCallbackConfig, EventPropagation, ImeEvent, Phases, listener},
     menu::{Menu, PredefinedMenuItem, Submenu},
     peniko::{
         Color,
@@ -113,12 +113,14 @@ use crate::{
         view::panel_container_view,
     },
     plugin::{PluginData, plugin_info_view},
+    quit::Leaving,
     review::all_comments::AllComments,
     settings::{settings_view, theme_color_settings_view},
     status::status,
     text_input::TextInputBuilder,
     title::{title, window_controls_view},
     tracing::*,
+    typing::Typing,
     update::ReleaseInfo,
     window::{TabsInfo, WindowData, WindowInfo},
     window_tab::{Focus, WindowMessage, WindowTabData},
@@ -197,6 +199,8 @@ pub enum AppCommand {
     WindowClosed(WindowId),
     /// Quits Lapce, after a question if there is unsaved text.
     Quit,
+    /// Quits Lapce as [`Quit`](Self::Quit) does, and starts the new version.
+    RestartToUpdate,
 }
 
 #[derive(Clone)]
@@ -208,15 +212,18 @@ pub struct AppData {
     pub app_terminated: RwSignal<bool>,
     /// The latest release information
     pub latest_release: RwSignal<Arc<Option<ReleaseInfo>>>,
+    /// Whether a new version is got ready, or what is unsaved is asked about for it.
+    pub is_updating: RwSignal<bool>,
     pub watcher: Arc<notify::RecommendedWatcher>,
     pub tracing_handle: Handle<Targets>,
     pub config: RwSignal<Arc<LapceConfig>>,
     /// Paths to extra plugins to load
     pub plugin_paths: Arc<Vec<PathBuf>>,
+    /// What Lapce was last asked to leave for.
+    pub leaving: Leaving,
+    pub typing: Typing,
     /// The comments in Review.
     pub comments: AllComments,
-    /// How often a quit was asked for.
-    pub quits: Rc<Cell<u64>>,
 }
 
 impl AppData {
@@ -264,19 +271,24 @@ impl AppData {
         LapceDb::global().read_unsaved_tabs();
         let config =
             LapceConfig::load(&LapceWorkspace::default(), &[], &plugin_paths);
+        let windows = scope.create_rw_signal(im::HashMap::new());
         let app_data = AppData {
-            windows: scope.create_rw_signal(im::HashMap::new()),
+            windows,
             active_window: scope.create_rw_signal(WindowId::from_raw(0)),
             window_scale: scope.create_rw_signal(config.ui.scale()),
             app_terminated: scope.create_rw_signal(false),
             watcher: Arc::new(watcher),
             latest_release: scope.create_rw_signal(Arc::new(None)),
+            is_updating: scope.create_rw_signal(false),
             app_command: Listener::new_empty(scope),
             tracing_handle,
             config: scope.create_rw_signal(Arc::new(config)),
             plugin_paths,
+            leaving: Rc::default(),
+            typing: Typing::new(move || {
+                windows.get_untracked().values().any(WindowData::is_asked)
+            }),
             comments: AllComments::new(db.comments_folder()),
-            quits: Rc::default(),
         };
         let app = app_data.create_windows(app, db.clone(), paths);
         {
@@ -378,6 +390,7 @@ impl AppData {
                 }
             }
             AppCommand::WindowClosed(window_id) => {
+                self.typing.compose(window_id, false);
                 if self.app_terminated.get_untracked() {
                     return;
                 }
@@ -418,6 +431,7 @@ impl AppData {
                 self.active_window.set(window_id);
             }
             AppCommand::Quit => self.quit(),
+            AppCommand::RestartToUpdate => self.restart_to_update(),
         }
     }
 
@@ -578,6 +592,8 @@ impl AppData {
             info,
             self.window_scale,
             self.latest_release.read_only(),
+            self.is_updating.read_only(),
+            self.typing.clone(),
             self.plugin_paths.clone(),
             self.app_command,
             self.comments.clone(),
@@ -783,14 +799,18 @@ impl AppData {
         let complete_window_data = window_data.clone();
         let ime_allowed = window_data.common.ime_allowed;
 
+        let (typing, composing) = (self.typing.clone(), self.typing.clone());
+        let capture = || EventCallbackConfig {
+            phases: Phases::CAPTURE,
+        };
+
         view.window_scale(move || window_scale.get())
             .style(|s| s.focusable())
             .on_event_with_config(
                 listener::KeyDown,
-                EventCallbackConfig {
-                    phases: Phases::CAPTURE,
-                },
+                capture(),
                 move |cx, key_event| {
+                    typing.key();
                     let tab = capture_window_data.active_window_tab();
                     let taken = tab.is_some_and(|tab| {
                         let holder =
@@ -808,6 +828,34 @@ impl AppData {
                     }
                 },
             )
+            .on_event_with_config(listener::ImePreedit, capture(), {
+                let typing = composing.clone();
+                move |_, event| {
+                    let composes = matches!(event, ImeEvent::Preedit { text, .. } if !text.is_empty());
+                    typing.compose(window_id, composes);
+                    EventPropagation::Continue
+                }
+            })
+            .on_event_with_config(listener::ImeCommit, capture(), {
+                let typing = composing.clone();
+                move |_, _| {
+                    typing.compose(window_id, false);
+                    typing.key();
+                    EventPropagation::Continue
+                }
+            })
+            // Input methods go off and on as the focus moves, which ends a composition too.
+            .on_event_with_config(listener::ImeDisabled, capture(), {
+                let typing = composing.clone();
+                move |_, _| {
+                    typing.compose(window_id, false);
+                    EventPropagation::Continue
+                }
+            })
+            // A composition ends without a word as its window loses the keys.
+            .on_event_cont(listener::WindowLostFocus, move |_, _| {
+                composing.compose(window_id, false);
+            })
             .on_event_stop(listener::KeyDown, move |cx, key_event| {
                 // floem's default for a key (Tab and Alt+arrow focus moves, Enter and Space
                 // clicks) acts only where Lapce neither handles the key nor routes every key.
@@ -4542,6 +4590,7 @@ pub fn launch() {
     #[cfg(not(feature = "automation"))]
     let notice = true;
     crash::install(Directory::logs_directory(), notice);
+    crate::update::Running::note(cli.offline, cli.disable_plugins, &cli.plugin_path);
     set_start_flags(cli.offline, cli.disable_plugins);
     // The detached relaunch writes standard output to a log file, and the token must not land
     // in a file.
@@ -4623,9 +4672,6 @@ pub fn launch() {
             }
         }
     }
-
-    #[cfg(feature = "updater")]
-    crate::update::cleanup();
 
     if let Err(err) = lapce_proxy::register_lapce_path() {
         tracing::error!("{:?}", err);
@@ -4756,6 +4802,9 @@ pub fn launch() {
     }
 
     #[cfg(feature = "updater")]
+    clean_up_after_an_update(app_data.windows);
+
+    #[cfg(feature = "updater")]
     {
         let (tx, rx) = sync_channel(1);
         let notification = ChannelSignal::new(rx);
@@ -4804,6 +4853,24 @@ pub fn launch() {
     }
 
     app.run();
+}
+
+/// Deletes what updates have left once Lapce has a window, by which the new version works.
+#[cfg(feature = "updater")]
+fn clean_up_after_an_update(windows: RwSignal<im::HashMap<WindowId, WindowData>>) {
+    Effect::new(move |cleaned: Option<bool>| {
+        if cleaned == Some(true) {
+            return true;
+        }
+        let has_window = windows.with(|windows| !windows.is_empty());
+        if has_window {
+            let clean_up = std::thread::Builder::new().name("CleanUp".to_owned());
+            if let Err(err) = clean_up.spawn(crate::update::clean_up) {
+                tracing::error!("What updates left stays: {err}");
+            }
+        }
+        has_window
+    });
 }
 
 /// Uses a login shell to load the correct shell environment for the current user.

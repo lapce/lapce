@@ -1571,6 +1571,63 @@ pub const ALL: &[Test] = &[
     Test::headless_only("the_menu_bar_without_a_window_has_the_keys_of_the_keymap", crate::no_folder::the_menu_bar_without_a_window_has_the_keys_of_the_keymap),
     #[cfg(target_os = "macos")]
     Test::headless_only("the_last_window_closed_leaves_its_unsaved_text_to_the_next", crate::no_folder::the_last_window_closed_leaves_its_unsaved_text_to_the_next),
+    Test::headless_only("an_update_with_nothing_unsaved_asks_nothing", crate::restarting::an_update_with_nothing_unsaved_asks_nothing),
+    Test::headless_only("an_update_that_is_cancelled_changes_nothing_and_can_be_asked_for_again", crate::restarting::an_update_that_is_cancelled_changes_nothing_and_can_be_asked_for_again),
+    Test::headless_only("an_update_can_save_the_file", crate::restarting::an_update_can_save_the_file),
+    Test::headless_only("an_update_without_saving_keeps_the_text_for_the_new_version", crate::restarting::an_update_without_saving_keeps_the_text_for_the_new_version),
+    Test::headless_only("an_update_ends_when_a_save_fails", crate::restarting::an_update_ends_when_a_save_fails),
+    Test::headless_only("an_update_ends_when_an_untitled_file_gets_no_name", crate::restarting::an_update_ends_when_an_untitled_file_gets_no_name),
+    Test::headless_only("an_update_asks_about_the_files_of_two_windows", crate::restarting::an_update_asks_about_the_files_of_two_windows),
+    Test::headless_only("enter_gives_no_answer_to_the_updates_question", crate::restarting::enter_gives_no_answer_to_the_updates_question),
+    Test::headless_only("the_updates_question_waits_for_a_pause_in_the_typing", crate::restarting::the_updates_question_waits_for_a_pause_in_the_typing),
+    Test::headless_only("a_restart_that_asks_nothing_waits_for_a_pause_in_the_typing", crate::restarting::a_restart_that_asks_nothing_waits_for_a_pause_in_the_typing),
+    Test::headless_only("an_update_waits_for_the_end_of_a_composition", crate::restarting::an_update_waits_for_the_end_of_a_composition),
+    Test::headless_only("a_composition_ends_as_its_window_loses_the_focus", crate::restarting::a_composition_ends_as_its_window_loses_the_focus),
+    Test::headless_only("a_composition_ends_as_its_window_closes", crate::restarting::a_composition_ends_as_its_window_closes),
+    Test::headless_only("a_composition_ends_as_input_methods_are_turned_off", crate::restarting::a_composition_ends_as_input_methods_are_turned_off),
+    Test::headless_only("an_update_waits_for_the_answer_about_a_tab_that_closes", crate::restarting::an_update_waits_for_the_answer_about_a_tab_that_closes),
+    Test::headless_only("an_update_waits_for_the_answer_about_quitting", crate::restarting::an_update_waits_for_the_answer_about_quitting),
+    Test::headless_only("an_update_does_not_wait_for_a_question_that_closed_with_its_window", crate::restarting::an_update_does_not_wait_for_a_question_that_closed_with_its_window),
+    Test::headless_only("a_text_that_comes_by_itself_is_typing", crate::restarting::a_text_that_comes_by_itself_is_typing),
+    Test::headless_only("an_update_says_what_is_lost_of_a_folder_open_in_two_windows", crate::restarting::an_update_says_what_is_lost_of_a_folder_open_in_two_windows),
+    Test::headless_only("two_windows_that_ask_for_the_update_get_one", crate::restarting::two_windows_that_ask_for_the_update_get_one),
+    Test::headless_only("quitting_takes_the_place_of_the_updates_question", crate::restarting::quitting_takes_the_place_of_the_updates_question),
+    Test::headless_only("a_failed_update_says_why_and_lapce_goes_on", crate::restarting::a_failed_update_says_why_and_lapce_goes_on),
+    Test::headless_only("an_update_that_fails_after_the_question_says_why", crate::restarting::an_update_that_fails_after_the_question_says_why),
+    Test::inner("an_update_in_a_process_of_its_own", crate::updating::an_update_in_a_process_of_its_own),
+    Test::inner("a_clean_up_in_a_process_of_its_own", crate::updating::a_clean_up_in_a_process_of_its_own),
+    Test::inner("a_lapce_that_notes_what_it_is_in_a_process_of_its_own", crate::updating::a_lapce_that_notes_what_it_is_in_a_process_of_its_own),
+    Test::headless_only("a_restart_has_the_arguments_that_say_which_lapce_it_is", crate::updating::a_restart_has_the_arguments_that_say_which_lapce_it_is),
+    Test::headless_only("an_update_starts_the_new_one_in_place_of_the_old", crate::updating::an_update_starts_the_new_one_in_place_of_the_old),
+    Test::headless_only("an_update_that_fails_at_any_step_changes_nothing", crate::updating::an_update_that_fails_at_any_step_changes_nothing),
+    Test::headless_only("an_update_cut_off_at_any_step_leaves_a_lapce_that_starts", crate::updating::an_update_cut_off_at_any_step_leaves_a_lapce_that_starts),
+    #[cfg(unix)]
+    Test::headless_only("a_clean_up_follows_no_link", crate::updating::a_clean_up_follows_no_link),
+    Test::headless_only("an_update_says_why_there_is_no_download", crate::updating::an_update_says_why_there_is_no_download),
+    #[cfg(unix)]
+    Test::headless_only("a_new_version_that_does_not_start_is_not_taken", crate::updating::a_new_version_that_does_not_start_is_not_taken),
+    #[cfg(unix)]
+    Test::headless_only("a_new_version_that_hangs_is_not_waited_for", crate::updating::a_new_version_that_hangs_is_not_waited_for),
+    #[cfg(unix)]
+    Test::headless_only("an_update_of_a_place_that_cannot_be_written_downloads_nothing", crate::updating::an_update_of_a_place_that_cannot_be_written_downloads_nothing),
+    #[cfg(target_os = "macos")]
+    Test::headless_only("a_program_in_no_app_is_not_replaced", crate::updating::a_program_in_no_app_is_not_replaced),
+    #[cfg(target_os = "macos")]
+    Test::headless_only("an_app_opened_in_its_disk_image_is_to_be_moved_first", crate::updating::an_app_opened_in_its_disk_image_is_to_be_moved_first),
+    #[cfg(target_os = "macos")]
+    Test::headless_only("an_update_on_a_full_disk_changes_nothing", crate::updating::an_update_on_a_full_disk_changes_nothing),
+    #[cfg(target_os = "macos")]
+    Test::headless_only("an_updated_app_is_the_same_folder_with_a_whole_signature", crate::updating::an_updated_app_is_the_same_folder_with_a_whole_signature),
+    #[cfg(target_os = "macos")]
+    Test::headless_only("an_app_on_a_volume_that_cannot_swap_is_renamed", crate::updating::an_app_on_a_volume_that_cannot_swap_is_renamed),
+    Test::headless_only("a_lapce_that_starts_leaves_the_update_of_another_alone", crate::updating::a_lapce_that_starts_leaves_the_update_of_another_alone),
+    Test::headless_only("an_old_one_that_is_away_for_a_moment_is_waited_for", crate::updating::an_old_one_that_is_away_for_a_moment_is_waited_for),
+    Test::headless_only("two_that_update_at_once_leave_the_new_version", crate::updating::two_that_update_at_once_leave_the_new_version),
+    Test::headless_only("nothing_is_started_beside_an_old_one_that_does_not_end", crate::updating::nothing_is_started_beside_an_old_one_that_does_not_end),
+    #[cfg(windows)]
+    Test::headless_only("the_installer_runs_after_the_old_one_and_before_the_new", crate::updating::the_installer_runs_after_the_old_one_and_before_the_new),
+    #[cfg(windows)]
+    Test::headless_only("the_installer_waits_for_the_other_lapce_to_be_closed", crate::updating::the_installer_waits_for_the_other_lapce_to_be_closed),
     Test::headless_only("quit_with_nothing_unsaved_ends_at_once", crate::quit::quit_with_nothing_unsaved_ends_at_once),
     Test::headless_only("quit_asks_about_an_unsaved_file_and_can_be_cancelled", crate::quit::quit_asks_about_an_unsaved_file_and_can_be_cancelled),
     Test::headless_only("quit_can_save_the_file", crate::quit::quit_can_save_the_file),
