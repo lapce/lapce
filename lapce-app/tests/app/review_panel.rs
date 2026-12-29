@@ -560,6 +560,8 @@ pub fn an_open_diff_follows_the_choice_and_a_restart() {
 
     let mut lapce = start(fixture);
     open_panel(&mut lapce);
+    // The work stands on "side".
+    choose(&mut lapce, "main");
     let since_main = "third.rs: renamed from first.txt, 1 added, 0 removed";
     wait_for_rows(&mut lapce, "since main", &[since_main]);
     lapce.click_node("ListBoxOption \"third.rs\"");
