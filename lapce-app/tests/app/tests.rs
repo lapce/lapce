@@ -9995,6 +9995,15 @@ fn wait_for_completions(lapce: &mut Lapce) {
     });
 }
 
+/// Before that it says that it cannot answer.
+fn wait_till_the_server_has_a_file(lapce: &mut Lapce) {
+    let fixture = lapce.fixture.clone();
+    lapce.wait_until("the server has the file", || {
+        let all = fixture.server_received();
+        all.iter().any(|m| m["method"] == "textDocument/didOpen")
+    });
+}
+
 fn ctrl_space_asks_for_completions_at_the_caret() {
     use crate::language_server::Script;
     let script = Script::new()
@@ -10003,6 +10012,7 @@ fn ctrl_space_asks_for_completions_at_the_caret() {
     let fixture = Fixture::new().file("a.txt", "alpha\n");
     let mut lapce = Lapce::start(fixture.language_server(script));
     open_confirmed(&mut lapce, "a.txt");
+    wait_till_the_server_has_a_file(&mut lapce);
     lapce.focus_editor();
     let labels = |lapce: &Lapce| {
         use floem::reactive::SignalWith;
@@ -10042,6 +10052,7 @@ fn ctrl_space_asks_again_after_an_answer_without_items() {
     let fixture = Fixture::new().file("a.txt", "alpha\n");
     let mut lapce = Lapce::start(fixture.language_server(script));
     open_confirmed(&mut lapce, "a.txt");
+    wait_till_the_server_has_a_file(&mut lapce);
     lapce.focus_editor();
     let fixture = lapce.fixture.clone();
     lapce.press_key("Space", &["ctrl"]);
