@@ -1177,4 +1177,6 @@ pub enum WindowCommand {
     CloseWindow,
     /// Quits Lapce, all its windows.
     Quit,
+    /// Quits Lapce as [`Quit`](Self::Quit) does, and starts the new version.
+    RestartToUpdate,
 }

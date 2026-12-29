@@ -8,7 +8,9 @@ use floem::{
     ParentView, View,
     accesskit::Role,
     event::{EventPropagation, Phase, listener},
-    reactive::{ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
+    reactive::{
+        Effect, ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith,
+    },
     style::{CursorStyle, Style, TextOverflow},
     text::{OverflowWrap, WordBreak},
     ui_events::keyboard::{Key, NamedKey},
@@ -19,6 +21,7 @@ use crate::{
     config::{LapceConfig, color::LapceColor, icon::LapceIcons},
     focus_target::{FocusTarget, FocusTargets, focus_target_view, navigable},
     keyed_stack::keyed_stack,
+    typing::Typing,
     window_tab::CommonData,
 };
 
@@ -53,7 +56,12 @@ pub struct AlertBoxData {
     pub buttons: RwSignal<Vec<AlertButton>>,
     /// Whether Enter gives the first answer.
     pub enter_answers: RwSignal<bool>,
+    /// Whether it asks about unsaved text as Lapce is about to leave.
+    pub is_leaving: RwSignal<bool>,
+    /// Runs as Cancel or Escape ends it.
+    pub on_cancel: RwSignal<Option<Rc<dyn Fn()>>>,
     pub config: ReadSignal<Arc<LapceConfig>>,
+    typing: Typing,
 }
 
 impl AlertBoxData {
@@ -64,7 +72,10 @@ impl AlertBoxData {
             msg: cx.create_rw_signal("".to_string()),
             buttons: cx.create_rw_signal(Vec::new()),
             enter_answers: cx.create_rw_signal(false),
+            is_leaving: cx.create_rw_signal(false),
+            on_cancel: cx.create_rw_signal(None),
             config: common.config,
+            typing: common.window_common.typing.clone(),
         }
     }
 }
@@ -79,7 +90,28 @@ pub fn alert_box(
     let msg = alert_data.msg;
     let buttons = alert_data.buttons;
     let enter_answers = alert_data.enter_answers;
+    let on_cancel = alert_data.on_cancel;
+    let typing = alert_data.typing;
+    let cancel = move || {
+        let then = on_cancel.get_untracked();
+        active.set(false);
+        if let Some(then) = then {
+            then();
+        }
+    };
     let button_id = AtomicU64::new(0);
+    // An answer can hold what has to end with the question.
+    Effect::new(move |was_active| {
+        let is_active = active.get();
+        if !is_active {
+            buttons.set(Vec::new());
+            on_cancel.set(None);
+            if was_active == Some(true) {
+                typing.key();
+            }
+        }
+        is_active
+    });
 
     Stack::new()
         .children({
@@ -157,9 +189,7 @@ pub fn alert_box(
                             )
                             .style(|s| s.flex_col().width_full().margin_top(10.0)),
                             Label::new(|| "Cancel".to_string())
-                                .on_event_stop(listener::Click, move |_, _| {
-                                    active.set(false);
-                                })
+                                .on_event_stop(listener::Click, move |_, _| cancel())
                                 .style(move |s| navigable(s, &config.get()))
                                 .style(move |s| {
                                     let config = config.get();
@@ -211,7 +241,7 @@ pub fn alert_box(
             .on_event(listener::KeyDown, move |cx, event| {
                 match event.key {
                     Key::Named(NamedKey::Escape) => {
-                        active.set(false);
+                        cancel();
                         EventPropagation::Stop
                     }
                     // On an answer that has the focus it is that one's.

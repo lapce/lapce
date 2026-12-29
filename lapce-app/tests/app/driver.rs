@@ -231,6 +231,12 @@ impl Fixture {
         self
     }
 
+    /// Starts Lapce without `--offline`, and with no plugin, for a test with a server of its own.
+    pub fn with_network(mut self) -> Fixture {
+        self.flags.offline = false;
+        self
+    }
+
     /// Starts Lapce with its plugins, still `--offline`: only the fixture's own are installed.
     pub fn with_plugins(mut self) -> Fixture {
         self.flags.disable_plugins = false;

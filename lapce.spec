@@ -19,7 +19,7 @@ It is designed with Rope Science from the Xi-Editor, enabling lightning-fast com
 cargo fetch --locked
 
 %build
-cargo build --profile release-lto --package lapce-app --frozen
+cargo build --profile release-lto --package lapce-app --frozen --no-default-features --features vendored-fonts
 
 %install
 install -Dm755 target/release-lto/lapce %{buildroot}%{_bindir}/lapce
