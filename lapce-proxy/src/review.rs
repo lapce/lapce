@@ -3126,7 +3126,7 @@ mod tests {
         repo.write("bom", "\u{feff}one\n");
         repo.write("other", b"one \xe9\n");
         repo.write("picture", picture(1));
-        repo.write("nul", "one\n\0\n");
+        repo.write("zero", "one\n\0\n");
         repo.write("large", large("one\n"));
         repo.write("was", lines("was"));
         repo.write("gone", "gone\n");
@@ -3135,7 +3135,7 @@ mod tests {
         repo.write("bom", "\u{feff}two\n");
         repo.write("other", b"two \xe9\n");
         repo.write("picture", picture(2));
-        repo.write("nul", "two\n\0\n");
+        repo.write("zero", "two\n\0\n");
         repo.write("large", large("two\n"));
         repo.git(&["mv", "was", "is"]);
         repo.remove("gone");
