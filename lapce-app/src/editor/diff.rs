@@ -303,13 +303,15 @@ impl Commented {
         });
         let work = sides[0].common.commented;
         // Each text by itself, so that a letter in one counts the rows of no other.
-        let of_text: RefCell<HashMap<(String, usize), (Scope, Memo<usize>)>> =
+        let of_text: RefCell<HashMap<(String, bool, usize), (Scope, Memo<usize>)>> =
             RefCell::default();
         cx.create_memo(move |_| {
             shown.with(|shown| {
                 let mut of_text = of_text.borrow_mut();
-                of_text.retain(|(id, _), (cx, _)| {
-                    let is_there = shown.iter().any(|of| of.id == *id);
+                of_text.retain(|(id, is_open, _), (cx, _)| {
+                    let mut now = shown.iter();
+                    let is_there =
+                        now.any(|of| of.id == *id && of.is_open == *is_open);
                     if !is_there {
                         cx.dispose();
                     }
@@ -326,14 +328,18 @@ impl Commented {
                     };
                     let width = widths[side as usize];
                     let height = box_rows(of, || {
-                        let key = (of.id.clone(), side as usize);
+                        let key = (of.id.clone(), of.is_open, side as usize);
                         let (_, rows) = of_text.entry(key).or_insert_with(|| {
                             let (cx, id) = (cx.create_child(), of.id.clone());
+                            let is_open = of.is_open;
                             let rows = cx.create_memo(move |_| {
                                 let (width, config) = (width.get(), config.get());
-                                work.with_text(&id, |text| {
-                                    text_rows(text, width, &config)
-                                })
+                                let rows =
+                                    |text: &str| text_rows(text, width, &config);
+                                match is_open {
+                                    true => work.with_text_in_box(&id, rows),
+                                    false => work.with_text(&id, rows),
+                                }
                             });
                             (cx, rows)
                         });
