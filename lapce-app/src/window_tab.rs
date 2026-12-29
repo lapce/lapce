@@ -38,6 +38,7 @@ use lapce_core::{
     directory::Directory,
     meta,
     mode::{Mode, Modes},
+    process::Start as _,
     register::{Clipboard, Register},
 };
 use lapce_rpc::{
@@ -2240,7 +2241,7 @@ impl WindowTabData {
             InternalCommand::ExecuteProcess { program, arguments } => {
                 let mut cmd = match std::process::Command::new(program)
                     .args(arguments)
-                    .spawn()
+                    .start()
                 {
                     Ok(v) => v,
                     Err(e) => {

@@ -15,7 +15,10 @@ use dyn_clone::DynClone;
 use floem_editor_core::buffer::rope_text::{RopeText, RopeTextRef};
 use floem_rope::{Rope, RopeDelta};
 use jsonrpc_lite::{Id, JsonRpc, Params};
-use lapce_core::{encoding::offset_utf16_to_utf8, rope_text_pos::RopeTextPosition};
+use lapce_core::{
+    encoding::offset_utf16_to_utf8, process::Start as _,
+    rope_text_pos::RopeTextPosition,
+};
 use lapce_rpc::{
     RpcError,
     core::{CoreRpcHandler, ServerStatusParams},
@@ -1037,7 +1040,7 @@ impl PluginHostHandler {
                     serde_json::from_value(serde_json::to_value(params)?)?;
                 let output = std::process::Command::new(params.program)
                     .args(params.args)
-                    .output()?;
+                    .start_for_output()?;
 
                 resp.send(ExecuteProcessResult {
                     success: output.status.success(),

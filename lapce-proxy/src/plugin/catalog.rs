@@ -947,7 +947,7 @@ mod tests {
 
     use jsonrpc_lite::JsonRpc;
 
-    use lapce_core::directory::Directory;
+    use lapce_core::{directory::Directory, process::Start as _};
     use lapce_rpc::{
         buffer::BufferId,
         core::{CoreNotification, CoreRpc, CoreRpcHandler},
@@ -1142,7 +1142,7 @@ mod tests {
     #[cfg(unix)]
     fn runs(pid: &str) -> bool {
         let mut kill = std::process::Command::new("kill");
-        let output = kill.args(["-0", pid.trim()]).output().unwrap();
+        let output = kill.args(["-0", pid.trim()]).start_for_output().unwrap();
         output.status.success()
     }
 
@@ -2162,7 +2162,7 @@ done
         {
             let mut command = std::process::Command::new("cmd");
             command.args(["/C", "mklink", "/J"]).arg(link).arg(folder);
-            assert!(command.output().unwrap().status.success());
+            assert!(command.start_for_output().unwrap().status.success());
         }
     }
 

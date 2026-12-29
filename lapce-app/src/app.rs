@@ -57,6 +57,7 @@ use lapce_core::{
     command::{EditCommand, FocusCommand},
     directory::Directory,
     meta,
+    process::Start as _,
     syntax::{Syntax, highlight::reset_highlight_configs},
 };
 use lapce_rpc::{
@@ -4593,7 +4594,7 @@ pub fn launch() {
             .stderr(output("stderr.log"))
             .stdout(output("stdout.log"))
             .env("LAPCE_LOG", LOG_WITHOUT_CONSOLE)
-            .spawn()
+            .start()
         {
             eprintln!("Failed to launch lapce: {why}");
             std::process::exit(1);
@@ -4842,7 +4843,7 @@ pub fn load_shell_env() {
     #[cfg(windows)]
     command.creation_flags(windows::Win32::System::Threading::CREATE_NO_WINDOW);
 
-    let env = match command.output() {
+    let env = match command.start_for_output() {
         Ok(output) => String::from_utf8(output.stdout).unwrap_or_default(),
 
         Err(error) => {

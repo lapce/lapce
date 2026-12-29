@@ -173,6 +173,9 @@ pub fn restart(path: &Path) -> Result<()> {
 #[cfg(all(target_os = "windows", feature = "portable"))]
 pub fn restart(path: &Path) -> Result<()> {
     use std::os::windows::process::CommandExt;
+
+    use lapce_core::process::Start as _;
+
     const DETACHED_PROCESS: u32 = 0x00000008;
     let process_id = std::process::id();
     let path = path
@@ -183,13 +186,16 @@ pub fn restart(path: &Path) -> Result<()> {
             r#"/C taskkill /PID {process_id} & start "" "{path}""#
         ))
         .creation_flags(DETACHED_PROCESS)
-        .spawn()?;
+        .start()?;
     Ok(())
 }
 
 #[cfg(all(target_os = "windows", not(feature = "portable")))]
 pub fn restart(path: &Path) -> Result<()> {
     use std::os::windows::process::CommandExt;
+
+    use lapce_core::process::Start as _;
+
     const DETACHED_PROCESS: u32 = 0x00000008;
     let process_id = std::process::id();
     let path = path
@@ -207,7 +213,7 @@ pub fn restart(path: &Path) -> Result<()> {
             r#"/C taskkill /PID {process_id} & msiexec /i "{path}" /qb & start "" "{lapce_exe}""#,
         ))
         .creation_flags(DETACHED_PROCESS)
-        .spawn()?;
+        .start()?;
     Ok(())
 }
 

@@ -6,6 +6,9 @@ authors      = { workspace = true }
 edition      = { workspace = true }
 rust-version = { workspace = true }
 
+[lints]
+workspace = true
+
 [dependencies]
 directories  = { workspace = true }
 itertools    = { workspace = true }

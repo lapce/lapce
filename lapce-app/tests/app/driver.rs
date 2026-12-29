@@ -17,6 +17,7 @@ use std::{
 
 use floem::reactive::{SignalGet, SignalWith};
 use floem::window::WindowId;
+use lapce_core::process::Start as _;
 use lapce_rpc::core::CoreRpcHandler;
 use serde_json::{Value, json};
 
@@ -266,7 +267,7 @@ impl Fixture {
                 .env("GIT_AUTHOR_EMAIL", "fixture@example.invalid")
                 .env("GIT_COMMITTER_NAME", "Fixture")
                 .env("GIT_COMMITTER_EMAIL", "fixture@example.invalid")
-                .status()
+                .start_for_status()
                 .unwrap();
             assert!(status.success(), "git {args:?} failed");
         };
@@ -1193,7 +1194,7 @@ mod window {
                 .envs(fixture.env.iter().map(|(k, v)| (k, v)))
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped());
-            let mut child = command.spawn().expect("lapce starts");
+            let mut child = command.start().expect("lapce starts");
             let mut stdout = BufReader::new(child.stdout.take().unwrap());
             let (mut url, mut token) = (None, None);
             let mut line = String::new();
