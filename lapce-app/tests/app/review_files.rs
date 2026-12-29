@@ -82,7 +82,7 @@ pub fn line_height(editor: &EditorData) -> f64 {
     config.editor.line_height() as f64
 }
 
-fn first_line(editor: &EditorData) -> Option<usize> {
+pub fn first_line(editor: &EditorData) -> Option<usize> {
     let top = editor.viewport().get_untracked().y0;
     let row = ((top + 1.0) / line_height(editor)) as usize;
     match editor.diff_rows() {
