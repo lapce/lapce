@@ -411,6 +411,61 @@ mod tests {
     }
 
     #[test]
+    fn what_failed_does_not_come_over_what_was_put_later() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("in").join("a");
+        fs::write(folder.path().join("in"), "no folder").unwrap();
+        let files = StoredFiles::new();
+        // The thread waits here meanwhile.
+        let writing = files.files.writing.lock();
+        files.put_safely(path.clone(), 1, &[]);
+        files.put_safely(path.clone(), 2, &[]);
+        assert!(files.files.do_next(&writing).unwrap().is_err());
+        fs::remove_file(folder.path().join("in")).unwrap();
+        files.files.do_next(&writing).unwrap().unwrap();
+        drop(writing);
+        files.write_all().unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "2");
+    }
+
+    #[test]
+    fn what_failed_is_tried_again_with_the_next_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("in").join("a");
+        fs::write(folder.path().join("in"), "no folder").unwrap();
+        let files = StoredFiles::new();
+        files.put(path.clone(), 1);
+        files.write_all().unwrap();
+        fs::remove_file(folder.path().join("in")).unwrap();
+        files.put(folder.path().join("b"), 2);
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !path.exists() {
+            assert!(std::time::Instant::now() < end, "it is not tried again");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    /// Whoever has the old file open, and an end in the middle, find it whole.
+    #[test]
+    fn a_new_file_takes_the_place_of_the_old_one() {
+        let folder = tempfile::tempdir().unwrap();
+        let [path, old] = ["a", "old"].map(|name| folder.path().join(name));
+        let files = StoredFiles::new();
+        for is_safe in [false, true] {
+            fs::write(&path, "old").unwrap();
+            fs::hard_link(&path, &old).unwrap();
+            match is_safe {
+                true => files.put_text(path.clone(), "new".to_string()),
+                false => files.put(path.clone(), "new"),
+            }
+            files.write_all().unwrap();
+            assert!(fs::read_to_string(&path).unwrap().contains("new"));
+            assert_eq!(fs::read_to_string(&old).unwrap(), "old");
+            fs::remove_file(&old).unwrap();
+        }
+    }
+
+    #[test]
     fn a_file_that_cannot_be_read_is_put_aside() {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("a");

@@ -332,18 +332,7 @@ impl AppData {
         let app = {
             let app_data = app_data.clone();
             app.on_event(move |event| match event {
-                floem::AppEvent::WillTerminate => {
-                    app_data.app_terminated.set(true);
-                    for window in app_data.windows.get_untracked().values() {
-                        window.close_comments();
-                    }
-                    app_data.comments.flush();
-                    app_data.marks.flush();
-                    app_data.end_compositions();
-                    if let Err(err) = LapceDb::global().save_app_now(&app_data) {
-                        tracing::error!("{:?}", err);
-                    }
-                }
+                floem::AppEvent::WillTerminate => app_data.will_terminate(),
                 floem::AppEvent::Reopen {
                     has_visible_windows,
                 } => {
@@ -490,6 +479,20 @@ impl AppData {
         // The terminal that it was started from is in front.
         Window::from(window).focus();
         Some(window)
+    }
+
+    /// Stores all, as the app ends without a question: the system can end it too.
+    pub fn will_terminate(&self) {
+        self.app_terminated.set(true);
+        for window in self.windows.get_untracked().values() {
+            window.close_comments();
+        }
+        self.comments.flush();
+        self.marks.flush();
+        self.end_compositions();
+        if let Err(err) = LapceDb::global().save_app_now(self) {
+            tracing::error!("{:?}", err);
+        }
     }
 
     /// Has all that is composed be text as it is, before anything looks for unsaved text.
