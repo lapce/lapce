@@ -49,7 +49,7 @@ use parking_lot::Mutex;
 use crate::{
     all_work::TellsAllWork,
     buffer::{Buffer, Saved, get_mod_time},
-    disk,
+    disk, new_worktree,
     plugin::{PluginCatalogRpcHandler, catalog::PluginCatalog},
     quiet_paths::when_quiet,
     review::{self, Reviews, review_texts},
@@ -631,6 +631,20 @@ impl ProxyHandler for Dispatcher {
                                 message: git_message(&err),
                             }),
                     );
+                });
+            }
+            PlaceWorktree { branch, folder } => {
+                self.answer_beside(id, move |workspace| {
+                    let new = new_worktree::place(workspace, &branch, &folder)?;
+                    Ok(ProxyResponse::PlaceWorktree { new })
+                });
+            }
+            MakeWorktree { branch, new } => {
+                let all_work = self.all_work.clone();
+                self.answer_beside(id, move |workspace| {
+                    let made = new_worktree::make(workspace, &branch, &new);
+                    all_work.has_news();
+                    Ok(ProxyResponse::MakeWorktree { made: made? })
                 });
             }
             TerminalInFront { term_id } => {
@@ -1680,6 +1694,25 @@ impl Dispatcher {
         if let Some(folder) = self.awaited_in.remove(path) {
             self.file_watcher.unwatch(&folder, OPEN_FILE_EVENT_TOKEN);
         }
+    }
+
+    /// Answers from a thread of its own, for what can take a while.
+    fn answer_beside(
+        &self,
+        id: RequestId,
+        answer: impl FnOnce(&Path) -> Result<ProxyResponse> + Send + 'static,
+    ) {
+        let workspace = self.workspace.clone();
+        let proxy_rpc = self.proxy_rpc.clone();
+        thread::spawn(move || {
+            let workspace = workspace.ok_or_else(|| anyhow!("There is no folder"));
+            let result = workspace.and_then(|workspace| answer(&workspace));
+            let result = result.map_err(|err| RpcError {
+                code: 0,
+                message: git_message(&err),
+            });
+            proxy_rpc.handle_response(id, result);
+        });
     }
 
     fn respond_rpc(&self, id: RequestId, result: Result<ProxyResponse, RpcError>) {

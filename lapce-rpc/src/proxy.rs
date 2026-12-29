@@ -32,7 +32,10 @@ use crate::{
     file::{FileNodeItem, PathObject},
     file_line::FileLine,
     plugin::{PluginId, VoltInfo, VoltMetadata},
-    source_control::{FileDiff, OldText, Reference, ReviewBase, ReviewText, WorkId},
+    source_control::{
+        FileDiff, MadeWorktree, NewWorktree, OldText, Reference, ReviewBase,
+        ReviewText, WorkId,
+    },
     style::SemanticStyles,
     terminal::{InFront, PasteAnswer, TermId, TerminalProfile, TerminalProgram},
 };
@@ -125,6 +128,17 @@ pub enum ProxyRequest {
         version: String,
     },
     GitReferences {},
+    /// Where a worktree of `branch` would be, which has its full name. `folder` is the setting, empty
+    /// for the usual place.
+    PlaceWorktree {
+        branch: String,
+        folder: String,
+    },
+    /// Has git make a worktree of `branch`. The answer comes once git has ended.
+    MakeWorktree {
+        branch: String,
+        new: NewWorktree,
+    },
     /// The program that a terminal's keys go to.
     TerminalInFront {
         term_id: TermId,
@@ -464,6 +478,12 @@ pub enum ProxyResponse {
         references: Vec<Reference>,
         /// What an automatic base comes to, as it is shown.
         automatic: Option<String>,
+    },
+    PlaceWorktree {
+        new: NewWorktree,
+    },
+    MakeWorktree {
+        made: MadeWorktree,
     },
     TerminalInFront {
         in_front: InFront,
@@ -1327,6 +1347,24 @@ impl ProxyRpcHandler {
     /// The branches and the tags.
     pub fn git_references(&self, f: impl ProxyCallback + 'static) {
         self.request_async(ProxyRequest::GitReferences {}, f);
+    }
+
+    pub fn place_worktree(
+        &self,
+        branch: String,
+        folder: String,
+        f: impl ProxyCallback + 'static,
+    ) {
+        self.request_async(ProxyRequest::PlaceWorktree { branch, folder }, f);
+    }
+
+    pub fn make_worktree(
+        &self,
+        branch: String,
+        new: NewWorktree,
+        f: impl ProxyCallback + 'static,
+    ) {
+        self.request_async(ProxyRequest::MakeWorktree { branch, new }, f);
     }
 
     pub fn rename(

@@ -29,6 +29,8 @@ pub struct WorkRow {
     pub id: WorkId,
     /// What git has of it.
     pub git: Option<ListedWork>,
+    /// Whether this tab has git make a worktree of it now.
+    pub makes_worktree: bool,
 }
 
 impl WorkRow {
@@ -107,6 +109,20 @@ impl AllWorkData {
         }
     }
 
+    pub(crate) fn makes_worktree_of(&self, id: &WorkId) -> bool {
+        let row = self.rows.by_key(id.clone());
+        row.makes_worktree().try_get_untracked() == Some(true)
+    }
+
+    pub(crate) fn set_makes_worktree(&self, id: &WorkId, makes: bool) {
+        let mut rows = self.rows.with_untracked(Vec::clone);
+        let Some(row) = rows.iter_mut().find(|row| row.id == *id) else {
+            return;
+        };
+        row.makes_worktree = makes;
+        self.show(rows);
+    }
+
     pub(crate) fn receive(&self, all: &Result<AllWork, ReviewError>, now: i64) {
         let (list, repository) = match all {
             Ok(all) => (&all.list[..], Ok(all.repository.clone())),
@@ -150,8 +166,13 @@ impl AllWorkData {
             |work| WorkRow {
                 id: work.id.clone(),
                 git: Some(work.clone()),
+                makes_worktree: false,
             },
         ));
+        self.show(rows);
+    }
+
+    fn show(&self, mut rows: Vec<WorkRow>) {
         rows.sort_by_key(|row| Reverse(row.changed()));
         self.rows.patch(rows);
     }
@@ -249,6 +270,28 @@ mod tests {
         assert_eq!(data.rows.keys().len(), 100);
         assert!(!data.rows.contains_key(&work(1).id));
         assert_eq!(data.rows.keys().last(), Some(&work(200).id));
+        cx.dispose();
+    }
+
+    #[test]
+    fn news_of_a_row_does_not_end_the_making_of_its_worktree() {
+        let cx = Scope::new();
+        let data = AllWorkData::new(cx, ProxyRpcHandler::new());
+        data.receive(&all(vec![work(1), work(2)]), 1);
+        let id = work(2).id;
+        let now = || {
+            let row = data.rows.by_key(id.clone()).get_untracked();
+            (row.git.unwrap(), row.makes_worktree)
+        };
+        data.set_makes_worktree(&id, true);
+        let mut newer = work(2);
+        newer.changed = 2_000;
+        data.receive_changes(&[newer.clone()], &[], 2);
+        assert_eq!(now(), (newer, true));
+        data.receive(&all(vec![work(1), work(2)]), 3);
+        assert_eq!(now(), (work(2), true));
+        data.set_makes_worktree(&id, false);
+        assert_eq!(now(), (work(2), false));
         cx.dispose();
     }
 

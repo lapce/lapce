@@ -37,6 +37,7 @@ pub mod lsp;
 pub mod main_split;
 pub mod markdown;
 pub mod measure;
+pub mod new_worktree;
 pub mod palette;
 pub mod panel;
 pub mod plugin;

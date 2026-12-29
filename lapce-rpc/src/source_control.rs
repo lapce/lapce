@@ -166,6 +166,24 @@ pub struct StandsOn {
     pub commit: Option<String>,
 }
 
+/// Where a worktree of a branch would be made.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct NewWorktree {
+    pub folder: PathBuf,
+    /// The folder that such worktrees are in.
+    pub within: PathBuf,
+    /// `folder` as a person reads it, with "~" for the home folder of the machine that it is on.
+    pub shown: String,
+}
+
+/// A worktree that is there now.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MadeWorktree {
+    pub folder: PathBuf,
+    /// What git said, if it was not content for all that: a hook of the repository failed.
+    pub words: Option<String>,
+}
+
 /// What a branch would change if all that is on disk were committed now.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Review {

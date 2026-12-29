@@ -359,10 +359,12 @@ impl WindowData {
             WindowCommand::GoToWorkspace {
                 workspace,
                 in_new_window,
+                message,
             } => {
                 self.app_command.send(AppCommand::GoToWorkspace {
                     workspace,
                     from: (!in_new_window).then_some(self.window_id),
+                    message,
                 });
             }
             WindowCommand::CloseWorkspaceTab { index } => {
