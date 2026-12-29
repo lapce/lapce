@@ -41,10 +41,6 @@ pub fn cuts(units: &Units, tree: &Tree, runs: &[Range<usize>]) -> Vec<Cut> {
         let mut last_code = None;
         let mut cursor = parent.walk();
         for child in parent.children(&mut cursor) {
-            // Go has its line breaks as nodes.
-            if child.kind().trim().is_empty() {
-                continue;
-            }
             let lines = Lines::of(child);
             let above_it =
                 above.take().filter(|above| above.last + 1 >= lines.first);
@@ -57,6 +53,16 @@ pub fn cuts(units: &Units, tree: &Tree, runs: &[Range<usize>]) -> Vec<Cut> {
                     }),
                     None => (!is_after_code).then_some(lines),
                 };
+                continue;
+            }
+            if !child.is_named()
+                && let Some(of_the_next) = above_it
+            {
+                // A keyword beside the node that it is of, as Zig's "pub".
+                above = Some(Lines {
+                    last: lines.last,
+                    ..of_the_next
+                });
                 continue;
             }
             last_code = Some(lines.last);
@@ -73,9 +79,8 @@ pub fn cuts(units: &Units, tree: &Tree, runs: &[Range<usize>]) -> Vec<Cut> {
                     to_look_at.push((unit, None));
                 }
             } else if is_in_a_run(&lines)
-                && (lines.first < lines.last
-                    || lines.first > first
-                    || above_it.is_some())
+                // Within a line there are the most nodes by far, and next to no function.
+                && (lines.first < lines.last || lines.first > first)
             {
                 to_look_at.push((child, above_it));
             }
@@ -121,6 +126,22 @@ fn belongs_to_the_next(node: Node) -> bool {
     kind.contains("comment") && !is_of_the_file(node)
 }
 
+/// Whether a function has no body, as in an interface, or C++'s `= default`.
+fn is_only_declared(node: Node) -> bool {
+    let mut cursor = node.walk();
+    match node.kind() {
+        "method_declaration" => node.child_by_field_name("body").is_none(),
+        "function_definition" => node
+            .named_children(&mut cursor)
+            .any(|child| child.kind().ends_with("_method_clause")),
+        // Zig has the body beside it.
+        "FnProto" => {
+            node.next_named_sibling().map(|next| next.kind()) != Some("Block")
+        }
+        _ => false,
+    }
+}
+
 /// The function or the type that a node is, and whether it is a type.
 fn unit_of<'a>(
     units: &Units,
@@ -135,15 +156,13 @@ fn unit_of<'a>(
     let is_one = |named: &[&str], unnamed: &[&str]| {
         named.contains(&kind) || is_wrapped && unnamed.contains(&kind)
     };
-    let has_body = || node.child_by_field_name("body").is_some();
     if is_one(units.functions, units.unnamed_functions) {
-        // An interface only declares its methods.
-        let is_declared = kind == "method_declaration" && !has_body();
-        return (!is_declared).then_some((false, node));
+        return (!is_only_declared(node)).then_some((false, node));
     }
     if is_one(units.types, units.unnamed_types) {
         // C names a type in the same way where it uses it.
-        let is_used = kind.ends_with("_specifier") && !has_body();
+        let is_used = kind.ends_with("_specifier")
+            && node.child_by_field_name("body").is_none();
         return (!is_used).then_some((true, node));
     }
     if !units.wraps.contains(&kind) {
@@ -280,6 +299,8 @@ mod tests {
 <if a:
 >    def k():
          pass
+>class M:
+>    def n(self): pass
 "#;
         check(LapceLanguage::Python, tree_sitter_python::language(), text);
     }
@@ -316,6 +337,11 @@ mod tests {
  a.on(() => {
    e();
  });
+>// It belongs to what is below.
+ exports.p = function () {
+   return 1;
+ };
+>q.r = q.s = () => 1;
 "#;
         let grammar = tree_sitter_typescript::language_typescript();
         check(LapceLanguage::Typescript, grammar, text);
@@ -384,7 +410,8 @@ mod tests {
  template <typename T>
  class C {
   public:
->  C() = default;
+   C() = default;
+   C(const C &) = delete;
 >  int d() const {
      return 1;
    }

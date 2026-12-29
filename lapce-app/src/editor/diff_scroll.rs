@@ -13,7 +13,7 @@ use floem::{
         Memo, RwSignal, Scope, SignalGet, SignalTrack, SignalUpdate, SignalWith,
     },
 };
-use lapce_core::cursor::CursorAffinity;
+use lapce_core::cursor::{Cursor, CursorAffinity};
 
 use super::{
     EditorData,
@@ -432,10 +432,16 @@ impl DiffScroll {
                 changes.next().map(|rows| (rows.start, rows.start + ABOVE))
             }
             Step::Previous => {
-                let sides = self.sides.iter();
-                let last = sides.filter_map(|side| side.first_difference(step));
-                let last = last.map(|last| last.rows).max_by_key(|rows| rows.start);
-                let last = last.or_else(|| changes.next_back());
+                // The caret was put on the last one of its side, and a syntax tree that has come
+                // since cuts it.
+                let editor = self.shown(Side::Right);
+                let caret = editor.cursor().with_untracked(Cursor::offset);
+                let caret = editor.editor.line_of_offset(caret);
+                let mut all = editor.differences().into_iter().rev().peekable();
+                let last = all.peek().cloned();
+                let last = all.find(|of| of.lines.0 == caret).or(last);
+                let last =
+                    last.map(|last| last.rows).or_else(|| changes.next_back());
                 last.map(|rows| (rows.start, rows.end))
             }
         };

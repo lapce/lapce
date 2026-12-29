@@ -198,6 +198,8 @@ const JAVASCRIPT_UNITS: Units = Units {
         "variable_declaration",
         "variable_declarator",
         "field_definition",
+        "expression_statement",
+        "assignment_expression",
     ],
 };
 
@@ -227,6 +229,8 @@ const TYPESCRIPT_UNITS: Units = Units {
         "variable_declaration",
         "variable_declarator",
         "public_field_definition",
+        "expression_statement",
+        "assignment_expression",
     ],
 };
 
@@ -1962,13 +1966,10 @@ const LANGUAGES: &[SyntaxProperties] = &[
         comment: comment_properties!("//"),
         tree_sitter: TreeSitterProperties {
             units: Units {
-                functions: &["function_declaration", "test_declaration"],
-                unnamed_types: &[
-                    "struct_declaration",
-                    "enum_declaration",
-                    "union_declaration",
-                ],
-                wraps: &["variable_declaration"],
+                functions: &["TestDecl"],
+                unnamed_functions: &["FnProto"],
+                unnamed_types: &["ContainerDecl"],
+                wraps: &["Decl", "VarDecl", "ErrorUnionExpr", "SuffixExpr"],
                 ..Units::NONE
             },
             ..TreeSitterProperties::DEFAULT

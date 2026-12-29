@@ -30,14 +30,19 @@ use crate::{
     },
 };
 
-/// Makes the tree of a side of the difference in front, which no installed grammar does here.
+/// Gives a text the grammar that no installed one is here, for its next parse.
+fn set_grammar(doc: &Doc) {
+    let language = tree_sitter_rust::language();
+    let config = HighlightConfiguration::new(language, "", "", "");
+    let mut syntax = Syntax::from_language(LapceLanguage::Rust);
+    syntax.layers = Some(SyntaxLayers::new_empty(config.unwrap().into()));
+    doc.set_syntax(syntax);
+}
+
+/// Makes the tree of a side of the difference in front.
 fn make_tree(lapce: &mut Lapce, side: Side) {
     of_doc(lapce, side, |doc| {
-        let language = tree_sitter_rust::language();
-        let config = HighlightConfiguration::new(language, "", "", "");
-        let mut syntax = Syntax::from_language(LapceLanguage::Rust);
-        syntax.layers = Some(SyntaxLayers::new_empty(config.unwrap().into()));
-        doc.set_syntax(syntax);
+        set_grammar(doc);
         doc.parse_anew();
         true
     });
@@ -235,4 +240,31 @@ pub fn review_goes_back_into_a_file_at_its_last_function() {
     wait_for_kind(&mut lapce, "a.rs", true);
     lapce.settle();
     assert_eq!((seat(&lapce).side, seat(&lapce).line), (Right, 91));
+}
+
+/// Its last functions are removed ones, and the caret is on the side that has none of them. The many
+/// new lines have the tree of the old text be there before the difference is.
+pub fn a_file_that_ends_with_removed_functions_opens_backwards_at_its_caret() {
+    let alike = "const A: u8 = 1;\n".repeat(6);
+    let old = ["a", "b", "c"].map(|name| function(name, 40)).concat();
+    let old = format!("{alike}{old}");
+    let many: String = (0..30_000).map(|n| format!("// {n}\n")).collect();
+    let new = format!("{many}{alike}");
+    let fixture = Fixture::new()
+        .file("a.rs", &old)
+        .git("main", &[("a.rs", &new)]);
+    let mut lapce = start(fixture);
+    turn_on(&mut lapce);
+    wait_for_the_answer(&mut lapce);
+    with_first_tab(&mut lapce, |tab| {
+        let review = tab.review.review().unwrap().unwrap();
+        let diff = tab.review.open(&review.files[0]).unwrap();
+        set_grammar(&diff.left.doc());
+        diff.start_at(Step::Previous);
+    });
+    wait_for_kind(&mut lapce, "a.rs", true);
+    tree_comes(&mut lapce, Left);
+    // It asserts that the caret is in view.
+    let seat = seat(&lapce);
+    assert_eq!((seat.side, seat.line), (Right, 30_006));
 }

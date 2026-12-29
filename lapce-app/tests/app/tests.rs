@@ -1563,6 +1563,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("the_caret_stays_as_a_tree_comes_and_the_next_change_goes_by_it", crate::changes::the_caret_stays_as_a_tree_comes_and_the_next_change_goes_by_it),
     Test::headless_only("an_edit_moves_a_change_under_the_caret", crate::changes::an_edit_moves_a_change_under_the_caret),
     Test::headless_only("review_goes_back_into_a_file_at_its_last_function", crate::changes::review_goes_back_into_a_file_at_its_last_function),
+    Test::headless_only("a_file_that_ends_with_removed_functions_opens_backwards_at_its_caret", crate::changes::a_file_that_ends_with_removed_functions_opens_backwards_at_its_caret),
     Test::headless_only("each_change_in_view_has_its_colour", crate::unified::each_change_in_view_has_its_colour),
     Test::headless_only("colours_that_come_later_are_in_one_column_too", crate::unified::colours_that_come_later_are_in_one_column_too),
     Test::headless_only("the_note_tells_why_one_column_takes_no_edit", crate::unified::the_note_tells_why_one_column_takes_no_edit),
