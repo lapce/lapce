@@ -89,8 +89,8 @@ impl TerminalSender {
         }
     }
 
-    /// Pastes `text`, if `program` is in front as it is written. A control character is refused: a
-    /// line break would have a shell carry the text out, and so can others.
+    /// Pastes `text`, if `program` is in front as it is written. `ProxyRequest::TerminalPaste` tells
+    /// what it holds to.
     pub fn paste(
         &self,
         program: TerminalProgram,
@@ -1003,6 +1003,8 @@ mod tests {
     #[test]
     fn a_shell_that_gets_the_rest_of_a_paste_carries_nothing_out() {
         const TEXT: &str = "touch ran;touch ran;touch ran&touch ran||touch ran";
+        // With no R before them, these two run the last line of the history.
+        const TEXT_IN_VI: &str = "R kvZZ k0xPP0r#1# ;touch ran;touch ran&touch ran";
         let rounds = std::env::var("LAPCE_TEST_ROUNDS");
         let rounds: usize = rounds.map_or(1, |rounds| rounds.parse().unwrap());
         let ends = Arc::new(AtomicBool::new(false));
@@ -1017,34 +1019,38 @@ mod tests {
                 })
             })
             .collect();
-        // In the vi mode a letter behind an escape is a command to the prompt.
-        let modes = ["set -o emacs", "set -o vi"];
+        let modes = [("set -o emacs", TEXT), ("set -o vi", TEXT_IN_VI)];
         const AT_A_TIME: usize = 4;
-        let whole = TEXT.len() + "\x1b[200~\x1b[201~".len();
         let tried: Vec<_> = shells()
             .into_iter()
             .flat_map(|(path, shell)| modes.map(|mode| (path.clone(), shell, mode)))
             .flat_map(|it| (0..AT_A_TIME).map(move |first| (it.clone(), first)))
-            .map(|((path, shell, mode), first)| {
+            .map(|((path, shell, (mode, text)), first)| {
                 thread::spawn(move || {
+                    let whole = text.len() + "\x1b[200~\x1b[201~".len();
                     let all = (0..rounds).flat_map(|_| 0..=whole);
                     for reads in all.skip(first).step_by(AT_A_TIME) {
                         // Ctrl-C does not always clear the prompt of a bash, so each has its own.
                         let live = Live::start(&path);
                         live.types(&format!("{mode}\n"));
                         live.start_agent(reads.max(1));
+                        // The line of the agent is the last of the history, and makes it again.
+                        let ready = live.folder.path().join("ready");
+                        fs::remove_file(&ready).unwrap();
                         let agent = live.wait_for("agent", ProgramKind::TakesText);
                         if reads == 0 {
                             // It ends before the first of it.
                             live.types("a");
                         }
-                        let answer = live.sender.paste(agent, TEXT).unwrap().wait();
+                        let answer = live.sender.paste(agent, text).unwrap().wait();
                         if reads > 0 {
                             assert_eq!(answer, PasteAnswer::Written);
                         }
                         live.wait_for_the_shell_to_read();
                         let ran = live.folder.path().join("ran").exists();
                         assert!(!ran, "{shell}, {mode}: {reads} were read");
+                        let again = ready.exists();
+                        assert!(!again, "{shell}, {mode}: {reads} were read");
                     }
                 })
             })
