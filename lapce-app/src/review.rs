@@ -302,6 +302,18 @@ impl ReviewData {
         }
     }
 
+    /// Opens the first file of the list or the last one.
+    pub fn open_at_the_end(&self, is_first: bool) {
+        let file = self.review.with_untracked(|review| {
+            let files = &review.as_ref()?.as_ref().ok()?.files;
+            let step = if is_first { Step::Next } else { Step::Previous };
+            Some(files[beside(files, None, step)?].clone())
+        });
+        if let Some(file) = file {
+            self.open(&file);
+        }
+    }
+
     /// The file beside the active one in the list.
     pub fn beside_active(&self, step: Step) -> Option<ReviewFile> {
         let active = self.main_split.active_path();

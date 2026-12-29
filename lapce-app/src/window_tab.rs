@@ -342,6 +342,17 @@ impl KeyPressFocus for WindowTabData {
                 self.common.focus.set(Focus::Workbench);
                 return editor.run_command(command, count, mods);
             }
+            CommandKind::Focus(
+                FocusCommand::NextDiff | FocusCommand::PreviousDiff,
+            ) if self.common.focus.get_untracked()
+                == Focus::Panel(PanelKind::Review) =>
+            {
+                let Some(editor) = self.main_split.key_editor() else {
+                    return CommandExecuted::No;
+                };
+                self.common.focus.set(Focus::Workbench);
+                return editor.run_command(command, count, mods);
+            }
             CommandKind::Focus(cmd) => {
                 if self.common.focus.get_untracked() == Focus::Workbench {
                     match cmd {
@@ -3220,6 +3231,9 @@ impl WindowTabData {
         let Some(editor) = self.main_split.key_editor() else {
             return;
         };
+        if self.common.focus.get_untracked() == Focus::Panel(PanelKind::Review) {
+            self.common.focus.set(Focus::Workbench);
+        }
         editor.comment(|comments| comments.comment(&editor));
     }
 

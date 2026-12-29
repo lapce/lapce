@@ -754,22 +754,22 @@ mode = "n"
 [[keymaps]]
 key = "shift+j"
 command = "next_diff"
-when = "review_on"
+when = "review_on || review_focus"
 
 [[keymaps]]
 key = "shift+k"
 command = "previous_diff"
-when = "review_on"
+when = "review_on || review_focus"
 
 [[keymaps]]
 key = "] c"
 command = "next_diff"
-when = "review_on"
+when = "review_on || review_focus"
 
 [[keymaps]]
 key = "[ c"
 command = "previous_diff"
-when = "review_on"
+when = "review_on || review_focus"
 
 [[keymaps]]
 key = "tab"
@@ -779,12 +779,12 @@ when = "review_on"
 [[keymaps]]
 key = "s"
 command = "next_diff_view"
-when = "review_on && diff_focus"
+when = "review_focus || review_on && diff_focus"
 
 [[keymaps]]
 key = "c"
 command = "comment"
-when = "review_on"
+when = "review_on || review_focus"
 
 [[keymaps]]
 key = "shift+c"

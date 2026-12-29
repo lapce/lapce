@@ -13,7 +13,9 @@ use lapce_app::{
     editor::{
         EditorData,
         reading::{block_of, mode_to_read},
+        unified::DiffView,
     },
+    panel::kind::PanelKind,
     review::Step,
     window_tab::{Focus, WindowTabData},
 };
@@ -25,14 +27,17 @@ use lapce_core::{
 };
 
 use crate::{
+    comment_box::{is_open, texts, wait_for_the_work},
     driver::{Fixture, Lapce, find_node, has_node},
+    review_files::{files, wait_for_kind, wait_for_the_answer},
     review_on::{
         active, has_words, is_on, note, press_the_button, send, start, turn_on,
     },
     tests::{
-        active_editor_text, git_in, lapce_focus, open_confirmed, read_first_tab,
-        with_first_tab,
+        active_editor_text, git_in, lapce_focus, open_confirmed, pass_time,
+        read_first_tab, resized_window_layout, with_first_tab,
     },
+    unified::seat,
 };
 
 const TEXT: &str =
@@ -1097,4 +1102,95 @@ pub fn the_next_file_can_be_one_that_a_sparse_checkout_leaves_out() {
             })
         })
     });
+}
+
+fn is_list_in_keys(lapce: &Lapce) -> bool {
+    lapce_focus(lapce) == Focus::Panel(PanelKind::Review)
+}
+
+/// Review with two files, the first of which was clicked in the list.
+fn with_a_click_in_the_list() -> Lapce {
+    let mut lapce = start(files(&["a.txt", "b.txt"], &[]));
+    resized_window_layout(&mut lapce, 1200, 900);
+    press_the_button(&mut lapce);
+    wait_for_the_answer(&mut lapce);
+    click_in_the_list(&mut lapce, "a.txt");
+    lapce
+}
+
+fn click_in_the_list(lapce: &mut Lapce, name: &'static str) {
+    // It is no double click with the one before.
+    pass_time(lapce, 1000);
+    lapce.click_node(&format!("ListBoxOption \"{name}\""));
+    wait_for_kind(lapce, name, true);
+    lapce.settle();
+    assert!(is_list_in_keys(lapce));
+}
+
+pub fn the_list_of_files_has_its_keys_until_one_goes_into_the_text() {
+    let mut lapce = with_a_click_in_the_list();
+    let caret = seat(&lapce);
+    assert_eq!(caret.line, 20);
+    for key in ["j", "k", "h", "l", " ", "G"] {
+        press(&mut lapce, key);
+        assert!(is_list_in_keys(&lapce), "{key}");
+        assert_eq!(seat(&lapce), caret, "{key}");
+    }
+    for (key, name) in [
+        ("ArrowDown", "b.txt"),
+        ("ArrowDown", "b.txt"),
+        ("ArrowUp", "a.txt"),
+        ("ArrowUp", "a.txt"),
+        ("End", "b.txt"),
+        ("Home", "a.txt"),
+    ] {
+        lapce.press_key(key, &[]);
+        wait_for_kind(&mut lapce, name, true);
+        lapce.settle();
+        assert!(is_list_in_keys(&lapce), "{key}");
+    }
+    lapce.press_key("Enter", &[]);
+    lapce.settle();
+    assert_eq!(lapce_focus(&lapce), Focus::Workbench);
+    press(&mut lapce, "j");
+    assert_eq!(seat(&lapce).line, 21);
+
+    click_in_the_list(&mut lapce, "b.txt");
+    pass_time(&mut lapce, 1000);
+    for _ in 0..2 {
+        lapce.click_node("ListBoxOption \"b.txt\"");
+    }
+    lapce.settle();
+    assert_eq!(lapce_focus(&lapce), Focus::Workbench);
+    press(&mut lapce, "j");
+    assert_eq!(seat(&lapce).line, 21);
+}
+
+/// The step begins at the caret of the text, and the keys go along with it.
+pub fn the_keys_of_changes_work_from_the_panel() {
+    let mut lapce = with_a_click_in_the_list();
+    for (next, previous) in [("J", "K"), ("]c", "[c")] {
+        press(&mut lapce, next);
+        assert_eq!(seat(&lapce).line, 150, "{next}");
+        assert_eq!(lapce_focus(&lapce), Focus::Workbench);
+        click_in_the_list(&mut lapce, "a.txt");
+        press(&mut lapce, previous);
+        assert_eq!(seat(&lapce).line, 20, "{previous}");
+        assert_eq!(lapce_focus(&lapce), Focus::Workbench);
+        click_in_the_list(&mut lapce, "a.txt");
+    }
+    press(&mut lapce, "s");
+    assert_eq!(
+        read_first_tab(&lapce, |tab| tab.common.diff_view.get_untracked()),
+        DiffView::Unified
+    );
+    assert!(is_list_in_keys(&lapce));
+    press(&mut lapce, "s");
+    press(&mut lapce, "s");
+    assert!(is_list_in_keys(&lapce));
+    wait_for_the_work(&mut lapce);
+    press(&mut lapce, "c");
+    assert!(is_open(&lapce));
+    press(&mut lapce, "why");
+    assert_eq!(texts(&lapce), ["why"]);
 }

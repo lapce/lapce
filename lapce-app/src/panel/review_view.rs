@@ -8,10 +8,11 @@ use std::{
 use floem::{
     IntoView, ParentView,
     accesskit::Role,
-    event::listener,
+    event::{EventPropagation, listener},
     reactive::{Memo, ReadSignal, RwSignal, SignalGet, SignalUpdate, SignalWith},
     style::{CursorStyle, Style},
     text::{Attrs, AttrsList, TextLayout},
+    ui_events::keyboard::{Key, NamedKey},
     views::{Decorators, Label, Scroll, Stack, Svg, VirtualStack, VirtualVector},
 };
 use lapce_rpc::source_control::{
@@ -25,10 +26,11 @@ use crate::{
     app::tooltip_label,
     command::LapceWorkbenchCommand,
     config::{LapceConfig, color::LapceColor, icon::LapceIcons},
+    focus_target::navigable,
     listener::Listener,
     review::{
-        ReviewAnswer, ReviewData, UNCOMMITTED, base_name, comment_list::CommentList,
-        short_name,
+        ReviewAnswer, ReviewData, Step, UNCOMMITTED, base_name,
+        comment_list::CommentList, short_name,
     },
     window_tab::{CommonData, Focus, WindowTabData},
 };
@@ -121,9 +123,13 @@ impl IntoView for ReviewPanel {
                         let review = review.clone();
                         move || review.go_to_next_comment_in(&file_path)
                     })
-                    .on_open(move || {
-                        review.open(&opened);
+                    .on_open({
+                        let review = review.clone();
+                        move || {
+                            review.open(&opened);
+                        }
                     })
+                    .on_enter(move || go_into_text(&review, focus))
                     .into_view()
                     .style(move |s| s.height(line_height.get() as f32))
             }
@@ -134,13 +140,31 @@ impl IntoView for ReviewPanel {
         };
         let list = VirtualStack::full(files, key_of, row)
             .item_size_fixed(move || line_height.get())
-            .scroll_to_item(move || review.active_index())
+            .scroll_to_item({
+                let review = review.clone();
+                move || review.active_index()
+            })
             .style(|s| s.flex_col().width_full());
         let list = Scroll::new(list)
+            .on_event(listener::KeyDown, move |_, key| {
+                if !key.modifiers.is_empty() {
+                    return EventPropagation::Continue;
+                }
+                match &key.key {
+                    Key::Named(NamedKey::ArrowDown) => review.step(Step::Next),
+                    Key::Named(NamedKey::ArrowUp) => review.step(Step::Previous),
+                    Key::Named(NamedKey::Home) => review.open_at_the_end(true),
+                    Key::Named(NamedKey::End) => review.open_at_the_end(false),
+                    Key::Named(NamedKey::Enter) => go_into_text(&review, focus),
+                    _ => return EventPropagation::Continue,
+                }
+                EventPropagation::Stop
+            })
             .semantics(|node| {
                 node.set_role(Role::ListBox);
                 node.set_label("Changed files");
             })
+            .style(move |s| navigable(s, &config.get()))
             .style(|s| s.overflow_x(floem::taffy::Overflow::Hidden))
             .style(|s| s.absolute().size_full());
         let list = Stack::new().children(list).style(move |s| {
@@ -169,6 +193,13 @@ impl IntoView for ReviewPanel {
 }
 
 /// A row is made again when its key is another.
+/// Has the text of the file in front take the keys, if that is one of the list.
+fn go_into_text(review: &ReviewData, focus: RwSignal<Focus>) {
+    if review.active_in_list().is_some() {
+        focus.set(Focus::Workbench);
+    }
+}
+
 fn key_of(file: &ReviewFile) -> (FileDiff, Option<(usize, usize)>, [bool; 2]) {
     let lines = file.lines.map(|lines| (lines.added, lines.removed));
     let is = [file.is_repository, file.left_out.is_some()];
@@ -673,6 +704,7 @@ struct ReviewRow {
     panel_width: RwSignal<f64>,
     selected: Rc<dyn Fn() -> bool>,
     on_open: Box<dyn Fn()>,
+    on_enter: Box<dyn Fn()>,
     comments: Rc<dyn Fn() -> usize>,
     on_comments: Rc<dyn Fn()>,
     config: Config,
@@ -686,6 +718,7 @@ impl ReviewRow {
             panel_width: RwSignal::new(f64::INFINITY),
             selected: Rc::new(|| false),
             on_open: Box::new(|| {}),
+            on_enter: Box::new(|| {}),
             comments: Rc::new(|| 0),
             on_comments: Rc::new(|| {}),
             config,
@@ -705,6 +738,12 @@ impl ReviewRow {
 
     fn selected(mut self, selected: impl Fn() -> bool + 'static) -> Self {
         self.selected = Rc::new(selected);
+        self
+    }
+
+    /// For a double click.
+    fn on_enter(mut self, on_enter: impl Fn() + 'static) -> Self {
+        self.on_enter = Box::new(on_enter);
         self
     }
 
@@ -955,7 +994,10 @@ impl IntoView for ReviewRow {
             });
         let icon_path = path.clone();
         let Self {
-            selected, on_open, ..
+            selected,
+            on_open,
+            on_enter,
+            ..
         } = self;
         let is_selected = selected.clone();
         Stack::new()
@@ -985,6 +1027,7 @@ impl IntoView for ReviewRow {
                 }),
             ))
             .on_event_stop(listener::Click, move |_, _| on_open())
+            .on_event_stop(listener::DoubleClick, move |_, _| on_enter())
             .semantics(move |node| {
                 node.set_role(Role::ListBoxOption);
                 node.set_label(name.clone());
