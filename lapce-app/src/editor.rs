@@ -471,27 +471,8 @@ impl EditorData {
         common: Rc<CommonData>,
     ) -> Self {
         let cx = cx.create_child();
-        let config = common.config;
         let editor = doc.create_editor(cx, EditorId::next(), false);
-        let editor =
-            Self::new(cx, editor, editor_tab_id, diff_editor_id, confirmed, common);
-        let cursor = editor.cursor();
-        editor.scope.create_effect(move |previous_modal| {
-            let modal = config.with(|config| config.core.modal);
-            if previous_modal == Some(true)
-                && !modal
-                && cursor.with_untracked(|cursor| !cursor.is_insert())
-            {
-                cursor.update(|cursor| {
-                    cursor.set_insert(Selection::caret(
-                        cursor.offset(),
-                        cursor.affinity(),
-                    ));
-                });
-            }
-            modal
-        });
-        editor
+        Self::new(cx, editor, editor_tab_id, diff_editor_id, confirmed, common)
     }
 
     /// Moves the caret along with the text, for an edit that this editor did not make. The view does
