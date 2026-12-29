@@ -1576,6 +1576,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("the_lines_that_stick_are_those_of_the_line_over_a_box", crate::comment_box::the_lines_that_stick_are_those_of_the_line_over_a_box),
     Test::headless_only("a_box_opens_below_the_lines_that_stick", crate::comment_box::a_box_opens_below_the_lines_that_stick),
     Test::headless_only("a_comment_on_a_file_that_is_deleted_since_is_on_its_old_text", crate::comment_box::a_comment_on_a_file_that_is_deleted_since_is_on_its_old_text),
+    Test::headless_only("a_box_keeps_its_selection_as_an_agent_changes_its_file", crate::comment_box::a_box_keeps_its_selection_as_an_agent_changes_its_file),
     Test::headless_only("a_box_tells_its_lines_and_what_the_first_one_was", crate::comment_box::a_box_tells_its_lines_and_what_the_first_one_was),
     Test::headless_only("a_box_that_is_written_in_comes_into_view", crate::comment_box::a_box_that_is_written_in_comes_into_view),
     Test::headless_only("u_brings_the_one_back_that_was_deleted_last", crate::comment_box::u_brings_the_one_back_that_was_deleted_last),
