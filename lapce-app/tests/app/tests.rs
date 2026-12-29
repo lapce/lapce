@@ -472,6 +472,8 @@ pub const ALL: &[Test] = &[
         "an_edit_lapce_makes_itself_waits_for_the_text",
         an_edit_lapce_makes_itself_waits_for_the_text,
     ),
+    Test::headless_only("a_settle_that_fails_names_what_is_pending_and_for_how_long", a_settle_that_fails_names_what_is_pending_and_for_how_long),
+    Test::headless_only("a_settle_without_a_window_names_no_time", a_settle_without_a_window_names_no_time),
     Test::headless_only(
         "a_proxy_request_is_pending_until_its_response_handler_has_run",
         a_proxy_request_is_pending_until_its_response_handler_has_run,
@@ -3092,6 +3094,45 @@ fn an_edit_lapce_makes_itself_waits_for_the_text() {
         editor.do_text_edit(&[TextEdit::new(range, "gamma".to_string())]);
     });
     assert_eq!(active_editor_text(&lapce), "alpha\ngamma\n");
+}
+
+fn a_settle_that_fails_names_what_is_pending_and_for_how_long() {
+    use floem::prelude::SignalGet;
+
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    lapce.settle();
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    lapce.with_headless(move |lapce| {
+        let window = lapce.app_data.windows.get_untracked();
+        let tab = window.values().next().unwrap().window_tabs.get_untracked();
+        tab[0].1.common.proxy.get_files(move |_| {
+            let _ = held.recv();
+        });
+    });
+    let bound = std::time::Duration::from_millis(2200);
+    let pending = lapce.settle_within(bound).unwrap_err();
+    assert!(pending.contains(", GetFiles\""), "{pending}");
+    let (_, age) = pending.rsplit_once(", for ").unwrap();
+    let age: f64 = age.split_once('s').unwrap().0.parse().unwrap();
+    assert!((1.0..60.0).contains(&age), "{pending}");
+    release.send(()).unwrap();
+    lapce.settle();
+}
+
+/// The time is over only where work is still pending.
+fn a_settle_without_a_window_names_no_time() {
+    let fixture = Fixture::new()
+        .keymaps("[[keymaps]]\ncommand = \"close_window\"\nkey = \"Ctrl+Alt+F4\"\n");
+    let mut lapce = Lapce::start(fixture);
+    lapce.settle();
+    lapce.press_key_closing_window("F4", &["ctrl", "alt"]);
+    let settle = std::panic::AssertUnwindSafe(|| lapce.settle());
+    let told = std::panic::catch_unwind(settle).unwrap_err();
+    let told = told.downcast_ref::<String>().unwrap();
+    assert!(
+        told.starts_with("Lapce did not settle: no window"),
+        "{told}"
+    );
 }
 
 fn a_proxy_request_is_pending_until_its_response_handler_has_run() {
