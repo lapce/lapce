@@ -1,27 +1,32 @@
 //! A line under the caret for a command that can't do what it is for.
 
-use std::{path::PathBuf, rc::Rc, sync::Arc};
+use std::{borrow::Cow, path::PathBuf, rc::Rc};
 
 use floem::{
     IntoView, ParentView,
-    accesskit::{Live, Role},
+    accesskit::Live,
     event::listener,
     peniko::kurbo::{Point, Size, Vec2},
-    reactive::{ReadSignal, RwSignal, SignalGet, SignalUpdate, SignalWith},
-    style::CursorStyle,
+    reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith},
     taffy::FlexWrap,
     views::{Decorators, Label, Stack, editor::id::EditorId},
 };
 use lapce_core::{command::FocusCommand, cursor::CursorAffinity};
 
 use crate::{
+    action_button::{Action, ActionButton, ActionKey},
+    alert::wrapped,
     command::LapceWorkbenchCommand,
-    config::{LapceConfig, color::LapceColor},
+    config::color::LapceColor,
     editor::diff::OnlyView,
-    keypress::KeyPressData,
-    review::Step,
-    window_tab::{CommonData, WindowTabData},
+    review::{Step, commented::NoComment},
+    window_tab::WindowTabData,
 };
+
+const PADDING: f64 = 6.0;
+const PADDING_LEFT: f64 = 10.0;
+const BORDER: f64 = 1.0;
+const AROUND_WORDS: f64 = PADDING_LEFT + PADDING + 2.0 * BORDER;
 
 /// Why a text takes no edit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,11 +67,17 @@ pub enum Why {
     OnlyView(OnlyView),
     /// The line is one of the old text, which no server knows.
     RemovedLine,
+    NoComment(NoComment),
+    /// So many comments are on the clipboard.
+    Copied(usize),
+    /// The work has no comment, or none in another place.
+    NoComments,
+    NotSavedYet,
 }
 
 impl Why {
-    pub const fn words(&self) -> &'static str {
-        match self {
+    pub fn words(&self) -> Cow<'static, str> {
+        Cow::Borrowed(match self {
             Why::ReadOnly(why) => why.words(),
             Why::NoChange {
                 step: Step::Next, ..
@@ -76,8 +87,19 @@ impl Why {
                 ..
             } => "First change in this file.",
             Why::OnlyView(why) => why.words(),
+            Why::NoComment(why) => why.words(),
             Why::RemovedLine => "Nothing can be found from a removed line.",
-        }
+            Why::Copied(1) => "Copied 1 comment. Paste it to your agent.",
+            Why::Copied(count) => {
+                return Cow::Owned(format!(
+                    "Copied {count} comments. Paste them to your agent."
+                ));
+            }
+            Why::NoComments => "No comments yet.",
+            Why::NotSavedYet => {
+                "Not copied: the comments could not be saved, and have no numbers yet."
+            }
+        })
     }
 }
 
@@ -85,94 +107,6 @@ impl Why {
 pub struct CaretNote {
     pub editor_id: EditorId,
     pub why: Why,
-}
-
-struct NoteAction {
-    name: String,
-    /// The one whose key does the same.
-    command: Option<&'static str>,
-}
-
-/// A button of the note with its key, while there is an action for it.
-struct NoteButton<A> {
-    keypress: RwSignal<KeyPressData>,
-    config: ReadSignal<Arc<LapceConfig>>,
-    action: A,
-    on_press: Box<dyn Fn()>,
-}
-
-impl<A: Fn() -> Option<NoteAction> + Copy + 'static> NoteButton<A> {
-    fn new(common: &CommonData, action: A) -> Self {
-        Self {
-            keypress: common.keypress,
-            config: common.config,
-            action,
-            on_press: Box::new(|| {}),
-        }
-    }
-
-    fn on_press(mut self, on_press: impl Fn() + 'static) -> Self {
-        self.on_press = Box::new(on_press);
-        self
-    }
-}
-
-impl<A: Fn() -> Option<NoteAction> + Copy + 'static> IntoView for NoteButton<A> {
-    type V = Stack;
-    type Intermediate = Stack;
-
-    fn into_intermediate(self) -> Self::Intermediate {
-        let Self {
-            keypress,
-            config,
-            action,
-            on_press,
-        } = self;
-        let name = move || action().map(|action| action.name).unwrap_or_default();
-        let command = move || action().and_then(|action| action.command);
-        let key = Label::new(move || {
-            let Some(command) = command() else {
-                return String::new();
-            };
-            keypress.with(|keypress| {
-                let keymaps = keypress.command_keymaps.get(command);
-                let keymap = keymaps.and_then(|keymaps| keymaps.first());
-                let keys = keymap.map(|keymap| {
-                    let keys = keymap.key.iter().map(|key| key.label());
-                    keys.collect::<Vec<_>>().join(" ")
-                });
-                keys.unwrap_or_default()
-            })
-        })
-        .style(move |s| {
-            s.margin_left(6.0)
-                .color(config.get().color(LapceColor::PANEL_FOREGROUND_DIM))
-                .apply_if(command().is_none(), |s| s.hide())
-        });
-        Stack::horizontal()
-            .children((Label::new(name), key))
-            .on_event_stop(listener::Click, move |_, _| on_press())
-            .semantics(move |node| {
-                node.set_role(Role::Button);
-                node.set_label(name());
-            })
-            .style(move |s| {
-                let config = config.get();
-                s.padding_horiz(8.0)
-                    .padding_vert(2.0)
-                    .border(1.0)
-                    .border_radius(6.0)
-                    .border_color(config.color(LapceColor::LAPCE_BORDER))
-                    .selectable(false)
-                    .cursor(CursorStyle::Pointer)
-                    .hover(|s| {
-                        s.background(
-                            config.color(LapceColor::PANEL_HOVERED_BACKGROUND),
-                        )
-                    })
-                    .apply_if(action().is_none(), |s| s.hide())
-            })
-    }
 }
 
 /// The [`CaretNote`] of a window tab, while there is one.
@@ -229,6 +163,7 @@ impl IntoView for CaretNoteView {
 
     fn into_intermediate(self) -> Self::Intermediate {
         let place = self.place();
+        let width = self.place();
         let Self { tab, size } = self;
         let rect_in_window = tab.common.caret_note_rect;
         let config = tab.common.config;
@@ -236,27 +171,54 @@ impl IntoView for CaretNoteView {
         let words = Label::new(move || {
             note.get().map(|note| note.why.words()).unwrap_or_default()
         })
-        .style(|s| s.selectable(false));
+        .style(move |s| {
+            // A share of the note's width in its place leaves the note one line high.
+            let width = width().map_or(0.0, |(_, width)| width - AROUND_WORDS);
+            wrapped(s)
+                .max_width(width.max(0.0))
+                .line_height(1.4)
+                .selectable(false)
+        });
+        let comment = {
+            let tab = tab.clone();
+            let reviewing = tab.common.reviewing;
+            ActionButton::new(&tab.clone().common, move || {
+                let why = note.get()?.why;
+                let can_comment = match why {
+                    Why::ReadOnly(why) => why == ReadOnly::InReview,
+                    Why::NoComments => reviewing.with(Option::is_some),
+                    _ => false,
+                };
+                can_comment.then(|| Action {
+                    name: "Comment".to_string(),
+                    key: ActionKey::Of(LapceWorkbenchCommand::Comment.into()),
+                })
+            })
+            .on_press(move || {
+                tab.leave_caret_note();
+                tab.comment();
+            })
+        };
         let turn_off = {
             let tab = tab.clone();
-            NoteButton::new(&tab.clone().common, move || {
+            ActionButton::new(&tab.clone().common, move || {
                 let is_in_review =
                     note.get()?.why == Why::ReadOnly(ReadOnly::InReview);
-                is_in_review.then(|| NoteAction {
+                is_in_review.then(|| Action {
                     name: "Turn Off".to_string(),
-                    command: Some(LapceWorkbenchCommand::ToggleReview.into()),
+                    key: ActionKey::Of(LapceWorkbenchCommand::ToggleReview.into()),
                 })
             })
             .on_press(move || tab.turn_review_off(false))
         };
         let open_file = {
             let tab = tab.clone();
-            NoteButton::new(&tab.clone().common, move || {
+            ActionButton::new(&tab.clone().common, move || {
                 let is_in_one_column =
                     note.get()?.why == Why::ReadOnly(ReadOnly::OneColumn);
-                is_in_one_column.then(|| NoteAction {
+                is_in_one_column.then(|| Action {
                     name: "Open File".to_string(),
-                    command: None,
+                    key: ActionKey::None,
                 })
             })
             .on_press(move || {
@@ -264,14 +226,14 @@ impl IntoView for CaretNoteView {
                 tab.main_split.open_active_as_file();
             })
         };
-        let go_on = NoteButton::new(&tab.clone().common, move || {
+        let go_on = ActionButton::new(&tab.clone().common, move || {
             let Why::NoChange { step, file } = note.get()?.why else {
                 return None;
             };
             let name = file?.file_name()?.to_string_lossy().into_owned();
-            Some(NoteAction {
+            Some(Action {
                 name: format!("Go to {name}"),
-                command: Some(match step {
+                key: ActionKey::Of(match step {
                     Step::Next => FocusCommand::NextDiff.into(),
                     Step::Previous => FocusCommand::PreviousDiff.into(),
                 }),
@@ -285,7 +247,7 @@ impl IntoView for CaretNoteView {
             }
         });
         Stack::new()
-            .children((words, turn_off, open_file, go_on))
+            .children((words, comment, turn_off, open_file, go_on))
             .on_event_stop(listener::LayoutChanged, move |_, event| {
                 size.set(event.new_box.size());
             })
@@ -307,9 +269,9 @@ impl IntoView for CaretNoteView {
                     .items_center()
                     .flex_wrap(FlexWrap::Wrap)
                     .gap(8.0)
-                    .padding(6.0)
-                    .padding_left(10.0)
-                    .border(1.0)
+                    .padding(PADDING)
+                    .padding_left(PADDING_LEFT)
+                    .border(BORDER)
                     .border_radius(6.0)
                     .border_color(config.color(LapceColor::LAPCE_BORDER))
                     .color(config.color(LapceColor::PANEL_FOREGROUND))
