@@ -74,10 +74,15 @@ impl ReviewData {
         self.has_copied.with(|copied| *copied > 0)
     }
 
-    /// Runs `then` once all is known of the comments, or without that after a while.
-    fn once_listed(&self, then: impl FnOnce(&ListedComments, bool) + 'static) {
+    /// Runs `then` once what `is_known` asks for is known of the comments, or without that after a
+    /// while.
+    fn once_listed(
+        &self,
+        is_known: fn(&ListedComments) -> bool,
+        then: impl FnOnce(&ListedComments, bool) + 'static,
+    ) {
         if let Some(listed) = self.listed.get_untracked()
-            && Effect::untrack(|| listed.is_settled())
+            && Effect::untrack(|| is_known(&listed))
         {
             return then(&listed, true);
         }
@@ -96,7 +101,7 @@ impl ReviewData {
         };
         let ends = end.clone();
         scope.create_effect(move |_| {
-            if listed.is_settled() {
+            if is_known(&listed) {
                 ends(true);
             }
         });
@@ -118,7 +123,7 @@ impl ReviewData {
             comments.write();
         }
         let review = self.clone();
-        self.once_listed(move |listed, is_settled| {
+        self.once_listed(ListedComments::is_settled, move |listed, is_settled| {
             review.copy(listed, is_settled, takes_all)
         });
     }
@@ -166,21 +171,23 @@ impl ReviewData {
     }
 
     /// Goes to the next comment after the caret in all files, and after the last one to the first.
+    /// It passes over those whose file is gone.
     pub fn go_to_next_comment(&self) {
         let review = self.clone();
-        self.once_listed(move |listed, _| {
+        self.once_listed(ListedComments::is_found, move |listed, _| {
             let all = listed.listed().get_untracked();
             let at = review.place_of_caret();
+            let mut there = all.iter().filter(|of| !of.is_file_gone);
             let next = match &at {
                 Some((file, is_old, line)) => {
-                    let of_file = |of: &&ListedComment| {
+                    let is_after = |of: &&ListedComment| {
                         of.order() > review.order(file, *is_old, *line)
                     };
-                    all.iter().find(of_file)
+                    there.clone().find(is_after)
                 }
                 None => None,
             };
-            match next.or(all.first()) {
+            match next.or_else(|| there.next()).or(all.first()) {
                 Some(next) => review.go_to_comment(next),
                 None => review.tell(Why::NoComments),
             }
@@ -247,11 +254,10 @@ impl ReviewData {
             }
             return;
         }
-        let is_gone = self
-            .commented
-            .texts
-            .with_untracked(|texts| matches!(texts.get(&comment.file), Some(None)));
-        if !is_gone {
+        if comment.is_file_gone {
+            let message = format!("{} is gone.", comment.file);
+            self.main_split.common.show_error("Go to Comment", message);
+        } else {
             let location = EditorLocation {
                 path,
                 position: Some(EditorPosition::Line(line)),

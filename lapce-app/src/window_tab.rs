@@ -3264,6 +3264,10 @@ impl WindowTabData {
     }
 
     fn bring_back_comment(&self) {
+        // With its last row the list of the comments is gone, which has this key.
+        if self.common.focus.get_untracked() == Focus::Panel(PanelKind::Review) {
+            return self.review.bring_back_last();
+        }
         let editor = self.main_split.key_editor();
         let comments = editor.and_then(|editor| editor.comments.get_untracked());
         if let Some(id) = comments.and_then(|comments| comments.last_deleted()) {

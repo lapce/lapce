@@ -22,7 +22,7 @@ use lapce_rpc::{
 use crate::main_split::dispose_after_update;
 
 use super::{
-    ReviewData,
+    ReviewData, Texts,
     all_comments::WorkComments,
     base_name,
     comment::{About, CommentSide},
@@ -72,6 +72,8 @@ pub struct ListedComment {
     pub places: Vec<ListedPlace>,
     /// Its file had changes as it was written, and has none now.
     pub has_no_changes_now: bool,
+    /// There is no place to go to.
+    pub is_file_gone: bool,
 }
 
 /// By what they are ordered: the files as in the list and then by their names, and the lines.
@@ -368,10 +370,16 @@ impl ListedComments {
             cx.create_memo(move |_| {
                 let comments = review.comments();
                 let texts = texts.get();
+                let on_disk = review.commented.texts.get();
                 files.with(|files| {
                     sought.with(|sought| {
                         let of = |sought: &Sought| {
-                            listed(sought, &texts, files.as_ref(), comments.as_ref())
+                            listed(
+                                sought,
+                                (&texts, &on_disk),
+                                files.as_ref(),
+                                comments.as_ref(),
+                            )
                         };
                         let mut all: Vec<_> = sought.iter().filter_map(of).collect();
                         // Those at one place stay in the order of their numbers.
@@ -424,8 +432,8 @@ impl ListedComments {
             .with(|all| all.iter().find(|of| of.id == id).cloned())
     }
 
-    /// Whether all is known that a text of them needs, tracked: where they are, and their numbers.
-    pub fn is_settled(&self) -> bool {
+    /// Whether it is known where they are, tracked.
+    pub fn is_found(&self) -> bool {
         let Some(comments) = self.review.comments() else {
             return self.review.work().is_some();
         };
@@ -436,11 +444,18 @@ impl ListedComments {
             && self
                 .texts
                 .with(|texts| texts.values().all(InText::is_settled))
-            && self.listed.with(|listed| {
-                let number = |of: &ListedComment| {
-                    comments.one(&of.id).number().try_get().flatten()
-                };
-                listed.iter().all(|of| number(of).is_some())
+    }
+
+    /// Whether all is known that a text of them needs, tracked: where they are, and their numbers.
+    pub fn is_settled(&self) -> bool {
+        self.is_found()
+            && self.review.comments().is_none_or(|comments| {
+                self.listed.with(|listed| {
+                    let number = |of: &ListedComment| {
+                        comments.one(&of.id).number().try_get().flatten()
+                    };
+                    listed.iter().all(|of| number(of).is_some())
+                })
             })
     }
 
@@ -503,6 +518,10 @@ fn comment_to_copy(
             path,
             lines,
             sign: signs().find(|of| *of == Sign::Gone).or(signs().next()),
+            written_on: parts
+                .iter()
+                .map(|part| comment.about[part.about].lines.len())
+                .sum(),
             quote: quote.collect(),
         })
     };
@@ -512,6 +531,7 @@ fn comment_to_copy(
         old: side(true),
         new: side(false),
         has_no_changes_now: of.has_no_changes_now,
+        is_file_gone: of.is_file_gone,
     })
 }
 
@@ -614,7 +634,7 @@ fn files_in_order(review: &ReviewData) -> Option<HashMap<String, usize>> {
 
 fn listed(
     sought: &Sought,
-    texts: &BTreeMap<TextAt, InText>,
+    (texts, on_disk): (&BTreeMap<TextAt, InText>, &Texts),
     files: Option<&HashMap<String, usize>>,
     comments: Option<&WorkComments>,
 ) -> Option<ListedComment> {
@@ -652,8 +672,10 @@ fn listed(
     let had_changes = comments.is_some_and(|comments| {
         comments.one(&sought.id).had_changes().try_get() == Some(true)
     });
+    let is_file_gone = in_list.is_none() && matches!(on_disk.get(&file), Some(None));
     Some(ListedComment {
         id: sought.id.clone(),
+        is_file_gone,
         file,
         in_list,
         places,

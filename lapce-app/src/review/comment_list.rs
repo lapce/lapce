@@ -456,6 +456,7 @@ struct CommentRow {
 /// What stands at the end of a row, and what it means.
 #[derive(Clone, Copy, PartialEq)]
 enum RowSign {
+    FileGone,
     NoChanges,
     Gone,
     Changed,
@@ -465,6 +466,7 @@ enum RowSign {
 impl RowSign {
     fn of(comment: &ListedComment, is_new: bool) -> Option<Self> {
         match comment.sign() {
+            _ if comment.is_file_gone => Some(RowSign::FileGone),
             _ if comment.has_no_changes_now => Some(RowSign::NoChanges),
             Some(Sign::Gone) => Some(RowSign::Gone),
             Some(Sign::Changed) => Some(RowSign::Changed),
@@ -474,6 +476,7 @@ impl RowSign {
 
     const fn words(self) -> &'static str {
         match self {
+            RowSign::FileGone => "Its file is gone",
             RowSign::NoChanges => "Its file has no changes any more",
             RowSign::Gone => "Its line is gone",
             RowSign::Changed => "Its line has changed",
@@ -483,7 +486,7 @@ impl RowSign {
 
     const fn icon(self) -> (&'static str, &'static str) {
         match self {
-            RowSign::NoChanges | RowSign::Gone => (
+            RowSign::FileGone | RowSign::NoChanges | RowSign::Gone => (
                 LapceIcons::SCM_DIFF_REMOVED,
                 LapceColor::SOURCE_CONTROL_REMOVED,
             ),

@@ -799,4 +799,4 @@ when = "review_on || review_focus"
 [[keymaps]]
 key = "u"
 command = "undo_delete_comment"
-when = "review_on && comment_deleted"
+when = "review_focus || review_on && comment_deleted"

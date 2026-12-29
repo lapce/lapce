@@ -793,3 +793,96 @@ pub fn the_list_goes_by_the_text_that_is_not_saved() {
     });
     lapce.wait_for("the line", |o| o.contains("1, alike, same.txt line 101"));
 }
+
+/// Git does not know the file, so nothing is left to show.
+pub fn a_comment_whose_file_is_gone_is_passed_over() {
+    let mut lapce = in_review(files(&["a.txt"], &[]));
+    write(&mut lapce, Side::Right, 20, "on a");
+    let new = path_of(&lapce, "new.txt");
+    std::fs::write(&new, "n1\nn2\nn3\nn4\n").unwrap();
+    lapce.wait_for("the new file", |o| o.contains("new.txt"));
+    open_from_list(&mut lapce, "new.txt");
+    write(&mut lapce, Side::Right, 3, "on new");
+    wait_for_numbers(&mut lapce);
+    std::fs::remove_file(&new).unwrap();
+    lapce.wait_for("the sign", |o| {
+        o.contains("on new, new.txt line 3, its file is gone")
+    });
+    show(&mut lapce, "a.txt", true);
+    put(&mut lapce, DiffView::SideBySide, Side::Right, 18);
+    for _ in 0..2 {
+        press_shift(&mut lapce, "C");
+        assert_eq!(caret(&lapce), (Side::Right, 20));
+    }
+    assert!(!lapce.snapshot().contains("new.txt is gone."));
+    focus_list(&mut lapce);
+    lapce.press_key("End", &[]);
+    lapce.press_key("Enter", &[]);
+    lapce.settle();
+    assert!(lapce.snapshot().contains("new.txt is gone."));
+
+    set_clipboard(&lapce, "nothing");
+    send(&mut lapce, LapceWorkbenchCommand::CopyComments);
+    lapce.wait_until_app("the text", |lapce| clipboard(lapce) != "nothing");
+    let text = clipboard(&lapce);
+    let wanted = "2. new.txt (the file is gone, this was line 3)\n\n   > n3\n";
+    assert!(text.contains(wanted), "{text}");
+}
+
+/// The keys fall to the panel as the list goes with its last row.
+pub fn the_only_comment_is_deleted_and_brought_back_in_the_panel() {
+    let mut lapce = in_review(files(&["a.txt", "b.txt"], &[]));
+    for line in [18, 20] {
+        write(&mut lapce, Side::Right, line, &format!("on {line}"));
+    }
+    show(&mut lapce, "b.txt", true);
+    wait_for_numbers(&mut lapce);
+    focus_list(&mut lapce);
+    for _ in 0..2 {
+        lapce.press_key("Delete", &[]);
+        lapce.settle();
+    }
+    assert_eq!(texts(&lapce), [""; 0]);
+    for _ in 0..2 {
+        lapce.press_key("u", &[]);
+        lapce.settle();
+    }
+    assert_eq!(texts(&lapce), ["on 18", "on 20"]);
+}
+
+/// They have no numbers then.
+pub fn shift_c_goes_on_where_comments_cannot_be_saved() {
+    let mut lapce = in_review(files(&["a.txt"], &[]));
+    let folder = lapce.with_app(|_| LapceDb::global().comments_folder());
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::write(&folder, "in its place").unwrap();
+    write(&mut lapce, Side::Right, 18, "why");
+    put(&mut lapce, DiffView::SideBySide, Side::Right, 150);
+    press_shift(&mut lapce, "C");
+    lapce.wait_until_app("the way", |lapce| caret(lapce) == (Side::Right, 18));
+}
+
+/// The base is the last commit, and an agent commits what it has done.
+pub fn a_removed_line_is_told_as_another_after_a_commit() {
+    let mut lapce = in_review(files(&["a.txt"], &[]));
+    write(&mut lapce, Side::Left, 20, "why?");
+    wait_for_numbers(&mut lapce);
+    git_in(
+        &lapce.fixture.workspace().to_path_buf(),
+        &["commit", "-q", "-a", "-m", "work"],
+    );
+    lapce.wait_for("the sign", |o| {
+        o.contains("why?, a.txt line 20, its line has changed")
+            || o.contains("why?, a.txt line 20, its file has no changes any more")
+    });
+    lapce.settle();
+    set_clipboard(&lapce, "nothing");
+    send(&mut lapce, LapceWorkbenchCommand::CopyAllComments);
+    lapce.wait_until_app("the text", |lapce| clipboard(lapce) != "nothing");
+    let (text, since) = (clipboard(&lapce), head(&lapce));
+    let wanted = format!(
+        "1. a.txt (line 20 in {since}, the line has changed since; \
+         the file has no changes now)\n\n   > a.txt 20\n"
+    );
+    assert!(text.contains(&wanted), "{text}");
+}
