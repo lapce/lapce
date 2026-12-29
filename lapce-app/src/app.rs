@@ -115,7 +115,7 @@ use crate::{
     },
     plugin::{PluginData, plugin_info_view},
     quit::Leaving,
-    review::all_comments::AllComments,
+    review::{all_comments::AllComments, all_marks::AllMarks},
     settings::{settings_view, theme_color_settings_view},
     status::status,
     text_input::TextInputBuilder,
@@ -225,6 +225,7 @@ pub struct AppData {
     pub typing: Typing,
     /// The comments in Review.
     pub comments: AllComments,
+    pub marks: AllMarks,
 }
 
 impl AppData {
@@ -290,6 +291,7 @@ impl AppData {
                 windows.get_untracked().values().any(WindowData::is_asked)
             }),
             comments: AllComments::new(db.comments_folder()),
+            marks: AllMarks::new(db.comments_folder()),
         };
         let app = app_data.create_windows(app, db.clone(), paths);
         {
@@ -325,6 +327,7 @@ impl AppData {
                         window.close_comments();
                     }
                     app_data.comments.flush();
+                    app_data.marks.flush();
                     if let Err(err) = LapceDb::global().insert_app(app_data.clone())
                     {
                         tracing::error!("{:?}", err);
@@ -483,6 +486,7 @@ impl AppData {
                 }
                 if is_last {
                     self.comments.flush();
+                    self.marks.flush();
                     if let Err(err) = db.insert_app(self.clone()) {
                         tracing::error!("{:?}", err);
                     }
@@ -682,6 +686,7 @@ impl AppData {
             self.plugin_paths.clone(),
             self.app_command,
             self.comments.clone(),
+            self.marks.clone(),
         );
 
         {
