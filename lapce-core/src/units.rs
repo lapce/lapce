@@ -90,6 +90,96 @@ pub fn cuts(units: &Units, tree: &Tree, runs: &[Range<usize>]) -> Vec<Cut> {
     cuts
 }
 
+/// A function, with what stands right above it and belongs to it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Function {
+    pub lines: Range<usize>,
+    /// The bytes of its name, if it has one.
+    pub name: Option<Range<usize>>,
+}
+
+/// The functions that `line` is in, the innermost last.
+pub fn functions_around(units: &Units, tree: &Tree, line: usize) -> Vec<Function> {
+    let mut functions = Vec::new();
+    let mut to_look_at = vec![(tree.root_node(), None)];
+    while let Some((parent, above)) = to_look_at.pop() {
+        let mut above: Option<Lines> = above;
+        let mut cursor = parent.walk();
+        for child in parent.children(&mut cursor) {
+            let lines = Lines::of(child);
+            if lines.first > line && above.is_none_or(|above| above.first > line) {
+                break;
+            }
+            let above_it =
+                above.take().filter(|above| above.last + 1 >= lines.first);
+            if belongs_to_the_next(child) {
+                above = Some(Lines {
+                    first: above_it.map_or(lines.first, |above| above.first),
+                    last: lines.last,
+                });
+                continue;
+            }
+            if !child.is_named() && above_it.is_some() {
+                above = above_it;
+                continue;
+            }
+            if lines.last < line {
+                continue;
+            }
+            let Some((is_type, unit)) = unit_of(units, child, 0) else {
+                to_look_at.push((child, above_it));
+                continue;
+            };
+            if !is_type {
+                let first = above_it.map_or(lines.first, |above| above.first);
+                functions.push(Function {
+                    lines: first..lines.last + 1,
+                    name: name_of(unit, child),
+                });
+            }
+            to_look_at.push((unit, None));
+        }
+    }
+    functions.sort_by_key(|of| std::cmp::Reverse(of.lines.len()));
+    functions
+}
+
+/// The name of a function, which is on the function itself, or on what it is assigned to within
+/// `whole`.
+fn name_of(function: Node, whole: Node) -> Option<Range<usize>> {
+    let of = |node: Node| {
+        let fields = ["name", "left", "key", "property"];
+        let mut fields = fields.into_iter();
+        if let Some(name) = fields.find_map(|field| node.child_by_field_name(field))
+        {
+            return Some(name.byte_range());
+        }
+        // C has it within what is declared.
+        let mut declared = node.child_by_field_name("declarator");
+        while let Some(within) =
+            declared.and_then(|of| of.child_by_field_name("declarator"))
+        {
+            declared = Some(within);
+        }
+        let mut cursor = node.walk();
+        let mut children = node.named_children(&mut cursor);
+        let is_name =
+            |of: &Node| of.kind().to_ascii_lowercase().ends_with("identifier");
+        let name = declared.or_else(|| children.find(is_name));
+        name.map(|name| name.byte_range())
+    };
+    let mut node = function;
+    loop {
+        if let Some(name) = of(node) {
+            return Some(name);
+        }
+        if node == whole {
+            return None;
+        }
+        node = node.parent()?;
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Lines {
     first: usize,
@@ -486,6 +576,86 @@ mod tests {
                 is_end: false
             }]
         );
+    }
+
+    /// Of the functions around a line, each with its lines and its name.
+    fn around(
+        of: LapceLanguage,
+        grammar: Language,
+        text: &str,
+        line: usize,
+    ) -> Vec<(Range<usize>, &str)> {
+        let mut parser = Parser::new();
+        parser.set_language(&grammar).unwrap();
+        let tree = parser.parse(text, None).unwrap();
+        let functions = functions_around(of.units(), &tree, line);
+        let named = functions.into_iter();
+        named
+            .map(|of| (of.lines, of.name.map_or("", |name| &text[name])))
+            .collect()
+    }
+
+    #[test]
+    fn the_functions_around_a_line_are_told_with_their_names() {
+        let text = "\
+use a;
+
+/// It has one in it.
+#[b]
+fn c() {
+    // Of d.
+    fn d() {
+        e();
+    }
+    let f = 1;
+}
+
+impl G {
+    fn h(&self) {}
+}
+";
+        let at = |line| around(LapceLanguage::Rust, rust(), text, line);
+        assert_eq!(at(0), []);
+        for line in [2, 3, 4, 9, 10] {
+            assert_eq!(at(line), [(2..11, "c")], "{line}");
+        }
+        for line in 5..9 {
+            assert_eq!(at(line), [(2..11, "c"), (5..9, "d")], "{line}");
+        }
+        assert_eq!(at(11), []);
+        assert_eq!(at(12), []);
+        assert_eq!(at(13), [(13..14, "h")]);
+
+        let text = "\
+const a = () => {
+  b();
+};
+c.d = function () {
+  e(() => {
+    f();
+  });
+};
+export default function () {
+  g();
+}
+class H {
+  i = () => {
+    j();
+  };
+}
+";
+        let typescript = tree_sitter_typescript::language_typescript();
+        let at =
+            |line| around(LapceLanguage::Typescript, typescript.clone(), text, line);
+        assert_eq!(at(1), [(0..3, "a")]);
+        // One that is passed on is none by itself.
+        assert_eq!(at(5), [(3..8, "c.d")]);
+        assert_eq!(at(9), [(8..11, "")]);
+        assert_eq!(at(13), [(12..15, "i")]);
+
+        let text = "int *A::b(int c) {\n  return 0;\n}\n";
+        let cpp = tree_sitter_cpp::language();
+        assert_eq!(around(LapceLanguage::Cpp, cpp, text, 1), [(0..3, "A::b")]);
     }
 
     #[test]

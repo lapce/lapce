@@ -6,8 +6,10 @@ use floem::{
     AnyView, IntoView, ParentView, View,
     accesskit::Role,
     event::listener,
-    reactive::{Effect, ReadSignal, RwSignal, SignalGet, SignalUpdate},
-    views::{Decorators, Stack},
+    reactive::{
+        Effect, Memo, ReadSignal, RwSignal, SignalGet, SignalUpdate, SignalWith,
+    },
+    views::{Decorators, Label, Stack},
 };
 
 use super::{
@@ -18,9 +20,11 @@ use super::{
     view::{editor_container_view, find_view},
 };
 use crate::{
+    action_button::{Action, ActionButton, ActionKey},
     app::{clickable_icon_base, tooltip_label},
     command::LapceWorkbenchCommand,
     config::{LapceConfig, color::LapceColor, icon::LapceIcons},
+    review::mark::Reviewed,
     window_tab::{Focus, WindowTabData},
 };
 
@@ -144,9 +148,11 @@ impl DiffTab {
                 diff_show_more_section_view(&self.diff),
                 self.find_bars(front),
             )),
-            Front::One(side) => {
-                Stack::new().children((self.side(side), self.find_bars(front)))
-            }
+            Front::One(side) => Stack::new().children((
+                self.side(side),
+                NoText::new(self.tab.clone(), self.diff.clone()),
+                self.find_bars(front),
+            )),
             Front::Both => {
                 let editor = Effect::untrack(|| self.diff.editor_in_front().clone());
                 Stack::new().children((
@@ -176,6 +182,81 @@ impl IntoView for DiffTab {
                 },
             )
             .style(|s| s.size_full())
+    }
+}
+
+/// What stands in the place of the text of a file that has none, over the editor, which has the
+/// keys. A note comes where the button is.
+struct NoText {
+    tab: Rc<WindowTabData>,
+    diff: DiffEditorData,
+}
+
+impl NoText {
+    fn new(tab: Rc<WindowTabData>, diff: DiffEditorData) -> Self {
+        Self { tab, diff }
+    }
+}
+
+impl IntoView for NoText {
+    type V = Stack;
+    type Intermediate = Stack;
+
+    fn into_intermediate(self) -> Self::Intermediate {
+        let common = self.tab.common.clone();
+        let config = common.config;
+        let words =
+            Label::new(|| "This file has no text to compare.").style(move |s| {
+                s.height(config.get().editor.line_height() as f32)
+                    .items_center()
+                    .color(config.get().color(LapceColor::EDITOR_FOREGROUND))
+                    .selectable(false)
+            });
+        let (files, diff) = (common.marking.files, self.diff.clone());
+        let is_open = Memo::new(move |_| {
+            let name = diff.name_in_review();
+            let reviewed = files.get().zip(name);
+            let reviewed = reviewed.and_then(|(files, name)| files.reviewed(&name));
+            reviewed.is_some_and(|of| of != Reviewed::All)
+        });
+        let note = common.caret_note;
+        let is_there = Memo::new(move |_| {
+            is_open.get() && common.is_reviewing() && note.with(Option::is_none)
+        });
+        let button = {
+            let tab = self.tab.clone();
+            ActionButton::new(&self.tab.common, move || {
+                is_there.get().then(|| Action {
+                    name: "Mark File as Reviewed".to_string(),
+                    key: ActionKey::Of(LapceWorkbenchCommand::MarkChange.into()),
+                })
+            })
+            .on_press(move || tab.review.mark_file())
+        };
+        let diff = self.diff;
+        Stack::vertical()
+            .children((words, button))
+            // The keys stay with the editor.
+            .on_event_stop(listener::PointerDown, |cx, _| cx.prevent_default())
+            .style(move |s| {
+                let config = config.get();
+                let height = config.editor.line_height() as f32;
+                let crumbs = if config.editor.show_bread_crumbs {
+                    height
+                } else {
+                    0.0
+                };
+                s.absolute()
+                    .inset_top(crumbs)
+                    .inset_bottom(0.0)
+                    .width_full()
+                    .items_start()
+                    .padding_horiz(10.0)
+                    .gap(4.0)
+                    .background(config.color(LapceColor::EDITOR_BACKGROUND))
+                    .apply_if(!diff.shows_no_text(), |s| s.hide())
+            })
+            .debug_name("No Text")
     }
 }
 

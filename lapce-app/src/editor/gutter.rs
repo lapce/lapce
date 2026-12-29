@@ -5,13 +5,17 @@ use floem::{
     peniko::kurbo::{Point, Rect, Size},
     reactive::{Memo, SignalGet, SignalWith},
     text::{Attrs, AttrsList, FamilyOwned, TextLayout},
+    views::editor::view::DiffSectionKind,
 };
 use im::HashMap;
 use lapce_core::{buffer::rope_text::RopeText, mode::Mode};
 use serde::{Deserialize, Serialize};
 
 use super::{EditorData, unified::Both, view::changes_colors_screen};
-use crate::config::{LapceConfig, color::LapceColor};
+use crate::{
+    config::{LapceConfig, color::LapceColor},
+    review::diff_marks::LineMark,
+};
 
 pub struct EditorGutterView {
     id: ViewId,
@@ -22,6 +26,8 @@ pub struct EditorGutterView {
 
 /// Between the numbers of the two sides.
 pub const NUMBERS_APART: f64 = 16.0;
+
+const OPEN_BAR: f64 = 3.0;
 
 /// The style of the numbers.
 fn number_attrs(config: &LapceConfig) -> AttrsList {
@@ -95,6 +101,40 @@ impl EditorGutterView {
                 0.0,
             )
         }
+    }
+
+    /// A bar beside the text of each open line whose change is reviewed in part.
+    fn paint_open_in_part(
+        &self,
+        cx: &mut PaintCx,
+        viewport: Rect,
+        config: &LapceConfig,
+    ) {
+        let height = config.editor.line_height() as f64;
+        let mut mark_at = self.editor.line_marks();
+        let screen_lines = self.editor.screen_lines();
+        screen_lines.with_untracked(|screen_lines| {
+            for section in screen_lines.diff_sections.iter().flat_map(|of| of.iter())
+            {
+                let color = match section.kind {
+                    DiffSectionKind::NoCode => continue,
+                    DiffSectionKind::Added => LapceColor::SOURCE_CONTROL_ADDED,
+                    DiffSectionKind::Removed => LapceColor::SOURCE_CONTROL_REMOVED,
+                };
+                let color = config.color(color);
+                let first = (viewport.y0 / height).max(0.0) as usize;
+                let end = (viewport.y1 / height).ceil().max(0.0) as usize;
+                let rows = section.y_idx..section.y_idx + section.height;
+                for row in rows.start.max(first)..rows.end.min(end) {
+                    if mark_at(row) == Some(LineMark::OpenInPart) {
+                        let y = row as f64 * height - viewport.y0;
+                        let bar = Size::new(OPEN_BAR, height).to_rect();
+                        let at = Point::new(self.width - OPEN_BAR, y);
+                        cx.fill(&bar.with_origin(at), color, 0.0);
+                    }
+                }
+            }
+        });
     }
 
     fn paint_sticky_headers(
@@ -224,6 +264,7 @@ impl View for EditorGutterView {
             }
         });
 
+        self.paint_open_in_part(cx, viewport, &config);
         self.paint_head_changes(cx, &self.editor, viewport, kind_is_normal, &config);
         self.paint_sticky_headers(cx, kind_is_normal, &config);
     }

@@ -105,6 +105,8 @@ use crate::{
         ReviewData, Reviewing, Step,
         comment_box::OpenBoxKeys,
         commented::CommentedWork,
+        diff_marks::Marking,
+        reviewed::ReviewedFiles,
         turn::{Compared, DiffOrigin},
     },
     source_control::SourceControlData,
@@ -185,6 +187,7 @@ pub struct CommonData {
     pub jump_lists: JumpLists,
     /// The comments of the work that is reviewed.
     pub commented: CommentedWork,
+    pub marking: Marking,
     /// The note's place in the window.
     pub caret_note_rect: RwSignal<Rect>,
     /// The key pressed last found the note that there is no change further on.
@@ -542,6 +545,7 @@ impl WindowTabData {
             caret_note: cx.create_rw_signal(None),
             jump_lists: JumpLists::default(),
             commented: CommentedWork::new(cx),
+            marking: Marking::new(cx),
             caret_note_rect: cx.create_rw_signal(Rect::ZERO),
             no_change_told: Rc::default(),
         });
@@ -579,6 +583,10 @@ impl WindowTabData {
             review_base.unwrap_or(ReviewBase::Automatic),
             main_split.clone(),
         );
+        common
+            .marking
+            .files
+            .set(Some(ReviewedFiles::new(cx, review.clone())));
         let all_work = AllWorkData::new(cx, common.proxy.clone());
         let palette = PaletteData::new(
             cx,
@@ -737,6 +745,7 @@ impl WindowTabData {
             common,
         };
         window_tab_data.follow_comments(cx);
+        window_tab_data.review.follow_asked(cx);
 
         {
             let focus = window_tab_data.common.focus;
@@ -1587,7 +1596,11 @@ impl WindowTabData {
             DiffFullFile => self.show_diffs_as(|_| DiffView::FullFile),
             NextDiffView => self.show_diffs_as(DiffView::next),
             Comment => self.comment(),
-            UndoDeleteComment => self.bring_back_comment(),
+            UndoReview => self.review.undo(),
+            MarkChange => self.mark_in_the_text(ReviewData::mark_change),
+            MarkFunction => self.mark_in_the_text(ReviewData::mark_function),
+            MarkFile => self.review.mark_file(),
+            NextOpenChange => self.review.go_to_next_open_change(),
             NextComment => self.review.go_to_next_comment(),
             CopyComments => self.review.copy_comments(false),
             CopyAllComments => self.review.copy_comments(true),
@@ -1864,6 +1877,9 @@ impl WindowTabData {
             }
             InternalCommand::LeaveLastChange { step } => {
                 self.leave_last_change(step);
+            }
+            InternalCommand::LeaveReviewedFile { name } => {
+                self.review.leave_reviewed(name);
             }
             InternalCommand::ReloadFileExplorer => {
                 self.file_explorer.reload();
@@ -3239,6 +3255,21 @@ impl WindowTabData {
         }
     }
 
+    /// Marks in the text in front, or goes on to a file that is not open yet, and from the list the
+    /// keys go along. With review off they stay there.
+    fn mark_in_the_text(&self, mark: impl FnOnce(&ReviewData)) {
+        if self.common.has_review_focus() {
+            if !self.common.is_reviewing_untracked() {
+                return;
+            }
+            self.go_into_the_text_to_read();
+        }
+        mark(&self.review);
+        if self.common.has_review_focus() {
+            self.go_into_the_text_to_read();
+        }
+    }
+
     /// Opens a comment where the caret is.
     pub fn comment(&self) {
         let Some(editor) = self.main_split.key_editor() else {
@@ -3251,19 +3282,6 @@ impl WindowTabData {
             self.go_into_the_text_to_read();
         }
         editor.comment(|comments| comments.comment(&editor));
-    }
-
-    fn bring_back_comment(&self) {
-        // With its last row the list of the comments is gone, which has this key.
-        if self.common.has_review_focus() {
-            return self.review.bring_back_last();
-        }
-        let editor = self.main_split.key_editor();
-        let comments = editor.and_then(|editor| editor.comments.get_untracked());
-        if let Some(id) = comments.and_then(|comments| comments.last_deleted()) {
-            let commented = self.common.commented;
-            commented.change(&id, |comment| comment.bring_back());
-        }
     }
 
     /// The open comment closes as another editor comes to the front, unless that has taken the place

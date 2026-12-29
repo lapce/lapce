@@ -26,7 +26,7 @@ use crate::{
     doc::{Doc, DocContent},
     id::{DiffEditorId, EditorTabId},
     main_split::Editors,
-    review::commented::CommentsShown,
+    review::{commented::CommentsShown, diff_marks::DiffMarks},
     window_tab::CommonData,
 };
 
@@ -351,7 +351,11 @@ impl Unified {
     pub fn new(
         cx: Scope,
         diff: (EditorTabId, DiffEditorId),
-        (comments, starts): (&CommentsShown, ChangeStarts),
+        (comments, starts, marks): (
+            &CommentsShown,
+            ChangeStarts,
+            RwSignal<Option<DiffMarks>>,
+        ),
         (confirmed, is_shown): (RwSignal<bool>, RwSignal<bool>),
         path: PathBuf,
         editors: Editors,
@@ -396,6 +400,7 @@ impl Unified {
                 starts.sort_unstable();
                 starts
             }),
+            marks,
         }));
         let scroll = DiffScroll::new(
             cx,

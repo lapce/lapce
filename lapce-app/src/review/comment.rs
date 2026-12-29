@@ -107,6 +107,16 @@ impl Comment {
         }
     }
 
+    /// Has it be again as it was before it was deleted, also once its way back has ended.
+    pub fn restore(&mut self, before: &Self) {
+        *self = Self {
+            number: self.number.or(before.number),
+            changed: self.changed,
+            ..before.clone()
+        };
+        self.has_changed();
+    }
+
     /// Ends the way back of a deleted one, and with it all that is kept but its number. That is no
     /// change by a person, so a later one made elsewhere wins.
     pub fn end_way_back(&mut self) {

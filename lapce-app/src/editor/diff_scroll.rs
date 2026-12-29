@@ -259,6 +259,18 @@ impl DiffScroll {
         self.is_to_go.get() || self.going.get_untracked().is_some()
     }
 
+    /// Whether they go somewhere without a scroll of a person's own.
+    pub fn is_going_to_a_place(&self) -> bool {
+        let going = self.going.get_untracked();
+        self.is_to_go.get()
+            || matches!(going, Some(Going::To(_) | Going::ToDifference(..)))
+    }
+
+    /// Tells of each end of a way to a place.
+    pub fn track_going(&self) {
+        self.going.track();
+    }
+
     fn go(&self, going: Going) {
         self.turn.set(self.turn.get() + 1);
         self.quiet.set(0);

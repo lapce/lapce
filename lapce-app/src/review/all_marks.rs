@@ -245,7 +245,8 @@ type Found = (
     Option<FileMarks>,
 );
 
-type Done = Box<dyn FnOnce(AllGiven)>;
+/// Hears what got a mark, and whether any mark is another now.
+type Done = Box<dyn FnOnce(AllGiven, bool)>;
 
 impl WorkMarks {
     /// Does all of `changes` for all windows, and on the disk within a second. `done` hears of it
@@ -255,8 +256,21 @@ impl WorkMarks {
         changes: Vec<MarkChange>,
         done: impl FnOnce(AllGiven) + 'static,
     ) {
+        self.act_and_tell(changes, Box::new(|given, _| done(given)));
+    }
+
+    /// As [`Self::act`]. `done` hears whether there was anything to take back.
+    pub fn take_back(
+        &self,
+        changes: Vec<MarkChange>,
+        done: impl FnOnce(bool) + 'static,
+    ) {
+        self.act_and_tell(changes, Box::new(|_, has_changed| done(has_changed)));
+    }
+
+    fn act_and_tell(&self, changes: Vec<MarkChange>, done: Done) {
         if self.all().with_untracked(Option::is_none) {
-            return done(Vec::new());
+            return done(Vec::new(), false);
         }
         {
             let beside = &mut self.beside.borrow_mut();
@@ -268,14 +282,14 @@ impl WorkMarks {
         }
         self.has_changed();
         let changes = changes.into_iter().map(|of| (of, Given::default()));
-        self.show(changes.collect(), Vec::new(), Box::new(done));
+        self.show(changes.collect(), (Vec::new(), false), done);
     }
 
     /// Works out what comes of `changes`, each with what it was found to mark before.
     fn show(
         &self,
         changes: Vec<(MarkChange, Given)>,
-        mut shown: AllGiven,
+        (mut shown, mut has_changed): (AllGiven, bool),
         done: Done,
     ) {
         let all = self.all().with_untracked(|all| {
@@ -295,6 +309,8 @@ impl WorkMarks {
             });
             let mut again = Vec::new();
             for (change, given, key, before, after) in found {
+                // The disk can be the one that has it by the second time.
+                has_changed |= after.is_some();
                 let is_there = after.as_ref() == all.get(&change.file);
                 if !is_there && before.as_ref() != all.get(&key) {
                     again.push((change, given));
@@ -307,8 +323,8 @@ impl WorkMarks {
             }
             work.all().patch(Some(all.into_values().collect()));
             match again.is_empty() {
-                true => done(shown),
-                false => work.show(again, shown, done),
+                true => done(shown, has_changed),
+                false => work.show(again, (shown, has_changed), done),
             }
         });
         rayon::spawn(move || {
