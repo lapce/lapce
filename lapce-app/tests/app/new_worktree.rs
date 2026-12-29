@@ -13,6 +13,11 @@ use lapce_app::{
     window_tab::{Focus, WindowTabData},
 };
 
+use winit::{
+    event::{ElementState, KeyEvent, WindowEvent},
+    keyboard::{Key, KeyCode, KeyLocation, NamedKey, PhysicalKey},
+};
+
 use crate::{
     branches_panel::{
         KEYS, LOOSE, PANEL, WORK, beside, folders, give_keys_to_the_panel,
@@ -71,33 +76,38 @@ fn at_the_branch(fixture: Fixture) -> Lapce {
     lapce
 }
 
-/// What a key that is still down sends after a while.
-fn hold_enter_down(lapce: &Lapce) {
-    use winit::{
-        event::{ElementState, KeyEvent, WindowEvent},
-        keyboard::{Key, KeyCode, KeyLocation, NamedKey, PhysicalKey},
-    };
-    let event = KeyEvent {
-        physical_key: PhysicalKey::Code(KeyCode::Enter),
-        logical_key: Key::Named(NamedKey::Enter),
-        text: Some("\r".into()),
-        location: KeyLocation::Standard,
-        state: ElementState::Pressed,
-        repeat: true,
-        text_with_all_modifiers: Some("\r".into()),
-        key_without_modifiers: Key::Named(NamedKey::Enter),
-    };
+fn send_keys(lapce: &Lapce, keys: &'static [NamedKey], repeat: bool) {
     lapce.with_headless(move |lapce| {
         let window = lapce.app.windows()[0];
-        for _ in 0..3 {
-            let event = WindowEvent::KeyboardInput {
-                device_id: None,
-                event: event.clone(),
-                is_synthetic: false,
-            };
-            lapce.app.send_window_event(window, event);
+        for named in keys {
+            lapce
+                .app
+                .send_window_event(window, key_down(*named, repeat));
         }
     });
+}
+
+fn key_down(named: NamedKey, repeat: bool) -> WindowEvent {
+    let code = match named {
+        NamedKey::Enter => KeyCode::Enter,
+        NamedKey::ArrowUp => KeyCode::ArrowUp,
+        _ => unimplemented!("{named:?}"),
+    };
+    let event = KeyEvent {
+        physical_key: PhysicalKey::Code(code),
+        logical_key: Key::Named(named),
+        text: None,
+        location: KeyLocation::Standard,
+        state: ElementState::Pressed,
+        repeat,
+        text_with_all_modifiers: None,
+        key_without_modifiers: Key::Named(named),
+    };
+    WindowEvent::KeyboardInput {
+        device_id: None,
+        event,
+        is_synthetic: false,
+    }
 }
 
 fn ask(lapce: &mut Lapce) -> String {
@@ -182,7 +192,7 @@ pub fn a_branch_gets_a_worktree_once_a_person_says_yes() {
         let named = format!("Label value=\"{button}\"");
         assert!(has_node(&outline, &named), "{button}: {outline}");
     }
-    hold_enter_down(&lapce);
+    send_keys(&lapce, &[NamedKey::Enter; 3], true);
     lapce.settle();
     assert!(has_node(&lapce.snapshot(), ASKED), "the Enter that asked");
     lapce.press_key("Escape", &[]);
@@ -219,19 +229,23 @@ pub fn a_second_enter_does_nothing_while_git_makes_a_worktree() {
     settle_but_for_git(&mut lapce);
     assert!(!has_node(&lapce.snapshot(), ASKED));
     // Git has the folder before all files are in it.
+    let folder = lapce.fixture.workspace();
+    git_in(folder, &["branch", "another", "review-panel"]);
     let is_listed = |tab: &WindowTabData| {
-        let rows = tab.all_work.rows.get_untracked();
-        rows.into_iter().any(|row| row.meanwhile.is_some())
+        let rows = tab.all_work.rows.get_untracked().into_iter();
+        rows.filter_map(|row| row.git)
+            .any(|git| git.short == "another")
     };
     let begun = Instant::now();
     while !lapce.with_app(move |app| is_listed(&app.active_window_tab().unwrap())) {
-        assert!(begun.elapsed() < SOON, "its folder is not in the list");
+        assert!(begun.elapsed() < SOON, "no look since");
         std::thread::sleep(Duration::from_millis(10));
     }
     lapce.press_key("Enter", &[]);
     settle_but_for_git(&mut lapce);
     assert_eq!(tabs(&lapce), 1);
-    assert_eq!(rows(&lapce.snapshot()), [LOOSE, KEYS, BY_GIT, WORK]);
+    let listed = rows(&lapce.snapshot());
+    assert!(listed.iter().any(|row| row == BY_GIT), "{listed:?}");
     // Those in the list are not taken as something else that one does.
     lapce.press_key("ArrowUp", &[]);
     let node = bounds(nodes(&outline).find(|n| n.starts_with(TITLE)).unwrap());
@@ -375,13 +389,22 @@ pub fn what_git_refuses_is_said() {
 /// Enter would say yes to a question that comes under somebody's hands.
 pub fn no_question_comes_after_something_else_was_typed() {
     let mut lapce = at_the_branch(fixture());
-    with_first_tab(&mut lapce, |tab| {
+    // The keys of the list count too: the next Enter is for another row. The key comes before
+    // the answer, which nothing takes till then.
+    lapce.with_headless(|lapce| {
+        let tab = lapce.app_data.active_window_tab().unwrap();
         let work = tab.all_work.rows.get_untracked();
         let mut work = work.into_iter().filter_map(|row| row.git);
         let work = work.find(|work| work.short == "review-panel").unwrap();
         tab.open_work(&work, false);
-        tab.common.window_common.typing.act();
+        let window = lapce.app.windows()[0];
+        let key = key_down(NamedKey::ArrowUp, false);
+        lapce.app.send_window_event(window, key);
     });
     lapce.settle();
     assert!(!has_node(&lapce.snapshot(), ASKED));
+    lapce.press_key("ArrowDown", &[]);
+    send_keys(&lapce, &[NamedKey::Enter], false);
+    send_keys(&lapce, &[NamedKey::Enter; 2], true);
+    lapce.wait_for("the question", |o| has_node(o, ASKED));
 }

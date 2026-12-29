@@ -25,15 +25,15 @@ impl WindowTabData {
         let folder = config.core.worktrees_folder.clone();
         let short = work.short.clone();
         let typing = self.common.window_common.typing.clone();
-        let acts = typing.acts();
+        let presses = typing.presses();
         let tab = self.clone();
         let send = {
             let branch = branch.clone();
             self.scope.create_sender(
                 move |result: Result<ProxyResponse, RpcError>| match result {
-                    // Enter says yes, which a person who types by now does not mean.
+                    // Enter says yes, which a person who has gone on by now does not mean.
                     Ok(ProxyResponse::PlaceWorktree { new })
-                        if typing.acts() == acts =>
+                        if typing.presses() == presses =>
                     {
                         tab.ask_at(branch.clone(), &short, new)
                     }

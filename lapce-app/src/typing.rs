@@ -24,6 +24,7 @@ struct Inner {
     composing: RefCell<HashSet<WindowId>>,
     waiting: RefCell<Option<Box<dyn FnOnce()>>>,
     acts: Cell<u64>,
+    presses: Cell<u64>,
 }
 
 impl Typing {
@@ -34,6 +35,7 @@ impl Typing {
             composing: RefCell::default(),
             waiting: RefCell::default(),
             acts: Cell::default(),
+            presses: Cell::default(),
         }))
     }
 
@@ -55,8 +57,16 @@ impl Typing {
         self.0.acts.get()
     }
 
-    pub fn act(&self) {
+    /// How often one was pressed, whatever for. What a key sends while it is held is no press.
+    pub fn presses(&self) -> u64 {
+        self.0.presses.get()
+    }
+
+    pub fn act(&self, is_repeated: bool) {
         self.0.acts.set(self.0.acts.get() + 1);
+        if !is_repeated {
+            self.0.presses.set(self.0.presses.get() + 1);
+        }
     }
 
     /// The press that was counted last is one of those that are not meant.

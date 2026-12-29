@@ -624,9 +624,11 @@ impl ProxyHandler for Dispatcher {
                 });
             }
             MakeWorktree { branch, new } => {
+                let all_work = self.all_work.clone();
                 self.answer_beside(id, move |workspace| {
-                    let made = new_worktree::make(workspace, &branch, &new)?;
-                    Ok(ProxyResponse::MakeWorktree { made })
+                    let made = new_worktree::make(workspace, &branch, &new);
+                    all_work.has_news();
+                    Ok(ProxyResponse::MakeWorktree { made: made? })
                 });
             }
             TerminalInFront { term_id } => {

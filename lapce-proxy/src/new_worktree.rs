@@ -239,8 +239,18 @@ impl Known {
     }
 
     fn is_locked(&self) -> bool {
-        self.own.join("locked").exists()
+        is_locked(&self.own)
     }
+}
+
+fn is_locked(own: &Path) -> bool {
+    own.join("locked").exists()
+}
+
+/// Whether git has not written all files yet of the worktree whose own files are in `own`. It locks
+/// one that it makes, and writes the index after the files.
+pub(crate) fn is_being_made(own: &Path) -> bool {
+    is_locked(own) && !own.join("index").exists()
 }
 
 /// Whether the branch is checked out where git's own files are in `own`, or is rebased there.
@@ -282,7 +292,8 @@ fn is_in_the_way_of_none_but_removed(
                 false => folder.parent(),
             };
             !known.is_locked()
-                && fs::symlink_metadata(&folder).is_err()
+                && fs::symlink_metadata(&folder)
+                    .is_err_and(|err| err.kind() == io::ErrorKind::NotFound)
                 && above.is_some_and(Path::is_dir)
         })
 }
@@ -366,8 +377,12 @@ mod tests {
     };
 
     use anyhow::Result;
+    #[cfg(unix)]
+    use git2::Repository;
     use lapce_rpc::source_control::MadeWorktree;
 
+    #[cfg(unix)]
+    use super::is_in_the_way_of_none_but_removed;
     use super::{make_with, place};
     use crate::piece_of_work::tests::{Repo, contents};
 
@@ -609,6 +624,23 @@ mod tests {
         fs::create_dir(beside(&repo, "drive")).unwrap();
         repo.git("symbolic-ref HEAD refs/heads/low");
         refused(&repo);
+    }
+
+    /// As one in a folder that a person may not read, which is there.
+    #[cfg(unix)]
+    #[test]
+    fn one_whose_folder_cannot_be_looked_at_is_not_removed() {
+        let mut repo = repo();
+        let within = beside(&repo, "repo.worktrees");
+        repo.git("worktree add -q ../repo.worktrees/far/low low");
+        fs::remove_dir_all(within.join("far")).unwrap();
+        let new = place(&repo.root, &full("low"), "").unwrap();
+        let git = Repository::open(&repo.root).unwrap();
+        let is_removed =
+            || is_in_the_way_of_none_but_removed(&git, &full("low"), &new);
+        assert!(is_removed());
+        fs::write(within.join("far"), "").unwrap();
+        assert!(!is_removed());
     }
 
     #[test]

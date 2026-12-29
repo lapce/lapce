@@ -29,11 +29,8 @@ pub struct WorkRow {
     pub id: WorkId,
     /// What git has of it.
     pub git: Option<ListedWork>,
-    /// Whether git makes a worktree of it now. `git` stays as it is until that is done, as each file
-    /// that is not written yet counts as a deleted one.
+    /// Whether this tab has git make a worktree of it now.
     pub makes_worktree: bool,
-    /// What git has of it by now, while it makes one.
-    pub meanwhile: Option<ListedWork>,
 }
 
 impl WorkRow {
@@ -123,9 +120,6 @@ impl AllWorkData {
             return;
         };
         row.makes_worktree = makes;
-        if let Some(work) = row.meanwhile.take() {
-            row.git = Some(work);
-        }
         self.show(rows);
     }
 
@@ -162,11 +156,7 @@ impl AllWorkData {
         let mut rows = self.rows.with_untracked(Vec::clone);
         rows.retain_mut(|row| match new.remove(&row.id) {
             Some(work) => {
-                let git = match row.makes_worktree {
-                    true => &mut row.meanwhile,
-                    false => &mut row.git,
-                };
-                *git = Some(work.clone());
+                row.git = Some(work.clone());
                 true
             }
             None => stays(&row.id),
@@ -177,7 +167,6 @@ impl AllWorkData {
                 id: work.id.clone(),
                 git: Some(work.clone()),
                 makes_worktree: false,
-                meanwhile: None,
             },
         ));
         self.show(rows);

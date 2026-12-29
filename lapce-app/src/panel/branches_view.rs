@@ -1050,7 +1050,6 @@ mod tests {
                 id: git.id.clone(),
                 git: Some(git),
                 makes_worktree: false,
-                meanwhile: None,
             }
         };
         names.split_whitespace().map(row).collect()
