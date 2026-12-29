@@ -997,7 +997,8 @@ impl DiffEditorData {
         self.is_on_its_way.get()
     }
 
-    /// Notes the lines in view, unless the view is on its way to a place.
+    /// Notes the changed lines in view, unless the view is on its way to a place. One that is alike on
+    /// both sides can be removed later, and nobody has seen that then.
     fn note_sight(&self, marks: DiffMarks) {
         let editor = Effect::untrack(|| self.editor_in_front().clone());
         let diff = self.clone();
@@ -1005,6 +1006,7 @@ impl DiffEditorData {
             if diff.scroll_in_front().is_going_to_a_place() || diff.is_to_arrive() {
                 return;
             }
+            let changes = Effect::untrack(|| marks.changes());
             for editor in Effect::untrack(|| diff.shown_editors()) {
                 let Some((rows, side)) = editor.diff_rows() else {
                     continue;
@@ -1023,6 +1025,7 @@ impl DiffEditorData {
                         let of_line = rows.rows_or_bar(side, line);
                         if let Some(of_line) = of_line
                             && let Some((side, line)) = editor.line_on_a_side(line)
+                            && !changes.at(side, line, false).is_empty()
                         {
                             seen.see(side, line, index, of_line.len());
                         }

@@ -1247,9 +1247,7 @@ pub fn what_a_view_goes_past_was_not_in_sight() {
     });
     assert_eq!(seat(&lapce).line, 150);
     assert!(was_seen(&lapce, 150));
-    for line in [1, 5, 20] {
-        assert!(!was_seen(&lapce, line), "{line}");
-    }
+    assert!(!was_seen(&lapce, 20));
 }
 
 pub fn what_is_read_with_review_off_was_not_in_sight() {

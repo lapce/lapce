@@ -1,4 +1,4 @@
-//! Which lines of the files of a review a person has had in sight, in this window tab.
+//! Which changed lines of the files of a review a person has had in sight, in this window tab.
 
 use std::{
     cell::RefCell,
