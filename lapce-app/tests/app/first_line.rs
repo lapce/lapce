@@ -32,7 +32,7 @@ use crate::{
     driver::{Fixture, Lapce, bounds, find_node},
     tests::{
         drag, move_pointer, open_confirmed, read_first_tab, resized_window_layout,
-        save, turn_wheel, with_first_tab, write_from_outside,
+        restart, save, turn_wheel, with_first_tab, write_from_outside,
     },
 };
 
@@ -1063,6 +1063,109 @@ pub fn a_file_closed_while_scrolled_sideways_opens_there() {
     assert!(before[0] > 20.0, "{before:?}");
     open_again(&mut lapce, false);
     assert_eq!(across(&lapce), before);
+}
+
+/// The first line is far down, where the view goes only once it is laid out.
+pub fn a_view_far_down_scrolled_sideways_is_split_there() {
+    let mut lapce = start(false);
+    resized_window_layout(&mut lapce, 1200, 800);
+    put_caret_into_line(&mut lapce, 40);
+    turn_wheel(&lapce, 600.0, 180.0, -1.0, 0.0);
+    lapce.settle();
+    let before = across(&lapce);
+    assert!(before[0] > 20.0, "{before:?}");
+    let first = top(&lapce);
+    for direction in ["Vertical", "Horizontal"] {
+        lapce.run_command(&format!("Split {direction}"));
+        lapce.settle();
+        let now = across(&lapce);
+        assert!(now.iter().all(|x| *x == before[0]), "{now:?}, {before:?}");
+        assert_eq!(top(&lapce), first, "{direction}");
+    }
+}
+
+pub fn a_file_closed_far_down_and_scrolled_sideways_opens_there() {
+    let mut lapce = start(false);
+    resized_window_layout(&mut lapce, 900, 800);
+    put_caret_into_line(&mut lapce, 40);
+    turn_wheel(&lapce, 600.0, 180.0, -1.0, 0.0);
+    lapce.settle();
+    let before = across(&lapce);
+    assert!(before[0] > 20.0, "{before:?}");
+    let first = top(&lapce);
+    open_again(&mut lapce, false);
+    assert_eq!(top(&lapce), first);
+    assert_eq!(across(&lapce), before);
+}
+
+/// Shows a.txt far down and to the side, in a tab that takes the next file from the explorer.
+fn far_down_and_beside_in_a_tab_for_the_next() -> Lapce {
+    let settings = "[editor]\nwrap-style = \"none\"\n";
+    let fixture = Fixture::new().file("a.txt", &text()).settings(settings);
+    let mut lapce = Lapce::start(fixture.file("b.txt", &text()));
+    resized_window_layout(&mut lapce, 900, 800);
+    lapce.click_node("Label value=\"a.txt\"");
+    lapce.settle();
+    put_caret_into_line(&mut lapce, 40);
+    turn_wheel(&lapce, 600.0, 180.0, -1.0, 0.0);
+    lapce.settle();
+    let before = across(&lapce);
+    assert!(before[0] > 20.0, "{before:?}");
+    lapce
+}
+
+pub fn a_file_that_comes_back_into_its_tab_is_scrolled_sideways_there() {
+    let mut lapce = far_down_and_beside_in_a_tab_for_the_next();
+    let (before, first) = (across(&lapce), top(&lapce));
+    lapce.click_node("Label value=\"b.txt\"");
+    lapce.settle();
+    assert!(across(&lapce).is_empty(), "b.txt has the tab");
+    lapce.click_node("Label value=\"a.txt\"");
+    lapce.settle();
+    assert_eq!((across(&lapce), top(&lapce)), (before, first));
+}
+
+pub fn a_jump_back_into_another_files_tab_is_scrolled_sideways_there() {
+    let mut lapce = far_down_and_beside_in_a_tab_for_the_next();
+    let (before, first) = (across(&lapce), top(&lapce));
+    lapce.click_node("Label value=\"b.txt\"");
+    lapce.settle();
+    read_first_tab(&lapce, |tab| tab.main_split.jump_location_backward(false));
+    lapce.settle();
+    assert_eq!((across(&lapce), top(&lapce)), (before, first));
+}
+
+pub fn a_file_scrolled_sideways_far_down_is_there_after_a_restart() {
+    let mut lapce = far_down_and_beside_in_a_tab_for_the_next();
+    let (before, first) = (across(&lapce), top(&lapce));
+    lapce.close_the_last_window_by_request();
+    let lapce = restart(lapce);
+    assert_eq!((across(&lapce), top(&lapce)), (before, first));
+}
+
+/// It is no first line of a view that is new.
+pub fn a_view_that_jumped_sideways_does_not_go_back_at_the_next_edit() {
+    let mut lapce = far_down_and_beside_in_a_tab_for_the_next();
+    lapce.click_node("Label value=\"b.txt\"");
+    lapce.settle();
+    read_first_tab(&lapce, |tab| tab.main_split.jump_location_backward(false));
+    lapce.settle();
+    let first = top(&lapce);
+    read_first_tab(&lapce, |tab| {
+        let editor = &editors(tab)[0];
+        editor.go_to_position(
+            EditorPosition::Line(41),
+            Some(Vec2::new(30.0, editor.viewport().get_untracked().y0)),
+            None,
+        );
+    });
+    lapce.settle();
+    turn_wheel(&lapce, 600.0, 180.0, 1.0, 0.0);
+    lapce.settle();
+    let before = across(&lapce);
+    assert_ne!(before[0], 30.0);
+    edit(&mut lapce, 0, "one more\n");
+    assert_eq!((across(&lapce), top(&lapce)), (before, first));
 }
 
 /// The lines a new view shows can be laid out for the first time while the window is laid out, and
