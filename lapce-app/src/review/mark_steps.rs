@@ -360,10 +360,10 @@ impl ReviewData {
     }
 
     fn mark_and_go_on(&self, here: &Here, lines: [Lines; 2], next: usize) {
-        let (review, commented) = (self.clone(), self.commented);
+        let (review, remember) = (self.clone(), self.commented.to_remember());
         let (diff, marks) = (here.diff.clone(), here.marks.clone());
         here.marks.act(lines, Whole::Mark, move |way_back| {
-            commented.has_marked(way_back);
+            remember(way_back);
             if review.is_active(&diff, Some(marks.name())) {
                 review.go_on(&diff, &marks, next);
             }
@@ -497,11 +497,9 @@ impl ReviewData {
     }
 
     fn act_on(&self, names: &[String], what: Whole) {
-        let commented = self.commented;
+        let remember = self.commented.to_remember();
         if let Some(files) = self.main_split.common.marking.files.get_untracked() {
-            files.act_on_files(names, what, move |came| {
-                commented.has_marked(came.way_back);
-            });
+            files.act_on_files(names, what, move |came| remember(came.way_back));
         }
     }
 
@@ -517,7 +515,12 @@ impl ReviewData {
     /// Marks all files of the list, or takes their marks off.
     pub fn act_on_all(&self, what: Whole) {
         if let Some(files) = self.main_split.common.marking.files.get_untracked() {
-            self.act_on(&files.names(), what);
+            let names = files.names();
+            // Without the panel there is no list till review is on.
+            if names.is_empty() && !self.can_mark() {
+                return;
+            }
+            self.act_on(&names, what);
         }
     }
 
@@ -535,9 +538,10 @@ impl ReviewData {
         };
         self.passed.take();
         let review = self.clone();
+        let remember = self.commented.to_remember();
         let mut marked = names.to_vec();
         files.act_on_files(names, Whole::Mark, move |came| {
-            review.commented.has_marked(came.way_back);
+            remember(came.way_back);
             marked.retain(|name| !came.others.contains(name));
             review.go_to_an_open_file(marked);
         });

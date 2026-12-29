@@ -413,6 +413,28 @@ impl FileMarks {
         given
     }
 
+    /// Marks lines again that have lost their marks, as [`Self::mark`] does. If a newer text was
+    /// marked since they get them there, as a line that only that one has would lose its own else.
+    pub fn put_back(
+        &mut self,
+        mut shown: Shown,
+        mut lines: [Lines; 2],
+        at: i64,
+        texts: &MarkedTexts,
+    ) {
+        if let (Some(marked), Some(was)) = (&self.new, &mut shown.texts[NEW])
+            && marked.text != was.id
+            && let (Some(before), Some(now)) = (&was.text, texts.get(&marked.text))
+        {
+            lines[NEW] = lines_of([&places_now([before, now], &lines[NEW])]);
+            *was = ShownText {
+                id: marked.text.clone(),
+                text: Some(now.clone()),
+            };
+        }
+        self.mark(&shown, &lines, at, texts);
+    }
+
     /// Takes their marks from `lines`, in each old text that they hold for.
     pub fn take_off(
         &mut self,
@@ -696,6 +718,27 @@ mod tests {
             z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
             ((z ^ (z >> 31)) % n as u64) as usize
         }
+    }
+
+    /// Another tab has marked a newer text in between, which has lines that this one never saw.
+    #[test]
+    fn marks_are_put_back_into_the_text_that_was_marked_since() {
+        let old = "a\nb\n";
+        let was = "a\nnew\nkept\nb\n";
+        let newer = "a\nof the agent\nkept\nb\n";
+        let mut file = File::default();
+        file.mark_all("main", [old, was]);
+        let shown = file.shown("main", [Some(old), Some(was)]);
+        let kept = file.kept();
+        let taken = file.marks.take_off(&shown.texts, &all(), 9, &kept);
+        file.mark("main", [old, newer], [Lines::default(), Lines::from(1..2)]);
+        let texts = [old, newer];
+        assert!(file.is_marked(texts, "of the agent"));
+        let kept = file.kept();
+        file.marks.put_back(shown, taken.into_lines(), 10, &kept);
+        assert!(file.is_marked(texts, "of the agent"));
+        assert!(file.is_marked(texts, "kept"));
+        assert_eq!(file.judge(texts).reviewed, Reviewed::All);
     }
 
     #[test]

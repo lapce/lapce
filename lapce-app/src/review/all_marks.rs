@@ -27,6 +27,8 @@ pub enum Act {
     Mark(Shown, [Lines; 2]),
     TakeOff(Shown, [Lines; 2]),
     TakeBack(Given),
+    /// Lines that have lost their marks get them again.
+    PutBack(Shown, [Lines; 2]),
 }
 
 /// Something that a person did to the marks of a file. That is what is written, and not what came
@@ -51,7 +53,9 @@ impl MarkChange {
 
     fn texts(&self) -> impl Iterator<Item = &ShownText> {
         let shown = match &self.act {
-            Act::Mark(shown, _) | Act::TakeOff(shown, _) => Some(&shown.texts),
+            Act::Mark(shown, _)
+            | Act::TakeOff(shown, _)
+            | Act::PutBack(shown, _) => Some(&shown.texts),
             Act::TakeBack(_) => None,
         };
         shown.into_iter().flatten().flatten()
@@ -85,10 +89,16 @@ impl MarkChange {
             Act::TakeOff(shown, lines) => {
                 let taken = marks.take_off(&shown.texts, lines, self.at, &texts);
                 (!taken.is_empty())
-                    .then(|| Act::Mark(shown.clone(), taken.into_lines()))
+                    .then(|| Act::PutBack(shown.clone(), taken.into_lines()))
             }
             Act::TakeBack(given) => {
                 let has_changed = marks.take_back(given, self.at, &texts);
+                return (marks, None, has_changed);
+            }
+            Act::PutBack(shown, lines) => {
+                let was = marks.clone();
+                marks.put_back(shown.clone(), lines.clone(), self.at, &texts);
+                let has_changed = marks != was;
                 return (marks, None, has_changed);
             }
         };

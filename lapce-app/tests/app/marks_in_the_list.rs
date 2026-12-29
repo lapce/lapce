@@ -7,14 +7,20 @@ use lapce_app::{
     window_tab::WindowTabData,
 };
 
+use winit::{
+    event::ElementState,
+    keyboard::{Key, KeyCode},
+};
+
 use crate::{
     comment_box::press,
     driver::{Fixture, Lapce, bounds, find_node, has_node, nodes},
+    new_worktree::key,
     review_files::{files, path_of, text},
     review_marks::open,
     review_on::{has_words, send, start},
-    review_panel::{open_panel, rows},
-    tests::{git_in, read_first_tab},
+    review_panel::{open_panel, rows, set_panel_width},
+    tests::{git_in, open_confirmed, read_first_tab},
 };
 
 const A: &str = "a.txt: modified, 2 added, 2 removed";
@@ -208,6 +214,102 @@ pub fn the_menu_of_a_row_opens_and_marks_it() {
     let expected = [told(A, false, ""), told(B, true, ", reviewed")];
     wait_for(&mut lapce, &expected);
     assert_eq!(menu(&mut lapce), ["Open", "Mark File as Not Reviewed"]);
+}
+
+/// Who clicks the box goes on through the files by keys.
+pub fn a_click_on_the_box_for_all_leaves_the_keys_in_the_list() {
+    let mut lapce = listed(&["a.txt", "b.txt"]);
+    lapce.click_node("CheckBox \"All files, not reviewed\"");
+    lapce.wait_for("all", all_are);
+    press(&mut lapce, "ArrowDown");
+    press(&mut lapce, " ");
+    let left = [told(A, false, ", reviewed"), told(B, true, "")];
+    wait_for(&mut lapce, &left);
+}
+
+pub fn a_key_that_is_held_turns_the_box_for_all_once() {
+    let mut lapce = listed(&["a.txt", "b.txt"]);
+    lapce.press_key("Tab", &["shift"]);
+    lapce.settle();
+    let send = |lapce: &mut Lapce, state: ElementState, repeat: bool| {
+        lapce.with_headless(move |lapce| {
+            let window = lapce.app.windows()[0];
+            let space = Key::Character(" ".into());
+            let event = key(KeyCode::Space, space, state, repeat);
+            lapce.app.send_window_event(window, event);
+        });
+        lapce.settle();
+    };
+    for repeat in [false, true, true] {
+        send(&mut lapce, ElementState::Pressed, repeat);
+    }
+    let none = "CheckBox \"All files, not reviewed\"";
+    assert!(has_node(&lapce.snapshot(), none), "till it is let go");
+    send(&mut lapce, ElementState::Released, false);
+    lapce.wait_for("all", all_are);
+    press(&mut lapce, "u");
+    lapce.wait_for("one act", |o| has_node(o, none));
+}
+
+pub fn all_cannot_be_marked_without_a_list() {
+    let mut lapce = start(files(&["a.txt"], &["b.txt"]));
+    open_confirmed(&mut lapce, "b.txt");
+    lapce.focus_editor();
+    lapce.settle();
+    send(&mut lapce, LapceWorkbenchCommand::MarkAll);
+    let note = read_first_tab(&lapce, |tab| {
+        let note = tab.common.caret_note.get_untracked();
+        note.map(|note| note.why.words().into_owned())
+    });
+    let words = "Changes are marked while Review is on.";
+    assert_eq!(note.as_deref(), Some(words));
+}
+
+/// The number of files is whole at each width, whatever the lines come to.
+pub fn the_number_of_reviewed_files_is_never_cut() {
+    let many = (0..120).fold(Fixture::new().file("kept", ""), |fixture, n| {
+        fixture.file(&format!("f{n:03}.txt"), &format!("{n}\n").repeat(60))
+    });
+    let fixture = many.git("main", &[]);
+    for n in 0..120 {
+        let path = fixture.workspace().join(format!("f{n:03}.txt"));
+        std::fs::write(path, format!("new {n}\n").repeat(110)).unwrap();
+    }
+    let mut lapce = start(fixture);
+    open_panel(&mut lapce);
+    lapce.wait_for("the files", |o| has_words(o, "120 files"));
+    send(&mut lapce, LapceWorkbenchCommand::MarkAll);
+    lapce.wait_for("all", all_are);
+    lapce.click_node("ListBoxOption \"f000.txt\"");
+    lapce.settle();
+    press(&mut lapce, " ");
+    lapce.wait_for("but one", |o| has_words(o, "119 of 120 reviewed"));
+    set_panel_width(&mut lapce, 900.0);
+    let width_of = |o: &str, text: &str| {
+        let label = find_node(o, &format!("Label value=\"{text}\""))?;
+        bounds(label).map(|(x, _, width, _)| (x, width))
+    };
+    let wide = lapce.snapshot();
+    let whole = width_of(&wide, "119 of 120 reviewed").unwrap().1;
+    for width in [180.0, 250.0, 420.0] {
+        set_panel_width(&mut lapce, width);
+        let o = lapce.snapshot();
+        let (x, taken) = match width_of(&o, "119 of 120 reviewed") {
+            Some((x, taken)) => {
+                assert!((taken - whole).abs() < 1.0, "{width}: {o}");
+                (x, taken)
+            }
+            None => width_of(&o, "119 of 120").expect("the number"),
+        };
+        assert!(x + taken <= width - 9.0, "{width}: {o}");
+        let lines = ["+13200", "-7200"].map(|text| width_of(&o, text));
+        assert_eq!(lines[0].is_some(), lines[1].is_some(), "{width}: {o}");
+        if let [Some((added, _)), Some((removed, taken_too))] = lines {
+            assert!(x + taken <= added, "{width}: {o}");
+            assert!(removed + taken_too <= width - 9.0, "{width}: {o}");
+        }
+        assert!(lines[0].is_some() || width < 420.0, "{width}: {o}");
+    }
 }
 
 /// The base, the box for all, and the files; between these the comments, if there are any.

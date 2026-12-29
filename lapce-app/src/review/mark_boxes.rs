@@ -5,7 +5,7 @@ use std::{rc::Rc, sync::Arc};
 use floem::{
     AnyView, IntoView, ParentView,
     accesskit::{Role, Toggled},
-    event::listener,
+    event::{Event, listener},
     reactive::{Effect, Memo, ReadSignal, RwSignal, SignalGet, SignalWith},
     style::{CursorStyle, Style},
     views::{Decorators, Empty, Label, Stack, Svg},
@@ -400,7 +400,17 @@ impl IntoView for WholeMark {
             .semantics(move |node| {
                 node.set_label(format!("All files, {}", words(state.get())));
             })
-            .on_event_stop(listener::Click, move |_, _| review.turn_all())
+            .on_event_stop(listener::Click, move |cx, _| {
+                let is_held = |event: &Event| match event {
+                    Event::Key(key) => key.repeat,
+                    _ => false,
+                };
+                if !cx.triggered_by.is_some_and(is_held) {
+                    review.turn_all();
+                }
+            })
+            // Who clicks it goes on with the keys where they are.
+            .on_event_cont(listener::PointerDown, |cx, _| cx.prevent_default())
             .style(move |s| navigable(s, &config.get()).cursor(CursorStyle::Pointer))
             .into_any()
     }

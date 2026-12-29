@@ -543,7 +543,7 @@ impl ReviewHead {
         }
     }
 
-    /// For the key that goes from the base to the list.
+    /// For the key that goes from here to the list.
     fn on_down(mut self, on_down: impl Fn() + 'static) -> Self {
         self.on_down = Box::new(on_down);
         self
@@ -592,8 +592,7 @@ impl IntoView for ReviewHead {
             Memo::new(move |_| {
                 let all = review.all_reviewed()?;
                 let is_begun = all.reviewed > 0 && all.reviewed < all.files;
-                is_begun
-                    .then(|| format!("{} of {} reviewed", all.reviewed, all.files))
+                is_begun.then(|| format!("{} of {}", all.reviewed, all.files))
             })
         };
         let mark = WholeMark::new(review.clone(), config);
@@ -620,14 +619,6 @@ impl IntoView for ReviewHead {
                     }),
             ))
             .on_event_stop(listener::Click, move |_, _| on_choose())
-            .on_event(listener::KeyDown, move |_, key| {
-                let is_down = key.key == Key::Named(NamedKey::ArrowDown);
-                if !is_down || !key.modifiers.is_empty() {
-                    return EventPropagation::Continue;
-                }
-                on_down();
-                EventPropagation::Stop
-            })
             .semantics(move |node| {
                 node.set_role(Role::Button);
                 node.set_label("Base");
@@ -648,44 +639,41 @@ impl IntoView for ReviewHead {
         let part = move |of: fn(Summary) -> Option<String>| {
             Label::new(move || found.get().and_then(of).unwrap_or_default())
         };
-        let shows_since = Memo::new(move |_| {
+        let shown = Memo::new(move |_| {
+            let progress = progress.get();
+            let config = config.get();
+            let mark = config.ui.font_size() as f64 + AFTER_MARK;
+            let room = panel_width.get() - 2.0 * PADDING - mark;
+            let width = |text: &str| text_width(text, &config);
             found.with(|found| {
-                let Some(Summary {
-                    files,
-                    since: Some(since),
-                    lines,
-                }) = found
-                else {
-                    return false;
-                };
-                if progress.with(Option::is_some) {
-                    return false;
-                }
-                let config = config.get();
-                let width = |text: &str| text_width(text, &config);
-                let taken = width(files) + width(since) + counts_width(lines, width);
-                let mark = config.ui.font_size() as f64 + AFTER_MARK;
-                mark + taken + 4.0 + 2.0 * PADDING <= panel_width.get()
+                let found = found.as_ref()?;
+                Some(HeadParts::that_fit(found, progress, room, width))
             })
         });
         let words = Stack::new()
             .children((
                 Label::new(move || {
-                    let files = || found.with(|of| Some(of.as_ref()?.files.clone()));
-                    progress.get().or_else(files).unwrap_or_default()
+                    let files = shown.with(|of| Some(of.as_ref()?.files.clone()));
+                    files.unwrap_or_default()
                 })
                 .style(|s| s.flex_shrink(0.0f32)),
                 part(|found| found.since).style(move |s| {
                     s.color(dim())
                         .margin_left(4.0)
                         .flex_shrink(0.0f32)
-                        .apply_if(!shows_since.get(), |s| s.hide())
+                        .apply_if(
+                            shown.with(|of| of.as_ref().is_none_or(|of| !of.since)),
+                            |s| s.hide(),
+                        )
                 }),
             ))
             .style(|s| s.flex_grow(1.0f32));
         let words = tooltip_label(config, words, move || {
             let found = found.get_untracked();
-            found.map(|found| found.whole()).unwrap_or_default()
+            let lines = shown.with_untracked(|of| of.as_ref()?.lines);
+            found
+                .map(|found| found.whole(lines.is_none()))
+                .unwrap_or_default()
         })
         .style(|s| s.flex_grow(1.0f32).flex_shrink(0.0f32));
         let summary = Stack::new()
@@ -693,10 +681,7 @@ impl IntoView for ReviewHead {
                 mark.into_view()
                     .style(|s| s.margin_right(AFTER_MARK).flex_shrink(0.0f32)),
                 words,
-                Counts::new(
-                    move || found.with(|found| found.as_ref().map(|f| f.lines)),
-                    config,
-                ),
+                Counts::new(move || shown.with(|of| of.as_ref()?.lines), config),
             ))
             .style(move |s| {
                 s.width_full()
@@ -722,6 +707,14 @@ impl IntoView for ReviewHead {
         });
         Stack::new()
             .children((button, summary, unrelated))
+            .on_event(listener::KeyDown, move |_, key| {
+                let is_down = key.key == Key::Named(NamedKey::ArrowDown);
+                if !is_down || !key.modifiers.is_empty() {
+                    return EventPropagation::Continue;
+                }
+                on_down();
+                EventPropagation::Stop
+            })
             .style(move |s| {
                 s.flex_col()
                     .width_full()
@@ -763,10 +756,50 @@ impl Summary {
         }
     }
 
-    fn whole(&self) -> String {
-        match &self.since {
-            Some(since) => format!("{} {since}", self.files),
-            None => self.files.clone(),
+    fn whole(&self, with_lines: bool) -> String {
+        let mut whole = self.files.clone();
+        if let Some(since) = &self.since {
+            whole += &format!(" {since}");
+        }
+        if with_lines {
+            let ChangedLines { added, removed } = self.lines;
+            whole += &format!(", {added} added, {removed} removed");
+        }
+        whole
+    }
+}
+
+/// What the line under the base shows. The commit gives way first, then the lines, and then the
+/// word behind the number of files that are reviewed, which is never cut.
+#[derive(Clone, Debug, PartialEq)]
+struct HeadParts {
+    files: String,
+    since: bool,
+    lines: Option<ChangedLines>,
+}
+
+impl HeadParts {
+    /// `progress` is how many of them are reviewed, if only some are.
+    fn that_fit(
+        found: &Summary,
+        progress: Option<String>,
+        room: f64,
+        width: impl Fn(&str) -> f64,
+    ) -> Self {
+        let files = match &progress {
+            Some(progress) => format!("{progress} reviewed"),
+            None => found.files.clone(),
+        };
+        let counts = counts_width(&found.lines, &width);
+        let taken = width(&files);
+        let since = found.since.as_ref().filter(|_| progress.is_none());
+        let since =
+            since.is_some_and(|since| taken + width(since) + 4.0 + counts <= room);
+        let lines = (taken + counts <= room).then_some(found.lines);
+        Self {
+            files: progress.filter(|_| taken > room).unwrap_or(files),
+            since,
+            lines,
         }
     }
 }
@@ -1181,6 +1214,7 @@ impl IntoView for ReviewRow {
             s.color(config.get().color(LapceColor::PANEL_FOREGROUND_DIM))
         };
         let whole_path = self.shown(&path).display().to_string();
+        let is_filled = self.selected.clone();
         let name_label =
             Label::new(name.clone()).style(|s| s.width_full().text_ellipsis());
         let name_label = tooltip_label(config, name_label, move || {
@@ -1192,7 +1226,8 @@ impl IntoView for ReviewRow {
         .style(move |s| {
             s.min_width(0.0)
                 .apply_if(parts.get().counts, |s| s.flex_shrink(0.0f32))
-                .apply_if(reviewed.get() == Reviewed::All, dim)
+                // It is not to be read on the filled row.
+                .apply_if(reviewed.get() == Reviewed::All && !is_filled(), dim)
         });
         let has_old = old_name.is_some();
         let words = Stack::new()

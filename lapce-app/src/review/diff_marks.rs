@@ -240,8 +240,7 @@ impl DiffMarks {
 
     /// As [`Self::act`], and has it be taken back with the last things that were done.
     pub fn act_as_a_person(&self, lines: [Lines; 2], what: Whole) {
-        let work = self.work;
-        self.act(lines, what, move |way_back| work.has_marked(way_back));
+        self.act(lines, what, self.work.to_remember());
     }
 
     /// What was in sight of the texts that are shown.

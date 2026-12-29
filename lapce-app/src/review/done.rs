@@ -17,10 +17,20 @@ pub enum Done {
 }
 
 impl CommentedWork {
-    /// Remembers what was marked or lost its marks, if anything did.
-    pub fn has_marked(&self, way_back: WayBack) {
-        if !way_back.is_empty() {
-            self.has_done(Done::Marked(way_back));
+    /// Asked for as an act on marks begins. It remembers what was marked or lost its marks, if
+    /// anything did, unless another piece of work has come to the front since.
+    pub fn to_remember(&self) -> impl FnOnce(WayBack) + use<> {
+        let work = *self;
+        let of = self.comments.get_untracked();
+        move |way_back| {
+            let now = work.comments.get_untracked();
+            let is_same = match (&of, &now) {
+                (Some(of), Some(now)) => of.is_same(now),
+                (of, now) => of.is_none() && now.is_none(),
+            };
+            if is_same && !way_back.is_empty() {
+                work.has_done(Done::Marked(way_back));
+            }
         }
     }
 
@@ -97,12 +107,12 @@ mod tests {
         mark::Given,
     };
 
-    fn comments(folder: &std::path::Path) -> WorkComments {
+    fn comments(folder: &std::path::Path, branch: &str) -> WorkComments {
         let all = AllComments::new(folder.join("comments"));
         let work = PieceOfWork {
             repository: "/r/.git".into(),
             root: "/r".into(),
-            name: WorkName::Branch("refs/heads/main".into()),
+            name: WorkName::Branch(branch.into()),
             before: Vec::new(),
         };
         let comments = all.open("Local".into(), &work, 0);
@@ -115,8 +125,8 @@ mod tests {
         let work = CommentedWork::new(Scope::new());
         for n in 0..=MOST {
             let act = Act::TakeBack(Given::default());
-            work.has_marked(vec![(n.to_string(), act)]);
-            work.has_marked(Vec::new());
+            work.to_remember()(vec![(n.to_string(), act)]);
+            work.to_remember()(Vec::new());
         }
         let mut files = Vec::new();
         while let Some(Done::Marked(way_back)) = work.take_last_done() {
@@ -125,11 +135,26 @@ mod tests {
         assert_eq!(files, Vec::from_iter((1..=MOST).rev()));
     }
 
+    /// It ends once the texts of all files are read, and a branch is switched in between.
+    #[test]
+    fn an_act_is_remembered_with_the_work_that_it_was_done_to() {
+        let disk = tempfile::tempdir().unwrap();
+        let work = CommentedWork::new(Scope::new());
+        let act = || vec![("a.txt".to_string(), Act::TakeBack(Given::default()))];
+        work.comments.set(Some(comments(disk.path(), "main")));
+        let [here, there] = [(); 2].map(|_| work.to_remember());
+        here(act());
+        assert!(work.take_last_done().is_some());
+        work.comments.set(Some(comments(disk.path(), "other")));
+        there(act());
+        assert!(work.take_last_done().is_none());
+    }
+
     #[test]
     fn a_deleted_comment_comes_back_with_the_text_that_it_was_written_on() {
         let disk = tempfile::tempdir().unwrap();
         let work = CommentedWork::new(Scope::new());
-        work.comments.set(Some(comments(disk.path())));
+        work.comments.set(Some(comments(disk.path(), "main")));
         let about = About {
             side: CommentSide::New,
             lines: 0..1,
