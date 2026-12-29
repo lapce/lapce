@@ -26,6 +26,7 @@ pub fn default_panel_order() -> PanelOrder {
             PanelKind::FileExplorer,
             PanelKind::Plugin,
             PanelKind::SourceControl,
+            PanelKind::Branches,
             PanelKind::Review,
             PanelKind::Debug,
         ],
@@ -47,6 +48,22 @@ pub fn default_panel_order() -> PanelOrder {
     );
 
     order
+}
+
+/// Puts each panel that `order` lacks where it is by default: after the one that comes before it
+/// there, if `order` has that in its own place, or else at the end.
+pub fn add_new_panels(order: &mut PanelOrder) {
+    for (position, panels) in default_panel_order() {
+        for (index, kind) in panels.iter().enumerate() {
+            if kind.position(order).is_some() {
+                continue;
+            }
+            let before = index.checked_sub(1).map(|before| panels[before]);
+            let there = order.entry(position).or_default();
+            let after = there.iter().position(|kind| Some(*kind) == before);
+            there.insert(after.map_or(there.len(), |after| after + 1), *kind);
+        }
+    }
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize, Hash, PartialEq, Eq)]
@@ -498,4 +515,48 @@ pub fn panel_position(
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        PanelKind, PanelOrder, PanelPosition, add_new_panels, default_panel_order,
+    };
+
+    #[test]
+    fn a_new_panel_comes_after_the_one_before_it() {
+        use PanelKind::*;
+        let left = |order: &PanelOrder| {
+            let panels = &order[&PanelPosition::LeftTop];
+            panels.iter().copied().collect::<Vec<_>>()
+        };
+        let with = |panels: &[PanelKind]| {
+            let mut order = default_panel_order();
+            order.insert(PanelPosition::LeftTop, panels.iter().copied().collect());
+            add_new_panels(&mut order);
+            order
+        };
+        let default = default_panel_order();
+        assert_eq!(with(&left(&default)), default);
+        let moved = with(&[Debug, SourceControl, Review, FileExplorer, Plugin]);
+        let expected =
+            [Debug, SourceControl, Branches, Review, FileExplorer, Plugin];
+        assert_eq!(left(&moved), expected);
+
+        // Source Control is somewhere else.
+        let mut order = with(&[FileExplorer, Plugin, Review, Debug]);
+        let here = order.get_mut(&PanelPosition::LeftTop).unwrap();
+        here.retain(|kind| ![SourceControl, Branches].contains(kind));
+        let right = order.entry(PanelPosition::RightTop).or_default();
+        right.push_back(SourceControl);
+        add_new_panels(&mut order);
+        assert_eq!(
+            left(&order),
+            [FileExplorer, Plugin, Review, Debug, Branches]
+        );
+
+        let mut none = PanelOrder::new();
+        add_new_panels(&mut none);
+        assert_eq!(none, default);
+    }
 }

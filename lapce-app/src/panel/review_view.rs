@@ -46,7 +46,7 @@ pub const PADDING: f64 = 10.0;
 /// A label is this much wider than its text, at its end.
 const LABEL_SLACK: f64 = 1.0;
 /// After a label, before the folder and before each count of lines: 6 from text to text.
-const GAP: f64 = 6.0 - LABEL_SLACK;
+pub(super) const GAP: f64 = 6.0 - LABEL_SLACK;
 
 /// The files that differ from a base, and what the base is.
 pub struct ReviewPanel {
@@ -237,7 +237,7 @@ impl IntoView for ReviewPanel {
 
 /// What a key does in the list of files.
 #[derive(Debug, PartialEq)]
-enum ListKey {
+pub(super) enum ListKey {
     Step(Step),
     End {
         is_first: bool,
@@ -249,7 +249,11 @@ enum ListKey {
 }
 
 /// `had_g` is whether the key before was the first "g" of two.
-fn list_key(key: &Key, modifiers: Modifiers, had_g: &Cell<bool>) -> ListKey {
+pub(super) fn list_key(
+    key: &Key,
+    modifiers: Modifiers,
+    had_g: &Cell<bool>,
+) -> ListKey {
     let is_second_g = had_g.replace(false);
     let letter = match key {
         Key::Character(letter) => letter.as_str(),
@@ -310,21 +314,21 @@ impl VirtualVector<ReviewFile> for Files {
 
 /// Something the panel says, with `more` in a paragraph of its own.
 #[derive(Clone, Debug, PartialEq)]
-struct Said {
+pub(super) struct Said {
     kind: Kind,
     text: String,
     more: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Kind {
+pub(super) enum Kind {
     Plain,
     Warning,
     Error,
 }
 
 impl Said {
-    fn new(kind: Kind, text: impl Into<String>) -> Self {
+    pub(super) fn new(kind: Kind, text: impl Into<String>) -> Self {
         Self {
             kind,
             text: text.into(),
@@ -332,7 +336,7 @@ impl Said {
         }
     }
 
-    fn more(mut self, more: impl Into<String>) -> Self {
+    pub(super) fn more(mut self, more: impl Into<String>) -> Self {
         self.more = Some(more.into());
         self
     }
@@ -373,13 +377,16 @@ fn in_place_of_list(
 }
 
 /// Shows what is said, beside the icon of its kind, and nothing where nothing is.
-struct Message {
+pub(super) struct Message {
     said: Rc<dyn Fn() -> Option<Said>>,
     config: Config,
 }
 
 impl Message {
-    fn new(said: impl Fn() -> Option<Said> + 'static, config: Config) -> Self {
+    pub(super) fn new(
+        said: impl Fn() -> Option<Said> + 'static,
+        config: Config,
+    ) -> Self {
         let said = Rc::new(said);
         Self { said, config }
     }
@@ -680,7 +687,10 @@ fn total(files: &[ReviewFile]) -> ChangedLines {
 }
 
 /// The room that [`Counts`] take, with the gap before each.
-fn counts_width(lines: &ChangedLines, width: impl Fn(&str) -> f64) -> f64 {
+pub(super) fn counts_width(
+    lines: &ChangedLines,
+    width: impl Fn(&str) -> f64,
+) -> f64 {
     [('+', lines.added), ('-', lines.removed)]
         .iter()
         .filter(|(_, count)| *count > 0)
@@ -690,13 +700,13 @@ fn counts_width(lines: &ChangedLines, width: impl Fn(&str) -> f64) -> f64 {
 
 /// The lines that were added and removed, which are never cut short. A side without any is left
 /// out.
-struct Counts {
+pub(super) struct Counts {
     lines: Rc<dyn Fn() -> Option<ChangedLines>>,
     config: Config,
 }
 
 impl Counts {
-    fn new(
+    pub(super) fn new(
         lines: impl Fn() -> Option<ChangedLines> + 'static,
         config: Config,
     ) -> Self {
@@ -898,7 +908,7 @@ struct RowWidths {
 
 /// The parts of a row that show beside its name.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct RowParts {
+pub(super) struct RowParts {
     old: bool,
     folder: bool,
     counts: bool,
@@ -906,7 +916,7 @@ struct RowParts {
 
 impl RowParts {
     /// Below this no row has counts. The line at the edge of the panel makes it 230.
-    const LEAST_FOR_COUNTS: f64 = 229.0;
+    pub(super) const LEAST_FOR_COUNTS: f64 = 229.0;
     const LEAST_OF_OLD: f64 = 40.0;
     const AFTER_ICON: f64 = 6.0;
     const BEFORE_SIGN: f64 = 7.0 - LABEL_SLACK;

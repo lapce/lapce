@@ -16,7 +16,7 @@ use crate::{
     app::{AppData, AppInfo},
     doc::DocInfo,
     editor::unified::DiffView,
-    panel::{data::PanelOrder, kind::PanelKind},
+    panel::data::{PanelOrder, add_new_panels},
     unsaved_tabs::{Tabs, UnsavedTabs},
     window::{WindowData, WindowInfo},
     window_tab::WindowTabData,
@@ -519,14 +519,7 @@ impl LapceDb {
         let panel_orders = std::fs::read_to_string(self.folder.join(PANEL_ORDERS))?;
         let mut panel_orders: PanelOrder = serde_json::from_str(&panel_orders)?;
 
-        use strum::IntoEnumIterator;
-        for kind in PanelKind::iter() {
-            if kind.position(&panel_orders).is_none() {
-                let panels =
-                    panel_orders.entry(kind.default_position()).or_default();
-                panels.push_back(kind);
-            }
-        }
+        add_new_panels(&mut panel_orders);
 
         Ok(panel_orders)
     }

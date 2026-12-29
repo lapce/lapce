@@ -115,6 +115,7 @@ use crate::{
         view::panel_container_view,
     },
     plugin::{PluginData, plugin_info_view},
+    pointer::{DoneClick, keep_back_clicks},
     quit::Leaving,
     review::{all_comments::AllComments, all_marks::AllMarks},
     settings::{settings_view, theme_color_settings_view},
@@ -198,6 +199,12 @@ pub enum AppCommand {
         folder: Option<PathBuf>,
     },
     CloseWindow(WindowId),
+    /// Goes to the window tab that has it, or opens one with review on in the window `from`. Without
+    /// that one it opens a window of its own.
+    GoToWorkspace {
+        workspace: LapceWorkspace,
+        from: Option<WindowId>,
+    },
     WindowGotFocus(WindowId),
     WindowClosed(WindowId),
     /// Quits Lapce, after a question if there is unsaved text.
@@ -225,6 +232,7 @@ pub struct AppData {
     /// What Lapce was last asked to leave for.
     pub leaving: Leaving,
     pub typing: Typing,
+    pub done_click: DoneClick,
     /// The comments in Review.
     pub comments: AllComments,
     pub marks: AllMarks,
@@ -289,6 +297,7 @@ impl AppData {
             config: scope.create_rw_signal(Arc::new(config)),
             plugin_paths,
             leaving: Rc::default(),
+            done_click: DoneClick::default(),
             typing: Typing::new(move || {
                 windows.get_untracked().values().any(WindowData::is_asked)
             }),
@@ -356,12 +365,18 @@ impl AppData {
     }
 
     pub fn new_window(&self, folder: Option<PathBuf>) {
-        self.new_window_with(folder.into_iter().collect(), Vec::new());
+        let workspaces = folder.map(LapceWorkspace::of_folder);
+        self.new_window_with(workspaces.into_iter().collect(), Vec::new(), false);
     }
 
-    /// Opens a window with a tab for each of `folders`, and `files` in that of the first one's
-    /// folder, or else in the first tab.
-    fn new_window_with(&self, folders: Vec<PathBuf>, files: Vec<PathObject>) {
+    /// Opens a window with a tab for each of `workspaces`, and `files` in that of the first one's
+    /// folder, or else in the first tab, which has review on if `is_reviewing`.
+    fn new_window_with(
+        &self,
+        mut workspaces: Vec<LapceWorkspace>,
+        files: Vec<PathObject>,
+        is_reviewing: bool,
+    ) {
         let place = self
             .active_window()
             .map(|window| {
@@ -386,24 +401,22 @@ impl AppData {
         } else {
             config
         };
-        let of_folder = |path| LapceWorkspace {
-            path,
-            ..Default::default()
+        let holds = |workspace: &LapceWorkspace| {
+            let folder = workspace.path.as_ref();
+            folder.is_some_and(|folder| files[0].path.starts_with(folder))
         };
-        let holds = |folder: &PathBuf| files[0].path.starts_with(folder);
         let active_tab = match files.is_empty() {
             true => 0,
-            false => folders.iter().position(holds).unwrap_or(0),
+            false => workspaces.iter().position(holds).unwrap_or(0),
         };
-        let mut workspaces: Vec<_> =
-            folders.into_iter().map(Some).map(of_folder).collect();
         if workspaces.is_empty() {
-            workspaces.push(of_folder(None));
+            workspaces.push(LapceWorkspace::default());
         }
         let app_data = self.clone();
         Window::open(
             move |window| {
-                app_data.app_view(
+                let id = window.id();
+                let view = app_data.app_view(
                     window,
                     WindowInfo {
                         size,
@@ -415,7 +428,16 @@ impl AppData {
                         },
                     },
                     files,
-                )
+                );
+                if is_reviewing {
+                    let windows = app_data.windows.get_untracked();
+                    let window = id.and_then(|id| windows.get(&id));
+                    if let Some(tab) = window.and_then(WindowData::active_window_tab)
+                    {
+                        tab.open_in_review();
+                    }
+                }
+                view
             },
             Some(config),
         );
@@ -445,7 +467,8 @@ impl AppData {
                     paths.into_iter().partition(|path: &PathObject| path.is_dir);
                 let folders: Vec<PathObject> = folders;
                 let folders = folders.into_iter().map(|folder| folder.path);
-                self.new_window_with(folders.collect(), files);
+                let workspaces = folders.map(LapceWorkspace::of_folder);
+                self.new_window_with(workspaces.collect(), files, false);
                 None
             }
         }
@@ -468,8 +491,47 @@ impl AppData {
         Some(window)
     }
 
+    fn go_to_workspace(&self, workspace: LapceWorkspace, from: Option<WindowId>) {
+        let Some(from) = from else {
+            self.new_window_with(vec![workspace], Vec::new(), true);
+            return;
+        };
+        let windows = self.windows.get_untracked();
+        let mut ids: Vec<_> = windows.keys().copied().collect();
+        ids.sort_by_key(|id| *id != from);
+        let is_it: [fn(&LapceWorkspace, &LapceWorkspace) -> bool; 2] =
+            [LapceWorkspace::is_at, LapceWorkspace::is_within];
+        for is_it in is_it {
+            let tab = ids.iter().find_map(|id| {
+                let tabs = windows[id].window_tabs.get_untracked();
+                let mut tabs = tabs.iter();
+                let index =
+                    tabs.position(|(_, tab)| is_it(&tab.workspace, &workspace))?;
+                Some((*id, index))
+            });
+            if let Some((id, index)) = tab {
+                windows[&id].active.set(index);
+                self.bring_forward(id);
+                return;
+            }
+        }
+        if let Some(window) = windows.get(&from) {
+            let end = false;
+            window.run_window_command(WindowCommand::NewWorkspaceTab {
+                workspace,
+                end,
+            });
+            if let Some(tab) = window.active_window_tab() {
+                tab.open_in_review();
+            }
+        }
+    }
+
     pub fn run_app_command(&self, cmd: AppCommand) {
         match cmd {
+            AppCommand::GoToWorkspace { workspace, from } => {
+                self.go_to_workspace(workspace, from);
+            }
             AppCommand::SaveApp => {
                 let db = LapceDb::global();
                 if let Err(err) = db.save_app(self) {
@@ -685,6 +747,7 @@ impl AppData {
             self.latest_release.read_only(),
             self.is_updating.read_only(),
             self.typing.clone(),
+            self.done_click.clone(),
             self.plugin_paths.clone(),
             self.app_command,
             self.comments.clone(),
@@ -721,6 +784,7 @@ impl AppData {
             windows.insert(window_id, window_data.clone());
         });
         let window_size = window_data.common.size;
+        let is_in_front = window_data.common.is_in_front;
         let position = window_data.position;
         let window_scale = window_data.window_scale;
         let app_command = window_data.app_command;
@@ -890,12 +954,16 @@ impl AppData {
         let last_focused = window_data.common.last_focused.clone();
         let complete_window_data = window_data.clone();
         let ime_allowed = window_data.common.ime_allowed;
+        let done_click = window_data.common.done_click.clone();
 
         let (typing, composing) = (self.typing.clone(), self.typing.clone());
         let capture = || EventCallbackConfig {
             phases: Phases::CAPTURE,
         };
 
+        let view = keep_back_clicks(view, move |_, press| {
+            done_click.has_also(press.state.count)
+        });
         view.window_scale(move || window_scale.get())
             .style(|s| s.focusable())
             .on_event_with_config(
@@ -947,6 +1015,7 @@ impl AppData {
             // A composition ends without a word as its window loses the keys.
             .on_event_cont(listener::WindowLostFocus, move |_, _| {
                 composing.compose(window_id, false);
+                is_in_front.set(false);
             })
             .on_event_stop(listener::KeyDown, move |cx, key_event| {
                 // floem's default for a key (Tab and Alt+arrow focus moves, Enter and Space
@@ -1102,6 +1171,7 @@ impl AppData {
                 position.set(*point);
             })
             .on_event_stop(listener::WindowGainedFocus, move |_, _| {
+                is_in_front.set(true);
                 app_command.send(AppCommand::WindowGotFocus(window_id));
             })
             .on_event_stop(listener::WindowClosed, move |_, _| {
@@ -3152,14 +3222,17 @@ fn palette_item(
                 .style(|s| s.align_items(AlignItems::CENTER).max_width_full()),
             )
         }
-        PaletteItemContent::ReviewBase { kind, .. } => {
+        PaletteItemContent::ReviewBase {
+            kind, automatic, ..
+        } => {
             let text = item.filter_text;
             let indices = item.indices;
-            let kind = match kind {
-                None => "",
-                Some(ReferenceKind::Branch) => "branch",
-                Some(ReferenceKind::RemoteBranch) => "remote branch",
-                Some(ReferenceKind::Tag) => "tag",
+            let shrink: f32 = if kind.is_none() { 1.0 } else { 0.0 };
+            let beside = match kind {
+                None => automatic.clone().unwrap_or_default(),
+                Some(ReferenceKind::Branch) => "branch".to_string(),
+                Some(ReferenceKind::RemoteBranch) => "remote branch".to_string(),
+                Some(ReferenceKind::Tag) => "tag".to_string(),
             };
             Stack::new().children(
                 Stack::new()
@@ -3170,8 +3243,10 @@ fn palette_item(
                             move || config.get().color(LapceColor::EDITOR_FOCUS),
                         )
                         .style(|s| s.min_width(0.0).margin_right(6.0)),
-                        Label::new(kind).style(move |s| {
-                            s.flex_shrink(0.0f32)
+                        Label::new(beside).style(move |s| {
+                            s.flex_shrink(shrink)
+                                .min_width(0.0)
+                                .text_ellipsis()
                                 .color(config.get().color(LapceColor::EDITOR_DIM))
                                 .selectable(false)
                         }),

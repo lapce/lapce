@@ -5,7 +5,7 @@ use floem::{
     accesskit::Role,
     event::{EventPropagation, listener},
     kurbo::{Point, Size},
-    reactive::{ReadSignal, RwSignal, SignalGet, SignalUpdate, SignalWith},
+    reactive::{Memo, ReadSignal, RwSignal, SignalGet, SignalUpdate, SignalWith},
     style::{CursorStyle, Style},
     taffy::AlignItems,
     unit::LengthAuto,
@@ -13,6 +13,7 @@ use floem::{
 };
 
 use super::{
+    branches_view::BranchesPanel,
     debug_view::debug_panel,
     global_search_view::global_search_panel,
     kind::PanelKind,
@@ -487,6 +488,9 @@ fn panel_view(
                     source_control_panel(window_tab_data.clone(), position)
                         .into_any()
                 }
+                PanelKind::Branches => {
+                    BranchesPanel::new(&window_tab_data).into_any()
+                }
                 PanelKind::Review => ReviewPanel::new(&window_tab_data).into_any(),
                 PanelKind::Plugin => {
                     plugin_panel(window_tab_data.clone(), position).into_any()
@@ -558,6 +562,20 @@ fn panel_picker(
     let dragging = window_tab_data.common.dragging;
     let is_bottom = position.is_bottom();
     let is_first = position.is_first();
+    let size = panel.size;
+    // The icons stand closer where the panel is too narrow for all.
+    let beside = Memo::new(move |_| {
+        let icons =
+            panels.with(|panels| panels.get(&position).map_or(0, |p| p.len()));
+        let width = size.with(|size| match position.is_left() {
+            true => size.left,
+            false => size.right,
+        });
+        // With its borders and the room in them.
+        let icon = config.get().ui.icon_size() as f64 + 12.0;
+        let is_tight = !is_bottom && icons as f64 * (icon + 12.0) > width;
+        if is_tight { 2.0 } else { 6.0 }
+    });
     keyed_stack(
         move || {
             panel
@@ -658,7 +676,7 @@ fn panel_picker(
                         }),
                     )),
                 )
-                .style(|s| s.padding(6.0))
+                .style(move |s| s.padding(6.0).padding_horiz(beside.get()))
         },
     )
     .style(move |s| {

@@ -71,7 +71,7 @@ fn slashed(text: &str) -> String {
 }
 
 /// The rows by name and by what is said of them, with "*" for the one that is marked.
-fn rows(outline: &str) -> Vec<String> {
+pub fn rows(outline: &str) -> Vec<String> {
     let of = |node: &str| {
         let rest = node.strip_prefix("ListBoxOption \"")?;
         let (name, rest) = rest.split_once('"')?;
@@ -205,6 +205,10 @@ pub fn a_base_is_chosen_and_there_again_after_a_restart() {
         "v1",
     ];
     lapce.wait_for("the picker", |o| names(o) == bases);
+    let outline = lapce.snapshot();
+    let automatic = subtree(&outline, "ListBoxOption \"Automatic\"").unwrap();
+    let is_main = |node: &&str| node.starts_with("Label value=\"main\"");
+    assert!(automatic.iter().any(is_main), "{automatic:?}");
     lapce.press_key("Escape", &[]);
     lapce.settle();
 
@@ -556,6 +560,8 @@ pub fn an_open_diff_follows_the_choice_and_a_restart() {
 
     let mut lapce = start(fixture);
     open_panel(&mut lapce);
+    // The work stands on "side".
+    choose(&mut lapce, "main");
     let since_main = "third.rs: renamed from first.txt, 1 added, 0 removed";
     wait_for_rows(&mut lapce, "since main", &[since_main]);
     lapce.click_node("ListBoxOption \"third.rs\"");
@@ -705,7 +711,8 @@ pub fn a_saved_order_of_the_panels_gets_the_review() {
         "its tabs are there"
     );
     use PanelKind::*;
-    let expected = vec![FileExplorer, Plugin, SourceControl, Review, Debug];
+    let expected =
+        vec![FileExplorer, Plugin, SourceControl, Branches, Review, Debug];
     assert_eq!(left(&lapce), (expected, Some((Debug, true))));
 
     let old =
@@ -718,7 +725,7 @@ pub fn a_saved_order_of_the_panels_gets_the_review() {
     std::fs::write(&orders, old).unwrap();
     let mut lapce = Lapce::start(fixture);
     lapce.settle();
-    let expected = vec![Debug, SourceControl, Review, Plugin];
+    let expected = vec![Debug, SourceControl, Branches, Review, Plugin];
     assert_eq!(left(&lapce), (expected, Some((SourceControl, true))));
     open_panel(&mut lapce);
 }

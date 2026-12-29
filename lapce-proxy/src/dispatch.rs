@@ -603,19 +603,35 @@ impl ProxyHandler for Dispatcher {
                 self.respond_rpc(id, result);
             }
             GitReferences {} => {
-                let references = self.workspace.as_deref().map(review::references);
-                let result = references.unwrap_or_else(|| Ok(Vec::new()));
-                self.respond_rpc(
-                    id,
-                    result
-                        .map(|references| ProxyResponse::GitReferences {
-                            references,
-                        })
-                        .map_err(|err| RpcError {
-                            code: 0,
-                            message: git_message(&err),
-                        }),
-                );
+                let workspace = self.workspace.clone();
+                let reviews = self.reviews.clone();
+                let proxy_rpc = self.proxy_rpc.clone();
+                // It waits for a review that is at work.
+                thread::spawn(move || {
+                    let found = workspace.as_deref().map(|workspace| {
+                        let references = review::references(workspace)?;
+                        let automatic = reviews.automatic(workspace);
+                        let automatic = automatic
+                            .inspect_err(|err| tracing::debug!("{err:?}"))
+                            .ok();
+                        Ok((references, automatic))
+                    });
+                    let result = found.unwrap_or_else(|| Ok(Default::default()));
+                    proxy_rpc.handle_response(
+                        id,
+                        result
+                            .map(|(references, automatic)| {
+                                ProxyResponse::GitReferences {
+                                    references,
+                                    automatic,
+                                }
+                            })
+                            .map_err(|err: anyhow::Error| RpcError {
+                                code: 0,
+                                message: git_message(&err),
+                            }),
+                    );
+                });
             }
             TerminalInFront { term_id } => {
                 let answer = self.terminals.get(&term_id).map(|it| it.in_front());
