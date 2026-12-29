@@ -17,6 +17,7 @@ use std::{
 
 use floem::reactive::{SignalGet, SignalWith};
 use floem::window::WindowId;
+use lapce_app::command::LapceWorkbenchCommand;
 use lapce_rpc::core::CoreRpcHandler;
 use serde_json::{Value, json};
 
@@ -742,6 +743,19 @@ impl Lapce {
         }
         self.settle();
         self.press_key("Enter", &[]);
+        self.settle();
+    }
+
+    /// Runs "Go to Location" in the active window. Headless without the palette, where its letters
+    /// take a second of processor time.
+    pub fn go_to_location(&mut self) {
+        if self.backend == Backend::Window {
+            return self.run_command("Go to Location");
+        }
+        self.with_app(|app| {
+            let tab = app.active_window_tab().expect("a window tab");
+            tab.run_workbench_command(LapceWorkbenchCommand::GoToLocation, None);
+        });
         self.settle();
     }
 
