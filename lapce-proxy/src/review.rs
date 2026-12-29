@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
     },
     thread,
     time::{Duration, Instant, SystemTime},
@@ -24,17 +24,20 @@ use lapce_rpc::{
     core::{CoreNotification, CoreRpcHandler},
     source_control::{
         ChangedLines, FileDiff, INDEX, PieceOfWork, Reference, ReferenceKind,
-        Review, ReviewBase, ReviewError, ReviewFile, ReviewText, TextIds, text_id,
-        text_id_of,
+        Review, ReviewBase, ReviewError, ReviewFile, ReviewText, StandsOn, TextIds,
+        WorkName, text_id, text_id_of,
     },
 };
-use parking_lot::Mutex;
+use parking_lot::{Mutex, MutexGuard};
 
 use crate::dispatch::{
     COMPARED_AT_MOST, WorkspaceRepository, git_message, has_no_head, id_in_version,
     index_entry, is_taken_as_unchanged,
 };
-use crate::piece_of_work::piece_of_work;
+use crate::{
+    all_work::{Looker, Settled, commit_named, fork_point},
+    piece_of_work::{name_of, piece_of_work},
+};
 
 /// The lines of a file with more bytes than this on a side are not counted.
 pub(crate) const LARGEST_COUNTED: i64 = 2_000_000;
@@ -51,6 +54,8 @@ pub struct Reviews {
     /// How many looks have been asked for.
     looks: AtomicU64,
     work: Mutex<Work>,
+    /// How many wait for that.
+    waiting: AtomicUsize,
 }
 
 #[derive(Default, Clone)]
@@ -67,13 +72,28 @@ struct Wanted {
 /// The files that have comments, each with the id of its text on disk.
 type Texts = Vec<(String, Option<String>)>;
 
+/// An answer, for which time the app had asked.
+type Told = Option<(u64, Result<Review, ReviewError>, Texts)>;
+
+/// What the work stands on, as it was found last.
+struct Found {
+    on: StandsOn,
+    /// The name of the work then.
+    name: WorkName,
+    /// The last HEAD that was seen to go on from there.
+    head: Option<Oid>,
+}
+
 #[derive(Default)]
 struct Work {
     /// What the app was told last, for which time it had asked.
-    told: Option<(u64, Result<Review, ReviewError>, Texts)>,
+    told: Told,
     told_work: Option<(u64, Option<PieceOfWork>)>,
     ids: Ids,
     partings: Partings,
+    stands_on: Option<Found>,
+    /// Finds that.
+    looker: Option<Looker>,
     seen: Seen,
     /// Since when each look has failed.
     failing: Option<Instant>,
@@ -109,7 +129,7 @@ impl Reviews {
     /// than it was told last.
     pub fn look(self: &Arc<Self>, workspace: &Path, core_rpc: &CoreRpcHandler) {
         let look = self.looks.fetch_add(1, Ordering::SeqCst) + 1;
-        let mut work = self.work.lock();
+        let mut work = self.lock_work();
         // One that was asked for since waits for the lock, and sees all that this one would.
         if self.looks.load(Ordering::SeqCst) != look {
             return;
@@ -166,23 +186,69 @@ impl Reviews {
             work.failing = None;
         }
         let told = Some((wanted.times, review, texts));
-        if work.told == told {
+        if work.told != told
+            && !self.tell(wanted.times, base.clone(), &told, core_rpc)
+        {
             return;
         }
+        work.told = told;
+        if base != ReviewBase::Automatic {
+            return;
+        }
+        // It is told before, as this can take a while. Whoever waits comes first.
+        let is_waited_for = || self.waiting.load(Ordering::SeqCst) > 0;
+        loop {
+            match work.settle(&is_waited_for) {
+                Some(false) => return,
+                Some(true) => break,
+                None => {}
+            }
+            MutexGuard::unlock_fair(work);
+            if self.looks.load(Ordering::SeqCst) != look {
+                return;
+            }
+            work = self.lock_work();
+        }
+        drop(work);
+        self.look(workspace, core_rpc);
+    }
+
+    fn lock_work(&self) -> MutexGuard<'_, Work> {
+        self.waiting.fetch_add(1, Ordering::SeqCst);
+        let work = self.work.lock();
+        self.waiting.fetch_sub(1, Ordering::SeqCst);
+        work
+    }
+
+    /// The name of what [`ReviewBase::Automatic`] comes to.
+    pub(crate) fn automatic(&self, workspace: &Path) -> Result<String> {
+        let mut work = self.lock_work();
+        let files = WorkspaceRepository::of(workspace)?;
+        let on = work.automatic(workspace, &files.repo)?;
+        Ok(on.map_or_else(|| "HEAD".to_string(), |on| on.short))
+    }
+
+    /// Whether the app still wants what it had asked for as the one of these `times`.
+    fn tell(
+        &self,
+        times: u64,
+        base: ReviewBase,
+        told: &Told,
+        core_rpc: &CoreRpcHandler,
+    ) -> bool {
         // Held until it is told, so that nothing comes for a base the app has left.
         let now = self.wanted.lock();
-        if now.times != wanted.times {
-            return;
+        if now.times != times {
+            return false;
         }
-        if let Some((_, review, texts)) = &told {
+        if let Some((_, review, texts)) = told {
             core_rpc.notification(CoreNotification::Review {
                 base,
                 review: review.clone(),
                 texts: texts.clone(),
             });
         }
-        drop(now);
-        work.told = told;
+        true
     }
 
     /// Looks again after `pause`, if none has looked since `look`.
@@ -414,9 +480,23 @@ fn review(
             told(err)
         }
     })?;
-    let found = find_base(&files.repo, base, &mut work.partings)
-        .map_err(|err| told(err.into()))?;
-    let Found {
+    let found = match base {
+        ReviewBase::Named(name) => find_named(&files.repo, name, &mut work.partings),
+        ReviewBase::Automatic => {
+            let found = work.automatic(workspace, &files.repo);
+            found.map(|on| {
+                let on = on.ok_or_else(|| "HEAD".to_string())?;
+                let commit = on.commit.map(|commit| Oid::from_str(&commit));
+                Ok(Base {
+                    name: on.short,
+                    commit: commit.transpose().map_err(|err| err.to_string())?,
+                    is_related: true,
+                })
+            })
+        }
+    };
+    let found = found.map_err(told)?;
+    let Base {
         name,
         commit,
         is_related,
@@ -430,35 +510,86 @@ fn review(
     })
 }
 
-/// Where HEAD parts from other commits, by HEAD and the other. This holds for as long as the two
-/// are what they are.
+impl Work {
+    /// What the work stands on. While HEAD goes on from there this is as it was found last, and
+    /// [`Self::settle`] tells of another: a look at all branches takes longer than all the rest where
+    /// there are many.
+    fn automatic(
+        &mut self,
+        workspace: &Path,
+        repo: &Repository,
+    ) -> Result<Option<StandsOn>> {
+        let name = name_of(repo)?;
+        let head = repo.head().ok().and_then(|head| head.target());
+        if let Some(found) = &mut self.stands_on
+            && found.name == name
+            && head.is_some()
+            && (found.head == head || goes_on_from(repo, &found.on, head))
+        {
+            found.head = head;
+            return Ok(Some(found.on.clone()));
+        }
+        let looker = self.looker.get_or_insert_with(|| Looker::new(workspace));
+        let on = looker.stands_on()?;
+        self.stands_on = on.clone().map(|on| Found {
+            on,
+            name,
+            head: None,
+        });
+        Ok(on)
+    }
+
+    /// Whether the work stands on something else than it was taken to. None if it stopped before that
+    /// was found out.
+    fn settle(&mut self, is_to_stop: &dyn Fn() -> bool) -> Option<bool> {
+        let (Some(looker), Some(found)) = (&mut self.looker, &mut self.stands_on)
+        else {
+            return Some(false);
+        };
+        Some(match looker.settle(is_to_stop) {
+            Ok(Settled::Stopped) => return None,
+            Ok(Settled::On(Some(now))) if now != found.on => {
+                found.on = now;
+                found.head = None;
+                true
+            }
+            Ok(_) => false,
+            Err(err) => {
+                tracing::error!("{err:?}");
+                false
+            }
+        })
+    }
+}
+
+fn goes_on_from(repo: &Repository, on: &StandsOn, head: Option<Oid>) -> bool {
+    let commit = on.commit.as_ref().and_then(|id| Oid::from_str(id).ok());
+    commit.zip(head).is_some_and(|(commit, head)| {
+        commit == head || repo.graph_descendant_of(head, commit) == Ok(true)
+    })
+}
+
+/// Where the work of HEAD began, by HEAD and the other branch with its last commit. This holds for as
+/// long as these are what they are.
 #[derive(Default)]
 struct Partings {
-    known: HashMap<(Oid, Oid), Option<Parting>>,
+    known: HashMap<(Oid, String, Oid), Option<Oid>>,
     #[cfg(test)]
     found: usize,
 }
 
-#[derive(Clone, Copy)]
-struct Parting {
-    /// A last commit that both have.
-    commit: Oid,
-    /// How many commits HEAD has and the other lacks.
-    lacks: usize,
-}
-
-struct Found {
+struct Base {
     name: String,
     commit: Option<Oid>,
     is_related: bool,
 }
 
-/// What `base` comes to, or its name if git does not know that.
-fn find_base(
+/// What the branch `name` comes to, or that name if git does not know it.
+fn find_named(
     repo: &Repository,
-    base: &ReviewBase,
+    name: &str,
     partings: &mut Partings,
-) -> Result<Result<Found, String>, git2::Error> {
+) -> Result<Result<Base, String>> {
     let head = match repo.head() {
         Ok(head) => Some(head.peel_to_commit()?.id()),
         Err(err)
@@ -469,82 +600,35 @@ fn find_base(
         {
             None
         }
-        Err(err) => return Err(err),
+        Err(err) => return Err(err.into()),
     };
-    let before = std::mem::take(&mut partings.known);
-    let mut part_from = |tip: Oid| {
-        let Some(head) = head else {
-            return Ok(None);
-        };
-        let parting = match before.get(&(head, tip)) {
-            Some(parting) => *parting,
-            None => {
-                #[cfg(test)]
-                {
-                    partings.found += 1;
-                }
-                parting(repo, head, tip)?
-            }
-        };
-        partings.known.insert((head, tip), parting);
-        Ok::<_, git2::Error>(parting)
-    };
-    let of_head = |name: &str| Found {
+    let found = |commit: Option<Oid>, is_related| Base {
         name: name.to_string(),
-        commit: head,
-        is_related: true,
-    };
-
-    let ReviewBase::Named(name) = base else {
-        let mut nearest: Option<(String, Parting)> = None;
-        for (name, tip) in default_branches(repo)? {
-            let Some(parting) = part_from(tip)? else {
-                continue;
-            };
-            let is_nearer = nearest
-                .as_ref()
-                .is_none_or(|(_, nearest)| parting.lacks < nearest.lacks);
-            if is_nearer {
-                nearest = Some((name, parting));
-            }
-        }
-        return Ok(Ok(match nearest {
-            Some((name, parting)) => Found {
-                name,
-                commit: Some(parting.commit),
-                is_related: true,
-            },
-            None => of_head("HEAD"),
-        }));
+        commit,
+        is_related,
     };
     if head.is_none() && name == "HEAD" {
-        return Ok(Ok(of_head(name)));
+        return Ok(Ok(found(None, true)));
     }
-    let tip = repo
-        .revparse_single(name)
-        .and_then(|object| object.peel_to_commit());
-    match tip {
-        Ok(tip) => {
-            let parting = part_from(tip.id())?;
-            Ok(Ok(Found {
-                name: name.clone(),
-                commit: Some(parting.map_or(tip.id(), |parting| parting.commit)),
-                is_related: parting.is_some(),
-            }))
+    let Some((full, tip)) = commit_named(repo, name) else {
+        return Ok(Err(name.to_string()));
+    };
+    let Some(head) = head else {
+        return Ok(Ok(found(Some(tip), false)));
+    };
+    let key = (head, full, tip);
+    let parting = match partings.known.get(&key) {
+        Some(parting) => *parting,
+        None => {
+            #[cfg(test)]
+            {
+                partings.found += 1;
+            }
+            fork_point(repo, head, &key.1, tip)?
         }
-        Err(err)
-            if matches!(
-                err.code(),
-                ErrorCode::NotFound
-                    | ErrorCode::InvalidSpec
-                    | ErrorCode::Ambiguous
-                    | ErrorCode::Peel
-            ) =>
-        {
-            Ok(Err(name.clone()))
-        }
-        Err(err) => Err(err),
-    }
+    };
+    partings.known = HashMap::from([(key, parting)]);
+    Ok(Ok(found(Some(parting.unwrap_or(tip)), parting.is_some())))
 }
 
 /// The local branches, those of the remotes, and the tags. A remote's HEAD is but another name of
@@ -587,37 +671,6 @@ pub(crate) fn references(workspace: &Path) -> Result<Vec<Reference>> {
 pub(crate) fn is_no_repository(err: &anyhow::Error) -> bool {
     let git = err.downcast_ref::<git2::Error>();
     git.is_some_and(|err| err.code() == ErrorCode::NotFound)
-}
-
-/// None for two that have no commit in common.
-fn parting(
-    repo: &Repository,
-    head: Oid,
-    tip: Oid,
-) -> Result<Option<Parting>, git2::Error> {
-    match repo.merge_base(head, tip) {
-        Ok(commit) => Ok(Some(Parting {
-            commit,
-            lacks: repo.graph_ahead_behind(head, tip)?.0,
-        })),
-        Err(err) if err.code() == ErrorCode::NotFound => Ok(None),
-        Err(err) => Err(err),
-    }
-}
-
-/// The branches that can be the default one, but for the one that is checked out, each with its last
-/// commit.
-fn default_branches(repo: &Repository) -> Result<Vec<(String, Oid)>, git2::Error> {
-    let checked_out = repo
-        .find_reference("HEAD")
-        .ok()
-        .and_then(|head| Some(head.symbolic_target().ok()??.to_string()));
-    let mut found = all_default_branches(repo)?;
-    found.retain(|(name, ..)| checked_out.as_ref() != Some(name));
-    Ok(found
-        .into_iter()
-        .map(|(_, short, tip)| (short, tip))
-        .collect())
 }
 
 /// The branches that can be the default one: those that the remotes say are theirs, and those with a
@@ -1662,6 +1715,18 @@ fn index_of_the_disk(
     Ok((index, has_kept))
 }
 
+/// The review of a workspace by what it stands on, once all of that is found out.
+#[cfg(test)]
+pub(crate) fn settled(workspace: &Path) -> Review {
+    let mut work = Work::default();
+    let automatic = ReviewBase::Automatic;
+    let first = review(workspace, &automatic, &mut work).unwrap();
+    let has_changed = work.settle(&|| false).unwrap();
+    let last = review(workspace, &automatic, &mut work).unwrap();
+    assert!(has_changed || first == last, "{first:?} {last:?}");
+    last
+}
+
 #[cfg(test)]
 mod tests {
     use std::{
@@ -1692,6 +1757,7 @@ mod tests {
         WorkspaceRepository, is_converted, references, review, review_texts,
     };
     use crate::{
+        all_work::{Looker, Settled},
         dispatch::{git_without_upkeep, leave_out_settings_of_the_user},
         piece_of_work::tests::{assert_is_as_before, contents},
     };
@@ -1770,7 +1836,13 @@ mod tests {
         }
 
         fn review(&mut self, base: &ReviewBase) -> Result<Review, ReviewError> {
-            review(self.folder.path(), base, &mut self.work)
+            let first = review(self.folder.path(), base, &mut self.work);
+            match *base == ReviewBase::Automatic
+                && self.work.settle(&|| false).unwrap()
+            {
+                true => review(self.folder.path(), base, &mut self.work),
+                false => first,
+            }
         }
 
         #[track_caller]
@@ -2851,6 +2923,153 @@ mod tests {
         assert_eq!(repo.against("refs/tags/a-tag").files.len(), 1);
     }
 
+    /// What a branch has done is looked for in many commits of the default one.
+    #[test]
+    fn what_is_asked_for_meanwhile_does_not_wait_until_all_is_found() {
+        let repo = Repo::with(&["a.txt"]);
+        repo.git(&["checkout", "-q", "-b", "work"]);
+        repo.commit("work");
+        repo.git(&["checkout", "-q", "main"]);
+        for n in 0..5 {
+            repo.commit(&format!("main {n}"));
+        }
+        repo.git(&["checkout", "-q", "work"]);
+        let folder = repo.folder.path();
+        let (reading, reads) = mpsc::channel();
+        let (go_on, waits) = mpsc::channel::<()>();
+        let mut looker = Looker::new(folder);
+        // Each commit waits for a word, till there is nobody to say it.
+        looker.reads = Some(Box::new(move || {
+            reading.send(()).ok();
+            waits.recv().ok();
+        }));
+        let reviews = Arc::new(Reviews::default());
+        reviews.work.lock().looker = Some(looker);
+        reviews.want(Some(ReviewBase::Automatic));
+        let core_rpc = CoreRpcHandler::new();
+        let next = || {
+            let left = Duration::from_secs(20);
+            loop {
+                let heard = core_rpc.rx().recv_timeout(left).expect("a review");
+                if let CoreRpc::Notification(heard) = heard
+                    && let CoreNotification::Review { review, .. } = *heard
+                {
+                    return review.unwrap();
+                }
+            }
+        };
+        let is_waited_for = || {
+            let end = Instant::now() + Duration::from_secs(20);
+            while reviews.waiting.load(Ordering::SeqCst) == 0 {
+                assert!(Instant::now() < end, "nobody waits");
+                thread::yield_now();
+            }
+        };
+        thread::scope(|scope| {
+            // It goes with the closure, also where that fails, and all end then.
+            let go_on = go_on;
+            let look = || reviews.look(folder, &core_rpc);
+            scope.spawn(look);
+            let first = next();
+            reads.recv_timeout(Duration::from_secs(20)).unwrap();
+            fs::write(folder.join("new.txt"), "new\n").unwrap();
+            scope.spawn(look);
+            is_waited_for();
+            go_on.send(()).unwrap();
+            let now = next();
+            assert_eq!(now.files.len(), first.files.len() + 1);
+
+            reads.recv_timeout(Duration::from_secs(20)).unwrap();
+            let base = scope.spawn(|| reviews.automatic(folder).unwrap());
+            is_waited_for();
+            go_on.send(()).unwrap();
+            assert_eq!(base.join().unwrap(), "main");
+            reads.recv_timeout(Duration::from_secs(20)).unwrap();
+        });
+        // It went on after each of them, and read none twice.
+        assert_eq!(reads.try_iter().count(), 4);
+        let mut work = reviews.work.lock();
+        let looker = work.looker.as_mut().unwrap();
+        assert!(matches!(looker.settle(&|| true), Ok(Settled::On(Some(_)))));
+    }
+
+    /// A file is written while git reads it, before it is found out that `main` has the work of `low`.
+    #[test]
+    fn a_look_that_fails_meanwhile_is_made_again_and_all_is_found() {
+        let repo = Repo::with(&["a.txt"]);
+        repo.git(&["checkout", "-q", "-b", "low"]);
+        repo.write("low.txt", "low\n");
+        repo.commit("low");
+        repo.git(&["checkout", "-q", "-b", "high"]);
+        repo.write("high.txt", "high\n");
+        repo.commit("high");
+        repo.git(&["checkout", "-q", "main"]);
+        repo.git(&["merge", "-q", "--squash", "low"]);
+        for n in 0..5 {
+            repo.commit(&format!("main {n}"));
+        }
+        repo.git(&["checkout", "-q", "high"]);
+        let folder = repo.folder.path();
+        let (reading, reads) = mpsc::channel();
+        let (go_on, waits) = mpsc::channel::<()>();
+        let mut looker = Looker::new(folder);
+        looker.reads = Some(Box::new(move || {
+            reading.send(()).ok();
+            waits.recv().ok();
+        }));
+        let reviews = Arc::new(Reviews::default());
+        reviews.work.lock().looker = Some(looker);
+        reviews.want(Some(ReviewBase::Automatic));
+        let core_rpc = CoreRpcHandler::new();
+        let left = Duration::from_secs(20);
+        let next = || loop {
+            let heard = core_rpc.rx().recv_timeout(left).expect("a review");
+            if let CoreRpc::Notification(heard) = heard
+                && let CoreNotification::Review { review, .. } = *heard
+            {
+                let review = review.unwrap();
+                let names = review
+                    .files
+                    .iter()
+                    .map(|file| file_name(file.diff.path()).to_string());
+                break (review.base, names.collect::<Vec<_>>());
+            }
+        };
+        let wait_until = |is_so: &dyn Fn() -> bool| {
+            let end = Instant::now() + left;
+            while !is_so() {
+                assert!(Instant::now() < end, "it does not come");
+                thread::yield_now();
+            }
+        };
+        let told = |base: &str, names: &[&str]| {
+            let names = names.iter().map(|name| name.to_string());
+            (base.to_string(), names.collect::<Vec<_>>())
+        };
+        thread::scope(|scope| {
+            // It goes with the closure, also where that fails, and all end then.
+            let go_on = go_on;
+            let look = || reviews.look(folder, &core_rpc);
+            scope.spawn(look);
+            assert_eq!(next(), told("low", &["high.txt"]));
+            reads.recv_timeout(left).unwrap();
+            let index = folder.join(".git/index");
+            let as_it_was = fs::read(&index).unwrap();
+            fs::write(&index, "no index").unwrap();
+            fs::write(folder.join("new.txt"), "new\n").unwrap();
+            let failing = scope.spawn(look);
+            wait_until(&|| reviews.waiting.load(Ordering::SeqCst) > 0);
+            go_on.send(()).unwrap();
+            failing.join().unwrap();
+            assert_eq!(reviews.work.lock().failed, 1, "a look failed");
+            // Nothing asks for another look.
+            fs::write(&index, as_it_was).unwrap();
+        });
+        assert_eq!(next(), told("low", &["high.txt", "new.txt"]));
+        let all = ["high.txt", "low.txt", "new.txt"];
+        assert_eq!(next(), told("main", &all));
+    }
+
     /// The name and the commit that automatic comes to.
     #[track_caller]
     fn assert_automatic(repo: &mut Repo, name: &str, commit: &str, when: &str) {
@@ -2887,7 +3106,9 @@ mod tests {
         repo.commit("work");
         assert_automatic(&mut repo, "origin/main", "work~1", "main is stale");
         repo.git(&["checkout", "-q", "--detach"]);
-        assert_automatic(&mut repo, "origin/main", "work~1", "detached");
+        let detached = "detached at a branch";
+        assert_automatic(&mut repo, "origin/main", "work~1", detached);
+        repo.git(&["checkout", "-q", "work"]);
         repo.git(&["branch", "-f", "main", "HEAD~1"]);
         assert_automatic(&mut repo, "origin/main", "work~1", "a tie");
         repo.commit("more");

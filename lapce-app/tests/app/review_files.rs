@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use floem::{
     kurbo::Vec2,
-    reactive::{SignalGet, SignalUpdate, SignalWith},
+    reactive::{Effect, SignalGet, SignalUpdate, SignalWith},
     views::editor::{core::cursor::CursorAffinity, visual_line::VLine},
 };
 use lapce_app::{
@@ -30,6 +30,7 @@ use crate::{
         active_editor_text, git_in, read_first_tab, resized_window_layout, restart,
         with_first_tab, write_from_outside,
     },
+    unified::seat,
 };
 
 /// 200 lines, with other ones at 20 and 150 if it `is_changed`.
@@ -1244,4 +1245,73 @@ pub fn a_file_opens_in_review_in_the_split_it_would_open_in_without() {
         (active, files[0].join(" ")),
         (0, "a.txt* b.txt*".to_string())
     );
+}
+
+/// The work stands on another branch, which goes on, is made anew, is merged and is deleted.
+pub fn a_text_stays_as_it_is_read_while_the_branch_below_changes() {
+    let with = |lines: &[usize]| {
+        let line = |n: usize| match lines.contains(&n) {
+            true => format!("a.txt new {n}\n"),
+            false => format!("a.txt {n}\n"),
+        };
+        (1..=200).map(line).collect::<String>()
+    };
+    let fixture = Fixture::new().file("a.txt", &with(&[])).git("main", &[]);
+    let folder = fixture.workspace().to_path_buf();
+    for (branch, lines) in [("low", &[20][..]), ("high", &[20, 150])] {
+        git_in(&folder, &["checkout", "-q", "-b", branch]);
+        std::fs::write(folder.join("a.txt"), with(lines)).unwrap();
+        git_in(&folder, &["commit", "-q", "-a", "-m", branch]);
+    }
+    let git = |args: &[&str]| git_in(&folder, args).trim().to_string();
+    // As it is done in another worktree.
+    let set = |branch: &str, tree: &str, parents: &[&str]| {
+        let mut args = vec!["commit-tree", tree, "-m", "more"];
+        parents.iter().for_each(|of| args.extend(["-p", of]));
+        let commit = git(&args);
+        git(&["branch", "-q", "-f", branch, &commit]);
+    };
+    let mut lapce = start(fixture);
+    turn_on(&mut lapce);
+    wait_for_the_answer(&mut lapce);
+    go_to(&mut lapce, "a.txt", Some(150), true);
+    wait_for_kind(&mut lapce, "a.txt", true);
+    let first = seat(&lapce);
+    let mut step = |what: &'static str, base: &'static str, changes: usize| {
+        // The review that has it is of after the step.
+        std::fs::write(folder.join(what), "").unwrap();
+        lapce.wait_until_app(what, move |lapce| {
+            read_first_tab(lapce, move |tab| {
+                let Some(Ok(review)) = Effect::untrack(|| tab.review.review())
+                else {
+                    return false;
+                };
+                let has_it =
+                    review.files.iter().any(|f| f.diff.path().ends_with(what));
+                let (rows, _) = active(tab).diff_rows().unwrap();
+                let count = rows.with_untracked(|rows| rows.changes().count());
+                has_it && review.base == base && count == changes
+            })
+        });
+        lapce.settle();
+        let now = seat(&lapce);
+        assert_eq!((now.side, now.line), (first.side, first.line), "{what}");
+        if changes == 1 {
+            assert!((now.y - first.y).abs() < 1.5, "{what}: {now:?} {first:?}");
+        }
+    };
+    step("begun", "low", 1);
+    set("low", "low^{tree}", &["low"]);
+    step("goes on", "low", 1);
+    git(&["branch", "-q", "-f", "low", "high~1"]);
+    set("low", "low^{tree}", &["main"]);
+    step("made anew", "low", 1);
+    git(&["branch", "-q", "-f", "low", "high~1"]);
+    set("main", "low^{tree}", &["main", "low"]);
+    step("merged", "main", 1);
+    git(&["branch", "-q", "-D", "low"]);
+    step("deleted", "main", 1);
+    // It was not merged after all.
+    git(&["branch", "-q", "-f", "main", "main~1"]);
+    step("taken back", "main", 2);
 }

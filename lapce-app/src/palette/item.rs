@@ -137,6 +137,8 @@ pub enum PaletteItemContent {
     ReviewBase {
         base: ReviewBase,
         kind: Option<ReferenceKind>,
+        /// What an automatic one comes to.
+        automatic: Option<String>,
     },
     TerminalProfile {
         name: String,
