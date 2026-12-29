@@ -1355,3 +1355,21 @@ pub fn an_emptied_file_can_be_typed_in_beside_its_old_text() {
     assert_eq!(note(&lapce), None);
     assert_eq!(lapce.document_text("gone.txt").as_deref(), Some("x"));
 }
+
+/// However often it is said.
+pub fn a_command_that_would_edit_beside_the_text_says_so_in_one_box() {
+    let mut lapce = start(crate::review_files::files(&["a.txt"], &[]));
+    turn_on(&mut lapce);
+    read_first_tab(&lapce, |tab| {
+        tab.common.focus.set(Focus::Panel(PanelKind::FileExplorer));
+    });
+    lapce.settle();
+    for _ in 0..3 {
+        with_first_tab(&mut lapce, |tab| {
+            let commands = tab.common.internal_command;
+            commands.send(InternalCommand::RefuseEdit);
+        });
+        lapce.settle();
+        assert_eq!(crate::tests::messages(&lapce), [ReadOnly::InReview.words()]);
+    }
+}

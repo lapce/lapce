@@ -13,7 +13,11 @@ use lapce_app::{
     caret_note::{CaretNote, ReadOnly, Why},
     command::WindowCommand,
     db::LapceDb,
-    editor::{diff_rows::Side, location::EditorLocation, unified::DiffView},
+    editor::{
+        diff_rows::{Place, Side},
+        location::EditorLocation,
+        unified::DiffView,
+    },
     review::{
         all_comments::WorkComments,
         comment::{About, Comment, CommentSide},
@@ -23,8 +27,8 @@ use lapce_app::{
     window_tab::Focus,
 };
 use lapce_core::{
-    buffer::rope_text::RopeText, cursor::CursorAffinity, editor::EditType,
-    selection::Selection,
+    buffer::rope_text::RopeText, command::EditCommand, cursor::CursorAffinity,
+    editor::EditType, selection::Selection,
 };
 use lapce_rpc::source_control::ReviewFile;
 
@@ -34,7 +38,8 @@ use crate::{
     driver::{Fixture, Lapce, bounds, count_nodes, find_node, nodes, subtree},
     edit_menu::{clipboard, set_clipboard},
     review_files::{
-        files, go_to, line_height, turn_off, wait_for_kind, wait_for_the_answer,
+        files, first_line, go_to, line_height, turn_off, wait_for_kind,
+        wait_for_the_answer,
     },
     review_on::{active, has_words, note, start, turn_on},
     tests::{
@@ -1354,7 +1359,6 @@ pub fn a_comment_on_a_file_that_is_deleted_since_is_on_its_old_text() {
     assert_eq!(rows_of_boxes(&lapce)[0].0, 22);
 }
 
-/// Over the text of a comment.
 /// The file turns into its difference then, with another field for the comment.
 pub fn a_box_keeps_its_selection_as_an_agent_changes_its_file() {
     let mut lapce = start(files(&["a.txt"], &["one.txt", "two.txt"]));
@@ -1387,6 +1391,33 @@ pub fn a_box_keeps_its_selection_as_an_agent_changes_its_file() {
     }
 }
 
+/// The box shows them no more, so they do not come back as it closes.
+pub fn letters_composed_as_an_agent_changes_the_file_go_with_their_field() {
+    let mut lapce = start(files(&["a.txt"], &["one.txt"]));
+    turn_on(&mut lapce);
+    wait_for_the_answer(&mut lapce);
+    wait_for_the_work(&mut lapce);
+    go_to(&mut lapce, "one.txt", Some(100), true);
+    wait_for_kind(&mut lapce, "one.txt", false);
+    press(&mut lapce, "c");
+    lapce.type_text("why");
+    compose(&mut lapce, "ni");
+    let now = format!("first\n{}", text_of_a(&lapce));
+    write_from_outside(&mut lapce, "one.txt", &now);
+    wait_for_kind(&mut lapce, "one.txt", true);
+    lapce.wait_until_app("the box", |lapce| count_of_boxes(lapce) == 1);
+    lapce.settle();
+    press(&mut lapce, "ArrowLeft");
+    with_first_tab(&mut lapce, |tab| tab.common.commented.close());
+    assert_eq!(texts(&lapce), ["why"]);
+    // The new field composes as the one before it.
+    press(&mut lapce, "c");
+    compose(&mut lapce, "ni");
+    with_first_tab(&mut lapce, |tab| tab.common.commented.close());
+    assert_eq!(texts(&lapce), ["whyni"]);
+}
+
+/// Over the text of a comment.
 pub fn a_box_tells_its_lines_and_what_the_first_one_was() {
     let mut lapce = in_review(files(&["a.txt"], &[]));
     put(&mut lapce, DiffView::SideBySide, Side::Right, 17);
@@ -2088,4 +2119,214 @@ pub fn a_double_click_on_a_line_with_a_comment_does_not_open_that() {
         press(&mut lapce, "Escape");
         pass_time(&mut lapce, 1000);
     }
+}
+
+/// Two comments of the new side, with one line more that both sides have between them. Beside each
+/// box the old side has an empty place, and the lower one comes under the pointer as the first press
+/// of a double click closes the upper box.
+pub fn a_double_click_goes_on_in_the_empty_place_beside_a_box() {
+    let mut lapce = in_review(files(&["a.txt"], &[]));
+    resized_window_layout(&mut lapce, 1200, 1000);
+    for line in [19, 18] {
+        put(&mut lapce, DiffView::SideBySide, Side::Right, line);
+        press(&mut lapce, "c");
+        lapce.type_text("one");
+        if line == 19 {
+            press(&mut lapce, "Escape");
+        }
+    }
+    // There is nothing above to scroll to.
+    with_first_tab(&mut lapce, |tab| {
+        active(tab).scroll_to().set(Some(Vec2::ZERO))
+    });
+    lapce.settle();
+    assert!(is_open(&lapce));
+    let (x, y) = read_first_tab(&lapce, |tab| {
+        let left = active_diff(tab).left;
+        let height = line_height(&left);
+        let row = left.drawn_row(RVLine::new(18, 0)).unwrap() as f64;
+        let origin = left.window_origin().get_untracked();
+        let y = row * height - left.viewport().get_untracked().y0;
+        (origin.x + 55.0, origin.y + y + height / 2.0)
+    });
+    lapce.click_at(x, y);
+    lapce.settle();
+    assert!(!is_open(&lapce));
+    let place = read_first_tab(&lapce, move |tab| {
+        let left = active_diff(tab).left;
+        let (rows, side) = left.diff_rows().unwrap();
+        let y = y - left.window_origin().get_untracked().y;
+        let y = y + left.viewport().get_untracked().y0;
+        let row = (y / line_height(&left)) as usize;
+        rows.with_untracked(|rows| rows.at(side, row))
+    });
+    assert!(matches!(place, Place::Comment { .. }), "{place:?}");
+    lapce.click_at(x, y);
+    lapce.settle();
+    assert!(!is_open(&lapce));
+    let word = ("a.txt 19".to_string(), "19".to_string());
+    assert_eq!(selected(&lapce), word);
+    set_clipboard(&lapce, "before");
+    lapce.press_command_key("c", &[]);
+    lapce.settle();
+    assert_eq!(clipboard(&lapce), "19");
+}
+
+/// The lines that come into sight above it go up out of the view.
+pub fn the_row_of_the_caret_stays_as_a_box_opens_beside_hidden_lines() {
+    let mut lapce = in_review(files(&["a.txt"], &[]));
+    for view in [DiffView::SideBySide, DiffView::Unified] {
+        show_as(&mut lapce, view);
+        for line in [17, 147] {
+            put(&mut lapce, view, Side::Right, line);
+            let before = seat(&lapce);
+            press(&mut lapce, "c");
+            assert!(is_open(&lapce));
+            let now = seat(&lapce);
+            assert_eq!(now.line, line);
+            assert!(
+                (now.y - before.y).abs() < 1.5,
+                "{view:?}: {before:?} {now:?}"
+            );
+            lapce.type_text("one");
+            press(&mut lapce, "Escape");
+            let id = kept(&lapce).pop().unwrap().id;
+            read_first_tab(&lapce, move |tab| {
+                tab.review.comments().unwrap().change(&id, Comment::delete);
+            });
+            lapce.settle();
+        }
+    }
+}
+
+/// The row that stayed as a box opened is no more than any other after that.
+pub fn the_first_line_stays_as_a_comment_comes_after_a_box_was_opened() {
+    let mut lapce = in_review(files(&["a.txt"], &[]));
+    show_as(&mut lapce, DiffView::FullFile);
+    put(&mut lapce, DiffView::FullFile, Side::Right, 40);
+    press(&mut lapce, "c");
+    lapce.type_text("one");
+    press(&mut lapce, "Escape");
+    scroll_to_row(&mut lapce, 110.0);
+    let first = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| first_line(&active(tab)).unwrap())
+    };
+    let before = first(&lapce);
+    read_first_tab(&lapce, move |tab| {
+        let comments = tab.review.comments().unwrap();
+        let mut about = comments.about().remove(0);
+        about.lines = before..before + 1;
+        comments.add(Comment::new(
+            "from elsewhere".to_string(),
+            vec![about],
+            true,
+        ));
+    });
+    lapce.settle();
+    let is_there = |lapce: &Lapce| rows_of_boxes(lapce).len() == 2;
+    lapce.wait_until_app("its box", is_there);
+    assert_eq!(first(&lapce), before);
+}
+
+fn compose(lapce: &mut Lapce, text: &str) {
+    let end = text.len();
+    let preedit = winit::event::Ime::Preedit(text.to_string(), Some((end, end)));
+    lapce.send_ime(preedit);
+    lapce.settle();
+}
+
+/// The system can end the app too, and nothing runs then after the word that it does.
+pub fn what_is_composed_in_a_box_is_kept_by_a_quit() {
+    let mut lapce = in_review(files(&["a.txt"], &[]));
+    put(&mut lapce, DiffView::SideBySide, Side::Right, 18);
+    press(&mut lapce, "c");
+    lapce.type_text("why not");
+    for _ in 0..3 {
+        lapce.press_key("ArrowLeft", &["shift"]);
+    }
+    compose(&mut lapce, "n");
+    compose(&mut lapce, "ni");
+    assert_eq!(texts(&lapce), ["why "]);
+    crate::quit::quit(&mut lapce);
+    crate::quit::wait_ended(&mut lapce);
+    let mut lapce = restart(lapce);
+    wait_for_the_work(&mut lapce);
+    lapce.wait_until_app("the comment", |lapce| texts(lapce) == ["why ni"]);
+}
+
+pub fn a_box_is_closed_with_what_was_typed_after_a_composition() {
+    let mut lapce = in_review(files(&["a.txt"], &[]));
+    put(&mut lapce, DiffView::SideBySide, Side::Right, 18);
+    press(&mut lapce, "c");
+    lapce.type_text("a");
+    let close = |lapce: &mut Lapce| {
+        with_first_tab(lapce, |tab| tab.common.commented.close());
+        texts(lapce)
+    };
+    // One that ended by a key, by its own end, and by nothing.
+    compose(&mut lapce, "ni");
+    lapce.press_key("ArrowLeft", &[]);
+    lapce.type_text("x");
+    assert_eq!(close(&mut lapce), ["anxi"]);
+    press(&mut lapce, "c");
+    compose(&mut lapce, "ni");
+    compose(&mut lapce, "");
+    assert_eq!(close(&mut lapce), ["anxi"]);
+    press(&mut lapce, "c");
+    compose(&mut lapce, "ni");
+    lapce.send_ime(winit::event::Ime::Commit("you".to_string()));
+    lapce.settle();
+    assert_eq!(close(&mut lapce), ["anxiyou"]);
+    // Two letters are selected, and one is all that is composed in their place.
+    press(&mut lapce, "c");
+    lapce.press_key("ArrowLeft", &["shift"]);
+    lapce.press_key("ArrowLeft", &["shift"]);
+    compose(&mut lapce, "n");
+    assert_eq!(close(&mut lapce), ["anxiyn"]);
+}
+
+pub fn what_a_key_took_out_of_a_composition_does_not_come_back() {
+    let mut lapce = in_review(files(&["a.txt"], &[]));
+    put(&mut lapce, DiffView::SideBySide, Side::Right, 18);
+    press(&mut lapce, "c");
+    lapce.type_text("\u{e9} why not");
+    for _ in 0..3 {
+        lapce.press_key("ArrowLeft", &["shift"]);
+    }
+    compose(&mut lapce, "ni");
+    press(&mut lapce, "Escape");
+    assert_eq!(texts(&lapce), ["\u{e9} why "], "the box is still there");
+    press(&mut lapce, "Escape");
+    assert_eq!(texts(&lapce), ["\u{e9} why "]);
+
+    press(&mut lapce, "c");
+    compose(&mut lapce, "ni");
+    lapce.press_command_key("z", &[]);
+    lapce.settle();
+    let after_undo = texts(&lapce);
+    assert!(!after_undo[0].contains("ni"), "{after_undo:?}");
+    with_first_tab(&mut lapce, |tab| tab.common.commented.close());
+    assert_eq!(texts(&lapce), after_undo);
+
+    // As a menu asks for it.
+    press(&mut lapce, "c");
+    compose(&mut lapce, "ni");
+    with_first_tab(&mut lapce, |tab| {
+        let field = tab.common.keyboard_focus.get_untracked().unwrap();
+        field.edit(EditCommand::Undo);
+    });
+    lapce.settle();
+    let after_undo = texts(&lapce);
+    assert!(!after_undo[0].contains("ni"), "{after_undo:?}");
+    with_first_tab(&mut lapce, |tab| tab.common.commented.close());
+    assert_eq!(texts(&lapce), after_undo);
+
+    press(&mut lapce, "c");
+    compose(&mut lapce, "ni");
+    press(&mut lapce, "Escape");
+    crate::quit::quit(&mut lapce);
+    crate::quit::wait_ended(&mut lapce);
+    let mut lapce = restart(lapce);
+    wait_for_the_work(&mut lapce);
+    lapce.wait_until_app("the comment", move |lapce| texts(lapce) == after_undo);
 }

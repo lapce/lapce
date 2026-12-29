@@ -80,6 +80,28 @@ enum Going {
 /// Where the lines of a side went, for a change of its text.
 pub type Moves = Option<Rc<dyn Fn(usize) -> usize>>;
 
+/// The line of `side` that is `from_top` below the top of a view at `top`.
+fn line_below_top(
+    rows: &DiffRows,
+    side: Side,
+    from_top: f64,
+    top: f64,
+    line_height: f64,
+) -> Option<Held> {
+    let row = ((top + from_top + ROUNDING) / line_height).max(0.0) as usize;
+    let Place::Line { line, index } = rows.at(side, row) else {
+        return None;
+    };
+    Some(Held {
+        side,
+        line,
+        within: RowOfLine::Index(index),
+        into_row: top - row as f64 * line_height,
+        at: top,
+        is_short: false,
+    })
+}
+
 /// The line nearest above a row that has a box or nothing on both sides, and its last row.
 fn line_above_box(rows: &DiffRows, row: usize) -> Option<(Side, usize, usize)> {
     let above = |side: Side| {
@@ -795,6 +817,12 @@ impl DiffScroll {
                 || boxes(now) > boxes(before) && !self.comments.has_one_open();
             let pressed = self.pressed_line(before, top, height_before);
             let pressed = pressed.filter(|_| boxes(now) < boxes(before));
+            let pressed = pressed.or_else(|| {
+                Side::BOTH.into_iter().find_map(|side| {
+                    let stays = self.sides[side as usize].line_that_stays.get()?;
+                    line_below_top(before, side, stays, top, height_before)
+                })
+            });
             let is_pressed = pressed.is_some();
             let line = self
                 .held
@@ -831,18 +859,7 @@ impl DiffScroll {
     ) -> Option<Held> {
         Side::BOTH.into_iter().find_map(|side| {
             let from_top = self.sides[side as usize].press_that_closes.take()?;
-            let row = ((top + from_top) / line_height).max(0.0) as usize;
-            let Place::Line { line, index } = rows.at(side, row) else {
-                return None;
-            };
-            Some(Held {
-                side,
-                line,
-                within: RowOfLine::Index(index),
-                into_row: top - row as f64 * line_height,
-                at: top,
-                is_short: false,
-            })
+            line_below_top(rows, side, from_top, top, line_height)
         })
     }
 
