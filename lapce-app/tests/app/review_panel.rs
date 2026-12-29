@@ -1258,7 +1258,7 @@ impl Row {
     }
 }
 
-fn set_panel_width(lapce: &mut Lapce, width: f64) {
+pub fn set_panel_width(lapce: &mut Lapce, width: f64) {
     read_first_tab(lapce, move |tab| {
         tab.panel.size.update(|size| size.left = width)
     });

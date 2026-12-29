@@ -412,3 +412,35 @@ pub fn a_wrapped_file_closed_with_its_caret_below_opens_where_it_was() {
 pub fn a_wrapped_file_closed_behind_another_opens_where_it_was() {
     a_wrapped_file_closed_and_opened(0, true);
 }
+
+/// Its place is stored for the next start, and the next window opens beside it.
+pub fn a_new_window_knows_its_place_before_it_is_moved() {
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "a\n"));
+    lapce.settle();
+    lapce.with_app(|app| {
+        for window in app.windows.get_untracked().values() {
+            window.position.set((300.0, 200.0).into());
+        }
+    });
+    for number in 2..=3 {
+        lapce.with_app(|app| {
+            let windows = app.windows.get_untracked();
+            app.active_window
+                .set(*windows.keys().max_by_key(|id| id.into_raw()).unwrap());
+            app.new_window(None);
+        });
+        lapce.wait_until_app("the window opens", move |lapce| {
+            lapce.with_app(move |app| {
+                app.windows.with_untracked(|it| it.len()) == number
+            })
+        });
+    }
+    let places = lapce.with_app(|app| {
+        let windows = app.windows.get_untracked();
+        let mut windows: Vec<_> = windows.iter().collect();
+        windows.sort_by_key(|(id, _)| id.into_raw());
+        let places = windows.iter().map(|(_, window)| window.info().pos);
+        places.map(|pos| (pos.x, pos.y)).collect::<Vec<_>>()
+    });
+    assert_eq!(places, [(300.0, 200.0), (350.0, 250.0), (400.0, 300.0)]);
+}

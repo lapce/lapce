@@ -29,6 +29,7 @@ const WORKSPACE_INFO: &str = "workspace_info";
 const WORKSPACE_FILES: &str = "workspace_files";
 const PANEL_ORDERS: &str = "panel_orders";
 const DIFF_VIEW: &str = "diff_view";
+const COMMENT_LIST: &str = "comment_list";
 const UNSAVED_TABS: &str = "unsaved_tabs";
 const COMMENTS: &str = "comments";
 const DISABLED_VOLTS: &str = "disabled_volts";
@@ -43,6 +44,8 @@ pub enum SaveEvent {
     WorkspaceDisabledVolts(Arc<LapceWorkspace>, Vec<VoltID>),
     PanelOrder(PanelOrder),
     DiffView(DiffView),
+    /// Whether the list of comments is open.
+    CommentList(bool),
     /// The unsaved tabs of the windows without a folder, and which list of them this is.
     UnsavedTabs(u64, UnsavedTabs),
     /// Answered once every event sent before it is written.
@@ -151,6 +154,11 @@ impl LapceDb {
                         }
                         SaveEvent::DiffView(view) => {
                             if let Err(err) = local_db.insert_diff_view(view) {
+                                tracing::error!("{:?}", err);
+                            }
+                        }
+                        SaveEvent::CommentList(is_open) => {
+                            if let Err(err) = local_db.insert_comment_list(is_open) {
                                 tracing::error!("{:?}", err);
                             }
                         }
@@ -539,6 +547,26 @@ impl LapceDb {
     fn insert_diff_view(&self, view: DiffView) -> Result<()> {
         let view = serde_json::to_string(&view)?;
         std::fs::write(self.folder.join(DIFF_VIEW), view)?;
+        Ok(())
+    }
+
+    /// Whether the list of comments was left open in any window.
+    pub fn is_comment_list_open(&self) -> bool {
+        let is_open = std::fs::read_to_string(self.folder.join(COMMENT_LIST)).ok();
+        is_open
+            .and_then(|is_open| serde_json::from_str(&is_open).ok())
+            .unwrap_or(true)
+    }
+
+    pub fn save_comment_list(&self, is_open: bool) {
+        if let Err(err) = self.save_tx.send(SaveEvent::CommentList(is_open)) {
+            tracing::error!("{:?}", err);
+        }
+    }
+
+    fn insert_comment_list(&self, is_open: bool) -> Result<()> {
+        let is_open = serde_json::to_string(&is_open)?;
+        std::fs::write(self.folder.join(COMMENT_LIST), is_open)?;
         Ok(())
     }
 

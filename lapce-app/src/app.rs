@@ -318,6 +318,9 @@ impl AppData {
             app.on_event(move |event| match event {
                 floem::AppEvent::WillTerminate => {
                     app_data.app_terminated.set(true);
+                    for window in app_data.windows.get_untracked().values() {
+                        window.close_comments();
+                    }
                     app_data.comments.flush();
                     if let Err(err) = LapceDb::global().insert_app(app_data.clone())
                     {
@@ -351,24 +354,23 @@ impl AppData {
     /// Opens a window with a tab for each of `folders`, and `files` in that of the first one's
     /// folder, or else in the first tab.
     fn new_window_with(&self, folders: Vec<PathBuf>, files: Vec<PathObject>) {
-        let config = self
+        let place = self
             .active_window()
             .map(|window| {
-                self.default_window_config()
-                    .size(window.common.size.get_untracked())
-                    .position(window.position.get_untracked() + (50.0, 50.0))
+                let pos = window.position.get_untracked() + (50.0, 50.0);
+                (window.common.size.get_untracked(), pos)
             })
             .or_else(|| {
-                let db = LapceDb::global();
-                db.get_window().ok().map(|info| {
-                    self.default_window_config()
-                        .size(info.size)
-                        .position(info.pos)
-                })
-            })
-            .unwrap_or_else(|| {
-                self.default_window_config().size(Size::new(800.0, 600.0))
+                let info = LapceDb::global().get_window().ok()?;
+                Some((info.size, info.pos))
             });
+        let config = self.default_window_config();
+        // The window is told of its place only once it is moved, so it gets this one to begin with.
+        let (config, size, pos) = match place {
+            Some((size, pos)) => (config.position(pos), size, pos),
+            None => (config, Size::new(800.0, 600.0), Point::ZERO),
+        };
+        let config = config.size(size);
         let config = if cfg!(target_os = "macos")
             || self.config.get_untracked().core.custom_titlebar
         {
@@ -396,8 +398,8 @@ impl AppData {
                 app_data.app_view(
                     window,
                     WindowInfo {
-                        size: Size::ZERO,
-                        pos: Point::ZERO,
+                        size,
+                        pos,
                         maximised: false,
                         tabs: TabsInfo {
                             active_tab,
@@ -473,6 +475,9 @@ impl AppData {
                 }
                 let db = LapceDb::global();
                 let is_last = self.windows.with_untracked(|w| w.len()) == 1;
+                if let Some(window) = self.windows.get_untracked().get(&window_id) {
+                    window.close_comments();
+                }
                 if is_last {
                     self.comments.flush();
                     if let Err(err) = db.insert_app(self.clone()) {
@@ -1788,6 +1793,7 @@ fn editor_tab_content(
     let editors = main_split.editors;
     let diff_editors = main_split.diff_editors;
     let focus = common.focus;
+    let active_editor = main_split.active_editor;
     let items = move || {
         editor_tab
             .get()
@@ -1832,6 +1838,8 @@ fn editor_tab_content(
                             false
                         }
                     };
+                    editor_data.show_comments();
+                    editor_data.view_is_new();
                     let editor_data = RwSignal::new(editor_data);
                     editor_container_view(
                         window_tab_data.clone(),
@@ -1894,9 +1902,10 @@ fn editor_tab_content(
     };
     let active = move || editor_tab.with(|t| t.active);
 
-    Tab::new(move || Some(active()), items, key, view_fn)
+    let content = Tab::new(move || Some(active()), items, key, view_fn)
         .style(|s| s.size_full())
-        .debug_name("Editor Tab Content")
+        .debug_name("Editor Tab Content");
+    crate::pointer::goes_on_with_clicks(content, active_editor)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

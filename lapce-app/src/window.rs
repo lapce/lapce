@@ -97,6 +97,13 @@ pub struct WindowData {
 }
 
 impl WindowData {
+    /// Closes the comments that are open in its tabs, which ends those without a text.
+    pub fn close_comments(&self) {
+        for (_, tab) in self.window_tabs.get_untracked() {
+            tab.common.commented.close();
+        }
+    }
+
     /// Ends the proxies of the window's tabs, with their plugins, terminals and file watchers.
     pub fn shutdown_proxies(&self) {
         for (_, tab) in self.window_tabs.get_untracked() {
@@ -240,6 +247,9 @@ impl WindowData {
                     tracing::error!("{:?}", err);
                 }
 
+                if let Some(tab) = self.active_window_tab() {
+                    tab.common.commented.close();
+                }
                 let active = self.active.get_untracked();
                 self.window_tabs.with_untracked(|window_tabs| {
                     if !window_tabs.is_empty() {
@@ -308,6 +318,13 @@ impl WindowData {
             WindowCommand::CloseWorkspaceTab { index } => {
                 let active = self.active.get_untracked();
                 let index = index.unwrap_or(active);
+                let tab = self.window_tabs.with_untracked(|tabs| {
+                    let tab = tabs.get(index).filter(|_| tabs.len() > 1);
+                    tab.map(|(_, tab)| tab.clone())
+                });
+                if let Some(tab) = tab {
+                    tab.common.commented.close();
+                }
                 self.window_tabs.update(|window_tabs| {
                     if window_tabs.len() < 2 {
                         return;

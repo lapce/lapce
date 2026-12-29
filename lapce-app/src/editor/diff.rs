@@ -1,5 +1,6 @@
 use std::{
     cell::{Cell, OnceCell, RefCell},
+    collections::HashMap,
     ops::Range,
     path::PathBuf,
     rc::Rc,
@@ -21,7 +22,7 @@ use floem::{
             Editor,
             id::EditorId,
             text::{Document, WrapMethod},
-            visual_line::{RVLine, ResolvedWrap},
+            visual_line::ResolvedWrap,
         },
     },
 };
@@ -42,9 +43,9 @@ use super::{
     diff_counts::Counts,
     diff_lines::{
         Moved, diff_lines, hide_far_lines, hide_what_was_hidden, moved_line,
-        show_line,
+        show_line, show_lines,
     },
-    diff_rows::{DiffRows, Place, Side},
+    diff_rows::{BoxUnder, DiffRows, Place, Side},
     diff_scroll::{DiffScroll, Moves, Row, RowOfLine},
     location::{EditorLocation, EditorPosition},
     unified::{Both, DiffView, Unified},
@@ -56,7 +57,12 @@ use crate::{
     id::{DiffEditorId, EditorTabId},
     keyed_stack::keyed_stack,
     main_split::{Editors, MainSplitData, UnsavedText},
-    review::{Step, turn::DiffOrigin},
+    review::{
+        Step,
+        comment_box::{box_rows, text_rows},
+        commented::{CommentsShown, OpenComment, ShownComment},
+        turn::DiffOrigin,
+    },
     wave::wave_box,
     window_tab::CommonData,
 };
@@ -65,6 +71,9 @@ use crate::{
 #[derive(Clone)]
 pub struct DiffInfo {
     pub is_right: bool,
+    /// Whether it is a file by itself, which has no other side and differs from one without rows
+    /// of comments in nothing else.
+    pub is_file: bool,
     pub changes: ReadSignal<Vec<DiffLines>>,
     pub rows: Memo<Rc<DiffRows>>,
 }
@@ -171,6 +180,7 @@ pub struct DiffEditorData {
     pub focus_right: RwSignal<bool>,
     changes: RwSignal<Vec<DiffLines>>,
     rows: Memo<Rc<DiffRows>>,
+    comments: CommentsShown,
     /// The texts that `changes` is of, once both have been loaded.
     shown_of: Rc<RefCell<Option<[Text; 2]>>>,
     scroll: DiffScroll,
@@ -182,6 +192,8 @@ pub struct DiffEditorData {
     unified: Rc<OnceCell<Unified>>,
     /// What it shows once its differences are known, if not the first one.
     starts_at: Rc<Cell<Option<Start>>>,
+    /// The line of a side that it is to go to once it is compared.
+    goes_to: Rc<Cell<Option<(Side, usize)>>>,
     /// The caret of the new side, while the one of the old side is to be in front once the
     /// differences are known. One column has the new side alone before.
     old_side_waits: Rc<Cell<Option<usize>>>,
@@ -247,6 +259,88 @@ impl FilePlace {
     }
 }
 
+/// A comment, by the last of its lines on each side that has some, and the rows of its box.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Commented {
+    pub lasts: Vec<(Side, usize)>,
+    pub height: usize,
+}
+
+impl Commented {
+    /// The line that the box stands under: the lowest one of the text of both, or beside each other
+    /// that of the new side, if there is one.
+    pub fn under(
+        lasts: &[(Side, usize)],
+        both: Option<&Both>,
+    ) -> Option<(Side, usize)> {
+        let Some(both) = both else {
+            return lasts.iter().max().copied();
+        };
+        let lines = lasts.iter();
+        let lines =
+            lines.filter_map(|(side, line)| both.table.line_of(*side, *line));
+        lines.max().map(|line| (Side::Right, line))
+    }
+
+    /// Those of a difference, for the text of `sides`. Without layouts: by the width alone.
+    pub(super) fn of(
+        cx: Scope,
+        comments: &CommentsShown,
+        sides: [&EditorData; 2],
+    ) -> Memo<Vec<Commented>> {
+        let shown = comments.shown();
+        let is_one = sides[0] == sides[1];
+        let config = sides[0].common.config;
+        let widths = sides.map(|side| {
+            let viewport = side.viewport();
+            cx.create_memo(move |_| viewport.with(|viewport| viewport.width()))
+        });
+        let work = sides[0].common.commented;
+        // Each text by itself, so that a letter in one counts the rows of no other.
+        let of_text: RefCell<HashMap<(String, usize), (Scope, Memo<usize>)>> =
+            RefCell::default();
+        cx.create_memo(move |_| {
+            shown.with(|shown| {
+                let mut of_text = of_text.borrow_mut();
+                of_text.retain(|(id, _), (cx, _)| {
+                    let is_there = shown.iter().any(|of| of.id == *id);
+                    if !is_there {
+                        cx.dispose();
+                    }
+                    is_there
+                });
+                let of = |of: &ShownComment| {
+                    let lasts =
+                        of.about().map(|(side, lines)| (side, lines.end - 1));
+                    let lasts: Vec<_> = lasts.collect();
+                    let side = match is_one {
+                        true => Side::Right,
+                        false => Commented::under(&lasts, None)
+                            .map_or(Side::Right, |(side, _)| side),
+                    };
+                    let width = widths[side as usize];
+                    let height = box_rows(of, || {
+                        let key = (of.id.clone(), side as usize);
+                        let (_, rows) = of_text.entry(key).or_insert_with(|| {
+                            let (cx, id) = (cx.create_child(), of.id.clone());
+                            let rows = cx.create_memo(move |_| {
+                                let (width, config) = (width.get(), config.get());
+                                work.with_text(&id, |text| {
+                                    text_rows(text, width, &config)
+                                })
+                            });
+                            (cx, rows)
+                        });
+                        rows.get()
+                    });
+                    Commented { lasts, height }
+                };
+                shown.iter().map(of).collect()
+            })
+        })
+    }
+}
+
 /// A text, and the document and the revision it is of.
 #[derive(Clone)]
 struct Text {
@@ -296,17 +390,55 @@ impl DiffEditorData {
         let shown_of = Rc::new(RefCell::new(shown_of));
         let right_in_front = of.is_none_or(|of| of.focus_right.get_untracked());
         let counts_both = cx.create_rw_signal(false);
-        let rows =
-            rows(cx, changes.read_only(), [&sides[0], &sides[1]], move || {
-                !counts_both.get()
-            });
+        let only_view = cx.create_rw_signal(None);
+        let docs = [&sides[0], &sides[1]].map(|side| side.doc_signal());
+        for side in &sides {
+            side.sides.set(Some(docs));
+        }
+        let comments = {
+            let right = sides[1].clone();
+            let shown_of = shown_of.clone();
+            CommentsShown::new(
+                cx,
+                right.id(),
+                right.common.commented,
+                docs,
+                move |side| match only_view.get() {
+                    None => true,
+                    Some(OnlyView::New) => side == Side::Right,
+                    Some(OnlyView::Deleted) => side == Side::Left,
+                    Some(OnlyView::NoText) => false,
+                },
+                move |side, stamp| {
+                    changes.track();
+                    let shown_of = shown_of.borrow();
+                    shown_of
+                        .as_ref()
+                        .is_some_and(|texts| texts[side as usize].of == stamp)
+                },
+            )
+        };
+        if let Some(of) = of {
+            comments.take_places_of(&of.comments);
+        }
+        for side in &sides {
+            side.comments.set(Some(comments.clone()));
+        }
+        let commented = Commented::of(cx, &comments, [&sides[0], &sides[1]]);
+        let rows = rows(
+            cx,
+            changes.read_only(),
+            commented,
+            [&sides[0], &sides[1]],
+            move || !counts_both.get(),
+        );
         if shown_of.borrow().is_some() {
             show_as_diff(&sides, changes, rows);
         }
         let scroll = {
             let shown_of = shown_of.clone();
             let docs = sides.clone();
-            DiffScroll::new(cx, sides.clone(), rows, move || {
+            DiffScroll::new(cx, sides.clone(), rows, comments.clone(), move || {
                 shown_of.borrow().as_ref().is_none_or(|texts| {
                     texts.iter().zip(&docs).all(|(text, side)| {
                         let doc = side.doc();
@@ -318,10 +450,6 @@ impl DiffEditorData {
         if let Some(of) = of {
             scroll.copy_place(&of.scroll);
         }
-        let docs = [&sides[0], &sides[1]].map(|side| side.doc_signal());
-        for side in &sides {
-            side.sides.set(Some(docs));
-        }
         let [left, right] = sides;
         let data = Self {
             id,
@@ -329,17 +457,19 @@ impl DiffEditorData {
             scope: cx,
             changes,
             rows,
+            comments,
             shown_of,
             scroll,
             front: cx.create_rw_signal(Front::Sides),
             counts_both,
-            only_view: cx.create_rw_signal(None),
+            only_view,
             unified: Rc::default(),
             left,
             right,
             confirmed,
             focus_right: cx.create_rw_signal(right_in_front),
             starts_at: Rc::default(),
+            goes_to: Rc::default(),
             old_side_waits: Rc::default(),
             origin: Rc::new(Cell::new(
                 of.map_or_else(DiffOrigin::default, |of| of.origin.get()),
@@ -351,7 +481,26 @@ impl DiffEditorData {
         }
         data.listen_diff_changes();
         data.keep_hidden_lines_alike();
+        data.keep_commented_shown();
         data
+    }
+
+    /// A line with a comment is never hidden, nor those around it.
+    fn keep_commented_shown(&self) {
+        let (changes, shown) = (self.changes, self.comments.shown());
+        self.scope.create_effect(move |_| {
+            let shown = shown.with(|shown| {
+                changes.with(|changes| {
+                    let about = shown.iter().flat_map(ShownComment::about);
+                    about.fold(changes.clone(), |changes, (side, lines)| {
+                        show_lines(&changes, side == Side::Right, lines)
+                    })
+                })
+            });
+            if changes.with_untracked(|before| *before != shown) {
+                changes.set(shown);
+            }
+        });
     }
 
     /// The views of the two sides are about to be made, for the first time or again.
@@ -485,6 +634,7 @@ impl DiffEditorData {
         let unified = Unified::new(
             self.scope,
             (self.editor_tab_id.get_untracked(), self.id),
+            &self.comments,
             (self.confirmed, self.counts_both),
             self.path(),
             self.right.doc().editors,
@@ -549,6 +699,7 @@ impl DiffEditorData {
         if is_there {
             return;
         }
+        self.right.common.commented.close();
         let from = self.editor_in_front().clone();
         let row = self.row_that_stays(shows_all);
         let across = self.across();
@@ -596,6 +747,12 @@ impl DiffEditorData {
         for editor in self.editors().filter(|editor| *editor != front) {
             editor.wait_for_nothing();
         }
+    }
+
+    /// The side that the caret is on and its line there, untracked.
+    pub fn line_of_caret(&self) -> (Side, usize) {
+        let (side, line, _) = Effect::untrack(|| self.caret_on_a_side());
+        (side, line)
     }
 
     /// The caret's place, by a line of one of the sides.
@@ -771,6 +928,26 @@ impl DiffEditorData {
         editor.go_to_location(location, None);
     }
 
+    /// Goes to a line of a side, now or once the differences are known.
+    pub fn go_to_line(&self, side: Side, line: usize) {
+        if !self.is_compared() {
+            self.starts_at.set(Some(Start::Caret));
+            self.goes_to.set(Some((side, line)));
+            return;
+        }
+        let front = Effect::untrack(|| self.front());
+        if front == Front::Sides {
+            self.focus_right.set(side == Side::Right);
+        }
+        let editor = Effect::untrack(|| self.editor_in_front().clone());
+        let both = self.unified().and_then(Unified::both);
+        let line = match both.filter(|_| front == Front::Both) {
+            Some(both) => both.table.line_of(side, line).unwrap_or(0),
+            None => line,
+        };
+        editor.go_to_shown_line(line);
+    }
+
     /// Shows what `file`, an editor of the new side's text, has shown till now.
     pub fn go_on_from(&self, file: &EditorData) {
         self.confirmed.set(file.confirmed.get_untracked());
@@ -782,6 +959,41 @@ impl DiffEditorData {
             false => Some(Start::Place(FilePlace::of(file))),
         };
         self.starts_at.set(start);
+    }
+
+    /// Goes on with the comments of `file`, and with the open one if that is there.
+    pub fn take_comment_of(&self, file: &EditorData) {
+        let Some(comments) = file.comments.get_untracked() else {
+            return;
+        };
+        self.comments.take_places_of(&comments);
+        self.comments.take_open_of(&comments, self.id_in_front());
+    }
+
+    /// Has an open comment of this difference go on in the editor in front. False for another's.
+    pub fn go_on_with(&self, open: &OpenComment) -> bool {
+        let is_of_this = self.comments.has_open(open);
+        if is_of_this {
+            self.comments
+                .take_open_of(&self.comments, self.id_in_front());
+        }
+        is_of_this
+    }
+
+    fn id_in_front(&self) -> EditorId {
+        Effect::untrack(|| self.editor_in_front().id())
+    }
+
+    /// Whether an editor of it is shown, untracked.
+    pub fn shows(&self, editor: EditorId) -> bool {
+        Effect::untrack(|| match self.front() {
+            Front::Sides => {
+                [&self.left, &self.right].iter().any(|of| of.id() == editor)
+            }
+            Front::One(Side::Left) => self.left.id() == editor,
+            Front::One(Side::Right) => self.right.id() == editor,
+            Front::Both => self.unified().is_some_and(|of| of.editor.id() == editor),
+        })
     }
 
     fn go_on_from_a_session(&self, file: &OpenFile) {
@@ -876,18 +1088,7 @@ impl DiffEditorData {
 
     /// What is shown of the new side with the caret there. Its rows are to be known.
     fn file_place(&self, caret: usize) -> FilePlace {
-        let editor = &self.right.editor;
-        let place_of = |row: Row| {
-            let offset = match row.within {
-                RowOfLine::Index(index) => {
-                    let rows = editor.text_layout(row.line).line_count();
-                    let row = RVLine::new(row.line, index.min(rows - 1));
-                    editor.offset_of_rvline(row)
-                }
-                RowOfLine::With(col) => editor.offset_of_line_col(row.line, col),
-            };
-            (offset, row.into_row)
-        };
+        let place_of = |row: Row| self.right.place_of_row(row);
         if let Some(unified) = self.unified()
             && let Some(both) = unified.both()
         {
@@ -1178,6 +1379,7 @@ impl DiffEditorData {
                         }
 
                         let is_first = lines_moved.is_none();
+                        let edits = lines_moved.clone();
                         let moved = lines_moved.clone().unwrap_or_default();
                         let opens = both_loaded && is_first;
                         if let Some(lines_moved) = lines_moved {
@@ -1260,6 +1462,9 @@ impl DiffEditorData {
                         }
                         diff.count_rows_of(diff.wanted_front());
                         Effect::batch(|| {
+                            if let Some(moved) = &edits {
+                                diff.comments.move_along(moved);
+                            }
                             shown.set(changes);
                             show_as_diff(&sides, shown, rows);
                             if keeps_caret {
@@ -1336,6 +1541,9 @@ impl DiffEditorData {
                         }
                         if opens {
                             diff.open_view(start, opens_at_difference);
+                            if let Some((side, line)) = diff.goes_to.take() {
+                                diff.go_to_line(side, line);
+                            }
                         } else {
                             // A deleted file can be back.
                             Effect::untrack(|| diff.change_view());
@@ -1496,6 +1704,7 @@ fn show_as_diff(
     for (side, is_right) in sides.iter().zip([false, true]) {
         if side.kind.with_untracked(EditorViewKind::is_normal) {
             side.kind.set(EditorViewKind::Diff(DiffInfo {
+                is_file: false,
                 is_right,
                 changes: changes.read_only(),
                 rows,
@@ -1529,7 +1738,9 @@ fn beside_caret(
     let (line, col) = from.editor.offset_to_line_col(offset);
     let line = match rows.at(side.other(), rows.row_of_line(side, line)?) {
         Place::Line { line, .. } => line,
-        Place::Hatch { line } | Place::Beside { line } => line?,
+        Place::Hatch { line } | Place::Beside { line } | Place::Comment { line } => {
+            line?
+        }
         _ => return None,
     };
     Some(to.editor.offset_of_line_col(line, col))
@@ -1572,7 +1783,7 @@ fn go_to_first_change(
     };
     let line = match rows.at(side, row) {
         Place::Line { line, .. } => Some(line),
-        Place::Hatch { line } => line,
+        Place::Hatch { line } | Place::Comment { line } => line,
         _ => None,
     };
     if let Some(line) = line.filter(|line| *line > 0) {
@@ -1613,10 +1824,31 @@ impl OnlyView {
 pub(super) fn rows(
     cx: Scope,
     changes: ReadSignal<Vec<DiffLines>>,
+    commented: Memo<Vec<Commented>>,
     sides: [&EditorData; 2],
     is_shown: impl Fn() -> bool + 'static,
 ) -> Memo<Rc<DiffRows>> {
     let is_one = sides[0] == sides[1];
+    let doc = sides[1].doc_signal();
+    // The text of both sides is another only together with the rows that are read before.
+    let boxes = move || {
+        let both = doc.with_untracked(|doc| doc.both());
+        let under = |of: &Commented| {
+            let (side, line) = Commented::under(&of.lasts, both.as_deref())?;
+            let height = of.height;
+            Some(BoxUnder { side, line, height })
+        };
+        commented.with(|commented| {
+            // Each goes by its number in `commented`, also after one that has no line now.
+            let nowhere = BoxUnder {
+                side: Side::Right,
+                line: usize::MAX,
+                height: 1,
+            };
+            let boxes = commented.iter().map(|of| under(of).unwrap_or(nowhere));
+            boxes.collect::<Vec<_>>()
+        })
+    };
     let sides = sides.map(|side| {
         let side = side.clone();
         let editor = side.editor.clone();
@@ -1667,7 +1899,7 @@ pub(super) fn rows(
         let left = (!is_one).then(left);
         let right = right();
         Rc::new(changes.with(|changes| {
-            DiffRows::new(changes, |side, line| match side {
+            DiffRows::with_boxes(changes, &boxes(), |side, line| match side {
                 Side::Left => left.as_ref().map_or(0, |rows| rows(line)),
                 Side::Right => right(line),
             })

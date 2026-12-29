@@ -708,6 +708,26 @@ pub enum LapceWorkbenchCommand {
     #[strum(serialize = "next_diff_view")]
     NextDiffView,
 
+    #[strum(message = "Comment")]
+    #[strum(serialize = "comment")]
+    Comment,
+
+    #[strum(message = "Next Comment")]
+    #[strum(serialize = "next_comment")]
+    NextComment,
+
+    #[strum(message = "Copy Comments")]
+    #[strum(serialize = "copy_comments")]
+    CopyComments,
+
+    #[strum(message = "Copy All Comments")]
+    #[strum(serialize = "copy_all_comments")]
+    CopyAllComments,
+
+    #[strum(message = "Undo Delete Comment")]
+    #[strum(serialize = "undo_delete_comment")]
+    UndoDeleteComment,
+
     #[strum(serialize = "export_current_theme_settings")]
     #[strum(message = "Export current settings to a theme file")]
     ExportCurrentThemeSettings,
@@ -906,6 +926,11 @@ impl LapceWorkbenchCommand {
             | DiffUnified
             | DiffFullFile
             | NextDiffView
+            | Comment
+            | NextComment
+            | CopyComments
+            | CopyAllComments
+            | UndoDeleteComment
             | ExportCurrentThemeSettings
             | ChangeFileLanguage
             | NextEditorTab
