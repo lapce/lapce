@@ -31,7 +31,7 @@ use lapce_rpc::source_control::ReviewFile;
 use crate::{
     comment_rows::boxes,
     diff::open_changes,
-    driver::{Fixture, Lapce, bounds, count_nodes, find_node, nodes},
+    driver::{Fixture, Lapce, bounds, count_nodes, find_node, nodes, subtree},
     review_files::{
         files, go_to, line_height, turn_off, wait_for_kind, wait_for_the_answer,
     },
@@ -48,7 +48,7 @@ const VIEWS: [DiffView; 3] =
 
 const MODAL: &str = "[core]\nmodal = true\n";
 
-fn in_review(fixture: Fixture) -> Lapce {
+pub fn in_review(fixture: Fixture) -> Lapce {
     let mut lapce = start(fixture);
     turn_on(&mut lapce);
     wait_for_the_answer(&mut lapce);
@@ -58,7 +58,7 @@ fn in_review(fixture: Fixture) -> Lapce {
     lapce
 }
 
-fn wait_for_the_work(lapce: &mut Lapce) {
+pub fn wait_for_the_work(lapce: &mut Lapce) {
     lapce.wait_until_app("the work", |lapce| {
         read_first_tab(lapce, |tab| {
             let comments = tab.review.comments();
@@ -67,7 +67,7 @@ fn wait_for_the_work(lapce: &mut Lapce) {
     });
 }
 
-fn put(lapce: &mut Lapce, view: DiffView, side: Side, line: usize) {
+pub fn put(lapce: &mut Lapce, view: DiffView, side: Side, line: usize) {
     match view {
         DiffView::SideBySide => put_caret(lapce, side, line, 0),
         _ => put_caret_on(lapce, side, line, 0),
@@ -75,7 +75,7 @@ fn put(lapce: &mut Lapce, view: DiffView, side: Side, line: usize) {
 }
 
 /// Those that are not deleted.
-fn kept(lapce: &Lapce) -> Vec<Comment> {
+pub fn kept(lapce: &Lapce) -> Vec<Comment> {
     read_first_tab(lapce, |tab| {
         let all = tab.review.comments().unwrap().all().get_untracked();
         let all = all.unwrap().into_iter();
@@ -83,11 +83,11 @@ fn kept(lapce: &Lapce) -> Vec<Comment> {
     })
 }
 
-fn texts(lapce: &Lapce) -> Vec<String> {
+pub fn texts(lapce: &Lapce) -> Vec<String> {
     kept(lapce).into_iter().map(|of| of.text).collect()
 }
 
-fn is_open(lapce: &Lapce) -> bool {
+pub fn is_open(lapce: &Lapce) -> bool {
     read_first_tab(lapce, |tab| {
         Effect::untrack(|| tab.common.commented.open().is_some())
     })
@@ -95,6 +95,12 @@ fn is_open(lapce: &Lapce) -> bool {
 
 fn file(lapce: &Lapce) -> String {
     read_first_tab(lapce, |tab| active_diff(tab).right.text().to_string())
+}
+
+/// The list has the text of a comment too.
+fn in_a_box<'a>(outline: &'a str, node: &str) -> Option<&'a str> {
+    let of_box = subtree(outline, "Group \"Comment")?;
+    of_box.into_iter().find(|of| of.starts_with(node))
 }
 
 /// Presses a button that a box has while the pointer is over it.
@@ -112,7 +118,7 @@ fn click_in_a_box(lapce: &mut Lapce, name: &str) {
     lapce.settle();
 }
 
-fn press(lapce: &mut Lapce, key: &str) {
+pub fn press(lapce: &mut Lapce, key: &str) {
     lapce.press_key(key, &[]);
     lapce.settle();
 }
@@ -526,8 +532,9 @@ pub fn what_a_narrow_box_has_is_all_within_it() {
         find_node(&outline, node).and_then(bounds).expect(&outline)
     };
     // The bar of a text that scrolls is beside it, and the buttons over its end.
-    let text = at(&mut lapce, "Label value=\"More words");
     let outline = lapce.snapshot();
+    let text = in_a_box(&outline, "Label value=\"More words");
+    let text = text.and_then(bounds).expect(&outline);
     let scrolls = nodes(&outline).filter(|node| node.starts_with("ScrollView"));
     let of_text = scrolls.filter_map(bounds).find(|at| at.0 == text.0);
     let (x, _, width, _) = of_text.expect(&outline);
@@ -972,7 +979,7 @@ pub fn c_on_the_same_selection_opens_the_same_comment() {
 }
 
 /// Opens a file of Review's list.
-fn open_from_list(lapce: &mut Lapce, name: &'static str) {
+pub fn open_from_list(lapce: &mut Lapce, name: &'static str) {
     lapce.wait_until_app("the list has it", move |lapce| {
         read_first_tab(lapce, move |tab| {
             let review = tab.review.review().and_then(Result::ok);
@@ -1066,9 +1073,8 @@ pub fn a_box_is_as_high_as_its_text() {
         lapce.settle();
         let outline = lapce.snapshot();
         let label = format!("Label value=\"{text}\"");
-        let (_, _, _, laid_out) = find_node(&outline, &label)
-            .and_then(bounds)
-            .expect(&outline);
+        let (_, _, _, laid_out) =
+            in_a_box(&outline, &label).and_then(bounds).expect(&outline);
         let laid_out = (laid_out / height).round() as usize;
         let (_, rows) = rows_of_boxes(&lapce)[0];
         assert_eq!(rows, 1 + laid_out, "{text:?}");

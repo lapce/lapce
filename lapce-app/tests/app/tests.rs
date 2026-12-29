@@ -1370,6 +1370,25 @@ pub const ALL: &[Test] = &[
     Test::headless_only("the_list_goes_with_the_base_it_is_of", review_panel::the_list_goes_with_the_base_it_is_of),
     Test::headless_only("the_files_of_a_folder_come_after_those_beside_it", review_panel::the_files_of_a_folder_come_after_those_beside_it),
     Test::headless_only("the_steps_go_through_files_beside_the_workspace", review_panel::the_steps_go_through_files_beside_the_workspace),
+    Test::headless_only("the_list_tells_what_became_of_each_comment", crate::comment_list::the_list_tells_what_became_of_each_comment),
+    Test::headless_only("the_menu_counts_the_comments_as_they_come_and_go", crate::comment_list::the_menu_counts_the_comments_as_they_come_and_go),
+    Test::headless_only("the_line_of_a_comment_is_whole_in_a_narrow_panel", crate::comment_list::the_line_of_a_comment_is_whole_in_a_narrow_panel),
+    Test::headless_only("five_rows_and_a_half_are_in_sight", crate::comment_list::five_rows_and_a_half_are_in_sight),
+    Test::headless_only("the_text_names_files_from_the_root_of_the_repository", crate::comment_list::the_text_names_files_from_the_root_of_the_repository),
+    Test::headless_only("comments_are_copied_with_the_panel_out_of_sight", crate::comment_list::comments_are_copied_with_the_panel_out_of_sight),
+    Test::headless_only("a_letter_runs_the_row_of_its_comment_alone", crate::comment_list::a_letter_runs_the_row_of_its_comment_alone),
+    Test::headless_only("a_copy_without_numbers_says_so_and_ends_with_its_window", crate::comment_list::a_copy_without_numbers_says_so_and_ends_with_its_window),
+    Test::headless_only("the_list_goes_by_the_text_that_is_not_saved", crate::comment_list::the_list_goes_by_the_text_that_is_not_saved),
+    Test::headless_only("the_list_goes_to_a_line_of_a_file_that_is_not_open", crate::comment_list::the_list_goes_to_a_line_of_a_file_that_is_not_open),
+    Test::headless_only("a_bar_tells_the_row_that_the_keys_are_at", crate::comment_list::a_bar_tells_the_row_that_the_keys_are_at),
+    Test::headless_only("a_removed_line_is_told_as_another_after_a_commit", crate::comment_list::a_removed_line_is_told_as_another_after_a_commit),
+    Test::headless_only("shift_c_goes_on_where_comments_cannot_be_saved", crate::comment_list::shift_c_goes_on_where_comments_cannot_be_saved),
+    Test::headless_only("the_only_comment_is_deleted_and_brought_back_in_the_panel", crate::comment_list::the_only_comment_is_deleted_and_brought_back_in_the_panel),
+    Test::headless_only("a_comment_whose_file_is_gone_is_passed_over", crate::comment_list::a_comment_whose_file_is_gone_is_passed_over),
+    Test::headless_only("a_comment_on_a_removed_line_of_a_gone_file_is_passed_over", crate::comment_list::a_comment_on_a_removed_line_of_a_gone_file_is_passed_over),
+    Test::headless_only("a_removed_line_that_the_base_has_no_file_for_is_gone", crate::comment_list::a_removed_line_that_the_base_has_no_file_for_is_gone),
+    Test::headless_only("the_list_has_its_keys", crate::comment_list::the_list_has_its_keys),
+    Test::headless_only("shift_c_goes_through_all_comments", crate::comment_list::shift_c_goes_through_all_comments),
     Test::headless_only("a_comment_is_kept_over_a_restart_with_its_text", crate::review_comments::a_comment_is_kept_over_a_restart_with_its_text),
     Test::headless_only("a_comment_goes_along_from_the_base_to_the_branch_made_of_it", crate::review_comments::a_comment_goes_along_from_the_base_to_the_branch_made_of_it),
     Test::headless_only("the_text_of_a_file_with_a_comment_is_told_of", crate::review_comments::the_text_of_a_file_with_a_comment_is_told_of),
@@ -6358,7 +6377,7 @@ impl Screenshot {
 
 /// Whether the theme's `editor.focus` colour is drawn just outside at least two edges of the
 /// node's bounds, as the focus ring is. Headless only, for the colour.
-fn ring_shown(lapce: &mut Lapce, id: u64) -> bool {
+pub fn ring_shown(lapce: &mut Lapce, id: u64) -> bool {
     use floem::reactive::SignalGet;
     lapce.scroll_node_into_view(id);
     lapce.settle();

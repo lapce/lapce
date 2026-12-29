@@ -148,7 +148,9 @@ common	[ c	previous_diff	Some("review_on")	0
 common	Tab	other_side_of_diff	Some("review_on")	0
 common	s	next_diff_view	Some("review_on && diff_focus")	0
 common	c	comment	Some("review_on")	0
-common	u	undo_delete_comment	Some("review_on && comment_deleted")	0
+common	Shift+c	next_comment	Some("review_on || review_focus")	0
+common	Shift+y	copy_comments	Some("review_on || review_focus")	0
+common	u	undo_delete_comment	Some("review_focus || review_on && comment_deleted")	0
 macos	Meta+Shift+w	window_close	None	0
 macos	Meta+p	palette	None	0
 macos	Meta+Shift+p	palette.command	None	0

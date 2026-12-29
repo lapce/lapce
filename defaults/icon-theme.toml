@@ -56,6 +56,7 @@ name = "Lapce Codicons"
 
 "review.icon" = "code-review.svg"
 "comment.icon" = "comment.svg"
+"comment.new" = "circle-filled.svg"
 "comment.edit" = "edit.svg"
 "comment.delete" = "trash.svg"
 "scm.icon" = "source-control.svg"

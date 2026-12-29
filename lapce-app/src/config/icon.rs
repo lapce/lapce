@@ -53,6 +53,7 @@ impl LapceIcons {
 
     pub const REVIEW: &'static str = "review.icon";
     pub const COMMENT: &'static str = "comment.icon";
+    pub const COMMENT_NEW: &'static str = "comment.new";
     pub const COMMENT_EDIT: &'static str = "comment.edit";
     pub const COMMENT_DELETE: &'static str = "comment.delete";
     pub const SCM: &'static str = "scm.icon";

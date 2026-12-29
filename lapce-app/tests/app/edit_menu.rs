@@ -66,13 +66,13 @@ fn choose(lapce: &mut Lapce, name: &str) {
     lapce.settle();
 }
 
-fn set_clipboard(lapce: &Lapce, text: &'static str) {
+pub fn set_clipboard(lapce: &Lapce, text: &'static str) {
     read_first_tab(lapce, move |_| {
         floem::Clipboard::set_contents(text.to_string()).unwrap()
     });
 }
 
-fn clipboard(lapce: &Lapce) -> String {
+pub fn clipboard(lapce: &Lapce) -> String {
     read_first_tab(lapce, |_| floem::Clipboard::get_contents().unwrap())
 }
 

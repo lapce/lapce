@@ -782,6 +782,9 @@ impl WindowTabData {
                 let base = is_asked.then(|| review.choice());
                 Effect::untrack(|| review.set_base(base));
             });
+            window_tab_data
+                .review
+                .list_comments(cx, move || shown.get());
         }
 
         window_tab_data.main_split.turn_what_is_in_sight();
@@ -1596,6 +1599,9 @@ impl WindowTabData {
             NextDiffView => self.show_diffs_as(DiffView::next),
             Comment => self.comment(),
             UndoDeleteComment => self.bring_back_comment(),
+            NextComment => self.review.go_to_next_comment(),
+            CopyComments => self.review.copy_comments(false),
+            CopyAllComments => self.review.copy_comments(true),
             OtherSideOfDiff => {
                 if let Some(diff) = Effect::untrack(|| self.main_split.active_diff())
                 {
@@ -3218,6 +3224,10 @@ impl WindowTabData {
     }
 
     fn bring_back_comment(&self) {
+        // With its last row the list of the comments is gone, which has this key.
+        if self.common.focus.get_untracked() == Focus::Panel(PanelKind::Review) {
+            return self.review.bring_back_last();
+        }
         let editor = self.main_split.key_editor();
         let comments = editor.and_then(|editor| editor.comments.get_untracked());
         if let Some(id) = comments.and_then(|comments| comments.last_deleted()) {

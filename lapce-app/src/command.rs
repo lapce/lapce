@@ -712,6 +712,18 @@ pub enum LapceWorkbenchCommand {
     #[strum(serialize = "comment")]
     Comment,
 
+    #[strum(message = "Next Comment")]
+    #[strum(serialize = "next_comment")]
+    NextComment,
+
+    #[strum(message = "Copy Comments")]
+    #[strum(serialize = "copy_comments")]
+    CopyComments,
+
+    #[strum(message = "Copy All Comments")]
+    #[strum(serialize = "copy_all_comments")]
+    CopyAllComments,
+
     #[strum(message = "Undo Delete Comment")]
     #[strum(serialize = "undo_delete_comment")]
     UndoDeleteComment,
@@ -915,6 +927,9 @@ impl LapceWorkbenchCommand {
             | DiffFullFile
             | NextDiffView
             | Comment
+            | NextComment
+            | CopyComments
+            | CopyAllComments
             | UndoDeleteComment
             | ExportCurrentThemeSettings
             | ChangeFileLanguage

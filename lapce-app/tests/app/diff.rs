@@ -2639,7 +2639,7 @@ fn heads_alive(lapce: &Lapce) -> Vec<bool> {
 
 /// Closes one of the diffs that are open.
 /// Gives up what is not saved.
-fn close_a_diff(lapce: &mut Lapce) {
+pub fn close_a_diff(lapce: &mut Lapce) {
     diff_editor(lapce, |diff| {
         let close = InternalCommand::EditorTabChildClose {
             editor_tab_id: diff.editor_tab_id.get_untracked(),

@@ -2,9 +2,13 @@
 
 pub mod all_comments;
 pub mod comment;
+pub mod comment_actions;
 pub mod comment_box;
 pub mod comment_folder;
+pub mod comment_list;
 pub mod commented;
+pub mod copied_text;
+pub mod listed;
 pub mod place;
 pub mod places;
 
@@ -27,11 +31,13 @@ use serde::{Deserialize, Serialize};
 
 use self::{
     all_comments::WorkComments,
-    comment::{About, CommentSide},
+    comment::About,
     commented::CommentedWork,
+    listed::ListedComments,
     turn::{Compared, DiffOrigin},
 };
 use crate::{
+    db::LapceDb,
     doc::{DocContent, DocHistory},
     editor::diff::DiffEditorData,
     main_split::MainSplitData,
@@ -69,6 +75,10 @@ pub struct ReviewData {
     /// The last answer to the choice, which stays while there is no review.
     review: RwSignal<Option<ReviewAnswer>>,
     commented: CommentedWork,
+    listed: RwSignal<Option<ListedComments>>,
+    is_list_open: RwSignal<bool>,
+    /// How many times something was copied in the last moment.
+    has_copied: RwSignal<usize>,
     /// Whether an answer has come since there is a review.
     is_answered: RwSignal<bool>,
     /// One that waits for the list.
@@ -116,15 +126,12 @@ impl ReviewData {
             };
             let mut paths = BTreeSet::new();
             for about in &comments.about() {
-                if about.side == CommentSide::New {
-                    paths.insert(about.path.clone());
-                    // One that was renamed is told of by the name it has now, too.
-                    paths.extend(
-                        texts.with(|texts| {
-                            file_now(&work.root, about, texts, review)
-                        }),
-                    );
-                }
+                // Of an old line too, as it is told whether the file is there.
+                paths.insert(about.path.clone());
+                // One that was renamed is told of by the name it has now, too.
+                paths.extend(
+                    texts.with(|texts| file_now(&work.root, about, texts, review)),
+                );
             }
             paths
         });
@@ -141,6 +148,10 @@ impl ReviewData {
             choice: cx.create_rw_signal(base),
             base: cx.create_rw_signal(None),
             commented,
+            listed: cx.create_rw_signal(None),
+            is_list_open: cx
+                .create_rw_signal(LapceDb::global().is_comment_list_open()),
+            has_copied: cx.create_rw_signal(0),
             review,
             is_answered: cx.create_rw_signal(false),
             step: cx.create_rw_signal(None),
@@ -173,6 +184,11 @@ impl ReviewData {
     /// None until the first answer to the choice has come.
     pub fn review(&self) -> Option<ReviewAnswer> {
         self.review.get()
+    }
+
+    /// Whether an answer has come since there is a review, tracked.
+    pub fn is_answered(&self) -> bool {
+        self.is_answered.get()
     }
 
     /// The file whose diff of this review is the active tab.
@@ -355,6 +371,21 @@ fn name_in(root: &Path, path: &Path) -> Option<String> {
     let names = path.strip_prefix(root).ok()?.iter();
     let names: Option<Vec<_>> = names.map(|name| name.to_str()).collect();
     Some(names?.join("/"))
+}
+
+/// A base as a person is told of it.
+pub fn base_name(name: &str) -> String {
+    match name {
+        UNCOMMITTED => "Uncommitted changes".to_string(),
+        name => short_name(name).to_string(),
+    }
+}
+
+pub fn short_name(name: &str) -> &str {
+    ["refs/heads/", "refs/remotes/", "refs/tags/"]
+        .iter()
+        .find_map(|kind| name.strip_prefix(kind))
+        .unwrap_or(name)
 }
 
 fn version_of(review: &Review) -> String {
