@@ -18,6 +18,9 @@ winresource = "0.1.34"
 name = "lapce"
 path = "lapce-app/src/bin/lapce.rs"
 
+[lints]
+workspace = true
+
 [workspace]
 members = ["lapce-app", "lapce-proxy", "lapce-rpc", "lapce-core"]
 
@@ -27,6 +30,9 @@ edition      = "2024"
 rust-version = "1.98.0"
 license      = "Apache-2.0"
 authors      = ["Dongdong Zhou <dzhou121@gmail.com>"]
+
+[workspace.lints.clippy]
+disallowed_methods = "deny"
 
 [workspace.dependencies]
 anyhow            = { version = "1.0" }

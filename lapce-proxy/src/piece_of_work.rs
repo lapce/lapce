@@ -236,6 +236,7 @@ pub(crate) mod tests {
         path::{Path, PathBuf},
     };
 
+    use lapce_core::process::Start as _;
     use lapce_rpc::source_control::{PieceOfWork, ReviewBase, WorkName};
 
     use super::piece_of_work;
@@ -297,7 +298,7 @@ pub(crate) mod tests {
                     .env(format!("GIT_{who}_EMAIL"), "fixture@example.invalid")
                     .env(format!("GIT_{who}_DATE"), format!("{} +0000", self.now));
             }
-            let output = command.output().unwrap();
+            let output = command.start_for_output().unwrap();
             let words = String::from_utf8_lossy(&output.stdout).trim().to_string();
             let errors = String::from_utf8_lossy(&output.stderr);
             (output.status.success(), format!("{words}{errors}"))

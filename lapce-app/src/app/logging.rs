@@ -106,6 +106,8 @@ pub(super) fn error_modal(title: &str, msg: &str) -> i32 {
 pub(super) fn error_notification(title: &str, msg: &str) {
     use std::process::Stdio;
 
+    use lapce_core::process::Start as _;
+
     // A notification's body is markup.
     let msg = msg
         .replace('&', "&amp;")
@@ -128,7 +130,7 @@ pub(super) fn error_notification(title: &str, msg: &str) {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn();
+        .start();
 }
 
 #[cfg(test)]

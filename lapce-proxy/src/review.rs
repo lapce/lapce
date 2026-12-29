@@ -4,7 +4,7 @@
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     fs::{self, FileType},
-    io,
+    io::{self, Read},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
     time::{Duration, SystemTime},
@@ -12,9 +12,9 @@ use std::{
 
 use anyhow::{Context, Result};
 use git2::{
-    Delta, Diff, DiffDelta, DiffFile, DiffFindOptions, DiffOptions, ErrorCode,
-    FileMode, Index, IndexEntryExtendedFlag, IndexEntryFlag, ObjectType, Oid, Patch,
-    Repository, Tree,
+    AttrCheckFlags, AttrValue, Delta, Diff, DiffDelta, DiffFile, DiffFindOptions,
+    DiffOptions, ErrorCode, FileMode, Index, IndexEntryExtendedFlag, IndexEntryFlag,
+    ObjectType, Oid, Patch, Repository, Tree,
 };
 use lapce_rpc::{
     core::{CoreNotification, CoreRpcHandler},
@@ -1068,24 +1068,25 @@ fn count_lines(
             is_same_text: is_same,
         });
     }
-    let patch = Patch::from_diff(diff, at)?;
-    // Known once the patch is made.
-    let is_binary = diff
-        .get_delta(at)
-        .is_some_and(|delta| delta.flags().is_binary());
-    if is_binary {
+    let lines = match lines_on_disk(files, change)? {
+        Some(lines) => lines,
+        None => {
+            let patch = Patch::from_diff(diff, at)?;
+            // Known once the patch is made.
+            let is_binary = diff
+                .get_delta(at)
+                .is_some_and(|delta| delta.flags().is_binary());
+            let lines = patch.map(|patch| patch.line_stats()).transpose()?;
+            let (_, added, removed) = lines.unwrap_or_default();
+            (!is_binary).then_some((added, removed))
+        }
+    };
+    let Some((added, removed)) = lines else {
         return Ok(Count {
             is_counted: true,
             lines: None,
             is_same_text: is_on_disk(files, change),
         });
-    }
-    let (added, removed) = match &patch {
-        Some(patch) => {
-            let (_, added, removed) = patch.line_stats()?;
-            (added, removed)
-        }
-        None => (0, 0),
     };
     // A repository in this one is a folder.
     let is_folder = change.kind == Kind::Added
@@ -1095,6 +1096,113 @@ fn count_lines(
         is_counted: true,
         lines: (!is_folder).then_some(ChangedLines { added, removed }),
         is_same_text: added + removed == 0,
+    })
+}
+
+/// Compares a file on disk that libgit2 would map into memory, and where another program cuts such a
+/// file short the process ends by a signal. None if libgit2 has none to map. As in a patch there are
+/// no lines in a binary file.
+fn lines_on_disk(
+    files: &WorkspaceRepository,
+    change: &Change,
+) -> Result<Option<Option<(usize, usize)>>> {
+    let (Some(new), None) = (&change.new, change.kept) else {
+        return Ok(None);
+    };
+    if !matches!(change.modes.1, FileMode::Blob | FileMode::BlobExecutable)
+        || is_converted(&files.repo, new)?
+    {
+        return Ok(None);
+    }
+    let old = change.old.as_ref().map(|(_, id)| *id);
+    let size = match old {
+        Some(old) => files.repo.odb()?.read_header(old)?.0,
+        None => 0,
+    };
+    let old_path = change.old.as_ref().map(|(path, _)| path.as_path());
+    let [of_old, of_new] = [old_path, Some(new.as_path())].map(|path| match path {
+        Some(path) => kind_of_text(&files.repo, path),
+        None => Ok(TextKind::ByContent),
+    });
+    let kinds = [of_old?, of_new?];
+    if size as i64 > LARGEST_COUNTED || kinds.contains(&TextKind::Binary) {
+        return Ok(Some(None));
+    }
+    let Some(new) = read_to_count(&files.path_of(new))? else {
+        return Ok(Some(None));
+    };
+    let blob = old.map(|old| files.repo.find_blob(old)).transpose()?;
+    let old = blob.as_ref().map_or(&[][..], |blob| blob.content());
+    let is_binary = [(kinds[0], old), (kinds[1], &new[..])]
+        .iter()
+        .any(|(kind, text)| *kind == TextKind::ByContent && is_binary(text));
+    if is_binary {
+        return Ok(Some(None));
+    }
+    let mut options = DiffOptions::new();
+    options.context_lines(0).force_text(true);
+    let patch = Patch::from_buffers(old, None, &new, None, Some(&mut options))?;
+    let (_, added, removed) = patch.line_stats()?;
+    Ok(Some(Some((added, removed))))
+}
+
+/// None if there is more than is counted, whatever the size was before.
+fn read_to_count(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    let mut text = Vec::new();
+    let at_most = LARGEST_COUNTED as u64;
+    fs::File::open(path)?
+        .take(at_most + 1)
+        .read_to_end(&mut text)?;
+    Ok((text.len() as u64 <= at_most).then_some(text))
+}
+
+/// Whether libgit2 converts the text of the file at `path`, which it reads into memory for that.
+fn is_converted(repo: &Repository, path: &Path) -> Result<bool> {
+    let of = |name| repo.get_attr_bytes(path, name, AttrCheckFlags::empty());
+    if AttrValue::from_bytes(of("ident")?) == AttrValue::True {
+        return Ok(true);
+    }
+    // None where it says nothing.
+    let line_ends = |value| match AttrValue::from_bytes(value) {
+        AttrValue::True => Some(true),
+        AttrValue::False => Some(false),
+        AttrValue::String("input" | "auto") => Some(true),
+        _ => None,
+    };
+    let has_line_ends = line_ends(of("text")?).or(line_ends(of("crlf")?));
+    if let Some(has_line_ends) = has_line_ends {
+        return Ok(has_line_ends);
+    }
+    if let AttrValue::String("lf" | "crlf") = AttrValue::from_bytes(of("eol")?) {
+        return Ok(true);
+    }
+    let config = repo.config()?;
+    let value = config.get_string("core.autocrlf").unwrap_or_default();
+    Ok(value == "input" || config.get_bool("core.autocrlf").unwrap_or(false))
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum TextKind {
+    Text,
+    Binary,
+    ByContent,
+}
+
+/// What the attributes make of the file at `path` in a diff.
+fn kind_of_text(repo: &Repository, path: &Path) -> Result<TextKind> {
+    let value = repo.get_attr_bytes(path, "diff", AttrCheckFlags::empty())?;
+    Ok(match AttrValue::from_bytes(value) {
+        AttrValue::True => TextKind::Text,
+        AttrValue::False => TextKind::Binary,
+        AttrValue::String(driver) => {
+            let name = format!("diff.{driver}.binary");
+            match repo.config()?.get_bool(&name) {
+                Ok(true) => TextKind::Binary,
+                Ok(false) => TextKind::Text,
+                Err(_) => TextKind::ByContent,
+            }
+        }
+        _ => TextKind::ByContent,
     })
 }
 
@@ -1141,8 +1249,10 @@ fn count_texts(files: &WorkspaceRepository, change: &Change) -> Result<Count> {
             let on_disk = new.symlink_metadata()?;
             if on_disk.is_symlink() {
                 fs::read_link(&new)?.into_os_string().into_encoded_bytes()
-            } else if on_disk.is_file() && !is_large(on_disk.len()) {
-                fs::read(&new)?
+            } else if on_disk.is_file()
+                && let Some(new) = read_to_count(&new)?
+            {
+                new
             } else {
                 return Ok(NOT_COUNTED);
             }
@@ -1465,10 +1575,16 @@ fn index_of_the_disk(
 #[cfg(test)]
 mod tests {
     use std::{
-        collections::BTreeMap, fs, path::Path, process::Output,
-        sync::atomic::Ordering, thread,
+        collections::BTreeMap,
+        fs,
+        path::Path,
+        process::Output,
+        sync::atomic::{AtomicBool, Ordering},
+        thread,
+        time::{Duration, Instant},
     };
 
+    use lapce_core::process::Start as _;
     use lapce_rpc::{
         core::{CoreNotification, CoreRpc, CoreRpcHandler},
         source_control::{
@@ -1533,7 +1649,7 @@ mod tests {
             if let Some(index) = index {
                 command.env("GIT_INDEX_FILE", index);
             }
-            command.output().unwrap()
+            command.start_for_output().unwrap()
         }
 
         #[track_caller]
@@ -2222,6 +2338,94 @@ mod tests {
     }
 
     #[test]
+    fn a_file_is_text_where_its_attributes_say_so() {
+        let mut repo = Repo::new();
+        repo.git(&["config", "diff.packed.binary", "true"]);
+        repo.git(&["config", "diff.plain.binary", "false"]);
+        let kinds = [
+            "none",
+            "-text",
+            "text",
+            "text=auto",
+            "text=input",
+            "-crlf",
+            "crlf",
+            "eol=lf",
+            "eol=crlf",
+            "ident",
+            "-ident",
+            "diff",
+            "-diff",
+            "binary",
+            "diff=packed",
+            "diff=plain",
+            "diff=rust",
+            "diff=unknown",
+        ];
+        let mut attributes = String::new();
+        for (n, kind) in kinds.iter().enumerate().skip(1) {
+            attributes += &format!("{n}.* {kind}\n");
+        }
+        repo.write(".gitattributes", attributes);
+        let texts = |word: &str| {
+            let text = lines(word) + "$Id: of another commit $\n";
+            let zero = format!("\0{text}");
+            [
+                ("lf", text.clone()),
+                ("crlf", text.replace('\n', "\r\n")),
+                ("zero", zero),
+            ]
+        };
+        for autocrlf in ["false", "input", "true"] {
+            repo.git(&["config", "core.autocrlf", autocrlf]);
+            for n in 0..kinds.len() {
+                for (end, text) in texts(&format!("{n}")) {
+                    repo.write(&format!("{n}.{end}-{autocrlf}"), text);
+                }
+            }
+            repo.commit("first");
+            for n in 0..kinds.len() {
+                for (end, text) in texts(&format!("{n}")) {
+                    repo.write(
+                        &format!("{n}.{end}-{autocrlf}"),
+                        text.replace("line 7", "7\n7"),
+                    );
+                    repo.write(
+                        &format!("{n}.{end}-{autocrlf}-new"),
+                        lines("new") + &text,
+                    );
+                }
+            }
+            repo.assert_is_gits("HEAD", &format!("autocrlf={autocrlf}"));
+        }
+    }
+
+    #[test]
+    fn a_file_that_is_cut_short_as_it_is_counted_does_not_end_the_process() {
+        let mut repo = Repo::with(&["a.txt"]);
+        let path = repo.folder.path().join("a.txt");
+        let is_over = AtomicBool::new(false);
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                let mut n = 0;
+                while !is_over.load(Ordering::Relaxed) {
+                    n += 1;
+                    let text = lines(&format!("text {n}")).repeat(300);
+                    fs::write(&path, text).unwrap();
+                }
+            });
+            let until = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < until {
+                let review = repo.against("HEAD");
+                assert_eq!(review.files.len(), 1);
+            }
+            is_over.store(true, Ordering::Relaxed);
+        });
+        let review = repo.assert_is_gits("HEAD", "once it is written");
+        assert!(review.files[0].lines.is_some());
+    }
+
+    #[test]
     fn a_repository_in_the_repository_is_one_new_entry() {
         let mut repo = Repo::with(&["a.txt"]);
         repo.git(&["init", "-q", "tools/inner"]);
@@ -2363,6 +2567,9 @@ mod tests {
         repo.write("large.txt", large.replacen("many", "some", 1));
         let review = repo.against("HEAD");
         assert_eq!(repo.told(&review)["large.txt"], ('M', None, None));
+        repo.write("large.txt", line);
+        let review = repo.against("HEAD");
+        assert_eq!(repo.told(&review)["large.txt"], ('M', None, None), "it was");
         repo.write("large.txt", &large);
         assert_eq!(repo.against("HEAD").files, []);
     }

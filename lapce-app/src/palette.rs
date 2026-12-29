@@ -1018,12 +1018,15 @@ impl PaletteData {
     #[cfg(windows)]
     fn get_wsl_hosts(&self) {
         use std::{os::windows::process::CommandExt, process};
+
+        use lapce_core::process::Start as _;
+
         let cmd = process::Command::new("wsl")
             .creation_flags(0x08000000) // CREATE_NO_WINDOW
             .arg("-l")
             .arg("-v")
             .stdout(process::Stdio::piped())
-            .output();
+            .start_for_output();
 
         let distros = if let Ok(proc) = cmd {
             let distros = String::from_utf16(bytemuck::cast_slice(&proc.stdout))

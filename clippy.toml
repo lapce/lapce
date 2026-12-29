@@ -1,0 +1,5 @@
+disallowed-methods = [
+  { path = "std::process::Command::spawn", reason = "use lapce_core::process::Start::start" },
+  { path = "std::process::Command::output", reason = "use lapce_core::process::Start::start_for_output" },
+  { path = "std::process::Command::status", reason = "use lapce_core::process::Start::start_for_status" },
+]

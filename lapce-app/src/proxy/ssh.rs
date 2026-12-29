@@ -1,6 +1,7 @@
 use std::{path::Path, process::Command};
 
 use anyhow::Result;
+use lapce_core::process::Start as _;
 use tracing::debug;
 
 use super::remote::Remote;
@@ -40,7 +41,7 @@ impl Remote for SshRemote {
         let output = cmd
             .arg(local.as_ref())
             .arg(dbg!(format!("{}:{remote}", self.ssh.user_host())))
-            .output()?;
+            .start_for_output()?;
 
         debug!("{}", String::from_utf8_lossy(&output.stderr));
         debug!("{}", String::from_utf8_lossy(&output.stdout));
