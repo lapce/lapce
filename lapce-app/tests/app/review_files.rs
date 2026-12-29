@@ -12,7 +12,6 @@ use lapce_app::{
     doc::{DocContent, DocHistory},
     editor::{
         EditorData,
-        changes::runs,
         diff_rows::{Place, Side},
         location::{EditorLocation, EditorPosition},
     },
@@ -31,7 +30,7 @@ use crate::{
         active_editor_text, git_in, read_first_tab, resized_window_layout, restart,
         with_first_tab, write_from_outside,
     },
-    unified::{active_diff, seat},
+    unified::seat,
 };
 
 /// 200 lines, with other ones at 20 and 150 if it `is_changed`.
@@ -1289,8 +1288,8 @@ pub fn a_text_stays_as_it_is_read_while_the_branch_below_changes() {
                 };
                 let has_it =
                     review.files.iter().any(|f| f.diff.path().ends_with(what));
-                let diff = active_diff(tab);
-                let count = diff.changes.with_untracked(|all| runs(all).len());
+                let (rows, _) = active(tab).diff_rows().unwrap();
+                let count = rows.with_untracked(|rows| rows.changes().count());
                 has_it && review.base == base && count == changes
             })
         });
