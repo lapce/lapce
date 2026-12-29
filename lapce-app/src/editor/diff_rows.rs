@@ -572,7 +572,7 @@ impl DiffRows {
     }
 }
 
-/// A changed block as one side has it.
+/// A change as one side has it: a changed block, or a part of one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Difference {
     /// Its first and its last line on the side. For a block without lines of the side both are the
@@ -582,23 +582,43 @@ pub struct Difference {
 }
 
 impl DiffRows {
-    /// The changed blocks of a side that shows any line, from the top.
-    pub fn differences(&self, side: Side) -> impl Iterator<Item = Difference> + '_ {
-        self.changed_runs().filter_map(move |run| {
+    /// The changes of a side that shows any line, from the top. `starts` are the lines of the side
+    /// that a change begins at within a block, in order.
+    pub fn differences<'a>(
+        &'a self,
+        side: Side,
+        starts: &'a [usize],
+    ) -> impl DoubleEndedIterator<Item = Difference> + 'a {
+        self.changed_runs().flat_map(move |run| {
             let lines = lines_of(run, side);
-            let lines = match lines.is_empty() {
-                false => (lines.start, lines.end - 1),
-                true if lines.start == 0 => {
-                    let below = self.shown(side, 0, true)?;
-                    (below, below)
-                }
-                true => {
-                    let above = self.shown(side, lines.start - 1, false)?;
-                    (above, above)
-                }
-            };
             let rows = rows_of(run);
-            Some(Difference { lines, rows })
+            if lines.is_empty() {
+                let beside = match lines.start.checked_sub(1) {
+                    None => self.shown(side, 0, true),
+                    Some(above) => self.shown(side, above, false),
+                };
+                let whole = beside.map(|line| Difference {
+                    lines: (line, line),
+                    rows,
+                });
+                return whole.into_iter().collect::<Vec<_>>();
+            }
+            let first = starts.partition_point(|start| *start <= lines.start);
+            let end = starts.partition_point(|start| *start < lines.end);
+            let starts = &starts[first..end.max(first)];
+            let top = |line: &usize| self.row_of_line(side, *line);
+            let tops = starts
+                .iter()
+                .map(|line| (*line, top(line).unwrap_or(rows.end)));
+            let mut tops: Vec<_> = tops.collect();
+            tops.insert(0, (lines.start, rows.start));
+            tops.push((lines.end, rows.end));
+            tops.windows(2)
+                .map(|of| Difference {
+                    lines: (of[0].0, of[1].0 - 1),
+                    rows: of[0].1..of[1].1,
+                })
+                .collect()
         })
     }
 }
@@ -1031,7 +1051,7 @@ mod tests {
             assert_eq!(table.changes().count(), without.changes().count());
             for side in Side::BOTH {
                 let lines = |of: &DiffRows| -> Vec<_> {
-                    of.differences(side).map(|of| of.lines).collect()
+                    of.differences(side, &[]).map(|of| of.lines).collect()
                 };
                 assert_eq!(lines(&table), lines(&without));
             }

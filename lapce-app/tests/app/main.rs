@@ -10,6 +10,7 @@
 mod brackets;
 mod breakpoints;
 mod caret;
+mod changes;
 mod closing_tabs;
 mod comment_box;
 mod comment_list;
