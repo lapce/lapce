@@ -7,10 +7,12 @@ use std::{
 };
 
 use floem::{
-    IntoView, ParentView,
+    IntoView, ParentView, View,
     accesskit::Role,
-    event::{EventPropagation, listener},
-    reactive::{Memo, ReadSignal, RwSignal, SignalGet, SignalUpdate, SignalWith},
+    event::{EventCallbackConfig, EventPropagation, Phases, listener},
+    reactive::{
+        Effect, Memo, ReadSignal, RwSignal, SignalGet, SignalUpdate, SignalWith,
+    },
     style::{CursorStyle, Style},
     text::{Attrs, AttrsList, TextLayout},
     ui_events::keyboard::{Key, Modifiers, NamedKey},
@@ -115,6 +117,7 @@ impl IntoView for ReviewPanel {
                 let review = review.clone();
                 let path = file.diff.path().clone();
                 let file_path = path.clone();
+                let entered = path.clone();
                 let opened = file.clone();
                 ReviewRow::new(file, config)
                     .workspace(workspace.as_deref())
@@ -145,7 +148,7 @@ impl IntoView for ReviewPanel {
                             review.open(&opened);
                         }
                     })
-                    .on_enter(move || go_into_text(&review, focus))
+                    .on_enter(move || go_into_text(&review, Some(&entered), focus))
                     .into_view()
                     .style(move |s| s.height(line_height.get() as f32))
             }
@@ -170,7 +173,7 @@ impl IntoView for ReviewPanel {
                         if first.with_untracked(Option::is_some) {
                             review.open_at_the_end(true);
                         }
-                        go_into_text(&review, focus);
+                        go_into_text(&review, None, focus);
                     }
                     ListKey::Waits => {}
                     ListKey::Other => return EventPropagation::Continue,
@@ -187,6 +190,17 @@ impl IntoView for ReviewPanel {
             .style(|s| s.keyboard_navigable().focus_visible(|s| s.outline(0.0)))
             .style(|s| s.overflow_x(floem::taffy::Overflow::Hidden))
             .style(|s| s.absolute().size_full());
+        let list_id = list.id();
+        let is_focused = RwSignal::new(false);
+        // The keys that come to the panel are the list's, also once there is one.
+        Effect::new(move |_| {
+            if in_place_of_list.with(Option::is_none) && is_focused.get() {
+                list_id.request_focus();
+            }
+        });
+        let itself = EventCallbackConfig {
+            phases: Phases::TARGET,
+        };
         let list = Stack::new().children(list).style(move |s| {
             s.width_full()
                 .flex_grow(1.0f32)
@@ -201,6 +215,14 @@ impl IntoView for ReviewPanel {
                     width.set(now);
                 }
             })
+            .on_event_with_config(listener::FocusGained, itself, move |_, _| {
+                is_focused.set(true);
+                EventPropagation::Continue
+            })
+            .on_event_with_config(listener::FocusLost, itself, move |_, _| {
+                is_focused.set(false);
+                EventPropagation::Continue
+            })
             .on_event_stop(listener::PointerDown, move |_, _| {
                 let here = Focus::Panel(PanelKind::Review);
                 if focus.get_untracked() != here {
@@ -212,7 +234,6 @@ impl IntoView for ReviewPanel {
     }
 }
 
-/// A row is made again when its key is another.
 /// What a key does in the list of files.
 #[derive(Debug, PartialEq)]
 enum ListKey {
@@ -257,13 +278,16 @@ fn list_key(key: &Key, modifiers: Modifiers, had_g: &Cell<bool>) -> ListKey {
     }
 }
 
-/// Has the text of the file in front take the keys, if that is one of the list.
-fn go_into_text(review: &ReviewData, focus: RwSignal<Focus>) {
-    if review.active_in_list().is_some() {
+/// Has the text of the file in front take the keys, if that is one of the list, and `file` if one
+/// is given.
+fn go_into_text(review: &ReviewData, file: Option<&Path>, focus: RwSignal<Focus>) {
+    let active = review.active_in_list();
+    if active.is_some_and(|of| file.is_none_or(|file| of.diff.path() == file)) {
         focus.set(Focus::Workbench);
     }
 }
 
+/// A row is made again when its key is another.
 fn key_of(file: &ReviewFile) -> (FileDiff, Option<(usize, usize)>, [bool; 2]) {
     let lines = file.lines.map(|lines| (lines.added, lines.removed));
     let is = [file.is_repository, file.left_out.is_some()];

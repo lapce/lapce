@@ -89,9 +89,9 @@ common	Ctrl+p	get_references	None	1
 common	s	delete_forward_and_insert	None	5
 common	c	delete_forward_and_insert	None	4
 common	Shift+s	delete_line_and_insert	None	1
-common	c c	delete_line_and_insert	Some("!review_on")	1
-common	c w	delete_word_and_insert	Some("!review_on")	1
-common	c e	delete_word_and_insert	Some("!review_on")	1
+common	c c	delete_line_and_insert	Some("!review_on && !review_focus")	1
+common	c w	delete_word_and_insert	Some("!review_on && !review_focus")	1
+common	c e	delete_word_and_insert	Some("!review_on && !review_focus")	1
 common	Shift+i	insert_first_non_blank	None	5
 common	o	new_line_below	None	5
 common	0	line_start	None	5
