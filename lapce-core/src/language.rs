@@ -1109,7 +1109,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
     SyntaxProperties {
         id: LapceLanguage::Ini,
         indent: Indent::tab(),
-        files: &[".editorconfig", ".npmrc"],
+        files: &[".editorconfig"],
         extensions: &["ini"],
         comment: comment_properties!(";"),
         tree_sitter: TreeSitterProperties::DEFAULT,
