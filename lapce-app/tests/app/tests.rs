@@ -14819,6 +14819,7 @@ fn out_of_the_strip(lapce: &mut Lapce, name: &str) -> f64 {
 
 /// Opens ten files, and looks after each.
 fn open_ten_files(look: impl Fn(&mut Lapce, &str)) -> Lapce {
+    use lapce_app::command::InternalCommand;
     let names: Vec<String> = (0..10).map(|n| format!("file{n}.txt")).collect();
     let files = names
         .iter()
@@ -14827,8 +14828,11 @@ fn open_ten_files(look: impl Fn(&mut Lapce, &str)) -> Lapce {
     let files = files.fold(Fixture::new(), |f, n| f.file(n, "a\n"));
     let mut lapce = Lapce::start(files);
     for name in &names {
-        open_confirmed(&mut lapce, name);
-        lapce.settle();
+        let path = lapce.fixture.workspace().join(name);
+        with_first_tab(&mut lapce, |tab| {
+            let open = InternalCommand::OpenAndConfirmedFile { path };
+            tab.common.internal_command.send(open);
+        });
         look(&mut lapce, name);
     }
     lapce
