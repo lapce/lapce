@@ -1,7 +1,11 @@
 //! How far each file of the Review panel is reviewed, and marking files there.
 
 use floem::menu::items::MenuItemKind;
-use lapce_app::{command::LapceWorkbenchCommand, panel::kind::PanelKind};
+use floem::reactive::SignalGet;
+use lapce_app::{
+    command::LapceWorkbenchCommand, palette::PaletteStatus, panel::kind::PanelKind,
+    window_tab::WindowTabData,
+};
 
 use crate::{
     comment_box::press,
@@ -41,6 +45,10 @@ fn listed_of(fixture: Fixture, count: usize) -> Lapce {
 fn wait_for(lapce: &mut Lapce, expected: &[String]) {
     let at = std::panic::Location::caller().line();
     lapce.wait_for(&format!("line {at}: {expected:?}"), |o| rows(o) == expected);
+}
+
+fn all_are(outline: &str) -> bool {
+    rows(outline).iter().all(|row| row.ends_with(", reviewed"))
 }
 
 /// The labels in the row of a file that say something.
@@ -111,26 +119,55 @@ pub fn the_box_in_the_head_marks_all_files() {
     git_in(&folder.join("own"), &["add", "-A"]);
     git_in(&folder.join("own"), &["commit", "-q", "-m", "own"]);
     let mut lapce = listed_of(fixture, 5);
-    let all_are = |o: &str, what: &str| {
-        rows(o).iter().all(|row| row.ends_with(", reviewed")) == (what == "all")
-    };
     press(&mut lapce, " ");
     lapce.wait_for("one", |o| has_words(o, "1 of 5 reviewed"));
     lapce.click_node("CheckBox \"All files, reviewed in part\"");
-    lapce.wait_for("all", |o| all_are(o, "all"));
+    lapce.wait_for("all", all_are);
     let o = lapce.snapshot();
     assert!(has_words(&o, "5 files"), "{o}");
     lapce.click_node("CheckBox \"All files, reviewed\"");
     let none = "CheckBox \"All files, not reviewed\"";
     lapce.wait_for("none", |o| has_node(o, none));
     press(&mut lapce, "u");
-    lapce.wait_for("all again", |o| all_are(o, "all"));
+    lapce.wait_for("all again", all_are);
     press(&mut lapce, "u");
     lapce.wait_for("the first", |o| has_words(o, "1 of 5 reviewed"));
     press(&mut lapce, "u");
     lapce.wait_for("none", |o| has_node(o, none));
     send(&mut lapce, LapceWorkbenchCommand::MarkAll);
-    lapce.wait_for("by the command", |o| all_are(o, "all"));
+    lapce.wait_for("by the command", all_are);
+}
+
+/// One press marks them, and one key takes that back.
+pub fn all_of_320_files_are_marked() {
+    let many = (0..320).fold(Fixture::new().file("kept", ""), |fixture, n| {
+        fixture.file(&format!("f{n:03}.txt"), &format!("one\n{n}\n"))
+    });
+    let fixture = many.git("main", &[]);
+    for n in 0..320 {
+        let path = fixture.workspace().join(format!("f{n:03}.txt"));
+        std::fs::write(path, format!("two\n{n}\n")).unwrap();
+    }
+    let mut lapce = start(fixture);
+    open_panel(&mut lapce);
+    let none = "CheckBox \"All files, not reviewed\"";
+    lapce.wait_for("the files", |o| {
+        has_words(o, "320 files") && has_node(o, none)
+    });
+    lapce.click_node(none);
+    let all = "CheckBox \"All files, reviewed\"";
+    lapce.wait_for("all", |o| has_node(o, all));
+    assert!(all_are(&lapce.snapshot()));
+    // It took no file into the window tab.
+    let is_open = |tab: &WindowTabData| {
+        let docs = tab.main_split.docs.get_untracked();
+        docs.len()
+    };
+    assert_eq!(read_first_tab(&lapce, is_open), 0);
+    lapce.click_node("ListBoxOption \"f000.txt\"");
+    lapce.settle();
+    press(&mut lapce, "u");
+    lapce.wait_for("none", |o| has_node(o, none));
 }
 
 /// An agent writes into one before the list is told of it.
@@ -219,8 +256,14 @@ pub fn tab_goes_through_the_head_to_the_files() {
         lapce.settle();
         has_keys(&mut lapce, stops[2]);
         press(&mut lapce, key);
-        lapce.wait_for("the picker", |o| has_words(o, "Uncommitted changes"));
+        let has_picker = |lapce: &Lapce| {
+            read_first_tab(lapce, |tab| {
+                tab.palette.status.get_untracked() != PaletteStatus::Inactive
+            })
+        };
+        lapce.wait_until_app("the picker", has_picker);
         press(&mut lapce, "Escape");
+        assert!(!has_picker(&lapce));
         read_first_tab(&lapce, |tab| {
             tab.panel.show_panel(&PanelKind::Review);
         });

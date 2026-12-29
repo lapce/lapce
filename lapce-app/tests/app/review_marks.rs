@@ -17,6 +17,7 @@ use lapce_app::{
     panel::kind::PanelKind,
     review::{
         Step,
+        diff_marks::LineMark,
         mark::{Lines, Reviewed},
         reviewed::Whole,
     },
@@ -742,6 +743,88 @@ pub fn what_cannot_be_opened_is_named_at_the_end() {
     assert!(!sees(&mut lapce, "Button \"Copy Comments"));
 }
 
+pub fn u_takes_nothing_back_on_another_branch() {
+    let mut lapce = reading_a(files(&["a.txt"], &[]), DiffView::Unified);
+    press(&mut lapce, "r");
+    is_reviewed(&mut lapce, &[All, Open]);
+    let folder = lapce.fixture.workspace().to_path_buf();
+    let of_branch = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| {
+            let work = tab.review.work().flatten();
+            format!("{:?}", work.unwrap().name)
+        })
+    };
+    git_in(&folder, &["checkout", "-q", "-b", "other"]);
+    lapce.wait_until_app("the other", |lapce| of_branch(lapce).contains("other"));
+    wait_for_the_work(&mut lapce);
+    known(&mut lapce);
+    let before = reviewed(&lapce);
+    press(&mut lapce, "u");
+    assert_eq!(note(&lapce).as_deref(), Some("Nothing to undo."));
+    assert_eq!(reviewed(&lapce), before);
+    git_in(&folder, &["checkout", "-q", "main"]);
+    lapce.wait_until_app("main", |lapce| of_branch(lapce).contains("main"));
+    is_reviewed(&mut lapce, &[All, Open]);
+}
+
+/// Of a change that is reviewed in part each line is drawn as what it is.
+pub fn each_line_shows_how_far_its_change_is_reviewed() {
+    let mut lapce = reading_a(files(&["a.txt"], &[]), DiffView::Unified);
+    press(&mut lapce, "r");
+    is_reviewed(&mut lapce, &[All, Open]);
+    let more = text("a.txt", true).replace("a.txt new 20\n", "a.txt new 20\nmore\n");
+    write(&mut lapce, "a.txt", more);
+    is_reviewed(&mut lapce, &[Part, Open]);
+    let marks = read_first_tab(&lapce, |tab| {
+        Effect::untrack(|| {
+            let marks = active_diff(tab).marks().unwrap();
+            [
+                (Left, 19),
+                (Right, 19),
+                (Right, 20),
+                (Left, 149),
+                (Right, 150),
+            ]
+            .map(|(side, line)| marks.of_line(side, line))
+        })
+    });
+    let (done, part) = (LineMark::Reviewed, LineMark::OpenInPart);
+    assert_eq!(marks, [done, done, part, LineMark::Open, LineMark::Open]);
+}
+
+pub fn a_file_that_nobody_has_marked_has_no_box_with_review_off() {
+    let mut lapce = reading_a(files(&["a.txt"], &[]), DiffView::Unified);
+    assert!(sees(&mut lapce, "CheckBox \"File, not reviewed\""));
+    turn_off(&mut lapce);
+    assert!(!sees(&mut lapce, "CheckBox \"File,"));
+}
+
+/// Another program changes one of the two before it is marked as well.
+pub fn what_changed_before_it_was_marked_with_others_is_left() {
+    let fixture = files(&["a.txt"], &[]);
+    let folder = fixture.workspace().to_path_buf();
+    for name in ["one", "two"] {
+        let own = folder.join(name);
+        std::fs::create_dir(&own).unwrap();
+        std::fs::write(own.join("text"), "text\n").unwrap();
+        git_in(&own, &["init", "-q"]);
+        git_in(&own, &["add", "."]);
+        git_in(&own, &["commit", "-qm", name]);
+    }
+    let mut lapce = reading_a(fixture, DiffView::Unified);
+    press(&mut lapce, "r");
+    press(&mut lapce, "r");
+    let words = "All reviewed but one and 1 more, which have no lines to show.";
+    assert_eq!(note(&lapce).as_deref(), Some(words));
+    with_first_tab(&mut lapce, |tab| {
+        // As for one that is not in the list any more.
+        tab.review
+            .mark_files(&["one".to_string(), "gone".to_string()]);
+    });
+    let words = "All reviewed but two, which has no lines to show.";
+    lapce.wait_until_app(words, move |lapce| note(lapce).as_deref() == Some(words));
+}
+
 const RUST: &str = "\
 fn one() {
     1
@@ -790,6 +873,24 @@ pub fn shift_r_marks_the_changes_of_a_function() {
     shift_r(&mut lapce);
     is_reviewed(&mut lapce, &[All, Open]);
     assert_eq!(seat(&lapce).line, 9, "the next change");
+}
+
+/// They stand above the function, in what is before it.
+pub fn shift_r_leaves_what_was_removed_above_the_function() {
+    let old = RUST.replace("fn two", "// of two\nfn two");
+    let new = RUST.replace("    2\n", "    20\n");
+    let fixture = Fixture::new()
+        .file("a.rs", &old)
+        .git("main", &[("a.rs", &new)]);
+    let mut lapce = reading(fixture);
+    show_as(&mut lapce, DiffView::Unified);
+    open(&mut lapce, "a.rs");
+    make_tree(&mut lapce, Left);
+    make_tree(&mut lapce, Right);
+    known(&mut lapce);
+    put_caret_on(&mut lapce, Right, 5, 0);
+    shift_r(&mut lapce);
+    is_reviewed(&mut lapce, &[Open, All]);
 }
 
 fn shift_r(lapce: &mut Lapce) {
