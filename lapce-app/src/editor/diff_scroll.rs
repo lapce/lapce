@@ -266,6 +266,11 @@ impl DiffScroll {
             || matches!(going, Some(Going::To(_) | Going::ToDifference(..)))
     }
 
+    pub fn is_going_to_a_caret(&self) -> bool {
+        let going = self.going.get_untracked();
+        matches!(going, Some(Going::After { to_caret: true, .. }))
+    }
+
     /// Tells of each end of a way to a place.
     pub fn track_going(&self) {
         self.going.track();

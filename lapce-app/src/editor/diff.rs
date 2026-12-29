@@ -994,13 +994,16 @@ impl DiffEditorData {
     /// Whether the line that it opened for is not in view yet.
     fn is_to_arrive(&self) -> bool {
         if self.is_on_its_way.get() {
-            let editor = Effect::untrack(|| self.editor_in_front().clone());
-            let view = editor.viewport().get_untracked();
-            let is_in_view = |top: f64| view.y0 <= top && top < view.y1;
-            let is_there = editor.top_of_caret().is_some_and(is_in_view);
-            self.is_on_its_way.set(!is_there);
+            self.is_on_its_way.set(!self.has_caret_in_view());
         }
         self.is_on_its_way.get()
+    }
+
+    fn has_caret_in_view(&self) -> bool {
+        let editor = Effect::untrack(|| self.editor_in_front().clone());
+        let view = editor.viewport().get_untracked();
+        let is_in_view = |top: f64| view.y0 <= top && top < view.y1;
+        editor.top_of_caret().is_some_and(is_in_view)
     }
 
     /// Notes the changed lines in view, unless the view is on its way to a place. One that is alike on
@@ -1009,7 +1012,12 @@ impl DiffEditorData {
         let editor = Effect::untrack(|| self.editor_in_front().clone());
         let diff = self.clone();
         after_layout(&editor, move || {
-            if diff.scroll_in_front().is_going_to_a_place() || diff.is_to_arrive() {
+            let scroll = diff.scroll_in_front();
+            if scroll.is_going_to_a_place() || diff.is_to_arrive() {
+                return;
+            }
+            // A caret that is moved again and again is in view all the way.
+            if scroll.is_going_to_a_caret() && !diff.has_caret_in_view() {
                 return;
             }
             let changes = Effect::untrack(|| marks.changes());

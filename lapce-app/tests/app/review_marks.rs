@@ -1250,6 +1250,41 @@ pub fn what_a_view_goes_past_was_not_in_sight() {
     assert!(!was_seen(&lapce, 20));
 }
 
+fn high_change() -> Fixture {
+    let alike = numbered("alike", 40);
+    let high = format!("{alike}{}{alike}", numbered("high", 100));
+    Fixture::new()
+        .file("a.txt", &format!("{alike}{alike}"))
+        .git("main", &[("a.txt", &high)])
+}
+
+/// The lines around the caret are shown first, which moves all below them down.
+pub fn what_moves_on_the_way_to_the_caret_was_not_in_sight() {
+    let mut lapce = reading_a(high_change(), DiffView::SideBySide);
+    let mut shown = in_sight(&lapce);
+    for line in [120, 1] {
+        put_caret(&mut lapce, Right, line, 0);
+        shown.extend(in_sight(&lapce));
+        for line in 41..=140 {
+            let was_shown = shown.contains(&("a.txt".to_string(), Right, line - 1));
+            assert_eq!(was_seen(&lapce, line), was_shown, "line {line}");
+        }
+    }
+}
+
+pub fn what_the_caret_goes_through_with_a_key_held_was_in_sight() {
+    let mut lapce = reading_a(high_change(), DiffView::SideBySide);
+    put_caret(&mut lapce, Right, 41, 0);
+    for _ in 41..140 {
+        lapce.press_key("ArrowDown", &[]);
+    }
+    lapce.settle();
+    assert_eq!(seat(&lapce).line, 140);
+    for line in 41..=140 {
+        assert!(was_seen(&lapce, line), "line {line}");
+    }
+}
+
 /// As one comes back from the first change of the file after it.
 pub fn what_is_above_the_last_change_was_not_in_sight() {
     let mut lapce = reading(files(&["a.txt"], &[]));

@@ -1526,6 +1526,8 @@ pub const ALL: &[Test] = &[
     Test::headless_only("r_goes_back_to_a_change_before_the_caret", crate::review_marks::r_goes_back_to_a_change_before_the_caret),
     Test::headless_only("r_does_not_go_on_from_a_file_that_was_left", crate::review_marks::r_does_not_go_on_from_a_file_that_was_left),
     Test::headless_only("what_a_view_goes_past_was_not_in_sight", crate::review_marks::what_a_view_goes_past_was_not_in_sight),
+    Test::headless_only("what_moves_on_the_way_to_the_caret_was_not_in_sight", crate::review_marks::what_moves_on_the_way_to_the_caret_was_not_in_sight),
+    Test::headless_only("what_the_caret_goes_through_with_a_key_held_was_in_sight", crate::review_marks::what_the_caret_goes_through_with_a_key_held_was_in_sight),
     Test::headless_only("what_is_above_the_last_change_was_not_in_sight", crate::review_marks::what_is_above_the_last_change_was_not_in_sight),
     Test::headless_only("what_is_read_with_review_off_was_not_in_sight", crate::review_marks::what_is_read_with_review_off_was_not_in_sight),
     Test::headless_only("what_a_tab_shows_behind_another_was_not_in_sight", crate::review_marks::what_a_tab_shows_behind_another_was_not_in_sight),
