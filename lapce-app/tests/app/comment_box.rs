@@ -32,13 +32,14 @@ use crate::{
     comment_rows::boxes,
     diff::open_changes,
     driver::{Fixture, Lapce, bounds, count_nodes, find_node, nodes, subtree},
+    edit_menu::{clipboard, set_clipboard},
     review_files::{
         files, go_to, line_height, turn_off, wait_for_kind, wait_for_the_answer,
     },
     review_on::{active, has_words, note, start, turn_on},
     tests::{
-        Screenshot, git_in, move_pointer, read_first_tab, resized_window_layout,
-        restart, with_first_tab, write_from_outside,
+        Screenshot, git_in, move_pointer, pass_time, read_first_tab,
+        resized_window_layout, restart, with_first_tab, write_from_outside,
     },
     unified::{active_diff, put_caret, put_caret_on, seat, show_as},
 };
@@ -1581,9 +1582,11 @@ pub fn a_shortcut_of_two_keys_works_in_a_box() {
     assert_eq!(focus(&lapce), Focus::Palette);
 }
 
-/// The rows under a box move up as the press closes it, and those over the pointer with them.
+/// At the top of the text the rows under a box move up as the press closes it, and those over the
+/// pointer with them.
 pub fn a_press_that_closes_a_box_selects_nothing() {
     let mut lapce = in_review(files(&["a.txt"], &[]));
+    resized_window_layout(&mut lapce, 1200, 1300);
     put(&mut lapce, DiffView::SideBySide, Side::Right, 18);
     press(&mut lapce, "c");
     lapce.type_keys("why");
@@ -1592,6 +1595,10 @@ pub fn a_press_that_closes_a_box_selects_nothing() {
     put_caret_on(&mut lapce, Side::Right, 18, 0);
     press(&mut lapce, "c");
     assert!(is_open(&lapce));
+    with_first_tab(&mut lapce, |tab| {
+        active(tab).scroll_to().set(Some(Vec2::ZERO))
+    });
+    lapce.settle();
     let (x, y) = point_of(&lapce, 25);
     move_pointer(&lapce, x, y);
     lapce.settle();
@@ -1868,5 +1875,182 @@ pub fn boxes_of_both_sides_are_beside_each_other() {
         assert_eq!(seat(&lapce).line, 21, "{side:?}");
         press(&mut lapce, "ArrowUp");
         assert_eq!(seat(&lapce).line, 20, "{side:?}");
+    }
+}
+
+/// The line that the selection begins on, and what is selected.
+fn selected(lapce: &Lapce) -> (String, String) {
+    read_first_tab(lapce, |tab| {
+        let editor = active(tab);
+        let doc = editor.doc();
+        let region = editor.cursor().with_untracked(|cursor| {
+            let selection = cursor.edit_selection(&doc.buffer.get_untracked());
+            let region = selection.first().unwrap();
+            (region.min(), region.max())
+        });
+        doc.buffer.with_untracked(|buffer| {
+            let line = buffer.line_of_offset(region.0);
+            let text = buffer.text().slice(region.0..region.1).to_string();
+            (buffer.line_content(line).trim_end().to_string(), text)
+        })
+    })
+}
+
+/// The first press closes the box above, at the top of the text, and the bar below comes up under
+/// the pointer.
+pub fn a_double_click_above_hidden_lines_selects_its_word_and_shows_none() {
+    /// Those of the bar below line 20, from the left, by the middle of each.
+    fn buttons(lapce: &mut Lapce) -> Vec<(f64, f64)> {
+        let (_, above) = point_of(lapce, 20);
+        let outline = lapce.snapshot();
+        let all = nodes(&outline)
+            .filter(|node| node.starts_with("Label value=\"Expand "))
+            .filter_map(bounds)
+            .map(|(x, y, width, height)| (x + width / 2.0, y + height / 2.0));
+        let below: Vec<_> = all.filter(|(_, y)| *y > above).collect();
+        let first = below.first().map(|(_, y)| *y);
+        let is_first = |(_, y): &(f64, f64)| Some(*y) == first;
+        below.into_iter().filter(is_first).collect()
+    }
+    fn to_the_top(lapce: &mut Lapce) {
+        with_first_tab(lapce, |tab| active(tab).scroll_to().set(Some(Vec2::ZERO)));
+        lapce.settle();
+    }
+    let mut lapce = in_review(files(&["a.txt"], &[]));
+    resized_window_layout(&mut lapce, 1200, 1000);
+    put(&mut lapce, DiffView::SideBySide, Side::Right, 17);
+    press(&mut lapce, "c");
+    lapce.type_text("one");
+    press(&mut lapce, "Escape");
+    for view in VIEWS.into_iter().filter(|view| *view != DiffView::FullFile) {
+        show_as(&mut lapce, view);
+        put(&mut lapce, view, Side::Right, 17);
+        to_the_top(&mut lapce);
+        let closed = buttons(&mut lapce);
+        // The one between is over the line numbers of the new side.
+        for n in [0, 2] {
+            let (x, y) = closed[n];
+            put(&mut lapce, view, Side::Right, 17);
+            press(&mut lapce, "c");
+            to_the_top(&mut lapce);
+            // The line that the bar takes the place of.
+            let mut lines = 18..=33;
+            let line =
+                lines.find(|line| (point_of(&lapce, *line).1 - y).abs() < 1.5);
+            let line = line.expect("a line above the bar");
+            lapce.click_at(x, y);
+            lapce.settle();
+            assert!(!is_open(&lapce), "{view:?}");
+            lapce.click_at(x, y);
+            lapce.settle();
+            let now = buttons(&mut lapce);
+            assert_eq!(now.get(n), Some(&(x, y)), "none came out: {view:?} {n}");
+            let (of, word) = selected(&lapce);
+            assert_eq!(of, format!("a.txt {line}"), "{view:?} {n}");
+            assert!(!word.is_empty(), "{view:?} {n}");
+            pass_time(&mut lapce, 1000);
+        }
+        // By itself a press of a button is one.
+        let (x, y) = buttons(&mut lapce)[1];
+        lapce.click_at(x, y);
+        lapce.settle();
+        assert_ne!(buttons(&mut lapce).get(1), Some(&(x, y)));
+        pass_time(&mut lapce, 1000);
+    }
+}
+
+/// The first press closes the box above, and the second is on the same word.
+pub fn a_double_click_below_an_open_box_selects_its_word() {
+    let mut lapce = in_review(files(&["a.txt"], &[]));
+    resized_window_layout(&mut lapce, 1200, 1000);
+    put(&mut lapce, DiffView::SideBySide, Side::Right, 17);
+    press(&mut lapce, "c");
+    lapce.type_text("one");
+    press(&mut lapce, "Escape");
+    for view in VIEWS {
+        show_as(&mut lapce, view);
+        for is_scrolled in [false, true] {
+            put(&mut lapce, view, Side::Right, 17);
+            press(&mut lapce, "c");
+            let top = if is_scrolled { 90.0 } else { 0.0 };
+            with_first_tab(&mut lapce, move |tab| {
+                active(tab).scroll_to().set(Some(Vec2::new(0.0, top)))
+            });
+            lapce.settle();
+            assert!(is_open(&lapce));
+            let (x, y) = point_of(&lapce, 22);
+            lapce.click_at(x, y);
+            lapce.settle();
+            assert!(!is_open(&lapce), "{view:?}");
+            let (_, now) = point_of(&lapce, 22);
+            if is_scrolled {
+                assert!((now - y).abs() < 1.5, "{view:?}: {y} to {now}");
+            }
+            lapce.click_at(x, y);
+            lapce.settle();
+            assert_eq!(
+                selected(&lapce),
+                ("a.txt 22".to_string(), "22".to_string()),
+                "{view:?} {is_scrolled}"
+            );
+            pass_time(&mut lapce, 1000);
+            // The next click is where it is.
+            let (x, y) = point_of(&lapce, 21);
+            for _ in 0..2 {
+                lapce.click_at(x - 45.0, y);
+            }
+            lapce.settle();
+            assert_eq!(selected(&lapce), ("a.txt 21".to_string(), "a".to_string()));
+            pass_time(&mut lapce, 1000);
+        }
+    }
+}
+
+/// The first press closes the box above, at the top of the text, and that of the comment on the
+/// pressed line comes up under the pointer.
+pub fn a_double_click_on_a_line_with_a_comment_does_not_open_that() {
+    let mut lapce = in_review(files(&["a.txt"], &[]));
+    resized_window_layout(&mut lapce, 1200, 1000);
+    for line in [17, 20] {
+        put(&mut lapce, DiffView::SideBySide, Side::Right, line);
+        press(&mut lapce, "c");
+        lapce.type_text("one");
+        press(&mut lapce, "Escape");
+    }
+    for view in VIEWS {
+        show_as(&mut lapce, view);
+        put(&mut lapce, view, Side::Right, 17);
+        press(&mut lapce, "c");
+        with_first_tab(&mut lapce, |tab| {
+            active(tab).scroll_to().set(Some(Vec2::ZERO))
+        });
+        lapce.settle();
+        assert!(is_open(&lapce));
+        let (x, y) = point_of(&lapce, 20);
+        lapce.click_at(x, y);
+        lapce.settle();
+        assert!(!is_open(&lapce), "{view:?}");
+        assert!(
+            point_of(&lapce, 20).1 < y - 1.5,
+            "the line went up: {view:?}"
+        );
+        lapce.click_at(x, y);
+        lapce.settle();
+        assert!(!is_open(&lapce), "{view:?}");
+        let word = ("a.txt new 20".to_string(), "new".to_string());
+        assert_eq!(selected(&lapce), word, "{view:?}");
+        set_clipboard(&lapce, "before");
+        lapce.press_command_key("c", &[]);
+        lapce.settle();
+        assert_eq!(clipboard(&lapce), "new", "{view:?}");
+        pass_time(&mut lapce, 1000);
+        // By itself a double click there opens it.
+        for _ in 0..2 {
+            lapce.click_at(x, y);
+        }
+        lapce.settle();
+        assert!(is_open(&lapce), "{view:?}");
+        press(&mut lapce, "Escape");
+        pass_time(&mut lapce, 1000);
     }
 }

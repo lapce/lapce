@@ -1718,6 +1718,7 @@ fn editor_tab_content(
     let editors = main_split.editors;
     let diff_editors = main_split.diff_editors;
     let focus = common.focus;
+    let active_editor = main_split.active_editor;
     let items = move || {
         editor_tab
             .get()
@@ -1826,9 +1827,10 @@ fn editor_tab_content(
     };
     let active = move || editor_tab.with(|t| t.active);
 
-    Tab::new(move || Some(active()), items, key, view_fn)
+    let content = Tab::new(move || Some(active()), items, key, view_fn)
         .style(|s| s.size_full())
-        .debug_name("Editor Tab Content")
+        .debug_name("Editor Tab Content");
+    crate::pointer::goes_on_with_clicks(content, active_editor)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

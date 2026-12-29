@@ -294,6 +294,11 @@ pub struct EditorData {
     pub sticky_header_height: RwSignal<f64>,
     /// Where in the view the button was pressed, till the pointer moves.
     pressed_at: Rc<Cell<Option<Point>>>,
+    /// How far below the top of the view the pressed line is, till the rows are there without the
+    /// open comment that the press closed.
+    pub press_that_closes: Rc<Cell<Option<f64>>>,
+    /// The press before from the caret's row, if it closed a comment: the text can have moved.
+    pressed_from_caret: Rc<Cell<Option<Vec2>>>,
     /// Set to have the view go to the caret, if it is not in view.
     pub show_caret: RwSignal<()>,
     moved_along: Rc<MovedAlong>,
@@ -347,6 +352,8 @@ impl EditorData {
             kind: cx.create_rw_signal(EditorViewKind::Normal),
             sticky_header_height: cx.create_rw_signal(0.0),
             pressed_at: Rc::default(),
+            press_that_closes: Rc::default(),
+            pressed_from_caret: Rc::default(),
             show_caret: cx.create_rw_signal(()),
             common,
             sticky_header_info: cx.create_rw_signal(StickyHeaderInfo::default()),
@@ -3504,6 +3511,7 @@ impl EditorData {
             1 => {
                 self.clicked.take();
                 self.single_click(pointer_event);
+                self.close_comment_by_press(pointer_event.state.logical_point());
             }
             2 => {
                 self.double_click(pointer_event);
@@ -3596,13 +3604,66 @@ impl EditorData {
     #[instrument]
     fn double_click(&self, pointer_event: &PointerButtonEvent) {
         self.editor
-            .double_click(&self.drawn_state(&pointer_event.state));
+            .double_click(&self.state_of_click(&pointer_event.state));
     }
 
     #[instrument]
     fn triple_click(&self, pointer_event: &PointerButtonEvent) {
         self.editor
-            .triple_click(&self.drawn_state(&pointer_event.state));
+            .triple_click(&self.state_of_click(&pointer_event.state));
+    }
+
+    /// The top of the row that the caret is drawn in.
+    fn top_of_caret(&self) -> Option<f64> {
+        let (offset, affinity) = self
+            .cursor()
+            .with_untracked(|cursor| (cursor.offset(), cursor.affinity()));
+        let row = self.drawn_row(self.editor.rvline_of_offset(offset, affinity))?;
+        Some(row as f64 * self.line_height())
+    }
+
+    /// A press beside an open comment closes it, which the line that is pressed does not move by.
+    /// Where the text begins in view there is nothing above it to scroll to.
+    fn close_comment_by_press(&self, point: Point) {
+        self.pressed_from_caret.set(None);
+        let comments = self.comments.get_untracked();
+        if comments.is_none_or(|comments| !comments.has_one_open()) {
+            return;
+        }
+        let from_caret = self.top_of_caret();
+        let from_caret = from_caret.map(|top| Vec2::new(point.x, point.y - top));
+        self.pressed_from_caret.set(from_caret);
+        let top = self.viewport().get_untracked().y0;
+        self.press_that_closes.set(Some(point.y - top));
+        self.common.commented.close();
+    }
+
+    /// Takes a later press of a click whose first one closed a comment here, where something else
+    /// has come under the pointer by it. False for any other press.
+    pub fn go_on_with_click(&self, pointer_event: &PointerButtonEvent) -> bool {
+        if pointer_event.state.count <= 1 {
+            self.pressed_from_caret.set(None);
+        }
+        let is_of_it = pointer_event.button == Some(PointerButton::Primary)
+            && self.pressed_from_caret.get().is_some();
+        if is_of_it {
+            self.left_click(pointer_event);
+        }
+        is_of_it
+    }
+
+    /// `state` as [`Self::drawn_state`] has it, for the second or third press of a click, which is
+    /// where the first one was.
+    fn state_of_click(&self, state: &PointerState) -> PointerState {
+        let mut state = state.clone();
+        if let Some(from) = self.pressed_from_caret.get()
+            && let Some(top) = self.top_of_caret()
+        {
+            let scale = state.scale_factor;
+            (state.position.x, state.position.y) =
+                (from.x * scale, (top + from.y) * scale);
+        }
+        self.drawn_state(&state)
     }
 
     #[instrument]
