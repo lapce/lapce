@@ -70,6 +70,8 @@ pub fn goes_on_with_clicks(
         }
         // The second press of three is a double click too.
         of_text.set(if press.state.count == 2 { 2 } else { 1 });
+        // A press that is stopped still moves the focus to what is under it.
+        cx.prevent_default();
         EventPropagation::Stop
     })
     .on_event_with_config(listener::Click, before_all, move |_, _| is_of_text())

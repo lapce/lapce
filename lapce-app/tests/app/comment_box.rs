@@ -32,6 +32,7 @@ use crate::{
     comment_rows::boxes,
     diff::open_changes,
     driver::{Fixture, Lapce, bounds, count_nodes, find_node, nodes, subtree},
+    edit_menu::{clipboard, set_clipboard},
     review_files::{
         files, go_to, line_height, turn_off, wait_for_kind, wait_for_the_answer,
     },
@@ -2038,6 +2039,10 @@ pub fn a_double_click_on_a_line_with_a_comment_does_not_open_that() {
         assert!(!is_open(&lapce), "{view:?}");
         let word = ("a.txt new 20".to_string(), "new".to_string());
         assert_eq!(selected(&lapce), word, "{view:?}");
+        set_clipboard(&lapce, "before");
+        lapce.press_command_key("c", &[]);
+        lapce.settle();
+        assert_eq!(clipboard(&lapce), "new", "{view:?}");
         pass_time(&mut lapce, 1000);
         // By itself a double click there opens it.
         for _ in 0..2 {
