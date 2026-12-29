@@ -263,7 +263,8 @@ impl Kept for Comment {
         let highest = all.iter().filter_map(|comment| comment.number).max();
         let mut next = next.unwrap_or(1).max(highest.map_or(1, |n| n + 1));
         for comment in all.iter_mut() {
-            if comment.number.is_none() && !comment.is_deleted {
+            // A deleted one can come back, and stands where it was then.
+            if comment.number.is_none() && !comment.is_over {
                 comment.number = Some(next);
                 next += 1;
             }
