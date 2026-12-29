@@ -7,7 +7,7 @@ use std::{
     cell::Cell,
     io::{BufReader, IsTerminal, Read, Write},
     ops::Range,
-    path::{Component, Path, PathBuf},
+    path::PathBuf,
     process::Stdio,
     rc::Rc,
     sync::{
@@ -90,6 +90,7 @@ use crate::{
         view::editor_container_view,
     },
     editor_tab::{EditorTabChild, EditorTabData},
+    file_dialog::as_on_the_disk,
     focus_target::{
         FocusTarget, button_beside_field, focus_target_view, popup_focus_scope,
     },
@@ -4651,24 +4652,6 @@ fn output_file(name: &str) -> Option<std::fs::File> {
     opened
         .inspect_err(|err| trace!(TraceLevel::ERROR, "no {name}: {err}"))
         .ok()
-}
-
-/// `path` with each name as the disk has it: macOS gives the accents of a name apart, and the same
-/// file would open a second time. Links stay, as a folder may be open by one.
-fn as_on_the_disk(path: &Path) -> PathBuf {
-    let mut on_disk = PathBuf::new();
-    for part in path.components() {
-        on_disk.push(part);
-        let link = on_disk.symlink_metadata().is_ok_and(|it| it.is_symlink());
-        if matches!(part, Component::Normal(_))
-            && !link
-            && let Ok(real) = on_disk.canonicalize()
-            && let Some(name) = real.file_name()
-        {
-            on_disk.set_file_name(name);
-        }
-    }
-    on_disk
 }
 
 /// Sends what this process writes to its standard output and error to the logs folder.

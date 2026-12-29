@@ -77,6 +77,7 @@ use crate::{
         unified::DiffView,
     },
     editor_tab::EditorTabChild,
+    file_dialog::chosen,
     file_explorer::data::FileExplorerData,
     find::Find,
     focus_target::{FocusTarget, FocusTargets, FocusedField},
@@ -943,15 +944,10 @@ impl WindowTabData {
                         options
                     };
                     options.open(move |file| {
-                        if let Some(file) = file {
+                        if let Some(path) = chosen(file) {
                             let workspace = LapceWorkspace {
                                 kind: LapceWorkspaceType::Local,
-                                path: Some(if let Some(path) = file.paths().last().cloned() {
-                                    path
-                                } else {
-                                    tracing::error!("No path");
-                                    return;
-                                }),
+                                path: Some(path),
                                 last_open: std::time::SystemTime::now()
                                     .duration_since(std::time::UNIX_EPOCH)
                                     .unwrap()
@@ -981,15 +977,8 @@ impl WindowTabData {
                     let internal_command = self.common.internal_command;
                     let options = FileDialog::new().title("Choose a file");
                     options.open(move |file| {
-                        if let Some(file) = file {
-                            internal_command.send(InternalCommand::OpenFile {
-                                path: if let Some(path) = file.paths().last().cloned() {
-                                    path
-                                } else {
-                                    tracing::error!("No path");
-                                    return;
-                                },
-                            })
+                        if let Some(path) = chosen(file) {
+                            internal_command.send(InternalCommand::OpenFile { path })
                         }
                     });
                 } else { // TODO: Force only choosing files?
