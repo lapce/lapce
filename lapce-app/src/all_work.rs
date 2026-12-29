@@ -274,26 +274,24 @@ mod tests {
     }
 
     #[test]
-    fn a_row_stays_as_it_is_while_git_makes_its_worktree() {
+    fn news_of_a_row_does_not_end_the_making_of_its_worktree() {
         let cx = Scope::new();
         let data = AllWorkData::new(cx, ProxyRpcHandler::new());
         data.receive(&all(vec![work(1), work(2)]), 1);
         let id = work(2).id;
-        let git = || data.rows.by_key(id.clone()).git().get_untracked().unwrap();
+        let now = || {
+            let row = data.rows.by_key(id.clone()).get_untracked();
+            (row.git.unwrap(), row.makes_worktree)
+        };
         data.set_makes_worktree(&id, true);
-        let mut half = work(2);
-        half.worktree = Some("/half".into());
-        half.changed = 2_000;
-        data.receive_changes(&[half.clone()], &[], 2);
-        assert_eq!(git(), work(2));
-        data.receive(&all(vec![half.clone(), work(1)]), 3);
-        assert_eq!(git(), work(2));
-        assert_eq!(data.rows.keys(), [work(1).id, id.clone()]);
+        let mut newer = work(2);
+        newer.changed = 2_000;
+        data.receive_changes(&[newer.clone()], &[], 2);
+        assert_eq!(now(), (newer, true));
+        data.receive(&all(vec![work(1), work(2)]), 3);
+        assert_eq!(now(), (work(2), true));
         data.set_makes_worktree(&id, false);
-        assert_eq!(git(), half, "nothing else tells of it");
-        assert_eq!(data.rows.keys(), [id.clone(), work(1).id]);
-        data.receive_changes(&[work(2)], &[], 4);
-        assert_eq!(git(), work(2));
+        assert_eq!(now(), (work(2), false));
         cx.dispose();
     }
 
