@@ -142,6 +142,7 @@ impl EditorData {
             is_file: true,
             changes: changes.read_only(),
             rows,
+            starts: Rc::new(Vec::new),
         }));
         match row {
             Some(row) => {

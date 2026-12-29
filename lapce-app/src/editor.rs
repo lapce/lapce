@@ -115,6 +115,7 @@ use crate::{
 use commented_file::CommentedFile;
 use first_line::FirstLine;
 
+pub mod changes;
 pub mod commented_file;
 pub mod diff;
 pub mod diff_counts;
@@ -2942,13 +2943,9 @@ impl EditorData {
     /// Puts the caret on the next or the previous difference of a diff. False without one further
     /// on, where the caret stays.
     fn go_to_difference(&self, step: Step) -> bool {
-        let Some((rows, side)) = self.diff_rows() else {
-            return false;
-        };
-        let rows = rows.get_untracked();
         let offset = self.cursor().with_untracked(|cursor| cursor.offset());
         let caret = self.editor.line_of_offset(offset);
-        let mut differences = rows.differences(side);
+        let mut differences = self.differences().into_iter();
         let difference = match step {
             Step::Next => differences.find(|difference| difference.lines.0 > caret),
             Step::Previous => differences
@@ -2958,31 +2955,49 @@ impl EditorData {
         let Some(difference) = difference else {
             return false;
         };
-        self.show_difference(&rows, side, &difference);
+        self.show_difference(&difference);
         true
     }
 
     /// Puts the caret on the difference that one comes to first with `step`.
     pub fn go_to_first_difference(&self, step: Step) {
-        let Some((rows, side)) = self.diff_rows() else {
-            return;
+        if let Some(difference) = self.first_difference(step) {
+            self.show_difference(&difference);
+        }
+    }
+
+    /// The changes of a diff, by the functions and types that its text has now. Without a syntax
+    /// tree of it a run of changed lines is one.
+    pub fn differences(&self) -> Vec<Difference> {
+        let diff = self.kind.with_untracked(|kind| match kind {
+            EditorViewKind::Normal => None,
+            EditorViewKind::Diff(diff) => Some(diff.clone()),
+        });
+        let Some(diff) = diff else {
+            return Vec::new();
         };
-        let rows = rows.get_untracked();
-        let mut differences = rows.differences(side);
-        let difference = match step {
+        let rows = diff.rows.get_untracked();
+        rows.differences(diff.side(), &(diff.starts)()).collect()
+    }
+
+    /// The one that one comes to first with `step`.
+    pub fn first_difference(&self, step: Step) -> Option<Difference> {
+        let mut differences = self.differences().into_iter();
+        match step {
             Step::Next => differences.next(),
-            Step::Previous => differences.last(),
-        };
-        if let Some(difference) = difference {
-            self.show_difference(&rows, side, &difference);
+            Step::Previous => differences.next_back(),
         }
     }
 
     /// Puts the caret on a difference, and brings it into view, the whole of it if it fits.
-    fn show_difference(&self, rows: &DiffRows, side: Side, difference: &Difference) {
+    fn show_difference(&self, difference: &Difference) {
         /// The rows shown above a difference that fits with them.
         const ABOVE: usize = 3;
 
+        let Some((rows, side)) = self.diff_rows() else {
+            return;
+        };
+        let rows = rows.get_untracked();
         let line = difference.lines.0.min(self.editor.last_line());
         let movement = Movement::Offset(self.editor.offset_of_line(line));
         // Shift of the key pressed would select what is on the way.

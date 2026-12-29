@@ -39,7 +39,7 @@ use lapce_rpc::buffer::BufferId;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    EditorData, EditorViewKind,
+    DocSignal, EditorData, EditorViewKind, changes,
     diff_counts::Counts,
     diff_lines::{
         Moved, diff_lines, hide_far_lines, hide_what_was_hidden, moved_line,
@@ -76,7 +76,12 @@ pub struct DiffInfo {
     pub is_file: bool,
     pub changes: ReadSignal<Vec<DiffLines>>,
     pub rows: Memo<Rc<DiffRows>>,
+    /// The lines of this text that a change begins at within a run of changed lines.
+    pub starts: Rc<dyn Fn() -> Vec<usize>>,
 }
+
+/// The lines of the two sides that a change begins at within a run of changed lines.
+pub type ChangeStarts = Rc<dyn Fn() -> [Vec<usize>; 2]>;
 
 impl DiffInfo {
     pub fn side(&self) -> Side {
@@ -180,6 +185,7 @@ pub struct DiffEditorData {
     pub focus_right: RwSignal<bool>,
     changes: RwSignal<Vec<DiffLines>>,
     rows: Memo<Rc<DiffRows>>,
+    starts: ChangeStarts,
     comments: CommentsShown,
     /// The texts that `changes` is of, once both have been loaded.
     shown_of: Rc<RefCell<Option<[Text; 2]>>>,
@@ -432,8 +438,9 @@ impl DiffEditorData {
             [&sides[0], &sides[1]],
             move || !counts_both.get(),
         );
+        let starts = change_starts(changes, shown_of.clone(), docs);
         if shown_of.borrow().is_some() {
-            show_as_diff(&sides, changes, rows);
+            show_as_diff(&sides, changes, rows, &starts);
         }
         let scroll = {
             let shown_of = shown_of.clone();
@@ -457,6 +464,7 @@ impl DiffEditorData {
             scope: cx,
             changes,
             rows,
+            starts,
             comments,
             shown_of,
             scroll,
@@ -634,7 +642,7 @@ impl DiffEditorData {
         let unified = Unified::new(
             self.scope,
             (self.editor_tab_id.get_untracked(), self.id),
-            &self.comments,
+            (&self.comments, self.starts.clone()),
             (self.confirmed, self.counts_both),
             self.path(),
             self.right.doc().editors,
@@ -1466,7 +1474,7 @@ impl DiffEditorData {
                                 diff.comments.move_along(moved);
                             }
                             shown.set(changes);
-                            show_as_diff(&sides, shown, rows);
+                            show_as_diff(&sides, shown, rows, &diff.starts);
                             if keeps_caret {
                                 let rows = rows.get_untracked();
                                 let beside =
@@ -1484,11 +1492,8 @@ impl DiffEditorData {
                             } else if let Some(Start::Difference(step)) = start
                                 && !opens_at_difference
                             {
-                                let rows = rows.get_untracked();
-                                for (editor, side) in sides.iter().zip(Side::BOTH) {
-                                    put_caret_on_difference(
-                                        editor, &rows, side, step,
-                                    );
+                                for editor in &sides {
+                                    put_caret_on_difference(editor, step);
                                 }
                             } else if opens_at_difference || opens && start.is_none()
                             {
@@ -1612,8 +1617,7 @@ impl DiffEditorData {
         };
         if let Some(step) = difference {
             // The caret of a side can be below more removed lines than are in view.
-            let rows = unified.rows.get_untracked();
-            put_caret_on_difference(&unified.editor, &rows, Side::Right, step);
+            put_caret_on_difference(&unified.editor, step);
             return unified.scroll.open_at_difference(step);
         }
         match start {
@@ -1700,6 +1704,7 @@ fn show_as_diff(
     sides: &[EditorData; 2],
     changes: RwSignal<Vec<DiffLines>>,
     rows: Memo<Rc<DiffRows>>,
+    starts: &ChangeStarts,
 ) {
     for (side, is_right) in sides.iter().zip([false, true]) {
         if side.kind.with_untracked(EditorViewKind::is_normal) {
@@ -1708,9 +1713,49 @@ fn show_as_diff(
                 is_right,
                 changes: changes.read_only(),
                 rows,
+                starts: {
+                    let starts = starts.clone();
+                    Rc::new(move || {
+                        let [left, right] = starts();
+                        if is_right { right } else { left }
+                    })
+                },
             }));
         }
     }
+}
+
+/// Asked for with each step and not kept: the caret stays where it is as a syntax tree comes.
+fn change_starts(
+    changes: RwSignal<Vec<DiffLines>>,
+    shown_of: Rc<RefCell<Option<[Text; 2]>>>,
+    docs: [DocSignal; 2],
+) -> ChangeStarts {
+    Rc::new(move || {
+        let Some(texts) = shown_of.borrow().clone() else {
+            return Default::default();
+        };
+        let runs = changes.with_untracked(|changes| changes::runs(changes));
+        Side::BOTH.map(|side| {
+            let Text { rope, of } = &texts[side as usize];
+            let doc = docs[side as usize].get_untracked();
+            if doc.buffer_id != of.0 {
+                return Vec::new();
+            }
+            let runs = runs.iter().filter(|run| changes::side_of(run) == side);
+            let runs: Vec<_> = runs.collect();
+            let lines: Vec<_> =
+                runs.iter().map(|run| run[side as usize].clone()).collect();
+            let cuts = doc.cuts(of.1, &lines);
+            let has_word = |line| changes::is_word(&rope.line_content(line));
+            let starts = runs.iter().zip(lines).flat_map(|(run, lines)| {
+                let first = cuts.partition_point(|cut| cut.line < lines.start);
+                let end = cuts.partition_point(|cut| cut.line < lines.end);
+                changes::starts(run, &cuts[first..end], has_word)
+            });
+            starts.collect()
+        })
+    })
 }
 
 fn is_at_the_start(editor: &EditorData) -> bool {
@@ -1747,18 +1792,8 @@ fn beside_caret(
 }
 
 /// Puts the caret on the difference that one comes to first with `step`. The view is left to others.
-fn put_caret_on_difference(
-    editor: &EditorData,
-    rows: &DiffRows,
-    side: Side,
-    step: Step,
-) {
-    let mut differences = rows.differences(side);
-    let difference = match step {
-        Step::Next => differences.next(),
-        Step::Previous => differences.last(),
-    };
-    if let Some(difference) = difference {
+fn put_caret_on_difference(editor: &EditorData, step: Step) {
+    if let Some(difference) = editor.first_difference(step) {
         let line = difference.lines.0.min(editor.editor.last_line());
         let offset = editor.editor.offset_of_line(line);
         let mut cursor = editor.cursor().get_untracked();

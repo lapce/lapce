@@ -227,7 +227,7 @@ pub fn a_press_of_the_switch_leaves_the_caret_on_the_old_side() {
     turn_off(&mut lapce);
 }
 
-fn is_open_as(lapce: &mut Lapce, wanted: Front) {
+pub fn is_open_as(lapce: &mut Lapce, wanted: Front) {
     lapce.wait_until_app(&format!("{wanted:?}"), |lapce| {
         read_first_tab(lapce, |tab| {
             tab.main_split.active_diff().map(|diff| diff.front())
@@ -288,7 +288,7 @@ pub fn put_caret_on(lapce: &mut Lapce, side: Side, line: usize, col: usize) {
     lapce.settle();
 }
 
-fn edit_the_file(lapce: &Lapce, at: std::ops::Range<usize>, put_in: String) {
+pub fn edit_the_file(lapce: &Lapce, at: std::ops::Range<usize>, put_in: String) {
     read_first_tab(lapce, move |tab| {
         let doc = active_diff(tab).right.doc();
         let region = Selection::region(at.start, at.end, CursorAffinity::Backward);
@@ -316,7 +316,7 @@ pub fn s_brings_the_note_where_there_is_no_difference() {
     assert_eq!(view(&lapce), DiffView::SideBySide);
 }
 
-fn open_from_the_list(lapce: &mut Lapce, name: &'static str) {
+pub fn open_from_the_list(lapce: &mut Lapce, name: &'static str) {
     with_first_tab(lapce, move |tab| {
         let review = tab.review.review().unwrap().unwrap();
         let is_it = |file: &&ReviewFile| file.diff.path().ends_with(name);
