@@ -1619,6 +1619,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("an_app_that_was_changed_after_it_was_signed_is_refused", crate::updating::an_app_that_was_changed_after_it_was_signed_is_refused),
     #[cfg(target_os = "macos")]
     Test::headless_only("an_update_that_somebody_else_has_signed_is_not_taken", crate::updating::an_update_that_somebody_else_has_signed_is_not_taken),
+    Test::headless_only("a_lapce_that_the_installer_put_there_leaves_a_young_installer", crate::updating::a_lapce_that_the_installer_put_there_leaves_a_young_installer),
     #[cfg(unix)]
     Test::headless_only("a_clean_up_follows_no_link", crate::updating::a_clean_up_follows_no_link),
     Test::headless_only("an_update_says_why_there_is_no_download", crate::updating::an_update_says_why_there_is_no_download),

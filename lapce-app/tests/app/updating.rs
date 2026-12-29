@@ -352,7 +352,10 @@ mv '{root}/started/'$$.part '{root}/started/'$$"#,
     }
 
     fn run(&self, test: &str, url: &str, how: How) -> String {
-        let kind = format!("{:?}", self.kind);
+        let kind = match how.by_installer {
+            true => "Installed".to_string(),
+            false => format!("{:?}", self.kind),
+        };
         let ends_at = how
             .ends_at
             .map_or(String::new(), |step| format!("{step:?}"));
@@ -413,6 +416,8 @@ mv '{root}/started/'$$.part '{root}/started/'$$"#,
 /// How an update is run.
 #[derive(Default)]
 struct How {
+    /// As if the installer of Windows had put the program there.
+    by_installer: bool,
     ends_at: Option<Step>,
     kills: bool,
     /// Half of the download comes.
@@ -537,6 +542,7 @@ fn run_as_told() -> PathBuf {
     let place = match var("UPDATE_KIND").as_str() {
         "App" => Place::App(path),
         "Program" => Place::Program(path),
+        "Installed" => Place::Installed(path),
         _ => Place::Portable(path),
     };
     testing::release_from(format!("{}/{LATEST}", var("UPDATE_URL")));
@@ -588,13 +594,22 @@ pub fn a_clean_up_in_a_process_of_its_own() {
     }
     let folder = run_as_told();
     let old = folder.join("apps/lapce.exe.bak");
-    let is_portable = folder.join("apps/lapce.exe").exists();
-    if is_portable {
+    if std::env::var("UPDATE_KIND").unwrap() == "Portable" {
         std::fs::write(&old, "").unwrap();
     }
     update::clean_up();
     assert_eq!(names_in(&updates), [".lapce-update-young"]);
     assert!(!old.exists());
+}
+
+/// There the folder of the updates is the one for what is in hand too.
+pub fn a_lapce_that_the_installer_put_there_leaves_a_young_installer() {
+    let lapce = Installed::new(kinds()[0]);
+    let how = How {
+        by_installer: true,
+        ..How::default()
+    };
+    lapce.run("a_clean_up_in_a_process_of_its_own", "", how);
 }
 
 /// Who can write beside Lapce can put a link there.
