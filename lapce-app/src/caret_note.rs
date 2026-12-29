@@ -73,6 +73,12 @@ pub enum Why {
     /// The work has no comment, or none in another place.
     NoComments,
     NotSavedYet,
+    /// The file is in the folder `root` of another worktree, and the servers of this window tab do not
+    /// know it.
+    NeedsOwnTab {
+        what: ForServer,
+        root: PathBuf,
+    },
     MarksInReview,
     /// No change is left. Those of `left` cannot be opened, and are not reviewed.
     AllReviewed {
@@ -89,6 +95,48 @@ pub enum Why {
         is_on_a_change: bool,
     },
     NothingToUndo,
+}
+
+/// What a language server is asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ForServer {
+    Definition,
+    Implementations,
+    References,
+    CallHierarchy,
+    CodeActions,
+    Completion,
+    Formatting,
+    Hover,
+    Rename,
+    Symbols,
+}
+
+impl ForServer {
+    const fn words(self) -> &'static str {
+        match self {
+            ForServer::Definition => {
+                "Go to definition needs the window tab of this work."
+            }
+            ForServer::Implementations => {
+                "Go to implementation needs the window tab of this work."
+            }
+            ForServer::References => {
+                "Find references needs the window tab of this work."
+            }
+            ForServer::CallHierarchy => {
+                "The call hierarchy needs the window tab of this work."
+            }
+            ForServer::CodeActions => {
+                "Code actions need the window tab of this work."
+            }
+            ForServer::Completion => "Completion needs the window tab of this work.",
+            ForServer::Formatting => "Formatting needs the window tab of this work.",
+            ForServer::Hover => "Hover needs the window tab of this work.",
+            ForServer::Rename => "Rename needs the window tab of this work.",
+            ForServer::Symbols => "Go to symbol needs the window tab of this work.",
+        }
+    }
 }
 
 /// A function by its name, if it has one.
@@ -126,6 +174,7 @@ impl Why {
                 ));
             }
             Why::NoComments => "No comments yet.",
+            Why::NeedsOwnTab { what, .. } => what.words(),
             Why::MarksInReview => "Changes are marked while Review is on.",
             Why::AllReviewed { files: 1, left, .. } if left.is_empty() => {
                 "The file is reviewed."
@@ -376,6 +425,28 @@ impl IntoView for CaretNoteView {
                 tab.main_split.open_active_as_file();
             })
         };
+        let own_tab = {
+            let tab = tab.clone();
+            ActionButton::new(&tab.clone().common, move || {
+                let needs_it = note.with(|note| {
+                    matches!(note.as_ref()?.why, Why::NeedsOwnTab { .. })
+                        .then_some(())
+                });
+                needs_it.map(|()| Action {
+                    name: "Open in New Window Tab".to_string(),
+                    key: ActionKey::None,
+                })
+            })
+            .on_press(move || {
+                let note = tab.common.caret_note.get_untracked();
+                if let Some(Why::NeedsOwnTab { root, .. }) =
+                    note.map(|note| note.why)
+                {
+                    tab.leave_caret_note();
+                    tab.go_to_window_tab_of(root);
+                }
+            })
+        };
         let of_marks = Self::of_marks(&tab);
         let go_on = ActionButton::new(&tab.clone().common, move || {
             let Why::NoChange { step, file } = note.get()?.why else {
@@ -398,7 +469,7 @@ impl IntoView for CaretNoteView {
             }
         });
         Stack::new()
-            .children((words, comment, turn_off, open_file, go_on))
+            .children((words, comment, turn_off, open_file, own_tab, go_on))
             .children(of_marks)
             .on_event_stop(listener::LayoutChanged, move |_, event| {
                 size.set(event.new_box.size());

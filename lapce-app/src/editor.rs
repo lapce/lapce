@@ -76,7 +76,7 @@ use self::{
     location::{EditorLocation, EditorPosition},
 };
 use crate::{
-    caret_note::{CaretNote, ReadOnly, Why},
+    caret_note::{CaretNote, ForServer, ReadOnly, Why},
     command::{
         CommandKind, InternalCommand, LapceCommand, LapceWorkbenchCommand, OnText,
     },
@@ -1073,6 +1073,21 @@ impl EditorData {
             .completion
             .with_untracked(|c| c.active.get_untracked());
 
+        let of_server = match cmd {
+            FocusCommand::GotoDefinition => Some(ForServer::Definition),
+            FocusCommand::ShowCodeActions => Some(ForServer::CodeActions),
+            FocusCommand::GetCompletion | FocusCommand::InlineCompletionInvoke => {
+                Some(ForServer::Completion)
+            }
+            FocusCommand::FormatDocument => Some(ForServer::Formatting),
+            FocusCommand::ShowHover => Some(ForServer::Hover),
+            FocusCommand::Rename => Some(ForServer::Rename),
+            _ => None,
+        };
+        if of_server.is_some_and(|what| self.needs_own_tab(what)) {
+            return CommandExecuted::Yes;
+        }
+
         match cmd {
             FocusCommand::ModalClose => {
                 self.cancel_completion();
@@ -1582,6 +1597,21 @@ impl EditorData {
         Some((path, self.offset_in_file(caret)))
     }
 
+    /// Whether the file is of another worktree, which no server of this window tab knows. It is told
+    /// then that `what` is not to be had here.
+    pub fn needs_own_tab(&self, what: ForServer) -> bool {
+        let root = Effect::untrack(|| {
+            let content = self.doc().content;
+            let path = content.with(|content| content.path().cloned())?;
+            self.common.commented.works.other_of(&path)
+        });
+        let Some(root) = root else {
+            return false;
+        };
+        self.show_note(Why::NeedsOwnTab { what, root });
+        true
+    }
+
     /// Where a place is in a file. None in a text that is none, as the old one of a difference.
     fn file_place(&self, offset: usize) -> Option<PlaceToAsk> {
         let doc = self.doc();
@@ -1752,6 +1782,9 @@ impl EditorData {
     }
 
     pub fn call_hierarchy(&self, window_tab_data: WindowTabData) {
+        if self.needs_own_tab(ForServer::CallHierarchy) {
+            return;
+        }
         self.ask_at_caret(move |editor, at| {
             editor.call_hierarchy_at(at, window_tab_data);
         });
@@ -1807,6 +1840,9 @@ impl EditorData {
     }
 
     pub fn find_reference(&self, window_tab_data: WindowTabData) {
+        if self.needs_own_tab(ForServer::References) {
+            return;
+        }
         self.ask_at_caret(move |editor, at| {
             editor.find_reference_at(at, window_tab_data);
         });
@@ -1862,6 +1898,9 @@ impl EditorData {
     }
 
     pub fn go_to_implementation(&self, window_tab_data: WindowTabData) {
+        if self.needs_own_tab(ForServer::Implementations) {
+            return;
+        }
         self.ask_at_caret(move |editor, at| {
             editor.go_to_implementation_at(at, window_tab_data);
         });

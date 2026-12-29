@@ -1,6 +1,6 @@
 //! The comments that a difference shows, with their places in its texts, and the one that is open.
 
-use std::{collections::HashMap, ops::Range, rc::Rc};
+use std::{collections::HashMap, ops::Range, path::PathBuf, rc::Rc};
 
 use floem::{
     reactive::{Effect, Memo, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
@@ -18,6 +18,7 @@ use super::{
     place::CommentPlace,
     places::{CommentPlaces, Found, Stamp, Wanted},
     version_of,
+    works::Works,
 };
 use crate::{
     doc::{Doc, DocContent},
@@ -30,15 +31,20 @@ use crate::{
     },
 };
 
-/// The piece of work of a window tab and its comments, which editors ask for theirs.
+/// The piece of work of a window tab or of an open text, and its comments. What is open and what was
+/// done last is one for the whole tab.
 #[derive(Clone, Copy)]
 pub struct CommentedWork {
+    pub works: Works,
+    /// The folder of the other worktree that this is of. None for the window's own.
+    other: Memo<Option<PathBuf>>,
     /// None till it is told, and Some(None) where there is no repository.
-    pub(super) work: RwSignal<Option<Option<PieceOfWork>>>,
-    pub(super) comments: RwSignal<Option<WorkComments>>,
-    /// The ids of the texts on disk of the files that have comments.
+    pub(super) work: Memo<Option<Option<PieceOfWork>>>,
+    pub(super) comments: Memo<Option<WorkComments>>,
+    /// The ids of the texts on disk of the files that have comments, of the window's own work.
     pub(super) texts: RwSignal<Texts>,
-    /// The last answer to the choice, which stays while there is no review.
+    /// The last answer to the choice, which stays while there is no review. It is of the window's
+    /// own work.
     pub(super) review: RwSignal<Option<ReviewAnswer>>,
     open: RwSignal<Option<OpenComment>>,
     /// The last things that a person did, which nobody is told of.
@@ -115,7 +121,7 @@ impl OpenComment {
                 return;
             }
             if !self.is_new {
-                work.has_deleted(self.comment.clone());
+                work.has_deleted(self.comment.clone(), &self.comments);
             }
             kept.set_text(self.comment.text.clone());
             kept.delete();
@@ -136,14 +142,63 @@ struct Here {
 
 impl CommentedWork {
     pub fn new(cx: Scope) -> Self {
+        let works = Works::new(cx);
+        let other = cx.create_memo(|_| None);
+        let (work, comments) = Self::at(cx, works, other);
         Self {
-            work: cx.create_rw_signal(None),
-            comments: cx.create_rw_signal(None),
+            works,
+            other,
+            work,
+            comments,
             texts: cx.create_rw_signal(HashMap::new()),
             review: cx.create_rw_signal(None),
             open: cx.create_rw_signal(None),
             done: cx.create_rw_signal(Vec::new()),
             button: cx.create_rw_signal(None),
+        }
+    }
+
+    fn at(
+        cx: Scope,
+        works: Works,
+        other: Memo<Option<PathBuf>>,
+    ) -> (
+        Memo<Option<Option<PieceOfWork>>>,
+        Memo<Option<WorkComments>>,
+    ) {
+        let at = cx.create_memo(move |_| works.at(other.get().as_deref()));
+        (
+            cx.create_memo(move |_| at.with(|at| at.piece.clone())),
+            cx.create_memo(move |_| at.with(|at| at.comments.clone())),
+        )
+    }
+
+    /// The work that the texts of a difference belong to, or a file by itself: that of the worktree
+    /// that it is in, whatever the window's own is.
+    fn of_texts(&self, cx: Scope, docs: [DocSignal; 2]) -> Self {
+        let works = self.works;
+        let other = cx.create_memo(move |_| {
+            let [old, new] = docs.map(|doc| {
+                let content = doc.get().content;
+                content.with(|content| content.path().cloned())
+            });
+            works.other_of(&new.or(old)?)
+        });
+        let (work, comments) = Self::at(cx, works, other);
+        Self {
+            other,
+            work,
+            comments,
+            ..*self
+        }
+    }
+
+    /// Runs `read` on the last answer of the review, if this is of the work that is reviewed.
+    /// Tracked.
+    fn with_review<T>(&self, read: impl FnOnce(Option<&ReviewAnswer>) -> T) -> T {
+        match self.other.with(Option::is_some) {
+            true => read(None),
+            false => self.review.with(|review| read(review.as_ref())),
         }
     }
 
@@ -261,34 +316,39 @@ impl CommentedWork {
             }
         });
         // Another branch has other comments.
+        let works = self.works;
         cx.create_effect(move |before: Option<Option<WorkComments>>| {
-            let now = self.comments.get();
-            if let (Some(Some(before)), Some(now)) = (&before, &now)
-                && !now.is_same(before)
-            {
-                self.done.update(Vec::clear);
-            }
+            let before = before.flatten();
+            let (own, all) = works.comments();
             Effect::untrack(|| {
-                let is_of_these = self.open.get().is_none_or(|open| {
-                    let now = self.comments.get();
-                    now.is_some_and(|now| now.is_same(&open.comments))
-                });
-                if !is_of_these {
+                let is_other = own.is_some() && before.is_some() && own != before;
+                let is_over = |done: &Done| match done {
+                    Done::Marked(_) => is_other,
+                    Done::Deleted(_, _, of) => own.is_some() && !all.contains(of),
+                };
+                if self.done.with(|done| done.iter().any(is_over)) {
+                    self.done.update(|done| done.retain(|done| !is_over(done)));
+                }
+                let open = self.open.get();
+                if open.is_some_and(|open| !all.contains(&open.comments)) {
                     self.close();
                 }
             });
-            now.or(before.flatten())
+            own.or(before)
         });
     }
 
     /// The deleted ones of a file cannot be brought back any more.
     pub fn end_ways_back(&self, path: &std::path::Path) {
-        let Some(Some(work)) = self.work.get_untracked() else {
+        let work = Effect::untrack(|| {
+            let other = self.works.other_of(path);
+            self.works.at(other.as_deref())
+        });
+        let (Some(piece), Some(comments)) = (work.piece.flatten(), work.comments)
+        else {
             return;
         };
-        let (Some(name), Some(comments)) =
-            (name_in(&work.root, path), self.comments.get_untracked())
-        else {
+        let Some(name) = name_in(&piece.root, path) else {
             return;
         };
         let of_file = |comment: &&Comment| {
@@ -328,13 +388,15 @@ impl CommentedWork {
 
     fn here(&self, content: &DocContent) -> Option<Here> {
         let work = self.work.get()??;
+        let other = self.works.other_of(content.path()?);
+        self.other.with(|own| *own == other).then_some(())?;
         match content {
             DocContent::File { path, .. } => Some(Here {
                 side: CommentSide::New,
                 path: name_in(&work.root, path)?,
             }),
             DocContent::History(of) => {
-                let is_base = self.review.with(|review| match review {
+                let is_base = self.with_review(|review| match review {
                     Some(Ok(review)) => version_of(review) == of.version,
                     _ => false,
                 });
@@ -350,8 +412,8 @@ impl CommentedWork {
 
     /// The path in the base of a file, and whether it has changes. By the list of Review, untracked.
     fn in_base(&self, work: &PieceOfWork, path: &str) -> (Option<String>, bool) {
-        let found = self.review.with_untracked(|review| {
-            let files = &review.as_ref()?.as_ref().ok()?.files;
+        let find = |review: Option<&ReviewAnswer>| {
+            let files = &review?.as_ref().ok()?.files;
             files.iter().find_map(|file| {
                 let is_it =
                     name_in(&work.root, file.diff.path()).as_deref() == Some(path);
@@ -361,7 +423,8 @@ impl CommentedWork {
                     _ => Some(path.to_string()),
                 })
             })
-        });
+        };
+        let found = Effect::untrack(|| self.with_review(find));
         match found {
             Some(old) => (old, true),
             None => (Some(path.to_string()), false),
@@ -477,16 +540,17 @@ pub struct CommentsShown {
 }
 
 impl CommentsShown {
-    /// `is_there` says of a side, tracked, whether it is a file's text. `is_of` says, tracked,
+    /// `tab` is the work of the window tab. `is_there` says of a side, tracked, whether it is a file's text. `is_of` says, tracked,
     /// whether the difference shows this text of a side by now.
     pub fn new(
         cx: Scope,
         id: EditorId,
-        work: CommentedWork,
+        tab: CommentedWork,
         docs: [DocSignal; 2],
         is_there: impl Fn(Side) -> bool + 'static,
         is_of: impl Fn(Side, Stamp) -> bool + 'static,
     ) -> Self {
+        let work = tab.of_texts(cx, docs);
         let here = cx.create_memo(move |_| {
             Side::BOTH.map(|side| {
                 let content = docs[side as usize].get().content;
@@ -605,6 +669,11 @@ impl CommentsShown {
             found,
             shown,
         }
+    }
+
+    /// The work that they belong to.
+    pub fn work(&self) -> CommentedWork {
+        self.work
     }
 
     /// Tracked, in the order of their numbers.
@@ -942,6 +1011,10 @@ impl CommentedWork {
     /// is from the root of the repository, with slashes.
     pub fn file_of(&self, about: &About) -> Option<String> {
         let work = self.work.get()??;
+        if self.other.with(Option::is_some) {
+            // Of a file elsewhere it is not told whether it was renamed.
+            return Some(about.path.clone());
+        }
         self.texts
             .with(|texts| file_now(&work.root, about, texts, self.review))
     }

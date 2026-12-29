@@ -31,6 +31,7 @@ mod line_comment;
 mod line_errors;
 mod marks;
 mod no_folder;
+mod other_work;
 mod quit;
 mod restarting;
 mod review;

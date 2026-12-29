@@ -1528,6 +1528,10 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_press_on_a_name_gives_the_keys_to_the_list", crate::review_keys::a_press_on_a_name_gives_the_keys_to_the_list),
     Test::headless_only("shift_c_from_the_panel_stays_there_with_review_off", crate::review_keys::shift_c_from_the_panel_stays_there_with_review_off),
     Test::headless_only("the_keys_of_the_list_begin_at_its_first_file", crate::review_keys::the_keys_of_the_list_begin_at_its_first_file),
+    Test::headless_only("a_server_hears_nothing_of_a_file_in_another_worktree", crate::other_work::a_server_hears_nothing_of_a_file_in_another_worktree),
+    Test::headless_only("a_tab_names_the_work_of_another_worktree", crate::other_work::a_tab_names_the_work_of_another_worktree),
+    Test::headless_only("a_comment_belongs_to_the_work_of_its_text", crate::other_work::a_comment_belongs_to_the_work_of_its_text),
+    Test::headless_only("the_note_of_another_worktree_goes_to_its_window_tab", crate::other_work::the_note_of_another_worktree_goes_to_its_window_tab),
     Test::headless_only("files_turn_in_their_tabs_and_back_on_their_lines", crate::review_files::files_turn_in_their_tabs_and_back_on_their_lines),
     Test::headless_only("a_file_opens_in_its_difference_at_the_line_asked_for", crate::review_files::a_file_opens_in_its_difference_at_the_line_asked_for),
     Test::headless_only("a_line_asked_for_is_in_view_once_the_old_text_is_there", crate::review_files::a_line_asked_for_is_in_view_once_the_old_text_is_there),
@@ -9979,6 +9983,15 @@ fn wait_for_completions(lapce: &mut Lapce) {
     });
 }
 
+/// Before that it says that it cannot answer.
+pub fn wait_till_the_server_has_a_file(lapce: &mut Lapce) {
+    let fixture = lapce.fixture.clone();
+    lapce.wait_until("the server has the file", || {
+        let all = fixture.server_received();
+        all.iter().any(|m| m["method"] == "textDocument/didOpen")
+    });
+}
+
 fn ctrl_space_asks_for_completions_at_the_caret() {
     use crate::language_server::Script;
     let script = Script::new()
@@ -9987,6 +10000,7 @@ fn ctrl_space_asks_for_completions_at_the_caret() {
     let fixture = Fixture::new().file("a.txt", "alpha\n");
     let mut lapce = Lapce::start(fixture.language_server(script));
     open_confirmed(&mut lapce, "a.txt");
+    wait_till_the_server_has_a_file(&mut lapce);
     lapce.focus_editor();
     let labels = |lapce: &Lapce| {
         use floem::reactive::SignalWith;
@@ -10026,6 +10040,7 @@ fn ctrl_space_asks_again_after_an_answer_without_items() {
     let fixture = Fixture::new().file("a.txt", "alpha\n");
     let mut lapce = Lapce::start(fixture.language_server(script));
     open_confirmed(&mut lapce, "a.txt");
+    wait_till_the_server_has_a_file(&mut lapce);
     lapce.focus_editor();
     let fixture = lapce.fixture.clone();
     lapce.press_key("Space", &["ctrl"]);

@@ -31,6 +31,7 @@ use crate::{
     },
     main_split::{Editors, MainSplitData},
     plugin::PluginData,
+    review::works::Works,
     window_tab::WindowTabData,
 };
 
@@ -165,10 +166,11 @@ impl EditorTabChildViewInfo {
     }
 }
 
-/// The file's name, and what there is to say of the file on disk.
-fn tab_name(path: &Path, disk_mark: &str) -> String {
+/// The file's name, the work it is of if that is another worktree's, and what there is to say of the
+/// file on disk.
+fn tab_name(path: &Path, works: Works, disk_mark: &str) -> String {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
-    format!("{name}{disk_mark}")
+    format!("{name}{}{disk_mark}", works.mark_of_other(path))
 }
 
 impl EditorTabChild {
@@ -223,6 +225,7 @@ impl EditorTabChild {
         plugin: PluginData,
         config: ReadSignal<Arc<LapceConfig>>,
     ) -> Memo<EditorTabChildViewInfo> {
+        let works = plugin.common.commented.works;
         match self.clone() {
             EditorTabChild::Editor(editor_id) => Memo::new(move |_| {
                 let config = config.get();
@@ -253,7 +256,7 @@ impl EditorTabChild {
                         (
                             svg,
                             color,
-                            tab_name(path, mark),
+                            tab_name(path, works, mark),
                             Some(confirmed),
                             is_pritine,
                         )
@@ -312,7 +315,7 @@ impl EditorTabChild {
                         (
                             svg,
                             color,
-                            format!("{} (Diff)", tab_name(&path, mark)),
+                            format!("{} (Diff)", tab_name(&path, works, mark)),
                             is_pristine,
                         )
                     }
@@ -322,8 +325,9 @@ impl EditorTabChild {
                     ] => {
                         let (svg, color) =
                             config.files_svg(&[&left_path, &right_path]);
-                        let left_file_name = tab_name(&left_path, left_mark);
-                        let right_file_name = tab_name(&right_path, right_mark);
+                        let left_file_name = tab_name(&left_path, works, left_mark);
+                        let right_file_name =
+                            tab_name(&right_path, works, right_mark);
                         (
                             svg,
                             color,

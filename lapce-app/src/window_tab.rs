@@ -58,7 +58,7 @@ use tracing::{Level, debug, error, event};
 use crate::{
     about::AboutData,
     alert::{AlertBoxData, AlertButton},
-    caret_note::{CaretNote, ReadOnly, Why},
+    caret_note::{CaretNote, ForServer, ReadOnly, Why},
     code_action::{CodeActionData, CodeActionStatus},
     command::{
         CommandExecuted, CommandKind, InternalCommand, LapceCommand,
@@ -1356,7 +1356,10 @@ impl WindowTabData {
                 self.palette.run(PaletteKind::File);
             },
             PaletteSymbol => {
-                self.palette.run(PaletteKind::DocumentSymbol);
+                let editor = self.main_split.key_editor();
+                if editor.is_none_or(|of| !of.needs_own_tab(ForServer::Symbols)) {
+                    self.palette.run(PaletteKind::DocumentSymbol);
+                }
             }
             PaletteWorkspaceSymbol => {
                 self.palette.run(PaletteKind::WorkspaceSymbol);
@@ -2341,6 +2344,9 @@ impl WindowTabData {
                         },
                     )
                 });
+            }
+            CoreNotification::OtherWork { root, work, now } => {
+                self.review.receive_other_work(root, work, *now);
             }
             CoreNotification::PieceOfWork { work, now } => {
                 self.review.receive_work(work, *now);
@@ -3569,6 +3575,19 @@ impl WindowTabData {
         if !self.panel.is_panel_visible(&PanelKind::Terminal) {
             self.panel.show_panel(&PanelKind::Terminal);
         }
+    }
+
+    /// Goes to the window tab of `folder`, on the machine of this one, or opens one.
+    pub fn go_to_window_tab_of(&self, folder: PathBuf) {
+        self.common.window_common.window_command.send(
+            WindowCommand::GoToWorkspaceTab {
+                workspace: LapceWorkspace {
+                    kind: self.workspace.kind.clone(),
+                    path: Some(folder),
+                    last_open: 0,
+                },
+            },
+        );
     }
 
     pub fn open_paths(&self, paths: &[PathObject]) {

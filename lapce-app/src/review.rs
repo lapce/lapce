@@ -48,6 +48,7 @@ use self::{
     listed::ListedComments,
     mark_steps::MarkStep,
     turn::{Compared, DiffOrigin},
+    works::Work,
 };
 use crate::{
     db::LapceDb,
@@ -58,6 +59,7 @@ use crate::{
 };
 
 pub mod turn;
+pub mod works;
 
 /// The name that stands for what is not committed.
 pub const UNCOMMITTED: &str = "HEAD";
@@ -279,10 +281,29 @@ impl ReviewData {
             .map(|work| of_marks.open(machine.clone(), work, clock));
         let comments = work.as_ref().map(|work| store.open(machine, work, clock));
         Effect::batch(|| {
-            self.commented.work.set(Some(work.clone()));
-            self.commented.comments.set(comments);
+            self.commented.works.set_own(Work {
+                piece: Some(work.clone()),
+                comments,
+            });
             self.marks.set(marks);
         });
+    }
+
+    /// Takes the work of another worktree, in the folder `root`.
+    pub fn receive_other_work(
+        &self,
+        root: &Path,
+        work: &Option<PieceOfWork>,
+        clock: i64,
+    ) {
+        let common = &self.main_split.common;
+        let machine = common.workspace.kind.to_string();
+        let store = &common.window_common.comments;
+        let comments = work.as_ref().map(|work| store.open(machine, work, clock));
+        // One that cannot be read is not known, and not without a repository.
+        let piece = work.clone().map(Some);
+        let work = Work { piece, comments };
+        self.commented.works.set_other(root.to_path_buf(), work);
     }
 
     /// None till it is told, and Some(None) where there is no repository.

@@ -324,7 +324,7 @@ impl Commented {
             let viewport = side.viewport();
             cx.create_memo(move |_| viewport.with(|viewport| viewport.width()))
         });
-        let work = sides[0].common.commented;
+        let work = comments.work();
         // Each text by itself, so that a letter in one counts the rows of no other.
         let of_text: RefCell<HashMap<(String, usize), (Scope, Memo<usize>)>> =
             RefCell::default();

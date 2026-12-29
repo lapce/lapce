@@ -418,7 +418,7 @@ impl CommentBox {
 
     fn number(&self) -> impl View + use<> {
         let config = self.editor.common.config;
-        let (work, id) = (self.editor.common.commented, self.id.clone());
+        let (work, id) = (self.comments.work(), self.id.clone());
         Label::new(move || {
             let number = work.number_of(&id);
             number.map(|number| number.to_string()).unwrap_or_default()
@@ -434,7 +434,7 @@ impl CommentBox {
 
     fn written(&self) -> AnyView {
         let config = self.editor.common.config;
-        let (work, id) = (self.editor.common.commented, self.id.clone());
+        let (work, id) = (self.comments.work(), self.id.clone());
         // As the field has them: each line by itself.
         let lines = Memo::new(move |_| {
             let text = work.with_text(&id, str::to_string);
@@ -524,7 +524,7 @@ impl CommentBox {
     fn buttons(&self) -> impl View + use<> {
         let config = self.editor.common.config;
         let is_hovered = self.is_hovered;
-        let work = self.editor.common.commented;
+        let work = self.comments.work();
         let edit = {
             let (id, editor) = (self.id.clone(), self.editor.id());
             let comments = self.comments.clone();
@@ -565,7 +565,7 @@ impl CommentBox {
     fn deleted(&self) -> AnyView {
         let common = &self.editor.common;
         let config = common.config;
-        let work = common.commented;
+        let work = self.comments.work();
         let id = self.id.clone();
         let undo = ActionButton::new(common, || {
             Some(Action {
@@ -648,7 +648,7 @@ impl IntoView for CommentBox {
         let config = self.editor.common.config;
         let viewport = self.editor.viewport();
         let text = self.editor.editor.clone();
-        let work = self.editor.common.commented;
+        let work = self.comments.work();
         let editor = self.editor.id();
         let id = self.id.clone();
         let named = id.clone();

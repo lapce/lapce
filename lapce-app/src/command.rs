@@ -1220,6 +1220,10 @@ pub enum WindowCommand {
         workspace: LapceWorkspace,
         end: bool,
     },
+    /// Goes to the window tab of a folder, or opens one.
+    GoToWorkspaceTab {
+        workspace: LapceWorkspace,
+    },
     NextWorkspaceTab,
     PreviousWorkspaceTab,
     NewWindow,

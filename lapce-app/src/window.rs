@@ -319,6 +319,23 @@ impl WindowData {
                     .unwrap();
                 self.active.set(active);
             }
+            WindowCommand::GoToWorkspaceTab { workspace } => {
+                let there = self.window_tabs.with_untracked(|tabs| {
+                    tabs.iter().position(|(_, tab)| {
+                        let of = &tab.workspace;
+                        of.kind == workspace.kind && of.path == workspace.path
+                    })
+                });
+                match there {
+                    Some(index) => self.active.set(index),
+                    None => {
+                        self.run_window_command(WindowCommand::NewWorkspaceTab {
+                            workspace,
+                            end: false,
+                        })
+                    }
+                }
+            }
             WindowCommand::CloseWorkspaceTab { index } => {
                 let active = self.active.get_untracked();
                 let index = index.unwrap_or(active);

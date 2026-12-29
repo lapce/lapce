@@ -518,9 +518,9 @@ impl ReviewData {
                         }
                     });
                 }
-                Done::Deleted(comment, texts) => {
+                Done::Deleted(comment, texts, comments) => {
                     // It can have been brought back at its place.
-                    if self.commented.restore(&comment, &texts) {
+                    if comments.restore(&comment, &texts) {
                         return;
                     }
                 }

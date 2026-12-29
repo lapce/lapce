@@ -599,7 +599,7 @@ impl ReviewData {
 
 fn is_new(
     cx: Scope,
-    comments: RwSignal<Option<WorkComments>>,
+    comments: Memo<Option<WorkComments>>,
     id: String,
 ) -> (Scope, Memo<bool>) {
     let scope = cx.create_child();

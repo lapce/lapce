@@ -100,6 +100,13 @@ impl<T: Kept> Clone for WorkKept<T> {
     }
 }
 
+/// Whether both are those of the same piece of work.
+impl<T: Kept> PartialEq for WorkKept<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.key == other.key
+    }
+}
+
 impl<T: Kept> AllKept<T> {
     /// One that keeps them in `folder`.
     pub fn new(folder: PathBuf) -> Self {
@@ -185,11 +192,6 @@ impl<T: Kept> AllKept<T> {
 }
 
 impl<T: Kept> WorkKept<T> {
-    /// Whether both are those of the same piece of work.
-    pub fn is_same(&self, other: &Self) -> bool {
-        self.key == other.key
-    }
-
     /// None till they are read.
     pub fn all(&self) -> Store<Option<Vec<T>>> {
         self.all
