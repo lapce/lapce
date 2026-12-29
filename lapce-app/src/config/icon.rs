@@ -51,6 +51,9 @@ impl LapceIcons {
     pub const DIFF_UNIFIED: &'static str = "diff.unified";
     pub const DIFF_FULL_FILE: &'static str = "diff.full_file";
 
+    pub const BRANCHES: &'static str = "branches.icon";
+    pub const BRANCH: &'static str = "branches.branch";
+    pub const WORKTREE: &'static str = "branches.worktree";
     pub const REVIEW: &'static str = "review.icon";
     pub const COMMENT: &'static str = "comment.icon";
     pub const COMMENT_NEW: &'static str = "comment.new";

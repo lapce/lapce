@@ -1,0 +1,494 @@
+//! The panel that lists the branches and the worktrees of the repository.
+
+use std::{
+    io::Write,
+    path::{Path, PathBuf},
+    process::Command,
+    rc::Rc,
+    time::{Duration, Instant},
+};
+
+use floem::reactive::{SignalGet, SignalUpdate};
+use lapce_app::{
+    app::AppCommand,
+    command::WindowCommand,
+    config::color::LapceColor,
+    panel::kind::PanelKind,
+    window::WindowData,
+    window_tab::{Focus, WindowTabData},
+    workspace::LapceWorkspace,
+};
+use lapce_rpc::source_control::WorkId;
+
+use crate::{
+    driver::{Fixture, Lapce, bounds, find_node, has_node, nodes, subtree},
+    review_panel::{rows, set_panel_width, start},
+    tests::{Screenshot, git_in, move_pointer, read_first_tab, with_first_tab},
+};
+
+const MINUTE: i64 = 60;
+const HOUR: i64 = 60 * MINUTE;
+
+/// Commits a line more in `file` as if that was `ago` seconds ago.
+fn commit(folder: &Path, file: &str, title: &str, ago: i64) {
+    let path = folder.join(file);
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    std::fs::write(&path, format!("{text}{title}\n")).unwrap();
+    git_in(folder, &["add", "-A"]);
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs() as i64;
+    let output = Command::new("git")
+        .args(["-c", "user.name=Fixture"])
+        .args(["-c", "user.email=fixture@example.invalid"])
+        .args(["commit", "-q", "-m", title])
+        .current_dir(folder)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_COMMITTER_DATE", format!("{} +0000", now - ago))
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+}
+
+fn branch(folder: &Path, name: &str, from: &str) {
+    git_in(folder, &["checkout", "-q", "-b", name, from]);
+}
+
+/// A folder for a worktree, which goes with the fixture.
+fn beside(fixture: &Fixture, name: &str) -> PathBuf {
+    fixture.profile().join("worktrees").join(name)
+}
+
+/// Work of each kind: a branch on another, one that is merged, a worktree on no branch, and the
+/// branch of the window.
+fn work_of_each_kind() -> Fixture {
+    let fixture = Fixture::new().file("kept.txt", "kept\n").git("main", &[]);
+    let folder = fixture.workspace().to_path_buf();
+    branch(&folder, "went-in", "main");
+    commit(&folder, "in.txt", "What went in", 5 * HOUR);
+    git_in(&folder, &["checkout", "-q", "main"]);
+    git_in(
+        &folder,
+        &["merge", "-q", "--no-ff", "-m", "merge", "went-in"],
+    );
+    branch(&folder, "review-panel", "main");
+    commit(&folder, "a.txt", "List the files", 3 * HOUR + 60);
+    branch(&folder, "review-keys", "review-panel");
+    commit(
+        &folder,
+        "b.txt",
+        "Go through the list by keys",
+        12 * MINUTE + 20,
+    );
+    branch(&folder, "work", "main");
+    commit(&folder, "c.txt", "Work of the window", 50 * HOUR);
+    let loose = beside(&fixture, "loose");
+    let loose_path = loose.to_str().unwrap();
+    git_in(
+        &folder,
+        &["worktree", "add", "-q", "--detach", loose_path, "main"],
+    );
+    std::fs::write(loose.join("kept.txt"), "kept\nand more\n").unwrap();
+    fixture
+}
+
+const LOOSE: &str = "loose: no branch, 1 added, 0 removed, now";
+const KEYS: &str = "Go through the list by keys: review-keys, on review-panel, \
+                    1 added, 0 removed, 12 minutes ago";
+const PANEL: &str = "List the files: review-panel, 1 added, 0 removed, 3 hours ago";
+const WORK: &str = "*Work of the window: work, This window, 1 added, 0 removed, \
+                    2 days ago";
+const WENT_IN: &str =
+    "What went in: went-in, merged, 1 added, 0 removed, 5 hours ago";
+const MERGED: &str = "ListBoxOption \"1 merged\"";
+
+fn open_panel(lapce: &mut Lapce) {
+    lapce.click_panel_switcher("Branches and Pull Requests");
+    lapce.settle();
+}
+
+#[track_caller]
+fn wait_for_rows(lapce: &mut Lapce, what: &str, expected: &[&str]) {
+    let is_so = |o: &str| rows(o) == expected;
+    lapce.wait_for(&format!("{what}: {expected:?}"), is_so);
+}
+
+/// The row that has the bar of the keys.
+fn at(lapce: &mut Lapce) -> Option<String> {
+    let caret = read_first_tab(lapce, |tab| {
+        let config = tab.common.config.get_untracked();
+        let color = config.color(LapceColor::EDITOR_CARET).to_rgba8();
+        [color.r, color.g, color.b]
+    });
+    let outline = lapce.snapshot();
+    let shown = Screenshot::take(lapce);
+    let mut with_bar = nodes(&outline).filter(|node| {
+        let (x, y, _, height) = bounds(node).unwrap_or_default();
+        node.starts_with("ListBoxOption ")
+            && shown.at(x + 1.0, y + height / 2.0) == Some(caret)
+    });
+    let name = with_bar.next()?.split('"').nth(1)?.to_string();
+    assert_eq!(with_bar.next(), None);
+    Some(name)
+}
+
+fn give_keys_to_the_panel(lapce: &mut Lapce) {
+    with_first_tab(lapce, |tab| {
+        tab.common.focus.set(Focus::Panel(PanelKind::Branches));
+    });
+    lapce.settle();
+}
+
+/// The folders of the tabs of each window, the oldest window's first, with "*" before the one that
+/// it shows.
+fn folders(lapce: &Lapce) -> Vec<Vec<String>> {
+    lapce.with_app(|app| {
+        let windows = app.windows.get_untracked();
+        let mut windows: Vec<_> = windows.iter().collect();
+        windows.sort_by_key(|(id, _)| id.into_raw());
+        let of = |window: &WindowData| {
+            let active = window.active.get_untracked();
+            let tabs = window.window_tabs.get_untracked();
+            let name = |(index, (_, tab)): (usize, &(_, Rc<WindowTabData>))| {
+                let path = tab.workspace.path.as_ref().unwrap();
+                let name = path.file_name().unwrap().to_str().unwrap();
+                format!("{}{name}", if index == active { "*" } else { "" })
+            };
+            tabs.iter().enumerate().map(name).collect()
+        };
+        windows.into_iter().map(|(_, window)| of(window)).collect()
+    })
+}
+
+pub fn the_panel_lists_branches_and_worktrees() {
+    let mut lapce = start(work_of_each_kind());
+    set_panel_width(&mut lapce, 420.0);
+    open_panel(&mut lapce);
+    wait_for_rows(&mut lapce, "all", &[LOOSE, KEYS, PANEL, WORK]);
+    let o = lapce.wait_for("what is merged", |o| has_node(o, MERGED));
+    for text in ["12m", "3h", "2d", "on review-panel", "here", "no branch"] {
+        let label = format!("Label value=\"{text}\"");
+        assert!(has_node(&o, &label), "{text}: {o}");
+    }
+
+    lapce.click_node(MERGED);
+    wait_for_rows(&mut lapce, "opened", &[LOOSE, KEYS, PANEL, WORK, WENT_IN]);
+    let o = lapce.snapshot();
+    assert!(has_node(&o, "Label value=\"merged\""), "{o}");
+    lapce.click_node(MERGED);
+    wait_for_rows(&mut lapce, "closed", &[LOOSE, KEYS, PANEL, WORK]);
+}
+
+pub fn the_keys_go_through_the_work_and_open_what_is_merged() {
+    let mut lapce = start(work_of_each_kind());
+    open_panel(&mut lapce);
+    lapce.wait_for("what is merged", |o| has_node(o, MERGED));
+    wait_for_rows(&mut lapce, "all", &[LOOSE, KEYS, PANEL, WORK]);
+    with_first_tab(&mut lapce, |tab| tab.common.focus.set(Focus::Workbench));
+    lapce.settle();
+    assert_eq!(at(&mut lapce), None);
+    give_keys_to_the_panel(&mut lapce);
+    let [loose, keys] = ["loose", "Go through the list by keys"];
+    let [own, merged] = ["Work of the window", "1 merged"];
+    assert_eq!(at(&mut lapce).as_deref(), Some(own), "at what is shown");
+    for (key, name) in [
+        ("ArrowDown", merged),
+        ("ArrowDown", merged),
+        ("ArrowRight", merged),
+        ("ArrowDown", "What went in"),
+        ("End", "What went in"),
+        ("ArrowLeft", merged),
+        ("ArrowLeft", merged),
+        ("ArrowDown", merged),
+        ("Home", loose),
+        ("ArrowUp", loose),
+        ("ArrowDown", keys),
+        ("ArrowLeft", keys),
+        ("Enter", keys),
+        ("End", merged),
+        ("Enter", merged),
+        ("ArrowDown", "What went in"),
+    ] {
+        lapce.press_key(key, &[]);
+        lapce.settle();
+        assert_eq!(at(&mut lapce).as_deref(), Some(name), "after {key}");
+    }
+    for (letter, name) in [("k", merged), ("k", own), ("j", merged), ("gg", loose)] {
+        lapce.type_keys(letter);
+        lapce.settle();
+        assert_eq!(at(&mut lapce).as_deref(), Some(name), "after {letter}");
+    }
+    let focus = read_first_tab(&lapce, |tab| tab.common.focus.get_untracked());
+    assert_eq!(focus, Focus::Panel(PanelKind::Branches));
+}
+
+pub fn the_order_stands_still_under_the_pointer_and_with_the_keys() {
+    let fixture = work_of_each_kind();
+    let folder = fixture.workspace().to_path_buf();
+    let [panel, keys] = ["panel", "keys"].map(|name| {
+        let to = beside(&fixture, name);
+        let branch = format!("review-{name}");
+        let path = to.to_str().unwrap();
+        git_in(&folder, &["worktree", "add", "-q", path, &branch]);
+        to
+    });
+    let mut lapce = start(fixture);
+    open_panel(&mut lapce);
+    wait_for_rows(&mut lapce, "all", &[LOOSE, KEYS, PANEL, WORK]);
+    let names = |o: &str| -> Vec<String> {
+        let name = |row: String| row.split(':').next().unwrap().to_string();
+        rows(o).into_iter().map(name).collect()
+    };
+    let has = |o: &str, title: &str| {
+        let row = |row: &String| row.starts_with(title) && row.ends_with(", now");
+        rows(o).iter().any(row)
+    };
+    let (by_keys, files) = ("Go through the list by keys", "List the files");
+    let own = "*Work of the window";
+
+    move_pointer(&lapce, 100.0, 600.0);
+    lapce.settle();
+    commit(&panel, "a.txt", "More files", 0);
+    let o = lapce.wait_for("a title of now", |o| has(o, "More files"));
+    assert_eq!(names(&o), ["loose", by_keys, "More files", own]);
+    move_pointer(&lapce, 700.0, 600.0);
+    lapce.settle();
+    let o = lapce.wait_for("its place", |o| names(o)[0] == "More files");
+    assert_eq!(names(&o), ["More files", "loose", by_keys, own]);
+
+    give_keys_to_the_panel(&mut lapce);
+    lapce.press_key("ArrowDown", &[]);
+    // Later than the other one, which can be of the same second.
+    commit(&keys, "b.txt", "More keys", -20);
+    let o = lapce.wait_for("a title of now", |o| has(o, "More keys"));
+    assert_eq!(names(&o), ["More files", "loose", "More keys", own]);
+    with_first_tab(&mut lapce, |tab| tab.common.focus.set(Focus::Workbench));
+    let o = lapce.wait_for("its place", |o| names(o)[0] == "More keys");
+    assert_eq!(names(&o), ["More keys", "More files", "loose", own]);
+    assert!(!names(&o).contains(&files.to_string()));
+}
+
+pub fn a_worktree_opens_in_a_tab_or_comes_to_the_front() {
+    let fixture = work_of_each_kind();
+    let folder = fixture.workspace().to_path_buf();
+    let panel = beside(&fixture, "panel");
+    let path = panel.to_str().unwrap();
+    git_in(&folder, &["worktree", "add", "-q", path, "review-panel"]);
+    let own = folder.file_name().unwrap().to_str().unwrap().to_string();
+    let mut lapce = start(fixture);
+    open_panel(&mut lapce);
+    wait_for_rows(&mut lapce, "all", &[LOOSE, KEYS, PANEL, WORK]);
+    give_keys_to_the_panel(&mut lapce);
+    let front = format!("*{own}");
+    for keys in ["End", "ArrowUp", "Home"] {
+        lapce.press_key(keys, &[]);
+        if keys == "Home" {
+            // A branch without a worktree.
+            lapce.press_key("ArrowDown", &[]);
+        }
+        lapce.press_command_key("Enter", &[]);
+        lapce.settle();
+        assert_eq!(folders(&lapce), [[front.as_str()]], "{keys}");
+    }
+
+    lapce.press_key("Home", &[]);
+    lapce.press_command_key("Enter", &[]);
+    lapce.settle();
+    assert_eq!(folders(&lapce), [[own.as_str(), "*loose"]], "a new tab");
+    open_panel(&mut lapce);
+    let is_there = |o: &str| rows(o).iter().any(|row| row.starts_with("*loose"));
+    lapce.wait_for("the work of the new tab", is_there);
+
+    let send = |lapce: &mut Lapce, folder: &Path| {
+        let workspace = LapceWorkspace {
+            path: Some(folder.to_path_buf()),
+            ..Default::default()
+        };
+        lapce.with_app(|app| {
+            let windows = app.windows.get_untracked();
+            let first = windows.keys().min_by_key(|id| id.into_raw()).unwrap();
+            let go = WindowCommand::GoToWorkspace { workspace };
+            windows[first].run_window_command(go);
+        });
+        lapce.settle();
+    };
+    send(&mut lapce, &folder.join("..").join(&own));
+    assert_eq!(folders(&lapce), [[front.as_str(), "loose"]], "one it has");
+
+    // In another window, behind another tab there.
+    lapce.with_app({
+        let panel = panel.clone();
+        move |app| {
+            for window in app.windows.get_untracked().values() {
+                window.common.size.set((800.0, 600.0).into());
+            }
+            let folder = Some(panel);
+            app.run_app_command(AppCommand::NewWindow { folder });
+        }
+    });
+    lapce.wait_until_app("the window", |lapce| folders(lapce).len() == 2);
+    lapce.settle();
+    lapce.with_app(move |app| {
+        let windows = app.windows.get_untracked();
+        let last = windows.keys().max_by_key(|id| id.into_raw()).unwrap();
+        let workspace = LapceWorkspace {
+            path: Some(folder),
+            ..Default::default()
+        };
+        let end = true;
+        let new = WindowCommand::NewWorkspaceTab { workspace, end };
+        windows[last].run_window_command(new);
+    });
+    lapce.settle();
+    let first = [front.as_str(), "loose"];
+    assert_eq!(folders(&lapce), [first, ["panel", front.as_str()]]);
+    send(&mut lapce, &panel);
+    assert_eq!(folders(&lapce), [first, ["*panel", own.as_str()]]);
+}
+
+pub fn a_repository_without_work_says_so() {
+    let mut lapce =
+        start(Fixture::new().file("kept.txt", "kept\n").git("main", &[]));
+    open_panel(&mut lapce);
+    let o =
+        lapce.wait_for("why", |o| has_node(o, "Label value=\"No branches yet.\""));
+    let more = "A branch, a worktree or a pull request is listed here once it \
+                changes something.";
+    assert!(has_node(&o, &format!("Label value=\"{more}\"")), "{o}");
+    let folder = lapce.fixture.workspace().to_path_buf();
+    branch(&folder, "work", "main");
+    commit(&folder, "kept.txt", "Work of the window", 50 * HOUR);
+    wait_for_rows(&mut lapce, "once there is some", &[WORK]);
+    let o = lapce.snapshot();
+    assert!(!has_node(&o, "Label value=\"No branches yet.\""), "{o}");
+}
+
+pub fn a_folder_without_a_repository_says_so() {
+    let mut lapce = start(Fixture::new().file("kept.txt", "kept\n"));
+    open_panel(&mut lapce);
+    let why = "Label value=\"This folder is not in a git repository.\"";
+    lapce.wait_for("why", |o| has_node(o, why));
+}
+
+/// A hundred branches of `main`, each on the one before it.
+fn a_hundred_branches() -> Fixture {
+    let fixture = Fixture::new().file("kept.txt", "kept\n").git("main", &[]);
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+    let mut stream = String::new();
+    for n in 0..100 {
+        let name = |n: usize| format!("refs/heads/feature/with-a-name-{n:02}");
+        let from = match n {
+            0 => "refs/heads/main^0".to_string(),
+            n => name(n - 1),
+        };
+        let title = format!("Title {n:02} which is longer than a panel is wide {n}");
+        let time = now - 60 * (200 - n as u64);
+        stream += &format!(
+            "commit {}\ncommitter Fixture <fixture@example.invalid> {time} +0000\n\
+             data {}\n{title}\nfrom {from}\nM 100644 inline {n}.txt\ndata 2\nx\n\n",
+            name(n),
+            title.len(),
+        );
+    }
+    let mut git = Command::new("git")
+        .args(["fast-import", "--quiet"])
+        .current_dir(fixture.workspace())
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = git.stdin.take().unwrap();
+    stdin.write_all(stream.as_bytes()).unwrap();
+    drop(stdin);
+    assert!(git.wait().unwrap().success());
+    fixture
+}
+
+pub fn the_rows_of_the_work_give_way_in_a_narrow_panel() {
+    let mut lapce = start(a_hundred_branches());
+    open_panel(&mut lapce);
+    let is_told = |o: &str| rows(o).first().is_some_and(|row| row.contains("added"));
+    lapce.wait_for("the lines", is_told);
+    for width in [180.0, 250.0, 420.0] {
+        set_panel_width(&mut lapce, width);
+        let o = lapce.snapshot();
+        let of_list = subtree(&o, "ListBox ").unwrap();
+        let labels: Vec<_> = of_list
+            .into_iter()
+            .filter(|node| node.starts_with("Label "))
+            .collect();
+        let made = rows(&o).len();
+        assert!((10..30).contains(&made), "{width}: {made} rows");
+        for label in &labels {
+            let (x, _, taken, _) = bounds(label).unwrap();
+            assert!(x >= 27.0 && x + taken <= width - 10.0, "{width}: {label}");
+        }
+        let count = |text: &str| {
+            let is_it =
+                |node: &&&str| node.starts_with(&format!("Label value=\"{text}"));
+            labels.iter().filter(is_it).count()
+        };
+        assert_eq!(count("Title "), made, "{width}");
+        assert_eq!(count("feature/"), made, "{width}");
+        let wide = if width < 229.0 { 0 } else { made };
+        assert_eq!(count("+1"), wide, "{width}");
+        assert_eq!(count("1h") + count("2h"), wide, "{width}");
+        let on = if width < 420.0 { 0 } else { made };
+        assert_eq!(count("on feature/"), on, "{width}");
+    }
+    give_keys_to_the_panel(&mut lapce);
+    lapce.press_key("End", &[]);
+    lapce.settle();
+    let o = lapce.snapshot();
+    let last = rows(&o).pop().unwrap();
+    assert!(last.starts_with("Title 00"), "{last}");
+    assert!(at(&mut lapce).unwrap().starts_with("Title 00"));
+}
+
+pub fn the_work_is_looked_for_only_while_it_is_seen() {
+    let mut lapce = start(work_of_each_kind());
+    open_panel(&mut lapce);
+    wait_for_rows(&mut lapce, "all", &[LOOSE, KEYS, PANEL, WORK]);
+    let window_has_keys = |lapce: &mut Lapce, has: bool| {
+        lapce.with_headless(move |lapce| {
+            let window = lapce.app.windows()[0];
+            let event = winit::event::WindowEvent::Focused(has);
+            lapce.app.send_window_event(window, event);
+        });
+        lapce.settle();
+    };
+    let has = |lapce: &Lapce, name: &'static str| {
+        read_first_tab(lapce, move |tab| {
+            let id = WorkId::Branch(format!("refs/heads/{name}"));
+            tab.all_work.rows.contains_key(&id)
+        })
+    };
+    let folder = lapce.fixture.workspace().to_path_buf();
+    let on_review_keys = |name: &str| {
+        let from = "went-in~1";
+        let tree = git_in(&folder, &["rev-parse", "review-keys^{tree}"]);
+        let made = git_in(
+            &folder,
+            &["commit-tree", "-p", from, "-m", name, tree.trim()],
+        );
+        git_in(&folder, &["branch", name, made.trim()]);
+    };
+    on_review_keys("seen");
+    lapce.wait_until_app("one while it is seen", |lapce| has(lapce, "seen"));
+
+    let unseen = |lapce: &mut Lapce, name: &'static str| {
+        on_review_keys(name);
+        let until = Instant::now() + Duration::from_millis(2500);
+        while Instant::now() < until {
+            assert!(!has(lapce, name), "{name}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    window_has_keys(&mut lapce, false);
+    unseen(&mut lapce, "behind");
+    window_has_keys(&mut lapce, true);
+    lapce.wait_until_app("in front again", |lapce| has(lapce, "behind"));
+    lapce.click_panel_switcher("File Explorer");
+    lapce.settle();
+    unseen(&mut lapce, "hidden");
+    open_panel(&mut lapce);
+    lapce.wait_until_app("shown again", |lapce| has(lapce, "hidden"));
+}

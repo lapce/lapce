@@ -47,6 +47,8 @@ pub struct WindowCommonData {
     pub window_scale: RwSignal<f64>,
     /// The window's size, in the window's own units, before the UI scale applies.
     pub size: RwSignal<Size>,
+    /// Whether it is the window that the system sends keys to, as far as it told.
+    pub is_in_front: RwSignal<bool>,
     /// The window's size in layout units: `size` divided by the UI scale.
     pub layout_size: Memo<Size>,
     pub num_window_tabs: Memo<usize>,
@@ -153,6 +155,7 @@ impl WindowData {
             window_command,
             window_scale,
             size,
+            is_in_front: cx.create_rw_signal(true),
             layout_size,
             num_window_tabs,
             window_maximized,
@@ -226,6 +229,27 @@ impl WindowData {
                 }
             })
         }
+
+        cx.create_effect(move |before: Option<Option<Rc<WindowTabData>>>| {
+            let active = active.get();
+            let now = window_tabs.with(|tabs| {
+                let (_, tab) = tabs.get(active).or_else(|| tabs.last())?;
+                Some(tab.clone())
+            });
+            let before = before.flatten();
+            let id = |tab: &Option<Rc<WindowTabData>>| {
+                tab.as_ref().map(|tab| tab.window_tab_id)
+            };
+            if id(&before) != id(&now) {
+                if let Some(before) = before {
+                    before.is_in_front.set(false);
+                }
+                if let Some(now) = &now {
+                    now.is_in_front.set(true);
+                }
+            }
+            now
+        });
 
         window_data
     }
@@ -318,6 +342,12 @@ impl WindowData {
                     })
                     .unwrap();
                 self.active.set(active);
+            }
+            WindowCommand::GoToWorkspace { workspace } => {
+                self.app_command.send(AppCommand::GoToWorkspace {
+                    workspace,
+                    from: self.window_id,
+                });
             }
             WindowCommand::CloseWorkspaceTab { index } => {
                 let active = self.active.get_untracked();

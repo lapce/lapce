@@ -196,6 +196,11 @@ pub enum AppCommand {
         folder: Option<PathBuf>,
     },
     CloseWindow(WindowId),
+    /// Goes to the window tab that has it, or opens one in the window `from`.
+    GoToWorkspace {
+        workspace: LapceWorkspace,
+        from: WindowId,
+    },
     WindowGotFocus(WindowId),
     WindowClosed(WindowId),
     /// Quits Lapce, after a question if there is unsaved text.
@@ -466,8 +471,36 @@ impl AppData {
         Some(window)
     }
 
+    fn go_to_workspace(&self, workspace: LapceWorkspace, from: WindowId) {
+        let windows = self.windows.get_untracked();
+        let mut ids: Vec<_> = windows.keys().copied().collect();
+        ids.sort_by_key(|id| *id != from);
+        for id in ids {
+            let window = &windows[&id];
+            let index = window.window_tabs.with_untracked(|tabs| {
+                tabs.iter()
+                    .position(|(_, tab)| tab.workspace.is_at(&workspace))
+            });
+            if let Some(index) = index {
+                window.active.set(index);
+                self.bring_forward(id);
+                return;
+            }
+        }
+        if let Some(window) = windows.get(&from) {
+            let end = false;
+            window.run_window_command(WindowCommand::NewWorkspaceTab {
+                workspace,
+                end,
+            });
+        }
+    }
+
     pub fn run_app_command(&self, cmd: AppCommand) {
         match cmd {
+            AppCommand::GoToWorkspace { workspace, from } => {
+                self.go_to_workspace(workspace, from);
+            }
             AppCommand::SaveApp => {
                 let db = LapceDb::global();
                 if let Err(err) = db.save_app(self) {
@@ -719,6 +752,7 @@ impl AppData {
             windows.insert(window_id, window_data.clone());
         });
         let window_size = window_data.common.size;
+        let is_in_front = window_data.common.is_in_front;
         let position = window_data.position;
         let window_scale = window_data.window_scale;
         let app_command = window_data.app_command;
@@ -945,6 +979,7 @@ impl AppData {
             // A composition ends without a word as its window loses the keys.
             .on_event_cont(listener::WindowLostFocus, move |_, _| {
                 composing.compose(window_id, false);
+                is_in_front.set(false);
             })
             .on_event_stop(listener::KeyDown, move |cx, key_event| {
                 // floem's default for a key (Tab and Alt+arrow focus moves, Enter and Space
@@ -1100,6 +1135,7 @@ impl AppData {
                 position.set(*point);
             })
             .on_event_stop(listener::WindowGainedFocus, move |_, _| {
+                is_in_front.set(true);
                 app_command.send(AppCommand::WindowGotFocus(window_id));
             })
             .on_event_stop(listener::WindowClosed, move |_, _| {

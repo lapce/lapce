@@ -275,6 +275,8 @@ pub struct WindowTabData {
     pub source_control: SourceControlData,
     pub review: ReviewData,
     pub all_work: AllWorkData,
+    /// Whether it is the tab that its window shows.
+    pub is_in_front: RwSignal<bool>,
     pub rename: RenameData,
     pub global_search: GlobalSearchData,
     pub call_hierarchy_data: CallHierarchyData,
@@ -740,6 +742,7 @@ impl WindowTabData {
             source_control,
             review,
             all_work,
+            is_in_front: cx.create_rw_signal(false),
             plugin,
             rename,
             global_search,
@@ -809,6 +812,20 @@ impl WindowTabData {
             window_tab_data
                 .review
                 .list_comments(cx, move || shown.get());
+        }
+
+        {
+            let panel = window_tab_data.panel.clone();
+            let review = window_tab_data.review.clone();
+            let is_tab_in_front = window_tab_data.is_in_front;
+            let is_window_in_front =
+                window_tab_data.common.window_common.is_in_front;
+            window_tab_data.all_work.ask_while(cx, move || {
+                let is_seen = panel.is_panel_shown(&PanelKind::Branches, true)
+                    && is_tab_in_front.get()
+                    && is_window_in_front.get();
+                is_seen.then(|| review.chosen_bases())
+            });
         }
 
         window_tab_data.main_split.turn_what_is_in_sight();
@@ -1505,6 +1522,9 @@ impl WindowTabData {
             ToggleSourceControlFocus => {
                 self.toggle_panel_focus(PanelKind::SourceControl);
             }
+            ToggleBranchesFocus => {
+                self.toggle_panel_focus(PanelKind::Branches);
+            }
             ToggleReviewFocus => {
                 self.toggle_panel_focus(PanelKind::Review);
             }
@@ -1535,6 +1555,9 @@ impl WindowTabData {
             }
             ToggleSourceControlVisual => {
                 self.toggle_panel_visual(PanelKind::SourceControl);
+            }
+            ToggleBranchesVisual => {
+                self.toggle_panel_visual(PanelKind::Branches);
             }
             ToggleReviewVisual => {
                 self.toggle_panel_visual(PanelKind::Review);
@@ -2707,6 +2730,7 @@ impl WindowTabData {
                 | PanelKind::Search
                 | PanelKind::Plugin
                 | PanelKind::SourceControl
+                | PanelKind::Branches
                 | PanelKind::Review
                 | PanelKind::Terminal),
             ) => Focus::Panel(*kind),
@@ -3395,6 +3419,7 @@ impl WindowTabData {
             }
             PanelKind::Terminal
             | PanelKind::SourceControl
+            | PanelKind::Branches
             | PanelKind::Review
             | PanelKind::Search
             | PanelKind::FileExplorer => self.is_panel_focused(kind),

@@ -13,6 +13,7 @@ use floem::{
 };
 
 use super::{
+    branches_view::BranchesPanel,
     debug_view::debug_panel,
     global_search_view::global_search_panel,
     kind::PanelKind,
@@ -486,6 +487,9 @@ fn panel_view(
                 PanelKind::SourceControl => {
                     source_control_panel(window_tab_data.clone(), position)
                         .into_any()
+                }
+                PanelKind::Branches => {
+                    BranchesPanel::new(&window_tab_data).into_any()
                 }
                 PanelKind::Review => ReviewPanel::new(&window_tab_data).into_any(),
                 PanelKind::Plugin => {
