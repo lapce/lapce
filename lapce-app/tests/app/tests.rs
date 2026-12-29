@@ -473,6 +473,7 @@ pub const ALL: &[Test] = &[
         an_edit_lapce_makes_itself_waits_for_the_text,
     ),
     Test::headless_only("a_settle_that_fails_names_what_is_pending_and_for_how_long", a_settle_that_fails_names_what_is_pending_and_for_how_long),
+    Test::headless_only("a_settle_without_a_window_names_no_time", a_settle_without_a_window_names_no_time),
     Test::headless_only(
         "a_proxy_request_is_pending_until_its_response_handler_has_run",
         a_proxy_request_is_pending_until_its_response_handler_has_run,
@@ -2926,7 +2927,23 @@ fn a_settle_that_fails_names_what_is_pending_and_for_how_long() {
     let age: f64 = age.split_once('s').unwrap().0.parse().unwrap();
     assert!((1.0..60.0).contains(&age), "{pending}");
     release.send(()).unwrap();
-    assert_eq!(lapce.settle_within(bound), Ok(()));
+    lapce.settle();
+}
+
+/// The time is over only where work is still pending.
+fn a_settle_without_a_window_names_no_time() {
+    let fixture = Fixture::new()
+        .keymaps("[[keymaps]]\ncommand = \"close_window\"\nkey = \"Ctrl+Alt+F4\"\n");
+    let mut lapce = Lapce::start(fixture);
+    lapce.settle();
+    lapce.press_key_closing_window("F4", &["ctrl", "alt"]);
+    let settle = std::panic::AssertUnwindSafe(|| lapce.settle());
+    let told = std::panic::catch_unwind(settle).unwrap_err();
+    let told = told.downcast_ref::<String>().unwrap();
+    assert!(
+        told.starts_with("Lapce did not settle: no window"),
+        "{told}"
+    );
 }
 
 fn a_proxy_request_is_pending_until_its_response_handler_has_run() {

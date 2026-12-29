@@ -405,13 +405,17 @@ impl Lapce {
     #[track_caller]
     pub fn settle(&mut self) {
         let before = test_bound() - remaining();
-        if let Err(pending) = self.settle_within(remaining()) {
-            panic!(
-                "Lapce did not settle. The test's {:?} are over, {before:.1?} of them before \
-                 this wait. {pending}",
-                test_bound()
-            );
+        let Err(why) = self.settle_within(remaining()) else {
+            return;
+        };
+        if !remaining().is_zero() {
+            panic!("Lapce did not settle: {why}");
         }
+        panic!(
+            "Lapce did not settle. The test's {:?} are over, {before:.1?} of them before this \
+             wait. {why}",
+            test_bound()
+        );
     }
 
     /// Waits until Lapce has no work left, or tells what is pending after `bound`, and how long.
