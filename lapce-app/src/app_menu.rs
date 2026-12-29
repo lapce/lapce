@@ -8,6 +8,7 @@ use floem::{
 
 use crate::{
     app::{AppCommand, AppData, hide_entries},
+    file_dialog::chosen,
     keypress::KeyPressData,
 };
 
@@ -30,9 +31,8 @@ impl AppData {
             move || command.send(AppCommand::NewWindow { folder: None });
         let open_folder = move || {
             let dialog = FileDialog::new().title("Choose a folder");
-            dialog.select_directories().open(move |chosen| {
-                let folder =
-                    chosen.and_then(|chosen| chosen.paths().last().cloned());
+            dialog.select_directories().open(move |folder| {
+                let folder = chosen(folder);
                 if folder.is_some() {
                     command.send(AppCommand::NewWindow { folder });
                 }

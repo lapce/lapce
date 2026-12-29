@@ -9,7 +9,7 @@ use std::{
 
 use floem::{
     Application,
-    file::{FileDialog, FileInfo},
+    file::FileDialog,
     reactive::{SignalGet, SignalUpdate, SignalWith},
     window::{Window, WindowId},
 };
@@ -18,7 +18,8 @@ use lsp_types::{MessageType, ShowMessageParams};
 
 use crate::{
     alert::AlertButton, app::AppData, db::LapceDb, doc::DocContent,
-    editor::EditorData, window::WindowData, window_tab::WindowTabData,
+    editor::EditorData, file_dialog::chosen, window::WindowData,
+    window_tab::WindowTabData,
 };
 
 /// A document with unsaved text, in an editor that a tab has.
@@ -311,12 +312,12 @@ impl AppData {
             next.editor.save(true, move || app.save_and_leave(&leave));
             return;
         }
-        FileDialog::new().title(format!("Save {}", next.name)).save(
-            move |file: Option<FileInfo>| {
-                let path = file.and_then(|file| file.paths().last().cloned());
+        FileDialog::new()
+            .title(format!("Save {}", next.name))
+            .save(move |file| {
+                let path = chosen(file);
                 app.save_untitled_and_leave(&next.editor, path, &leave);
-            },
-        );
+            });
     }
 
     /// Goes on with the `path` that an untitled document was given, or none.
