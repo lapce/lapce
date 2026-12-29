@@ -177,7 +177,10 @@ impl Terminal {
             cell_width: 1,
             cell_height: 1,
         };
-        let pty = over_a_race(|| alacritty_terminal::tty::new(&options, size, 0))?;
+        let pty = over_a_race(|| {
+            let _starting = lapce_core::process::starting();
+            alacritty_terminal::tty::new(&options, size, 0)
+        })?;
 
         let (tx, rx) = crossbeam_channel::unbounded();
 

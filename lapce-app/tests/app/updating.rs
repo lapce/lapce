@@ -14,7 +14,7 @@ use lapce_app::update::{
     self, Running,
     testing::{self, Place, Step},
 };
-use lapce_core::directory::Directory;
+use lapce_core::{directory::Directory, process::Start as _};
 use sha2::{Digest, Sha256};
 
 pub const OLD: &str = "1.0.0";
@@ -173,7 +173,7 @@ impl Drop for Installed {
             let _ = Command::new("/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister")
                 .arg("-u")
                 .arg(self.installed())
-                .status();
+                .start_for_status();
         }
     }
 }
@@ -469,7 +469,10 @@ fn names_in(folder: &Path) -> Vec<String> {
 /// The version that the Lapce at `program` says.
 #[track_caller]
 pub fn version_of(program: &Path) -> String {
-    let output = Command::new(program).arg("--version").output().unwrap();
+    let output = Command::new(program)
+        .arg("--version")
+        .start_for_output()
+        .unwrap();
     let said = String::from_utf8(output.stdout).unwrap();
     said.trim().strip_prefix("Lapce ").unwrap().to_string()
 }
@@ -491,7 +494,7 @@ fn detach(at: &Path) {
     let mut last = None;
     for _ in 0..10 {
         let mut detach = Command::new("/usr/bin/hdiutil");
-        let output = detach.arg("detach").arg(at).output().unwrap();
+        let output = detach.arg("detach").arg(at).start_for_output().unwrap();
         if output.status.success() {
             return;
         }
@@ -508,7 +511,7 @@ fn plain(path: PathBuf) -> PathBuf {
 
 #[track_caller]
 fn system(command: &mut Command) {
-    let output = command.output().unwrap();
+    let output = command.start_for_output().unwrap();
     assert!(output.status.success(), "{command:?}: {output:?}");
 }
 
@@ -659,7 +662,7 @@ pub fn a_restart_has_the_arguments_that_say_which_lapce_it_is() {
         )
         .env("UPDATE_FOLDER", &folder)
         .env("LAPCE_PROFILE_DIR", "a \"profile\"")
-        .output()
+        .start_for_output()
         .unwrap();
     let output = String::from_utf8(output.stdout).unwrap();
     let noted = output.lines().find_map(|line| line.strip_prefix("RESULT "));
@@ -1130,7 +1133,7 @@ pub fn an_updated_app_is_the_same_folder_with_a_whole_signature() {
     let packed = lapce.path().join("packing/Lapce.app");
     let copied = Command::new("ditto")
         .args([packed, volume.join("Lapce.app")])
-        .status();
+        .start_for_status();
     detach(&volume);
     assert!(copied.unwrap().success());
     let look = || std::fs::metadata(lapce.installed()).unwrap();
@@ -1288,7 +1291,7 @@ pub fn nothing_is_started_beside_an_old_one_that_does_not_end() {
     assert!(lapce.started(0).is_empty());
     let mut ended = Command::new(lapce.program())
         .arg("--version")
-        .spawn()
+        .start()
         .unwrap();
     ended.wait().unwrap();
     start(ended.id());
@@ -1309,7 +1312,7 @@ pub fn the_installer_runs_after_the_old_one_and_before_the_new() {
         let msiexec = lapce.path().join("msi exec.exe");
         lapce.stand_in(&msiexec, says);
         let installer = lapce.path().join("Lapce-windows.msi");
-        let mut old = Command::new(lapce.program()).arg("--stay").spawn().unwrap();
+        let mut old = Command::new(lapce.program()).arg("--stay").start().unwrap();
         testing::start_program_when_gone(
             old.id(),
             Duration::from_secs(20),
@@ -1346,7 +1349,7 @@ pub fn the_installer_waits_for_the_other_lapce_to_be_closed() {
     let program = plain(lapce.program());
     let place = Place::Installed(program.clone());
     place.look().unwrap();
-    let mut other = Command::new(&program).arg("--stay").spawn().unwrap();
+    let mut other = Command::new(&program).arg("--stay").start().unwrap();
     let said = place.look().unwrap_err().to_string();
     other.kill().unwrap();
     other.wait().unwrap();

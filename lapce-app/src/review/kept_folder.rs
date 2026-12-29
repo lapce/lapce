@@ -456,6 +456,8 @@ mod tests {
         time::{Duration, Instant},
     };
 
+    use lapce_core::process::Start as _;
+
     use super::*;
     use crate::review::comment::{
         About, Comment, CommentSide, CommentsToWrite, now,
@@ -785,7 +787,7 @@ mod tests {
                 .args([test, "--exact"])
                 .env(WRITES_IN, disk.path())
                 .stdout(std::process::Stdio::null())
-                .spawn()
+                .start()
                 .unwrap();
             while folder.open(&work, &[]).unwrap().0.len() <= had {
                 thread::sleep(Duration::from_millis(1));

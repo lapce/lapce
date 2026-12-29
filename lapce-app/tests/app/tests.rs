@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use lapce_core::process::Start as _;
 use lapce_rpc::terminal::TermId;
 use serde_json::json;
 
@@ -4111,7 +4112,7 @@ fn a_git_fixture_shows_its_branch_and_that_it_has_changes() {
 fn a_workspace_without_git_shows_no_branch() {
     let branch = std::process::Command::new("git")
         .args(["rev-parse", "--abbrev-ref", "HEAD"])
-        .output()
+        .start_for_output()
         .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
         .unwrap_or_default();
     assert!(
@@ -4319,7 +4320,7 @@ fn a_lapce_on_another_profile_opens_its_own_window() {
         .env("XDG_CACHE_HOME", home.path())
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .spawn()
+        .start()
         .expect("lapce starts");
     let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while std::time::Instant::now() < until {
@@ -4399,7 +4400,7 @@ fn the_login_shell_runs_without_automation_and_not_with_it() {
         .env("XDG_CACHE_HOME", home.path())
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .spawn()
+        .start()
         .expect("lapce starts");
     let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while !marker.exists() && std::time::Instant::now() < until {
@@ -14162,7 +14163,7 @@ pub fn git_in(folder: &std::path::Path, args: &[&str]) -> String {
         .current_dir(folder)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
-        .output()
+        .start_for_output()
         .unwrap();
     assert!(output.status.success(), "git {args:?} failed: {output:?}");
     String::from_utf8(output.stdout).unwrap()
@@ -16898,7 +16899,7 @@ impl Crashing {
 
     /// Runs Lapce in the foreground to its end.
     fn run(&self, how: &str) -> std::process::Output {
-        self.command(how, &["--wait"]).output().unwrap()
+        self.command(how, &["--wait"]).start_for_output().unwrap()
     }
 
     /// Every file in the logs directory with a crash file's prefix, oldest first.
@@ -16946,7 +16947,7 @@ fn wait_for_file(path: &std::path::Path) -> String {
 
 fn a_panic_of_a_normally_started_lapce_leaves_its_backtrace() {
     let lapce = Crashing::new();
-    let started = lapce.command("str", &[]).output().unwrap();
+    let started = lapce.command("str", &[]).start_for_output().unwrap();
     assert!(started.status.success(), "{started:?}");
     // The notice comes last.
     let notice = wait_for_file(&lapce.notice());
@@ -17030,7 +17031,7 @@ fn a_lapce_started_by_launchd_goes_on_in_its_process() {
     let started = orphan
         .env("SHELL", &shell)
         .env("GONE", &parent_is_gone)
-        .status()
+        .start_for_status()
         .unwrap();
     assert!(started.success(), "{started:?}");
     std::fs::write(&parent_is_gone, "").unwrap();
@@ -17098,7 +17099,7 @@ fn a_later_run_names_the_function_at_an_address_in_a_crash_file() {
     let named = lapce
         .command("no panic", &["--wait"])
         .env(lapce_app::app::crash::testing::NAME_VAR, address)
-        .output()
+        .start_for_output()
         .unwrap();
     let names = String::from_utf8_lossy(&named.stdout);
     // Lapce logs to its standard output too.
@@ -17270,7 +17271,7 @@ fn lapce_starts_with_no_file_for_its_output() {
     let lapce = Crashing::new();
     std::fs::create_dir_all(lapce.profile.path().join("data")).unwrap();
     std::fs::write(lapce.logs(), "a file where the directory goes").unwrap();
-    let started = lapce.command("str", &[]).output().unwrap();
+    let started = lapce.command("str", &[]).start_for_output().unwrap();
     assert!(started.status.success(), "{started:?}");
     let notice = wait_for_file(&lapce.notice());
     assert!(notice.contains("a test's panic"), "{notice}");
@@ -17327,7 +17328,10 @@ fn a_plugin_that_does_not_fit_is_an_error_and_no_panic() {
 #[cfg(feature = "automation")]
 fn under_automation_a_crash_shows_no_notice() {
     let lapce = Crashing::new();
-    let ended = lapce.command("str", &["--automation"]).output().unwrap();
+    let ended = lapce
+        .command("str", &["--automation"])
+        .start_for_output()
+        .unwrap();
     assert_eq!(ended.status.code(), Some(101), "{ended:?}");
     assert!(lapce.report().contains("a test's panic"));
     assert_eq!(lapce.notices(), "");
@@ -17356,7 +17360,7 @@ fn a_crash_notice_goes_to_notify_send() {
             .command("value", &["--wait"])
             .env_remove(lapce_app::app::crash::testing::NOTICE_VAR)
             .env("PATH", path)
-            .output()
+            .start_for_output()
             .unwrap();
         assert_eq!(ended.status.code(), Some(101), "{ended:?}");
         if path == programs {

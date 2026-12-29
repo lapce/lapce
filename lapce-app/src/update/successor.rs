@@ -8,6 +8,8 @@ use std::{
     time::Duration,
 };
 
+use lapce_core::process::Start as _;
+
 use super::place::Place;
 
 /// How long the old one may take to end. After that nothing is started.
@@ -75,7 +77,7 @@ exec "$@"
             _ => Ok(()),
         });
     }
-    wait.spawn().map(|_| ())
+    wait.start().map(|_| ())
 }
 
 #[cfg(windows)]
@@ -148,7 +150,7 @@ if (Test-Path -LiteralPath $program) {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .creation_flags(CREATE_NO_WINDOW)
-        .spawn()
+        .start()
         .map(|_| ())
 }
 

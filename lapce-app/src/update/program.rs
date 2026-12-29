@@ -7,6 +7,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use lapce_core::process::Start as _;
+
 /// So much of what a program says is kept.
 const KEPT: usize = 1 << 16;
 
@@ -23,7 +25,7 @@ pub fn output(command: &mut Command, bound: Duration) -> IoResult<Output> {
     );
     let started = Instant::now();
     let mut child = loop {
-        match command.spawn() {
+        match command.start() {
             Ok(child) => break child,
             // A process that another thread starts can have the file open for writing until then.
             Err(err)

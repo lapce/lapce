@@ -77,6 +77,7 @@ mod tests {
     };
 
     use alacritty_terminal::event_loop::Msg;
+    use lapce_core::process::Start as _;
     use lapce_rpc::{
         core::CoreRpcHandler,
         terminal::{TermId, TerminalProfile},
@@ -153,7 +154,7 @@ mod tests {
                 .args(["--ignored", "--exact", name])
                 .envs(own.clone())
                 .env(FOLDER, folder.path())
-                .output()
+                .start_for_output()
                 .unwrap();
             assert!(output.status.success(), "{own:?}: {output:?}");
             let typed = fs::read(folder.path().join("typed")).unwrap();
