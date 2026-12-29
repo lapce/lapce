@@ -1,3 +1,5 @@
+mod pair_comment;
+
 use std::{
     borrow::Cow,
     cell::{Cell, RefCell},
@@ -987,6 +989,12 @@ impl Doc {
         let old_cursor = cursor.mode.clone();
         let deltas = self.syntax.with_untracked(|syntax| {
             let edit = |buffer: &mut Buffer| {
+                if *cmd == EditCommand::ToggleLineComment
+                    && let Some(end) = syntax.language.comment_end()
+                {
+                    let start = syntax.language.comment_token();
+                    return pair_comment::toggle(cursor, buffer, start, end);
+                }
                 Action::do_edit(
                     cursor,
                     buffer,

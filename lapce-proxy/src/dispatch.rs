@@ -37,7 +37,7 @@ use lapce_rpc::{
     },
     source_control::{DiffInfo, FileDiff, HEAD, INDEX, OldText},
     style::{LineStyle, SemanticStyles},
-    terminal::TermId,
+    terminal::{InFront, PasteAnswer, TermId},
 };
 use lsp_types::{
     CancelParams, MessageType, NumberOrString, Position, Range, ShowMessageParams,
@@ -601,6 +601,43 @@ impl ProxyHandler for Dispatcher {
                             message: git_message(&err),
                         }),
                 );
+            }
+            TerminalInFront { term_id } => {
+                let answer = self.terminals.get(&term_id).map(|it| it.in_front());
+                let proxy_rpc = self.proxy_rpc.clone();
+                thread::spawn(move || {
+                    let in_front = answer.map_or(InFront::NotKnown, |it| it.wait());
+                    let in_front = with_branch(in_front);
+                    let answer = ProxyResponse::TerminalInFront { in_front };
+                    proxy_rpc.handle_response(id, Ok(answer));
+                });
+            }
+            TerminalPaste {
+                term_id,
+                program,
+                text,
+            } => {
+                let terminal = self.terminals.get(&term_id);
+                let answer = terminal.map(|it| it.paste(program, &text));
+                let proxy_rpc = self.proxy_rpc.clone();
+                thread::spawn(move || {
+                    let answer = match answer {
+                        None => Ok(PasteAnswer::NotWritten(InFront::NotKnown)),
+                        Some(answer) => answer.map(|it| match it.wait() {
+                            PasteAnswer::NotWritten(in_front) => {
+                                PasteAnswer::NotWritten(with_branch(in_front))
+                            }
+                            written => written,
+                        }),
+                    };
+                    let answer = answer
+                        .map(|answer| ProxyResponse::TerminalPaste { answer })
+                        .map_err(|err| RpcError {
+                            code: 0,
+                            message: err.to_string(),
+                        });
+                    proxy_rpc.handle_response(id, answer);
+                });
             }
             GitGetRemoteFileUrl { file, version } => {
                 if let Some(workspace) = self.workspace.as_ref() {
@@ -2491,6 +2528,21 @@ fn similar_files<'a>(
         .collect())
 }
 
+/// The program with the branch of its folder.
+fn with_branch(mut in_front: InFront) -> InFront {
+    if let InFront::Program(program) = &mut in_front {
+        let repo = program.folder.as_ref();
+        let repo = repo.and_then(|folder| Repository::discover(folder).ok());
+        program.branch = repo.and_then(|repo| {
+            // A branch with no commit yet has no head, but a name.
+            let head = repo.find_reference("HEAD").ok()?;
+            let name = head.symbolic_target().ok()??;
+            Some(name.strip_prefix("refs/heads/")?.to_string())
+        });
+    }
+    in_front
+}
+
 fn git_diff_new(workspace_path: &Path) -> Option<DiffInfo> {
     let files = WorkspaceRepository::of(workspace_path).ok()?;
     let repo = &files.repo;
@@ -2988,6 +3040,7 @@ mod tests {
             DiffInfo, FileDiff, FileDiffKind, INDEX, OldText, ReviewBase,
             ReviewError,
         },
+        terminal::{InFront, PasteAnswer, ProgramKind, TermId, TerminalProgram},
     };
     use lsp_types::{InlineCompletionTriggerKind, Location, Position, Range, Url};
     use parking_lot::Mutex;
@@ -2998,7 +3051,7 @@ mod tests {
         file_of_commit, folder_to_await_in, git_commit, git_diff_new,
         git_discard_files_changes, git_discard_rename, git_folders_outside,
         git_get_remote_file_url, git_without_upkeep, has_no_head,
-        leave_out_settings_of_the_user, old_text, watch_workspace,
+        leave_out_settings_of_the_user, old_text, watch_workspace, with_branch,
     };
 
     fn file_get_head(
@@ -5492,5 +5545,148 @@ mod tests {
                 assert_eq!(found, expected, "{pattern:?} in {text:?}");
             }
         }
+    }
+
+    #[test]
+    fn the_program_in_a_terminal_has_the_branch_of_its_folder() {
+        let folder = tempfile::tempdir().unwrap();
+        let below = folder.path().join("a/b");
+        fs::create_dir_all(&below).unwrap();
+        let of = |folder: Option<&Path>| {
+            let program = TerminalProgram {
+                process: 1,
+                started: 1,
+                name: "agent".into(),
+                kind: ProgramKind::TakesText,
+                folder: folder.map(Path::to_path_buf),
+                branch: None,
+            };
+            match with_branch(InFront::Program(program)) {
+                InFront::Program(program) => program.branch,
+                InFront::NotKnown => panic!("the program is lost"),
+            }
+        };
+        assert_eq!(of(None), None);
+        assert_eq!(of(Some(&below)), None, "without a repository");
+
+        let repo = git2::Repository::init(folder.path()).unwrap();
+        repo.set_head("refs/heads/fix/one").unwrap();
+        let branch = Some("fix/one".to_string());
+        assert_eq!(of(Some(&below)), branch, "without a commit");
+
+        let signature =
+            git2::Signature::now("Test", "test@example.invalid").unwrap();
+        let tree = repo.index().unwrap().write_tree().unwrap();
+        let tree = repo.find_tree(tree).unwrap();
+        let commit = repo
+            .commit(Some("HEAD"), &signature, &signature, "One", &tree, &[])
+            .unwrap();
+        assert_eq!(of(Some(&below)), branch, "with a commit");
+
+        repo.set_head_detached(commit).unwrap();
+        assert_eq!(of(Some(&below)), None, "with a commit checked out");
+        assert_eq!(of(Some(&folder.path().join("gone"))), None);
+    }
+
+    #[test]
+    fn a_terminal_that_is_not_there_has_no_program_and_takes_no_paste() {
+        let proxy = proxy();
+        let term_id = TermId::next();
+        let ask = |request| answer(&proxy, request).expect("an answer").unwrap();
+        assert!(matches!(
+            ask(ProxyRequest::TerminalInFront { term_id }),
+            ProxyResponse::TerminalInFront {
+                in_front: InFront::NotKnown
+            }
+        ));
+        let program = TerminalProgram {
+            process: 1,
+            started: 1,
+            name: "agent".into(),
+            kind: ProgramKind::TakesText,
+            folder: None,
+            branch: None,
+        };
+        let text = "a".to_string();
+        assert!(matches!(
+            ask(ProxyRequest::TerminalPaste {
+                term_id,
+                program,
+                text
+            }),
+            ProxyResponse::TerminalPaste {
+                answer: PasteAnswer::NotWritten(InFront::NotKnown)
+            }
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_terminal_tells_its_program_and_takes_a_paste_for_that_alone() {
+        let folder = tempfile::tempdir().unwrap();
+        let repo = git2::Repository::init(folder.path()).unwrap();
+        repo.set_head("refs/heads/one").unwrap();
+        let proxy = proxy();
+        let term_id = TermId::next();
+        let script = "stty -icanon; touch ready; exec head -c 13 > got";
+        proxy.new_terminal(
+            term_id,
+            lapce_rpc::terminal::TerminalProfile {
+                name: "test".into(),
+                command: Some("/bin/sh".into()),
+                arguments: Some(vec!["-c".into(), script.into()]),
+                workdir: Some(Url::from_file_path(folder.path()).unwrap()),
+                environment: None,
+            },
+        );
+        let ask = |request| answer(&proxy, request).expect("an answer");
+        let mut head = None;
+        for _ in 0..1000 {
+            let answer = ask(ProxyRequest::TerminalInFront { term_id });
+            if let Ok(ProxyResponse::TerminalInFront {
+                in_front: InFront::Program(program),
+            }) = answer
+                && program.name == "head"
+            {
+                head = Some(program);
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        let head = head.expect("the program comes");
+        assert_eq!(head.branch.as_deref(), Some("one"));
+
+        let paste = |program: &TerminalProgram, text: &str| {
+            ask(ProxyRequest::TerminalPaste {
+                term_id,
+                program: program.clone(),
+                text: text.into(),
+            })
+        };
+        assert!(paste(&head, "a\n").is_err(), "a text with a line break");
+        let other = TerminalProgram {
+            name: "tail".into(),
+            ..head.clone()
+        };
+        match paste(&other, "a") {
+            Ok(ProxyResponse::TerminalPaste {
+                answer: PasteAnswer::NotWritten(InFront::Program(program)),
+            }) => assert_eq!(program, head),
+            answer => panic!("a paste for another program: {answer:?}"),
+        }
+        assert!(matches!(
+            paste(&head, "a"),
+            Ok(ProxyResponse::TerminalPaste {
+                answer: PasteAnswer::Written
+            })
+        ));
+        let got = folder.path().join("got");
+        for _ in 0..1000 {
+            if fs::read(&got).unwrap().len() == 13 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(fs::read(&got).unwrap(), b"\x1b[200~a\x1b[201~");
     }
 }

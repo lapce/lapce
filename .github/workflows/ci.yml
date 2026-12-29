@@ -41,6 +41,10 @@ jobs:
         if: startsWith(matrix.os, 'ubuntu')
         run: sudo make ubuntu-deps
 
+      - name: Install the shells that the tests run on Ubuntu
+        if: startsWith(matrix.os, 'ubuntu')
+        run: sudo apt-get install -y zsh
+
       - name: Update toolchain
         run: |
           rustup update --no-self-update
