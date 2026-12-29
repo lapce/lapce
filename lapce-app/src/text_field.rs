@@ -3,10 +3,13 @@ use std::{cell::RefCell, rc::Rc};
 use floem::{
     AnyView, IntoView,
     accesskit::Role,
-    event::{EventCallbackConfig, EventPropagation, ImeEvent, Phases, listener},
+    event::{
+        EventCallbackConfig, EventPropagation, ImeEvent, KeyEvent, Phases, listener,
+    },
     menu::Menu,
     reactive::{RwSignal, SignalGet, SignalUpdate},
     style::{CursorColor, CursorStyle, SelectionColor},
+    ui_events::keyboard::{Key, NamedKey},
     views::{Decorators, TextArea, TextFieldHandle, TextInput},
 };
 use lapce_core::command::EditCommand;
@@ -36,9 +39,10 @@ pub struct TextField {
 pub struct Composed(Rc<RefCell<Option<Composition>>>);
 
 struct Composition {
-    /// The text of the field without what is composed, and without what that takes the place of.
-    around: String,
+    /// The text of the field with what is composed.
     text: String,
+    /// The text without it, if the field is still to tell that what was selected has gone for it.
+    to_come: Option<String>,
 }
 
 impl Composed {
@@ -51,10 +55,12 @@ impl Composed {
         let composition = (!composed.is_empty()).then(|| {
             let (mut around, selected) = (field.text(), field.selection());
             let at = selected.start;
+            let has_selected = !selected.is_empty();
             around.replace_range(selected, "");
             let mut text = around.clone();
             text.insert_str(at, composed);
-            Composition { around, text }
+            let to_come = has_selected.then_some(around);
+            Composition { text, to_come }
         });
         self.0.replace(composition);
     }
@@ -62,9 +68,9 @@ impl Composed {
     /// The field has the text `now`. A selection goes as the composition in its place begins, and any
     /// other change ends that.
     fn follow(&self, now: &str) {
-        self.0
-            .borrow_mut()
-            .take_if(|composition| composition.around != now);
+        self.0.borrow_mut().take_if(|composition| {
+            composition.to_come.take().is_none_or(|text| text != now)
+        });
     }
 }
 
@@ -128,6 +134,7 @@ impl IntoView for TextField {
     fn into_intermediate(self) -> AnyView {
         let composed = self.composed.unwrap_or_default();
         let of_change = composed.clone();
+        let of_escape = composed.clone();
         let on_change = self.on_change;
         let on_change = move |now: String| {
             of_change.follow(&now);
@@ -174,6 +181,20 @@ impl IntoView for TextField {
             move |_, event| {
                 if let ImeEvent::Preedit { text, .. } = event {
                     composed.compose(&handle, text);
+                }
+                EventPropagation::Continue
+            },
+        )
+        // The field drops then what is composed, and tells nobody.
+        .on_event_with_config(
+            listener::KeyDown,
+            EventCallbackConfig {
+                phases: Phases::TARGET | Phases::CAPTURE,
+                ..Default::default()
+            },
+            move |_, KeyEvent { event, .. }| {
+                if event.key == Key::Named(NamedKey::Escape) {
+                    of_escape.take();
                 }
                 EventPropagation::Continue
             },

@@ -1578,6 +1578,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_double_click_goes_on_in_the_empty_place_beside_a_box", crate::comment_box::a_double_click_goes_on_in_the_empty_place_beside_a_box),
     Test::headless_only("the_row_of_the_caret_stays_as_a_box_opens_beside_hidden_lines", crate::comment_box::the_row_of_the_caret_stays_as_a_box_opens_beside_hidden_lines),
     Test::headless_only("a_box_is_closed_with_what_was_typed_after_a_composition", crate::comment_box::a_box_is_closed_with_what_was_typed_after_a_composition),
+    Test::headless_only("what_a_key_took_out_of_a_composition_does_not_come_back", crate::comment_box::what_a_key_took_out_of_a_composition_does_not_come_back),
     Test::headless_only("the_first_line_stays_as_a_comment_comes_after_a_box_was_opened", crate::comment_box::the_first_line_stays_as_a_comment_comes_after_a_box_was_opened),
     Test::headless_only("what_is_composed_in_a_box_is_kept_by_a_quit", crate::comment_box::what_is_composed_in_a_box_is_kept_by_a_quit),
     Test::headless_only("a_double_click_on_a_line_with_a_comment_does_not_open_that", crate::comment_box::a_double_click_on_a_line_with_a_comment_does_not_open_that),

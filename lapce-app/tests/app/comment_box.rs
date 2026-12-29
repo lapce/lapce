@@ -2217,3 +2217,36 @@ pub fn a_box_is_closed_with_what_was_typed_after_a_composition() {
     lapce.settle();
     assert_eq!(close(&mut lapce), ["anxiyou"]);
 }
+
+pub fn what_a_key_took_out_of_a_composition_does_not_come_back() {
+    let mut lapce = in_review(files(&["a.txt"], &[]));
+    put(&mut lapce, DiffView::SideBySide, Side::Right, 18);
+    press(&mut lapce, "c");
+    lapce.type_text("\u{e9} why not");
+    for _ in 0..3 {
+        lapce.press_key("ArrowLeft", &["shift"]);
+    }
+    compose(&mut lapce, "ni");
+    press(&mut lapce, "Escape");
+    assert_eq!(texts(&lapce), ["\u{e9} why "], "the box is still there");
+    press(&mut lapce, "Escape");
+    assert_eq!(texts(&lapce), ["\u{e9} why "]);
+
+    press(&mut lapce, "c");
+    compose(&mut lapce, "ni");
+    lapce.press_command_key("z", &[]);
+    lapce.settle();
+    let after_undo = texts(&lapce);
+    assert!(!after_undo[0].contains("ni"), "{after_undo:?}");
+    with_first_tab(&mut lapce, |tab| tab.common.commented.close());
+    assert_eq!(texts(&lapce), after_undo);
+
+    press(&mut lapce, "c");
+    compose(&mut lapce, "ni");
+    press(&mut lapce, "Escape");
+    crate::quit::quit(&mut lapce);
+    crate::quit::wait_ended(&mut lapce);
+    let mut lapce = restart(lapce);
+    wait_for_the_work(&mut lapce);
+    lapce.wait_until_app("the comment", move |lapce| texts(lapce) == after_undo);
+}
