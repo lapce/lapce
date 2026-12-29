@@ -1498,6 +1498,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("the_box_of_a_change_stays_in_view_with_it", crate::review_marks::the_box_of_a_change_stays_in_view_with_it),
     Test::headless_only("a_tick_stays_with_review_off_and_source_control_has_none", crate::review_marks::a_tick_stays_with_review_off_and_source_control_has_none),
     Test::headless_only("a_file_opens_at_its_first_open_change", crate::review_marks::a_file_opens_at_its_first_open_change),
+    Test::headless_only("a_file_opens_at_its_first_open_change_after_one_without_marks", crate::review_marks::a_file_opens_at_its_first_open_change_after_one_without_marks),
     Test::headless_only("r_marks_a_file_without_text_as_a_whole", crate::review_marks::r_marks_a_file_without_text_as_a_whole),
     Test::headless_only("r_marks_a_file_without_changed_lines_as_a_whole", crate::review_marks::r_marks_a_file_without_changed_lines_as_a_whole),
     Test::headless_only("what_cannot_be_opened_is_named_at_the_end", crate::review_marks::what_cannot_be_opened_is_named_at_the_end),

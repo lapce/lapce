@@ -530,6 +530,25 @@ pub fn a_file_opens_at_its_first_open_change() {
     assert_eq!(seat(&lapce).line, 30, "the line asked for");
 }
 
+/// Both take the preview tab, and a difference without marks looks for no open change.
+pub fn a_file_opens_at_its_first_open_change_after_one_without_marks() {
+    let fixture = files(&["a.txt"], &["c.txt"]);
+    let other = text("c.txt", false).replace("c.txt 60\n", "new 60\n");
+    std::fs::write(fixture.workspace().join("c.txt"), other).unwrap();
+    let mut lapce = reading_a(fixture, DiffView::Unified);
+    press(&mut lapce, "r");
+    is_reviewed(&mut lapce, &[All, Open]);
+    close_all(&mut lapce);
+    turn_off(&mut lapce);
+    open_changes(&mut lapce, "c.txt");
+    wait_for_kind(&mut lapce, "c.txt", true);
+    assert_eq!(seat(&lapce).line, 60);
+    turn_on(&mut lapce);
+    wait_for_the_answer(&mut lapce);
+    open(&mut lapce, "a.txt");
+    assert_eq!(seat(&lapce).line, 150);
+}
+
 fn close_all(lapce: &mut Lapce) {
     close_focused_editor(lapce);
     lapce.settle();

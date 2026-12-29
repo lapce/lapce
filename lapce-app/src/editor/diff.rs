@@ -1971,11 +1971,12 @@ impl DiffEditorData {
                         }
                         if opens {
                             diff.open_view(start, opens_at_difference);
-                            if start.is_none()
-                                && diff.to_open.get_untracked().is_none()
-                            {
+                            // One without marks has not used its own up.
+                            if diff.to_open.get_untracked() != Some(ToOpen::GoesOn) {
                                 let caret = diff.line_of_caret();
-                                diff.to_open.set(Some(ToOpen::From(caret)));
+                                let from = start.is_none();
+                                diff.to_open
+                                    .set(from.then_some(ToOpen::From(caret)));
                             }
                             if let Some((side, line)) = diff.goes_to.take() {
                                 diff.is_on_its_way.set(true);
