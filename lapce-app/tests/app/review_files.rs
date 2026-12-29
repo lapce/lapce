@@ -18,7 +18,7 @@ use lapce_app::{
     editor_tab::EditorTabChild,
     keypress::KeyPressFocus,
     panel::kind::PanelKind,
-    review::{Step, UNCOMMITTED},
+    review::{Step, UNCOMMITTED, mark::Reviewed, reviewed::Whole},
     window_tab::WindowTabData,
 };
 use lapce_rpc::source_control::{HEAD, ReviewBase};
@@ -30,7 +30,7 @@ use crate::{
         active_editor_text, git_in, read_first_tab, resized_window_layout, restart,
         with_first_tab, write_from_outside,
     },
-    unified::seat,
+    unified::{active_diff, seat},
 };
 
 /// 200 lines, with other ones at 20 and 150 if it `is_changed`.
@@ -1248,7 +1248,7 @@ pub fn a_file_opens_in_review_in_the_split_it_would_open_in_without() {
 }
 
 /// The work stands on another branch, which goes on, is made anew, is merged and is deleted.
-pub fn a_text_stays_as_it_is_read_while_the_branch_below_changes() {
+pub fn a_text_and_its_marks_stay_while_the_branch_below_changes() {
     let with = |lines: &[usize]| {
         let line = |n: usize| match lines.contains(&n) {
             true => format!("a.txt new {n}\n"),
@@ -1277,6 +1277,13 @@ pub fn a_text_stays_as_it_is_read_while_the_branch_below_changes() {
     go_to(&mut lapce, "a.txt", Some(150), true);
     wait_for_kind(&mut lapce, "a.txt", true);
     let first = seat(&lapce);
+    lapce.wait_until_app("its marks", |lapce| {
+        read_first_tab(lapce, |tab| {
+            let marks = Effect::untrack(|| active_diff(tab).marks());
+            marks.is_some_and(|marks| Effect::untrack(|| marks.is_known()))
+        })
+    });
+    read_first_tab(&lapce, |tab| tab.main_split.turn_file(Whole::Mark));
     let mut step = |what: &'static str, base: &'static str, changes: usize| {
         // The review that has it is of after the step.
         std::fs::write(folder.join(what), "").unwrap();
@@ -1291,6 +1298,15 @@ pub fn a_text_stays_as_it_is_read_while_the_branch_below_changes() {
                 let (rows, _) = active(tab).diff_rows().unwrap();
                 let count = rows.with_untracked(|rows| rows.changes().count());
                 has_it && review.base == base && count == changes
+            })
+        });
+        // The change of line 20 is the first of two, and nobody has marked it.
+        let wanted = &[Reviewed::None, Reviewed::All][2 - changes..];
+        lapce.wait_until_app(&format!("the marks: {what}"), move |lapce| {
+            read_first_tab(lapce, move |tab| {
+                let marks = Effect::untrack(|| active_diff(tab).marks());
+                let reviewed = Effect::untrack(|| marks.unwrap().reviewed());
+                reviewed.to_vec() == wanted
             })
         });
         lapce.settle();
