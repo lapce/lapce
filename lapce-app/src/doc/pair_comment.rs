@@ -39,8 +39,9 @@ pub fn toggle(
 
     let (before, after) = (format!("{start} "), format!(" {end}"));
     let (mut starts, mut ends) = (Selection::new(), Selection::new());
+    let begin = |line: &Line| line.offset + line.text.floor_char_boundary(indent);
     for line in &lines {
-        starts.add_region(region(line.offset + indent, line.offset + indent));
+        starts.add_region(region(begin(line), begin(line)));
         ends.add_region(region(
             line.offset + line.text.len(),
             line.offset + line.text.len(),
@@ -52,7 +53,7 @@ pub fn toggle(
     );
     // A caret at the end of a line stays at the end of its text, within the comment.
     move_cursor(cursor, |offset| {
-        let begun = lines.iter().filter(|line| line.offset + indent <= offset);
+        let begun = lines.iter().filter(|line| begin(line) <= offset);
         let ended = lines
             .iter()
             .filter(|line| line.offset + line.text.len() < offset);
@@ -96,9 +97,11 @@ impl Line {
         let mut marks = vec![first.clone()];
         if let Some(text) = within.trim_end().strip_suffix(end) {
             // `/* a */ b /* c */` is two comments, and `/* a /* b */ c */` is a line with one that
-            // was put into another.
+            // was put into another. In `/* a */ */` the first end is of an earlier line's comment.
             let ended = text.find(end);
-            if ended.is_some_and(|ended| !text[..ended].contains(start)) {
+            if ended.is_some_and(|ended| {
+                !text[..ended].contains(start) && text[ended..].contains(start)
+            }) {
                 return None;
             }
             let last = self.text.len() - within.len() + text.len();
@@ -224,6 +227,22 @@ mod tests {
         assert_eq!(
             toggled("/* a */ |b /* c */\n", "/*", "*/"),
             "/* /* a */ |b /* c */ */\n"
+        );
+    }
+
+    #[test]
+    fn the_lines_of_a_longer_comment_come_back() {
+        there_and_back(
+            "[/* a\n   b */\nc {}\n]",
+            "/* [/* a */\n/*    b */ */\n/* c {} */\n]",
+        );
+    }
+
+    #[test]
+    fn a_line_may_be_indented_with_wider_white_space() {
+        there_and_back(
+            "[  a\n\u{3000}\u{3000}b\n  c\n]",
+            "[  /* a */\n/* \u{3000}\u{3000}b */\n  /* c */\n]",
         );
     }
 
