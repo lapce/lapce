@@ -29,6 +29,8 @@ pub struct CommentToCopy {
     pub new: Option<LinesToCopy>,
     /// Whether the file had changes as it was written, and has none now.
     pub has_no_changes_now: bool,
+    /// The lines are then those that it was written on.
+    pub is_file_gone: bool,
 }
 
 /// Lines of one side of a file.
@@ -39,6 +41,8 @@ pub struct LinesToCopy {
     /// Where they are now, one after the other.
     pub lines: Vec<Range<usize>>,
     pub sign: Option<Sign>,
+    /// How many it was written on.
+    pub written_on: usize,
     /// What they say, or said if they are not as they were.
     pub quote: Vec<String>,
 }
@@ -60,7 +64,7 @@ pub fn text_to_copy(heading: &Heading, comments: &[CommentToCopy]) -> String {
     for comment in comments {
         let number = comment.number;
         text += &format!("\n\n{number}. {}", comment.place(&since));
-        for part in [comment.quote(), clean(comment.text.trim())] {
+        for part in [comment.quote(), clean(&comment.text).trim().to_string()] {
             if !part.is_empty() {
                 text += "\n\n";
                 text += &indented(&part);
@@ -72,9 +76,24 @@ pub fn text_to_copy(heading: &Heading, comments: &[CommentToCopy]) -> String {
 
 impl CommentToCopy {
     fn place(&self, since: &str) -> String {
+        if self.is_file_gone
+            && let Some(was) = self.new.as_ref().or(self.old.as_ref())
+        {
+            let (these, word) = match was.count() {
+                1 => ("this was", "line"),
+                _ => ("these were", "lines"),
+            };
+            let path = one_line(&was.path);
+            let numbers = was.numbers();
+            return format!("{path} (the file is gone, {these} {word} {numbers})");
+        }
+        // The base can have another text by now, as after a commit.
         let removed = |old: &LinesToCopy| {
-            let word = old.word();
-            format!("removed, {word} {} in {since}", old.numbers())
+            let lines = format!("{} {} in {since}", old.word(), old.numbers());
+            match old.change() {
+                Some(change) => format!("{lines}, {change}"),
+                None => format!("removed, {lines}"),
+            }
         };
         let mut notes = Vec::new();
         let place = match (&self.old, &self.new) {
@@ -137,12 +156,16 @@ impl LinesToCopy {
     }
 
     fn change(&self) -> Option<String> {
-        let is_one = self.quote.len() == 1;
+        let is_one = self.written_on == 1;
         Some(match (self.sign?, is_one) {
             (Sign::Changed, true) => "the line has changed since".to_string(),
             (Sign::Changed, false) => "the lines have changed since".to_string(),
-            (Sign::Gone, true) => "the line below it is gone".to_string(),
-            (Sign::Gone, false) => "the lines below it are gone".to_string(),
+            (Sign::Gone, true) => {
+                "the line is gone, it was beside this one".to_string()
+            }
+            (Sign::Gone, false) => {
+                "the lines are gone, they were beside this one".to_string()
+            }
         })
     }
 
@@ -216,6 +239,7 @@ mod tests {
             path: path.into(),
             lines: vec![lines],
             sign: None,
+            written_on: quote.len(),
             quote: quote.iter().map(|line| line.to_string()).collect(),
         }
     }
@@ -227,6 +251,7 @@ mod tests {
             old: None,
             new: Some(new),
             has_no_changes_now: false,
+            is_file_gone: false,
         }
     }
 
@@ -249,6 +274,7 @@ mod tests {
             )),
             new: None,
             has_no_changes_now: false,
+            is_file_gone: false,
         };
         let block = on_new(
             2,
@@ -327,8 +353,16 @@ Answer the questions, change the code where a comment asks for it, and name the 
                 vec!["a", "b"],
                 "the lines have changed since",
             ),
-            (Sign::Gone, vec!["a"], "the line below it is gone"),
-            (Sign::Gone, vec!["a", "b"], "the lines below it are gone"),
+            (
+                Sign::Gone,
+                vec!["a"],
+                "the line is gone, it was beside this one",
+            ),
+            (
+                Sign::Gone,
+                vec!["a", "b"],
+                "the lines are gone, they were beside this one",
+            ),
         ] {
             let mut new = lines("a.rs", 8..9, &quote);
             new.sign = Some(sign);
@@ -343,6 +377,69 @@ Answer the questions, change the code where a comment asks for it, and name the 
                 format!("1. a.rs:9 ({wanted}; the file has no changes now)")
             );
         }
+    }
+
+    /// As after a commit, or where the file is deleted that the line was put in.
+    #[test]
+    fn a_line_of_the_base_that_is_another_is_not_told_as_removed() {
+        let first = |sign, both| {
+            let mut old = lines("a.rs", 19..20, &["was"]);
+            old.sign = Some(sign);
+            let mut comment = on_new(1, "Why?", lines("a.rs", 6..7, &["is"]));
+            comment.old = Some(old);
+            if !both {
+                comment.new = None;
+            }
+            below(comment).lines().next().unwrap().to_string()
+        };
+        assert_eq!(
+            first(Sign::Changed, false),
+            "1. a.rs (line 20 in 3e7ae41, the line has changed since)"
+        );
+        assert_eq!(
+            first(Sign::Gone, false),
+            "1. a.rs (line 20 in 3e7ae41, the line is gone, it was beside this one)"
+        );
+        assert_eq!(
+            first(Sign::Changed, true),
+            "1. a.rs:7 (and line 20 in 3e7ae41, the line has changed since)"
+        );
+    }
+
+    #[test]
+    fn of_a_file_that_is_gone_the_text_says_where_the_line_was() {
+        let of = |lines| {
+            let mut comment = on_new(1, "Why?", lines);
+            comment.is_file_gone = true;
+            comment.has_no_changes_now = true;
+            below(comment)
+        };
+        assert_eq!(
+            of(lines("new.rs", 2..3, &["n3"])),
+            "1. new.rs (the file is gone, this was line 3)\n\n   > n3\n\n   Why?"
+        );
+        let two = of(lines("new.rs", 2..4, &["n3", "n4"]));
+        assert!(
+            two.starts_with("1. new.rs (the file is gone, these were lines 3-4)\n"),
+            "{two}"
+        );
+    }
+
+    /// The empty line at the end of a file has nothing to quote.
+    #[test]
+    fn the_last_line_of_a_file_is_one_line() {
+        let mut last = lines("a.rs", 4..5, &[]);
+        last.written_on = 1;
+        last.sign = Some(Sign::Changed);
+        let text = below(on_new(1, "Why?", last));
+        assert_eq!(text, "1. a.rs:5 (the line has changed since)\n\n   Why?");
+    }
+
+    #[test]
+    fn it_does_not_end_with_what_is_taken_out() {
+        let text = "ls\r\u{1b}[201~\r\u{1b}";
+        let text = below(on_new(1, text, lines("a.rs", 0..1, &["a"])));
+        assert_eq!(text, "1. a.rs:1\n\n   > a\n\n   ls\n   [201~");
     }
 
     #[test]
