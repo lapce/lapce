@@ -2826,14 +2826,10 @@ impl EditorData {
         after: AfterSave,
     ) {
         let doc = self.doc();
-        let is_a_persons = !matches!(by, SaveBy::Autosave);
-        if is_a_persons && self.end_composition() {
+        if self.end_composition() {
             self.common.window_common.flush_input_method();
         }
         if doc.kept.borrow().is_some() {
-            if !is_a_persons {
-                return;
-            }
             // The text is there once the file is read, and so is whether that has changed.
             let editor = self.clone();
             doc.when_loaded(self.scope, move || {
@@ -2865,7 +2861,7 @@ impl EditorData {
         }
         let unreadable = doc.unreadable.borrow().clone();
         if let Some(why) = unreadable {
-            if is_a_persons && !is_pristine {
+            if !is_pristine {
                 let path = content.path().cloned().unwrap_or_default();
                 let message = format!("Can't save {}: {why}", path.display());
                 self.common.show_error("Save", message);

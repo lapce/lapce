@@ -1349,6 +1349,7 @@ impl Doc {
 
                     if current_rev != rev
                         || doc.is_pristine()
+                        || doc.unreadable.borrow().is_some()
                         || doc.deleted.get_untracked()
                         || doc.changed_on_disk.get_untracked()
                     {

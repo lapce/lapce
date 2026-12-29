@@ -159,6 +159,13 @@ pub fn texts_of_two_tabs_on_a_folder_are_there_after_each_restart() {
     type_in(&mut lapce, 0, Some("a.txt"), "ONE ");
     type_in(&mut lapce, 0, None, "NEW");
     set_message(&lapce, 0, "first");
+    lapce.with_app(|app| app.run_app_command(AppCommand::SaveApp));
+    let kept = db(&lapce).join("unsaved");
+    lapce.wait_until("they are on the disk", || {
+        let files = std::fs::read_dir(&kept).into_iter().flatten().flatten();
+        let mut names = files.map(|file| file.file_name());
+        names.any(|name| name.to_str().unwrap().ends_with(".tabs"))
+    });
     open_again(&mut lapce);
     let one = [("Untitled-1", "NEW"), ("a.txt", "ONE alpha\n")];
     assert_eq!(unsaved(&lapce), [texts(&one), vec![]], "another has them");
@@ -488,7 +495,8 @@ pub fn a_text_that_waits_for_its_file_is_kept_by_a_quit() {
 }
 
 pub fn a_text_whose_file_cannot_be_read_is_shown_and_saved_elsewhere() {
-    let mut lapce = Lapce::start(two_files());
+    let settings = "[editor]\nautosave-interval = 100\n";
+    let mut lapce = Lapce::start(two_files().settings(settings));
     type_in(&mut lapce, 0, Some("a.txt"), "MINE ");
     type_in(&mut lapce, 0, Some("b.txt"), "OURS ");
     quit(&mut lapce);
@@ -500,6 +508,9 @@ pub fn a_text_whose_file_cannot_be_read_is_shown_and_saved_elsewhere() {
     let mut lapce = restart(lapce);
     wait_read(&mut lapce);
     let both = [("a.txt", "MINE alpha\n"), ("b.txt", "OURS beta\n")];
+    assert_eq!(unsaved(&lapce), [texts(&both)]);
+    pass_time(&mut lapce, 1000);
+    assert_eq!(messages(&lapce), [""; 0], "no autosave tries");
     assert_eq!(unsaved(&lapce), [texts(&both)]);
     for (name, new, text) in [
         ("a.txt", "c.txt", "MINE alpha\n"),
