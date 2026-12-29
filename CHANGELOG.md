@@ -176,6 +176,7 @@
 - Fix a folder having two sessions, one for its path with "/" at the end and one without
 - Fix a view that jumped to its caret on a save, on an edit in another split and on a change by another program: it goes to the caret only when that has moved in the view itself
 - Fix an editor or a diff that showed other lines after a split, after its tab was moved or came back to the front, at another width, or after lines came in above by another split or another program: the first line in view stays the first
+- Fix an editor that is scrolled sideways, and is not at its top, beginning at the left end in a split, in the tab beside it, and when its file is opened again
 - Fix a diff's split showing its hidden lines as they were at first, and with the right side in front
 - Fix a diff left open whose old side could be empty after a restart
 - Fix a freeze after typing into a file before its text was there, as with a large file or a remote workspace
