@@ -630,15 +630,16 @@ mod tests {
             let own = std::env::current_exe().unwrap();
             std::os::unix::fs::symlink(own, folder.path().join("agent")).unwrap();
             let home = folder.path().to_str().unwrap().to_string();
-            // Without a file of its own zsh asks how to set itself up.
-            for settings in [".bashrc", ".zshrc"] {
-                fs::write(folder.path().join(settings), format!("PS1='{PROMPT}'\n"))
-                    .unwrap();
-            }
-            // None of the person's own settings, and nothing in their history.
+            // No settings of the person or of the system: they can ask a question, which takes
+            // what is typed. `sh` reads the file that `ENV` names, and no other.
+            let without_settings = match shell.rsplit_once('/').unwrap().1 {
+                "bash" => Some("--norc"),
+                "zsh" => Some("-f"),
+                _ => None,
+            };
+            let arguments = without_settings.into_iter().chain(["-i"]);
             let environment = [
                 ("HOME", home.as_str()),
-                ("ZDOTDIR", home.as_str()),
                 ("HISTFILE", "/dev/null"),
                 ("ENV", ""),
                 ("PS1", PROMPT),
@@ -656,7 +657,7 @@ mod tests {
             let profile = TerminalProfile {
                 name: "test".to_string(),
                 command: Some(shell.to_string()),
-                arguments: Some(vec!["-i".to_string()]),
+                arguments: Some(arguments.map(str::to_string).collect()),
                 workdir: Some(url::Url::from_file_path(&home).unwrap()),
                 environment: Some(environment.into()),
             };
