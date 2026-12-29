@@ -13,7 +13,7 @@ use floem::{
     reactive::{ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
     style::{FocusScope, Style},
     ui_events::keyboard::{Code, Key, Modifiers, NamedKey},
-    views::Decorators,
+    views::{Decorators, Scroll},
 };
 use lapce_core::command::EditCommand;
 use lapce_rpc::terminal::TermId;
@@ -230,6 +230,16 @@ pub fn button_beside_field(
         .on_event_cont(listener::PointerDown, |cx, _| cx.prevent_default())
         .style(move |s| navigable(s, &config.get()))
         .into_any()
+}
+
+/// Has a list take the keys wherever one of its rows is pressed. A label there would take them for
+/// itself, and Enter would then be a click on that row.
+pub fn focused_by_a_press(list: Scroll) -> Scroll {
+    let id = list.id();
+    list.on_event_cont(listener::PointerDown, move |cx, _| {
+        id.request_focus();
+        cx.prevent_default();
+    })
 }
 
 /// Styles a popup to keep Tab inside it and to return floem's focus, when it closes holding it,

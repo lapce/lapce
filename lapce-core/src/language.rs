@@ -83,8 +83,8 @@ pub struct SyntaxProperties {
     /// The indent unit.  
     /// "  " for bash, "    " for rust, for example.
     indent: &'static str,
-    /// Filenames that belong to this language  
-    /// `["Dockerfile"]` for Dockerfile, `[".editorconfig"]` for EditorConfig
+    /// Filenames that belong to this language, with their folders where the name alone does not
+    /// tell: `["Dockerfile"]` for Dockerfile, `[".ssh/config"]` for SSH's settings
     files: &'static [&'static str],
     /// File name extensions to determine the language.  
     /// `["py"]` for python, `["rs"]` for rust, for example.
@@ -547,9 +547,9 @@ const LANGUAGES: &[SyntaxProperties] = &[
     // Languages
     SyntaxProperties {
         id: LapceLanguage::Ada,
-        indent: Indent::tab(),
+        indent: Indent::space(3),
         files: &[],
-        extensions: &[],
+        extensions: &["adb", "ads"],
         comment: comment_properties!("--"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
@@ -563,9 +563,9 @@ const LANGUAGES: &[SyntaxProperties] = &[
     },
     SyntaxProperties {
         id: LapceLanguage::Agda,
-        indent: Indent::tab(),
+        indent: Indent::space(2),
         files: &[],
-        extensions: &[],
+        extensions: &["agda"],
         comment: comment_properties!("--"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
@@ -573,7 +573,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         id: LapceLanguage::Astro,
         indent: Indent::tab(),
         files: &[],
-        extensions: &[],
+        extensions: &["astro"],
         comment: comment_properties!("<!--", "-->"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
@@ -590,33 +590,33 @@ const LANGUAGES: &[SyntaxProperties] = &[
     },
     SyntaxProperties {
         id: LapceLanguage::Bass,
-        indent: Indent::tab(),
+        indent: Indent::space(2),
         files: &[],
-        extensions: &[],
+        extensions: &["bass"],
         comment: comment_properties!(";"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
     SyntaxProperties {
         id: LapceLanguage::Beancount,
-        indent: Indent::tab(),
+        indent: Indent::space(2),
         files: &[],
-        extensions: &[],
+        extensions: &["beancount", "bean"],
         comment: comment_properties!(";"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
     SyntaxProperties {
         id: LapceLanguage::Bibtex,
-        indent: Indent::tab(),
+        indent: Indent::space(2),
         files: &[],
-        extensions: &[],
+        extensions: &["bib"],
         comment: comment_properties!(),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
     SyntaxProperties {
         id: LapceLanguage::Bitbake,
-        indent: Indent::tab(),
+        indent: Indent::space(4),
         files: &[],
-        extensions: &[],
+        extensions: &["bbappend", "bbclass"],
         comment: comment_properties!("#"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
@@ -667,7 +667,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
     SyntaxProperties {
         id: LapceLanguage::Cmake,
         indent: Indent::space(2),
-        files: &["cmakelists"],
+        files: &["CMakeLists.txt"],
         extensions: &["cmake"],
         comment: comment_properties!("#"),
         tree_sitter: TreeSitterProperties {
@@ -773,7 +773,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         id: LapceLanguage::Cue,
         indent: Indent::tab(),
         files: &[],
-        extensions: &[],
+        extensions: &["cue"],
         comment: comment_properties!("//"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
@@ -810,9 +810,9 @@ const LANGUAGES: &[SyntaxProperties] = &[
     },
     SyntaxProperties {
         id: LapceLanguage::Dhall,
-        indent: Indent::tab(),
+        indent: Indent::space(2),
         files: &[],
-        extensions: &[],
+        extensions: &["dhall"],
         comment: comment_properties!("--"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
@@ -834,9 +834,9 @@ const LANGUAGES: &[SyntaxProperties] = &[
     },
     SyntaxProperties {
         id: LapceLanguage::Dot,
-        indent: Indent::tab(),
+        indent: Indent::space(4),
         files: &[],
-        extensions: &[],
+        extensions: &["dot", "gv"],
         comment: comment_properties!("//"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
@@ -889,32 +889,32 @@ const LANGUAGES: &[SyntaxProperties] = &[
     },
     SyntaxProperties {
         id: LapceLanguage::Forth,
-        indent: Indent::tab(),
+        indent: Indent::space(3),
         files: &[],
-        extensions: &[],
+        extensions: &["fth", "4th", "forth"],
         comment: comment_properties!("\\"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
     SyntaxProperties {
         id: LapceLanguage::Fortran,
-        indent: Indent::tab(),
+        indent: Indent::space(4),
         files: &[],
-        extensions: &[],
+        extensions: &["f90", "f95", "f03", "f08"],
         comment: comment_properties!("!"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
     SyntaxProperties {
         id: LapceLanguage::FSharp,
-        indent: Indent::tab(),
+        indent: Indent::space(4),
         files: &[],
-        extensions: &[],
+        extensions: &["fs", "fsi", "fsx"],
         comment: comment_properties!("//"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
     SyntaxProperties {
         id: LapceLanguage::Gitattributes,
         indent: Indent::tab(),
-        files: &[],
+        files: &[".gitattributes"],
         extensions: &[],
         comment: comment_properties!("#"),
         tree_sitter: TreeSitterProperties {
@@ -925,7 +925,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
     SyntaxProperties {
         id: LapceLanguage::GitCommit,
         indent: Indent::tab(),
-        files: &[],
+        files: &["COMMIT_EDITMSG", "MERGE_MSG", "TAG_EDITMSG"],
         extensions: &[],
         comment: comment_properties!("#"),
         tree_sitter: TreeSitterProperties::named("git-commit"),
@@ -933,7 +933,12 @@ const LANGUAGES: &[SyntaxProperties] = &[
     SyntaxProperties {
         id: LapceLanguage::GitConfig,
         indent: Indent::tab(),
-        files: &[".gitconfig", ".git/config"],
+        files: &[
+            ".gitconfig",
+            ".gitmodules",
+            ".git/config",
+            ".config/git/config",
+        ],
         extensions: &[],
         comment: comment_properties!("#"),
         tree_sitter: TreeSitterProperties::named("git-config"),
@@ -941,16 +946,16 @@ const LANGUAGES: &[SyntaxProperties] = &[
     SyntaxProperties {
         id: LapceLanguage::GitRebase,
         indent: Indent::tab(),
-        files: &[],
+        files: &["git-rebase-todo"],
         extensions: &[],
         comment: comment_properties!("#"),
         tree_sitter: TreeSitterProperties::named("git-rebase"),
     },
     SyntaxProperties {
         id: LapceLanguage::Gleam,
-        indent: Indent::tab(),
+        indent: Indent::space(2),
         files: &[],
-        extensions: &[],
+        extensions: &["gleam"],
         comment: comment_properties!("//"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
@@ -968,10 +973,9 @@ const LANGUAGES: &[SyntaxProperties] = &[
         files: &[],
         // spellchecker:off
         extensions: &[
-            "glsl", "cs", "vs", "gs", "fs", "csh", "vsh", "gsh", "fsh", "cshader",
-            "vshader", "gshader", "fshader", "comp", "vert", "geom", "frag", "tesc",
-            "tese", "mesh", "task", "rgen", "rint", "rahit", "rchit", "rmiss",
-            "rcall",
+            "glsl", "vs", "gs", "csh", "vsh", "gsh", "fsh", "cshader", "vshader",
+            "gshader", "fshader", "comp", "vert", "geom", "frag", "tesc", "tese",
+            "mesh", "task", "rgen", "rint", "rahit", "rchit", "rmiss", "rcall",
         ],
         // spellchecker:on
         comment: comment_properties!("//"),
@@ -979,9 +983,9 @@ const LANGUAGES: &[SyntaxProperties] = &[
     },
     SyntaxProperties {
         id: LapceLanguage::Gn,
-        indent: Indent::tab(),
+        indent: Indent::space(2),
         files: &[],
-        extensions: &[],
+        extensions: &["gn", "gni"],
         comment: comment_properties!("#"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
@@ -1017,7 +1021,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
     SyntaxProperties {
         id: LapceLanguage::GoMod,
         indent: Indent::tab(),
-        files: &[],
+        files: &["go.mod"],
         extensions: &[],
         comment: comment_properties!("//"),
         tree_sitter: TreeSitterProperties::DEFAULT,
@@ -1026,31 +1030,31 @@ const LANGUAGES: &[SyntaxProperties] = &[
         id: LapceLanguage::GoTemplate,
         indent: Indent::tab(),
         files: &[],
-        extensions: &[],
+        extensions: &["gotmpl"],
         comment: comment_properties!("{{/*", "*/}}"),
         tree_sitter: TreeSitterProperties::named("gotmpl"),
     },
     SyntaxProperties {
         id: LapceLanguage::GoWork,
         indent: Indent::tab(),
-        files: &[],
+        files: &["go.work"],
         extensions: &[],
         comment: comment_properties!("//"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
     SyntaxProperties {
         id: LapceLanguage::GraphQl,
-        indent: Indent::tab(),
+        indent: Indent::space(2),
         files: &[],
-        extensions: &[],
+        extensions: &["graphql", "gql", "graphqls"],
         comment: comment_properties!("#"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
     SyntaxProperties {
         id: LapceLanguage::Groovy,
-        indent: Indent::tab(),
-        files: &[],
-        extensions: &[],
+        indent: Indent::space(4),
+        files: &["Jenkinsfile"],
+        extensions: &["groovy", "gradle"],
         comment: comment_properties!("//"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
@@ -1089,7 +1093,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
     SyntaxProperties {
         id: LapceLanguage::Hosts,
         indent: Indent::tab(),
-        files: &[],
+        files: &["etc/hosts"],
         extensions: &[],
         comment: comment_properties!("#"),
         tree_sitter: TreeSitterProperties::DEFAULT,
@@ -1105,8 +1109,8 @@ const LANGUAGES: &[SyntaxProperties] = &[
     SyntaxProperties {
         id: LapceLanguage::Ini,
         indent: Indent::tab(),
-        files: &[],
-        extensions: &[],
+        files: &[".editorconfig"],
+        extensions: &["ini"],
         comment: comment_properties!(";"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
@@ -1183,17 +1187,17 @@ const LANGUAGES: &[SyntaxProperties] = &[
     },
     SyntaxProperties {
         id: LapceLanguage::Json5,
-        indent: Indent::tab(),
+        indent: Indent::space(2),
         files: &[],
-        extensions: &[],
+        extensions: &["json5"],
         comment: comment_properties!("//"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
     SyntaxProperties {
         id: LapceLanguage::Jsonnet,
-        indent: Indent::tab(),
+        indent: Indent::space(2),
         files: &[],
-        extensions: &[],
+        extensions: &["jsonnet", "libsonnet"],
         comment: comment_properties!("//"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
@@ -1230,9 +1234,9 @@ const LANGUAGES: &[SyntaxProperties] = &[
     },
     SyntaxProperties {
         id: LapceLanguage::Kdl,
-        indent: Indent::tab(),
+        indent: Indent::space(4),
         files: &[],
-        extensions: &[],
+        extensions: &["kdl"],
         comment: comment_properties!("//"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
@@ -1268,17 +1272,17 @@ const LANGUAGES: &[SyntaxProperties] = &[
     },
     SyntaxProperties {
         id: LapceLanguage::Ld,
-        indent: Indent::tab(),
+        indent: Indent::space(2),
         files: &[],
-        extensions: &[],
+        extensions: &["ld", "lds"],
         comment: comment_properties!("/*", "*/"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
     SyntaxProperties {
         id: LapceLanguage::Llvm,
-        indent: Indent::tab(),
+        indent: Indent::space(2),
         files: &[],
-        extensions: &[],
+        extensions: &["ll"],
         comment: comment_properties!(";"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
@@ -1321,8 +1325,8 @@ const LANGUAGES: &[SyntaxProperties] = &[
     SyntaxProperties {
         id: LapceLanguage::Make,
         indent: Indent::tab(),
-        files: &[],
-        extensions: &[],
+        files: &["Makefile", "makefile", "GNUmakefile"],
+        extensions: &["mk", "mak", "make"], // spellchecker:disable-line
         comment: comment_properties!("#"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
@@ -1352,8 +1356,8 @@ const LANGUAGES: &[SyntaxProperties] = &[
     },
     SyntaxProperties {
         id: LapceLanguage::Meson,
-        indent: Indent::tab(),
-        files: &[],
+        indent: Indent::space(4),
+        files: &["meson.build", "meson.options", "meson_options.txt"],
         extensions: &[],
         comment: comment_properties!("#"),
         tree_sitter: TreeSitterProperties::DEFAULT,
@@ -1362,7 +1366,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         id: LapceLanguage::Nasm,
         indent: Indent::tab(),
         files: &[],
-        extensions: &[],
+        extensions: &["nasm"],
         comment: comment_properties!(";"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
@@ -1376,9 +1380,9 @@ const LANGUAGES: &[SyntaxProperties] = &[
     },
     SyntaxProperties {
         id: LapceLanguage::Nushell,
-        indent: Indent::tab(),
+        indent: Indent::space(4),
         files: &[],
-        extensions: &[],
+        extensions: &["nu"],
         comment: comment_properties!("#"),
         tree_sitter: TreeSitterProperties::named("nu"),
     },
@@ -1402,7 +1406,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         id: LapceLanguage::Odin,
         indent: Indent::tab(),
         files: &[],
-        extensions: &[],
+        extensions: &["odin"],
         comment: comment_properties!("//"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
@@ -1416,16 +1420,16 @@ const LANGUAGES: &[SyntaxProperties] = &[
     },
     SyntaxProperties {
         id: LapceLanguage::Pascal,
-        indent: Indent::tab(),
+        indent: Indent::space(2),
         files: &[],
-        extensions: &[],
+        extensions: &["pas", "lpr", "dpr"],
         comment: comment_properties!("//"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
     SyntaxProperties {
         id: LapceLanguage::Passwd,
         indent: Indent::tab(),
-        files: &[],
+        files: &["etc/passwd"],
         extensions: &[],
         comment: comment_properties!(),
         tree_sitter: TreeSitterProperties::DEFAULT,
@@ -1434,7 +1438,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         id: LapceLanguage::Pem,
         indent: Indent::tab(),
         files: &[],
-        extensions: &[],
+        extensions: &["pem"],
         comment: comment_properties!(),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
@@ -1485,9 +1489,9 @@ const LANGUAGES: &[SyntaxProperties] = &[
     },
     SyntaxProperties {
         id: LapceLanguage::Pkl,
-        indent: Indent::tab(),
-        files: &[],
-        extensions: &[],
+        indent: Indent::space(2),
+        files: &["PklProject"],
+        extensions: &["pkl"],
         comment: comment_properties!("//"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
@@ -1564,9 +1568,9 @@ const LANGUAGES: &[SyntaxProperties] = &[
     },
     SyntaxProperties {
         id: LapceLanguage::Rcl,
-        indent: Indent::tab(),
+        indent: Indent::space(2),
         files: &[],
-        extensions: &[],
+        extensions: &["rcl"],
         comment: comment_properties!("//"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
@@ -1582,23 +1586,23 @@ const LANGUAGES: &[SyntaxProperties] = &[
         id: LapceLanguage::Rego,
         indent: Indent::tab(),
         files: &[],
-        extensions: &[],
+        extensions: &["rego"],
         comment: comment_properties!("#"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
     SyntaxProperties {
         id: LapceLanguage::Ron,
-        indent: Indent::tab(),
+        indent: Indent::space(4),
         files: &[],
-        extensions: &[],
+        extensions: &["ron"],
         comment: comment_properties!("//"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
     SyntaxProperties {
         id: LapceLanguage::Rst,
-        indent: Indent::tab(),
+        indent: Indent::space(3),
         files: &[],
-        extensions: &[],
+        extensions: &["rst"],
         comment: comment_properties!(),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
@@ -1656,9 +1660,9 @@ const LANGUAGES: &[SyntaxProperties] = &[
     },
     SyntaxProperties {
         id: LapceLanguage::Scala,
-        indent: Indent::tab(),
+        indent: Indent::space(2),
         files: &[],
-        extensions: &[],
+        extensions: &["scala", "sbt"],
         comment: comment_properties!("//"),
         tree_sitter: TreeSitterProperties {
             units: Units {
@@ -1695,7 +1699,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         id: LapceLanguage::ShellScript,
         indent: Indent::space(2),
         files: &[],
-        extensions: &["sh"],
+        extensions: &[],
         comment: comment_properties!("#"),
         tree_sitter: TreeSitterProperties {
             units: BASH_UNITS,
@@ -1704,9 +1708,9 @@ const LANGUAGES: &[SyntaxProperties] = &[
     },
     SyntaxProperties {
         id: LapceLanguage::Smithy,
-        indent: Indent::tab(),
+        indent: Indent::space(4),
         files: &[],
-        extensions: &[],
+        extensions: &["smithy"],
         comment: comment_properties!("//"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
@@ -1720,8 +1724,8 @@ const LANGUAGES: &[SyntaxProperties] = &[
     },
     SyntaxProperties {
         id: LapceLanguage::SshClientConfig,
-        indent: Indent::tab(),
-        files: &[],
+        indent: Indent::space(4),
+        files: &[".ssh/config", "ssh_config"],
         extensions: &[],
         comment: comment_properties!("#"),
         tree_sitter: TreeSitterProperties::DEFAULT,
@@ -1730,7 +1734,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         id: LapceLanguage::Strace,
         indent: Indent::tab(),
         files: &[],
-        extensions: &[],
+        extensions: &["strace"],
         comment: comment_properties!(),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
@@ -1744,9 +1748,9 @@ const LANGUAGES: &[SyntaxProperties] = &[
     },
     SyntaxProperties {
         id: LapceLanguage::Sway,
-        indent: Indent::tab(),
+        indent: Indent::space(4),
         files: &[],
-        extensions: &[],
+        extensions: &["sw"],
         comment: comment_properties!("//"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
@@ -1830,9 +1834,9 @@ const LANGUAGES: &[SyntaxProperties] = &[
     },
     SyntaxProperties {
         id: LapceLanguage::Typst,
-        indent: Indent::tab(),
+        indent: Indent::space(2),
         files: &[],
-        extensions: &[],
+        extensions: &["typ"],
         comment: comment_properties!("//"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
@@ -1864,7 +1868,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         id: LapceLanguage::Wasm,
         indent: Indent::space(4),
         files: &[],
-        extensions: &["wasm"],
+        extensions: &["wasm", "wat"],
         comment: comment_properties!(";;"),
         tree_sitter: TreeSitterProperties::named("wat"),
     },
@@ -1928,26 +1932,22 @@ impl LapceLanguage {
     }
 
     pub fn from_path_raw(path: &Path) -> Option<LapceLanguage> {
-        let filename = path.file_name().and_then(|s| s.to_str());
         let extension = path
             .extension()
             .and_then(|s| s.to_str().map(|s| s.to_lowercase()));
         // NOTE: This is a linear search.  It is assumed that this function
         // isn't called in any tight loop.
-        for properties in LANGUAGES {
-            if properties.files.iter().any(|f| Some(*f) == filename) {
-                return Some(properties.id);
-            }
-            if properties
-                .extensions
+        // A name counts before an extension, as in `CMakeLists.txt`.
+        let by_name = LANGUAGES
+            .iter()
+            .find(|it| it.files.iter().any(|file| path.ends_with(file)));
+        let by_extension = || {
+            let extension = extension.as_deref()?;
+            LANGUAGES
                 .iter()
-                .any(|e| Some(*e) == extension.as_deref())
-            {
-                return Some(properties.id);
-            }
-        }
-
-        None
+                .find(|it| it.extensions.contains(&extension))
+        };
+        by_name.or_else(by_extension).map(|it| it.id)
     }
 
     pub fn from_name(name: &str) -> Option<LapceLanguage> {
@@ -2368,6 +2368,44 @@ mod tests {
     }
 
     #[test]
+    fn no_file_name_and_no_extension_is_in_two_languages() {
+        let (mut files, mut extensions) = (BTreeSet::new(), BTreeSet::new());
+        for properties in LANGUAGES {
+            for file in properties.files {
+                assert!(files.insert(file), "{file}, {:?}", properties.id);
+            }
+            for it in properties.extensions {
+                assert!(extensions.insert(it), ".{it}, {:?}", properties.id);
+            }
+        }
+    }
+
+    #[test]
+    fn a_name_counts_with_its_folders() {
+        for (path, language) in [
+            ("a/Makefile", LapceLanguage::Make),
+            ("a/.git/config", LapceLanguage::GitConfig),
+            (".ssh/config", LapceLanguage::SshClientConfig),
+            ("a/config", LapceLanguage::PlainText),
+            ("a.git/config", LapceLanguage::PlainText),
+            ("/etc/hosts", LapceLanguage::Hosts),
+            ("inventory/hosts", LapceLanguage::PlainText),
+            ("a.fs", LapceLanguage::FSharp),
+            ("a.FRAG", LapceLanguage::Glsl),
+            ("a.wat", LapceLanguage::Wasm),
+            ("a/CMakeLists.txt", LapceLanguage::Cmake),
+            ("meson_options.txt", LapceLanguage::Meson),
+            ("a.txt", LapceLanguage::PlainText),
+        ] {
+            assert_eq!(
+                LapceLanguage::from_path(Path::new(path)),
+                language,
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
     fn test_fish_grammar_from_path() {
         let language = LapceLanguage::from_path(&PathBuf::from("config.fish"));
         assert_eq!(language, LapceLanguage::Fish);
@@ -2431,14 +2469,19 @@ mod tests {
     fn the_finder_knows_the_files_of_every_language() {
         // The last is a bundle with a driver for a file system.
         const NO_TEXT: &[&str] = &["pyc", "pyd", "wasm", "fs"];
+        // Word's templates, certificates, what lists the tracks of a disc, and Python's pickles.
+        const OF_OTHER_APPS: &[&str] = &["dot", "pem", "cue", "pkl"];
         // macOS, or Xcode, says that these are text, for which Lapce is offered. If they were
         // named, it would come before TextEdit, that is the default for some of them.
+        // spellchecker:off
         const KNOWN_AS_TEXT: &[&str] = &[
-            "bash", "c", "c++", "cc", "cpp", "csh", "css", "cxx", "diff", "h",
-            "h++", "hh", "hpp", "htm", "html", "hxx", "java", "js", "json", "log",
-            "md", "mjs", "patch", "php", "proto", "py", "r", "rb", "sh", "swift",
+            "adb", "ads", "bash", "c", "c++", "cc", "cpp", "csh", "css", "cxx",
+            "diff", "f90", "f95", "h", "h++", "hh", "hpp", "htm", "html", "hxx",
+            "java", "js", "json", "ll", "log", "mak", "make", "md", "mjs", "mk",
+            "nasm", "pas", "patch", "php", "proto", "py", "r", "rb", "sh", "swift",
             "txt", "xml", "yaml", "yml",
         ];
+        // spellchecker:on
         let plist = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../extra/macos/Lapce.app/Contents/Info.plist");
         let plist = std::fs::read_to_string(plist).unwrap();
@@ -2457,6 +2500,7 @@ mod tests {
             .flat_map(|language| language.extensions)
             .copied()
             .filter(|extension| !NO_TEXT.contains(extension))
+            .filter(|extension| !OF_OTHER_APPS.contains(extension))
             .filter(|extension| !KNOWN_AS_TEXT.contains(extension))
             .collect();
         known.sort_unstable();
